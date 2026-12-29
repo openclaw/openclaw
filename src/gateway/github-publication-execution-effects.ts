@@ -12,11 +12,9 @@ type GitHubPublicationMutableFacts = {
 export type GitHubPublicationEffectTransition =
   | { operation: "updateHead"; headCommit: string }
   | { operation: "complete"; result: SessionGitHubPublicationResult }
-  // Repository rows only: the pushed head chains the next publication.
   | { operation: "recordPush"; headCommit: string }
   | { operation: "interrupt" };
 
-/** Recorded results retain custody but never restore permission for another action. */
 export function githubPublicationEffectFacts(
   transition: GitHubPublicationEffectTransition,
   interruptedStatus: "requested" | "needs_confirmation",

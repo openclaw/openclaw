@@ -2,7 +2,6 @@ import type { Page } from "playwright";
 import type { BoardSnapshot } from "../../ui/src/lib/board/types.ts";
 import type { ProjectionFamily } from "../../ui/src/test-helpers/control-ui-projection-fixture-contract.ts";
 
-/** Each actual board.get request publishes a fresh valid snapshot for its exact session. */
 export function createProjectionBoardResponses() {
   const revisions = new Map<string, number>();
   return (params: Record<string, unknown>): BoardSnapshot => {
@@ -49,7 +48,6 @@ export async function prepareProjectionFixture(
       if (!descriptor.benchmarkOnly || !descriptor.entry) {
         throw new Error("Missing benchmark-only projection entry identity");
       }
-      // Match the page's module URLs; origin-root aliases create a second module graph.
       await import(new URL(descriptor.entry, document.baseURI).href);
       const fixture = window.openclawProjectionFixture;
       if (!fixture) {

@@ -204,7 +204,7 @@ it.each([
 });
 
 it("bounds oversized GitHub release metadata and cancels the stream", async () => {
-  const chunkCount = 20; // 20 MiB — over the 16 MiB cap
+  const chunkCount = 20;
   const oversized = createStreamingResponse({
     status: 200,
     chunkCount,

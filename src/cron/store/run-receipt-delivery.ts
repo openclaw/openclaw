@@ -123,7 +123,6 @@ export function hasCronRunDeliveryStartedInDatabase(
   );
 }
 
-/** Record possible delivery for restart diagnostics without deciding effect permissions. */
 export function markCronDeliveryStartedInDatabase(params: {
   database: EngineConnection;
   handle: CronRunReceiptHandle;

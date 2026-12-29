@@ -1,6 +1,5 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
-/** The only failure predicate: the priced request is larger than the window. */
 export function exceedsContextWindow(
   estimatedPromptTokens: number | undefined,
   windowTokens: number | undefined,
@@ -15,14 +14,6 @@ export function exceedsContextWindow(
   );
 }
 
-/**
- * A request boundary is safe for maintenance when stopping here and continuing
- * from the transcript is indistinguishable from sending the request: every
- * tool call has a recorded result, no tool item is still running, no tool
- * started background work that reports into this attempt, no Code Mode run is
- * parked (its `wait` is bound to this session, which compaction may rotate),
- * and no approval prompt is waiting for the user.
- */
 export function isToolBatchBoundarySafe(evidence: {
   pendingToolCalls: number;
   itemLifecycle: { startedCount: number; completedCount: number; activeCount: number };
@@ -43,7 +34,6 @@ export function isToolBatchBoundarySafe(evidence: {
 const DEFERRED_KEY = Symbol.for("openclaw.boundaryMaintenanceDeferred");
 const deferredRuns = resolveGlobalSingleton(DEFERRED_KEY, () => new Set<string>());
 
-/** One answer opportunity belongs to the logical turn, not an individual attempt. */
 export function deferBoundaryMaintenanceOnce(runId: string | undefined): boolean {
   if (!runId || deferredRuns.has(runId)) {
     return false;
@@ -52,10 +42,40 @@ export function deferBoundaryMaintenanceOnce(runId: string | undefined): boolean
   return true;
 }
 
+const SUMMARY_WAITS_KEY = Symbol.for("openclaw.heldSummaryWaits");
+const summaryWaits = resolveGlobalSingleton(
+  SUMMARY_WAITS_KEY,
+  () => new Map<string, "waiting" | "rebuilt">(),
+);
+
+/**
+ * Records whether a run's request keeps its whole history for a held summary to replace. False
+ * when it must not wait: a request already rebuilt without its summary never waits again.
+ */
+export function waitForHeldSummary(runId: string | undefined, applies: boolean): boolean {
+  if (!runId || summaryWaits.get(runId) === "rebuilt") {
+    return false;
+  }
+  if (applies) {
+    summaryWaits.set(runId, "waiting");
+  } else {
+    summaryWaits.delete(runId);
+  }
+  return applies;
+}
+
+/** Whether a run still waits for a summary that was not applied; true once per run. */
+export function endHeldSummaryWait(runId: string | undefined): boolean {
+  if (!runId || summaryWaits.get(runId) !== "waiting") {
+    return false;
+  }
+  summaryWaits.set(runId, "rebuilt");
+  return true;
+}
+
 const DECLINED_KEY = Symbol.for("openclaw.engineCompactionDeclined");
 const declinedRuns = resolveGlobalSingleton(DECLINED_KEY, () => new Set<string>());
 
-/** An engine-requested compaction that compacted nothing is not requested again this run. */
 export function declineEngineCompaction(runId: string): void {
   declinedRuns.add(runId);
 }
@@ -64,7 +84,13 @@ export function isEngineCompactionDeclined(runId: string | undefined): boolean {
   return runId !== undefined && declinedRuns.has(runId);
 }
 
+/** Whether a run's request was rebuilt without its held summary, which it then leaves alone. */
+export function skipsHeldSummary(runId: string | undefined): boolean {
+  return runId !== undefined && summaryWaits.get(runId) === "rebuilt";
+}
+
 export function clearBoundaryMaintenance(runId: string): void {
   deferredRuns.delete(runId);
+  summaryWaits.delete(runId);
   declinedRuns.delete(runId);
 }

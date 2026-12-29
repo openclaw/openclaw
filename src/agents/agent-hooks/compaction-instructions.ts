@@ -4,10 +4,6 @@ import { wrapPromptDataBlock } from "../sanitize-for-prompt.js";
 
 const MAX_FOCUS_LENGTH = 800;
 
-/**
- * Instructions for the host's core summary. Hooks keep the original input; only this path bounds
- * raw focus before escaping, and both summaries and any retry share the prepared text.
- */
 export function buildCoreCompactionInstructions(
   customInstructions: string | undefined,
   latestUnresolvedUserRequest: string | undefined,

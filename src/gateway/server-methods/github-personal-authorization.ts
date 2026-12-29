@@ -1,3 +1,4 @@
+import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import { getRuntimeConfigSnapshotMetadata } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
@@ -36,19 +37,20 @@ type PersonalEligibility =
 
 type OptionsSessionFlight = {
   pending: ReturnType<typeof prepareGitHubPublicationSession>;
+  controller: AbortController;
   readers: number;
+  cancelled: number;
 };
 const optionsSessionFlights = new WeakMap<OpenClawConfig, Map<string, OptionsSessionFlight>>();
 
-/** Share only pending durable preparation; each caller keeps its admitted authority. */
 async function prepareOptionsSession(
   sessionKey: string,
   agentId: string | undefined,
-  assertCurrent: () => void,
+  caller: AbortSignal,
 ) {
+  const assertCurrent = () => caller.throwIfAborted();
   assertCurrent();
   const cfg = currentGitHubPublicationConfig();
-  // Memory actors belong to the caller's storage context.
   if (isIncognitoSessionKey(sessionKey)) {
     return prepareGitHubPublicationSession(sessionKey, { agentId, cfg, assertCurrent });
   }
@@ -60,17 +62,41 @@ async function prepareOptionsSession(
   const key = JSON.stringify([getRuntimeConfigSnapshotMetadata()?.revision, agentId, sessionKey]);
   let flight = flights.get(key);
   if (!flight) {
+    const controller = new AbortController();
     flight = {
-      pending: prepareGitHubPublicationSession(sessionKey, { agentId, cfg }).finally(() => {
-        flights.delete(key);
+      controller,
+      pending: prepareGitHubPublicationSession(sessionKey, {
+        agentId,
+        cfg,
+        signal: controller.signal,
+      }).finally(() => {
+        if (flights.get(key) === flight) {
+          flights.delete(key);
+        }
       }),
       readers: 0,
+      cancelled: 0,
     };
     flights.set(key, flight);
   }
   const selected = flight;
   selected.readers++;
-  const session = await selected.pending;
+  const cancel = () => {
+    if (++selected.cancelled === selected.readers && flights.get(key) === selected) {
+      flights.delete(key);
+      selected.controller.abort(new WorkerTaskQueueAbortError("No publication readers remain"));
+    }
+  };
+  caller.addEventListener("abort", cancel, { once: true });
+  let session: Awaited<typeof selected.pending>;
+  try {
+    session = await selected.pending;
+  } catch (error) {
+    assertCurrent();
+    throw error;
+  } finally {
+    caller.removeEventListener("abort", cancel);
+  }
   let active = true;
   const release = () => {
     if (!active) {
@@ -98,7 +124,6 @@ async function prepareOptionsSession(
   }
 }
 
-/** Shared reads do not require a person; absence never substitutes for failed authentication. */
 export async function prepareGitHubPublicationOptionsRead(
   options: Request &
     Pick<
@@ -119,13 +144,12 @@ export async function prepareGitHubPublicationOptionsRead(
     return { ...participant, personal };
   }
   const authority = readGatewayRequestMutationAuthority(options);
-  const requestSignal = options.signal;
-  const runSignal = options.client?.internal?.operatorRunAuthority?.signal;
-  const assertCurrent = () => {
-    signal?.throwIfAborted();
-    requestSignal?.throwIfAborted();
-    runSignal?.throwIfAborted();
-  };
+  const caller = AbortSignal.any(
+    [signal, options.signal, options.client?.internal?.operatorRunAuthority?.signal].filter(
+      (source): source is AbortSignal => source !== undefined,
+    ),
+  );
+  const assertCurrent = () => caller.throwIfAborted();
   assertCurrent();
   authority.assertCurrent();
   const profileReference = options.client?.authenticatedUserProfile?.profileId;
@@ -166,7 +190,6 @@ export async function prepareGitHubPublicationOptionsRead(
       ? await prepareGitHubPublicationSession(sessionKey, {
           agentId: requestedAgentId,
           assertCurrent,
-          // Workspace changes belong to source observation, not disclosure authority.
           fields: [
             "sessionId",
             "lifecycleRevision",
@@ -176,7 +199,7 @@ export async function prepareGitHubPublicationOptionsRead(
             "incognito",
           ],
         })
-      : await prepareOptionsSession(sessionKey, requestedAgentId, assertCurrent);
+      : await prepareOptionsSession(sessionKey, requestedAgentId, caller);
   let sharing: Awaited<ReturnType<typeof prepareSessionSharingRead>> | undefined;
   const release = () => {
     sharing?.release();
@@ -202,7 +225,6 @@ export async function prepareGitHubPublicationOptionsRead(
       const loaded = preparedSession.readCurrent();
       const sharingRead = sharing?.readCurrent(initialCfg);
       const target = sharingRead?.target;
-      // Separately prepared membership must authorize the retained publication target.
       if (
         sharingRead &&
         (!target ||
@@ -228,7 +250,6 @@ export async function prepareGitHubPublicationOptionsRead(
     if (!session) {
       throw new Error("GitHub publication session was not found.");
     }
-    // Archive and access changes invalidate the prepared response through write receipts.
     const readCurrent = () => {
       const current = readSession();
       if (
@@ -251,7 +272,6 @@ export async function prepareGitHubPublicationOptionsRead(
         readCurrent();
         return preparedSession.readCurrent();
       },
-      // Callbacks may refresh live facts, but must not replace the response's archive snapshot.
       assertSessionUnchanged: (snapshot: ReturnType<typeof readCurrent>): void => {
         const current = readCurrent();
         if (current.archivedAt !== snapshot.archivedAt) {
@@ -330,7 +350,6 @@ async function bindPersonalGitHubSessionAction(
   }
 }
 
-/** Retain the authenticated policy owner for worker commits as well as immediate effects. */
 export async function preparePersonalGitHubSessionActionV2(
   options: Request & GitHubPublicationRequestOptions,
   target: SessionMutationTarget,

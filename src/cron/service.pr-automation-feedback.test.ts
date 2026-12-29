@@ -1,11 +1,9 @@
-// Load the mock-bearing owner before production imports (Vitest module initialization).
 // oxfmt-ignore
 import { createFixture, agentResult } from "./service.pr-automation.test-support.js";
 import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import { runEmbeddedAgentMock } from "./isolated-agent/run.test-harness.js";
 
-// The condition stored by jobs enabled through 2026.12.10, byte for byte.
 const SHIPPED_TRIGGER = `
 const { previous: p, observation: o } = trigger.state;
 if (!o) throw new Error("Auto-fix requires a fresh native GitHub observation");
@@ -108,7 +106,6 @@ function capturePrompts() {
 it("turns a CI failure on the published PR into one plain session message", async () => {
   await using fixture = await createFixture("autoFix");
   fixture.thread.isResolved = true;
-  // The only failure sits past the first page of check contexts.
   const check = fixture.checkRuns(150);
   const rollup = fixture.graph.commits.nodes[0]?.commit.statusCheckRollup as {
     contexts: { nodes: unknown[] };
@@ -127,9 +124,7 @@ it("turns a CI failure on the published PR into one plain session message", asyn
       "Decide whether anything needs a change. If it does, fix it, verify, and publish again; otherwise finish without changes.",
     ].join("\n"),
   );
-  // Reported once; a re-run that fails again is new, a green run is quiet.
   await fixture.expectQuietTicks(2);
-  // A new failure is news; a sibling recovering leaves the reported one quiet.
   const lint = { ...check, id: "lint-1", name: "lint" };
   rollup.contexts = fixture.connection([...rollup.contexts.nodes, lint]);
   expect(await fixture.tick()).toMatchObject({ status: "ok" });
@@ -185,7 +180,6 @@ it("reports new and edited review comments, never resolved, approval or drive-by
   fixture.finding.updatedAt = "2026-11-10T13:00:00Z";
   await fixture.expectQuietTicks(2);
   expect(prompts).toHaveLength(2);
-  // A burst larger than one message arrives over consecutive messages, none skipped.
   fixture.graph.comments = fixture.connection(
     Array.from({ length: 12 }, (_, index) => ({
       ...fixture.finding,
@@ -204,7 +198,6 @@ it("reports new and edited review comments, never resolved, approval or drive-by
   expect(prompts[3]).not.toContain("Batch comment 9");
   await fixture.expectQuietTicks(1);
   expect(prompts).toHaveLength(4);
-  // An App with a check on this head counts without a repository association.
   fixture.checkRuns(1, "SUCCESS");
   fixture.graph.comments = fixture.connection([
     {
@@ -225,7 +218,6 @@ it("runs the current condition for a job that stored the shipped one", async () 
   expect(createHash("sha256").update(SHIPPED_TRIGGER).digest("hex")).toBe(
     "d9d5bb97b815bf3cf58e0b722ade1ecad648947fc182f0b5ebf060baa1ade159",
   );
-  // Created with the shipped condition, as a stored job was.
   await using fixture = await createFixture(
     "autoFix",
     true,

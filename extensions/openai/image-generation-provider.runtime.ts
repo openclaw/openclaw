@@ -293,9 +293,6 @@ async function resolveOptionalImageAuth(req: ImageGenerationRequest, apiKeyOnly 
   }
 }
 
-// ChatGPT plans do not all offer the Codex default model. The default stays first so
-// working installs keep their route; configured OpenAI models are the recovery order
-// when the account rejects the model that hosts the image_generation tool.
 async function resolveCodexImageRetryModels({
   cfg,
   agent,
@@ -717,8 +714,6 @@ export function buildOpenAIImageGenerationRuntime(
           ssrfPolicy: req.ssrfPolicy,
           dispatcherPolicy,
         }).catch((error: unknown) => {
-          // Only the Images API status gets route diagnostics, not later image URL downloads.
-          // Build them from facts resolved before the request; a failed request never reads auth.
           if (!response.ok) {
             annotateDirectImageAuthFailure(error, {
               url,

@@ -89,7 +89,6 @@ it("returns complete per-million rates with absent cache charges defaulted to ze
 it("compiles unordered native overrides per key in source order", () => {
   const pricing = {
     ...base,
-    // Other feed formats must not supply native OpenRouter rates or tiers.
     input: 99,
     context_over_200k: { input: 99, output: 99 },
     overrides: [

@@ -43,7 +43,6 @@ it.each(["before", "after"] as const)(
       definition: createThemeDefinitionFixture(),
       current: { id, mode: "dark", scope: "profile", overrides: { id, mode: "dark" } },
     };
-    // Fixed external I/O, with the production preference, catalog and DOM owners.
     Object.assign(context.gateway, {
       subscribe: () => () => {},
       subscribeEvents: () => () => {},
@@ -93,7 +92,6 @@ it.each(["before", "after"] as const)(
         rendered: document.documentElement.dataset.themeId,
         catalogReads: request.mock.calls.filter(([method]) => method === "themes.list").length,
       };
-      // A later invalidation must recover without changing the server response.
       invalidate();
       await vi.dynamicImportSettled();
       expect(document.documentElement.dataset.themeId).toBe(id);

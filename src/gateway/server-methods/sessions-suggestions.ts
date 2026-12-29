@@ -32,6 +32,7 @@ import {
   prepareProjectedSessionSharing,
   SessionMutationAuthorizationChangedError,
 } from "../session-sharing.js";
+import { sessionSuggestionQueueMode } from "../session-suggestion-queue-mode.js";
 import { handleDirectExternalChatSend } from "./chat-send-external-entry.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { respondError } from "./response.js";
@@ -291,6 +292,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
       client,
       context,
       req,
+      takeSessionInterventionDecision,
       isWebchatConnect,
       signal,
       sessionMutationAuthorization,
@@ -300,8 +302,8 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
         return;
       }
       const resolution = params.resolution;
-      const dispatching = resolution === "send" || resolution === "queue";
-      if (dispatching && !client) {
+      const queueMode = sessionSuggestionQueueMode(resolution);
+      if (queueMode && !client) {
         respondError(
           respond,
           ErrorCodes.INVALID_REQUEST,
@@ -388,7 +390,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
             return false;
           }
         };
-        if (dispatching && client) {
+        if (queueMode && client) {
           const dispatchSuggestion = async (): Promise<
             { ok: true } | { ok: false; error: Parameters<RespondFn>[2] }
           > => {
@@ -399,13 +401,12 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
               agentId: target.agentId,
               sessionId: expectedSessionId,
               message: suggestion.text,
-              queueMode: resolution === "queue" ? ("followup" as const) : ("steer" as const),
+              queueMode,
               idempotencyKey: `session-suggestion:${suggestion.id}`,
             };
             const captureResponse: RespondFn = (...args) => {
               response = args;
             };
-            // The approver sends the turn through ordinary chat entry; the author is display credit.
             const chatClient: GatewayClient = {
               ...client,
               internal: {
@@ -477,7 +478,6 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
               chatAuthorization?.assertCurrent();
             } catch (error) {
               releaseChatAuthorization?.();
-              // No chat invocation occurred, so the caller can release its exact claim.
               if (error instanceof SessionMutationAuthorizationChangedError) {
                 return { ok: false, error: error.error };
               }
@@ -505,6 +505,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
                 isWebchatConnect,
                 respond: captureResponse,
                 sessionMutationAuthorization: chatAuthorization,
+                takeSessionInterventionDecision,
                 sessionMutationCommitGuard: assertRequestCurrent,
                 context,
               });
@@ -519,6 +520,8 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
           } catch (error) {
             respondSuggestionDispatchError(respond, error);
             return;
+          } finally {
+            takeSessionInterventionDecision?.()?.();
           }
           if (!dispatched.ok) {
             if (!(await releaseClaim())) {
@@ -534,7 +537,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
           }
         }
         const finalizeResult = await mutation.run({
-          ...(dispatching
+          ...(queueMode
             ? { kind: "settle" as const }
             : { kind: "start" as const, action: resolution }),
           mutate: async (scope, assertCurrent) => {
@@ -545,7 +548,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
                 token: claim.token,
                 state: resolution === "dismiss" ? "dismissed" : "accepted",
                 expectedSessionId,
-                ...(!dispatching ? { expectedEntry } : {}),
+                ...(!queueMode ? { expectedEntry } : {}),
               },
               assertCurrent,
             );
@@ -557,9 +560,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
           },
         });
         if (!finalizeResult.ok) {
-          // No input custody was transferred for edit/dismiss. Release only this
-          // definite rejection; an unknown worker outcome must retain the claim.
-          if (!dispatching && !(await releaseClaim())) {
+          if (!queueMode && !(await releaseClaim())) {
             return;
           }
           respond(false, undefined, finalizeResult.error);

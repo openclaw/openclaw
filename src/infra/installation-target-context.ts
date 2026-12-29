@@ -3,7 +3,6 @@ import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js"
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
-/** A local command destination, independent of the agent's temporary runtime state. */
 export type InstallationTarget = Readonly<{
   stateDir: string;
   configPath: string;

@@ -24,7 +24,6 @@ import {
 } from "./openclaw-state-db.js";
 import { resolveQuarantineStorePath } from "./openclaw-state-db.paths.js";
 
-// Records every write-mode SQLite open made in this process; the opens still happen.
 const writableOpens = vi.hoisted(() => [] as string[]);
 vi.mock("../infra/node-sqlite.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/node-sqlite.js")>();
@@ -39,7 +38,6 @@ vi.mock("../infra/node-sqlite.js", async (importOriginal) => {
   };
 });
 
-/** Write-mode opens of the shared, quarantine or credential store since `since`. */
 function storeWritesSince(env: NodeJS.ProcessEnv, since: number) {
   return writableOpens
     .slice(since)
@@ -64,7 +62,6 @@ afterEach(() => {
   }
 });
 
-/** Holds the store open as the serving Gateway does, so its WAL sidecars exist. */
 function holdOpen(databasePath: string): DatabaseSync {
   const gateway = new DatabaseSync(databasePath);
   gateway.prepare("SELECT count(*) FROM sqlite_schema").get();
@@ -72,7 +69,6 @@ function holdOpen(databasePath: string): DatabaseSync {
   return gateway;
 }
 
-/** A current store after one Doctor repair (a fresh store first records its ACP accounting). */
 async function healthyStore() {
   const env = { OPENCLAW_STATE_DIR: tempDirs.make("state-schema-plan-") };
   const databasePath = openOpenClawStateDatabase({ env }).path;
@@ -82,7 +78,6 @@ async function healthyStore() {
   return { env, databasePath, gateway: holdOpen(databasePath) };
 }
 
-/** Names, bytes, modes and inodes of every file in the state directories but the -shm index. */
 function snapshotStores(env: NodeJS.ProcessEnv) {
   const roots = [
     path.join(env.OPENCLAW_STATE_DIR!, "state"),
@@ -110,7 +105,6 @@ function snapshotStores(env: NodeJS.ProcessEnv) {
   );
 }
 
-/** Every catalog entry and row, for comparing what a repair changed. */
 function dumpContent(databasePath: string) {
   using db = new DatabaseSync(databasePath, { readOnly: true });
   const schema = db
@@ -141,11 +135,6 @@ async function expectAllNone(env: NodeJS.ProcessEnv, integrityCheck: "quick" | "
   expect(result.decision).toBe("none");
 }
 
-/**
- * One condition, really created: the plan reports work for it without touching a store,
- * Doctor's schema preparation still runs the repair, and the repair either fixes it (the plan
- * then answers none) or refuses with a warning (the plan keeps answering work).
- */
 async function expectConditionDrivesRepair(params: {
   condition: string;
   create: (fixture: Awaited<ReturnType<typeof healthyStore>>) => unknown;
@@ -170,7 +159,6 @@ async function expectConditionDrivesRepair(params: {
     { env: fixture.env, integrityCheck },
     "doctor",
   );
-  // The repair ran as before: it opened the shared store for writing.
   expect(storeWritesSince(fixture.env, opens)).toContain("openclaw.sqlite");
   await closeOpenClawStateDatabaseAsync();
   if (params.refusal) {
@@ -200,7 +188,6 @@ describe("planOpenClawStateDatabaseDoctorRepair", () => {
       expect(copy).not.toHaveBeenCalled();
     }
 
-    // No write-mode open of any store, and no file changes.
     const opens = writableOpens.length;
     expect(await prepareOpenClawStateDatabaseSchema({ env }, "doctor")).toEqual({
       changes: [],
@@ -279,7 +266,6 @@ describe("each condition the doctor repair acts on", () => {
     expectConditionDrivesRepair({
       condition: "quarantine-store",
       create: ({ env, databasePath }) => {
-        // A record for another database creates the store without quarantining this one.
         seedOpenClawDatabaseQuarantine({
           env,
           kind: "state",

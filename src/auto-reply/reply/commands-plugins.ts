@@ -48,7 +48,6 @@ import {
 import type { CommandHandler } from "./commands-types.js";
 import { AutoReplyConfigMutationError, setPluginEnabledFromCommand } from "./config-mutations.js";
 
-/** Parsed `/plugins` command variants accepted by auto-reply command handling. */
 type PluginsCommand =
   | { action: "list" }
   | { action: "inspect"; name?: string }
@@ -57,7 +56,6 @@ type PluginsCommand =
   | { action: "disable"; name: string }
   | { action: "error"; message: string };
 
-/** Parses a `/plugin` or `/plugins` command into a closed command action. */
 function parsePluginsCommand(raw: string): PluginsCommand | null {
   const match = raw.match(/^\/plugins?(?:\s+(.*))?$/i);
   if (!match) {

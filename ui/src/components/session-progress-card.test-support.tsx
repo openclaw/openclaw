@@ -31,6 +31,7 @@ export function observeTranscript(container: HTMLElement, cleanups: Array<() => 
     motionSettled() {},
     endAnchor: new TranscriptEndAnchor(() => {}),
     canFollowEnd: () => true,
+    followEnd() {},
     isProgrammaticScroll: () => false,
     cancelScroll() {
       state.scrollCommand = null;
@@ -57,14 +58,11 @@ export function observeTranscript(container: HTMLElement, cleanups: Array<() => 
     },
     onChange() {},
   });
-  // The core virtualizer exposes its adapter lifecycle with underscore names.
   // eslint-disable-next-line no-underscore-dangle
   const cleanup = virtualizer._didMount();
   // eslint-disable-next-line no-underscore-dangle
   virtualizer._willUpdate();
   cleanups.push(cleanup);
-  // jsdom does not scroll from input. Simulate only the native offset boundary;
-  // the E2E suite proves browser consumption, cancellation, and touch momentum.
   const scroll = (distance: number) => {
     thread.scrollTop -= distance;
     thread.dispatchEvent(new Event("scroll"));

@@ -4,13 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { sessionRequest } from "./hydration-family.test-support.ts";
 import { readSessionChangedEvent } from "./reconcile.ts";
-import {
-  createGatewayHarness,
-  createTestSessionCapability,
-  sessionsResult,
-} from "./session-capability.test-support.ts";
+import { sessionsResult } from "./session-capability.test-support.ts";
+import { sessionRpcHarness } from "./session-rpc.test-support.ts";
 
 const cleanup: Array<() => void> = [];
 beforeEach(() => vi.useFakeTimers());
@@ -67,14 +63,15 @@ const reference = (row: GatewaySessionRow, snapshotAt: number) => ({
 
 function treeHarness(rows = [child, parent, grandparent]) {
   let response: Promise<SessionsListResult> | undefined;
-  const request = sessionRequest({
-    "sessions.list": () => response ?? sessionsResult(rows, 100),
-  });
-  const gateway = createGatewayHarness(createTestGatewayClient(request));
-  const sessions = createTestSessionCapability(gateway.gateway);
+  const { request, sessions, emitEvent } = sessionRpcHarness(
+    {
+      "sessions.list": () => response ?? sessionsResult(rows, 100),
+    },
+    createTestGatewayClient,
+  );
   cleanup.push(sessions.dispose);
   const emit = (payload: Record<string, unknown>, event = "sessions.changed") =>
-    gateway.emitEvent({ type: "event", event, payload });
+    emitEvent({ type: "event", event, payload });
   return {
     sessions,
     request,
@@ -91,6 +88,57 @@ function treeHarness(rows = [child, parent, grandparent]) {
 }
 
 describe("tree row snapshots", () => {
+  it("shares snapshot reads across watched rows only within one event", async () => {
+    const h = treeHarness();
+    await h.sessions.refresh({ agentId: "main", force: true });
+    const query = { agentId: "main", archivedFilter: "all" as const };
+    const list = h.sessions.observeList(query, () => undefined);
+    cleanup.push(list.dispose);
+    await list.refresh();
+    h.request.mockClear();
+    let reads = 0;
+    let label = "First";
+    const payload = {
+      agentId: "main",
+      reason: "patch",
+      session: settledChild,
+      ancestorSessions: [
+        {
+          ...settledParent,
+          get label() {
+            reads += 1;
+            return label;
+          },
+        },
+        settledGrandparent,
+      ],
+    };
+    h.emit(payload);
+    const baseline = reads;
+    expect(baseline).toBeGreaterThan(0);
+    expect(h.row()?.label).toBe("First");
+
+    const observers = [child, parent, grandparent].map(({ key }) =>
+      h.sessions.observeRow({ key, agentId: "main" }, () => undefined),
+    );
+    cleanup.push(...observers.map((observer) => observer.dispose));
+    label = "Second";
+    reads = 0;
+    h.emit(payload);
+    expect(h.row()?.label).toBe("Second");
+    expect(h.sessions.listSnapshot(query).result?.sessions).toEqual(
+      h.sessions.state.result?.sessions,
+    );
+    expect(observers.map((observer) => observer.row)).toEqual([
+      h.row(child.key),
+      h.row(),
+      h.row(grandparent.key),
+    ]);
+    expect(reads).toBe(baseline);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.request).not.toHaveBeenCalled();
+  });
+
   it("keeps session.message ancestor references equivalent to full snapshots without roster or descriptor reads", async () => {
     const outcomes: GatewaySessionRow[][] = [];
     for (const references of [true, false]) {
@@ -125,7 +173,6 @@ describe("tree row snapshots", () => {
             "session.message",
           );
           if (snapshotAt === 102) {
-            // Page reads omit opt-in recaps and retain the wire's empty usage marker.
             const read = h.holdRead();
             const refresh = h.sessions.refreshList({
               agentId: "main",
@@ -144,7 +191,6 @@ describe("tree row snapshots", () => {
             h.request.mockClear();
           }
         }
-        // Snapshot clocks are sampling metadata, not a row-content difference.
         outcomes.push(
           h.sessions.state.result!.sessions.map(({ snapshotAt: _clock, ...row }) => row),
         );
@@ -346,18 +392,19 @@ describe("child roster refresh", () => {
     "refreshes a parent-scoped child query only for $name",
     async ({ payload = {}, historyRow, terminal, refresh = true, rows, incomplete }) => {
       let currentRows = [known];
-      const request = sessionRequest({
-        "sessions.list": (params) => {
-          const children = isRecord(params) && params.spawnedBy === parentKey;
-          return {
-            ...sessionsResult(children ? currentRows : [], 1),
-            hasMore: children && incomplete === true,
-            totalCount: children && incomplete ? 10_001 : children ? currentRows.length : 0,
-          };
+      const { request, sessions, emitEvent } = sessionRpcHarness(
+        {
+          "sessions.list": (params) => {
+            const children = isRecord(params) && params.spawnedBy === parentKey;
+            return {
+              ...sessionsResult(children ? currentRows : [], 1),
+              hasMore: children && incomplete === true,
+              totalCount: children && incomplete ? 10_001 : children ? currentRows.length : 0,
+            };
+          },
         },
-      });
-      const { gateway, emitEvent } = createGatewayHarness(createTestGatewayClient(request));
-      const sessions = createTestSessionCapability(gateway);
+        createTestGatewayClient,
+      );
       cleanup.push(sessions.dispose);
       const query = {
         spawnedBy: parentKey,

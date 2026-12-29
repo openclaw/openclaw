@@ -27,11 +27,6 @@ import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import { isSessionOwnRequester } from "./session-sharing-policy.js";
 import { resolveLocalWorkspaceOwner } from "./worker-environments/local-workspace-projection.js";
 
-/**
- * prepare_pr and refresh_base for a sandboxed conversation's managed workspace. Authority
- * (caller, session, requester, PR ownership, publisher write access) is checked once, when
- * the request starts; the integration module then does the host-side Git work.
- */
 export async function performSessionGitHubPreparation(
   options: Omit<GatewayRequestHandlerOptions, "params"> & { params: PreparationParams },
 ): Promise<void> {
@@ -64,7 +59,6 @@ export async function performSessionGitHubPreparation(
   }
   using selected = await prepareGitHubPublicationSession(params.sessionKey, {
     agentId: caller.agentId ?? params.agentId,
-    // Adoption selects skill libraries from the full entry.
     projection: ["skillsSnapshot"],
   });
   const loaded = selected.readCurrent();
@@ -81,7 +75,6 @@ export async function performSessionGitHubPreparation(
   using _ = { [Symbol.dispose]: admitted.release };
   const authority = captureGitHubPublicationActionAuthority(admitted.requester);
   const { actor } = admitted.requester.snapshot;
-  // Guests prepare their own conversation; a current full-write maintainer may assist.
   if (
     pullRequestUrl &&
     !authority.operatorWrite &&
@@ -176,7 +169,6 @@ export async function performSessionGitHubPreparation(
     }
     const workspace = { owner, identity, sandbox: sandbox!, storePath: loaded.storePath, signal };
     if (!inspected) {
-      // An unbound workspace refreshes onto its project's target branch.
       const target = await prepareGitHubPublicationTarget({ worktree: owner.worktree, identity });
       return await refreshWorkspaceBase(workspace, params, {
         repository: target.repository,
@@ -206,7 +198,6 @@ export async function performSessionGitHubPreparation(
           "Finish prepare_pr for the accepted PR head before refreshing its base; saved work was preserved.",
         );
       }
-      // The current destination, including a base branch changed outside the conversation.
       return await refreshWorkspaceBase(
         workspace,
         params,

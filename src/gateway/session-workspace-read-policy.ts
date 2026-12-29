@@ -1,6 +1,5 @@
 import { authorizeSessionAgentRun } from "./session-sharing-policy.js";
 
-/** Presentation and file reads consume the same host-workspace admission policy. */
 export function authorizeSessionWorkspaceRead(
   params: Parameters<typeof authorizeSessionAgentRun>[0] & {
     unscopedHostRoot: boolean;

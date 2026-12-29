@@ -36,7 +36,6 @@ import {
 import * as undiciRuntime from "./undici-runtime.js";
 import { createHttp1EnvHttpProxyAgent, createHttp1ProxyAgent } from "./undici-runtime.js";
 
-// Undici exposes its deadline clock for tests; network I/O stays real.
 const undiciTimers: { tick: (delay: number) => void } = createRequire(import.meta.url)(
   "undici/lib/util/timers.js",
 );
@@ -125,7 +124,6 @@ it.each([
   let dispatcher: ReturnType<typeof createHttp1ProxyAgent> | undefined;
   try {
     expect(() => {
-      // JavaScript SDK callers can supply malformed constructor options.
       dispatcher = Reflect.apply(createHttp1ProxyAgent, undefined, [
         { uri: "socks5://127.0.0.1:1080", ...options },
       ]);
@@ -204,7 +202,6 @@ it("preserves TCP policy on the actual SOCKS proxy connection", async () => {
   }
 });
 
-// The dispatchers share Undici's clock, so each handshake must settle before the next row.
 it.each([
   { name: "target despite wrapper budget", stall: "target", target: 100, budget: 5_000 },
   { name: "request TLS override", stall: "target", target: 0, request: 100, budget: 5_000 },
@@ -290,7 +287,6 @@ it.each([
       }
       const outcome = undiciFetch(TARGET_URL, {
         dispatcher,
-        // Undici's explicit null/undefined timeout contract uses its 10-second default.
         signal: AbortSignal.timeout(defaultProxyTimeout ? 12_000 : 2_000),
       }).catch((error: unknown) => error);
       await Promise.race([
@@ -300,7 +296,6 @@ it.each([
         }),
       ]);
       const deadlineMs = defaultProxyTimeout ? 10_000 : 100;
-      // First initialize pending FastTimers, then expire the unchanged connector deadline.
       undiciTimers.tick(0);
       undiciTimers.tick(deadlineMs);
       expect(sawTlsHandshake).toBe(true);
@@ -469,7 +464,6 @@ it("joins an in-flight graceful close while the SOCKS response drains", () =>
     await withDispatcher(dispatcher, async () => {
       const response = await undiciFetch(`http://${TARGET_HOST}/stall`, { dispatcher });
       const first = dispatcher.close();
-      // Empty native children finish through microtasks; the SOCKS response still owns work.
       await setImmediate();
       const destroyedWhileDraining = Reflect.get(dispatcher, "destroyed");
       const second = dispatcher.close().then(

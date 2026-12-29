@@ -1,4 +1,3 @@
-/** Startup outcome coverage loaded by the post-attach startup suite. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createGatewayStartupOutcomeRecorder,

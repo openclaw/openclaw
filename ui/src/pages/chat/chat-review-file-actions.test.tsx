@@ -115,7 +115,6 @@ it.each(scenarios)(
   async (scenario) => {
     const fixture = await review(scenario);
     if (scenario.result instanceof Error) {
-      // The owner catches an RPC rejection; no permission answer is mocked.
       void fixture.file.promise.catch(() => {});
       fixture.file.reject(scenario.result);
     } else {

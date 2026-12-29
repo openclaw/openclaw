@@ -96,8 +96,6 @@ it("admits only bounded methods for a send invitation with read scope", async ()
               participationRequired: dispatch.participationRequired,
               sessionScope: dispatch.sessionScope,
             });
-            // Other own-session methods retain their handler-owned checks; they do not
-            // receive an invitation grant merely by passing the method scope router.
             allowed =
               result.error === null && result.authorization?.participationCeiling !== undefined;
             if (allowed) {
@@ -118,7 +116,6 @@ it("admits only bounded methods for a send invitation with read scope", async ()
             scopes.length > 0 &&
               access === "send" &&
               methods.indexOf(method) < 5 &&
-              // Publication is admitted only while github_publish is a default participant tool.
               (method !== "sessions.github.publish" ||
                 DEFAULT_PARTICIPATION_TOOLS.includes("github_publish")),
           );
@@ -175,13 +172,10 @@ it("admits only bounded methods for a send invitation with read scope", async ()
       });
       expect(result.error).toBeNull();
       expect(result.authorization?.participationCeiling?.tools).toEqual(invitedTools);
-      // Configuration mutation after admission cannot change the captured input ceiling.
       invitedTools.push("sessions_list");
       expect(result.authorization?.participationCeiling?.tools).not.toContain("sessions_list");
       result.authorization?.release?.();
     }
-    // The default invitation permits a separately authorized editor, not new cron rights
-    // for a read-only guest or an override of a role’s explicit tools.
     guestRole.scopes.push("operator.cron");
     client.connect.scopes = ["operator.sessions.read", "operator.cron"];
     for (const tools of [undefined, [], ["read"], ["automations"]]) {
@@ -322,7 +316,6 @@ it("uses the owner's sandbox for opted-in participation but still requires it fo
     const stock = await authorize();
     expect(stock.error?.message).toContain("requires a sandboxed session");
     stock.authorization?.release?.();
-    // Without an invitation ceiling, a read-only caller cannot use the run error as a probe.
     client.connect.scopes = ["operator.sessions.read"];
     const probe = await resolveSessionMutationAuthorizationAsync({
       client,

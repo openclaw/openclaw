@@ -29,7 +29,6 @@ function isRepetitionDominated(
       lineCount++;
     }
   }
-  // Similar prefixes in distinct records are not a loop, even when their windows repeat.
   if (lineCount >= MIN_REPEATS && counts.size > lineCount / 2) {
     return false;
   }
@@ -85,7 +84,6 @@ function isRepetitionDominated(
     windows.set(window, { count, end: start + WINDOW_CHARS });
   }
 
-  // Sample exact periods as well: a long repeated unit can have few equal 60-char windows.
   const lastStart = text.length - WINDOW_CHARS;
   const step = Math.max(1, Math.ceil(lastStart / 31));
   for (let sample = 0; sample <= 31; sample++) {
@@ -118,7 +116,6 @@ function isRepetitionDominated(
   return false;
 }
 
-/** Hermes-inspired long-output guard, scoped to one visible-text or reasoning block. */
 export class RepetitionWatch {
   private parts: string[] = [];
   private chars = 0;

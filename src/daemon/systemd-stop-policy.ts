@@ -5,7 +5,6 @@ import { execSystemctl, execSystemctlUser } from "./systemd-exec.js";
 import { resolveSystemdServiceName } from "./systemd-service-files.js";
 import { parseSystemdTimeSpanMs } from "./systemd-time-span.js";
 
-/** Read effective policy without granting permission to change it or stop the unit. */
 export async function readSystemdGatewayStopTimeout(
   state: Pick<GatewayServiceState, "env" | "systemdInstallation">,
   target?: Pick<SystemdServiceReadTarget, "scope" | "unitName">,

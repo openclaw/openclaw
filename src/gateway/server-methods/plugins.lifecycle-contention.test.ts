@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { PluginLifecycleRuntimeApply } from "../../plugins/lifecycle.js";
 import { withPluginLifecycleLease } from "../../plugins/plugin-lifecycle-lease.js";
 import {
@@ -49,7 +49,7 @@ it.each(["direct", "nested"] as const)(
             ...options,
             methodRegistry,
             signal,
-            sessionMutationCommitGuard: () => beginDrain.resolve(),
+            sessionMutationCommitGuard: () => heldGate.release(),
           });
         const request =
           invocation === "nested"
@@ -57,8 +57,7 @@ it.each(["direct", "nested"] as const)(
             : run();
         return { request, respond: options.respond };
       };
-      const held = createDeferred();
-      const beginDrain = createDeferred();
+      const heldGate = createEnteredGate();
       let current = true;
       const tracker = createGatewayActiveWorkTracker({
         params: { logReload: { warn: vi.fn(), info: vi.fn() } },
@@ -66,12 +65,11 @@ it.each(["direct", "nested"] as const)(
       });
       const reload = withPluginLifecycleLease({ env: state.env }, () =>
         runWithGatewayIndependentRootWorkAdmission(async () => {
-          held.resolve();
-          await beginDrain.promise;
+          await heldGate.hold();
           await tracker.waitForActiveWorkBeforeChannelReload(["discord"], () => current, true);
         }, "reload:config"),
       );
-      await held.promise;
+      await heldGate.entered;
       const controller = new AbortController();
       const { request, respond } = dispatch(controller.signal);
       try {
@@ -100,7 +98,7 @@ it.each(["direct", "nested"] as const)(
       } finally {
         controller.abort();
         current = false;
-        beginDrain.resolve();
+        heldGate.release();
         await Promise.allSettled([request, reload]);
         resetGatewayWorkAdmission();
       }

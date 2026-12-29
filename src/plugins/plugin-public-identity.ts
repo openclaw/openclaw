@@ -10,7 +10,6 @@ type PluginPublicIdentityInput = Pick<
   "id" | "origin" | "packageName" | "trustedOfficialInstall"
 >;
 
-/** True when a plugin identity is already public and safe to report. */
 export function isPubliclyKnownPluginId(plugin: PluginPublicIdentityInput): boolean {
   if (plugin.origin === "bundled" || plugin.trustedOfficialInstall === true) {
     return true;

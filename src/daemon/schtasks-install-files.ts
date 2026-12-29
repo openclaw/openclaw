@@ -97,7 +97,6 @@ export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scri
   let changed = false;
   let unsettled = false;
   let stoppedProcess = false;
-  // Disabling is our only allowed registration change during settlement.
   const withoutEnabled = (xml: string | null) =>
     xml === null ? null : scheduledTaskXmlPolicy(xml);
   const same = (left: string | null, right: string | null) =>
@@ -130,10 +129,6 @@ export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scri
       }
       unsettled = false;
     },
-    /**
-     * `beforeRestart` runs only once registration ownership is verified and the replacement task
-     * is stopped and its processes settled, before any file, definition or launch is restored.
-     */
     restore: async (
       files: ScheduledTaskFileRecovery,
       activated: boolean,
@@ -194,14 +189,12 @@ export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scri
         }
         receipt = setScheduledTaskXmlEnabled(original, false);
         await assertReceipt();
-        // Definition restoration preserves settlement's disabled state; policy is owned here.
         if (wasEnabled) {
           await resumeScheduledTaskAutoStartAfterUpdate(env, { beforeMutation: assertReceipt });
           receipt = setScheduledTaskXmlEnabled(original, true);
           await assertReceipt();
         }
         if (wasRunning || stoppedProcess) {
-          // Detached processes can outlive Ready/Disabled; preserve liveness and policy separately.
           const restoreDisabled = !wasEnabled;
           try {
             if (restoreDisabled) {
@@ -252,7 +245,6 @@ async function captureTaskFile(file: TaskFile): Promise<TaskFileSnapshot> {
   };
 }
 
-/** Capture every launcher before replacing any part of the runnable definition. */
 export async function publishScheduledTaskFiles(
   files: TaskFile[],
   definitionTransaction?: GatewayServiceInstallArgs["definitionTransaction"],
@@ -335,7 +327,6 @@ export async function publishScheduledTaskFiles(
     assertPublished,
     restore,
     publishStartupEntry: async (entry) => {
-      // The fallback is selected after registration fails. Keep its backup out of the Startup folder.
       const file = await captureTaskFile(entry);
       snapshots.push(file);
       await publish(file, file.contents, 0o600);

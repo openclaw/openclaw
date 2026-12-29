@@ -375,7 +375,6 @@ export function createMeetingRuntimeFacade<
           timeoutMs: refreshOptions.timeoutMs,
           url: session.url,
         });
-        // A status read can finish after leave. Its tab may now belong to a replacement.
         if (!this.canObserveBrowser(session)) {
           return;
         }
@@ -416,8 +415,6 @@ export function createMeetingRuntimeFacade<
     }
 
     async #captureTranscript(session: Session, captureOptions: { finalize?: boolean } = {}) {
-      // Recovery permits caption setup but atomically refuses a different live
-      // session owner, so stale sessions read their archived page buffer instead.
       await this.refreshCaptionHealth(session);
       const tab = session.chrome?.browserTab;
       if (!tab) {

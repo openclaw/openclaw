@@ -20,7 +20,6 @@ export function currentCodexCatalogListRequest(): CodexCatalogListRequest | unde
   return listRequest.getStore();
 }
 
-/** One foreground request owns its native read budget and source-health outcome. */
 export class CodexCatalogListRequest {
   private deadlineAt: number | undefined;
   private pages = 0;
@@ -62,12 +61,10 @@ export class CodexCatalogListRequest {
 
   async run<T>(run: () => Promise<T>): Promise<T> {
     this.assertActive();
-    // The action initializes its configured deadline before its first await.
     const pending = listRequest.run(this, run);
     const remaining =
       this.deadlineAt === undefined ? undefined : this.deadlineAt - performance.now();
     if (remaining !== undefined && remaining <= 0) {
-      // Work already started; retain its rejection handler after the caller times out.
       void pending.catch(() => {});
       throw new CodexCatalogLoadingError();
     }

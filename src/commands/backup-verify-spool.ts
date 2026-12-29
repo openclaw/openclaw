@@ -71,7 +71,6 @@ export async function assertSnapshotExtractionBudget(params: {
     diskSpace &&
     remainingBytes + DATABASE_SNAPSHOT_FREE_SPACE_RESERVE_BYTES > diskSpace.availableBytes
   ) {
-    // Speculative files must not crowd out the artifacts this pass actually needs.
     await params.spool.discardExcept(params.entries);
     diskSpace = tryReadDiskSpace(params.tempRoot);
   }
@@ -156,7 +155,6 @@ export async function prepareDatabaseArtifacts(
   return tempDir;
 }
 
-/** Retain possible databases until a trailing manifest and legacy registry establish ownership. */
 export class BackupArchiveSpool {
   constructor(private readonly onProgress?: ReportBackupProgress) {}
 
@@ -169,8 +167,6 @@ export class BackupArchiveSpool {
   readonly tempRoot = os.tmpdir();
 
   private async root(): Promise<string> {
-    // Keep the lifetime token until verification settles; maintenance can then
-    // reclaim a crashed verifier without deleting a concurrent verifier's payload.
     const pending = (this.scratch ??= createBackupScratchDirectory(this.tempRoot));
     try {
       return (await pending).directory;
@@ -203,8 +199,6 @@ export class BackupArchiveSpool {
       try {
         if (!output) {
           const available = tryReadDiskSpace(this.tempRoot)?.availableBytes;
-          // Opaque SQLite files are legal payload. If speculation cannot fit,
-          // selected artifacts use the existing bounded extraction path.
           if (
             declaredSize > MAX_DATABASE_SNAPSHOT_EXTRACT_BYTES ||
             (available !== undefined &&
@@ -225,7 +219,6 @@ export class BackupArchiveSpool {
           bytes: this.capturedBytes,
         });
       } catch {
-        // Required artifacts still surface storage failures through extraction.
         await abandon();
       }
     };
@@ -274,7 +267,6 @@ export class BackupArchiveSpool {
       }
       const destination = path.join(directory, ...entry.normalized.split("/"));
       await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
-      // Move instead of linking: PostgreSQL artifact admission requires nlink=1.
       await fs.rename(source, destination);
       this.files.delete(entry.normalized);
       this.materialized.set(entry.normalized, destination);
@@ -341,15 +333,11 @@ export async function listBackupArchiveEntries(
     file: archivePath,
     maxDecompressionRatio: BACKUP_MAX_DECOMPRESSION_RATIO,
     onwarn: (code, message) => {
-      // tar skips invalid headers; a readable remainder is not a complete backup.
       if (code === "TAR_BAD_ARCHIVE" || code === "TAR_ENTRY_INVALID") {
         invalidReason ??= formatErrorMessage(message);
       }
     },
     async onEntry(entry) {
-      // tar 8 reads an entry body once, before the next entry, so consume it here.
-      // Disk writes still apply backpressure to the archive reader.
-      // Duplicate manifests are still rejected after the complete inventory drains.
       if (pathError) {
         return;
       }

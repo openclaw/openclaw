@@ -5,8 +5,6 @@ import { describeStoppedRunToolResult } from "../../run-termination.js";
 import { log } from "../logger.js";
 import type { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
 
-// Invalid overrides retain the normal/test defaults; partial numeric parsing
-// must not silently widen cleanup waits.
 export const EMBEDDED_ABORT_SETTLE_TIMEOUT_MS =
   parseStrictPositiveInteger(process.env.OPENCLAW_EMBEDDED_ABORT_SETTLE_TIMEOUT_MS) ??
   (isFastTestRuntimeEnv() ? 250 : 2_000);
@@ -35,10 +33,6 @@ export async function waitForEmbeddedAbortSettle(params: {
   });
 }
 
-/**
- * Tears down per-attempt resources after the transcript lifecycle has drained:
- * remove guards, settle aborted prompts, join cleanup writes, then dispose runtimes.
- */
 export async function cleanupEmbeddedAttemptResources(params: {
   removeToolResultContextGuard?: () => void;
   flushPendingToolResultsAfterIdle: typeof flushPendingToolResultsAfterIdle;

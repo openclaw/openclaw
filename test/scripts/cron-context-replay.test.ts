@@ -10,7 +10,6 @@ import { decodeGatewayOperatorRecoverySource } from "../../src/gateway/operator-
 vi.mock("../../src/cron/isolated-agent/model-selection.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../src/cron/isolated-agent/model-selection.js")>();
-  // The published catalog owner needs a running Gateway; selection itself stays real.
   return {
     ...actual,
     resolveCronModelSelectionOwner: async (params: { cfg: OpenClawConfig; agentId: string }) => ({
@@ -214,17 +213,20 @@ describe("cron context replay fixtures", () => {
     expect(JSON.stringify(fixture)).not.toMatch(/private/);
   });
 
-  it("keeps a missing worktree", () => {
+  it("keeps a worktree binding without pausing the job", () => {
     const fixture = parentFixture({
       ...liveRow,
       cwd: "/private/worktree",
-      worktree: { path: "/private/worktree", exists: false },
+      worktree: { path: "/private/worktree" },
     });
 
     expect(fixture.parentRow).toMatchObject({
       cwd: "/work/parent/worktree",
-      worktree: { path: "/work/parent/worktree", exists: false },
+      worktree: { path: "/work/parent/worktree" },
     });
-    expect(replayScheduledContextFixture(fixture).status).toBe("pause");
+    expect(replayScheduledContextFixture(fixture)).toMatchObject({
+      status: "ready",
+      principal: "parent",
+    });
   });
 });

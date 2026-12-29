@@ -73,22 +73,15 @@ type SandboxRuntimeIsolation =
       workspaceAccess: SandboxWorkspaceAccess;
     };
 
-/**
- * A run's sandbox requirement, fixed from its own admitted session row. A peer or
- * synthetic classification key without a row cannot drop it.
- */
 export type SandboxExecutionGrant = Extract<SandboxRuntimeIsolation, { sandboxRequired: true }>;
 
 export type SandboxRuntimeStatusParams = {
   cfg?: OpenClawConfig;
   sessionKey?: string;
   agentId?: string;
-  /** Independent execution identity used for sandbox mode and policy classification. */
   classificationSessionKey?: string;
   classificationAgentId?: string;
-  /** Trusted canonical candidate for the classification identity; null means no stored entry. */
   preparedSessionEntry?: Pick<SessionEntry, "sandbox" | "sandboxMode" | "createdActor"> | null;
-  /** The run session's required sandbox, prepared from that session's own row. */
   grant?: SandboxExecutionGrant;
 };
 
@@ -98,7 +91,6 @@ const legacySandboxReader = new AsyncLocalStorage<
   (scope: SandboxSessionRead) => SandboxSessionEntry | undefined
 >();
 
-/** Only deprecated synchronous SDK entry points install the compatibility reader. */
 export function withLegacySandboxRuntimeStatusReader<T>(
   reader: (scope: SandboxSessionRead) => SandboxSessionEntry | undefined,
   read: () => T,
@@ -110,7 +102,6 @@ export function resolveSandboxRuntimeStatus(params: SandboxRuntimeStatusParams) 
   return resolveSandboxRuntimeStatusForClassification(params);
 }
 
-/** Classify an already selected session without reading storage. */
 export function resolvePreparedSandboxRuntimeStatus(
   params: SandboxRuntimeStatusParams & { preparedSessionEntry: SandboxSessionEntry | null },
 ) {
@@ -128,7 +119,6 @@ function sandboxGrantOf(status: SandboxRuntimeIsolation): SandboxExecutionGrant 
     : undefined;
 }
 
-/** Build the grant from the run session's own admitted row; undefined when it requires no sandbox. */
 export function resolveSessionSandboxGrant(params: {
   cfg?: OpenClawConfig;
   agentId?: string;
@@ -145,7 +135,6 @@ export function resolveSessionSandboxGrant(params: {
   );
 }
 
-/** Projection owns this row; workspace classification does not need a tool policy. */
 export function isOwnedSessionSandboxed(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -173,7 +162,6 @@ export function resolveSandboxRuntimeStatusAsync(params: SandboxRuntimeStatusPar
   );
 }
 
-/** The run session's own required sandbox, kept when a peer or synthetic key classifies its mode. */
 export async function resolveRunSessionSandboxGrant(
   request: Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">,
   source: { env: NodeJS.ProcessEnv; cwd: string; assertCurrent: () => void },
@@ -192,7 +180,6 @@ export async function resolveRunSessionSandboxGrant(
       );
 }
 
-/** Keep the classification read's captured owner alive through one asynchronous policy preparation. */
 export async function withSandboxRuntimeStatusInWorker<T>(
   request: Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">,
   source: {
@@ -202,7 +189,6 @@ export async function withSandboxRuntimeStatusInWorker<T>(
     readSource?: CapturedSessionEntryReadSource;
     assertEntryCurrent?: (entry: SessionEntry | undefined) => void;
     reader?: SessionEntryCohortReader;
-    /** Select a full-entry consumer for the admitted reader's final synchronous phase. */
     prepareEntryConsumer?: (result: T) => ((entry: SessionEntry | undefined) => void) | undefined;
   },
   consume: (runtime: ReturnType<typeof resolveSandboxRuntimeStatus>) => Promise<T>,
@@ -278,7 +264,6 @@ export async function withSandboxRuntimeStatusInWorker<T>(
       { ...params, preparedSessionEntry: currentEntry ?? null },
       classification,
     );
-    // Policy preparation can await approval; apply its result only under the current policy.
     if (!isDeepStrictEqual(current, sandbox)) {
       throw new SessionEntryChangedDuringReadError();
     }
@@ -315,8 +300,6 @@ export async function withSandboxRuntimeStatusInWorker<T>(
     reader.assertCurrent();
     const result = await consume(sandbox);
     const consumeEntry = source.prepareEntryConsumer?.(result);
-    // Preparation may await approvals or skills. Publish its result only under
-    // a new phase's witness, with the same policy predicates it prepared against.
     return withClassification((current, entry) => {
       if (!isDeepStrictEqual(current, sandbox)) {
         throw new SessionEntryChangedDuringReadError();
@@ -333,7 +316,6 @@ export async function withSandboxRuntimeStatusInWorker<T>(
       return prepare(read.value);
     });
   }
-  // Exact reads validate selected foreign row bytes without requiring a listing's writer proof.
   return withSessionEntriesFromStoreInWorker(
     {
       ...scope,
@@ -359,7 +341,6 @@ export async function withSandboxRuntimeStatusInWorker<T>(
   );
 }
 
-/** Read the run and policy rows for one collect decision after all its stores are admitted. */
 export function readSandboxRuntimeStatusesForDelivery(
   requests: readonly Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">[],
   env: NodeJS.ProcessEnv,
@@ -448,13 +429,11 @@ export function readSandboxRuntimeStatusesForDelivery(
           status.sandboxRequired,
           status.sandboxed
             ? [
-                // A managed projection honors configured access; a required grant can cap the ordinary mount.
                 classification.sandboxCfg.workspaceAccess,
                 status.workspaceAccess,
                 toolPolicy.allow.toSorted(),
                 toolPolicy.deny.toSorted(),
                 toolPolicy[SANDBOX_DEFAULT_TOOL_ALLOW] === toolPolicy.allow,
-                // A worker may relax a default deny for a contained tool, never an explicit deny.
                 toolPolicy.sources.deny.source === "default",
               ]
             : null,
@@ -473,14 +452,12 @@ export function readSandboxRuntimeStatusesForDelivery(
 
 export type PersistedSandboxSession = { sessionKey: string; entry: SandboxSessionEntry };
 
-/** Classifies durable canonical keys without admitting the same store once per session. */
 export async function resolveSandboxRuntimeStatusesForPersistedSessions(
   requests: readonly {
     cfg: OpenClawConfig;
     agentId: string;
     sessionKeys: readonly string[];
     env: NodeJS.ProcessEnv;
-    /** Upgrade discovery already inspected these policy fields in the source schema. */
     entries?: readonly PersistedSandboxSession[];
   }[],
 ) {
@@ -507,7 +484,6 @@ export async function resolveSandboxRuntimeStatusesForPersistedSessions(
   return requests.map((params, index) => {
     const entries = expectDefined(results[index], "sandbox session read result");
     const byKey = new Map(entries.map(({ sessionKey, entry }) => [sessionKey, entry]));
-    // Retained or removed entries still need the configured mode classification.
     return params.sessionKeys.map((sessionKey) => {
       const classification = resolveSandboxClassification({ ...params, sessionKey });
       return resolveSandboxRuntimeStatusForClassification(
@@ -534,7 +510,6 @@ function resolveSandboxClassification(params: SandboxRuntimeStatusParams) {
     sessionKey: classificationSessionKey,
     config: params.cfg,
     agentId: params.classificationAgentId,
-    // Reuse the owner only for this session; independent targets still need their own identity.
     fallbackAgentId: classificationSessionKey === sessionKey ? agentId : undefined,
   });
   return resolveOwnedSandboxClassification({
@@ -625,8 +600,6 @@ function resolveSandboxRuntimeStatusForClassification(
           { assertCurrent() {}, authorize() {} },
         )
       : undefined;
-  // Memory policy comes from the selected owner, including acknowledged absence.
-  // Creation owns this immutable requirement; current callers and agent mode cannot relax it.
   const session = privateSource
     ? {
         existing: readCapturedSessionActorEntry(privateSource, comparableSessionKey),
@@ -733,7 +706,6 @@ export function formatSandboxToolPolicyBlockedMessage(params: {
     ? runtime.toolPolicy.sources.deny
     : runtime.toolPolicy.sources.allow;
   if (params.audit === true) {
-    // Audit only on actual enforcement paths; explain/status calls can format without side effects.
     auditSandboxToolPolicyBlock({
       toolName: tool,
       ruleType: blockedByDeny ? "deny" : "allow",

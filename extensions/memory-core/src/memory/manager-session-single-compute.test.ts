@@ -3,7 +3,6 @@ import { resolveOpenClawAgentSqlitePath } from "openclaw/plugin-sdk/sqlite-runti
 import { expect, it, vi } from "vitest";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
 
-// A two-CPU host leaves one shared compute permit for the export and index workers together.
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   const availableParallelism = () => 2;
@@ -18,7 +17,6 @@ it("indexes a multi-page session export through the real producer under one comp
     Symbol.for("openclaw.workerComputeCapacity")
   ];
   expect(capacity?.getSnapshot().limit).toBe(1);
-  // Each message exceeds half an export page, so the transcript spans several pages.
   const body = (label: string) =>
     Array.from({ length: 30_000 }, (_, index) => `${label}${index}`).join(" ");
   await fixture.seedSessionTranscript({

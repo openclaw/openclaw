@@ -84,10 +84,8 @@ function countBacktickRun(text: string, index: number): number {
 }
 
 function findInlineBacktickRun(text: string, startIndex: number, runLength: number): number | null {
-  // Inline spans can cross soft line breaks; fence-sized runs use the block scanner below.
   const newlineIndex = runLength >= 3 ? text.indexOf("\n", startIndex) : -1;
   const lineEnd = newlineIndex === -1 ? text.length : newlineIndex;
-  // A longer backtick run is literal code, not a matching inline delimiter.
   const close = new RegExp("(?<!`)`{" + runLength + "}(?!`)").exec(text.slice(startIndex, lineEnd));
   return close ? startIndex + close.index + runLength : null;
 }
@@ -153,7 +151,6 @@ export function rewriteDiscordKnownMentions(
   return rewritten;
 }
 
-/** Whether text carries an `@everyone`/`@here` broadcast mention. */
 export function discordTextHasBroadcastMention(text: string): boolean {
   return DISCORD_BROADCAST_MENTION_PATTERN.test(text);
 }

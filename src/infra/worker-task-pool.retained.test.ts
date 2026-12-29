@@ -170,7 +170,6 @@ it.each(["runTask", "startTask"] as const)(
       const closed = once(control.port1, "message");
       control.port1.postMessage("close task channel");
       await closed;
-      // The separate control ACK does not join native task-port closure.
       warm.service();
       observationTimeout = setTimeout(() => {
         controller.abort(new Error("Task channel closure was not observed"));
@@ -242,7 +241,6 @@ it("rejects task-channel loss after retirement without waiting for pending prepa
       );
     control.port1.postMessage("close task channel");
     expect(await execution.promise).toEqual({ retired: true });
-    // Let the caller's rejection reaction run after the native execution receipt.
     await Promise.resolve();
     expect(outcome).toMatchObject({
       code: "unavailable",

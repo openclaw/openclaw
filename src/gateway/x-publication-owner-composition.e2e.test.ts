@@ -1,5 +1,3 @@
-// Real X ingress -> reply admission -> visible spawn -> SQLite -> anonymous HTTP.
-// Only X HTTPS and the model runtime are synthetic; this is not live deployment proof.
 import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -101,7 +99,6 @@ const userToken = "synthetic-x-composition-user-token";
 const deniedWorkSessionReply =
   "[[x_failure]] Work session creation was denied; no public work session was created.";
 
-// Fail closed: never delegate to fetch, credentials, or the network.
 async function xResponse(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const current = expectDefined(networkCase, "active synthetic X transport");
   const url = new URL(input instanceof Request ? input.url : input);
@@ -150,8 +147,6 @@ async function xResponse(input: RequestInfo | URL, init?: RequestInit): Promise<
   throw new Error("Unexpected X request: " + init?.method + " " + url.pathname);
 }
 
-// The Vitest project aliases SDK imports to these source modules. Mock the
-// source boundary, not require.resolve's built package path (a distinct module).
 vi.mock("../plugin-sdk/ssrf-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugin-sdk/ssrf-runtime.js")>()),
   fetchWithSsrFGuard: async (params: Parameters<typeof ssrfRuntime.fetchWithSsrFGuard>[0]) => ({
@@ -163,8 +158,6 @@ vi.mock("../plugin-sdk/ssrf-runtime.js", async (importOriginal) => ({
     release: async () => {},
   }),
 }));
-// Observe the real delivery promise: retryable failures settle in the durable queue,
-// not the monitor logger. Do not replace admission, delivery, or its result.
 vi.mock("../plugin-sdk/channel-outbound.js", async (importOriginal) => {
   const original = await importOriginal<typeof channelOutbound>();
   const create: typeof original.createChannelIngressMonitor = (options) =>
@@ -214,7 +207,6 @@ function post(id: string, root: string, author: string, text: string): Post {
 
 function observedDeferred<T>() {
   const deferred = Promise.withResolvers<T>();
-  // Observe immediately; awaiting the original promise still surfaces its rejection.
   void deferred.promise.catch(() => {});
   return deferred;
 }
@@ -313,7 +305,6 @@ describe("X publication production-owner composition", () => {
     gateway.resolveGatewayContext = () => gateway;
     const sdkResources = new LegacyPluginSdkResourceHost();
     bindLegacyPluginSdkResourceHost(gateway.resolveGatewayContext, sdkResources);
-    // Registry completion must observe the real child, not the direct fixture's empty wait result.
     gateway.lifecycleRuntime = createMockGatewayLifecycleRuntime();
     vi.mocked(gateway.lifecycleRuntime.waitForAgent).mockImplementation(
       async (params) => (await prepareAgentWaitForTurn(gateway, params).wait()).result,
@@ -341,8 +332,6 @@ describe("X publication production-owner composition", () => {
     setTestPluginRegistry(builder.registry);
     const instance = expectDefined(getPluginInstance(record), "registered X instance");
     instance.run(() => setXRuntime(api.runtime));
-    // Agent-core starts tools while consuming the provider's stream, inside that
-    // provider plugin's invocation. Host tools must not borrow its runtime slots.
     const providerRecord = createPluginRecord({ id: "proof-provider", origin: "bundled" });
     builder.createApi(providerRecord, { config: cfg(), registrationMode: "full" });
     builder.registry.plugins.push(providerRecord);
@@ -363,7 +352,6 @@ describe("X publication production-owner composition", () => {
       builder.registry.channels.find((entry) => entry.pluginId === "x"),
       "registered X channel",
     );
-    // Standard Gateway fixture defaults to a no-op reply; explicitly restore the owner.
     gatewayReplyMock.mockImplementation(getReplyFromConfig);
     await prepareGatewayReplyRuntimeForTest({ config: cfg() });
 
@@ -381,7 +369,6 @@ describe("X publication production-owner composition", () => {
         if (!signal.aborted) {
           throw error;
         }
-        // Cleanup shares the abort signal; retain the first interrupted operation.
         interruptedWait ??= new Error(`X publication ${activeCase}: waiting for ${description}`, {
           cause: error,
         });
@@ -396,8 +383,6 @@ describe("X publication production-owner composition", () => {
     const catalog = gateway.loadGatewayModelCatalogSnapshot;
     gateway.loadGatewayModelCatalogSnapshot = async (request) => {
       const snapshot = await catalog(request);
-      // Awaited creation dependency, after visible spawn captured its live
-      // ingress capability and before the creation owner can commit any row.
       if (
         creating &&
         !revokedInCatalogWait.has(activeCase) &&
@@ -419,8 +404,6 @@ describe("X publication production-owner composition", () => {
       }
       if (creating && activeCase === "owner-retired" && !revokedInCatalogWait.has(activeCase)) {
         revokedInCatalogWait.add(activeCase);
-        // The Gateway fixture adopts this record into its retained registry.
-        // Retire that current owner, not the builder registry it no longer owns.
         const ownerRegistry = getPluginRecordRegistry(builder.registry, record);
         expect(isPluginRecordActive(ownerRegistry, record), activeCase).toBe(true);
         markPluginRegistryRetired(ownerRegistry);
@@ -460,7 +443,6 @@ describe("X publication production-owner composition", () => {
       "delegation-revoked": { error: expect.stringContaining("authorization changed") },
       revoked: { error: expect.stringContaining("publication policy changed") },
       "author-revoked": { error: expect.stringContaining("X allowlist changed") },
-      // Either owner guard can surface retirement; both must prevent child creation.
       "owner-retired": {
         error: expect.stringMatching(
           /^Error: (Gateway instance unavailable for sessions\.create|Public ingress owner is no longer current\.)$/,
@@ -514,8 +496,6 @@ describe("X publication production-owner composition", () => {
         }),
         "admitted model execution scope",
       );
-      // The deterministic model replaces the runner, including its admitted caller
-      // boundary. Child tools must not borrow the intake turn’s completed receipt.
       return withGatewayToolCallerIdentity(modelCaller, async () => {
         if (
           params.userTurnTranscriptRecorder &&
@@ -544,7 +524,6 @@ describe("X publication production-owner composition", () => {
           );
           try {
             const result = await withGatewayToolCallerIdentity(caller, async () => {
-              // Production assembly derives restrictions from the monitor context.
               const tools = await createTools();
               for (const name of ["exec", "write", "edit"]) {
                 expect(
@@ -659,7 +638,6 @@ describe("X publication production-owner composition", () => {
     const channel = api.runtime.channel;
     const originalDispatch = channel.inbound.dispatch;
     let dispatched = observedDeferred<void>();
-    // Pass-through observation only: no replacement result or ingress capability.
     channel.inbound.dispatch = async (...args) => {
       try {
         if (
@@ -667,8 +645,6 @@ describe("X publication production-owner composition", () => {
           activeCase === "author-revoked" ||
           activeCase === "owner-retired"
         ) {
-          // The monitor has already captured publication intent and built its
-          // host-bound context. Mutate real SQLite policy before run admission.
           const snapshot = await allowlist.readSnapshot("default");
           expect(snapshot.allowFrom).toContain("10");
           await allowlist.put("default", allowlistEntry("40"));
@@ -699,8 +675,6 @@ describe("X publication production-owner composition", () => {
           await allowlist.put("default", allowlistEntry("10"));
           const restored = structuredClone(cfg());
           restored.agents!.entries!.main!.subagents!.delegateToolsTo = ["coder"];
-          // The public grant deliberately retires on any config change. Use a
-          // private handoff to prove delegation itself rejects the deferred commit.
           restored.channels!.x!.autoPublishWorkSessions = kind !== "delegation-revoked";
           setRuntimeConfigSnapshot(restored);
         }
@@ -758,8 +732,6 @@ describe("X publication production-owner composition", () => {
               if (!creationRequests.some((request) => request.kind === kind)) {
                 throw error;
               }
-              // Author removal forbids final delivery. Registry retirement may
-              // instead reject the monitor's last plugin-runtime callback.
               if (kind !== "author-revoked" && kind !== "owner-retired") {
                 throw error;
               }
@@ -788,7 +760,6 @@ describe("X publication production-owner composition", () => {
                 if (kind !== "owner-retired" || !revokedInCatalogWait.has(kind)) {
                   throw error;
                 }
-                // Retirement can reject the monitor's last plugin-runtime callback.
                 expect(String(error)).toContain("reloaded or disabled");
               }),
             );
@@ -796,7 +767,6 @@ describe("X publication production-owner composition", () => {
             await waitFor("scheduler shutdown", Promise.resolve(scheduling.close()));
           }
         }
-        // Check the durable effect before delivery, so a reply failure cannot hide a grant.
         expect(
           rows(),
           JSON.stringify({
@@ -813,7 +783,6 @@ describe("X publication production-owner composition", () => {
           rows().filter(({ entry }) => entry.parentSessionKey === "agent:main:x:group:" + rootId),
           kind,
         ).toHaveLength(kind === "allowed" ? 1 : 0);
-        // Only a declared success reaches X; denied work-session replies are withheld.
         const outcome = outcomes.get(kind);
         const succeeded =
           publications.has(kind) &&
@@ -822,7 +791,6 @@ describe("X publication production-owner composition", () => {
         if (!succeeded) {
           expect(networkCase.replies, kind).toEqual([]);
         } else if (kind !== "owner-retired") {
-          // Retirement may still reject delivery of an admitted success.
           expect(networkCase.replies, kind).toHaveLength(1);
         }
         const publicReads = networkCase.reads.filter((request) => request.appOnly);
@@ -860,7 +828,6 @@ describe("X publication production-owner composition", () => {
             "committed child publication",
           );
           expect(publication.sessionId).toBe(entry.sessionId);
-          // The append checkpoint precedes the run's final session metadata writes.
           const childReleased = captureSessionControllerSettlement({
             scope: childStore,
             identities: [key, entry.sessionId],

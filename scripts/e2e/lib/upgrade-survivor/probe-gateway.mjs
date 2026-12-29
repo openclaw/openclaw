@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Probes gateway state for upgrade-survivor E2E scenarios.
 import { readBoundedResponseText } from "../../../lib/bounded-response.mjs";
 import { writeJson } from "../fixtures/common.mjs";
 

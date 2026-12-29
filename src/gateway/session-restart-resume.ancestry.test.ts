@@ -9,8 +9,6 @@ import {
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { buildRequesterSettleWakeIdentity } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
 import { captureRequesterContinuationCaller } from "../agents/subagents/requester-cron-authority.js";
-import { prepareSessionEventInput } from "../auto-reply/reply/session-event-context.js";
-import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
@@ -24,14 +22,17 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "./chat-abort.js";
 import { decideChannelOwnerPrincipal } from "./operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
-import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
-import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
 } from "./session-restart-resume.js";
+import {
+  pendingYieldWake,
+  persistYieldedRun,
+  spyOnResumeSources,
+} from "./session-restart-resume.lifecycle.test-support.js";
 
 const restartConfig = (): OpenClawConfig => ({
   agents: { entries: { main: {} } },
@@ -85,23 +86,7 @@ it.each([
         activeWriterRunId: laterRunId,
         updatedAt: 100,
       });
-      for (const event of [
-        { ts: 100, data: { phase: "start", startedAt: 100 } },
-        {
-          ts: 120,
-          data: {
-            phase: "end",
-            yielded: true,
-            livenessState: "paused",
-            stopReason: "end_turn",
-          },
-        },
-      ]) {
-        await persistGatewaySessionLifecycleEvent({
-          sessionKey: root.sessionKey,
-          event: { ...event, runId: laterRunId, sessionId: root.sessionId },
-        });
-      }
+      await persistYieldedRun(root, laterRunId);
       if (custody === "saved") {
         replaceSessionEntrySync(root, {
           ...loadExactSessionEntry(root)!.entry,
@@ -132,13 +117,7 @@ it.each([
         completionRequesterSessionId: root.sessionId,
         completionRequesterLifecycleRevision: lifecycleRevision,
         expectsCompletionMessage: true,
-        requesterSettleWake: {
-          status: "pending",
-          attemptCount: 0,
-          requesterYieldBatch: true,
-          requesterRunId: laterRunId,
-          batchRunIds: [childRunId],
-        },
+        requesterSettleWake: pendingYieldWake(laterRunId, childRunId),
       });
       subagentRuns.set(childRunId, child);
       const claim = claimAgentRunContext(
@@ -146,26 +125,7 @@ it.each([
         { agentId: "main", sessionKey: childSessionKey, sessionId: childSessionId },
         { trackOwner: true, ownsContext: true },
       );
-      const resumedSources: Array<QueuedOperatorRecoverySource | undefined> = [];
-      const resume = vi
-        .spyOn(sessionEvents, "enqueueSessionEventForHost")
-        .mockImplementation((text, options) => {
-          resumedSources.push(
-            captureQueuedOperatorRecoverySource(
-              prepareSessionEventInput(text, options).operatorAuthority,
-            ),
-          );
-          return {
-            accepted: Promise.resolve({ ok: true }),
-            id: "adopted-root-resume",
-            settled: Promise.resolve({
-              status: "completed",
-              executionStarted: true,
-              delivered: false,
-            }),
-            cancel: () => false,
-          };
-        });
+      const { resume, resumedSources } = spyOnResumeSources("adopted-root-resume");
       try {
         if (
           custody === "live-before-backend" ||
@@ -228,8 +188,6 @@ it.each([
                 "yielded requester entry",
               );
               expect(initialEntry.endedAt).toBe(120);
-              // The agent-command preparation writer clears terminal display fields before
-              // its backend starts; the preceding yielded lifecycle still owns the row.
               const prepared = await persistAgentSession({
                 ...root,
                 storePath: resolveDefaultSessionStorePath(root.agentId),
@@ -275,7 +233,6 @@ it.each([
         );
         expect(subagentRuns.get(childRunId)?.requesterOperatorSource).toEqual(originalSource);
         releaseAgentRunContext(childRunId, claim);
-        // Once completion custody ends, the current yield needs ordinary root reconciliation.
         subagentRuns.retireCompletionAuthority(child);
         const warn = vi.fn();
         await resumeMarkedSessions({
@@ -346,29 +303,9 @@ it.each(["nested-hidden", "direct-visible"] as const)(
         { agentId: "main", sessionKey: worker, sessionId: worker },
         { trackOwner: true, ownsContext: true },
       );
-      const resumedSources: Array<QueuedOperatorRecoverySource | undefined> = [];
-      const resume = vi
-        .spyOn(sessionEvents, "enqueueSessionEventForHost")
-        .mockImplementation((text, options) => {
-          resumedSources.push(
-            captureQueuedOperatorRecoverySource(
-              prepareSessionEventInput(text, options).operatorAuthority,
-            ),
-          );
-          return {
-            accepted: Promise.resolve({ ok: true }),
-            id: "ancestry-resume",
-            settled: Promise.resolve({
-              status: "completed",
-              executionStarted: true,
-              delivered: false,
-            }),
-            cancel: () => false,
-          };
-        });
+      const { resume, resumedSources } = spyOnResumeSources("ancestry-resume");
       try {
         await persistRunningSessionsForRestart({ cfg });
-        // The running worker keeps its own marker; finished ancestors are not marked.
         expect(loadExactSessionEntry(root)?.entry.resumeAfterRestart).toBeUndefined();
         for (const sessionKey of children) {
           const marker = loadExactSessionEntry({ agentId: "main", sessionKey })?.entry
@@ -384,8 +321,6 @@ it.each(["nested-hidden", "direct-visible"] as const)(
           subagentRuns.delete(sessionKey);
         }
         if (kind === "nested-hidden") {
-          // This fixture has no host broker for a hidden child's session target; the real-Gateway
-          // restart e2e (`nested`) resumes a hidden leaf end to end.
           return;
         }
         await resumeMarkedSessions({
@@ -393,7 +328,6 @@ it.each(["nested-hidden", "direct-visible"] as const)(
           signal: new AbortController().signal,
           log: { warn() {} },
         });
-        expect(resume).toHaveBeenCalledTimes(1);
         expect(resumedSources).toEqual([leafSource]);
         expect(resume.mock.calls.map(([, options]) => options.sessionKey)).toEqual([worker]);
         expect(
@@ -464,7 +398,6 @@ it.each(["delegated", "ordinary"] as const)(
       });
       try {
         const controllerInput = expectDefined(rpc.entry, "registered chat").input;
-        // Admit the other store first: neither its route nor its marker may absorb this chat.
         await withSessionTurn(other, () =>
           withSessionTurn({ ...chat, controllerInput }, () =>
             persistRunningSessionsForRestart({ cfg }),

@@ -81,8 +81,6 @@ export function validateStableCarry({
     });
   const baseline = git(["rev-parse", "--verify", "refs/tags/" + previous + "^{commit}"]).trim();
   if (fetchHistory) {
-    // Pin both ends before fetching; an npm selector tag must not be re-read
-    // between the initial evidence check and the patch comparison.
     const candidate = git([
       "rev-parse",
       "--verify",
@@ -167,7 +165,6 @@ export function validateStableCarry({
         (number && numbers.has(number)) ||
         cherryPickOrigins(entry.body).some((origin) => origins.has(origin)) ||
         canonicalMainCommitMatches(entry, targets).length;
-      // A later edit can restore the entire pre-fix tree without a Git revert trailer.
       if (matched && git(["diff", "--name-only", entry.hash + "^", targetSha, "--", ...paths])) {
         continue;
       }
@@ -177,7 +174,6 @@ export function validateStableCarry({
       if (!original || applies(original, true)) {
         continue;
       }
-      // A later fix may have replaced the original hunk on both lines. Compare what actually shipped.
       const shipped = diff(baseline);
       if (!shipped || (shipped !== original && applies(shipped, true))) {
         continue;

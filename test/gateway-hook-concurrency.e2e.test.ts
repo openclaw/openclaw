@@ -1,4 +1,3 @@
-// E2E: hook dispatch and cron complete inside the shared capacity budget.
 import type { ServerResponse } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -50,8 +49,6 @@ async function startScenario(name: string) {
 }
 
 afterEach(async () => {
-  // Join held HTTP work before stopping its Gateway; an assertion failure must
-  // not strand requests that reject later during teardown.
   modelServers.forEach((server) => server.releaseAll());
   await Promise.allSettled(pendingHookRequests.splice(0));
   await Promise.allSettled(instances.splice(0).map((instance) => instance.cleanup()));
@@ -124,8 +121,6 @@ describe("Gateway hook concurrency", () => {
       expect(modelServer.peak(), instance.logs()).toBeLessThanOrEqual(HOOK_BUDGET);
       expect(modelServer.requestCount(), instance.logs()).toBeLessThanOrEqual(HOOK_BUDGET + 1);
 
-      // Completing the admitted work frees shared capacity. A fresh request
-      // must then cross the same real Gateway admission fence.
       const requestCountBeforeRelease = modelServer.requestCount();
       modelServer.releaseAll();
       await expect(Promise.all(requests)).resolves.toHaveLength(HOOK_BUDGET + 1);
@@ -137,8 +132,6 @@ describe("Gateway hook concurrency", () => {
       );
       await vi.waitFor(() => expect(modelServer.active()).toBe(0), WAIT_OPTS);
 
-      // Hooks keep their own cap when cron's shared budget grows. Cron must use
-      // spare group capacity while a later hook still waits for a hook slot.
       modelServer.hold();
       const fairnessRequestStart = modelServer.requestCount();
       const fairnessHooks = Array.from({ length: HOOK_BUDGET }, (_, offset) =>
@@ -176,8 +169,6 @@ describe("Gateway hook concurrency", () => {
         runId: expect.any(String),
       });
 
-      // The outer acknowledgment is not admission: observe the real model call
-      // and lane ownership before checking that the ninth hook remains queued.
       const cronProviderRequest = fairnessRequestStart + HOOK_BUDGET;
       await vi.waitFor(
         () => expect(modelServer.requestCount()).toBe(cronProviderRequest + 1),

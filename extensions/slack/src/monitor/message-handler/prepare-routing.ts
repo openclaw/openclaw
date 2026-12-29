@@ -59,9 +59,6 @@ export async function resolveSlackRoutingContext(params: {
   const threadContext = resolveSlackThreadContext({ message, replyToMode, isDirectMessage });
   const threadTs = threadContext.incomingThreadTs;
   const isThreadReply = threadContext.isThreadReply;
-  // Keep ordinary top-level room messages on the per-channel session for
-  // continuity, but preserve Slack thread identity when the event already has
-  // one or when an actionable app mention will seed a reply thread.
   const seedCandidateThreadId = threadContext.incomingThreadTs ?? threadContext.messageTs;
   const seededRoomThreadId =
     !isThreadReply &&
@@ -73,11 +70,6 @@ export async function resolveSlackRoutingContext(params: {
       : undefined;
   const roomThreadId = isThreadReply && threadTs ? threadTs : undefined;
   const directAgentThreadId = assistantThreadTs ?? agentViewThreadTs;
-  // DM threads are a UI affordance, not a session boundary. Route all DM
-  // messages, including thread replies, to the user's main DM session so
-  // the agent sees them as part of the existing conversation. Slack Assistant
-  // View and Agent View threads are the exception: each visible root is its
-  // own conversation.
   const routedThreadId = isDirectMessage
     ? directAgentThreadId
     : (roomThreadId ?? seededRoomThreadId);
@@ -186,7 +178,6 @@ export async function resolveSlackSessionEventRoutingContext(
         source: "recorded",
       };
     }
-    // First-mode roots publish in a native thread with an unthreaded ingress address.
     const live = getSlackSessionRuns(ctx, liveAddress).at(-1);
     if (live) {
       return { route: live.route, source: "live", isActive: live.isActive };
@@ -230,7 +221,6 @@ export async function resolveSlackSessionEventRoutingContext(
   };
   const ownerThreadAddress = { ...ownerAddress, threadId: threadTs };
   if (owner.source === "live" && params.chatType === "direct") {
-    // Keep the live publisher's proven DM parent even if new config routes elsewhere.
     allowDirectParent =
       (await getConversationSessionAsync(ownerAddress))?.sessionKey === route.sessionKey;
   }

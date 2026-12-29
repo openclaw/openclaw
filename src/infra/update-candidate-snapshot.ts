@@ -48,10 +48,6 @@ import type { UpdateStepResult } from "./update-step-result.js";
 type SnapshotSize = { bytes: number; largest: number; pluginBytes: number | null };
 
 function requiredSnapshotBytes(size: SnapshotSize, legacyCandidate = false): number {
-  // Current workers keep one generation and process families sequentially.
-  // Recovery, transform journals and publication without hard links can each
-  // need one extra family, but do not overlap. No VACUUM or Doctor backup is
-  // part of this copy phase. Keep the old allowance for older candidate workers.
   const sqliteBytes = legacyCandidate
     ? size.bytes * 2 + size.largest * 3
     : size.bytes + size.largest;
@@ -73,7 +69,6 @@ function measureSnapshotCapacity(
     roots.push({ kind: "explicit-tmpdir", directory: path.resolve(env.TMPDIR) });
   }
   const configuredTempDir = os.tmpdir();
-  // POSIX os.tmpdir() includes TMPDIR; keep its remaining defaults as a separate fallback.
   const systemTempDir =
     process.platform !== "win32" &&
     env.TMPDIR?.trim() &&
@@ -122,7 +117,6 @@ type InitialSnapshotParams = {
   env: NodeJS.ProcessEnv;
 };
 
-/** Measure known SQLite families without allocating state or reading the candidate plugin inventory. */
 async function measureInitialUpdateSnapshotState(params: InitialSnapshotParams) {
   const files = await collectStateDatabasePaths(params);
   const size = await measureUpdateStateFiles(
@@ -134,10 +128,6 @@ async function measureInitialUpdateSnapshotState(params: InitialSnapshotParams) 
   };
 }
 
-/**
- * Candidate admission inspects these stores from a staged package, so its allowance follows
- * measured state like the rehearsal's checks. The update step deadline stays the outer bound.
- */
 export async function resolveUpdateCandidateAdmissionTimeoutMs(
   params: InitialSnapshotParams & { stepTimeoutMs: number },
 ): Promise<number> {
@@ -151,14 +141,9 @@ export async function resolveUpdateCandidateAdmissionTimeoutMs(
 
 export type UpdateSnapshotSpaceAssessment = {
   step: UpdateStepResult;
-  /** The migration has no room, or the pre-migration image will be skipped. */
   shortfall: boolean;
 };
 
-/**
- * Before anything changes. Refuses only when the migration itself has no room;
- * an image that does not fit is skipped later, never a reason to refuse.
- */
 export async function assessInitialUpdateSnapshotCapacity(
   params: InitialSnapshotParams & { backupDirectory: string },
 ): Promise<UpdateSnapshotSpaceAssessment> {
@@ -185,7 +170,6 @@ export async function assessInitialUpdateSnapshotCapacity(
           ...step,
           durationMs: Date.now() - started,
           exitCode: 1,
-          // The instruction line leads; the blank line keeps the diagnostics out of the terminal.
           stderrTail: [`Update refused: ${space.refusal}`, "", ...diagnostics].join("\n"),
         },
       };
@@ -264,7 +248,6 @@ async function allocateSnapshotRoot(
   throw new UpdateSnapshotCapacityError(capacity);
 }
 
-/** The parent owns both the child and its scratch root, including a killed SQLite operation. */
 export async function prepareUpdateCandidateStateSnapshot(params: {
   config: OpenClawConfig;
   candidateRoot: string;
@@ -343,7 +326,6 @@ export async function prepareUpdateCandidateStateSnapshot(params: {
           progressWriting = true;
           progressPending = (async () => {
             try {
-              // Keep one write in flight and only the latest advisory observation behind it.
               while (nextProgress) {
                 const step = nextProgress;
                 nextProgress = undefined;

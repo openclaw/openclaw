@@ -16,7 +16,7 @@ import {
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
-import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
+import { createChatGatewayFixture } from "./chat-real-gateway.test-support.ts";
 import {
   activateChatHeaderPanelAction,
   focusChatSidePanel,
@@ -39,7 +39,7 @@ const after = before.map((line) =>
   line.replace('"before"', '"after"').replace("label + count", "label + count * 2"),
 );
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>> | undefined;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 let workspace: string;
 let longBefore: string[], longAfter: string[];
 
@@ -68,16 +68,8 @@ async function expectLines(file: Locator, selector: string, lines: (string | und
 const suite = createControlUiE2eSuite({
   name: "manual code folding through a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
-    // The session diff baseline is captured by the first turn, so the fixture needs a model.
     const provider = await reserveTestPortListener({
       offsets: [0],
       createListener: () =>
@@ -170,10 +162,7 @@ const suite = createControlUiE2eSuite({
 
 suite.define(() => {
   it("folds actual sessions.diff source without concealing edits in expanded files", async () => {
-    const gateway = client;
-    if (!gateway) {
-      throw new Error("Gateway fixture client is not connected");
-    }
+    const gateway = getClient();
     const created = await gateway.request("sessions.create", {
       agentId: "main",
       key,
@@ -181,7 +170,6 @@ suite.define(() => {
       cwd: workspace,
     });
     expect(created.ok).toBe(true);
-    // The first turn records the pre-session baseline; edits after it are this session's diff.
     const runId = randomUUID();
     await gateway.request("chat.send", {
       sessionKey: key,
@@ -210,7 +198,7 @@ suite.define(() => {
       async ({ page }) => {
         await page.addInitScript(() => {
           localStorage.setItem(
-            "openclaw:control-ui:community-invite:v2",
+            "openclaw:control-ui:community-invite:v3",
             JSON.stringify({ dismissedAtMs: 1770000000000 }),
           );
           localStorage.setItem(
@@ -302,7 +290,6 @@ suite.define(() => {
         expect(await placeholder.count()).toBe(1);
         await panel.getByRole("button", { name: "Refresh changes" }).click();
         await expect.poll(() => panel.getAttribute("aria-busy")).toBe("false");
-        // Refresh closes file cards; reopening must retain this source's code-fold state.
         expect(await fileToggle.getAttribute("aria-expanded")).toBe("false");
         await fileToggle.click();
         await placeholder.waitFor();

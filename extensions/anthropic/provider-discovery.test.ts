@@ -132,7 +132,6 @@ it("publishes the native menu once per discovery generation, never static member
   expect(discoverClaudeCliModels).toHaveBeenCalledTimes(2);
 });
 
-// POSIX executable fixture; cli-auth-seam.test.ts separately covers Windows shim parsing.
 it.skipIf(process.platform === "win32").each([
   ["claude.ai", "max", { kind: "subscription", plan: "Max" }],
   ["claude.ai", "redacted", { kind: "subscription" }],

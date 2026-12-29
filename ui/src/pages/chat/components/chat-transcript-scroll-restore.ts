@@ -88,7 +88,6 @@ function schedulePendingScrollRetry(owner: TranscriptScrollRestoreHost): void {
       ) {
         pending.stableFrames += 1;
       }
-      // Geometry notifications and settled reader policy own their renders.
       applyPendingScrollOffset(owner);
     }
   });
@@ -108,6 +107,5 @@ function settlePendingScroll(owner: TranscriptScrollRestoreHost, scrollTop: numb
         ? owner.isContentReady() && owner.getRowCount() === 0
         : maxScrollTop - scrollTop <= CHAT_TRANSCRIPT_END_THRESHOLD_PX,
   });
-  // Publish the restored reader before queued hydration/resize follow runs.
   owner.onReaderScroll();
 }

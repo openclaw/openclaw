@@ -26,7 +26,6 @@ export const slackSetupPlugin: ChannelPlugin<ResolvedSlackAccount> = {
     reactions: true,
     threads: true,
     media: true,
-    // Slack's per-file maximum. Outbound stays on the per-kind defaults: uploads buffer the file.
     mediaMaxMb: { inbound: 1024 },
     nativeCommands: true,
   },

@@ -58,7 +58,6 @@ describe("parseCliProfileArgs", () => {
     ["pair --timeout 5000 work:ABCD-EFGH", "work"],
     ["pair ABCD-EFGH", null],
     ["status work:ABCD-EFGH", null],
-    // The CLI inside the container receives the code and routes it there.
     ["--container demo pair work:ABCD-EFGH", null],
   ])("routes a pairing code to the profile it names: %s", (args, profile) => {
     expect(parseCliProfileArgs(argv(args))).toMatchObject({ ok: true, profile });

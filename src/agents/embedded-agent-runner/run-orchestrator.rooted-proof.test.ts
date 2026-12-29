@@ -29,7 +29,6 @@ type SessionRuntimeInput = Parameters<
   typeof import("./run/attempt-session-runtime-prepare.js").prepareEmbeddedAttemptSessionRuntime
 >[0];
 const preparation = vi.hoisted(() => vi.fn<(input: SessionRuntimeInput) => Promise<void>>());
-// Keep real orchestration, plugin loading, tool construction, and prompts; stop before inference.
 vi.mock("./run/attempt-session-runtime-prepare.js", () => ({
   prepareEmbeddedAttemptSessionRuntime: async (input: SessionRuntimeInput) => {
     await preparation(input);
@@ -68,7 +67,6 @@ async function publishProofRuntime() {
     },
     plugins: {
       allow: ["llm-task", "memory-core"],
-      // The memory slot keeps memory-core's selected tools disabled: a settled generation outcome.
       entries: { "llm-task": { enabled: true }, "memory-core": { enabled: true } },
       slots: { memory: "none" },
     },
@@ -118,9 +116,6 @@ it.each([false, true])(
         )
       : undefined;
     preparation.mockImplementationOnce(async ({ toolBase }) => {
-      // Detached runs (queued follow-ups, session events) have no admitting parent. They must
-      // still read routes from their own admitted publication, or subscription-only routes
-      // vanish from the transport-less native catalog rows.
       const generation = expectDefined(
         getPreparedModelRuntimePluginGeneration(),
         "admitted plugin generation",

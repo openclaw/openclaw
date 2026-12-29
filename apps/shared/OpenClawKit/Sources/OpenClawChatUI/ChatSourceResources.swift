@@ -151,14 +151,10 @@ public actor OpenClawChatSourceResources {
                 automaticallyFetchFavicons: controlUI?.automaticallyFetchFavicons != false)
         }
         let bootstrapBase = self.controlPageURL(gatewayURL: gatewayURL) ?? gatewayURL
-        guard let url = Self.appendResourcePath("/control-ui-config.json", to: bootstrapBase),
+        guard Self.appendResourcePath("/control-ui-config.json", to: bootstrapBase) != nil,
               await self.isCurrent(), !Task.isCancelled
         else { return nil }
-        if let (data, response) = try? await self.request(url, 64 * 1024),
-           let http = response as? HTTPURLResponse,
-           (200..<300).contains(http.statusCode), http.mimeType == "application/json",
-           let bootstrap = try? JSONDecoder().decode(Bootstrap.self, from: data)
-        {
+        if let bootstrap = await self.fetchBootstrap(at: bootstrapBase) {
             guard await self.isCurrent(), !Task.isCancelled else { return nil }
             if let snapshot = self.contextSnapshot(
                 gatewayURL: gatewayURL,
@@ -192,6 +188,24 @@ public actor OpenClawChatSourceResources {
                 publicOrigin: publicOrigin,
                 automaticallyFetchFavicons: automaticallyFetchFavicons),
             resourceBaseURL: resourceBaseURL)
+    }
+
+    public func loadEmbedScriptsPermission() async -> Bool {
+        guard let snapshot = await self.loadContextSnapshot(),
+              let bootstrap = await self.fetchBootstrap(at: snapshot.resourceBaseURL),
+              await self.isCurrent(), !Task.isCancelled
+        else { return false }
+        return bootstrap.embedSandbox == "scripts" || bootstrap.embedSandbox == "trusted"
+    }
+
+    private func fetchBootstrap(at base: URL) async -> Bootstrap? {
+        guard let url = Self.appendResourcePath("/control-ui-config.json", to: base),
+              await self.isCurrent(), !Task.isCancelled,
+              let (data, response) = try? await self.request(url, 64 * 1024),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode), http.mimeType == "application/json"
+        else { return nil }
+        return try? JSONDecoder().decode(Bootstrap.self, from: data)
     }
 
     private func controlPageURL(gatewayURL: URL) -> URL? {
@@ -256,6 +270,7 @@ public actor OpenClawChatSourceResources {
 
     private struct Bootstrap: Decodable {
         let basePath: String
+        let embedSandbox: String?
         let automaticallyFetchFavicons: Bool?
     }
 

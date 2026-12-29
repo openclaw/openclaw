@@ -1,5 +1,5 @@
 import { dynamic, render, type JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, onSettled, runWithOwner, Show, useContext } from "solid-js";
+import { createMemo, createSignal, For, onSettled, runWithOwner, Show } from "solid-js";
 import type { MarkdownPrewarmMode } from "../../../components/markdown.ts";
 import { createIdleImport } from "../../../lib/idle-import.ts";
 import { PRESENTATION_CHANGED_EVENT, type PresentationBinding } from "../../../lib/presentation.ts";
@@ -15,6 +15,7 @@ import {
   type SolidRenderLifecycle,
 } from "../solid-render-lifecycle.ts";
 import { yieldChatTask } from "../yield-chat-task.ts";
+import { createTranscriptPluginCards, TranscriptPluginCards } from "./chat-clawhub-card-updates.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import {
   TranscriptRowKeyContext,
@@ -60,7 +61,6 @@ function NativeRow(props: { value: NativeTranscriptView }): JSX.Element {
 }
 
 function RowContent(props: { value: TranscriptContent }): JSX.Element {
-  // Cut off unchanged rows before the content-kind branch and its child bindings.
   const current = createMemo(() => props.value, {
     equals: (before, next) =>
       before instanceof GuardedTranscriptItem && next instanceof GuardedTranscriptItem
@@ -86,31 +86,26 @@ function TranscriptRows(props: {
   snapshot: TranscriptLayoutProps;
   measureRowRefFor: TranscriptLayoutProps["measureRowRefFor"];
   columnRef: (element: HTMLDivElement) => void;
+  layerRef: (element: HTMLDivElement) => void;
 }) {
-  const presented = useContext(ContentPresentation);
   const virtualRows = createMemo(() => {
     return props.snapshot.virtualizer.getVirtualItems();
   });
   const getContent = createMemo(() => props.snapshot.getContent);
-  const geometry = createMemo(() => {
+  const block = createMemo(() => {
     const rows = virtualRows();
-    const active = props.snapshot.activeRowKeys;
-    const gaps = new Map<(typeof rows)[number]["key"], number>();
-    let first: (typeof rows)[number] | undefined;
-    let previous: (typeof rows)[number] | undefined;
-    for (const row of rows) {
-      if (previous && row.index > previous.index + 1) {
-        gaps.set(row.key, row.start - previous.end);
-      }
-      if (active.has(String(row.key))) {
-        first ??= row;
-        previous = row;
-      }
+    const { range } = props.snapshot.virtualizer;
+    let first = Math.max(0, range ? rows.findIndex((row) => row.index >= range.startIndex) : 0);
+    let last = first;
+    while (first > 0 && rows[first - 1]!.index === rows[first]!.index - 1) {
+      first--;
     }
-    return { first, gaps };
+    while (last < rows.length - 1 && rows[last + 1]!.index === rows[last]!.index + 1) {
+      last++;
+    }
+    return { first: rows[first], last: rows[last] };
   });
-  const blockStart = () =>
-    geometry().first?.start ?? props.snapshot.virtualizer.options.scrollMargin;
+  const blockStart = () => block().first?.start ?? props.snapshot.virtualizer.options.scrollMargin;
   const rowRef = (key: string) => {
     const measureRef = props.measureRowRefFor(key);
     return elementRef((element: HTMLDivElement) => {
@@ -120,114 +115,92 @@ function TranscriptRows(props: {
   };
   return (
     <>
-      {/* Live controls can retire before a gesture releases the accepted row model. */}
-      <div style={{ height: `${props.snapshot.headerHeight}px`, "transition-property": "none" }}>
+      {}
+      <div
+        class="chat-virtual-header"
+        style={{
+          flex: "none",
+          height: `${props.snapshot.headerHeight}px`,
+          position: "relative",
+          "transition-property": "none",
+          "z-index": 1,
+        }}
+      >
         {props.snapshot.header}
       </div>
-      <div class="chat-virtual-sizer" ref={(element) => props.columnRef(element)}>
-        <div
-          class="chat-virtual-block"
-          style={{
-            // WebKit 26.4 omits ancestor transforms from top-layer CSS anchor coordinates.
-            top: `${blockStart() - props.snapshot.virtualizer.options.scrollMargin}px`,
-          }}
-        >
-          <For each={virtualRows()} keyed={(row) => row.key}>
-            {(virtualRow) => {
-              const index = createMemo(() => virtualRow().index);
-              const row = createMemo(() => props.snapshot.rows[index()]);
-              const content = createMemo(() => {
-                // Content rows may replace their DOM without replacing the row model.
-                const source = row()?.kind === "content" ? props.snapshot.getContent : getContent();
-                return source(index());
-              });
-              const active = createMemo(() => props.snapshot.activeRowKeys.has(row()?.key ?? ""));
-              const forecast = () => props.snapshot.forecastRowKeys?.has(row()?.key ?? "") === true;
-              const preparing = createMemo(
-                () => row()?.key === props.snapshot.preparingRowKey || forecast(),
-              );
-              const paintPreparing = createMemo(
-                () => forecast() && !props.snapshot.unsettledRowKeys?.has(row()?.key ?? ""),
-              );
-              const before = () =>
-                forecast() && virtualRow().index < (geometry().first?.index ?? 0);
-              const streaming = createMemo(() => row()?.streaming === true);
-              const gap = () => geometry().gaps.get(virtualRow().key) ?? 0;
-              return (
-                <>
-                  <Show when={active() && gap() > 0}>
-                    <div aria-hidden="true" style={{ height: `${gap()}px` }} />
-                  </Show>
-                  <div
-                    ref={[rowRef(String(virtualRow().key))]}
-                    class={[
-                      "chat-virtual-row",
-                      {
-                        "chat-virtual-row--first": virtualRow().index === 0,
-                        "chat-virtual-row--compact-activity": row()?.compactActivity,
-                      },
-                    ]}
-                    style={{
-                      "min-height":
-                        active() || preparing()
-                          ? `${props.snapshot.layout.rowMinimum(index())}px`
-                          : "0",
-                      // Chromium keeps a parked box for timely forecast paint; WebKit
-                      // releases it in CSS to avoid restyling hidden subtrees.
-                      height: active() || preparing() ? undefined : "0",
-                      position: active() ? undefined : "absolute",
-                      // A forecast row before the flow hangs above the rows between, painted
-                      // or not; one after it sits at its slot once painted.
-                      top:
-                        active() || (paintPreparing() && geometry().first)
-                          ? undefined
-                          : before()
-                            ? "auto"
-                            : paintPreparing()
-                              ? `${virtualRow().start - blockStart()}px`
-                              : "0",
-                      bottom:
-                        !active() && before()
-                          ? `calc(100% + ${blockStart() - virtualRow().end}px)`
-                          : undefined,
-                      "margin-top":
-                        !active() && paintPreparing() && gap() > 0 ? `${gap()}px` : undefined,
-                      opacity: active() || paintPreparing() ? undefined : "0",
-                      // Incoming forecast rows paint at their slots while native measurement
-                      // runs; only admitted rows affect normal flow.
-                      clip:
-                        !active() && paintPreparing() && !before()
-                          ? `rect(0, auto, ${virtualRow().size}px, auto)`
-                          : undefined,
-                      "content-visibility":
-                        preparing() || streaming() ? "visible" : active() ? undefined : "hidden",
-                    }}
-                    data-index={String(virtualRow().index)}
-                    data-row-size={streaming() ? undefined : String(virtualRow().size)}
-                    data-virtual-row-key={row()?.key}
-                    data-prepared-row={active() ? undefined : "true"}
-                    data-preparing-row={preparing() ? "true" : undefined}
-                    data-streaming-row={streaming() ? "true" : undefined}
-                    inert={!active()}
-                    aria-hidden={active() ? undefined : "true"}
-                  >
-                    <TranscriptRowKeyContext value={() => row()?.key}>
-                      <ContentPresentation value={() => presented() && (active() || preparing())}>
-                        <RowContent value={content()} />
-                      </ContentPresentation>
-                    </TranscriptRowKeyContext>
-                  </div>
-                </>
-              );
+      <div
+        class="chat-virtual-sizer"
+        style={{ flex: 1 }}
+        ref={(element) => props.columnRef(element)}
+      >
+        <div class="chat-virtual-clip" style={{ inset: "-64px 0 0" }}>
+          <div
+            class="chat-virtual-track"
+            style={{
+              display: "flex",
+              "flex-flow": "column",
+              inset: "calc(128px - 100%) 0 calc(64px - 100%)",
+              position: "absolute",
             }}
-          </For>
+          >
+            <div class="chat-virtual-layer" ref={(element) => props.layerRef(element)}>
+              <div
+                class="chat-virtual-block"
+                style={{
+                  top: `${blockStart() - props.snapshot.virtualizer.options.scrollMargin}px`,
+                }}
+              >
+                <For each={virtualRows()} keyed={(row) => row.key}>
+                  {(virtualRow) => {
+                    const index = createMemo(() => virtualRow().index);
+                    const row = createMemo(() => props.snapshot.rows[index()]);
+                    const content = createMemo(() => {
+                      const source =
+                        row()?.kind === "content" ? props.snapshot.getContent : getContent();
+                      return source(index());
+                    });
+                    const streaming = createMemo(() => row()?.streaming === true);
+                    const inBlock = createMemo(() => {
+                      const { first, last } = block();
+                      const position = virtualRow().index;
+                      return !first || (position >= first.index && position <= last!.index);
+                    });
+                    return (
+                      <div
+                        ref={[rowRef(String(virtualRow().key))]}
+                        class={[
+                          "chat-virtual-row",
+                          {
+                            "chat-virtual-row--first": virtualRow().index === 0,
+                            "chat-virtual-row--compact-activity": row()?.compactActivity,
+                          },
+                        ]}
+                        style={{
+                          "min-height": `var(--chat-virtual-row-minimum, ${props.snapshot.layout.rowMinimum(index())}px)`,
+                          position: inBlock() ? undefined : "absolute",
+                          top: inBlock() ? undefined : `${virtualRow().start - blockStart()}px`,
+                        }}
+                        data-index={String(virtualRow().index)}
+                        data-row-size={streaming() ? undefined : String(virtualRow().size)}
+                        data-virtual-row-key={row()?.key}
+                        data-streaming-row={streaming() ? "true" : undefined}
+                      >
+                        <TranscriptRowKeyContext value={() => row()?.key}>
+                          <RowContent value={content()} />
+                        </TranscriptRowKeyContext>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </>
   );
 }
 
-/** One Solid root per session, independent of the caller's render computation. */
 export class ChatTranscriptRenderer {
   private contentSource?: {
     rows: readonly TranscriptRow[];
@@ -237,6 +210,7 @@ export class ChatTranscriptRenderer {
   private prewarming?: ReturnType<PrewarmModule["createTranscriptRowPrewarmer"]>;
   private element?: HTMLDivElement;
   private column?: HTMLDivElement;
+  private layer?: HTMLDivElement;
   private accepted?: TranscriptLayoutProps;
   private committed?: TranscriptLayoutProps;
   private lifecycle?: SolidRenderLifecycle<TranscriptLayoutProps>;
@@ -254,7 +228,6 @@ export class ChatTranscriptRenderer {
     rows: readonly TranscriptRow<T>[],
     renderer: (row: TranscriptRow<T>) => TranscriptContent,
   ) {
-    // Geometry commits reuse content; a replaced row or renderer still refreshes it.
     if (this.contentSource?.rows !== rows || this.contentSource.renderer !== renderer) {
       this.prewarming = undefined;
       this.contentSource = { rows, renderer, getContent: (index) => renderer(rows[index]!) };
@@ -269,9 +242,7 @@ export class ChatTranscriptRenderer {
       return false;
     }
     if (!prewarmModule) {
-      // Pending code yields the current preparation slice; visible rows still render normally.
       void prewarmImport.load().catch(() => {
-        // Visible rendering remains available; the shared loader retries when online.
         prewarmModule = null;
       });
       return undefined;
@@ -282,6 +253,10 @@ export class ChatTranscriptRenderer {
 
   get columnElement(): HTMLDivElement | undefined {
     return this.column;
+  }
+
+  get layerElement(): HTMLDivElement | undefined {
+    return this.layer;
   }
 
   subscribe(listener: () => void): () => void {
@@ -307,7 +282,6 @@ export class ChatTranscriptRenderer {
     for (const retire of this.mediaDisconnect) {
       retire();
     }
-    // Moving a retained pane disconnects and reconnects within one task.
     queueMicrotask(() => {
       if (!isConnected()) {
         this.dispose();
@@ -338,10 +312,7 @@ export class ChatTranscriptRenderer {
       this.layoutEffects.delete(effect);
     };
     this.lifecycle.afterCommit((done) => {
-      // The initial tail ladder can yield between rows. Position restoration
-      // and other geometry effects keep their before-paint microtask timing.
       if (!yieldToBrowser) {
-        // Nested row islands finish their commits before geometry is read.
         queueMicrotask(() => {
           release();
           if (this.isPresented()) {
@@ -384,8 +355,6 @@ export class ChatTranscriptRenderer {
           return;
         }
         this.committed = current;
-        // Keep layout measurable, but do not paint the initial estimated range
-        // before the session owner has placed it at the correct reading edge.
         this.syncInitialPosition();
         current.layout.commitRange(
           this.element,
@@ -412,10 +381,10 @@ export class ChatTranscriptRenderer {
     if (!this.element) {
       const element = document.createElement("div");
       element.className = "chat-thread-inner chat-thread-inner--virtual";
+      element.style.display = "flex";
+      element.style.flexFlow = "column";
       element.style.visibility = next.initialPositionPending() ? "hidden" : "";
       this.element = element;
-      // This retained transcript island outlives the computation that introduces its DOM.
-      // Its session owner disposes the detached root, including while the pane is parked.
       this.disposeRoot = runWithOwner(null, () =>
         render(() => {
           const [presented, setPresented] = createSignal(this.isPresented(), { ownedWrite: true });
@@ -429,7 +398,6 @@ export class ChatTranscriptRenderer {
           });
           const lifecycle = createSolidRenderLifecycle({
             host: this,
-            // The plain owner state also fences callbacks before the signal flushes.
             presented: active,
             read: source.read,
           });
@@ -447,24 +415,29 @@ export class ChatTranscriptRenderer {
                     columnRef={(column) => {
                       this.column = column;
                     }}
+                    layerRef={(layer) => {
+                      this.layer = layer;
+                    }}
                   />
                 </ContentPresentation>
               </TranscriptMediaDisconnect>
             </TranscriptMessageElementsContext>
           );
-          // Keep the session root independent while retaining its application capabilities.
           return (
             <Show when={snapshot().applicationContext} fallback={content()} keyed>
-              {(application) => (
-                <ApplicationProvider value={application}>{content()}</ApplicationProvider>
-              )}
+              {(application) => {
+                const cards = createTranscriptPluginCards(application.gateway);
+                return (
+                  <ApplicationProvider value={application}>
+                    <TranscriptPluginCards value={cards}>{content()}</TranscriptPluginCards>
+                  </ApplicationProvider>
+                );
+              }}
             </Show>
           );
         }, element),
       );
     } else {
-      // Read the native offset before row mutations dirty layout. The later
-      // commit still accepts any sizes discovered while mounting those rows.
       next.layout.commitRange(this.element, next.virtualizer.getTotalSize() + next.headerHeight);
       this.publishPresentation?.();
       this.publish?.();
@@ -490,5 +463,6 @@ export class ChatTranscriptRenderer {
     this.layoutEffects.clear();
     this.element = undefined;
     this.column = undefined;
+    this.layer = undefined;
   }
 }

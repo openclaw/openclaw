@@ -23,7 +23,6 @@ type WorkboardRuntime = {
   listeners?: Set<(deletedBoardId?: string) => void>;
   state?: WorkboardUiState;
   cardsRevision?: WorkboardChange | null;
-  /** Optional exact card presented in addition to the paged window. */
   outsideWindowCardId?: string;
   loadPromise?: Promise<boolean>;
   loadClient?: GatewayBrowserClient;
@@ -98,13 +97,9 @@ export function resetWorkboardConnectionState(host: WorkboardHost) {
   const runtime = getWorkboardRuntime(host);
   const state = runtime.state;
   if (state) {
-    // Detach stale loads so reconnecting can start fresh without letting the
-    // old request clear a concurrent draft-save loading state.
     if (!state.draftSaving) {
       state.loading = false;
     }
-    // Keep cached cards visible across disconnects, but require a canonical
-    // reload before accepting writes against data that may now be stale.
     state.mutationReadiness = "canonical_reload_required";
     state.inlinePreviews.clear();
     state.loaded = false;

@@ -28,7 +28,6 @@ export async function createSessionColdStorageFixture(
 ) {
   const options = { agentId: "main", path: storePath };
   const scope = { agentId: "main", storePath, sessionKey, sessionId: historicalId };
-  // Callers own explicit cold-storage maintenance; seeding must not arm automatic age cleanup.
   replaceSessionEntrySync(scope, { sessionId: historicalId, updatedAt: 1 });
   await replaceTranscriptEvents(scope, [
     { type: "session", id: historicalId, version: CURRENT_SESSION_VERSION },
@@ -52,7 +51,6 @@ export async function createSessionColdStorageFixture(
     database.exec(`UPDATE session_windows SET previous_session_id = NULL;
       UPDATE session_windows SET updated_at = 1, transcript_updated_at = 1
       WHERE session_id = 'cold-history-window';`);
-    // Importers preserve raw JSON spacing and identity metadata independently of event payloads.
     const rawHeader = `{ "type" : "session", "id" : "cold-history-window", "version" : ${CURRENT_SESSION_VERSION} }`;
     const payload = prepareTranscriptPayload(database, rawHeader);
     executeSqliteQuerySync(

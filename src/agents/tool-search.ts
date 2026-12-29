@@ -8,7 +8,6 @@ import {
   copyInternalToolResultState,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 import { bindGatewayToolPolicyControl } from "./agent-tool-metadata.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-truncation.js";
@@ -23,7 +22,6 @@ import {
   isDirectVisibleCatalogTool,
   omitDescribedOutputSchema,
   resolveCatalog,
-  selectDirectMcpToolNames,
 } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { renderToolSearchControlText } from "./tool-search-control-result.js";
@@ -94,8 +92,6 @@ const MAX_BATCH_CANDIDATE_DESCRIPTION_CHARS = 180;
 const MAX_BATCH_CANDIDATE_DESCRIPTION_SCAN_CHARS = MAX_BATCH_CANDIDATE_DESCRIPTION_CHARS * 4;
 const MAX_BATCH_CANDIDATE_METADATA_CHARS = 2_000;
 function compactBatchCandidateDescription(candidate: ToolSearchCandidate): ToolSearchCandidate {
-  // Remote catalog descriptions are untrusted. Bound the scanned prefix before
-  // normalization so repeated batch matches cannot amplify attacker-sized text.
   const prefix = truncateUtf16Safe(
     candidate.description,
     MAX_BATCH_CANDIDATE_DESCRIPTION_SCAN_CHARS,
@@ -118,8 +114,6 @@ function compactBatchCandidateDescription(candidate: ToolSearchCandidate): ToolS
 }
 
 function compactBatchCandidate(candidate: ToolSearchCandidate): ToolSearchCandidate | undefined {
-  // Callable identity must stay exact. Optional provenance/display metadata is
-  // omitted when it would make a repeated batch candidate attacker-sized.
   const mandatoryChars =
     candidate.id.length + candidate.source.length + candidate.name.length + candidate.input.length;
   if (mandatoryChars > MAX_BATCH_CANDIDATE_METADATA_CHARS) {
@@ -145,8 +139,6 @@ function compactBatchCandidate(candidate: ToolSearchCandidate): ToolSearchCandid
   if (mcp) {
     remaining -= mcpChars;
   }
-  // Keep short guidance in batch discovery. If attacker-sized or budget-limited
-  // text cannot fit, retain an explicit pointer to the complete metadata owner.
   const instructions = mcp ? retain(mcp.instructions) : undefined;
   const omittedInstructions = Boolean(
     (candidate.instructionsHint || candidate.mcp?.instructions) && !instructions,
@@ -202,7 +194,6 @@ function formatToolSearchBatchResponse(
       if (group.candidates.length === 0) {
         continue;
       }
-      // Keep the earlier request on exact ties, matching the batch's stable order.
       if (
         !removable ||
         group.candidates.length > removable.candidates.length ||
@@ -233,7 +224,6 @@ function shouldExposeControlTool(name: string, mode: ToolSearchMode): boolean {
   return mode === "tools" && TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES.has(name);
 }
 
-/** Replace visible tools with Tool Search controls and register hidden catalog entries. */
 export function applyToolSearchCatalog(params: {
   tools: AnyAgentTool[];
   config?: OpenClawConfig;
@@ -245,23 +235,12 @@ export function applyToolSearchCatalog(params: {
 }) {
   const config = params.toolSearchConfig ?? resolveToolSearchConfig(params.config);
   const directToolNames = new Set(normalizeStringEntries(Array.from(params.directToolNames ?? [])));
-  // Configured selectors already choose which MCP tools are deferred. Without a session pin's
-  // choice, every MCP tool stays deferred so the tool list never follows one run's inventory.
-  const pinnedToolNames = params.catalogRef?.sessionPinnedToolNames;
-  const directMcpToolNames =
-    config.include || config.exclude || !pinnedToolNames
-      ? new Set<string>()
-      : selectDirectMcpToolNames(params.tools, pinnedToolNames);
-  // The MCP directory goes in the system prompt's deferred-tool section, so a server
-  // that connects later changes an appended prompt update, never this definition.
   return applyToolCatalogCompaction({
     ...params,
     enabled: config.enabled,
     selection: config,
     isVisibleControlTool: (tool) => shouldExposeControlTool(tool.name, config.mode),
-    isVisibleCatalogTool: (tool) =>
-      isDirectVisibleCatalogTool(tool, directToolNames) ||
-      (directMcpToolNames.has(tool.name) && classifyAgentToolSource(tool).source === "mcp"),
+    isVisibleCatalogTool: (tool) => isDirectVisibleCatalogTool(tool, directToolNames),
   });
 }
 
@@ -277,8 +256,6 @@ const callParameters = Type.Object({
   id: Type.String({ description: "Tool search result id or tool name." }),
   args: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "Tool input." })),
 });
-// The resolved limit is bounded to 1..MAX_TOOL_SEARCH_RESULTS. Stable source schemas
-// let the session descriptor owner reuse its normalized, published parameters.
 const searchParametersByLimit = new Map<number, AnyAgentTool["parameters"]>();
 
 function resolveSearchParameters(searchDefaultLimit: number): AnyAgentTool["parameters"] {
@@ -302,7 +279,6 @@ function resolveSearchParameters(searchDefaultLimit: number): AnyAgentTool["para
     queries: Type.Optional(
       Type.Union(
         [
-          // Let the parser handle empty or null batch placeholders beside a scalar.
           Type.Array(
             Type.Object({
               query: Type.String({
@@ -435,8 +411,6 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
             signal,
             onUpdate,
           });
-          // The model sees the target's own blocks, so a page sized for a direct call fits a
-          // dispatched one. Details keep the full result; a producer's spill file is reused.
           const spill = getToolResultSpillDetails(callResult.result);
           const controlResult = formatToolSearchControlResult(
             spill ? { ...callResult, spill } : callResult,

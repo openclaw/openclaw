@@ -39,7 +39,6 @@ it("reads later registrations while preserving selected owners across same-path 
   expect(capture().owner).toBeUndefined();
   expect(memorySessionActorRegistry.read(target)).toBeUndefined();
 
-  // Read ownership before loading creation: both module orders must use the same registry.
   const { acquireSessionActorStorage } = await import("./session-actor-storage-acquisition.js");
   const { createMemorySessionActorOwner } = await import("./session-actor-memory.js");
   const actors: SessionActor[] = [];
@@ -188,7 +187,6 @@ it("matches prepared summaries and pending receipts only to their selected stora
     );
     actors.push(reopenedActor);
     const reopened = await bind(2, () => SessionManager.openAsync(target));
-    // A locator-only scheduler cannot distinguish these owners; it must not supersede the receipt.
     expect(before.isBoundTo({ ...original.getSessionTarget()! })).toBe(true);
     await expect(resolveIdleCompactionAppend(pending, reopened)).resolves.toMatchObject({
       type: "compaction",

@@ -26,6 +26,8 @@ const scope = [
   "trajectory_archive_runs",
   "trajectory_archive_state",
   "transcript_events",
+  "transcript_report_run_coverage",
+  "transcript_report_runs",
 ];
 
 const withFixture = migrationFixture({ seed, predecessor, target, scope, admission: true });
@@ -101,8 +103,6 @@ it("restores historical triggers while retaining later unrelated writes and stat
   await withFixture(
     "memory-revision-restore.sqlite",
     async ({ database, restore }) => {
-      // Scoped restoration covers a store before optional pending-input first use.
-      // A present AUTOINCREMENT table correctly requires a full database backup.
       expect(rows(database, "SELECT * FROM session_pending_inputs")).toEqual([]);
       database.exec("DROP TABLE session_pending_inputs");
       await restore(() => retained(database));

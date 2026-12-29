@@ -16,6 +16,7 @@ import type {
   CronRunStatus,
   CronTriggerEvalOutcome,
 } from "../types.js";
+import { retireRenewalAlert } from "./failure-alert-state.js";
 import {
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
   errorBackoffMs,
@@ -23,7 +24,6 @@ import {
 } from "./jobs-scheduling.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 
-/** Default max retries for cron jobs on transient errors. */
 const DEFAULT_MAX_TRANSIENT_RETRIES = 3;
 
 type TransientCronRetryDecision = {
@@ -31,15 +31,31 @@ type TransientCronRetryDecision = {
   consecutiveErrors: number;
   retryCategory?: CronRetryOn;
   backoffMs?: number;
-  reason: "transient retry" | "max retries exhausted" | "permanent error" | "aborted";
+  reason:
+    | "transient retry"
+    | "max retries exhausted"
+    | "permanent error"
+    | "aborted"
+    | "possible side effects";
 };
 
-/** Persists trigger evaluation state without touching payload-run history. */
 export function applyTriggerEvaluationState(
   job: CronJob,
   triggerEval: CronTriggerEvalOutcome,
   evaluatedAtMs: number,
+  outcome: "quiet" | "run",
 ): void {
+  // A failed check also reports fired=false. Only a quiet check or a firing
+  // proves the condition recovered, independently of an unresolved agent run.
+  if (outcome === "quiet" || triggerEval.fired) {
+    const incident = job.state.failureAlertIncident;
+    delete incident?.renewalOutcomes?.trigger;
+    // The underlying agent can still be blocked. A late trigger rejection
+    // must not post a reminder after the condition has recovered.
+    if (incident?.renewalAlert?.scope === "trigger") {
+      retireRenewalAlert(job);
+    }
+  }
   job.state.lastTriggerEvalAtMs = evaluatedAtMs;
   job.state.triggerEvalCount = (job.state.triggerEvalCount ?? 0) + 1;
   if (triggerEval.stateChanged) {
@@ -50,7 +66,6 @@ export function applyTriggerEvaluationState(
   }
 }
 
-/** Persists fired/error trigger metadata and disarms successful once triggers. */
 export function applyTriggerRunResult(
   job: CronJob,
   result: {
@@ -63,13 +78,12 @@ export function applyTriggerRunResult(
   if (!result.triggerEval || opts.triggerOwnership === "stale") {
     return;
   }
-  // Failed payloads re-detect the event from the old state.
   const once = job.trigger?.once === true;
   const succeeded = result.completionStatus === "succeeded";
   const persistedEval = succeeded
     ? result.triggerEval
     : { ...result.triggerEval, stateChanged: false, state: undefined };
-  applyTriggerEvaluationState(job, persistedEval, result.endedAt);
+  applyTriggerEvaluationState(job, persistedEval, result.endedAt, "run");
   if (opts.ownsOnceDisarm && result.triggerEval.fired && once && succeeded) {
     if (job.schedule.kind === "stream") {
       job.state.streamSourceIdentity = createCronSourceIdentity();
@@ -107,12 +121,6 @@ export function resolveCronNextRunWithLowerBound(params: {
   });
 }
 
-/**
- * True when a scheduled quick re-run targets a provider outage, so the failure alert and
- * owner repair wait for it. Provider transport failures (DNS, refused connections, request
- * timeouts) classify as `timeout`. Failures the job owns are not held: its scripts, command
- * payloads, and cron's own execution watchdog usually need the owner repair promptly.
- */
 export function holdsFailureNotificationForRetry(
   job: CronJob,
   result: { error?: string; failureNotificationDetail?: CronFailureNotificationDetail },
@@ -135,6 +143,7 @@ export function resolveTransientCronRetryDecision(params: {
   errorClassification?: CronRunErrorClassification;
   lastErrorReason?: CronJob["state"]["lastErrorReason"];
   executionStarted?: boolean;
+  hadPotentialSideEffects?: boolean;
   consecutiveErrors: number | undefined;
 }): TransientCronRetryDecision {
   if (params.errorClassification?.kind === "aborted") {
@@ -144,11 +153,21 @@ export function resolveTransientCronRetryDecision(params: {
       reason: "aborted",
     };
   }
-  if (params.errorClassification?.kind === "permanent") {
+  if (
+    params.errorClassification?.kind === "permanent" ||
+    params.errorClassification?.kind === "missing-creator-channel"
+  ) {
     return {
       retryable: false,
       consecutiveErrors: params.consecutiveErrors ?? 0,
       reason: "permanent error",
+    };
+  }
+  if (params.hadPotentialSideEffects) {
+    return {
+      retryable: false,
+      consecutiveErrors: params.consecutiveErrors ?? 0,
+      reason: "possible side effects",
     };
   }
   const retryHint =
@@ -246,7 +265,6 @@ export function resolveDeliveryState(params: {
         failureNotification: noFailureNotification,
       };
     }
-    // The run failed before reporting any delivery: its error is the run's, not delivery's.
     return { status: "unknown", failureNotification: noFailureNotification };
   }
   if (params.delivered === false) {

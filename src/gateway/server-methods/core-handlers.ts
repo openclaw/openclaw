@@ -1,4 +1,3 @@
-// Lazy core handler families keep gateway startup metadata-only until first use.
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import {
   listCoreGatewayHandlerMethodNames,
@@ -38,7 +37,6 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./chat-send-external-entry.js").then((module) => ({
       "chat.send": module.handleDirectExternalChatSend,
     })),
-  // Cancellation must not wait for unrelated chat history and send workflows to load.
   "chat-abort": () =>
     import("./chat-abort-handler.js").then((module) => ({
       "chat.abort": module.handleChatAbortRequest,
@@ -66,6 +64,7 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./exec-approvals.js").then((module) => module.execApprovalsHandlers),
   fs: () => import("./fs.js").then((module) => module.fsHandlers),
   health: () => import("./health.js").then((module) => module.healthHandlers),
+  "health-ping": async () => ({ "health.ping": ({ respond }) => respond(true) }),
   logs: () => import("./logs.js").then((module) => module.logsHandlers),
   "memory-search": () => import("./memory-search.js").then((module) => module.memorySearchHandlers),
   mentions: () => import("./mentions.js").then((module) => module.mentionHandlers),
@@ -121,6 +120,8 @@ const CORE_GATEWAY_HANDLER_MODULES = {
   "sessions-diff": () => import("./sessions-diff.js").then((module) => module.sessionsDiffHandlers),
   "sessions-abort": () =>
     import("./sessions-abort.js").then((module) => module.sessionAbortHandlers),
+  "sessions-force-kill": () =>
+    import("./sessions-force-kill.js").then((module) => module.sessionForceKillHandlers),
   "sessions-compact": () =>
     import("./sessions-compact.js").then((module) => module.sessionCompactHandlers),
   "sessions-trajectory-archive": () =>
@@ -144,6 +145,10 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./sessions-mutations.js").then((module) => module.sessionMutationHandlers),
   "session-processes": () =>
     import("./session-processes.js").then((module) => module.sessionProcessHandlers),
+  "sessions-list": () =>
+    import("./sessions-list.js").then((module) => ({
+      "sessions.list": module.sessionsListHandler,
+    })),
   "sessions-read": () => import("./sessions-read.js").then((module) => module.sessionReadHandlers),
   "sessions-rewind": () =>
     import("./sessions-rewind.js").then((module) => module.sessionRewindHandlers),
@@ -166,11 +171,11 @@ const CORE_GATEWAY_HANDLER_MODULES = {
   "session-companion-rpc": () =>
     import("../session-companion-rpc.js").then((module) => module.sessionCompanionHandlers),
   "hooks-status": () => import("./hooks-status.js").then((module) => module.hooksStatusHandlers),
+  sandbox: () => import("./sandbox.js").then((module) => module.sandboxHandlers),
   skills: () => import("./skills.js").then((module) => module.skillsHandlers),
   system: () => import("./system.js").then((module) => module.systemHandlers),
   presence: () => import("./presence.js").then((module) => module.presenceHandlers),
   talk: () => import("../talk/handlers/index.js").then((module) => module.talkHandlers),
-  // Mode synchronization does not depend on loading speech or realtime providers.
   "talk-mode": () => import("../talk/handlers/mode.js").then((module) => module.talkModeHandlers),
   "task-suggestions": () =>
     import("./task-suggestions.js").then((module) => module.taskSuggestionsHandlers),
@@ -208,7 +213,6 @@ export const coreGatewayHandlers: GatewayRequestHandlers = Object.fromEntries(
     Object.entries(
       createLazyCoreHandlers({
         methods,
-        // Failed family imports stay cached until restart, just like successful loads.
         loadHandlers: createLazyPromise(CORE_GATEWAY_HANDLER_MODULES[family], {
           cacheRejections: true,
         }),
@@ -217,8 +221,6 @@ export const coreGatewayHandlers: GatewayRequestHandlers = Object.fromEntries(
   ),
 );
 
-// Canonical receipt owners distinguish replay from new input after authorization.
-// Overrides retain both router fences; a method name alone cannot delegate admission.
 export function gatewayRouterUploadPolicyError(
   params: Parameters<typeof gatewayClientUploadPolicyError>[0],
   registry: Pick<GatewayMethodRegistryView, "getHandler">,

@@ -144,7 +144,6 @@ function normalizeToolResultName(
   return toolName && toolName !== rawToolName ? { ...message, toolName } : message;
 }
 
-/** Adjacent, ordered results need no repair; reject extras that could replace earlier results. */
 export function isToolUseResultPairingCanonical(messages: readonly AgentMessage[]): boolean {
   for (let index = 0; index < messages.length; index += 1) {
     const message = messages[index];
@@ -174,7 +173,6 @@ export function isToolUseResultPairingCanonical(messages: readonly AgentMessage[
   return true;
 }
 
-/** Collect ownership facts while a source row is decoded; never retain its content or details. */
 export function collectToolPairingMessageFact(
   message: AgentMessage,
 ): ToolPairingMessageFact | undefined {
@@ -203,7 +201,6 @@ export function collectToolPairingMessageFact(
   return { role: "other" };
 }
 
-/** Classifies call/result ownership without reordering or synthesizing transcript messages. */
 export function classifyToolUseResultPairing(
   messages: readonly AgentMessage[],
   options?: { preserveUnframedToolResults?: boolean },
@@ -249,7 +246,6 @@ export function classifyToolUseResultPairing(
   });
 }
 
-/** Select actual completed occurrences, never unmatched calls or synthesized missing results. */
 export function collectCompletedToolCallBlocks(
   messages: readonly AgentMessage[],
   frames = classifyToolUseResultPairing(messages),
@@ -268,7 +264,6 @@ export function collectCompletedToolCallBlocks(
   return completed;
 }
 
-/** Select reset-tail model context without changing persisted entry bytes or order. */
 export function selectResetKeptEntries(entries: readonly SessionTreeEntry[]): SessionTreeEntry[] {
   return selectResetKeptMessageFacts(
     entries.flatMap((entry) =>

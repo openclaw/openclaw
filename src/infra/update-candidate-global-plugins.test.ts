@@ -15,7 +15,6 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 it.each([
   { linked: false, skipped: false },
   { linked: true, skipped: false },
-  // The host skips this package but preserves its config; the candidate must match.
   { linked: false, skipped: true },
 ])(
   "rehearses an unrecorded global memory plugin (linked=$linked, skipped=$skipped)",

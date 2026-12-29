@@ -31,7 +31,6 @@ type CaptureOptions = {
   hasAuthority: () => boolean;
 };
 
-/** Owns opt-in main-isolate snapshots; native capture cannot be interrupted. */
 export async function captureDiagnosticHeapSnapshot(options: CaptureOptions) {
   if (options.threadId !== undefined) {
     return captureWorkerHeapSnapshot({ ...options, threadId: options.threadId });
@@ -74,18 +73,15 @@ export async function captureDiagnosticHeapSnapshot(options: CaptureOptions) {
             try {
               writeHeapSnapshot(ownedPath!);
             } finally {
-              // Starts after native work, so requests queued during a long stall cannot recapture.
               nextCaptureAt = performance.now() + COOLDOWN_MS;
             }
             elapsedMs = performance.now() - startedAt;
-            // Metadata I/O can yield to fresh allocations; preserve the post-GC reading now.
             heapUsedAfter = process.memoryUsage().heapUsed;
           },
           stop: async () => ({
             profile: { path: ownedPath!, sizeBytes: (await fs.stat(ownedPath!)).size },
           }),
         };
-        // V8 retains object IDs after native snapshots until its heap domain is disabled.
         return process.versions.bun
           ? { ...capture, close: () => {} }
           : createInspectorProfileCapture(inspector, {

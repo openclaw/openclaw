@@ -51,7 +51,6 @@ beforeEach(() => {
   for (const key of ["TMPDIR", "TMP", "TEMP"]) {
     vi.stubEnv(key, environmentTmp);
   }
-  // Exercise literal /tmp discovery without inspecting or deleting the host's real scratch.
   const realpath = fsPromises.realpath.bind(fsPromises);
   vi.spyOn(fsPromises, "realpath").mockImplementation(async (target) =>
     realpath(String(target) === "/tmp" ? systemTmp : target),
@@ -122,7 +121,6 @@ async function duringMaintenance(run: () => Promise<string>) {
 }
 
 function inspectAsLaterProcess() {
-  // The fixtures model captures left by an earlier process, without sleeps or backdated files.
   vi.spyOn(performance, "timeOrigin", "get").mockReturnValue(Date.now() + 1_000);
 }
 
@@ -137,8 +135,6 @@ function capture(filename: string, contents: string, root = systemTmp) {
   return write(path.join(root, `openclaw-plugin-build-${filename}`), contents);
 }
 
-// Native argv/UID classification is covered by darwin-process-command.test.ts
-// and openclaw-process-census.test.ts; this layer verifies refusal reaches cleanup.
 it("reports distinct temporary directories during update and deduplicates aliases", async () => {
   const serviceTmp = path.join(parent, "service-tmp");
   capture("env/source.cjs", "abc", environmentTmp);
@@ -279,7 +275,6 @@ it("has pending work exactly while a capture root would be reclaimed, and decide
   expect(fs.existsSync(legacy)).toBe(false);
   await expect(pending()).resolves.toBe("none");
 
-  // A managed root is reclaimed under its custody lock, which only the cleanup may take.
   const managed = path.join(stateDir, "tmp", "plugin-captures", "managed-root");
   write(path.join(managed, "owner.sqlite"), "custody");
   fs.mkdirSync(path.join(managed, "native"));

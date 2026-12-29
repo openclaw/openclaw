@@ -22,7 +22,6 @@ export type GitHubPublicationPreparation = {
 
 const RETRY_HINT = "Retry the publication.";
 
-/** One redacted line, then the retry hint: the whole failure a user or agent sees. */
 function gitHubPublicationNextAction(message: string): string {
   const line = redactToolPayloadText(
     sanitizeForLog(message.split(/\r?\n/u, 1)[0]!.trim()).replace(
@@ -33,24 +32,39 @@ function gitHubPublicationNextAction(message: string): string {
   return `${/[.!?]$/u.test(line) ? line : `${line}.`} ${RETRY_HINT}`;
 }
 
-/** A failure whose message is already the one line to show; the code feeds the protocol enum. */
 export class GitHubPublicationKnownFailure extends Error {
   readonly failure: PublicationFailure;
   constructor(
     message: string,
-    failure: { code: GitHubPublicationFailureCode },
+    failure: { code: GitHubPublicationFailureCode; nextAction?: string },
     readonly rejection?: GitHubPublicationSelectionRejectedErrorDetails,
   ) {
     super(message);
-    this.failure = { code: failure.code, nextAction: gitHubPublicationNextAction(message) };
+    this.failure = {
+      code: failure.code,
+      nextAction: failure.nextAction ?? gitHubPublicationNextAction(message),
+    };
   }
 }
 
-/** Raised while a publication cannot settle yet; the row stays pending and the next sweep retries. */
 export class GitHubPublicationRecoveryPendingError extends Error {}
 
-/** Only transport outcome facts cross into a public receipt, never command output. */
+export class GitHubPublicationUnconfirmedError extends GitHubPublicationRecoveryPendingError {}
+
+export function isGitHubPublicationRejection(stderr: string, reading = true) {
+  const status = /\(HTTP (4\d{2})\)/u.exec(stderr)?.[1];
+  if (
+    reading &&
+    (status === "429" || (status === "403" && /rate limit|abuse detection/iu.test(stderr)))
+  ) {
+    return false;
+  }
+  return Boolean(status && status !== "408" && status !== "499");
+}
+
 export class GitHubPublicationApiError extends Error {
+  readonly rejected: boolean;
+
   constructor(result: BufferedCommandResult, timeoutMs: number) {
     const reason = createCommandError(
       "GitHub API command",
@@ -59,6 +73,7 @@ export class GitHubPublicationApiError extends Error {
     ).message;
     const status = /\(HTTP ([1-5]\d{2})\)/u.exec(result.stderr.toString("utf8"))?.[1];
     super(`${reason}${status ? `; HTTP ${status}` : ""}.`);
+    this.rejected = isGitHubPublicationRejection(result.stderr.toString("utf8"));
   }
 }
 
@@ -68,16 +83,13 @@ export function rejectGitHubPublicationSelection(
 ): never {
   let rejection: GitHubPublicationSelectionRejectedErrorDetails | undefined;
   try {
-    // Check at rejection, not before awaited preparation. Another invocation may have admitted.
     if (preparation && !preparation.hasRequest()) {
       rejection = {
         code: GatewayErrorDetailCodes.GITHUB_PUBLICATION_SELECTION_REJECTED,
         idempotencyKey: preparation.idempotencyKey,
       };
     }
-  } catch {
-    // An unreadable receipt cannot establish that publication was not admitted.
-  }
+  } catch {}
   throw new GitHubPublicationKnownFailure(message, { code: "identity_changed" }, rejection);
 }
 
@@ -87,12 +99,17 @@ export class GitHubPublicationWorkspaceChangedError extends GitHubPublicationKno
   }
 }
 
-export class GitHubPublicationBranchChangedError extends GitHubPublicationKnownFailure {
-  constructor() {
-    super(
-      "The published branch has commits this session does not have; call prepare_pr with this PR's URL to merge them first",
-      { code: "push_rejected" },
-    );
+export class GitHubPublicationBranchCheckError extends GitHubPublicationKnownFailure {
+  constructor(pullRequestUrl: string, outcome: "not_included" | "inconclusive") {
+    const cause =
+      outcome === "not_included"
+        ? "This session doesn’t include the pull request’s current commit."
+        : "OpenClaw couldn’t check whether this session includes the pull request’s current commit.";
+    const action =
+      outcome === "not_included"
+        ? `Review the pull request at ${pullRequestUrl} and bring its changes into this session before publishing.`
+        : `Ask the agent to check the pull request at ${pullRequestUrl} against this session.`;
+    super(cause, { code: "push_rejected", nextAction: `${cause} ${action}` });
   }
 }
 
@@ -124,7 +141,6 @@ export class GitHubPublicationWorkflowChangesError extends GitHubPublicationKnow
   }
 }
 
-/** The persisted code and one-line next action for any publication error. */
 export function resolveGitHubPublicationFailure(error: unknown): PublicationFailure {
   if (error instanceof GitHubPublicationKnownFailure) {
     return error.failure;
@@ -137,5 +153,3 @@ export function resolveGitHubPublicationFailure(error: unknown): PublicationFail
       : "unavailable";
   return { code, nextAction: gitHubPublicationNextAction(message || "GitHub publication failed") };
 }
-
-/** Repository publication keeps its call site; the failure itself is the whole record. */

@@ -1,7 +1,6 @@
 import type { MsgContext } from "../auto-reply/templating.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
-// Core and bundled SDK chunks share this binding. A spread keeps it; wire data does not.
 const directInput = Symbol.for("openclaw.directChannelInput");
 type InputContext = MsgContext & { [directInput]?: object };
 const inputs = resolveGlobalSingleton(

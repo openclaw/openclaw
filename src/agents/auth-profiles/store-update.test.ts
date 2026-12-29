@@ -4,7 +4,6 @@ import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import {
   SqliteWorkerError,
   hasSqliteWorkerOutcomeUnknown,
@@ -29,6 +28,8 @@ import {
 import { ensureGatewayOwnerProfile } from "../../state/user-profiles.js";
 import { withEnv } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
+import { continueAuthProfileAuthorization } from "./authorization-lifetime.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./path-resolve.js";
 import { loadPersistedAuthProfileStore as readPersistedStore } from "./persisted.js";
 import { mergeLocalAuthProfileStoreWithInheritedStore } from "./runtime-snapshot-owner.js";
@@ -268,6 +269,182 @@ it.each(["shared", "agent"] as const)(
   },
 );
 
+it.each([
+  { change: "renewal", accountId: "shared-account", cooldown: false, oauthRenewal: "settled" },
+  {
+    change: "renewal with a cooldown",
+    accountId: "shared-account",
+    cooldown: true,
+    oauthRenewal: "settled",
+  },
+  {
+    change: "account switch",
+    accountId: "other-account",
+    cooldown: false,
+    oauthRenewal: undefined,
+  },
+] as const)(
+  "announces a shared $change without a new login for agents with their own",
+  async ({ accountId, cooldown, oauthRenewal }) => {
+    await withState(async (state) => {
+      const profileId = "fixture:default";
+      const oauth = (account: string, access: string) => ({
+        version: 1,
+        profiles: {
+          [profileId]: {
+            type: "oauth" as const,
+            provider: "fixture",
+            accountId: account,
+            access,
+            refresh: `${access}-refresh`,
+            expires: Date.now() + 3_600_000,
+          },
+        },
+      });
+      const agentDir = state.agentDir("own-login");
+      const own = oauth("own-account", "own");
+      save(oauth("shared-account", "shared"));
+      save(own, agentDir);
+      setSnapshot(loadStore());
+      setSnapshot(loadStore(agentDir), agentDir);
+      const events: Array<{ agentDir?: string; oauthRenewal?: string; retires: boolean }> = [];
+      const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
+        events.push({
+          agentDir: event.agentDir,
+          oauthRenewal: event.oauthRenewal,
+          retires: !event.availabilityOnly && !event.oauthRenewal,
+        });
+      });
+      try {
+        await updateStore({
+          sharedStoreWrite: true,
+          saveOptions,
+          updater(current) {
+            current.profiles[profileId] = continueAuthProfileAuthorization(
+              current.profiles[profileId],
+              oauth(accountId, "renewed").profiles[profileId]!,
+            );
+            if (cooldown) {
+              current.usageStats = { [profileId]: { cooldownUntil: Date.now() + 60_000 } };
+            }
+            return true;
+          },
+        });
+      } finally {
+        unregister();
+      }
+      expect(snapshot(agentDir)?.profiles).toEqual(own.profiles);
+      expect(events.filter((event) => !event.agentDir)).toContainEqual({
+        agentDir: undefined,
+        oauthRenewal,
+        retires: oauthRenewal === undefined,
+      });
+      expect(events.some((event) => event.retires)).toBe(oauthRenewal === undefined);
+    });
+  },
+);
+
+it.each([false, true])(
+  "announces a shared renewal once, after agents with another own login are current (cooldown: %s)",
+  async (cooldown) => {
+    await withState(async (state) => {
+      const oauth = (account: string, access: string) => ({
+        type: "oauth" as const,
+        provider: "fixture",
+        accountId: account,
+        access,
+        refresh: `${access}-refresh`,
+        expires: Date.now() + 3_600_000,
+      });
+      const agentDir = state.agentDir("mixed-login");
+      const own = oauth("own-account", "own");
+      const renewed = oauth("shared-account", "renewed");
+      save({ version: 1, profiles: { "fixture:shared": oauth("shared-account", "shared") } });
+      save({ version: 1, profiles: { "fixture:own": own } }, agentDir);
+      setSnapshot(loadStore());
+      setSnapshot(loadStore(agentDir), agentDir);
+      const events: Array<{ agentDir?: string; oauthRenewal?: string; profiles: unknown }> = [];
+      const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
+        if (!event.availabilityOnly) {
+          events.push({
+            agentDir: event.agentDir,
+            oauthRenewal: event.oauthRenewal,
+            profiles: snapshot(agentDir)?.profiles,
+          });
+        }
+      });
+      try {
+        await updateStore({
+          sharedStoreWrite: true,
+          saveOptions,
+          updater(current) {
+            current.profiles["fixture:shared"] = continueAuthProfileAuthorization(
+              current.profiles["fixture:shared"],
+              renewed,
+            );
+            if (cooldown) {
+              current.usageStats = { "fixture:shared": { cooldownUntil: Date.now() + 60_000 } };
+            }
+            return true;
+          },
+        });
+      } finally {
+        unregister();
+      }
+      expect(events).toEqual([
+        {
+          agentDir: undefined,
+          oauthRenewal: "settled",
+          profiles: { "fixture:shared": renewed, "fixture:own": own },
+        },
+      ]);
+    });
+  },
+);
+
+it("announces an agent's own renewal once, after its runtime store is current", async () => {
+  await withState(async (state) => {
+    const profileId = "fixture:default";
+    const oauth = (access: string) => ({
+      type: "oauth" as const,
+      provider: "fixture",
+      accountId: "own-account",
+      access,
+      refresh: `${access}-refresh`,
+      expires: Date.now() + 3_600_000,
+    });
+    const agentDir = state.agentDir("own-login");
+    save({ version: 1, profiles: { [profileId]: oauth("own") } }, agentDir);
+    setSnapshot(loadStore());
+    setSnapshot(loadStore(agentDir), agentDir);
+    const renewed = oauth("renewed");
+    const events: Array<{ oauthRenewal?: string; current: boolean }> = [];
+    const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
+      const current = snapshot(agentDir)?.profiles[profileId];
+      events.push({
+        oauthRenewal: event.oauthRenewal,
+        current: current?.type === "oauth" && current.access === renewed.access,
+      });
+    });
+    try {
+      await updateStore({
+        agentDir,
+        saveOptions,
+        updater(current) {
+          current.profiles[profileId] = continueAuthProfileAuthorization(
+            current.profiles[profileId],
+            renewed,
+          );
+          return true;
+        },
+      });
+    } finally {
+      unregister();
+    }
+    expect(events).toEqual([{ oauthRenewal: "settled", current: true }]);
+  });
+});
+
 it("keeps shared credentials denied after worker death without a native outcome", async () => {
   await withState(async (state) => {
     save(makeStore({ selected: "synthetic-before" }));
@@ -383,7 +560,7 @@ it.for(["local", "legacy-shared"] as const)(
       const reservation = reserveAuthProfileUsagePreparation([
         resolveOpenClawStateSqlitePath(state.env),
       ]);
-      const captured = createDeferred();
+      const captured = createTestCheckpoint();
       const capture = executions.captureOpenClawAgentDatabaseExecutionAsync;
       vi.spyOn(executions, "captureOpenClawAgentDatabaseExecutionAsync").mockImplementation(
         async (...args) => {
@@ -400,11 +577,7 @@ it.for(["local", "legacy-shared"] as const)(
       });
       void updating.catch(() => {});
       try {
-        await awaitGateBeforeSettlement(
-          captured.promise,
-          updating,
-          "Auth update settled before physical capture",
-        );
+        await captured.waitBefore(updating, "Auth update settled before physical capture");
         const original = `${databasePath}.original`;
         renameSync(databasePath, original);
         copyFileSync(original, databasePath);
@@ -449,7 +622,6 @@ it.each(["stale", "newer-write", "rebound-owner"])(
           if (!execution) {
             throw new Error("Missing real auth execution");
           }
-          // Release revokes the real borrow synchronously; its pending operation must settle first.
           void execution.release().catch(() => {});
           throw new SqliteWorkerError("Synthetic lost commit acknowledgment", "outcome-unknown");
         },

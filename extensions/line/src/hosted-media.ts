@@ -79,5 +79,4 @@ export async function handleHostedLineMediaRequest(
   }
   res.writeHead(200, buildHostedOutboundMediaResponseHeaders(metadata));
   res.end(entry?.buffer);
-  // LINE may fetch the original and preview separately, so reads do not consume the URL.
 }

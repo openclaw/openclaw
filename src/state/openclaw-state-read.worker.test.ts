@@ -436,7 +436,6 @@ describe.each([
 
   beforeEach(async () => {
     vi.spyOn(control, "runNativeSection");
-    // Each command must start cold, including Vitest's separate mock-module cache.
     vi.resetModules();
     loaded.clear();
     holdImport = false;
@@ -509,6 +508,25 @@ describe.each([
     vi.doUnmock("../transcripts/store-export.worker.js");
     vi.restoreAllMocks();
   });
+
+  if (command.type === "backup.runs") {
+    it("checks the filesystem policy once while loading a registered handler", async () => {
+      const filesystem = await import("../infra/sqlite-wal-filesystem.js");
+      const { stateReadRegistry } = await import("./openclaw-state-read-operation-registry.js");
+      using policy = vi.spyOn(filesystem, "resolvePathJournalPolicy").mockReturnValue("wal");
+      using preparing = vi.spyOn(stateReadRegistry, "prepare");
+      mock.bootstrapRelease.resolve();
+      expect(
+        await mock.handler({
+          ...request,
+          command: { type: "stateBootstrap.inspect" },
+          checkSnapshotRequirement: true,
+        }),
+      ).toMatchObject({ ok: true, type: "stateBootstrap.inspect" });
+      expect(preparing.mock.results[0]?.value).toBeInstanceOf(Promise);
+      expect(policy).toHaveBeenCalledExactlyOnceWith(request.databasePath);
+    });
+  }
 
   if (command.type !== "backup.runs") {
     it("loads only its stream owner and preserves the reply", async () => {

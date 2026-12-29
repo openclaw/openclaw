@@ -78,7 +78,6 @@ export async function withOwnedHarnessGeneration<Registered, Result>(
   }
   try {
     const registered = withPluginRuntimeGenerationScope(generation.preparedModelRuntime, register);
-    // The caller stays outside registration scope to exercise production generation binding.
     return await run(registered);
   } finally {
     await release();
@@ -86,6 +85,7 @@ export async function withOwnedHarnessGeneration<Registered, Result>(
 }
 
 export const privateHarnessParamCases = [
+  { field: "fullAccessConsentSessionId", value: "host-only-session" },
   { field: "thinkingExplicit", value: false },
   {
     field: "runtimePluginToolGrant",
@@ -97,6 +97,7 @@ export const privateHarnessParamCases = [
   { field: "preparedSessionTarget", value: { target: {}, assertCurrent: () => undefined } },
   { field: "bindWatchdogAttempt", value: () => undefined },
   { field: "onMemoryFlushModelProgress", value: () => undefined },
+  { field: "onReplyUsage", value: () => undefined },
   { field: "onContextAccountingEvent", value: () => undefined },
   { field: "onCompactionRequestBudget", value: () => undefined },
   { field: "prepareContinuationRetryCount", value: () => undefined },

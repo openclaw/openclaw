@@ -22,6 +22,7 @@ import { isMeaningfulMediaFact, type MediaFact } from "../../media/media-facts.j
 import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
 import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
 import { listRegisteredPluginAgentPromptGuidance } from "../../plugins/command-registry-state.js";
+import { isSubagentSessionKey } from "../../routing/session-key.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { BootstrapMode } from "../bootstrap-mode.js";
 import { formatCliImageTurnContext } from "../cli-image-turn-correlation.js";
@@ -39,10 +40,13 @@ import { resolveDefaultModelForAgent } from "../model-selection.js";
 import type { AgentTool } from "../runtime/index.js";
 import { resolveRuntimeShell } from "../shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
+import type { ProviderSystemPromptContribution } from "../system-prompt-contribution.js";
 import { buildSystemPromptParams } from "../system-prompt-params.js";
 import type { SilentReplyPromptMode } from "../system-prompt.types.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
+import { canTransportSystemPrompt } from "./bootstrap-transport.js";
 import { cliBackendLog } from "./log.js";
+import { escapeCliFileReferences } from "./session-history.js";
 import { formatTomlConfigOverride } from "./toml-inline.js";
 
 const CLI_IMAGE_SWEEP_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -51,6 +55,17 @@ const lastCliImageRootSweepMs = new Map<string, number>();
 
 export function isClaudeCliBackendId(providerId: string): boolean {
   return normalizeOptionalLowercaseString(providerId) === "claude-cli";
+}
+
+export function isBundledClaudeCliBackend(backend: { id: string; pluginId?: string }): boolean {
+  return backend.pluginId === "anthropic" && isClaudeCliBackendId(backend.id);
+}
+
+export function isBundledGeminiCliBackend(backend: { id: string; pluginId?: string }): boolean {
+  return (
+    backend.pluginId === "google" &&
+    normalizeOptionalLowercaseString(backend.id) === "google-gemini-cli"
+  );
 }
 
 export function resolveCliRunQueueKey(params: {
@@ -87,9 +102,10 @@ export function resolveCliRunQueueKey(params: {
 }
 
 export async function buildCliAgentSystemPrompt(params: {
+  promptContribution?: ProviderSystemPromptContribution;
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
   requesterProfileId?: string;
-  prepareSessionProjectGuidance?: () => Promise<string | undefined>;
+  prepareSessionProjectGuidance?: (canCreateSessions: boolean) => Promise<string | undefined>;
   workspaceDir: string;
   cwd?: string;
   config?: OpenClawConfig;
@@ -112,6 +128,7 @@ export async function buildCliAgentSystemPrompt(params: {
   docsPath?: string;
   sourcePath?: string;
   tools: AgentTool[];
+  capabilityToolNames?: string[];
   contextFiles?: EmbeddedContextFile[];
   bootstrap?: { bootstrapMode: BootstrapMode; bootstrapCompleted: boolean };
   bootstrapTruncationNotice?: string;
@@ -162,6 +179,7 @@ export async function buildCliAgentSystemPrompt(params: {
     },
   });
   return buildConfiguredAgentSystemPrompt({
+    promptContribution: params.promptContribution,
     config: params.config,
     prepareSessionProjectGuidance: params.prepareSessionProjectGuidance,
     preparedModelRuntime: params.preparedModelRuntime,
@@ -179,12 +197,14 @@ export async function buildCliAgentSystemPrompt(params: {
     sourcePath: params.sourcePath,
     acpEnabled: isAcpRuntimeSpawnAvailable({ config: params.config }),
     promptSurface: "cli_backend",
+    promptMode: isSubagentSessionKey(params.sessionKey) ? "minimal" : undefined,
     nativeCommandGuidanceLines: listRegisteredPluginAgentPromptGuidance({
       surface: "cli_backend",
     }),
     runtimeInfo,
     messageToolHints: params.messageToolHints,
     toolNames: params.tools.map((tool) => tool.name),
+    capabilityToolNames: params.capabilityToolNames,
     messageTool: params.tools.find((tool) => tool.name.trim().toLowerCase() === "message"),
     skillsPrompt: params.skillsPrompt,
     contextFiles: params.contextFiles,
@@ -212,11 +232,8 @@ export function resolveSystemPromptUsage(params: {
   const when = params.backend.systemPromptWhen ?? "first";
   if (
     !systemPrompt ||
-    when === "never" ||
     (when === "first" && !params.isNewSession) ||
-    (!params.backend.systemPromptArg?.trim() &&
-      !params.backend.systemPromptFileArg?.trim() &&
-      !params.backend.systemPromptFileConfigKey?.trim())
+    !canTransportSystemPrompt(params.backend)
   ) {
     return null;
   }
@@ -267,13 +284,31 @@ async function sweepCliImageRoot(imageRoot: string): Promise<void> {
   }
 }
 
-function appendImagePathsToPrompt(prompt: string, paths: string[], prefix = ""): string {
+function formatGeminiAtPathReference(filePath: string): string {
+  if (process.platform === "win32") {
+    return /[\s&()[\]{}^=;!'+,`~%$@#]/.test(filePath) ? `@"${filePath}"` : `@${filePath}`;
+  }
+  return `@${filePath.replace(/([ \t,()[\]{};|*?$`'"#&<>!~\\])/g, "\\$1")}`;
+}
+
+function appendImagePathsToPrompt(
+  prompt: string,
+  paths: string[],
+  reference: "plain" | "at" | "gemini-at",
+): string {
   if (!paths.length) {
     return prompt;
   }
   const trimmed = prompt.trimEnd();
   const separator = trimmed ? "\n\n" : "";
-  return `${trimmed}${separator}${paths.map((entry) => `${prefix}${entry}`).join("\n")}`;
+  const lines = paths.map((entry) =>
+    reference === "gemini-at"
+      ? formatGeminiAtPathReference(entry)
+      : reference === "at"
+        ? `@${entry}`
+        : entry,
+  );
+  return `${trimmed}${separator}${lines.join("\n")}`;
 }
 
 async function writeCliImages(params: {
@@ -295,8 +330,6 @@ async function writeCliImages(params: {
     await store.writeText(fileName, buffer, { durable: false });
     paths.push(store.path(fileName));
   }
-  // Keep content-addressed image paths stable across Claude CLI runs so prompt
-  // text and argv don't churn on every turn with fresh temp-dir suffixes.
   return paths;
 }
 
@@ -330,13 +363,11 @@ type CliPromptImageInput = {
   imagePrompt?: string;
   workspaceDir: string;
   agentId?: string;
-  /** Owning run config: its filesystem policy and image limits apply to hydration. */
   config?: OpenClawConfig;
   images?: ImageContent[];
   imageOrder?: PromptImageOrderEntry[];
   mediaImageLayout?: MediaImageLayout;
   media?: MediaFact[];
-  /** Steered input: its recorded media facts own image hydration. */
   userTurnTranscriptRecorder?: Pick<UserTurnTranscriptRecorder, "resolveMessage">;
 };
 
@@ -395,7 +426,6 @@ export async function loadCliPromptImagesOrDegrade(params: CliPromptImageInput) 
   return { images: loaded.images, failedMediaCount: loaded.failedMediaCount };
 }
 
-/** Reserve the task and its own images before fitting requester images in Claude's replay receipt. */
 export function selectCliForkImages(
   prompt: string,
   current: ImageContent[],
@@ -419,16 +449,17 @@ export async function prepareCliPromptImagePayload(
   params: CliPromptImageInput & {
     backend: CliBackendConfig;
     imageTurnKey?: string;
-    /** Run-owned snapshot already inspected by the input gate; never reload its source paths. */
     preparedImages?: ImageContent[];
     structuredImages?: boolean;
+    escapeFileReferences?: boolean;
+    geminiImageReferences?: boolean;
   },
 ): Promise<{
   prompt: string;
   imagePaths?: string[];
   images?: ImageContent[];
 }> {
-  let prompt = params.prompt;
+  let prompt = params.escapeFileReferences ? escapeCliFileReferences(params.prompt) : params.prompt;
   const hydrated = params.preparedImages ? undefined : await hydrateCliPromptImages(params);
   const resolvedImages = params.preparedImages ?? hydrated?.images ?? [];
   if (hydrated?.failureDescription) {
@@ -439,8 +470,6 @@ ${buildPromptImageFailureNotice(hydrated.failedMediaCount)}`;
   }
   const inlinePaths =
     !params.backend.imageArg || params.backend.input === "stdin" || params.backend.imageArg === "@";
-  // Documents expand into model-facing text without an @image path. Correlate
-  // that native prompt with its persisted attachment turn just as for images.
   if (
     params.imageTurnKey &&
     (params.media?.some(isMeaningfulMediaFact) || (resolvedImages.length && inlinePaths))
@@ -462,7 +491,7 @@ ${buildPromptImageFailureNotice(hydrated.failedMediaCount)}`;
     prompt = appendImagePathsToPrompt(
       prompt,
       imagePaths,
-      params.backend.imageArg === "@" ? "@" : "",
+      params.backend.imageArg !== "@" ? "plain" : params.geminiImageReferences ? "gemini-at" : "at",
     );
   }
   return {
@@ -528,16 +557,17 @@ export function buildCliArgs(params: {
     }
     args.push(params.backend.resumeAtArg, params.resumeAt);
   }
-  if (params.promptArg !== undefined) {
+  const promptArg = params.promptArg ?? (args.includes("{prompt}") ? "" : undefined);
+  if (promptArg !== undefined) {
     let replacedPromptPlaceholder = false;
     for (let i = 0; i < args.length; i += 1) {
       if (args[i] === "{prompt}") {
-        args[i] = params.promptArg;
+        args[i] = promptArg;
         replacedPromptPlaceholder = true;
       }
     }
     if (!replacedPromptPlaceholder) {
-      args.push(params.promptArg);
+      args.push(promptArg);
     }
   }
   const imageArg = params.backend.imageArg;

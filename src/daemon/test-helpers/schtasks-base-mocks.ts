@@ -1,4 +1,3 @@
-/** Base Vitest mocks for Windows schtasks daemon tests. */
 import fs from "node:fs/promises";
 import { vi } from "vitest";
 import { setScheduledTaskXmlEnabled } from "../schtasks-xml-enabled.js";
@@ -69,8 +68,6 @@ vi.mock("../../process/kill-tree.js", () => ({
   killProcessTree: (pid: number, opts?: { graceMs?: number }) => killProcessTreeMock(pid, opts),
 }));
 
-// Launcher encode/decode must not depend on the dev or CI machine's code page;
-// unpinned, a non-UTF-8-locale Windows host would OEM-encode fixture launcher files.
 vi.mock("../../infra/windows-encoding.js", async () => {
   const actual = await vi.importActual<typeof import("../../infra/windows-encoding.js")>(
     "../../infra/windows-encoding.js",

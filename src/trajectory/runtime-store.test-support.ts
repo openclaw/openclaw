@@ -2,20 +2,11 @@ import {
   resolveSqliteReadScope,
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
-import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
   type OpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
-import {
-  beginTrajectoryRuntimeRetention as beginRetention,
-  selectTrajectoryRuntimeRetentionBatch as selectBatch,
-  deleteTrajectoryRuntimeRetention as deleteBatch,
-  prepareTrajectoryRuntimeRetention as prepareRetention,
-  trajectoryRuntimeRetentionDue as retentionDue,
-  trajectoryRuntimeRetentionState as retentionState,
-} from "./runtime-retention.sqlite.js";
 import type {
   SqliteTrajectoryRuntimeAppend,
   SqliteTrajectoryRuntimeScope,
@@ -23,12 +14,8 @@ import type {
 import { appendSqliteTrajectoryRuntimeEventsWithWriter as appendWithWriter } from "./runtime-store.sqlite.js";
 import type { TrajectoryEvent } from "./types.js";
 
-const log = createSubsystemLogger("trajectory");
-
-/** Synchronous fixture writer; runtime sinks use their worker or actor owner. */
 export function appendSqliteTrajectoryRuntimeEvents(
-  scope: SqliteTrajectoryRuntimeScope &
-    Pick<SqliteTrajectoryRuntimeAppend, "discardPrevious" | "trajectoryArchiveGuard">,
+  scope: SqliteTrajectoryRuntimeScope & Pick<SqliteTrajectoryRuntimeAppend, "discardPrevious">,
   events: readonly TrajectoryEvent[],
 ): void {
   const serialized = events.map((event) => ({
@@ -53,42 +40,7 @@ export function appendSqliteTrajectoryRuntimeEvents(
       { operationLabel: label },
     );
   const input = { ...scope, events: serialized };
-  const { database } = appendWithWriter(input, openOpenClawAgentDatabase(options), write);
-  const state = retentionState(database);
-  const now = Date.now();
-  // A nested append cannot commit maintenance independently of its caller.
-  if (!database.db.isTransaction && retentionDue(state, now)) {
-    const lease = new Int32Array(new SharedArrayBuffer(4));
-    Atomics.store(lease, 0, 1);
-    try {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const selection: Parameters<typeof selectBatch>[1] = {
-          sweepId: beginRetention(database.db, lease),
-          snapshot: prepareRetention(database.db, input, now),
-        };
-        for (;;) {
-          const batch = selectBatch(database.db, selection);
-          delete selection.snapshot;
-          const result = batch.refresh
-            ? deleteBatch(database, batch)
-            : write("trajectory.runtime.retention.delete", (current) =>
-                deleteBatch(current, batch),
-              );
-          if (result.complete) {
-            state.sweptAt = now;
-            return;
-          }
-          if (result.refresh) {
-            break;
-          }
-        }
-      }
-    } catch (error) {
-      log.warn(`Trajectory retention deferred until the next append: ${String(error)}`);
-    } finally {
-      Atomics.store(lease, 0, 0);
-    }
-  }
+  appendWithWriter(input, openOpenClawAgentDatabase(options), write);
 }
 
 export const trajectoryEventBytes = (events: readonly TrajectoryEvent[], initial = 0) =>

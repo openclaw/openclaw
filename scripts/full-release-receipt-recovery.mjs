@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// A new P-owned aggregate over original receipts, never a replacement historical plan.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -183,8 +182,6 @@ export async function verifyWaiverPolicyCommit(
       ),
     "waiver policy must append grants scoped to original C, version and child role",
   );
-  // Previously admitted ledgers can include dormant rows. Only reject newly authored selectors
-  // before requesting admission; authentication of existing receipts keeps its original contract.
   if (preparing) {
     validateAuthoredReleaseWaivers(oldLedger, waiverPolicy);
   }
@@ -282,8 +279,6 @@ export function receiptRecoverySourceRequest(admission, producer) {
     GITHUB_RUN_ID: producer.runId,
     GITHUB_RUN_ATTEMPT: String(producer.runAttempt),
   });
-  // The new source admission owns current registry observations. Original
-  // qualification admission remains separate, immutable evidence below.
   delete request.qualificationAdmission;
   delete request.qualificationInputs;
   request.tooling = { ref: producer.fullRef, sha: producer.sha };
@@ -323,8 +318,6 @@ async function readPayload(repository, artifact, workflowSha, deps, mode, provid
   return mode === "digest" ? downloaded.digest : downloaded.archiveBytes;
 }
 
-// authenticatedPayloads is accepted only after the recovery reader authenticates
-// the original successful seal. Admission omits it and verifies every payload byte.
 export async function verifyOriginalReceiptQualification(requestValue, dependencies = {}) {
   const request = validateReceiptRecoveryRequest(requestValue);
   const client = dependencies.client ?? createReleaseEvidenceClient(request.repository);
@@ -434,8 +427,6 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
     admission.coverage.requiredParentJobs,
     "Original qualification parent",
   );
-  // Missing-plan recovery remains supported. If a plan exists, it is
-  // evidence, not an optional hint: use the original admission's sealing owner.
   const artifacts = await client.getRunArtifacts(request.originalParent.runId);
   if (
     artifacts.some(
@@ -534,7 +525,6 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
         policyTargetVersion: binding.package.version,
         requiredJobs: coverage.requiredJobs,
       },
-      // Recovery must enumerate every historical attempt, including long rerun chains.
       { deadlineMs: Date.now() + 10 * 60_000, waiverPolicy },
     );
     const child = {
@@ -562,8 +552,6 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
       waiverPolicy,
       requiredJobs: coverage.requiredJobs,
     });
-    // Reuse the admitted workload inventory and authenticated composite; recovery
-    // does not reconstruct a second matrix policy from historical source files.
     validateQualificationJobs(
       verified.compositeJobs,
       coverage.requiredJobs,
@@ -626,7 +614,7 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
     {
       verifyPayloads: true,
       ...(authenticatedPayloads ? { authenticatedPayloads } : {}),
-      // Stream large Docker archives within the recovery job budget without extending metadata requests.
+      recoverDockerFromUploadProof: true,
       dockerArchiveTimeoutMs: 10 * 60_000,
       expectedPackage: {
         fileName: binding.package.fileName,
@@ -658,8 +646,6 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
         publisherPolicySha256: sha(client.getWorkflowSource(qualificationSha, plugin.workflowPath)),
       },
     );
-    // One fresh bounded inventory replaces an N-request metadata fanout; it is
-    // local to this authentication and never persisted in immutable replay.
     const pluginArtifacts = authenticatedPayloads
       ? new Map((await client.getRunArtifacts(plugin.runId)).map((entry) => [entry.id, entry]))
       : undefined;
@@ -704,8 +690,6 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
       sha256: digest.slice("sha256:".length),
     });
   }
-  // The authenticated recovery seal attests the package equality check below.
-  // Consumers still bind its current artifact; the selected npm consumer checks bytes at use.
   if (authenticatedPayloads) {
     await readPayload(
       request.repository,
@@ -715,8 +699,6 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
       "metadata",
     );
   } else {
-    // The independently produced candidate package must contain the same tgz as
-    // the original qualified npm bundle, not merely an identically named package.
     const packageBytes = await readPayload(
       request.repository,
       binding.package.artifact,
@@ -966,9 +948,6 @@ export async function authenticateReceiptRecovery({
     admission.binding.artifact,
     "fresh observation artifact identity differs",
   );
-  // Only this authenticated, ordered successful seal may supply prior content
-  // verification. Reconstruct the inventory from original descriptors and live
-  // metadata; neither the seal nor its hashes replace current authority checks.
   const verified = await verifyOriginalReceiptQualification(request, {
     client,
     authenticatedPayloads: manifest.retainedPublicationPayloads,
@@ -1005,8 +984,6 @@ export async function authenticateReceiptRecovery({
     }
     requireValue(expectedRunAttempts.size === 0, "unexpected run-attempt constraints");
   }
-  // The original qualification owner just refreshed its runs and admission.
-  // Only synchronous binding checks intervene; recovery authority is separate.
   revalidateRecoveryAuthority();
   const current = {
     artifact: {
@@ -1090,7 +1067,6 @@ async function main() {
       }),
     );
     const source = receiptRecoverySourceRequest(verified.admission, producer);
-    // Admission reads the authenticated candidate tree as Git objects, not as executable code.
     execFileSync(
       "git",
       ["fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", source.candidateSha],

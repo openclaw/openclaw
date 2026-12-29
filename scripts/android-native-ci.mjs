@@ -7,8 +7,6 @@ import { isRecord } from "./lib/record-shared.mjs";
 import { runReleaseToolingGh } from "./release-tooling-identity.mjs";
 
 export function verifyAndroidNativeCi(approval, { runGh = runReleaseToolingGh } = {}) {
-  // Stable v2026.8.2's tag-owned publisher consumes v2 approvals from full FRV.
-  // The npm-only policy requires v3 so its separate native proof survives dispatch.
   if (approval.version === 2 && approval.nativeCi === undefined) {
     return;
   }
@@ -52,7 +50,6 @@ export function verifyAndroidNativeCi(approval, { runGh = runReleaseToolingGh } 
   }
 }
 
-// Isolated release harnesses can invoke the verifier through a scripts symlink.
 if (process.argv[1] && isDirectRunUrl(realpathSync(process.argv[1]), import.meta.url)) {
   verifyAndroidNativeCi(JSON.parse(readFileSync(process.argv[2], "utf8")));
 }

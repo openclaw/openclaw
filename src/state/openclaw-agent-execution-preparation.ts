@@ -17,17 +17,10 @@ import {
 import { currentSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-settlement.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "./agent-database-admission-error.js";
-import {
-  captureAgentDatabaseIntegrityObserver,
-  type AgentDatabasePreparedIntegrity,
-} from "./agent-database-preparation-context.js";
 import type { AgentDeletionWorkerGuard } from "./agent-deletion-worker-contract.js";
 import type { AgentDatabaseRegistryChange } from "./openclaw-agent-db-contract.js";
 import type { OpenClawAgentDatabaseWorkerLeaseReceipt } from "./openclaw-agent-db-lease.js";
-import {
-  getOpenClawAgentDatabaseValidationForTransfer,
-  type OpenClawAgentDatabaseValidation,
-} from "./openclaw-agent-db-validation-cache.js";
+import type { OpenClawAgentDatabaseValidation } from "./openclaw-agent-db-validation-cache.js";
 import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execution-admission-contract.js";
 import type { OpenClawStateDatabaseReadAdmission } from "./openclaw-state-db-async-lifecycle.js";
 import {
@@ -40,7 +33,6 @@ export function readAgentDatabaseRequestPreparation(): {
   readCustody?: readonly SessionStoreReadCustody[];
   workspaceEvidence?: readonly WorkspaceFilesystemEvidence[];
   startupJournal: boolean;
-  startupIntegrityRequired: boolean;
   startupCancellation?: Int32Array<SharedArrayBuffer>;
   deletion?: AgentDeletionWorkerGuard;
 } {
@@ -48,8 +40,7 @@ export function readAgentDatabaseRequestPreparation(): {
   if (
     !isRecord(attachment) ||
     attachment.kind !== "agent-execution" ||
-    typeof attachment.startupJournal !== "boolean" ||
-    typeof attachment.startupIntegrityRequired !== "boolean"
+    typeof attachment.startupJournal !== "boolean"
   ) {
     throw new Error("Agent execution requires its request-local preparation facts");
   }
@@ -61,7 +52,6 @@ export function readAgentDatabaseRequestPreparation(): {
       | readonly WorkspaceFilesystemEvidence[]
       | undefined,
     startupJournal: attachment.startupJournal,
-    startupIntegrityRequired: attachment.startupIntegrityRequired,
     // SAFETY: The private host admission owns this Gateway-lifetime cancellation cell.
     startupCancellation: attachment.startupCancellation as
       | Int32Array<SharedArrayBuffer>
@@ -71,7 +61,6 @@ export function readAgentDatabaseRequestPreparation(): {
   };
 }
 
-/** Cancellation belongs to Gateway startup, never the first caller of shared preparation. */
 export function agentDatabaseStartupInspectionSignal(cancellation: Int32Array): AbortSignal {
   const controller = new AbortController();
   const abort = () =>
@@ -84,7 +73,6 @@ export function agentDatabaseStartupInspectionSignal(cancellation: Int32Array): 
   return controller.signal;
 }
 
-/** Physical preparation outlives individual waits; registry notifications retain caller context. */
 export function createSharedAgentDatabasePreparation(assertCurrent: () => void) {
   const pending = new Set<Promise<void>>();
   let pendingNativeOpen: Promise<void> | undefined;
@@ -186,28 +174,6 @@ export function createSharedAgentDatabasePreparation(assertCurrent: () => void) 
   };
 }
 
-/** Native generations retain the logical owner's observer, never a request context. */
-export function captureAgentDatabasePreparedIntegrity(
-  scope: Pick<AgentDatabasePreparedIntegrity, "agentId" | "path" | "env">,
-) {
-  const observe = captureAgentDatabaseIntegrityObserver();
-  return (
-    observe &&
-    (() => {
-      const validation = getOpenClawAgentDatabaseValidationForTransfer(scope);
-      if (validation) {
-        observe({
-          ...scope,
-          identity: validation.identity,
-          birthtime: validation.birthtime,
-          integrityVerifiedAt: validation.integrityVerifiedAt,
-        });
-      }
-    })
-  );
-}
-
-/** Decode the native lease only after its captured shared-file publication is admitted. */
 export function receiveAgentDatabaseSharedOwnerReceipt(
   facts: Record<string, unknown>,
   admission: OpenClawStateDatabaseReadAdmission,
@@ -240,7 +206,6 @@ export function receiveAgentDatabaseSharedOwnerReceipt(
   };
 }
 
-/** The shared-owner exchange owns its temporary physical fence and transferred port. */
 export function prepareAgentDatabaseSharedOwner(
   sharedDatabase: OpenClawStateDatabase,
   lease: {
@@ -277,7 +242,6 @@ export function prepareAgentDatabaseSharedOwner(
       },
       [port2],
     );
-    // The host posts before granting admission; shared revocation remains live after transfer.
     // SAFETY: this private port receives only the host's typed validation receipt.
     const preparation = receiveMessageOnPort(port1)?.message as {
       validation?: OpenClawAgentDatabaseValidation;

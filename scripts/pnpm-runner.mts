@@ -1,4 +1,3 @@
-// Resolves and spawns pnpm commands portably across POSIX and Windows shells.
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { accessSync, closeSync, constants, openSync, readSync, statSync } from "node:fs";
 import path from "node:path";

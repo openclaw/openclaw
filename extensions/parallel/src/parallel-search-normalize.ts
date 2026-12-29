@@ -18,17 +18,10 @@ import { normalizeBoundedOptionalString } from "openclaw/plugin-sdk/string-coerc
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { PARALLEL_FREE_SESSION_ID_MAX_LENGTH } from "./parallel-free-web-search-provider.shared.js";
 
-// Internal-only bounds (the model-facing tool schema declares its own copies).
 const PARALLEL_MAX_SEARCH_COUNT = 40;
-// Parallel v1 Search caps each search_queries entry at 200 chars, the objective
-// field at 5000, and accepts up to 5 search queries. See
-// https://docs.parallel.ai/search/best-practices.
 const PARALLEL_MAX_SEARCH_QUERY_CHARS = 200;
 const PARALLEL_MAX_OBJECTIVE_CHARS = 5000;
 const PARALLEL_MAX_SEARCH_QUERIES = 5;
-// Paid v1 REST accepts session ids up to 1000 chars, but the free Search MCP
-// `tools/list` schema caps session_id at 100. Each runtime passes its own limit
-// (and advertises it in the tool schema) so callers never send an out-of-contract id.
 const PARALLEL_SESSION_ID_MAX_LENGTH = 1000;
 const PARALLEL_CLIENT_MODEL_MAX_LENGTH = 100;
 
@@ -141,7 +134,6 @@ export async function executeParallelSearchRequest(params: {
   if (Array.isArray(response.usage) && response.usage.length > 0) {
     payload.usage = response.usage;
   }
-  // Generated session ids belong to this call, never to unrelated cache hits.
   const cachePayload = !request.sessionId && "sessionId" in payload ? { ...payload } : payload;
   if (!request.sessionId) {
     delete cachePayload.sessionId;
@@ -150,10 +142,6 @@ export async function executeParallelSearchRequest(params: {
   return payload;
 }
 
-// Parallel's API caps each entry at 200 chars and accepts up to 5 queries. We
-// trim, drop empties/duplicates, truncate over-long entries to the API's hard
-// limit, and cap to the API's maximum so a malformed call from the model
-// doesn't 422 the request. See https://docs.parallel.ai/search/best-practices.
 function normalizeParallelSearchQueries(candidates: string[] = []): string[] {
   const seen = new Set<string>();
   const out: string[] = [];

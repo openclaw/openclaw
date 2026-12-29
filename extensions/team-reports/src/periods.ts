@@ -5,10 +5,8 @@ export const periodSchema = z.enum(["day", "week", "month"]);
 
 export type Period = z.infer<typeof periodSchema>;
 
-/** Report window. Day windows are UTC [00:00, 24:00); weeks are ISO weeks (Monday start); months are calendar months. */
 export type PeriodDescriptor = {
   period: Period;
-  /** "2026-08-20" | "2026-W34" | "2026-08" */
   key: string;
   sinceMs: number;
   untilMs: number;

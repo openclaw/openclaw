@@ -69,8 +69,6 @@ it("keeps predecessor resources through abandoned growth and transfers them only
     const released = pending.release();
     await fixture.state.disposalStarted.promise;
     expect(current?.()).toBe(false);
-    // The real connection is still open: rejection must precede resource I/O,
-    // not merely surface SQLite's closed-database error after physical disposal.
     expect(fixture.connection().database.isOpen).toBe(true);
     expect(read).toThrow(PluginInstanceUnavailableError);
     expect(prepare).toHaveBeenCalledTimes(2);

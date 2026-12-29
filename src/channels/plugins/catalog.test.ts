@@ -21,7 +21,6 @@ vi.mock("../../infra/openclaw-root.js", async (importOriginal) => {
   type PackageRootOptions = Parameters<typeof actual.resolveOpenClawPackageRootSync>[0];
   return {
     ...actual,
-    // Stands in for the running installation; every other hint keeps its real lookup.
     resolveOpenClawPackageRootSync: (opts: PackageRootOptions) =>
       (opts.moduleUrl ? runningPackageRoot.current : undefined) ??
       actual.resolveOpenClawPackageRootSync(opts),
@@ -67,7 +66,6 @@ function catalogEntry(
 async function generatedCatalog() {
   const root = makeRoot();
   runningPackageRoot.current = root;
-  // Shared setup loads the bundled catalog reader before this file's mocks; reload it behind them.
   vi.resetModules();
   const { findBundledChannelCatalogMetadata } = await import("../bundled-channel-catalog-read.js");
   const { normalizeChatChannelId } = await import("../ids.js");

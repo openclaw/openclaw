@@ -15,11 +15,18 @@ import {
   resolveNpmSpecMetadata,
   withInstallWorkspace,
 } from "../infra/install-source-utils.js";
+import { resolveNpmCommand } from "../infra/npm-command.js";
 import { resolveNpmIntegrityDriftWithDefaultMessage } from "../infra/npm-integrity.js";
 import { isExactRegistryVersion, type NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import { collectPackageDistContentInventoryErrors } from "../infra/package-dist-inventory.js";
+import { renameStagedNpmPackageRoot } from "../infra/package-update-filesystem.js";
+import {
+  runPackageUpdateLifecycle,
+  type PackageUpdateStepRunner,
+} from "../infra/package-update-lifecycle.js";
 import { runGlobalPackageUpdateSteps } from "../infra/package-update-steps.js";
 import { lstatIfExists } from "../infra/path-existence.js";
+import { findPathKey } from "../infra/path-prepend.js";
 import { fetchRegistryPackageDocument } from "../infra/update-check-package-target.js";
 import { resolveUpdateRegistryTarget } from "../infra/update-check.js";
 import {
@@ -32,8 +39,10 @@ import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-pref
 import { AUTO_UPDATE_STEP_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
 import { runStep } from "../infra/update-runner-command.js";
 import type { CommandRunner } from "../infra/update-runner-types.js";
+import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
+import { preparePackage } from "../update/prepare-package.js";
 import { buildTimeoutAbortSignal } from "../utils/fetch-timeout.js";
 import {
   assertNodeRuntimeSchemaVersions,
@@ -49,7 +58,6 @@ export type PreparedNodeRuntimeUpdate = {
   warnings?: string[];
 };
 
-/** Install only into an immutable private generation; activation belongs to the node launcher. */
 export async function prepareNodeRuntimeUpdate(params: {
   targetVersion: string;
   stateDir: string;
@@ -61,7 +69,6 @@ export async function prepareNodeRuntimeUpdate(params: {
   }
   params.signal?.throwIfAborted();
   const spec = `openclaw@${version}`;
-  // Native Bun staging cannot relocate Windows binary launchers yet.
   const manager = process.versions.bun && process.platform !== "win32" ? "bun" : "npm";
   const registryTarget = resolveUpdateRegistryTarget();
   const registryManifest =
@@ -120,6 +127,16 @@ export async function prepareNodeRuntimeUpdate(params: {
     "releases",
     `${version}-${digest}`,
   );
+  const verifyPackage = async (packageRoot: string) => {
+    const errors = [
+      ...(await collectInstalledGlobalPackageErrors({ packageRoot, expectedVersion: version })),
+      ...(await collectPackageDistContentInventoryErrors(packageRoot)),
+    ];
+    if (errors.length) {
+      throw new Error(errors.join("; "));
+    }
+    await readNodeRuntimeUpdateManifest(packageRoot);
+  };
   const prepareGeneration = async (
     generationRoot: string,
   ): Promise<PreparedNodeRuntimeUpdate | { invalidRuntime: string }> => {
@@ -136,19 +153,8 @@ export async function prepareNodeRuntimeUpdate(params: {
       assertCurrent();
       const retained = (await lstatIfExists(packageRoot, "ENOENT")) !== undefined;
       if (retained) {
-        // Never reinstall over a retained generation: the launcher may still be running it.
         try {
-          const errors = [
-            ...(await collectInstalledGlobalPackageErrors({
-              packageRoot,
-              expectedVersion: version,
-            })),
-            ...(await collectPackageDistContentInventoryErrors(packageRoot)),
-          ];
-          if (errors.length) {
-            throw new Error(errors.join("; "));
-          }
-          await readNodeRuntimeUpdateManifest(packageRoot);
+          await verifyPackage(packageRoot);
         } catch (error) {
           assertCurrent();
           return {
@@ -179,7 +185,6 @@ export async function prepareNodeRuntimeUpdate(params: {
             if (!/^sha512-[A-Za-z0-9+/]{86}==$/u.test(integrity)) {
               throw new Error("Package archive requires supported sha512 integrity.");
             }
-            // Reject redirects so a same-origin URL cannot send the download elsewhere.
             response = await fetch(url.toString(), { signal, redirect: "error" });
             if (!response.ok || !response.body) {
               throw new Error(`Package archive download failed: HTTP ${response.status}`);
@@ -241,7 +246,6 @@ export async function prepareNodeRuntimeUpdate(params: {
         const env = await createGlobalInstallEnv(
           {
             ...process.env,
-            // Lifecycle work must not select an operator's live state or config.
             OPENCLAW_STATE_DIR: path.join(workspace, "state"),
             OPENCLAW_CONFIG_PATH: path.join(workspace, "openclaw.json"),
             ...(manager === "bun"
@@ -264,6 +268,61 @@ export async function prepareNodeRuntimeUpdate(params: {
           assertCurrent();
           return result;
         };
+        const runInstallStep: PackageUpdateStepRunner = (step) =>
+          runStep({
+            ...step,
+            runCommand,
+            cwd: step.cwd ?? workspace,
+            stepIndex: 0,
+            totalSteps: 0,
+          });
+        if (!process.versions.bun) {
+          assertCurrent();
+          const staging = path.join(generationRoot, "staging");
+          await fs.rm(staging, { recursive: true, force: true });
+          await fs.mkdir(staging, { recursive: true });
+          try {
+            const candidate = await withCommandProcessScope(
+              () =>
+                preparePackage({
+                  spec,
+                  archivePath,
+                  staging,
+                  npm: resolveNpmCommand([]),
+                  node: process.execPath,
+                  timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,
+                  env: { ...env, PATH: env[findPathKey(env)] },
+                  inheritIgnoreScripts: true,
+                }),
+              params.signal,
+            );
+            assertCurrent();
+            if (!candidate.ok) {
+              throw new Error(candidate.stderrTail);
+            }
+            const { releaseRoot } = candidate;
+            const lifecycle = await runPackageUpdateLifecycle({
+              packageRoot: releaseRoot,
+              manager,
+              timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,
+              env,
+              runStep: runInstallStep,
+              verifyCompleted: () => verifyPackage(releaseRoot),
+              steps: [],
+            });
+            if (lifecycle.status === "failed") {
+              throw new Error(lifecycle.step.stderrTail ?? `${lifecycle.step.name} failed`);
+            }
+            await assertNodeRuntimeUpdateCompatible({ ...params, packageRoot: releaseRoot });
+            await fs.mkdir(layout.globalRoot, { recursive: true });
+            assertCurrent();
+            await renameStagedNpmPackageRoot(releaseRoot, packageRoot);
+            assertCurrent();
+            return prepared;
+          } finally {
+            await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
+          }
+        }
         const installTarget = await resolveGlobalInstallTarget({
           manager,
           runCommand,
@@ -282,8 +341,6 @@ export async function prepareNodeRuntimeUpdate(params: {
         }
         assertCurrent();
         if (manager === "bun") {
-          // Native staging copies an existing Bun global project (a manifest
-          // plus node_modules) and probes from it; this generation starts empty.
           await fs.mkdir(layout.globalRoot, { recursive: true });
           await fs.mkdir(layout.binDir, { recursive: true });
           await fs
@@ -306,14 +363,7 @@ export async function prepareNodeRuntimeUpdate(params: {
           installSpec: archivePath,
           packageName: "openclaw",
           runCommand,
-          runStep: (step) =>
-            runStep({
-              ...step,
-              runCommand,
-              cwd: step.cwd ?? workspace,
-              stepIndex: 0,
-              totalSteps: 0,
-            }),
+          runStep: runInstallStep,
           timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,
           env,
           installCwd: workspace,
@@ -348,8 +398,6 @@ export async function prepareNodeRuntimeUpdate(params: {
   if (!("invalidRuntime" in initial)) {
     return initial;
   }
-  // A crash can leave partial bytes at the canonical generation. Retry once in a
-  // new generation without guessing whether the old one is still in use.
   try {
     const replacement = await prepareGeneration(`${runtimeRoot}-${randomUUID()}`);
     if ("invalidRuntime" in replacement) {

@@ -1,6 +1,3 @@
-// Advanced renders without an include list: it shows every section that has no
-// curated home.
-// Each curated page opens at its first section.
 import type { JsonSchema } from "../../lib/config-form-utils.ts";
 
 const CONFIG_PAGES = [
@@ -24,8 +21,6 @@ export const MEMORY_SETTINGS_KEYS = ["citations", "search"] as const;
 export const CONFIG_PAGE_IDS = CONFIG_PAGES.map(([pageId]) => pageId);
 const CONFIG_SECTION_KEYS_BY_PAGE = Object.fromEntries<readonly string[] | undefined>(CONFIG_PAGES);
 
-// Search and page rendering must agree on section ownership, or a result can
-// open a page whose editor rejects the section it promised to reveal.
 const CONFIG_PAGE_BY_SECTION = new Map<string, ConfigPageId | "plugin-settings">([
   ...CONFIG_PAGES.flatMap(([pageId, sectionKeys]) =>
     (sectionKeys ?? []).map((sectionKey) => [sectionKey, pageId] as const),
@@ -41,7 +36,6 @@ export function configSectionKeysForPage(pageId: ConfigPageId): readonly string[
 }
 
 export function configPageForSection(sectionKey: string): ConfigPageId | "plugin-settings" {
-  // Sections without a curated home render on the Advanced page.
   return CONFIG_PAGE_BY_SECTION.get(sectionKey) ?? "advanced";
 }
 
@@ -61,8 +55,6 @@ export function normalizeConfigSelection(
   activeSubsection: string | null,
 ): ConfigSelection {
   const sections = configSectionKeysForPage(pageId) ?? null;
-  // Advanced renders without an include list; sections that have a curated
-  // home elsewhere must not activate here.
   if (pageId === "advanced" && activeSection && SCOPED_CONFIG_SECTION_KEYS.has(activeSection)) {
     return { activeSection: null, activeSubsection: null };
   }
@@ -82,7 +74,10 @@ export function configSelectionFromSearch(pageId: ConfigPageId, search: string):
 
 const FORM_OMITTED_PATHS: readonly string[] = [
   "ui.prefs.locale",
+  "session.maintenance.coldStorage.enabled",
+  "session.maintenance.coldStorage.afterDays",
   "agents.entries.*.subagents.delegateToolsWithoutOwnAllowlist",
+  "agents.entries.*.tools.exec.allowMachines",
 ];
 
 function omitLeafPath(schema: JsonSchema, segments: readonly string[]): JsonSchema {
@@ -108,7 +103,6 @@ function omitLeafPath(schema: JsonSchema, segments: readonly string[]): JsonSche
   return { ...schema, properties: nextProperties, ...(required ? { required } : {}) };
 }
 
-// Prefix is the mounted section path, or empty for a whole-config schema.
 export function omitCuratedOwnedConfigLeaves(
   schema: JsonSchema,
   prefix = "",
@@ -131,10 +125,6 @@ export function omitCuratedOwnedConfigLeaves(
   return next;
 }
 
-/**
- * Removes curated-page leaves from the raw editor schema. The config page has
- * already removed the OpenClaw ID keys while its Labs switch is off.
- */
 export function omitEditorOwnedConfigLeaves(schema: JsonSchema): JsonSchema {
   return omitCuratedOwnedConfigLeaves(schema, "", true);
 }

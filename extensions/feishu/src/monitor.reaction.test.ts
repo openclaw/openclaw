@@ -167,7 +167,6 @@ async function setupDebounceMonitor() {
   const monitor = monitorSingleAccount({
     ...monitorParams(),
     fireAndForget: false,
-    // A partial injected runtime must fall back to the installed channel runtime.
     channelRuntime: { runtimeContexts: {} } as unknown as PluginRuntime["channel"],
   });
   stopDebounceMonitor = async () => {

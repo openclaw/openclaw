@@ -182,7 +182,6 @@ describe("usage cache projections", () => {
       dayBucket: utcDayBucket,
     });
 
-    // Each cost-1 addition rounds away; grouping a pair would instead add 2.
     expect(result.totals).toMatchObject({ totalTokens: 6, totalCost: 1e16, inputCost: 1e16 });
     expect(result.daily).toMatchObject([
       { date: "2026-09-18", totalTokens: 6, totalCost: 1e16, inputCost: 1e16 },

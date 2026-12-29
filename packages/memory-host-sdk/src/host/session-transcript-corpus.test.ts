@@ -6,7 +6,6 @@ import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -44,7 +43,6 @@ async function withCorpusState(run: (state: OpenClawTestState) => Promise<void>)
 async function configureStore(state: OpenClawTestState, storePath: string) {
   const config = { session: { store: storePath } };
   await state.writeConfig(config);
-  clearConfigCache();
   setRuntimeConfigSnapshot(config);
 }
 
@@ -278,7 +276,6 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
             db.prepare('select "session_key", "entry_json" from "session_nodes" where 0').all(),
           ).toEqual([]);
           expect(observed.queries.filter(isSummaryRead)).toHaveLength(1);
-          // A cold reader must perform the real projection, not reuse a warm host snapshot.
           await closeOpenClawAgentDatabasesAsync(state.stateDir);
           observed.queries.length = 0;
           parse.mockClear();
@@ -370,7 +367,6 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
       expect(entries).toEqual([
         expect.objectContaining({ sessionKey, contentRevision: expect.stringMatching(/^sqlite:/) }),
       ]);
-      // Pooled history Workers outlive the request; a writable open would leave their lease.
       expect(leases.all(agentPath).filter((row) => !admitted.has(row.lease_id))).toEqual([]);
     });
   });

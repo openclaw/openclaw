@@ -68,7 +68,6 @@ vi.mock("../../../config/sessions/session-accessor.sqlite-status.js", async (loa
   };
 });
 
-// Opt-in allocation proof; the ordinary prompt suite owns the CI regression.
 it.runIf(process.env.OPENCLAW_ENTRY_RELOAD_BENCH === "1")(
   "profiles admission and active-child context across a 5,000-session write workload",
   async () => {
@@ -165,7 +164,6 @@ it.runIf(process.env.OPENCLAW_ENTRY_RELOAD_BENCH === "1")(
           });
           return value;
         };
-        // A forwarding wrapper counts parsing without retaining every JSON argument/result.
         JSON.parse = (text, reviver) => {
           if (counters.active && typeof text === "string" && text.includes(metadataPayload)) {
             counters.fixtureJsonParses++;
@@ -174,7 +172,6 @@ it.runIf(process.env.OPENCLAW_ENTRY_RELOAD_BENCH === "1")(
           return parseJson(text, reviver);
         };
         try {
-          // Warm admission separately so validation cannot lend pre-parsed rows to the control.
           listSessionEntriesReadOnly({ ...mainScope, projection: "list" });
           const listed = await measure("full-list-cold-control", 0, () =>
             listSessionEntriesReadOnly({
@@ -214,7 +211,6 @@ it.runIf(process.env.OPENCLAW_ENTRY_RELOAD_BENCH === "1")(
               model: "saved-fixture-model",
               totalTokens: 1_000,
             };
-            // Worker status publication invalidates snapshots retained on the host connection.
             replaceSessionEntrySync(childScope, { ...entry, status: "done" });
             subagentRuns.set(run.runId, run);
             persistRegistryFixture(subagentRuns, [run.runId]);
@@ -250,7 +246,6 @@ it.runIf(process.env.OPENCLAW_ENTRY_RELOAD_BENCH === "1")(
               "main",
               cfg,
             );
-            // Give the user-facing metadata read its own committed invalidation after the prompt.
             await applySessionEntryExactReplacements({
               agentId: "main",
               storePath,

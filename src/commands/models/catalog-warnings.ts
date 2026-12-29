@@ -1,3 +1,4 @@
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import type {
   ModelsListParams,
   ModelsListResult,
@@ -9,7 +10,6 @@ import { callGateway, isImplicitLocalGatewayTarget } from "../../gateway/call.js
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 
-/** Shares model inventory's target selection without falling back across Gateways. */
 export async function readSelectedGatewayModelCatalog(
   config: OpenClawConfig,
   params: ModelsListParams,
@@ -32,6 +32,7 @@ export async function readSelectedGatewayModelCatalog(
     method: "models.list",
     ...(params.preparedOnly ? { sharedStateMode: "read-only" as const } : {}),
     ...(timeoutMs ? { timeoutMs } : {}),
+    ...(params.refresh ? { caps: [GATEWAY_CLIENT_CAPS.MODEL_CATALOG_REFRESH_WAIT] } : {}),
     requiredCapabilities: [GATEWAY_SERVER_CAPS.PUBLISHED_MODEL_CATALOG],
     ...(owner ? { localPortOverride: owner.port } : {}),
     params,
@@ -44,7 +45,6 @@ export async function readSelectedGatewayModelCatalog(
   return result;
 }
 
-/** Local configuration is only evidence for outcomes produced by the local catalog owner. */
 export function getModelCatalogWarnings(
   result: ModelsListResult | undefined,
   localCatalogConfig?: OpenClawConfig,
@@ -55,7 +55,6 @@ export function getModelCatalogWarnings(
         outcome.status === "unavailable"
           ? URL.parse(localCatalogConfig?.models?.providers?.[outcome.provider]?.baseUrl ?? "")
           : null;
-      // Display only HTTP endpoints, without credentials, query strings, or fragments.
       const serverUrl =
         baseUrl && (baseUrl.protocol === "http:" || baseUrl.protocol === "https:")
           ? sanitizeTerminalText(baseUrl.origin + baseUrl.pathname)
@@ -86,7 +85,6 @@ export function getModelCatalogWarnings(
   );
 }
 
-/** Diagnostic reads consume a prepared publication; they never discover or probe providers. */
 export async function readModelCatalog(
   config: OpenClawConfig,
   agentId?: string,
@@ -109,7 +107,6 @@ export async function readModelCatalog(
   });
 }
 
-/** The public read owns interruption; refresh must retain its admitted result. */
 export async function runModelCatalogReadCommand(
   run: (signal?: AbortSignal) => Promise<void>,
   readOnly = true,

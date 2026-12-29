@@ -55,7 +55,6 @@ import type { AuthProfileRowRead, AuthProfileStore } from "./types.js";
 import { reserveAuthProfileUsagePreparation } from "./usage-lifecycle.js";
 import type { PersonalAuthProfileUsageReduction } from "./usage-reduction.js";
 
-/** Capture every possible physical owner before choosing inherited ownership asynchronously. */
 export async function withAuthProfileUsage<T>(
   store: AuthProfileStore,
   profileId: string,
@@ -362,8 +361,6 @@ export async function withAuthProfileUsage<T>(
         }
       },
     });
-    // Preparation orders overlapping health updates; reserve the database only
-    // once routing and provider observations have produced a ready write.
     if (!recordingStarted) {
       preparation.release();
     }

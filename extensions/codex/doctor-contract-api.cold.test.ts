@@ -4,7 +4,6 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { stateMigrations } from "./doctor-contract-api.js";
 
-// Empty Doctor scans must not load the session accessor and state-database graph.
 vi.mock("openclaw/plugin-sdk/session-store-runtime", () => {
   throw new Error("empty Doctor migrations must not load the session runtime");
 });

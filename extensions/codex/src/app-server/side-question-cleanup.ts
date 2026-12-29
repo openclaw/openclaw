@@ -31,7 +31,6 @@ export async function cleanupCodexSideQuestion(
       });
       if (!confirmed) {
         await retireUnsafeCodexTurnClientBestEffort(client, "side turn interrupt");
-        // An unconfirmed native turn must never lose its only visible subscription.
         throw new Error(
           "Codex /btw cleanup could not confirm the side turn stopped; background terminals may still be running.",
         );
@@ -57,7 +56,6 @@ export async function cleanupCodexSideQuestion(
   const errors: unknown[] = [];
   for (const cleanup of [cleanupThread, ...params.afterThreadCleanup]) {
     try {
-      // Keep projector retirement and its fallback activation in the same turn.
       const pending = cleanup();
       if (pending) {
         await pending;
@@ -75,7 +73,6 @@ export async function cleanupCodexSideQuestion(
   if (errors.length === 1) {
     throw errors[0];
   }
-  // /btw displays only message; native cleanup uncertainty must remain visible there.
   throw new AggregateError(errors, errors.map(formatErrorMessage).join("; "), {
     cause: errors[0],
   });

@@ -22,7 +22,6 @@ import type {
 } from "./session-pending-input.types.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Incognito data lives with the actor; releasing a caller does not discard it. */
 export type SessionActorMemoryWindow = {
   hot: SessionActorHotState;
   usageRollup?: SessionActorMemoryUsageRollup;
@@ -46,7 +45,6 @@ export type SessionActorMemoryState = SessionActorMemoryWindow &
     collaboration: SessionActorMemoryCollaborationState;
     board?: SessionActorMemoryBoard;
     progressCard?: SessionActorMemoryProgressCard;
-    /** Only retired windows: the current mutable window is never stored twice. */
     historicalWindows: Map<string, SessionActorMemoryWindow>;
   };
 
@@ -77,7 +75,6 @@ function emptySessionActorMemoryTranscript(): SessionActorHotState["transcript"]
   };
 }
 
-/** Callers read this borrowed window; the actor detaches the selected result. */
 export function resolveSessionActorMemoryWindow(
   state: SessionActorMemoryState,
   sessionId?: string,
@@ -87,7 +84,6 @@ export function resolveSessionActorMemoryWindow(
     : (state.historicalWindows.get(sessionId) ?? (state.hot.entry ? undefined : state));
 }
 
-/** Copy current metadata and row collections, retaining immutable historical windows. */
 export function cloneSessionActorMemoryState(
   state: SessionActorMemoryState,
 ): SessionActorMemoryState {
@@ -109,7 +105,6 @@ export function cloneSessionActorMemoryState(
   };
 }
 
-/** Rotate within the same logical owner, preserving old transcript and custody rows. */
 export function selectSessionActorMemoryWindow(
   state: SessionActorMemoryState,
   nextEntry: SessionEntry,

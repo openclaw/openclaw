@@ -6,6 +6,7 @@ import { captureThrown } from "../../test/helpers/capture-thrown.js";
 import { withTestTimeout } from "../../test/helpers/promise.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import {
+  registerNodeSqliteDisposeGuard,
   registerNodeSqliteKyselyQueryErrorHandler,
   sampleMainThreadSqliteCachedStatements,
 } from "./kysely-sync-cache-state.js";
@@ -208,7 +209,6 @@ describe("kysely sync helpers", () => {
     const visited = trackVisits();
     database.exec("insert into items (id, name) values (2, 'Lin')");
     const rawRows = {
-      // Raw readers share the completion path with writes; selecting a first result must drain them.
       compile: () => sql`select visit(id) as id from items order by id`.compile(db),
     };
     expect(prepareSqliteQueryTakeFirstSync(database, () => rawRows)(undefined)).toEqual({ id: 1 });
@@ -407,7 +407,8 @@ describe("kysely sync helpers", () => {
       { id: 2, name: "Grace" },
       { id: 3, name: "Lin" },
     ]);
-    expect(prepares()).toBe(4);
+    // Outer reuses the cached statement from the two warmup reads; overlapping inner prepares one.
+    expect(prepares()).toBe(3);
     database.exec("drop table items");
   });
 
@@ -489,7 +490,6 @@ describe("kysely sync helpers", () => {
     expect(prepares()).toBe(6);
   });
 
-  // Explicit statement disposal is a public Node API starting in 26.8.
   it
     .skipIf(!Object.getOwnPropertyDescriptor(StatementSync.prototype, Symbol.dispose))
     .each(["uncached", "candidate", "oversized", "first", "iterator", "iterator-return", "error"])(
@@ -563,7 +563,10 @@ describe("kysely sync helpers", () => {
     }
     const checkRows = cachedRows();
     checkRows(itemRows("Ada"), 2, 3);
+    const guard = vi.fn();
+    registerNodeSqliteDisposeGuard(database, guard);
     database.deserialize(replacementBytes);
+    expect(guard.mock.calls).toEqual([["native"]]);
     checkRows([{ id: 2, name: "Grace" }], 3);
   });
 
@@ -752,7 +755,6 @@ function runRetentionScenario(
     process.stdout.write(JSON.stringify(await runScenario()), () => process.exit(0));
   `;
   const result = spawnSync(
-    // These scenarios lock Node's native statement-to-database retention contract.
     resolveTestNodeExecPath(),
     [
       "--disable-warning=ExperimentalWarning",

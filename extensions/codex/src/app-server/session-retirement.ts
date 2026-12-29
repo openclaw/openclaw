@@ -44,8 +44,6 @@ async function releaseSessionSubscription(
   assertCurrent?: () => void,
 ): Promise<void> {
   assertCurrent?.();
-  // End child ownership before the parent subscription, so late completions
-  // cannot deliver into a replacement OpenClaw session generation.
   await codexNativeSubagentMonitorRuntime.retireParent(client, binding.threadId);
   assertCurrent?.();
   const released = await releaseCodexAppServerLiveThread(client, binding.threadId, assertCurrent);
@@ -66,7 +64,6 @@ async function releaseSessionSubscription(
   }
 }
 
-/** Retire the old native context when the host commits a rewind or branch switch. */
 export async function withCodexAppServerSessionContextReset<T>(
   bindingStore: CodexAppServerBindingStore,
   params: Parameters<NonNullable<AgentHarness["withSessionContextReset"]>>[0],
@@ -80,7 +77,6 @@ export async function withCodexAppServerSessionContextReset<T>(
     sessionId: params.sessionId,
   });
   params.assertCurrent();
-  // Prepare the recorded predecessor directly; a rejected cut must not adopt or reset it.
   const sessionId =
     plan.kind === "verify" && plan.expectedPreviousSessionId === params.previousSessionId
       ? plan.expectedPreviousSessionId
@@ -88,7 +84,6 @@ export async function withCodexAppServerSessionContextReset<T>(
   return withCodexAppServerSessionDeletion(bindingStore, { ...params, sessionId }, run);
 }
 
-/** Prepare exact binding deletion before the session owner commits either database. */
 export async function withCodexAppServerSessionDeletion<T>(
   bindingStore: CodexAppServerBindingStore,
   params: AgentHarnessSessionDeletionParams,
@@ -148,21 +143,15 @@ export async function withCodexAppServerSessionDeletion<T>(
             assertCurrent();
             await rollbackInitialization();
           }
-          // An artifact publication failure after COMMIT still ends this subscription;
-          // only the session owner's transaction rollback may restore the binding.
           if (committed && binding && clientLease) {
             await withCodexAppServerThreadMutation(binding.threadId, async () => {
               assertCurrent();
-              // Most expired bindings no longer have a live subscription. Only
-              // live threads need the persisted-owner check (idle retention is bounded).
               if (
                 !hasCodexAppServerLiveThread(clientLease.client, binding.threadId) &&
                 !isIncognitoSessionKey(params.sessionKey)
               ) {
                 return;
               }
-              // The deleted row is absent now. Any surviving owner, including a
-              // successor at the same key, keeps its connection-scoped subscription.
               if (await bindingStore.hasOtherThreadOwner(binding.threadId)) {
                 return;
               }
@@ -184,7 +173,6 @@ export async function withCodexAppServerSessionDeletion<T>(
   return params.initialization ? await bindingStore.withThreadArchiveFence(remove) : await remove();
 }
 
-/** Retire binding and native subscription under the same generation/physical-client ownership fence. */
 export async function retireCodexAppServerSessionGeneration(params: {
   bindingStore: CodexAppServerBindingStore;
   identity: Extract<CodexAppServerBindingIdentity, { kind: "session" }>;
@@ -197,8 +185,6 @@ export async function retireCodexAppServerSessionGeneration(params: {
       : params.bindingStore.retireSessionGeneration(params.identity);
   const expectedBinding = await params.bindingStore.readAsync(params.identity);
   if (!expectedBinding) {
-    // Leasing an absent/retired row manufactures state or rejects its fence;
-    // callers need the original absent/conflict result for reset reclamation.
     return await retireGeneration();
   }
   return await withCodexAppServerThreadMutation(expectedBinding.threadId, () =>
@@ -212,8 +198,6 @@ export async function retireCodexAppServerSessionGeneration(params: {
         return result;
       }
 
-      // Locate the original physical client only after its exact binding was
-      // retired; delayed reset events must never unsubscribe a newer generation.
       const clientLease = await retainSharedCodexAppServerClientByInstanceId(binding.clientId);
       if (!clientLease) {
         return result;

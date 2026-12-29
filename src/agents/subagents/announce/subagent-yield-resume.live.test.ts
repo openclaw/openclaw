@@ -634,7 +634,6 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
           let claimObserved:
             | { runId: string; requestedAt: number; pendingRequests: number }
             | undefined;
-          // The production persistence event observes the claim before admission draining.
           const unsubscribe = subscribeSubagentRunChanges("persistence", () => {
             if (claimObserved) {
               return;
@@ -654,8 +653,6 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
             claimObserved = observation;
           });
           try {
-            // Exercise the native public tool, including its controller scope
-            // and exact-run fences, rather than calling the kill helper directly.
             const result = await createSubagentsTool({
               agentSessionKey: parentKey,
               agentId: "main",
@@ -798,7 +795,6 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
             successfulRun: finalGoodRun,
           });
         } catch (error) {
-          // A diagnostic follow-up never turns a failed primary answer into a pass.
           try {
             const report = await interrogate(parentKey, `DIAGNOSTIC_${id}`, 90_000);
             record("diagnostic-after-primary-failure", { sessionKey: parentKey, report });

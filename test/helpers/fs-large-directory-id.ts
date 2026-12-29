@@ -2,7 +2,6 @@ import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import { vi } from "vitest";
 
-/** Model filesystem IDs that cannot round-trip through numeric Node Stats. */
 export function mockLargeDirectoryId(directoryPath: string): { mockRestore(): void } {
   const directory = fs.lstatSync(directoryPath, { bigint: true });
   const largeInode = BigInt(Number.MAX_SAFE_INTEGER) + 2n;

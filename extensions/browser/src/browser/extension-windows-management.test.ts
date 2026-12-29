@@ -126,7 +126,6 @@ describe("real child-process management transport (not Windows PE proof)", () =>
     const result = runManagement(controller.signal);
     const rejected = expect(result).rejects.toThrow("outcome is unknown");
     try {
-      // The durable marker precedes the receipt; process settlement may overtake socket delivery.
       const confirmReady = async () => expect(await fs.readFile(ready, "utf8")).toBe("ready");
       await withinTest(
         Promise.race([receipts.waitFor(ready, "ready"), result.then(confirmReady, confirmReady)]),

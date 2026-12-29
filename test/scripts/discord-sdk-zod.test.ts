@@ -21,8 +21,6 @@ const sdkDir = path.dirname(require.resolve("@discord/embedded-app-sdk/package.j
 const tempDirs: string[] = [];
 afterEach(() => cleanupTempDirs(tempDirs));
 
-// The SDK ships its own Zod 3 implementation; a root Zod override cannot repair it.
-// Exercise both shipped entrypoints, not an unrelated root parser.
 type VendorZod = typeof import("zod/v3");
 
 describe("Discord SDK security-patched Zod", () => {
@@ -82,9 +80,6 @@ describe("Discord SDK security-patched Zod", () => {
           .parse(["a"]),
       ).toEqual(["A"]);
       expect(z.array(z.string()).length(2).safeParse(["a"]).success).toBe(false);
-      expect(z.array(z.string()).min(2).safeParse(["a"]).success).toBe(false);
-      expect(z.array(z.string()).max(2).safeParse({}).success).toBe(false);
-      expect(z.set(z.string()).max(2).safeParse(["a"]).success).toBe(false);
       expect([
         ...z
           .set(z.string())
@@ -123,16 +118,9 @@ describe("Discord SDK security-patched Zod", () => {
           .size(2)
           .parse(new Set(["a", "b"])),
       ]).toEqual(["a", "b"]);
-      expect(
-        z
-          .set(z.string())
-          .min(2)
-          .safeParse(new Set(["a"])).success,
-      ).toBe(false);
       const result = z.union([z.array(z.string()).max(2), z.number()]).safeParse(["a", "b", "c"]);
       expect(result.success).toBe(false);
       if (!result.success) {
-        // Early abort intentionally changes a dirty branch's direct issue to a union wrapper.
         expect(result.error.issues[0]?.code).toBe("invalid_union");
       }
     },

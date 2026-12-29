@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { bindCronJobAdmittedRun, resetCronActiveJobs } from "../cron/active-jobs.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
@@ -51,12 +50,14 @@ import * as cronGrant from "./bash-tools.exec-cron-grant.js";
 import { runExecFixture } from "./bash-tools.exec-fixture.test-support.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { captureSecurityEvents } from "./test-helpers/security-events.js";
 
 const commitExecAuthorizationMock = vi.hoisted(() =>
   vi.fn<typeof import("../infra/exec-approvals.js").commitExecAuthorizationLocked>(),
 );
 const approvalDecisionMock = vi.hoisted(() => vi.fn<() => Promise<string | undefined>>());
+const allowlistSegment = vi.hoisted(() => ({ argv: ["echo", "ok"] }));
 const callGatewayToolMock = vi.hoisted(() =>
   vi.fn(async (method: string) => {
     if (method === "exec.approval.request") {
@@ -75,11 +76,11 @@ const callGatewayToolMock = vi.hoisted(() =>
 
 vi.mock("../infra/exec-approvals.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/exec-approvals.js")>()),
-  evaluateShellAllowlistWithAuthorization: () => ({
+  evaluateShellAllowlistWithAuthorization: ({ command }: { command: string }) => ({
     allowlistMatches: [],
     analysisOk: true,
     allowlistSatisfied: true,
-    segments: [{ resolution: null, argv: ["echo", "ok"] }],
+    segments: [{ raw: command, resolution: null, argv: allowlistSegment.argv }],
     segmentAllowlistEntries: [{ pattern: "/usr/bin/echo", source: "allow-always" }],
     segmentSatisfiedBy: [],
   }),
@@ -94,7 +95,6 @@ vi.mock("../infra/exec-approvals.js", async (importOriginal) => ({
 
 vi.mock("./bash-tools.exec-host-shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./bash-tools.exec-host-shared.js")>()),
-  // Initial host evaluation is outside the moved SQL boundary; final policy validation stays real.
   resolveExecHostApprovalContext: () => ({
     approvals: { allowlist: [], file: { version: 1, agents: {} } },
     hostSecurity: "allowlist",
@@ -140,6 +140,7 @@ beforeEach(() => {
   commitExecAuthorizationMock.mockReset();
   approvalDecisionMock.mockReset();
   callGatewayToolMock.mockClear();
+  allowlistSegment.argv = ["echo", "ok"];
 });
 
 const grantTempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -199,12 +200,13 @@ async function mintStandingGrant(
   revision: string,
   expiresAtMs: number | null,
   env?: Record<string, string>,
+  command = grantCommand,
 ): Promise<void> {
   await insertOperatorApproval({
     approval: {
       id: "cron-approval-1",
       kind: "exec",
-      presentation: createExecApprovalPresentation(grantCommand),
+      presentation: createExecApprovalPresentation(command),
       source: {
         agentId: "main",
         sessionKey: "agent:main:cron:job-1",
@@ -229,7 +231,7 @@ async function mintStandingGrant(
       cronJobId: "job-1",
       jobConfigRevision: revision,
       operationBinding: buildCronExecOperationBinding({
-        command: grantCommand,
+        command,
         cwd: workdir,
         env,
       }),
@@ -246,6 +248,7 @@ async function prepareCronRun(
   mintGrant = true,
   expiresAtMs: number | null = null,
   env?: Record<string, string>,
+  command = grantCommand,
 ) {
   const job = seedCronJobRow();
   const revision = resolveCronJobConfigRevision(job);
@@ -281,7 +284,7 @@ async function prepareCronRun(
     controller.signal,
   );
   if (mintGrant) {
-    await mintStandingGrant(revision, expiresAtMs, env);
+    await mintStandingGrant(revision, expiresAtMs, env, command);
   }
   unregisterCronSource = registerCronRunExecSource("cron-run-1", {
     agentId: "main",
@@ -293,7 +296,7 @@ async function prepareCronRun(
   return { job, receipt };
 }
 
-async function runCron() {
+async function runCron(command = grantCommand) {
   const result = await processGatewayAllowlist({
     env: process.env as Record<string, string>,
     pty: false,
@@ -305,7 +308,7 @@ async function runCron() {
     approvalRunningNoticeMs: 0,
     maxOutput: 1000,
     pendingMaxOutput: 1000,
-    command: grantCommand,
+    command,
     workdir,
     agentId: "main",
     runId: "cron-run-1",
@@ -398,6 +401,25 @@ it("executes a cron occurrence via a standing grant without prompting", async ()
   expect(JSON.stringify(security.events)).toContain("standing-grant");
   expect(await readGrantUseCounts()).toEqual([1]);
 });
+
+it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+  "keeps a standing grant for a login-shell script running without a prompt",
+  async () => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
+    const command = "/bin/bash -lc ./report.sh";
+    fs.writeFileSync(path.join(workdir, "report.sh"), "#!/bin/sh\necho report\n", {
+      mode: 0o755,
+    });
+    allowlistSegment.argv = ["/bin/bash", "-lc", "./report.sh"];
+    await prepareCronRun(true, null, undefined, command);
+    const result = await runCron(command);
+    expectApproved(result);
+    expect(callGatewayToolMock).not.toHaveBeenCalled();
+    await expect(result.revalidateBeforeExecution?.()).resolves.toBeUndefined();
+    expect(await readGrantUseCounts()).toEqual([1]);
+  },
+);
 
 it.each(["pre-scratch", "11.10 scratch", "11.10 explicit env"] as const)(
   "uses a %s standing grant through the exec tool without prompting",
@@ -523,7 +545,6 @@ it.each([
         intervention === "policy deny" ? { security: "deny" } : { ask: "always" },
       );
     } else if (intervention === "fallback") {
-      // A proven no-initiation retry revalidates without another consume.
       result.releaseSpawn?.("retry");
       await expect(result.revalidateBeforeExecution?.()).resolves.toBeUndefined();
     }
@@ -550,7 +571,6 @@ it.each([
       expect(launch).toHaveBeenCalledOnce();
     }
     if (intervention === "revoke") {
-      // Revocation after committed consumption does not fence a checked native launch.
       expect(order).toEqual(["revoked", "launch"]);
     }
     expect(await readGrantUseCounts()).toEqual([1]);
@@ -562,8 +582,7 @@ it("denies native execution when a committed grant expires before its consume re
 }) => {
   const expiresAtMs = 4_000_000_000_000;
   await prepareCronRun(true, expiresAtMs);
-  const consumed = createDeferredCore();
-  const releaseReply = createDeferredCore();
+  const replyGate = createEnteredGate();
   const prepare = cronGrant.prepareCronStandingGrantConsumption;
   const delayedReply = vi
     .spyOn(cronGrant, "prepareCronStandingGrantConsumption")
@@ -576,9 +595,7 @@ it("denies native execution when a committed grant expires before its consume re
         ...prepared,
         async consume(...input: Parameters<typeof prepared.consume>) {
           const result = await prepared.consume(...input);
-          // Delay only the real owner's reply, after its committed use and publication.
-          consumed.resolve();
-          await releaseReply.promise;
+          await replyGate.hold();
           return result;
         },
       };
@@ -590,14 +607,11 @@ it("denies native execution when a committed grant expires before its consume re
   let execution: ReturnType<typeof runNativeCron> | undefined;
   try {
     execution = runNativeCron(await runCron());
-    await withinTest(
-      awaitGateBeforeSettlement(consumed.promise, execution, "Exec missed the consume reply gate"),
-      signal,
-    );
+    await replyGate.waitForEntry(execution, "Exec missed the consume reply gate", signal);
     expect(await readGrantUseCounts()).toEqual([1]);
     expect(approved()).toEqual([]);
     clock.mockReturnValue(expiresAtMs);
-    releaseReply.resolve();
+    replyGate.release();
     await expectNativeDenied(execution, "standing grant no longer valid (expired)");
     await expect(execution).rejects.toMatchObject({
       result: { content: [{ type: "text" }], details: { code: "SYSTEM_RUN_DENIED" } },
@@ -605,7 +619,7 @@ it("denies native execution when a committed grant expires before its consume re
     expect(approved()).toEqual([]);
     await expectNoNativeEffects(1);
   } finally {
-    releaseReply.resolve();
+    replyGate.release();
     await Promise.allSettled([execution]);
     clock.mockRestore();
     security.stop();
@@ -644,7 +658,6 @@ it("reports expiry on first consume without counting a use or allowing launch", 
 
   const store = await import("../gateway/operator-approval-store.js");
   const consume = store.consumeCronStandingGrant;
-  // Set the real store's clock for this consume only; the host clock is still before expiry.
   const firstConsume = vi
     .spyOn(store, "consumeCronStandingGrant")
     .mockImplementationOnce((context, input, assertCurrent) =>
@@ -677,7 +690,6 @@ it("reports expiry when the grant owner receives a committed use at its expiry t
     .mockImplementation((admission, observer) =>
       observe(admission, (receipt) => {
         observer(receipt);
-        // The store committed while valid; let the owner receive its real reply at expiry.
         clock.mockReturnValue(expiresAtMs);
       }),
     );

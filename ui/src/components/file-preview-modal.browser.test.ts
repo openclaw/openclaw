@@ -26,7 +26,6 @@ async function resolveRenderedDialog(modal: OpenClawModalDialog) {
   await nextFrame();
   const dialog = modal.querySelector("dialog");
   expect(dialog?.open).toBe(true);
-  // The modal opens at 80% scale; measure the settled dialog, not its first animation frame.
   const animations = dialog!.getAnimations();
   for (const animation of animations) {
     animation.finish();

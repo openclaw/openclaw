@@ -14,41 +14,27 @@ beforeEach(() => {
   });
 });
 
-it.each<{ name: string; config: OpenClawConfig }>([
-  { name: "globally disabled search", config: { memory: { search: { enabled: false } } } },
+const disabled = { memory: { search: { enabled: false } } };
+const enabled = { memory: { search: { enabled: true } } };
+
+it.each<{ name: string; config: OpenClawConfig; calls: number }>([
+  { name: "globally disabled search", config: disabled, calls: 0 },
   {
     name: "disabled overrides for every agent",
-    config: {
-      memory: { search: { enabled: true } },
-      agents: {
-        entries: {
-          first: { memory: { search: { enabled: false } } },
-          second: { memory: { search: { enabled: false } } },
-        },
-      },
-    },
+    config: { ...enabled, agents: { entries: { first: disabled, second: disabled } } },
+    calls: 0,
   },
-  { name: "an explicitly empty roster", config: { agents: { entries: {} } } },
-])("does not load the worker runtime for $name", async ({ config }) => {
-  const { prewarmMemorySearchWorker } = await import("./prewarm-api.js");
-  await prewarmMemorySearchWorker(config);
-  expect(loadRuntime).not.toHaveBeenCalled();
-  expect(prewarm).not.toHaveBeenCalled();
-});
-
-it.each<{ name: string; config: OpenClawConfig }>([
+  { name: "an explicitly empty roster", config: { agents: { entries: {} } }, calls: 0 },
   {
     name: "one enabled override despite the global disable",
-    config: {
-      memory: { search: { enabled: false } },
-      agents: { entries: { first: {}, second: { memory: { search: { enabled: true } } } } },
-    },
+    config: { ...disabled, agents: { entries: { first: {}, second: enabled } } },
+    calls: 1,
   },
-  { name: "a normally enabled agent", config: { agents: { entries: { main: {} } } } },
-  { name: "the raw implicit agent", config: {} },
-])("prewarms once for $name", async ({ config }) => {
+  { name: "a normally enabled agent", config: { agents: { entries: { main: {} } } }, calls: 1 },
+  { name: "the raw implicit agent", config: {}, calls: 1 },
+])("worker loads and prewarms for $name: $calls", async ({ config, calls }) => {
   const { prewarmMemorySearchWorker } = await import("./prewarm-api.js");
   await prewarmMemorySearchWorker(config);
-  expect(loadRuntime).toHaveBeenCalledOnce();
-  expect(prewarm).toHaveBeenCalledOnce();
+  expect(loadRuntime).toHaveBeenCalledTimes(calls);
+  expect(prewarm).toHaveBeenCalledTimes(calls);
 });

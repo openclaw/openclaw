@@ -157,16 +157,10 @@ export async function connectOpenAIQuicksilverSideband(
     } catch (error) {
       lastError = error;
       socket.off("message", bufferFrame);
-      // waitForSocketOpen already detached its error listener, and closing a still
-      // CONNECTING ws emits `error` asynchronously. Without a listener that is an
-      // unhandled EventEmitter error, which is fatal to the Gateway process, so keep
-      // this swallow attached for the discarded socket's lifetime.
       socket.on("error", () => {});
       try {
         socket.close(1000, "retrying sideband");
-      } catch {
-        // Failed startup sockets are already unusable.
-      }
+      } catch {}
       if (params.signal.aborted) {
         throw params.signal.reason;
       }
@@ -187,7 +181,6 @@ export async function connectOpenAIQuicksilverSideband(
   throw lastError;
 }
 
-/** Default transport loading belongs to live connection admission, not cold catalogs. */
 export async function loadOpenAIQuicksilverMediaSocketFactory(
   signal: AbortSignal,
 ): Promise<QuicksilverMediaSocketFactory> {

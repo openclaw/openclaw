@@ -1,8 +1,9 @@
-import { streamSimple, type SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
+import { streamSimple, type Model } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
   createOpenAIHostedWebSearchWrapper,
+  inlineOpenAIResponsesAudio,
   mergeTransportHeaders,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
@@ -15,6 +16,19 @@ import { TOKEN_SHARING_AUTH_FLOW } from "./token-sharing.js";
 const { wrapStreamFn } = buildProviderStreamFamilyHooks("openai-responses-defaults");
 const SIWC_SERVICE_TIERS = ["default", "priority", "ultrafast", "slow"];
 
+export function addsHostedSearch(ctx: ProviderWrapStreamFnContext, model: Model) {
+  return (
+    ctx.nativeWebSearchAllowedByToolPolicy !== false &&
+    resolveNativeWebSearch({
+      config: ctx.config,
+      provider: model.provider,
+      modelId: model.id,
+      api: model.api,
+      baseUrl: model.baseUrl,
+    })
+  );
+}
+
 export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
   let streamContext = ctx;
   const tierPolicy = ctx.model
@@ -26,13 +40,13 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
       })
     : undefined;
   const fastAllowed = tierPolicy?.tiers.includes("priority") ?? true;
-  if (tierPolicy && (!tierPolicy.enforceDeclaredTiers || !fastAllowed)) {
-    const raw = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
+  const raw = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
+  if (tierPolicy && raw !== undefined) {
     streamContext = {
       ...ctx,
       extraParams: {
         ...ctx.extraParams,
-        ...(tierPolicy.enforceDeclaredTiers && raw !== undefined
+        ...(tierPolicy.enforceDeclaredTiers && !fastAllowed
           ? {
               serviceTier:
                 ctx.extraParams?.serviceTier ?? ctx.extraParams?.service_tier ?? "default",
@@ -40,16 +54,10 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
           : {}),
         fastMode: () => {
           const requested = normalizeFastMode(typeof raw === "function" ? raw() : raw);
-          if (tierPolicy.enforceDeclaredTiers) {
-            return requested === true ? false : requested;
+          if (requested === "ultrafast" && tierPolicy.tiers.includes("ultrafast")) {
+            return requested;
           }
-          if (requested === undefined) {
-            return undefined;
-          }
-          if (!fastAllowed) {
-            return false;
-          }
-          return requested === "ultrafast" ? true : requested;
+          return requested === true || requested === "ultrafast" ? fastAllowed : requested;
         },
       },
     };
@@ -79,8 +87,11 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
                   (tier === "ultrafast" || tier === "priority") &&
                   !tierPolicy.tiers.includes(tier)
                 ) {
-                  throw new Error(
-                    `${model.id} does not support ${tier === "ultrafast" ? "Ultrafast" : "Fast"}. Choose a supported speed.`,
+                  throw Object.assign(
+                    new Error(
+                      `${model.id} does not support ${tier === "ultrafast" ? "Ultrafast" : "Fast"}. Choose a supported speed.`,
+                    ),
+                    { type: "invalid_request_error", code: "unsupported_service_tier" },
                   );
                 }
                 return transformed;
@@ -118,7 +129,6 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
               classifyOpenAIBaseUrl(model.baseUrl) === "chatgpt")
           )
         ) {
-          // Standard is the session default, including routes without Daybreak support.
           if (cyber === "standard") {
             return underlying(model, context, options);
           }
@@ -135,7 +145,6 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
               if (!request) {
                 throw new Error("OpenAI access programs require a Responses request object.");
               }
-              // Program selection and speed are independent; neither grants account access.
               return { ...request, access_programs: cyber === undefined ? {} : { cyber } };
             },
             undefined,
@@ -154,20 +163,16 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
         transport: "sse",
       },
       streamFn: (model, context, options) => {
-        // Required by the OSS preview; remove when OpenAI retires this header.
-        // Shared provider policy can enable item references. This grant requires
-        // complete-context replay before request payload transforms run.
-        const sharingOptions: SimpleStreamOptions & { replayResponsesItemIds: false } = {
+        const sharingOptions = {
           ...options,
           headers: mergeTransportHeaders(options?.headers, {
             "x-openai-chatpass-test": "codex-direct",
           }),
-          transport: "sse",
-          replayResponsesItemIds: false,
+          transport: "sse" as const,
+          replayResponsesItemIds: false as const,
           onPayload: wrapProviderPayloadHook(
             options?.onPayload,
             (payload, transformed) => {
-              // Scoped credential policy wins after caller and provider transforms.
               const request = asOptionalRecord(transformed ?? payload);
               if (!request) {
                 throw new Error("ChatGPT token sharing requires a Responses request object.");
@@ -176,13 +181,15 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
                 request.service_tier != null &&
                 !SIWC_SERVICE_TIERS.some((tier) => tier === request.service_tier)
               ) {
-                throw new Error(
-                  "Sign in with ChatGPT does not support this service tier. " +
-                    `Remove serviceTier/service_tier from the model params or select one of: ${SIWC_SERVICE_TIERS.join(", ")}.`,
+                throw Object.assign(
+                  new Error(
+                    "Sign in with ChatGPT does not support this service tier. " +
+                      `Remove serviceTier/service_tier from the model params or select one of: ${SIWC_SERVICE_TIERS.join(", ")}.`,
+                  ),
+                  { type: "invalid_request_error", code: "unsupported_service_tier" },
                 );
               }
               request.store = false;
-              // Direct SIWC rejects these API request controls, including the model's default token cap.
               for (const field of [
                 "context_management",
                 "metadata",
@@ -199,10 +206,6 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
             true,
           ),
         };
-        // SIWC runs on the Platform route, where the transport's session_id affinity
-        // header is off by default and the catalog guard drops a configured opt-in. The
-        // subscription backend keys its prompt cache on that header, so opt this route in;
-        // the transport still honours caller headers and cache-disabled turns.
         const sharingModel =
           model.compat && "sendSessionIdHeader" in model.compat
             ? model
@@ -212,18 +215,34 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
     };
   }
   const baseStreamFn = wrapStreamFn?.(streamContext) ?? streamContext.streamFn;
-  const config = ctx.config;
-  const nativeWebSearchAllowedByToolPolicy = ctx.nativeWebSearchAllowedByToolPolicy;
-  return createOpenAIHostedWebSearchWrapper(
-    baseStreamFn,
-    ({ model }) =>
-      nativeWebSearchAllowedByToolPolicy !== false &&
-      resolveNativeWebSearch({
-        config,
-        provider: model.provider,
-        modelId: model.id,
-        api: model.api,
-        baseUrl: model.baseUrl,
-      }),
+  const audioStreamFn: typeof baseStreamFn = baseStreamFn
+    ? (model, context, options) => {
+        const endpoint = classifyOpenAIBaseUrl(model.baseUrl);
+        const shouldInlineAudio =
+          ((model.api === "openai-responses" ||
+            model.api === "openclaw-openai-responses-transport") &&
+            (endpoint === "unresolved" || endpoint === "platform")) ||
+          ((model.api === "openai-chatgpt-responses" ||
+            model.api === "openclaw-openai-chatgpt-responses-transport") &&
+            endpoint === "chatgpt");
+        return baseStreamFn(
+          model,
+          context,
+          shouldInlineAudio
+            ? {
+                ...options,
+                onPayload: wrapProviderPayloadHook(
+                  options?.onPayload,
+                  inlineOpenAIResponsesAudio,
+                  undefined,
+                  true,
+                ),
+              }
+            : options,
+        );
+      }
+    : undefined;
+  return createOpenAIHostedWebSearchWrapper(audioStreamFn, ({ model }) =>
+    addsHostedSearch(ctx, model),
   );
 }

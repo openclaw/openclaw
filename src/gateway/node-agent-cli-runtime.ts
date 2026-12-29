@@ -1,4 +1,3 @@
-/** In-process Gateway seam for streaming a Claude CLI turn from a paired node. */
 import { randomUUID } from "node:crypto";
 import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import { NODE_AGENT_CLI_CLAUDE_RUN_COMMAND } from "../infra/node-commands.js";
@@ -12,6 +11,7 @@ import type { NodeInvokeResult } from "./node-registry.js";
 
 export async function invokeNodeClaudeCliRun(params: {
   assertCurrent?: () => void;
+  beforeDispatch?: () => Promise<void>;
   nodeId: string;
   argv: string[];
   stdin: string;
@@ -26,6 +26,7 @@ export async function invokeNodeClaudeCliRun(params: {
   timeoutMs: number;
   idleTimeoutMs: number;
   onProgress: (chunk: string) => void;
+  onDispatchReady?: () => void;
   signal?: AbortSignal;
   skillRuntime?: NodeClaudeSkillRuntime;
 }): Promise<NodeInvokeResult> {
@@ -89,6 +90,13 @@ export async function invokeNodeClaudeCliRun(params: {
     idleTimeoutMs: params.idleTimeoutMs,
     idempotencyKey: randomUUID(),
     onProgress: params.onProgress,
+    onDispatchReady: params.onDispatchReady,
+    authorizeDispatch: params.beforeDispatch
+      ? async () => {
+          await params.beforeDispatch?.();
+          return true;
+        }
+      : undefined,
     ...(params.signal ? { signal: params.signal } : {}),
     isDispatchAuthorized: () => {
       params.assertCurrent?.();

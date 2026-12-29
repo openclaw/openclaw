@@ -111,13 +111,11 @@ beforeEach(async () => {
 afterEach(async () => {
   testState.agentsConfig = undefined;
   resetConfigRuntimeState();
-  // Vitest can finish a timed-out case while its provider is still awaiting a fixture gate.
   for (const release of providerGateReleases) {
     release();
   }
   providerGateReleases.clear();
   await drainRetainedOpenAiEmbeddingProviders();
-  // Pending cleanup must consume its implementation before queued fixture behavior is reset.
   [createProvider, embedBatch, closeProvider].forEach((mock) => mock.mockReset());
   Reflect.set(openAiAdapter, "transport", "remote");
   clearEmbeddingProviders();
@@ -709,7 +707,6 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
       registerEmbeddingProvider({ ...openAiAdapter, id: "local", transport: "local" });
       createProvider.mockResolvedValueOnce(makeProvider({ id: "local", model: "local-embed" }));
     }
-    // Concurrent provider admission needs distinct connections; each socket owns serial requests.
     const request = (input: string, model: string) =>
       post(
         { input },

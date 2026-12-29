@@ -1,4 +1,3 @@
-// Real config IO across setup prompts; package, auth, and host effects stay synthetic.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";

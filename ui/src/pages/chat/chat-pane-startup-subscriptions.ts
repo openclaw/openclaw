@@ -18,11 +18,14 @@ export function subscribeChatPaneSnapshotInvalidation(
   onInvalidate?: () => void,
 ): () => void {
   return subscribeSnapshotInvalidation(({ sessionKey, scopePrefix, reason }) => {
-    // Cache eviction must preserve the active transcript and its completed load.
     const state = getState();
     if (
-      reason === "cache-eviction" ||
       !state ||
+      (reason === "cache-eviction" &&
+        (!scopePrefix ||
+          (state.connected &&
+            state.client?.recoveryScopeReady &&
+            !state.client.offlineRecoveryRetired))) ||
       (scopePrefix &&
         !resolveChatSnapshotKey(state, { sessionKey: state.sessionKey }).startsWith(scopePrefix)) ||
       (sessionKey && resolveChatSnapshotKey(state, { sessionKey: state.sessionKey }) !== sessionKey)
@@ -44,7 +47,6 @@ export function subscribeChatPaneSettings(
     previousInlineCommands = state.settings.chatInlineCommands === true &&
       state.inlineCommandPresentation !== undefined,
   ) => {
-    // Chat actions read these synchronous owner settings before any render commits.
     state.settings = { ...context.theme.settings, token: context.gateway.connection.token };
     if (!state.settings.chatInlineCommands || state.inlineCommandPresentation) {
       state.clearInlineCommandError();
@@ -81,7 +83,6 @@ export function initializeChatPaneSettings(
   context: ApplicationContext,
 ): void {
   let inlineCommandRequest = 0;
-  // Local intent, peer preferences, and startup recovery share this error receipt.
   let clearInlineCommandError =
     page.inlineCommandPreparationError &&
     state.settings.chatInlineCommands &&

@@ -1,6 +1,7 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import type { Command } from "commander";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
+import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { colorize, isRich, theme } from "../../../packages/terminal-core/src/theme.js";
 import type { HealthSummary } from "../../commands/health.js";
 import { isReadOnlyGatewayCliCall } from "../../gateway/cli-read-policy.js";
@@ -58,7 +59,6 @@ async function callGatewayReadOnlyCli(method: string, opts: GatewayRpcOpts, para
   });
 }
 
-/** Ctrl+C owns the exit; a reply that lands after it must not be printed. */
 async function callGatewayReadOnlyCliUnlessAborted(
   method: string,
   opts: GatewayRpcOpts,
@@ -93,7 +93,6 @@ function parseDaysOption(raw: unknown): number {
     if (parsed !== undefined) {
       return parsed;
     }
-    // A present but malformed value is operator error, like an invalid --timeout.
     throw new Error(`Invalid --days. Use a positive integer, e.g. --days 30. Received: "${raw}".`);
   }
   return 30;
@@ -121,13 +120,17 @@ function renderStabilitySummary(snapshot: DiagnosticStabilitySnapshot, rich: boo
     }`,
   ];
 
-  const topTypes = Object.entries(snapshot.summary.byType)
+  const types = Object.entries(snapshot.summary.byType);
+  const topTypes = types
     .toSorted((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, 8)
-    .map(([type, count]) => `${type}=${count}`)
-    .join(", ");
-  if (topTypes) {
-    lines.push(`${colorize(rich, theme.muted, "Types:")} ${topTypes}`);
+    .map(([type, count]) => `${type}=${count}`);
+  if (topTypes.length > 0) {
+    const omitted = types.length - topTypes.length;
+    if (omitted > 0) {
+      topTypes.push(`+${omitted} more`);
+    }
+    lines.push(`${colorize(rich, theme.muted, "Types:")} ${topTypes.join(", ")}`);
   }
 
   const memory = snapshot.summary.memory;
@@ -189,13 +192,13 @@ async function writeSupportExportFromCli(opts: {
     logMaxBytes: parseOptionalPositiveInteger(opts.logBytes, "--log-bytes", "."),
     stabilityBundle: opts.stabilityBundle,
     readStatusSnapshot: async () => {
-      const { gatherDaemonStatus } = await import("../daemon-cli/status.gather.js");
-      return await gatherDaemonStatus({
-        rpc,
-        probe: true,
-        requireRpc: false,
-        deep: false,
-      });
+      const [{ gatherDaemonStatus }, { maskStatusCommandLines }] = await Promise.all([
+        import("../daemon-cli/status.gather.js"),
+        import("../daemon-cli/status.port-format.js"),
+      ]);
+      return maskStatusCommandLines(
+        await gatherDaemonStatus({ rpc, probe: true, requireRpc: false, deep: false }),
+      );
     },
     readHealthSnapshot: async () => await callGatewayReadOnlyCli("health", rpc),
     readGatewayCapabilities: async () =>
@@ -203,7 +206,7 @@ async function writeSupportExportFromCli(opts: {
   });
   await printGatewayResult(opts.json, result, (rich) => [
     colorize(rich, theme.heading, "Diagnostics export"),
-    `${colorize(rich, theme.muted, "Path:")} ${result.path}`,
+    colorize(rich, theme.muted, "Path:") + terminalText` ${result.path}`,
     `${colorize(rich, theme.muted, "Size:")} ${formatStabilityBytes(result.bytes)}`,
     `${colorize(rich, theme.muted, "Files:")} ${result.manifest.contents.length}`,
     `${colorize(rich, theme.muted, "Privacy:")} payload-free stability, sanitized logs/status/health/config`,
@@ -273,8 +276,6 @@ export function registerGatewayCli(program: Command) {
       )
       .action(
         gatewayAction(async (method, opts, command) => {
-          // Setup detection owns a 30s worker deadline; its transport must
-          // leave enough grace for the Gateway to return the typed outcome.
           const callOpts =
             method === "openclaw.setup.detect" &&
             command.getOptionValueSource("timeout") === "default"
@@ -282,9 +283,6 @@ export function registerGatewayCli(program: Command) {
               : opts;
           const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(callOpts, command);
           const params = parseGatewayCallParams(String(opts.params ?? "{}"));
-          // Established read-only methods cancel their read on Ctrl+C and do not
-          // print a reply that lands after it. Generic calls can execute writes,
-          // so their settlement receipt is preserved during cleanup.
           const abortable = isReadOnlyGatewayCliCall(method, params);
           const reply = abortable
             ? await callGatewayReadOnlyCliUnlessAborted(method, rpcOpts, params)
@@ -356,8 +354,9 @@ export function registerGatewayCli(program: Command) {
           const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(opts, command);
           const days = parseDaysOption(opts.days);
           const agentId = typeof opts.agent === "string" ? opts.agent.trim() : undefined;
-          // The gateway honors agentScope only when no agentId is set, so reject the
-          // ambiguous combination here instead of silently dropping --all-agents.
+          if (agentId === "") {
+            throw new Error("--agent must not be blank");
+          }
           if (agentId && opts.allAgents) {
             throw new Error("Use --agent or --all-agents, not both");
           }
@@ -401,6 +400,7 @@ export function registerGatewayCli(program: Command) {
               timeoutMs: parseTimeoutMsWithFallback(rpcOpts.timeout, 10_000, {
                 invalidType: "error",
               }),
+              ...(rpcOpts.url ? { url: rpcOpts.url } : {}),
               token: rpcOpts.token,
               password: rpcOpts.password,
               localPortOverride: rpcOpts.localPortOverride,

@@ -26,7 +26,7 @@ import { BrowserToolbar } from "./browser-panel-toolbar.tsx";
 import "../../styles/session-panel-rail.css";
 
 registerEnglishCatalog(registerBrowserEnglish);
-export type BrowserPanelDock = "bottom" | "right";
+type BrowserPanelDock = "bottom" | "right";
 type ControllerProps = { controller: BrowserPanel };
 
 function AnnotateBar(props: ControllerProps) {
@@ -114,7 +114,6 @@ function InspectTooltip(props: ControllerProps) {
 
 function NativeViewport(props: ControllerProps) {
   let stage!: HTMLDivElement;
-  // Native geometry retains this viewport’s synchronous presentation owner.
   onSettled(() => props.controller.native.presentation.mountStage(stage));
   return (
     <div
@@ -285,7 +284,6 @@ function ViewportContent(props: ControllerProps & BrowserEmptyProps & { emptyErr
               autocapitalize="off"
               spellcheck="false"
               onMouseDown={(event) => {
-                // The click focuses this proxy after mapping the tap to the remote page.
                 if (event.button === 0) {
                   event.preventDefault();
                 }
@@ -339,7 +337,6 @@ function ViewportContent(props: ControllerProps & BrowserEmptyProps & { emptyErr
                       option instanceof HTMLOptionElement &&
                       option === option.ownerDocument.elementFromPoint(touch.clientX, touch.clientY)
                     ) {
-                      // Consume the tap before removing the list so it cannot click the page below.
                       event.preventDefault();
                       if (!option.disabled) {
                         props.controller.input.finishSelect(Number(option.value));
@@ -406,6 +403,8 @@ export function BrowserPanelChrome(
       fetchFavicon?: LinkFaviconFetcher;
     },
 ) {
+  const gateway = useOptionalApplication()?.gateway;
+  onSettled(() => gateway?.subscribeEvents(props.controller.handleGatewayEvent));
   const remoteInput = () =>
     props.controller.native.activeTab ? undefined : props.controller.input;
   onSettled(() => {
@@ -434,10 +433,30 @@ export function BrowserPanelChrome(
       !props.controller.host.fixedTab &&
       (!props.embedded || (!props.tabsInHeader && props.controller.tabs.length > 0)),
   );
+  async function closeTab(id: string) {
+    await props.controller.closeTab(id);
+  }
+  const loginHere = () =>
+    Boolean(
+      props.controller.login &&
+      (props.controller.activeTargetId === props.controller.loginTab?.id ||
+        props.controller.activeTargetId === props.controller.login.tab.targetId),
+    );
+  const loginSite = () => {
+    const view = props.controller.view;
+    return loginHere() && view && view.targetId === props.controller.activeTargetId
+      ? URL.parse(view.url)?.host
+      : undefined;
+  };
   function BrowserTabs() {
     const sourceTabs = createMemo(() => props.controller.tabs);
     const tabs = createMemo(() =>
-      browserPanelHostedTabs(sourceTabs(), document).map((tab, index) => ({
+      browserPanelHostedTabs(
+        sourceTabs(),
+        document,
+        (id) => void props.controller.selectTab(id, undefined, { focusBrowserTab: true }),
+        props.controller.muteTab,
+      ).map((tab, index) => ({
         id: tab.id,
         domId: `${panelId}-tab-${tab.id}`,
         label: tab.label,
@@ -448,6 +467,8 @@ export function BrowserPanelChrome(
           tab.icon
         ),
         closeLabel: `${t("browser.closeTab")}: ${tab.label}`,
+        audio: tab.audio,
+        onActivate: tab.onActivate,
       })),
     );
     return (
@@ -457,7 +478,7 @@ export function BrowserPanelChrome(
         activeId={props.controller.activeTargetId}
         ariaControls={panelId}
         onSelect={(id) => void props.controller.selectTab(id)}
-        onClose={(id) => props.controller.closeTab(id)}
+        onClose={closeTab}
         onNew={() => props.controller.beginNewTab()}
         newLabel={t("browser.newTab")}
         newTabAction
@@ -466,8 +487,6 @@ export function BrowserPanelChrome(
     );
   }
 
-  // Keep a usable page visible when an action fails. Only an empty desktop
-  // viewport replaces its placeholder with the owner's actual failure.
   const emptyError = () =>
     !props.mobilePresentation &&
     !props.controller.native.activeTab &&
@@ -530,6 +549,48 @@ export function BrowserPanelChrome(
           {!props.embedded ? <HeaderActions /> : null}
         </header>
       ) : null}
+      {props.controller.login && (loginHere() || !props.controller.loginTab) ? (
+        <div class="bp-sign-in" role="dialog" aria-label={t("browser.signIn")}>
+          <div>
+            <strong>
+              {loginSite()
+                ? t("browser.signInTo", { site: loginSite() ?? "" })
+                : t("browser.signIn")}
+            </strong>
+            {props.controller.controlling || props.controller.login?.releaseElsewhere ? (
+              <span>
+                {t(
+                  props.controller.controlling
+                    ? "browser.signInRelease"
+                    : "browser.signInReleaseOther",
+                )}
+              </span>
+            ) : null}
+          </div>
+          <button
+            class="btn"
+            disabled={props.controller.login?.sending}
+            onClick={() => void props.controller.finishLogin(true)}
+          >
+            {t("common.cancel")}
+          </button>
+          {loginHere() &&
+          props.controller.loginTab &&
+          !props.controller.loginTab.urlUnavailableReason ? (
+            <button
+              class="btn primary"
+              disabled={
+                props.controller.controlling ||
+                props.controller.view?.targetId !== props.controller.activeTargetId ||
+                props.controller.login?.sending
+              }
+              onClick={() => void props.controller.finishLogin(false)}
+            >
+              {t("browser.handBack")}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       <BrowserToolbar
         controller={props.controller}
         mobilePresentation={props.mobilePresentation}
@@ -540,6 +601,15 @@ export function BrowserPanelChrome(
         emptyError() ? null : (
           <div class="bp-note bp-note--error" role="alert">
             <div>{props.controller.errorText.split("\n")[0]}</div>
+            {props.controller.tabCheckFailed && (
+              <button
+                class="bp-btn"
+                type="button"
+                onClick={() => void props.controller.refreshAll()}
+              >
+                {t("common.retry")}
+              </button>
+            )}
             <ErrorDetails error={props.controller.errorText.split("\n").slice(1).join("\n")} />
           </div>
         )

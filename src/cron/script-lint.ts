@@ -93,20 +93,11 @@ function mayNotRun(parent: AnyNode, child: AnyNode): boolean {
   }
 }
 
-/**
- * Finds a defect that makes a Code Mode automation script fail on every run, when it is
- * visible without running the script. A call resolves when the script declares the name, it is
- * a JavaScript or Code Mode global, a built-in tool, or the run time's tool-cap matcher accepts
- * it. Plugin tool names are not known at save time, so unknown names are not checked when a cap
- * entry could grant plugin tools: `*`, a plugin group, or a plugin id (any entry that is not a
- * built-in tool, a built-in group, a glob or an MCP `<server>__<tool>` name).
- */
 export function findCronScriptDefect(
   program: Program,
   opts: { trigger: boolean; toolsAllow?: readonly string[] },
 ): string | undefined {
   const declared = new Set<string>();
-  // A name bound more than once may be shadowed, so its reads are not attributed to exec().
   const redeclared = new Set<string>();
   const declare = {
     add: (name: string) => {
@@ -120,17 +111,9 @@ export function findCronScriptDefect(
   const calls: string[] = [];
   const returns: AnyNode[] = [];
   const memberReads: Array<{ node: AnyNode; object: AnyNode; field: string }> = [];
-  // Reads whose value is dereferenced, called or parsed: on a missing field these throw. A read
-  // with a fallback (`r.stdout ?? r.aggregated`) or a comparison runs, so it is left alone.
   const dereferenced = new Set<AnyNode>();
-  // Names the script tests with `typeof` before calling them; such calls may be skipped.
   const typeofNames = new Set<string>();
-  // A trigger that returns no boolean fire falls back to its last json() output, so a script that
-  // calls json() anywhere may still produce a valid result.
   let emitsJson = false;
-  // The parse source wraps the script in one async arrow; its own returns are the script's result.
-  // Calls and reads that may not run (a branch, loop body, right side of a logical, or try block
-  // whose error may be caught) are not judged. A function body is judged as if it runs.
   const visit = (node: AnyNode, scriptScope: boolean, uncertain: boolean) => {
     switch (node.type) {
       case "VariableDeclarator": {
@@ -157,7 +140,6 @@ export function findCronScriptDefect(
         patternNames(node.param, declare);
         break;
       case "AssignmentExpression": {
-        // A reassigned name may no longer hold its exec() result.
         const name = identifierName(node.left);
         if (name !== undefined) {
           redeclared.add(name);
@@ -222,8 +204,6 @@ export function findCronScriptDefect(
     visit(child, true, false);
   }
 
-  // A field that is also read without a dereference (a test or fallback such as
-  // `r.stdout ? r.stdout.trim() : r.aggregated`) may guard its dereferences, so it is not judged.
   const guarded = new Set<string>();
   for (const { node, object, field } of memberReads) {
     const name = identifierName(object);
@@ -231,7 +211,6 @@ export function findCronScriptDefect(
       guarded.add(`${name}.${field}`);
     }
   }
-  // A script that binds its own `exec` is not calling the tool.
   for (const { node, object, field } of declared.has("exec") ? [] : memberReads) {
     const name = identifierName(object);
     const fromExec =
@@ -247,8 +226,6 @@ export function findCronScriptDefect(
 
   if (opts.trigger && !emitsJson) {
     for (const value of returns) {
-      // A later property, computed key or spread can override fire, so only the last fire of a
-      // literal with plain keys is judged.
       const properties = value.type === "ObjectExpression" ? nodesOf(value.properties) : [];
       const fire = properties.some(
         (property) => property.type === "SpreadElement" || property.computed === true,
@@ -287,8 +264,6 @@ export function findCronScriptDefect(
   ) {
     return undefined;
   }
-  // Code Mode exposes a tool under its name with other characters replaced by `_`, so the cap
-  // also matches in that form.
   const reachable = createRuntimeToolMatcher(
     expandShippedCoreToolPolicyNames([
       ...cap,
@@ -301,10 +276,9 @@ export function findCronScriptDefect(
       !typeofNames.has(name) &&
       !CODE_MODE_RESERVED_GLOBAL_NAMES.has(name) &&
       !(name in globalThis) &&
-      !CORE_TOOL_NAMES.has(name) &&
       !reachable(name),
   );
   return unknown
-    ? `calls ${unknown}(), which is not a built-in tool or a tool in this job's payload.toolsAllow. Use a tool name from toolsAllow or add the tool to it.`
+    ? `calls ${unknown}(), which is not in this job's payload.toolsAllow. Use a tool name from toolsAllow or add the tool to it.`
     : undefined;
 }

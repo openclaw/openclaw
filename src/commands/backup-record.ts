@@ -12,7 +12,6 @@ export type BackupRecordOptions = {
   json?: boolean;
 };
 
-/** Host-owned jobs can contribute outcomes without changing their execution owner. */
 export async function backupRecordCommand(
   runtime: RuntimeEnv,
   opts: BackupRecordOptions,

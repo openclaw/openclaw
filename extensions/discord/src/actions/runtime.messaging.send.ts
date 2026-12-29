@@ -25,8 +25,6 @@ import { readDiscordAutoArchiveDurationParam } from "./runtime.shared.js";
 
 function resolveActionReplyReference(ctx: DiscordMessagingActionContext, replyToId?: string) {
   const reply = ctx.options?.reply;
-  // Host-resolved facts own physical-send scope. Raw-only plugin callers keep
-  // their longstanding reusable reply semantics when no host fact exists.
   return reply
     ? resolveDiscordReplyReference({
         replyToId: reply.replyToId,
@@ -287,8 +285,6 @@ export async function handleDiscordMessageSendAction(ctx: DiscordMessagingAction
         query,
         ctx.withOpts(),
       );
-      // Discord's active-thread endpoint is guild-wide even when the caller
-      // supplies a parent channel. Never return sibling threads or members.
       const threads =
         channelId && includeArchived !== true
           ? await ctx.filterActiveThreadList({ guildId, channelId, value: response })

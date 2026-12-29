@@ -1,14 +1,18 @@
-import {
-  SKILL_LIBRARY_MAX_SELECTIONS,
-  type SkillLibrarySelection,
-  type SkillsLibraryActivateParams,
+import type {
+  SkillLibrarySelection,
+  SkillsLibraryActivateParams,
 } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
+import { SKILL_LIBRARY_MAX_SELECTIONS } from "../../../packages/gateway-protocol/src/skill-library-limits.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { getAdmittedSqliteSchemaFacts } from "../../infra/sqlite-schema-facts.js";
 import { runSqliteDeferredTransactionSync } from "../../infra/sqlite-transaction.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { SkillLibraryError } from "../skill-library-error.js";
-import type { SkillLibraryReadInput, SkillLibraryReadOutput } from "./read.contract.js";
+import type {
+  SkillLibraryReadInput,
+  SkillLibraryReadOutput,
+  SkillLibrarySelectionRead,
+} from "./read.contract.js";
 import {
   hydrateSkillLibraryWorkerAuthority,
   listSkillLibraryInDatabase,
@@ -31,13 +35,13 @@ function seed(
   db: EngineConnection,
   authority: SkillLibraryAuthority,
   preparedActor?: ReturnType<typeof resolveSkillLibraryActor>,
-): SkillLibrarySelection[] {
+): SkillLibrarySelectionRead {
   if (!authority.profileId || !tableExists(db, "skill_library_entries")) {
-    return [];
+    return { selections: [], revisions: [] };
   }
   const actor = preparedActor ?? resolveSkillLibraryActor(db, authority);
   const { profileId } = actor;
-  return selectSkillLibraryEntries(db, authority, { enabledOnly: true }, actor)
+  const entries = selectSkillLibraryEntries(db, authority, { enabledOnly: true }, actor)
     .filter(
       (entry) =>
         entry.ownerProfileId === profileId || entry.ownerProfileId === null || entry.shared,
@@ -47,13 +51,16 @@ function seed(
         Number(b.ownerProfileId === profileId) - Number(a.ownerProfileId === profileId) ||
         (a.skillId < b.skillId ? -1 : a.skillId > b.skillId ? 1 : 0),
     )
-    .slice(0, SKILL_LIBRARY_MAX_SELECTIONS)
-    .map(({ skillId, revision, name, ownerProfileId }) => ({
+    .slice(0, SKILL_LIBRARY_MAX_SELECTIONS);
+  return {
+    selections: entries.map(({ skillId, revision, name, ownerProfileId }) => ({
       skillId,
       revision,
       name,
       ownerProfileId,
-    }));
+    })),
+    revisions: entries.map(({ description, slug }) => ({ description, slug })),
+  };
 }
 
 function change(
@@ -64,6 +71,7 @@ function change(
 ) {
   const actor = resolveSkillLibraryActor(db, authority);
   const next = new Map(current.map((item) => [item.skillId, item]));
+  const revisions = new Map<string, { description: string; slug: string }>();
   const ids = params.skillId ? [params.skillId] : current.map((item) => item.skillId);
   for (const skillId of ids) {
     const entry = requireSkillLibraryEntry(db, skillId, authority, false, actor);
@@ -74,9 +82,11 @@ function change(
       );
     }
     const revision = params.revision ?? entry.revision;
-    if (!selectSkillLibraryRevisionMetadata(db, skillId, revision)) {
+    const metadata = selectSkillLibraryRevisionMetadata(db, skillId, revision);
+    if (!metadata) {
       throw new SkillLibraryError("NOT_FOUND", "Skill revision not found.");
     }
+    revisions.set(skillId, { description: metadata.description, slug: entry.slug });
     next.set(skillId, {
       skillId,
       revision,
@@ -87,9 +97,10 @@ function change(
   if (next.size > SKILL_LIBRARY_MAX_SELECTIONS) {
     throw new SkillLibraryError("LIMIT", "A session can select at most 64 library skills.");
   }
-  return [...next.values()].toSorted((a, b) =>
+  const selections = [...next.values()].toSorted((a, b) =>
     a.skillId < b.skillId ? -1 : a.skillId > b.skillId ? 1 : 0,
   );
+  return { selections, revisions: selections.map(({ skillId }) => revisions.get(skillId)) };
 }
 
 export const skillLibraryReadOperations = {
@@ -102,7 +113,12 @@ export const skillLibraryReadOperations = {
       (!input.authority.profileId ||
         getAdmittedSqliteSchemaFacts(db)?.tables.has("skill_library_entries") === false)
     ) {
-      return { type: "skillLibrary.read", kind: "seed", value: [], profileIds: [] };
+      return {
+        type: "skillLibrary.read",
+        kind: "seed",
+        value: { selections: [], revisions: [] },
+        profileIds: [],
+      };
     }
     const profileIds = new Set<string>();
     const authority = hydrateSkillLibraryWorkerAuthority(input.authority, profileIds);
@@ -122,11 +138,10 @@ export const skillLibraryReadOperations = {
         type: "skillLibrary.read",
         kind: "session",
         value: {
-          selections:
-            !authority.profileId ||
-            getAdmittedSqliteSchemaFacts(db)?.tables.has("skill_library_entries") === false
-              ? []
-              : runSqliteDeferredTransactionSync(db, () => seed(db, authority, actor)),
+          ...(!authority.profileId ||
+          getAdmittedSqliteSchemaFacts(db)?.tables.has("skill_library_entries") === false
+            ? { selections: [], revisions: [] }
+            : runSqliteDeferredTransactionSync(db, () => seed(db, authority, actor))),
           presentation: projectSkillLibraryPresentation(actor, input.sessionFacts.multipleProfiles),
         },
         profileIds: [...profileIds],

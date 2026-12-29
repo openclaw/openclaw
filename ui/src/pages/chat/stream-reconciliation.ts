@@ -5,10 +5,7 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
-} from "@openclaw/normalization-core/string-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   accumulatedStreamText,
   advanceAccumulatedStreamText,
@@ -17,7 +14,6 @@ import {
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
 import {
-  lastUserMessageIndex,
   streamCausalInsertIndex,
   streamCausalInterval,
   type StreamCausalBoundaryState,
@@ -87,7 +83,6 @@ export function appendTerminalAssistantMessage(messages: unknown[], message: unk
     }
     retained.push(existing);
   }
-  // A lone current fallback can be replaced even if the final was rewritten.
   if (insertion === undefined && soleCurrent != null) {
     retained[soleCurrent] = message;
   } else {
@@ -170,7 +165,7 @@ export function visibleCurrentAssistantStreamTail(
   );
 }
 
-function hasAssistantStreamPartReplacement(
+export function hasAssistantStreamPartReplacement(
   messages: unknown[],
   part: VisibleAssistantStreamPart,
   isHiddenAssistantMessage: AssistantMessageVisibility,
@@ -180,8 +175,6 @@ function hasAssistantStreamPartReplacement(
   if (part.itemId) {
     return rows.some((message) => {
       const identity = readAssistantStreamSegmentIdentity(message);
-      // Native commentary can lack run metadata; the caller's causal interval
-      // still bounds that item, but known opposing runs must never replace it.
       return (
         identity !== undefined &&
         identity.itemId === part.itemId &&
@@ -224,36 +217,6 @@ function hasAssistantStreamPartReplacement(
   });
 }
 
-function hasVisibleAssistantMessageAfterUser(
-  messages: unknown[],
-  isHiddenAssistantMessage: AssistantMessageVisibility,
-): boolean {
-  const startIndex = lastUserMessageIndex(messages) + 1;
-  return messages.slice(startIndex).some((message) => {
-    const role = normalizeLowercaseStringOrEmpty(asNullableRecord(message)?.role);
-    if (role !== "assistant" || isHiddenAssistantMessage(message)) {
-      return false;
-    }
-    return Boolean(extractText(message)?.trim());
-  });
-}
-
-export function historyReplacedVisibleStream(
-  messages: unknown[],
-  parts: VisibleAssistantStreamPart[],
-  opts: Pick<MaterializeVisibleStreamOptions, "isHiddenAssistantMessage" | "persistCommentary">,
-): boolean {
-  const required = opts.persistCommentary ? parts : parts.filter((part) => !part.itemId);
-  return (
-    parts.length > 0 &&
-    (required.length > 0 ||
-      hasVisibleAssistantMessageAfterUser(messages, opts.isHiddenAssistantMessage)) &&
-    required.every((part) =>
-      hasAssistantStreamPartReplacement(messages, part, opts.isHiddenAssistantMessage),
-    )
-  );
-}
-
 export function terminalMessageReplacesVisibleStream(
   message: unknown,
   state: StreamReconciliationState,
@@ -272,7 +235,6 @@ export function terminalMessageReplacesVisibleStream(
     }
     const text = part.text.trim();
     const index = terminalText.indexOf(text, end);
-    // The first unkeyed part must open the terminal; every later part follows in order.
     if (index < 0 || (end === undefined && index !== 0)) {
       return false;
     }
@@ -339,7 +301,6 @@ export function materializeVisibleStreamState(
     if (opts.requirePersistedTool && toolIndex < 0) {
       continue;
     }
-    // The call is an upper bound; earlier commentary must stay before a steer.
     const insertIndex =
       part.source === "segment"
         ? streamCausalInsertIndex(
@@ -357,7 +318,6 @@ export function materializeVisibleStreamState(
     const streamMessage = {
       role: "assistant",
       content: [{ type: "text", text: part.text }],
-      // User intervals own placement; retiming the saved stream would reorder live tools.
       timestamp: part.timestamp,
       openclawStreamFallback: {
         replacementText: part.replacementText,

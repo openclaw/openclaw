@@ -5,6 +5,7 @@ import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
+import { resolveCronJobToolPolicyContext } from "../../cron/execution-context-admission.js";
 import { prepareCronRunAdmission } from "../../cron/run-admission.js";
 import { isCronOneShotContinuationJob } from "../../cron/service/one-shot-schedule.js";
 import { resolveCronAuthenticatedChannelRequester } from "../../cron/tools-allow-provenance.js";
@@ -22,14 +23,9 @@ import {
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
-import { resolveReplyScheduledToolPolicy } from "./agent-runner-run-params.js";
 import { prepareChannelRunAdmission } from "./channel-run-admission.js";
 import { resolveFollowupAbortSignal } from "./queue/types.js";
 
-/**
- * The chat conversation this run's reply is delivered to, for the run registry's notification
- * facts. A session event resumed into a channel conversation counts; a Control UI turn has none.
- */
 export function readRunReplyOrigin(
   ctx: AgentTurnParams["sessionCtx"],
 ): Pick<AgentRunContext, "replyOrigin"> {
@@ -46,7 +42,6 @@ export function readRunReplyOrigin(
   };
 }
 
-/** Owns reply admission and closes its delivery grant after deferred and terminal writes settle. */
 export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: string) {
   const admittedRunContext: { current?: AdmittedRunContext } = {};
   const gatewayContextResolver =
@@ -67,6 +62,13 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
   if (automation && !sessionKey) {
     throw new Error("A scheduled session turn requires its admitted session key");
   }
+  const { permissionMode, sessionRoot, permissionCeiling } = params.followupRun.run;
+  const executionGrant = {
+    permissionMode,
+    sessionRoot,
+    permissionCeiling,
+    scheduledOwnerReadOnly: automation?.ownerReadOnly,
+  };
   const onAdmitted = (context: AdmittedRunContext) => {
     bindGatewayContextResolver(context, gatewayContextResolver);
     admittedRunContext.current = context;
@@ -89,15 +91,18 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
           agentId: params.followupRun.run.agentId,
           runId,
           sessionId: params.followupRun.run.sessionId,
-          // Tools redeem the turn capability under the policy key, as for ordinary replies.
           sessionKey: params.runtimePolicySessionKey ?? sessionKey,
           sourceReplySessionKey: sessionKey,
           jobId: automation.job.id,
           deliveryAttemptFence: automation.deliveryAttemptFence ?? null,
           operatorAuthority: params.followupRun.operatorAuthority,
+          executionGrant,
           channelRequester: resolveCronAuthenticatedChannelRequester(automation.job),
           toolsAllow: resolveCronRunToolsAllow(automation.job),
-          scheduledToolPolicy: resolveReplyScheduledToolPolicy(params.followupRun.run),
+          scheduledToolPolicy: resolveCronJobToolPolicyContext(
+            automation.job,
+            resolveCronRunToolsAllow(automation.job),
+          ),
           executionIdentity: automation.executionIdentity,
           ingressBoundary: "cron.session-agent",
           resolveGatewayContext: gatewayContextResolver,
@@ -114,6 +119,7 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
       ingressKind: "channel",
       boundary: "auto-reply.agent-runner",
       operatorAuthority: params.followupRun.operatorAuthority,
+      executionGrant,
       evidence: params.followupRun.channelAdmissionEvidence,
       gatewayLocalUserIngress: params.followupRun.gatewayLocalUserIngress,
       assertSourceCurrent,
@@ -149,7 +155,6 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
       sessionId: params.followupRun.run.sessionId,
       sessionKey: params.sessionKey,
       sessionFile: params.followupRun.run.sessionFile,
-      // Retained turns keep their own source/controller cancellation, not admission policy.
       abortSignal: abortSignals.length > 1 ? AbortSignal.any(abortSignals) : abortSignals[0],
     });
     return {
@@ -186,7 +191,6 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
   }
 }
 
-/** Retains the scheduled run's registry claim through terminal settlement. */
 export function prepareReplyTurnRunSource(params: AgentTurnParams, runId: string) {
   const automation = params.followupRun.run.scheduledAutomation;
   let runContextOwnerToken: string | undefined;

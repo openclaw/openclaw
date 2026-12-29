@@ -151,7 +151,6 @@ function resolveLegacyCronDeliveryMode(mode: unknown): "none" | "announce" | "we
     : undefined;
 }
 
-/** Unknown delivery intent must remain untouched until the operator supplies a supported mode. */
 export function canRepairCronDeliveryForDoctor(delivery: unknown): boolean {
   return (
     delivery === undefined ||
@@ -159,7 +158,6 @@ export function canRepairCronDeliveryForDoctor(delivery: unknown): boolean {
   );
 }
 
-/** Normalize persisted cron jobs in place and report issues plus rows to quarantine. */
 export function normalizeStoredCronJobs(
   jobs: Array<Record<string, unknown>>,
   options: {
@@ -538,8 +536,6 @@ export function normalizeStoredCronJobs(
       mutated = true;
       continue;
     }
-    // Only the prior reader's direct profile attribution proves ownership.
-    // Never replace a transferred owner or infer a person from a delivery route.
     const actor = isRecord(raw.createdActor) ? raw.createdActor : undefined;
     if (raw.ownerProfileId == null && actor?.type === "human" && actor.source === "profile") {
       if (typeof actor.id === "string" && actor.id.trim()) {
@@ -586,7 +582,6 @@ function storedCronJobId(job: Record<string, unknown>): string | undefined {
   return normalizeOptionalStringifiedId(job.id) ?? normalizeOptionalStringifiedId(job.jobId);
 }
 
-/** Revalidate quarantined schedule rows for an explicit Doctor repair. */
 export function recoverValidQuarantinedCronScheduleJobs(
   entries: ReadonlyArray<QuarantinedCronConfigJob | CronQuarantinedJob>,
   activeJobIds: ReadonlySet<string>,

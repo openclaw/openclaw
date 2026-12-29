@@ -25,11 +25,8 @@ export async function resolveLocalPairingFallback(
   error: unknown,
   signal?: AbortSignal,
 ): Promise<{ details: ConnectPairingRequiredDetails; notice: string } | null> {
-  // Local fallback is only safe for implicit loopback gateway URLs.
   const message = normalizeLowercaseStringOrEmpty(normalizeErrorMessage(error));
   const details = readConnectPairingRequiredMessage(message);
-  // Socket-connect failures have no close code: the transport never dispatched
-  // a request. Unknown outcomes and protocol/auth failures cannot replay locally.
   const unreachable =
     isGatewayTransportError(error) &&
     error.kind === "closed" &&
@@ -40,8 +37,6 @@ export async function resolveLocalPairingFallback(
     return null;
   }
   if (typeof opts.url === "string" && opts.url.trim().length > 0) {
-    // Explicit --url might point at a remote/tunneled gateway; never silently
-    // switch to local pairing files in that case.
     return null;
   }
   const connection = buildGatewayConnectionDetails();
@@ -81,10 +76,6 @@ export function buildFallbackStateMismatchError(
   const heading = details.requestId
     ? `${FALLBACK_STATE_MISMATCH_MESSAGE} Missing requestId: ${details.requestId}.`
     : FALLBACK_STATE_MISMATCH_MESSAGE;
-  // A populated local pending list means the CLI and gateway share this store:
-  // each rejected connect re-mints the request, so the held id is stale rather
-  // than foreign. Only an empty list suggests a genuinely different store, and
-  // shared-auth flags are only a fix when the gateway actually uses shared auth.
   const currentRequestId = pendingRequestIds[0];
   const guidance = currentRequestId
     ? [

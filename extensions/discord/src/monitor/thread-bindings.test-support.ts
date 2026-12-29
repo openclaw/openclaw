@@ -1,4 +1,3 @@
-// Discord test support resets the intentionally cross-loader thread-binding registry.
 type ThreadBindingsTestState = {
   managersByAccountId: Map<string, { stop(): Promise<void> }>;
   bindingsByThreadId: Map<string, unknown>;

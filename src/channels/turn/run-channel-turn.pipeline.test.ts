@@ -1,4 +1,3 @@
-// Preserve mock setup before modules that consume it.
 // oxfmt-ignore
 import { channelTurnMocks } from "./run-channel-turn.test-support.js";
 import path from "node:path";
@@ -171,9 +170,7 @@ describe("channel turn pipeline", () => {
     const dispatch = vi.fn<Dispatch>(async ({ dispatcherOptions }) => {
       try {
         await dispatcherOptions.deliver({ ...fixture.reply }, fixture.finalInfo);
-      } catch {
-        // The buffered dispatcher already owns delivery-error reporting.
-      }
+      } catch {}
       return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
     });
 

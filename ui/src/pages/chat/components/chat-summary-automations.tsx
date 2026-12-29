@@ -40,7 +40,6 @@ import {
 registerEnglishCatalog(registerChatSessionEnglish);
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
-/** Readiness is separate from rows so refresh errors retain their DOM and focus. */
 export function SessionAutomationRead(props: {
   inventory: SessionAutomationInventory;
   loading?: JSX.Element;
@@ -69,13 +68,59 @@ export function SessionAutomationRead(props: {
   );
 }
 
-export type ChatSummaryAutomationsProps = SessionAutomationInventoryProps & {
+export function SessionAutomationActions(props: { inventory: SessionAutomationInventory }) {
+  const pending = () => props.inventory.pendingAction();
+  const button = (action: "pause" | "resume") => {
+    const resume = action === "resume";
+    return (
+      <Show when={pending() === action || props.inventory.canChange(action)}>
+        <button
+          type="button"
+          class="chat-summary__automation-pause-all"
+          disabled={Boolean(pending()) || props.inventory.loading()}
+          aria-label={t(
+            resume ? "chat.sessionAutomation.resumeLabel" : "chat.sessionAutomation.pauseAllLabel",
+          )}
+          onClick={(event) => {
+            event.stopPropagation();
+            event.preventDefault();
+            void props.inventory.changeEnabled(action);
+          }}
+        >
+          {pending() === action
+            ? t(resume ? "chat.sessionAutomation.resuming" : "chat.sessionAutomation.pausing")
+            : t(resume ? "chat.sessionAutomation.resume" : "chat.sessionAutomation.pauseAll")}
+        </button>
+      </Show>
+    );
+  };
+  return (
+    <>
+      {button("resume")}
+      {button("pause")}
+    </>
+  );
+}
+
+export function SessionAutomationError(props: { inventory: SessionAutomationInventory }) {
+  return (
+    <Show when={props.inventory.failedAction()}>
+      <div class="chat-summary__automation-error" role="alert">
+        {t(
+          props.inventory.failedAction() === "resume"
+            ? "chat.sessionAutomation.resumeFailed"
+            : "chat.sessionAutomation.pauseFailed",
+        )}
+      </div>
+    </Show>
+  );
+}
+
+type ChatSummaryAutomationsProps = SessionAutomationInventoryProps & {
   inventory?: SessionAutomationInventory;
   cached?: ChatDetailsSnapshot["automations"];
   onDetailsSnapshot?: (patch: DetailsSnapshotPatch) => void;
-  /** Reset local reveal/focus intent without retiring the logical inventory. */
   presentationIdentity?: object;
-  /** Supplied only by the native desktop Details composition. */
   desktop?: { expanded: boolean; onExpandedChange: (expanded: boolean) => void };
   onNavigate?: (jobId: string) => void;
 };
@@ -98,7 +143,6 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
   const presented = createMemo(() => props.presented);
   const sessionKey = createMemo(() => props.sessionKey);
   const presentation = createMemo(() => props.presentationIdentity);
-  // Reopening or replacing the presentation resets only the local reveal count.
   const [shown, setShown] = createSignal(() => {
     presentation();
     presented();
@@ -108,7 +152,6 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
   const formatSchedule = createSessionAutomationSchedule();
   const cached = () => readCachedSessionAutomations(inventory, props.gateway, props.cached);
   const pending = () => (cached() ? inventory.loading() : isPending(inventory.read));
-  // Closing the row DOM must not erase the bounded offline preview.
   const jobs = createMemo<DetailsAutomation[]>(() =>
     inventory.loaded()
       ? inventory
@@ -150,7 +193,6 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
     const source = props.gateway;
     const first = jobs().length;
     const count = shown() + 10;
-    // Revealing retained rows needs no network request, even during a failed refresh.
     if (!hasCachedRows()) {
       if (unavailable() || !inventory.hasMore()) {
         return;
@@ -160,7 +202,6 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
         return;
       }
     }
-    // Cancel the old presentation before reading props held by an async frame.
     if (
       latest(() => props.presentationIdentity) !== presentationIdentity ||
       sessionKey() !== key ||
@@ -207,7 +248,6 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
     ) {
       return;
     }
-    // Only move focus when the successful retry removed the focused control.
     if (focused) {
       onSettled(() => {
         const target = jobLinks.get(inventory.jobs()[0]?.id ?? "");
@@ -261,13 +301,13 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
     );
   const content = () => (
     <div class="chat-summary__automations" aria-busy={pending() ? "true" : "false"}>
+      <SessionAutomationError inventory={inventory} />
       <For each={props.desktop && !props.desktop.expanded ? [] : jobs()} keyed={(job) => job.id}>
         {(job) => {
           let row: HTMLAnchorElement | undefined;
           const search = () => `?${new URLSearchParams({ job: job().id })}`;
           const running = () => job().running;
           const state = () => job().state;
-          // Older cached snapshots lack nextRunAtMs; show no tooltip rather than guess.
           const nextRun = () => {
             const at = job().nextRunAtMs;
             return at === undefined ? undefined : sessionAutomationNextRun(at);
@@ -304,34 +344,32 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
                   {job().autoDisabled && <span class="chat-summary__automation-attention" />}
                 </span>
                 <span class="chat-summary__automation-copy">
-                  <span class="chat-summary__automation-heading">
-                    <HoverMarquee
-                      class="chat-summary__automation-title"
-                      content={job().name.trim() || job().id}
-                      options={{ host: () => row }}
-                    />
-                    {state() && (
-                      <span
-                        class={[
-                          "chat-summary__automation-state",
-                          { "is-attention": Boolean(job().autoDisabled) },
-                        ]}
-                      >
-                        {running() ? (
-                          <>
-                            <span class="session-run-spinner" aria-hidden="true" />
-                            <span class="sr-only">{state()}</span>
-                          </>
-                        ) : (
-                          <HoverMarquee
-                            class="chat-summary__automation-metadata"
-                            content={state()}
-                            options={{ host: () => row, stationary: true }}
-                          />
-                        )}
-                      </span>
-                    )}
-                  </span>
+                  <HoverMarquee
+                    class="chat-summary__automation-title"
+                    content={job().name.trim() || job().id}
+                    options={{ host: () => row }}
+                  />
+                  {state() && (
+                    <span
+                      class={[
+                        "chat-summary__automation-state",
+                        { "is-attention": Boolean(job().autoDisabled) },
+                      ]}
+                    >
+                      {running() ? (
+                        <>
+                          <span class="session-run-spinner" aria-hidden="true" />
+                          <span class="sr-only">{state()}</span>
+                        </>
+                      ) : (
+                        <HoverMarquee
+                          class="chat-summary__automation-metadata"
+                          content={state()}
+                          options={{ host: () => row, stationary: true }}
+                        />
+                      )}
+                    </span>
+                  )}
                 </span>
               </a>
             </Tooltip>
@@ -369,6 +407,7 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
                   <summary class="chat-details__caption">
                     {t("chat.sessionDetails.automations")}
                     <Icon name="chevronDown" />
+                    <SessionAutomationActions inventory={inventory} />
                   </summary>
                   {content()}
                 </details>
@@ -378,6 +417,9 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
                 <ChatDetailsDesktopSection
                   section="automations"
                   title={t("chat.sessionDetails.automations")}
+                  metadata={
+                    desktop().expanded && <SessionAutomationActions inventory={inventory} />
+                  }
                   expanded={desktop().expanded}
                   presented={props.presented}
                   onExpandedChange={(expanded) => desktop().onExpandedChange(expanded)}

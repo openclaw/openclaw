@@ -17,7 +17,7 @@ export type SessionDeliveryTarget = {
   channel: string;
   to: string;
   accountId?: string;
-  threadId?: string; // Forum topic/thread ID
+  threadId?: string;
 };
 
 export function sendFailure(
@@ -62,13 +62,11 @@ export function sendReplyResult(
   });
 }
 
-/** Recover the accepted run's answer under the caller's current history access. */
 export async function resolveSessionsSendReply(
   result: AgentWaitResult & { replyText?: string },
   params: Parameters<typeof readLatestAssistantReply>[0],
 ): Promise<{ replyText?: string; replyTruncated?: true }> {
   const { replyText } = result;
-  // A producer-owned full reply can itself end with an ellipsis.
   if (
     !replyText?.endsWith("…") ||
     (result.terminalReply?.disposition === "visible" && result.terminalReply.text !== replyText)
@@ -98,8 +96,6 @@ export function resolveSessionDeliveryTargetFromKey(
     const messaging = normalizedChannel
       ? getChannelPlugin(normalizedChannel)?.messaging
       : undefined;
-    // Session peers are canonical; adapters restore API casing at their boundary.
-    // Channel-style resolvers must not turn an explicit direct user into a room.
     const resolvedTarget =
       messaging?.directTargetStyle === "user-prefixed"
         ? undefined
@@ -118,7 +114,6 @@ export function resolveSessionDeliveryTargetFromKey(
   const channel = normalizedChannel ?? parsed.channel;
   const plugin = normalizedChannel ? getChannelPlugin(normalizedChannel) : null;
   const genericTarget = parsed.kind === "channel" ? `channel:${parsed.id}` : `group:${parsed.id}`;
-  // Prefer plugin-owned target normalization so channel-specific IDs and topics survive routing.
   const normalized =
     plugin?.messaging?.resolveSessionTarget?.({
       kind: parsed.kind,

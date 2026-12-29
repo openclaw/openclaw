@@ -1,14 +1,3 @@
-/**
- * Synthetic cron.runs owner replay. No database, Gateway, or production data.
- * Before editing, freeze the baseline with:
- * node_modules/.bin/esbuild src/cron/run-history.ts --bundle --packages=external \
- *   --platform=node --format=esm --outfile=.local/cron-history-baseline.mjs
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-run-history-parse-measure.ts \
- *   --baseline .local/cron-history-baseline.mjs --mode differential
- * For serial A/A and interleaved A/B, use --module <baseline-or-candidate> with
- * --mode timing|allocation|cpu --iterations 5 --output <report.json>.
- * CPU/allocation profiles are saved beside the report. Timing excludes profiling.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -98,8 +87,6 @@ const records: CronRunRecord[] = Array.from({ length: 6000 }, (_, index) => {
     error: "Legacy row error",
     detail: parseCronRunDetailJson(JSON.stringify(detail)),
   };
-  // Released shapes: missing completion, malformed optional values, absent detail,
-  // quiet evaluations, unknown kinds, blank public IDs, and ambiguous link aliases.
   if (index % 11 === 0) {
     record.detail = {
       kind: "cron-run",
@@ -136,7 +123,6 @@ const records: CronRunRecord[] = Array.from({ length: 6000 }, (_, index) => {
   }
   return record;
 });
-// An exact public ID must win over a different record's session alias.
 records.push({
   ...records[1]!,
   id: "exact-alias",
@@ -203,7 +189,6 @@ if (values.mode === "differential") {
   console.log(JSON.stringify({ cases, records: records.length, checksum: hash.digest("hex") }));
 } else {
   assert(values.output, "--output is required");
-  // Mixed response pages plus the metadata-only projection returned by the history worker.
   const candidates = records.map((record) => ({
     ...record,
     detail:

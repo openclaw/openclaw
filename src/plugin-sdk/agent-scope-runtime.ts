@@ -1,5 +1,3 @@
-// Narrow agent-scope helpers for control-plane and migration paths.
-
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentIds as readAgentIds } from "../agents/agent-roster.js";
 import {
@@ -21,7 +19,6 @@ export {
 
 export { resolveSessionAgentIdStrict, resolveSessionAgentIdsStrict };
 
-/** Preserve the SDK's writable array while core readers share immutable roster facts. */
 function listAgentIdsCompatibility(config: Parameters<typeof readAgentIds>[0]): string[] {
   return [...readAgentIds(config)];
 }

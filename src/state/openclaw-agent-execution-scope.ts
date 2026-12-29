@@ -32,7 +32,6 @@ import { captureOpenClawStateReadContext } from "./openclaw-state-worker-context
 export type AgentDatabaseExecutionCaptureConstraints = {
   expectedIdentity?: AgentDatabaseExecutionFileIdentity;
   expectedCreationIdentity?: DatabasePathIdentity;
-  /** The caller's locator before it pinned options.path to the physical file. */
   requestedPath?: string;
 };
 
@@ -89,7 +88,6 @@ export function supportsAgentDatabaseExecutionScope(
   );
 }
 
-/** Memory sessions have no database; maintenance scopes retain their local durable owner. */
 export function supportsOpenClawAgentDatabaseExecution(
   options: OpenClawAgentDatabaseOptions,
 ): boolean {
@@ -99,7 +97,6 @@ export function supportsOpenClawAgentDatabaseExecution(
   );
 }
 
-/** Bind native handoff to the admitted connection and recheck it after cleanup waits. */
 export function captureNativeAgentDatabaseExecutionIdentity(
   database: OpenClawAgentDatabase,
   agentId: string,
@@ -152,7 +149,6 @@ export function assertAgentDatabaseExecutionCreationIdentity(
   }
 }
 
-/** Keep the borrower's captured file constraints bound to its native owner. */
 export function assertBorrowedAgentDatabaseFileIdentity({
   borrowedPath,
   identity,
@@ -170,7 +166,6 @@ export function assertBorrowedAgentDatabaseFileIdentity({
   nativeIdentity: AgentDatabaseExecutionFileIdentity | undefined;
   observedIdentity?: DatabasePathIdentity;
 }): void {
-  // After admission the borrower follows its canonical owner, not a retargeted alias.
   if (!fileIdentity) {
     const current = observedIdentity ?? readDatabasePathIdentitySync(borrowedPath);
     if (
@@ -204,7 +199,6 @@ export function assertBorrowedAgentDatabaseFileIdentity({
   }
 }
 
-/** Lexical capture ends at first admission; retained borrowers follow their native owner. */
 export function captureBorrowedAgentDatabaseFile(
   target: Omit<
     Parameters<typeof assertBorrowedAgentDatabaseFileIdentity>[0],

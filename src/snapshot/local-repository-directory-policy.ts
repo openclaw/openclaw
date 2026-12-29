@@ -21,18 +21,14 @@ const MACOS_REPLACEMENT_ACL_PERMISSIONS = new Set([
 ]);
 const WINDOWS_SYNCHRONIZE_RIGHT = 0x100000;
 const WINDOWS_DELETE_SELF_RIGHT = 0x010000;
-// Delete child/self, write DACL/owner, maximum allowed, and generic all.
 const WINDOWS_STAGING_REPLACEMENT_RIGHTS_MASK =
   0x000040 | 0x010000 | 0x040000 | 0x080000 | 0x02000000 | 0x10000000;
 const WINDOWS_TRUSTED_OWNER_SIDS = new Set([
-  "S-1-5-18", // LocalSystem
-  "S-1-5-32-544", // Builtin Administrators
-  "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", // TrustedInstaller
+  "S-1-5-18",
+  "S-1-5-32-544",
+  "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
 ]);
-const WINDOWS_TRUSTED_ACCESS_SIDS = new Set([
-  ...WINDOWS_TRUSTED_OWNER_SIDS,
-  "S-1-3-0", // Creator Owner resolves to the trusted creator on inherited ACEs.
-]);
+const WINDOWS_TRUSTED_ACCESS_SIDS = new Set([...WINDOWS_TRUSTED_OWNER_SIDS, "S-1-3-0"]);
 const WINDOWS_FILE_RIGHTS = [
   [0x000001, "RD"],
   [0x000002, "WD"],
@@ -137,8 +133,6 @@ export async function assertPrivateStagingDirectory(
     throw new Error(`Private SQLite staging directory changed during operation: ${directoryPath}`);
   }
   if (process.platform === "win32") {
-    // The parent root was already checked for private and inherit-only ACEs.
-    // An untrusted principal cannot alter or replace children beneath that root.
     return;
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
@@ -159,8 +153,6 @@ async function assertTrustedPosixStagingAncestors(
   rootIdentity: Pick<Stats | BigIntStats, "uid">,
   uid: number,
 ): Promise<void> {
-  // A private root is still replaceable when one of its ancestors is writable
-  // by another user. Sticky directories are safe only for user-owned children.
   let childIdentity = rootIdentity;
   let currentPath = path.dirname(rootPath);
   while (currentPath !== rootPath) {
@@ -349,13 +341,10 @@ function assertTrustedWindowsAcl(
     ? ~WINDOWS_SYNCHRONIZE_RIGHT
     : WINDOWS_STAGING_REPLACEMENT_RIGHTS_MASK | ~WINDOWS_KNOWN_FILE_RIGHTS_MASK;
   if (!requirePrivate && security.isVolumeRoot === true) {
-    // A volume root cannot be deleted or renamed through DELETE-self. Child
-    // deletion, security changes and unknown rights remain unsafe here.
     unsafeMask &= ~WINDOWS_DELETE_SELF_RIGHT;
   }
   const unsafeEntry = allowedEntries.find((entry) => {
     const sid = entry.sid.toUpperCase();
-    // Ancestor inherit-only grants are evaluated on the private root and its children.
     return (
       sid !== currentUserSid &&
       !WINDOWS_TRUSTED_ACCESS_SIDS.has(sid) &&

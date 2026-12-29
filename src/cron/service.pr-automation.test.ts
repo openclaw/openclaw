@@ -1,4 +1,3 @@
-// Load the mock-bearing owner before production imports (Vitest module initialization).
 // oxfmt-ignore
 import {
   createFixture,
@@ -24,7 +23,6 @@ it("native read-only edit retains the linked-account refusal for a source-less s
     placements: createWorkerSessionPlacementStore(),
     getCommittedRuntimeConfig: fixture.creator.context.getRuntimeConfig,
   });
-  // Control: bypass only the new observer; invoke the existing native tool from the actual due model turn.
   await fixture.execution.update(fixture.selected.id, {
     trigger: { script: "return { fire: true };" },
     enabled: true,
@@ -184,12 +182,13 @@ it.each([false, true])(
     const respond = vi.fn();
     const releaseCore = createDeferredCore();
     const releaseArchiveEffects = createDeferredCore();
+    let archiveUpdated = false;
     const cron = fixture.creator.context.cron;
     const updateWithPrecondition = cron.updateWithPrecondition.bind(cron);
     const archiveUpdate = !replaced
       ? vi.spyOn(cron, "updateWithPrecondition").mockImplementation(async (...args) => {
           const result = await updateWithPrecondition(...args);
-          // Hold the archive handler after the real worker commit and cancellation.
+          archiveUpdated = true;
           await releaseArchiveEffects.promise;
           return result;
         })
@@ -216,15 +215,13 @@ it.each([false, true])(
         await fixture.seed(replacementSession);
       }
       await fixture.execution.update(fixture.selected.id, { enabled: true });
-      const event = await fixture.tick(false);
+      const tick = await fixture.startTick();
+      if (replaced) {
+        expect(await tick.finished).toMatchObject({ jobId: fixture.selected.id, status: "ok" });
+      } else {
+        await vi.waitFor(() => expect(archiveUpdated).toBe(true), { timeout: 10_000 });
+      }
       releaseArchiveEffects.resolve();
-      // Archive commits before cancellation settles the occurrence and RPC.
-      expect(event).toMatchObject({
-        jobId: fixture.selected.id,
-        ...(replaced
-          ? { status: "ok" }
-          : { status: "error", error: "Cron job disabled by operator." }),
-      });
       expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
       await expectDefined(archiveRequest, "archive request");
       const stored = accessor.loadSessionEntry(fixture.sessionRef);
@@ -241,13 +238,22 @@ it.each([false, true])(
         expect(stored).toMatchObject({ sessionId: SESSION_ID, archivedAt: expect.any(Number) });
         const stopped = vi.fn();
         const teardown = fixture.stop().then(stopped);
-        // Keep the core held across a worker round-trip before checking teardown.
         expect((await fixture.creator.read()).every((job) => !job.enabled)).toBe(true);
         expect(stopped).not.toHaveBeenCalled();
         releaseCore.resolve();
         await teardown;
         expect(stopped).toHaveBeenCalledOnce();
+        await vi.waitFor(async () =>
+          expect(
+            (await fixture.creator.read()).find((job) => job.id === fixture.selected.id),
+          ).toMatchObject({
+            id: fixture.selected.id,
+            enabled: false,
+            state: { lastRunStatus: "error", lastError: "Cron job disabled by operator." },
+          }),
+        );
       }
+      await tick.core;
     } finally {
       releaseArchiveEffects.resolve();
       releaseCore.resolve();

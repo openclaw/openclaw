@@ -95,7 +95,9 @@ export const {
   stopScheduledTask,
   suspendScheduledTaskAutoStartForUpdate,
 } = await import("./schtasks-control.js");
-export const { resolveTaskScriptPath } = await import("./schtasks-layout.js");
+export const { installScheduledTask } = await import("./schtasks-install.js");
+export const { hasOrphanedGatewayLauncher, resolveTaskScriptPath } =
+  await import("./schtasks-layout.js");
 export const { probeProcessState, terminateScheduledTaskGatewayListeners } =
   await import("./schtasks-process.js");
 export const { formatWindowsTaskSupervisorChildArgument } =
@@ -167,8 +169,6 @@ export function scheduledTaskProbeResult(
 }
 
 export function mockWindowsTaskkillSuccess() {
-  // Route process-control probes so verified owners terminate cleanly: taskkill
-  // succeeds and the follow-up tasklist probe reports the PID as gone.
   spawnSync.mockImplementation((exe: unknown, args) => {
     const exeText = String(exe);
     if (args?.includes("-EncodedCommand")) {

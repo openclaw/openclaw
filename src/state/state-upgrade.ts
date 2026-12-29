@@ -1,14 +1,16 @@
-// Gateway startup owns admission; each store's existing migration owner writes in place.
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
 import type { DoctorStartupMigration } from "../commands/doctor-startup-migrations.js";
 import type { LegacyConfigUpdatePlan } from "../commands/doctor/legacy-config-repair.js";
 import type { AutomaticConfigRepairPlan } from "../commands/doctor/shared/automatic-config-repair.js";
 import { createConfigIO, readConfigSnapshotBeforeEngineSelection } from "../config/io.factory.js";
 import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
+import { describeConfigSnapshotInputChange } from "../config/snapshot-inputs.js";
+import type { ConfigFileSnapshot } from "../config/types.js";
 import { shouldWarnOnTouchedVersion } from "../config/version.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
@@ -27,12 +29,15 @@ import {
   discoverDatabases,
   expectedVersion,
   floorRaisingDatabases,
-  hasLegacyStateSources,
   isUpgradeRestorePath,
   outdatedDatabases,
   stateUpgradeRefusal,
   type DatabaseTarget,
 } from "./state-upgrade-databases.js";
+import {
+  hasStartupLegacyStateSources,
+  hasStartupSessionImportSources,
+} from "./state-upgrade-legacy.js";
 import {
   beginStateUpgradeRestore,
   pruneGenerations,
@@ -48,7 +53,6 @@ export type StateUpgradeResult =
 const CONVERGED_BUILD_KEY = "state.upgrade.convergedBuild";
 let trialConvergence: { buildId: string; env: NodeJS.ProcessEnv } | undefined;
 
-/** The launcher committed the trial this process converged, so its receipt is now durable. */
 export async function recordCommittedTrialConvergence(): Promise<void> {
   const converged = trialConvergence;
   if (!converged) {
@@ -118,11 +122,13 @@ function hasLegacyHeartbeatKeys(raw: unknown): boolean {
   return false;
 }
 
-/** The caller retains exclusive state ownership through migration and native close. */
 export async function upgradeStateDirectory(params: {
   env: NodeJS.ProcessEnv;
   log: { info: (message: string) => void; warn: (message: string) => void };
   deferRecoveryCleanup?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;
+  skipCorruptAgentStores?: boolean;
+  retainedRecoveryIntegrityCheck?: "quick";
+  configRepairSource?: ConfigFileSnapshot;
 }): Promise<StateUpgradeResult> {
   const { env, log } = params;
   const stateDir = path.resolve(resolveStateDir(env));
@@ -142,10 +148,22 @@ export async function upgradeStateDirectory(params: {
       return { configIO: io, ...(await io.readConfigFileSnapshotForWrite()) };
     },
   );
+  const configChange =
+    params.configRepairSource &&
+    describeConfigSnapshotInputChange(params.configRepairSource, snapshot, {
+      compareResolvedConfig: false,
+    });
+  if (configChange) {
+    throw new Error(
+      `The selected config changed during startup (${configChange}). Retry startup so the new config can be validated.`,
+    );
+  }
   const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
   const inventory = await measureStateUpgradeStep("database-inventory", () =>
     withDatabaseEngineSelection(initialSelection, () =>
-      discoverDatabases(stateDir, snapshot.config, env),
+      discoverDatabases(stateDir, snapshot.config, env, {
+        skipCorruptAgentStores: params.skipCorruptAgentStores,
+      }),
     ),
   );
   const buildId = resolveRuntimeServiceBuildId() ?? resolveRuntimeServiceCommit();
@@ -154,8 +172,6 @@ export async function upgradeStateDirectory(params: {
     convergenceClean = false;
     log.warn(`${id}: ${formatErrorMessage(error)} Run openclaw doctor --fix. Startup will retry.`);
   };
-  // This exact-build receipt is independent of update verification and cannot
-  // treat a missing build ID as a match. Invalid config keeps its existing path.
   let convergedBuild: string | undefined;
   if (snapshot.valid && buildId) {
     try {
@@ -164,11 +180,11 @@ export async function upgradeStateDirectory(params: {
           readConfigMachineState<string>(CONVERGED_BUILD_KEY, { env }),
         ),
       );
-    } catch {
-      // The ordinary schema/integrity admission below still owns refusal.
-    }
+    } catch {}
   }
   const convergenceNeeded = !buildId || convergedBuild !== buildId;
+  const configRepairNeeded =
+    convergenceNeeded || !snapshot.valid || params.configRepairSource !== undefined;
   let heartbeatMigration:
     | {
         config: NonNullable<
@@ -197,13 +213,13 @@ export async function upgradeStateDirectory(params: {
       projectedHeartbeat && !isDeepStrictEqual(projectedHeartbeat, heartbeatSource.sourceConfig)
         ? {
             config: projectedHeartbeat,
-            changes: heartbeatSource.changes,
+            changes: [...heartbeatSource.changes, ...heartbeatSource.warnings],
             pendingStateMigration: true as const,
           }
         : undefined;
   }
   let configRepair: AutomaticConfigRepairPlan | null = null;
-  if (convergenceNeeded || !snapshot.valid || heartbeatMigration) {
+  if (configRepairNeeded || heartbeatMigration) {
     try {
       configRepair = await measureStateUpgradeStep("config-plan", async () => {
         const { planAutomaticConfigRepair } =
@@ -217,11 +233,9 @@ export async function upgradeStateDirectory(params: {
       warnMigration("config migration", error);
     }
   }
-  // Stateful retirement remains with the automatic Doctor owner; include-only
-  // repairs use the existing update-channel planner and its captured identities.
   let includeRepair: LegacyConfigUpdatePlan | undefined;
   if (
-    (convergenceNeeded || !snapshot.valid) &&
+    configRepairNeeded &&
     !configRepair &&
     !heartbeatMigration &&
     snapshot.includedPaths?.length
@@ -299,6 +313,15 @@ export async function upgradeStateDirectory(params: {
         includeRepair = undefined;
         configWritePending = false;
         workDeferred = true;
+      } else if (snapshot.exists) {
+        if (configWritePending) {
+          const { captureConfigRootWriteTarget } = await import("../config/io.write-safety.js");
+          captureConfigRootWriteTarget(snapshot.path, fs);
+        }
+        await fs.promises.access(path.dirname(snapshot.path), fs.constants.W_OK);
+        if (includeTarget) {
+          await fs.promises.access(path.dirname(includeTarget), fs.constants.W_OK);
+        }
       }
     } catch (error) {
       warnMigration("config migration", error);
@@ -329,13 +352,20 @@ export async function upgradeStateDirectory(params: {
       if (convergenceNeeded || heartbeatMigration) {
         try {
           dataMigrations = await measureStateUpgradeStep("automation-plan", async () => {
-            const [{ withArtifactPreservingStateReads }, { planDoctorStartupMigrations }] =
-              await Promise.all([
-                import("./artifact-preserving-state-reads.js"),
-                import("../commands/doctor-startup-migrations.js"),
-              ]);
-            return withArtifactPreservingStateReads(() =>
-              planDoctorStartupMigrations({ cfg: config, env }),
+            const [
+              { withArtifactPreservingStateReads },
+              { withSqliteSnapshotReuse },
+              { planDoctorStartupMigrations },
+            ] = await Promise.all([
+              import("./artifact-preserving-state-reads.js"),
+              import("../infra/sqlite-snapshot-reuse.js"),
+              import("../commands/doctor-startup-migrations.js"),
+            ]);
+            // A WAL database on a cross-VM mount is copied to be read; planning shares one copy.
+            return withSqliteSnapshotReuse(() =>
+              withArtifactPreservingStateReads(() =>
+                planDoctorStartupMigrations({ cfg: config, env }),
+              ),
             );
           });
         } catch (error) {
@@ -359,16 +389,13 @@ export async function upgradeStateDirectory(params: {
         );
         const restampConfig =
           futureConfig && !configWritePending && !includeRepair && !heartbeatMigration;
-        // Discovery used the original snapshot. A repaired mandatory config needs its own scan.
         legacySources =
-          mandatoryConfig === snapshot.config && inventory.legacySources !== undefined
-            ? inventory.legacySources
+          mandatoryConfig === snapshot.config && inventory.legacySources === true
+            ? true
             : await measureStateUpgradeStep("legacy-sources", () =>
-                hasLegacyStateSources(stateDir, mandatoryConfig, env, inventory),
+                hasStartupLegacyStateSources(stateDir, mandatoryConfig, env, inventory),
               );
         bestEffortOnly = outdated.length === 0 && snapshot.valid && !legacySources && !futureConfig;
-        // Additive-only schema work has no historical content repair to run.
-        // Reader-floor upgrades retain the full Doctor detector after convergence.
         const skipMigration =
           outdated.length === 0 &&
           !configRepair &&
@@ -407,11 +434,31 @@ export async function upgradeStateDirectory(params: {
           const { closeOpenClawStateDatabaseAsync } = await import("./openclaw-state-db-cache.js");
           await closeOpenClawStateDatabaseAsync();
         }
+        const migrationPaths = new Set(
+          dataMigrations.flatMap((owner) => (owner.prepareBackup ? owner.databasePaths : [])),
+        );
         const restoreTargets = skipMigration
           ? []
           : [
-              ...protectedTargets,
+              ...inventory.targets.filter(
+                (target) => protectedTargets.includes(target) || migrationPaths.has(target.path),
+              ),
               ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
+              ...(heartbeatMigration && !restore?.existing
+                ? [
+                    ...new Set(
+                      listAgentIds(config).map((agentId) =>
+                        path.join(resolveAgentWorkspaceDir(config, agentId, env), "HEARTBEAT.md"),
+                      ),
+                    ),
+                  ]
+                    .filter(
+                      (file) =>
+                        fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
+                        isUpgradeRestorePath(stateDir, file),
+                    )
+                    .map((file) => ({ path: file, engine: "file" as const }))
+                : []),
               ...(configWritePending || includeRepair || restampConfig
                 ? [{ path: snapshot.path, engine: "file" as const }]
                 : []),
@@ -423,8 +470,6 @@ export async function upgradeStateDirectory(params: {
           outdated.length === 0 && (!restore || restoreTargets.length === 0)
             ? params.deferRecoveryCleanup
             : undefined;
-        // A previous serving process may have stopped before its deferred unlink.
-        // Reclaim space inline only on the existing maintenance path.
         if (!skipMigration || defer) {
           await measureStateUpgradeStep(
             "recovery-prune",
@@ -440,7 +485,9 @@ export async function upgradeStateDirectory(params: {
             new Set([
               ...inventory.targets.map((target) => target.path),
               snapshot.path,
-              ...(restore?.existing?.files.map((file) => file.live) ?? []),
+              ...(restore?.existing?.files
+                .map((file) => file.live)
+                .filter((file) => path.basename(file) !== "HEARTBEAT.md") ?? []),
             ]),
             {
               config,
@@ -476,7 +523,12 @@ export async function upgradeStateDirectory(params: {
         const [
           { backupDoctorMigrationDatabases, captureFreshDoctorMigrationTables },
           { recordDoctorMigrationFullBackup, runWithDoctorMigrationBackup },
-          { logStateMigrationResult, throwIfDoctorStateMigrationRefused },
+          {
+            formatStartupMigrationFailure,
+            logStateMigrationResult,
+            recordStartupMigrationWarnings,
+            throwIfDoctorStateMigrationRefused,
+          },
           { closeOpenClawStateDatabaseAsync },
           { CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION },
           { openOpenClawStateDatabaseForDoctor, prepareOpenClawStateDatabaseSchema },
@@ -496,12 +548,10 @@ export async function upgradeStateDirectory(params: {
           captureFreshDoctorMigrationTables,
           async (): Promise<StateUpgradeResult> => {
             for (const file of restore?.existing?.files ?? []) {
-              if (file.preimage !== null) {
+              if (file.preimage !== null && fs.existsSync(file.live)) {
                 recordDoctorMigrationFullBackup(file.live, { path: file.preimage });
               }
             }
-            // Outside a launcher trial, the same Doctor owner backs up this one
-            // credential-bearing database before the cutover can retire its rows.
             const credentialMigrations = outdated.filter(
               (target) =>
                 target.kind === "state" &&
@@ -512,6 +562,7 @@ export async function upgradeStateDirectory(params: {
               const paths = credentialMigrations.map((target) => target.path);
               const backup = await backupDoctorMigrationDatabases({
                 env,
+                onPostgresCleanupWarning: (warning) => log.warn(warning),
                 databasePaths: paths,
                 pendingDatabasePaths: paths,
                 pendingMigrations: credentialMigrations.map((target) => ({
@@ -552,13 +603,11 @@ export async function upgradeStateDirectory(params: {
                 const [
                   { openAgentEngineStore },
                   { withAgentDatabaseMaintenanceLease },
-                  { ensureOpenClawAgentDatabaseSchemaSteps },
-                  { runSqliteIntegrityOperationSync },
+                  { ensureOpenClawAgentDatabaseSchema },
                 ] = await Promise.all([
                   import("./openclaw-agent-db-engine.js"),
                   import("./openclaw-agent-db-maintenance-lease.js"),
                   import("./openclaw-agent-db-schema.js"),
-                  import("../infra/sqlite-integrity.js"),
                 ]);
                 await withAgentDatabaseMaintenanceLease(
                   { env, processBound: true, schemaPolicy: "existing" },
@@ -578,16 +627,14 @@ export async function upgradeStateDirectory(params: {
                             engine.close();
                           }
                         } else {
-                          runSqliteIntegrityOperationSync(
-                            ensureOpenClawAgentDatabaseSchemaSteps(database, {
-                              agentId: target.agentId!,
-                              path: target.path,
-                              env,
-                              register: true,
-                              versionMigrationOnly: true,
-                              onMigrationWarning: (warning) => log.warn(warning),
-                            }),
-                          );
+                          ensureOpenClawAgentDatabaseSchema(database, {
+                            agentId: target.agentId!,
+                            path: target.path,
+                            env,
+                            register: true,
+                            versionMigrationOnly: true,
+                            onMigrationWarning: (warning) => log.warn(warning),
+                          });
                         }
                       } catch (error) {
                         if (sqliteErrorCode(error) === undefined) {
@@ -603,7 +650,6 @@ export async function upgradeStateDirectory(params: {
                   },
                 );
               }
-              // The recovery image and credential backup are published; later readers use the live source.
               admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
               if (
                 protectedTargets.length > 0 ||
@@ -635,6 +681,8 @@ export async function upgradeStateDirectory(params: {
                     cfg: mandatoryConfig,
                     env,
                     doctorOnlyStateMigrations: true,
+                    invocationPurpose: "startup",
+                    skipCorruptAgentStores: params.skipCorruptAgentStores,
                     legacySessionSurfaces,
                   },
                 );
@@ -645,32 +693,50 @@ export async function upgradeStateDirectory(params: {
                   inspectSharedAuthLegacySourceFile,
                   hasPendingSharedAuthCleanup,
                 );
-                upgraded ||= legacyWork;
-                // File imports retain their existing Doctor owner, not a subprocess or copy.
-                if (legacyWork) {
-                  const legacy = await measureStateUpgradeStep(
-                    "legacy-apply",
-                    autoMigrateLegacyState,
-                    {
-                      reuseCleanCloseIntegrity: true,
+                const legacy = legacyWork
+                  ? await measureStateUpgradeStep("legacy-apply", autoMigrateLegacyState, {
+                      invocationPurpose: "startup",
                       cfg: mandatoryConfig,
                       env,
                       doctorOnlyStateMigrations: true,
+                      skipCorruptAgentStores: params.skipCorruptAgentStores,
                       configIncludedPaths: snapshot.includedPaths,
                       legacySessionSurfaces,
-                    },
-                  );
+                    })
+                  : undefined;
+                upgraded ||= legacyWork;
+                if (legacy) {
                   logStateMigrationResult(legacy, log);
                   throwIfDoctorStateMigrationRefused(legacy.stepReceipts);
+                  recordStartupMigrationWarnings(legacy.warnings);
+                } else if (legacyState.agentDir.hasInspectionFailures) {
+                  logStateMigrationResult({ ...legacyState, changes: [] }, log);
+                  if (legacyState.warningDisposition !== "recoverable") {
+                    return {
+                      status: "refused",
+                      reason: formatStartupMigrationFailure(legacyState.warnings),
+                    };
+                  }
+                }
+                const postSessionPluginMigration = legacy?.postSessionPluginMigration;
+                const sessionRepairNeeded =
+                  (postSessionPluginMigration &&
+                    postSessionPluginMigration.step.requiredness !== "not-required") ||
+                  (await hasStartupSessionImportSources(stateDir, mandatoryConfig, env));
+                const startup = sessionRepairNeeded
+                  ? (await import("./agent-database-startup.js")).getAgentDatabaseStartupAdmission()
+                  : undefined;
+                if (sessionRepairNeeded && (legacyWork || startup)) {
+                  upgraded = true;
                   const { noteSessionTranscriptHealth } =
                     await import("../commands/doctor-session-transcripts.js");
                   await measureStateUpgradeStep("transcripts-apply", noteSessionTranscriptHealth, {
                     cfg: mandatoryConfig,
                     env,
                     shouldRepair: true,
-                    ...(legacy.postSessionPluginMigration
-                      ? { postSessionPluginMigration: legacy.postSessionPluginMigration }
-                      : {}),
+                    invocationPurpose: "startup",
+                    retainedRecoveryIntegrityCheck: params.retainedRecoveryIntegrityCheck,
+                    postSessionPluginMigration,
                     postSessionPluginMigrationPlanBound: true,
                     onStepReceipt: (receipt) => throwIfDoctorStateMigrationRefused([receipt]),
                     onWarnings: (warnings) => {
@@ -742,13 +808,13 @@ export async function upgradeStateDirectory(params: {
                   plan: includeRepair,
                   jsonMode: true,
                 });
+                log.info(`Migrated config: ${includeRepair.changes.join("; ")}`);
                 upgraded ||= repaired.repaired;
                 for (const warning of repaired.warnings ?? []) {
                   log.warn(warning);
                 }
               }
             };
-            // Invalid config and a trial's writer reconciliation must finish before startup.
             if (!snapshot.valid || futureConfig) {
               await measureStateUpgradeStep("config-apply", applyConfigRepairs);
             }
@@ -796,7 +862,6 @@ export async function upgradeStateDirectory(params: {
               buildId &&
               inventory.targets.some((target) => target.kind === "state" && target.version > 0)
             ) {
-              // A trial can restore config or another store without restoring this record.
               if (restore) {
                 trialConvergence = workDeferred ? undefined : { buildId, env };
                 return { status: upgraded ? "upgraded" : "current" };
@@ -827,7 +892,6 @@ export async function upgradeStateDirectory(params: {
   return result;
 }
 
-/** Pins written by released generic rebuilds remain an operator recovery contract. */
 function readPinnedVersions(statePath: string): Set<string> {
   try {
     using db = openNodeSqliteDatabase(statePath, { readOnly: true });
@@ -844,7 +908,6 @@ function readPinnedVersions(statePath: string): Set<string> {
   }
 }
 
-/** Never claim earlier committed database steps were undone after an I/O failure. */
 export function explainMachineFailure(error: unknown, stateDir: string): unknown {
   // SAFETY: node:fs and node:sqlite report optional code/message fields on errors.
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
@@ -862,7 +925,6 @@ export function explainMachineFailure(error: unknown, stateDir: string): unknown
     : error;
 }
 
-/** Fresh auth ownership is Doctor bootstrap, not a legacy payload to import at boot. */
 function hasRealLegacyWork(
   detected: LegacyStateDetection,
   env: NodeJS.ProcessEnv,

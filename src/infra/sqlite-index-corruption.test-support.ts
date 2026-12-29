@@ -2,7 +2,6 @@ import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { quoteSqliteIdentifier } from "./sqlite-schema-sql.js";
 
-/** Simulate the other side of SQLite 3.54's U+FFFE tokenizer change on either runtime. */
 export function installSqliteFtsTokenizerMismatch(pathname: string, table: string): void {
   let original: string;
   {
@@ -36,7 +35,6 @@ export function installSqliteFtsTokenizerMismatch(pathname: string, table: strin
   }
 }
 
-/** Change only a fixture index leaf's key bytes, leaving its table and schema intact. */
 export function corruptSqliteIndexKey(
   pathname: string,
   indexName: string,

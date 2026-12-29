@@ -123,7 +123,6 @@ export function createWorkerToolAdmission(
       if (payload.outcome === "failure") {
         return fail(payload.reason, payload.disposition, request.params, payload.deniedReason);
       }
-      // Only reuse the prepared object if it still matches what the Gateway received.
       if (
         !payload.params &&
         (!isDeepStrictEqual(request.params, prepared.params) ||

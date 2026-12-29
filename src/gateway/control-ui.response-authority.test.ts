@@ -4,7 +4,7 @@ import { createServer, IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { mockStoppedWorkspaceContainer } from "../agents/sandbox/mount-plan.test-helpers.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { insertRegistryWorktree } from "../agents/worktrees/registry.js";
@@ -423,12 +423,10 @@ describe("saved message attachment response authority", () => {
           return result;
         });
       pending = request(query, { invited: true });
-      await withinTest(
-        awaitGateBeforeSettlement(
-          gate.entered.promise,
-          pending,
-          "attachment skipped transcript preparation",
-        ),
+      await waitForGate(
+        gate.entered.promise,
+        pending,
+        "attachment skipped transcript preparation",
         signal,
       );
       await removeSessionMember(scope, guest.id);
@@ -587,7 +585,6 @@ describe("saved message attachment response authority", () => {
     for (const [imageSource, ticketStatus] of [
       [query.source, 404],
       ["/workspace/.artifacts/proof/screenshot.png", 404],
-      // A virtual-path ticket cannot authenticate a host-path request.
       [path.join(workspaceDir, ".artifacts", "proof", "screenshot.png"), 401],
     ] as const) {
       const imageQuery = { ...query, source: imageSource };

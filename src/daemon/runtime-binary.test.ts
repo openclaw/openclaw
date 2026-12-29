@@ -1,4 +1,3 @@
-// Daemon runtime binary tests cover runtime executable resolution.
 import { describe, expect, it } from "vitest";
 import { isBunRuntime, isNodeRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 

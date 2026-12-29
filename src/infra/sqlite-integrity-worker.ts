@@ -28,6 +28,7 @@ import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.
 import {
   isSqliteInspectionDeadlineOwnedByCaller,
   readSqliteInspectionBudget,
+  readSqliteInspectionBudgetAsync,
   sqliteInspectionTimeoutError,
 } from "./sqlite-readonly-worker.js";
 import type { DatabaseFileIdentity } from "./sqlite-worker-identity.js";
@@ -81,7 +82,6 @@ type IntegrityScope = {
 const integrityScope = new AsyncLocalStorage<IntegrityScope>();
 const log = createSubsystemLogger("state/sqlite");
 
-/** Synchronous CLI callers retain custody while the integrity child owns the scan. */
 export function runSqliteIntegrityCheckInWorkerSync(check: SqliteIntegrityCheck): void {
   const identity = readSqliteIntegrityFileIdentity(check.databaseLabel);
   const entry = resolveRuntimeProcessEntrypointUrl("sqliteIntegrity");
@@ -140,7 +140,6 @@ async function closeIntegrityProcess(worker: IntegrityProcess): Promise<void> {
   if (!worker.retired) {
     worker.retired = true;
     if (worker.child.connected) {
-      // Child-initiated disconnect preserves the parent's close event on Node 26.
       worker.child.send({ type: "close" }, (error) => {
         if (error) {
           worker.child.kill("SIGKILL");
@@ -157,7 +156,6 @@ async function closeIntegrityProcess(worker: IntegrityProcess): Promise<void> {
   }
 }
 
-/** Reuse imports within one maintenance lease; each request opens and closes its own database. */
 export async function withSqliteIntegrityWorkerScope<T>(
   assertCurrent: () => void,
   operation: () => Promise<T>,
@@ -208,7 +206,6 @@ export async function withSqliteIntegrityWorkerScope<T>(
   }
 }
 
-/** The caller retains its owning lease or private snapshot until the native reader closes. */
 export function assertSqliteIntegrityInWorker(
   pathname: string,
   busyTimeoutMs: number,
@@ -232,8 +229,6 @@ export function assertSqliteIntegrityInWorker(
     }
     signal.throwIfAborted();
     heldScope?.assertCurrent();
-    // The caller retains its owning lease through native close. This witness
-    // detects observed path swaps; it is not native descriptor authority.
     const identity =
       scheduling?.preparedIdentity ??
       (await readSqliteIntegrityFileIdentityAsync(
@@ -243,11 +238,13 @@ export function assertSqliteIntegrityInWorker(
       ));
     signal.throwIfAborted();
     heldScope?.assertCurrent();
-    const { timeoutMs, size } = readSqliteInspectionBudget(
+    const { timeoutMs, size } = await readSqliteInspectionBudgetAsync(
       "integrity check",
       databaseLabel,
       identity.size,
     );
+    signal.throwIfAborted();
+    heldScope?.assertCurrent();
     const startedAt = performance.now();
     let active = heldScope?.queue.process;
     if (!active || active.retired) {
@@ -330,7 +327,6 @@ export function assertSqliteIntegrityInWorker(
         worker.off("message", onMessage);
         worker.off("close", onClose);
         if (timing) {
-          // In a reused child, lifetime measures this request through native close.
           timing.workerLifetimeElapsedMs = performance.now() - startedAt;
           const checkElapsedMs = result?.checkElapsedMs;
           if (
@@ -415,7 +411,6 @@ export function assertSqliteIntegrityInWorker(
             if (message.ok && !reader.retired && !failure && !reader.failure) {
               void finish(0, null);
             } else {
-              // Failed native close can retain a handle. Never resume until process exit.
               reader.retired = true;
             }
           }
@@ -427,7 +422,6 @@ export function assertSqliteIntegrityInWorker(
         signal.addEventListener("abort", onAbort, { once: true });
         if (!isSqliteInspectionDeadlineOwnedByCaller()) {
           timeout = setTimeout(() => {
-            // Native exit can win the signal race while its IPC and close callbacks still wait.
             if (!result || result.ok) {
               failure ??= reader.failure ?? deadlineError();
             }

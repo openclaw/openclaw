@@ -26,7 +26,6 @@ import {
 } from "./session-sharing-read.js";
 import { prepareSessionSharingSource } from "./session-sharing-source.js";
 
-/** Legacy locators keep exact agent-store authority without rediscovering shared-state ownership. */
 export async function prepareSessionSharingWorkerGrant(params: {
   targets: readonly AuthorizedSessionMutationTarget[];
   request: SessionMutationAuthorizationParams;

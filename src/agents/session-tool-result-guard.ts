@@ -44,8 +44,13 @@ import type {
   CompactionAppendPersistenceAsync,
 } from "./sessions/session-compaction-persistence.js";
 import { withSessionManagerAppend } from "./sessions/session-manager-append-admission.js";
+import { sessionManagerCaptureCustomMessageWrite } from "./sessions/session-manager-entries.js";
 import { prepareSessionManagerSync } from "./sessions/session-manager-incognito-scope.js";
 import { boundSessionToolResult } from "./sessions/session-tool-result-preparation.js";
+import {
+  getSteeringMessageIdentity,
+  setSteeringMessageIdentity,
+} from "./sessions/steering-message-identity.js";
 import {
   extractToolCallsFromAssistant,
   extractToolResultId,
@@ -85,7 +90,6 @@ type AppendRequest = {
   message: AgentMessage;
   options?: AppendMessageOptions;
 };
-/** A guarded write appends messages; a tool result is bounded first, after the write hooks ran. */
 type GuardStep = { append: AppendRequest } | { bound: AgentMessage };
 type GuardStepResult = { receipt: AppendReceipt } | { bounded: AgentMessage };
 type GuardOperation<T> = Generator<GuardStep, T, GuardStepResult>;
@@ -95,7 +99,6 @@ function* boundForPersistence(message: AgentMessage): GuardOperation<AgentMessag
   return "bounded" in result ? result.bounded : message;
 }
 
-// Aborted/error turns can contain incomplete calls that cannot receive synthetic results.
 function extractPendingAssistantToolCalls(message: AgentMessage) {
   return message.role === "assistant" &&
     message.stopReason !== "aborted" &&
@@ -104,10 +107,6 @@ function extractPendingAssistantToolCalls(message: AgentMessage) {
     : [];
 }
 
-/**
- * Identities of one streamed assistant response. The runtime turnId is carried by every
- * fragment; the provider responseId can first appear on a later fragment.
- */
 function assistantResponseIds(message: AgentMessage): string[] {
   if (message.role !== "assistant") {
     return [];
@@ -124,8 +123,6 @@ function clearsPendingToolCalls(
   if (message.role === "toolResult") {
     return false;
   }
-  // Async tool execution commits each call as a fragment of one provider response while the
-  // response keeps streaming. A later fragment of that response is not a turn boundary.
   if (assistantResponseIds(message).some((id) => pendingResponseIds.includes(id))) {
     return false;
   }
@@ -150,16 +147,11 @@ export function installSessionToolResultGuard(
   opts?: {
     sessionKey?: string;
     agentId?: string;
-    /** Capture the accepting run before an append waits for manager admission. */
     captureMessageContext?: () => MessageWriteContext;
     transformToolResultForPersistence?: (
       message: AgentMessage,
       meta: { toolCallId?: string; toolName?: string; isSynthetic?: boolean },
     ) => AgentMessage;
-    /**
-     * Whether to synthesize missing tool results to satisfy strict providers.
-     * Defaults to true.
-     */
     allowSyntheticToolResults?: boolean;
     missingToolResultText?: string;
     config?: OpenClawConfig;
@@ -183,7 +175,6 @@ export function installSessionToolResultGuard(
   setRawSessionAppendMessage(sessionManager, originalAppend);
   setRawSessionAppendMessageAsync(sessionManager, getRawSessionAppendMessageAsync(sessionManager));
   const pending = new Map<string, string | undefined>();
-  // Response that most recently added pending tool calls; see clearsPendingToolCalls.
   let pendingResponseIds: readonly string[] = [];
   const defaultContext: MessageWriteContext = {
     ...opts,
@@ -223,7 +214,6 @@ export function installSessionToolResultGuard(
           : request.options;
       return append(request.message as never, appendOptions);
     });
-  // The synchronous adapter can only cut; the awaited path saves the full text like a live result.
   const runSync = <T>(operation: GuardOperation<T>): T => {
     let next = operation.next();
     while (!next.done) {
@@ -286,7 +276,6 @@ export function installSessionToolResultGuard(
     }
     const branch = sessionManager.getBranch();
     const committedIndex = branch.findIndex((entry) => entry.id === entryId);
-    // A selected or bounded successor view may intentionally omit this older receipt.
     if (committedIndex < 0) {
       return;
     }
@@ -363,7 +352,6 @@ export function installSessionToolResultGuard(
     if (committedMessageSeq !== undefined) {
       transcriptSeqByEntryId.set(entryId, committedMessageSeq);
     }
-    // Destructive tool-side state commits only after this exact result is durable.
     acknowledgeInternalToolResult(acknowledgementSource);
     if (assistantSource && appended) {
       assistantSource.committedMessageId = entryId;
@@ -371,16 +359,20 @@ export function installSessionToolResultGuard(
         messageSeq ?? (anchor ? anchor.activeMessagePosition + 1 : null);
       bindAgentAssistantSource(persistedMessage, assistantSource);
     }
-    // Update only committed state, before callbacks can re-enter or throw.
     recordPendingReceipt(entryId, persistedMessage, viewWasSuperseded === true);
     if (appended) {
-      void context.onMessagePersisted?.(persistedMessage);
+      // The receipt is an immutable copy; steering receipts follow the committed row.
+      const steerIdentity = getSteeringMessageIdentity(acknowledgementSource);
+      let notified = persistedMessage;
+      if (steerIdentity && getSteeringMessageIdentity(persistedMessage) !== steerIdentity) {
+        notified = { ...persistedMessage };
+        setSteeringMessageIdentity(notified, steerIdentity);
+      }
+      void context.onMessagePersisted?.(notified);
     }
     if (!appended || !sessionTarget) {
       return { entryId, message: persistedMessage, appended, ...(anchor ? { anchor } : {}) };
     }
-    // Image results become previewable as soon as their durable artifact owner exists.
-    // Ordinary tool text stays on the live tool lane until history reconciliation.
     if (
       persistedMessage.role !== "toolResult" ||
       persistedMessage.content.some((item) => item.type === "image")
@@ -391,6 +383,7 @@ export function installSessionToolResultGuard(
         message: persistedMessage,
         messageId: entryId,
         ...(messageSeq !== undefined ? { messageSeq } : {}),
+        ...(anchor && !viewWasSuperseded ? { anchor } : {}),
         ...(runId ? { runId } : {}),
       }).catch(() =>
         log.warn(
@@ -414,7 +407,6 @@ export function installSessionToolResultGuard(
   const guardedAppendCompaction = ((
     ...args: Parameters<SessionManager["appendCompaction"]>
   ): string => {
-    // Replayed boundaries supply their recorded identity; new ones inherit the owning run.
     args[5] = { runId: captureMessageContext().runId, ...args[5] };
     return withSessionCompactionPersistence(sessionManager, opts?.withCompactionPersistence, () =>
       originalAppendCompaction(...args),
@@ -442,6 +434,20 @@ export function installSessionToolResultGuard(
       : { message: msg, changed: false };
   };
 
+  sessionManager[sessionManagerCaptureCustomMessageWrite] = () => {
+    const context = captureMessageContext();
+    if (!context.beforeMessageWriteHook) {
+      return undefined;
+    }
+    return (message) => {
+      const prepared = applyBeforeWriteHook(message, context)?.message;
+      if (prepared && prepared.role !== "custom") {
+        throw new Error("before_message_write cannot change a custom message role");
+      }
+      return prepared;
+    };
+  };
+
   function* flushPendingToolResultsOperation(
     context: MessageWriteContext,
     stoppedRunText?: string,
@@ -464,7 +470,6 @@ export function installSessionToolResultGuard(
         });
         const flushed = applyBeforeWriteHook(transformed, context);
         if (flushed) {
-          // Payload hooks still run, but this repair already owns a persisted call ID.
           const canonical =
             flushed.message.role === "toolResult"
               ? rewriteToolResultIds({ message: flushed.message, resolveId: () => id })
@@ -500,8 +505,6 @@ export function installSessionToolResultGuard(
     callerOptions?: AppendMessageOptions,
   ): GuardOperation<string | undefined> {
     const callerInvalidatesCache = callerOptions?.invalidateSerializedPrefixCache === true;
-    // Publish the owning run before storage clones the message or hooks project it.
-    // Already-admitted immutable replay messages retain their recorded envelope.
     if (
       (message.role === "assistant" || message.role === "toolResult") &&
       !Object.isFrozen(message)
@@ -510,8 +513,6 @@ export function installSessionToolResultGuard(
     }
     let nextMessage = message;
     if (message.role === "assistant") {
-      // The live run answers every call, including unknown tool names, and keeps it in
-      // provider history. Replay applies the tool allowlist once results are known.
       const sanitized = sanitizeToolCallInputs([message]);
       if (sanitized.length === 0) {
         if (pending.size > 0) {
@@ -529,8 +530,6 @@ export function installSessionToolResultGuard(
         toolName,
         id ?? undefined,
       );
-      // Write hooks see compact details but the whole text: the text bound runs once, after
-      // them, so a result recorded without the live bound keeps its full text in a file.
       const persistedToolResult = persistMessage(normalizedToolResult, context);
       const compacted = capToolResultForPersistence(persistedToolResult, Number.POSITIVE_INFINITY);
       const transformed = persistToolResult(compacted, {
@@ -542,7 +541,6 @@ export function installSessionToolResultGuard(
       if (!persisted) {
         return undefined;
       }
-      // A generated missing-result row or a discarded write cannot settle a shell call.
       const key = shellCallResultKey(message, context.runId, id ?? undefined);
       const finalResult = yield* boundForPersistence(persisted.message);
       const accepted =
@@ -565,9 +563,6 @@ export function installSessionToolResultGuard(
 
     const toolCalls = extractPendingAssistantToolCalls(nextMessage);
 
-    // Interrupting turns clear stale calls even when synthetic results are disabled.
-    // When synthetic results are enabled, preserve prior calls during parallel
-    // assistant appends so replay repair can order late results.
     if (
       pending.size > 0 &&
       clearsPendingToolCalls(nextMessage, toolCalls, allowSyntheticToolResults, pendingResponseIds)
@@ -577,7 +572,6 @@ export function installSessionToolResultGuard(
 
     if (nextMessage.role === "user" && context.nextUserMessagePersistence === "runtime") {
       context.nextUserMessagePersistence = "normal";
-      // Publish attribution on the live message too; cold replay must keep the same model prefix.
       Object.assign(nextMessage, { provenance: { kind: "internal_system" }, display: false });
     }
     const transformedMessage = persistMessage(nextMessage, context);
@@ -640,7 +634,6 @@ export function installSessionToolResultGuard(
     return result;
   }
 
-  // Retained third-party synchronous adapter; bundled runtime uses the awaited guard below.
   sessionManager.appendMessage = ((message, options) => {
     const context = captureMessageContext();
     prepareSessionManagerSync("appendMessage", sessionManager.getSessionTarget(), sessionManager);

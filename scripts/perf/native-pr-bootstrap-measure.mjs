@@ -1,19 +1,3 @@
-/**
- * Measure the existing real six-sibling native PR fixture, with every assertion
- * and private handoff guard intact. Darwin/APFS only. Run serially on each arm:
- *   node scripts/perf/native-pr-bootstrap-measure.mjs
- * Use --native for the real native-Git fsmonitor fixture on Linux or Darwin.
- * Alternate baseline/candidate at least five times. PR 42 is cold template
- * creation; PR 43 is warm; 44–47 retain sparse-transition correctness coverage.
- * The diagnostic timeout is separate from the unchanged regression-test budget.
- * Add --counts for a separate traced diagnostic run. Timing acceptance is untraced.
- * --provision-ref <commit> substitutes that committed provisioner and lock owner
- * before the fixture's trusted commit. Other source and the harness stay fixed.
- * --profile-dir <directory> records separate Node CPU profiles, never timing proof.
- * Git Trace2 counts include the native owner checks, not just useful Git commands.
- * Acceptance: fewer unnecessary launches, lower median cold/warm latency, no
- * >=20% regression in either latency cell; report p95/range and host load.
- */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";

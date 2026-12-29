@@ -48,6 +48,7 @@ type LeaseContext = {
 type Lease = {
   key: string;
   nonce: string;
+  gatewayBootId?: string;
   context: LeaseContext;
   child: ChildProcess;
   identity?: NodeWorkerProcessIdentity;
@@ -66,8 +67,8 @@ type Lease = {
   };
 };
 
-/** Infrastructure leases outlive commands and environment-owned preview processes. */
 export class NodeWorkerWorkspaceQuiescence {
+  gatewayBootId?: string;
   private readonly leases = new Map<string, Lease>();
   private idle?: Lease;
   private readonly controls = new Map<Promise<void>, number>();
@@ -106,9 +107,10 @@ export class NodeWorkerWorkspaceQuiescence {
       if (
         lease &&
         lease.nonce !== operation.nonce &&
-        (lease.exited || (!lease.acknowledged && lease.acquisitionWaiters === 0))
+        (lease.exited ||
+          (!lease.acknowledged && lease.acquisitionWaiters === 0) ||
+          (lease.gatewayBootId && lease.gatewayBootId !== this.gatewayBootId))
       ) {
-        // Recover abandoned acquisition without cancelling its exact-nonce recovery.
         await observe(this.release(lease));
         lease = this.leases.get(key);
       }
@@ -131,14 +133,11 @@ export class NodeWorkerWorkspaceQuiescence {
       } finally {
         lease.acquisitionWaiters--;
         if (!lease.acknowledged && lease.acquisitionWaiters === 0) {
-          // The caller has no handle to release. Keep custody through startup and
-          // observe recovery failure; a later release/close/acquire can retry it.
           void this.release(lease).catch(() => undefined);
         }
       }
     }
     if (!lease || lease.nonce !== operation.nonce) {
-      // Release is idempotent after expiry, but cannot borrow another lease's watchdog.
       if (!lease && operation.action === "release") {
         return "";
       }
@@ -157,7 +156,6 @@ export class NodeWorkerWorkspaceQuiescence {
       return "renewed " + owned.nonce + "\n";
     });
     owned.operations = renewal.catch(() => undefined);
-    // Cancellation bounds observation; release still joins accepted controls.
     return observe(renewal);
   }
 
@@ -172,7 +170,6 @@ export class NodeWorkerWorkspaceQuiescence {
       ...this.controls.values(),
       ...leases.map((lease) => lease.context.input.timeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS),
     );
-    // Timeout cannot surrender the last resumer's workspace custody.
     const outcomes = await withTimeout(
       Promise.allSettled([...this.controls.keys(), ...leases.map((lease) => this.release(lease))]),
       recoveryTimeoutMs,
@@ -237,7 +234,6 @@ export class NodeWorkerWorkspaceQuiescence {
       if (!idle) {
         recordUnobservedProcessExecution();
       }
-      // An idle helper must not hold a Windows directory lock on its released workspace.
       child =
         idle?.child ??
         spawn(process.execPath, workspaceQuiescenceWorkerArgv(context.workspaceDir, operation), {
@@ -253,6 +249,7 @@ export class NodeWorkerWorkspaceQuiescence {
       key,
       context,
       nonce: operation.nonce,
+      gatewayBootId: this.gatewayBootId,
       child,
       identity: idle?.identity,
       done: idle?.done ?? done.promise,
@@ -320,7 +317,6 @@ export class NodeWorkerWorkspaceQuiescence {
       if (this.idle === lease) {
         this.idle = undefined;
       }
-      // Spawn refusal has no lease; failed expiry still requires explicit recovery.
       lease.released = !child.pid || (code === 0 && lease.released);
       lease.control?.receipt.reject(
         new Error(stderr || "workspace quiescence watchdog exited during control"),
@@ -343,8 +339,6 @@ export class NodeWorkerWorkspaceQuiescence {
             if (!lease.exited) {
               throw error;
             }
-            // A dead helper cannot acknowledge recovery; the standalone owner validates
-            // and removes its empty lease without signalling any recorded PID.
             await this.runScript(lease.context, operation);
           }
         }
@@ -386,7 +380,6 @@ export class NodeWorkerWorkspaceQuiescence {
     const cleanup = this.supervisor.acquireScopeCleanup(scopeKey, { processTree: "required-all" });
     const completed = createDeferredCore();
     this.controls.set(completed.promise, context.input.timeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS);
-    // A failed cleanup remains owned, even after its caller observes the error.
     void completed.promise.catch(() => undefined);
     let releaseWorkspace: (() => void) | undefined;
     const finishControl = async () => {
@@ -396,8 +389,6 @@ export class NodeWorkerWorkspaceQuiescence {
         this.controls.delete(completed.promise);
         completed.resolve();
       } catch (error) {
-        // The scope owner caches uncertain extinction; close must not turn it
-        // into success or release workspace custody on a later attempt.
         completed.reject(error);
         throw error;
       }

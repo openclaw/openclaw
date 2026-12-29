@@ -294,7 +294,6 @@ it("paints the last known breakdown on remount and reconnect, never across scope
   expect(store.get(later)).toMatchObject({ report: null, cost: null });
   await store.refresh(later);
   expect(store.get(later).report).toEqual(report);
-  // A scope change while nothing is subscribed must hide retained values before any watch.
   store.unwatch(second);
   expect(store.get(later).report).toEqual(report);
   Object.assign(gateway, { connectionRevision: gateway.connectionRevision + 1 });
@@ -368,7 +367,6 @@ it("keeps a total provisional when the token count returns to the requested valu
   const moved = { ...target, used: target.used + 8_000 };
   store.watch(owner, moved);
   store.watch(owner, { ...target });
-  // Spend accumulated across the intervening step, so the old total is only a lower bound.
   expect(store.get(target).cost).toMatchObject({ partial: true, cacheHitRate: null });
   const read = store.refresh(target);
   held.resolve(priced(2, 1.75));
@@ -416,7 +414,6 @@ it("keeps a retained total provisional after a reconnect or remount at the same 
   await store.refresh(target);
   expect(store.get(target).cost).toMatchObject({ partial: false, cacheHitRate: 0.75 });
 
-  // A run may have added spend and returned to this count while the UI was not observing.
   const connected = gateway.snapshot;
   request.mockReturnValue(new Promise(() => {}));
   publish({ ...connected, phase: "reconnecting" });
@@ -863,7 +860,6 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
     input: 1_000,
     output: 200,
   });
-  // The whole history, not today's calendar window, makes up the session total.
   expect(request).toHaveBeenCalledWith(
     "sessions.usage",
     expect.objectContaining({ key: target.sessionKey, range: "all", groupBy: "instance" }),
@@ -871,7 +867,6 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
   );
   expect(asNullableObjectRecord(request.mock.calls[0]?.[1])).not.toHaveProperty("startDate");
   expect(await read({ usage: usage(4, 2) })).toMatchObject({ usd: 4, partial: true });
-  // Incomplete counters bound the cost but give no meaningful ratio.
   expect(await read({ usage: usage(4), computing: true })).toMatchObject({
     partial: true,
     cacheHitRate: null,
@@ -879,11 +874,9 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
   expect(await read({ usage: usage(4) }, { reason: "time-budget", message: "slow" })).toMatchObject(
     { partial: true, cacheHitRate: null },
   );
-  // Input from calls without a cache split is left out, not counted as a miss.
   expect(
     await read({ usage: { ...usage(4), input: 2_000, cacheUnmeasuredInput: 1_000 } }),
   ).toMatchObject({ cacheHitRate: 0.75 });
   expect(await read({ usage: usage(0, 3) })).toMatchObject({ unpriced: true });
-  // A rotated instance's total belongs to that instance, not this chat.
   expect(await read({ sessionId: "previous", usage: usage(12) })).toBeNull();
 });

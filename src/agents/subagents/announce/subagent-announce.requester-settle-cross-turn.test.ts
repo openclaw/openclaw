@@ -16,6 +16,29 @@ import {
   makeSettledChild,
 } from "./subagent-announce.requester-settle-wake.test-support.js";
 
+function descendantFacts(
+  runs: Map<string, ReturnType<typeof makeSettledChild>>,
+  params: Parameters<typeof readDescendantFacts>[0],
+  active?: number,
+) {
+  const { requesterSessionKey, requesterAgentId, requesterStorePath, rootRunIds } = params;
+  const index = buildScopedSubagentRunReadIndexFromRuns(
+    runs,
+    requesterSessionKey,
+    requesterAgentId,
+    requesterStorePath,
+    rootRunIds,
+  );
+  return {
+    unsettled: index.hasDescendantRunAwaitingSettle(
+      requesterSessionKey,
+      params.settledEntry.runId,
+      params.settledBefore,
+    ),
+    active: active ?? index.countActiveDescendantRuns(requesterSessionKey),
+  };
+}
+
 beforeEach(() => {
   setRuntimeConfigSnapshot({ session: { mainKey: "main", scope: "per-sender" } });
 });
@@ -74,26 +97,8 @@ it.each(["older batch", "cross-agent descendant", "paused member", "pending clea
     );
     readDescendantFacts.mockImplementation(async (params) => ({
       deliveryWaitUntil: now + 300_000,
-      unsettled: buildScopedSubagentRunReadIndexFromRuns(
-        runs,
-        params.requesterSessionKey,
-        params.requesterAgentId,
-        params.requesterStorePath,
-        params.rootRunIds,
-      ).hasDescendantRunAwaitingSettle(
-        params.requesterSessionKey,
-        params.settledEntry.runId,
-        params.settledBefore,
-      ),
-      active: buildScopedSubagentRunReadIndexFromRuns(
-        runs,
-        params.requesterSessionKey,
-        params.requesterAgentId,
-        params.requesterStorePath,
-        params.rootRunIds,
-      ).countActiveDescendantRuns(params.requesterSessionKey),
+      ...descendantFacts(runs, params),
     }));
-    // A sibling paused on its own yield holds a continuation, not a result.
     const early = scenario === "older batch" || scenario === "paused member";
     expect(
       await maybeWakeRequesterAfterAllChildrenSettled(wakeParams({ settledEntry: short })),
@@ -107,15 +112,10 @@ it.each(["older batch", "cross-agent descendant", "paused member", "pending clea
     long.execution = { status: "terminal", startedAt: now - 200, endedAt: now + 1 };
     long.pauseReason = undefined;
     long.cleanupCompletedAt = now + 1;
-    if (short.requesterSettleWake) {
-      expect(
-        await maybeWakeRequesterAfterAllChildrenSettled(wakeParams({ settledEntry: short })),
-      ).toBe(true);
-    } else {
-      expect(
-        await maybeWakeRequesterAfterAllChildrenSettled(wakeParams({ settledEntry: long })),
-      ).toBe(true);
-    }
+    const settledEntry = short.requesterSettleWake ? short : long;
+    expect(await maybeWakeRequesterAfterAllChildrenSettled(wakeParams({ settledEntry }))).toBe(
+      true,
+    );
     expect(deliverSpy).toHaveBeenCalledTimes(early ? 2 : 1);
   },
 );
@@ -161,20 +161,7 @@ it.each([
     });
     const runs = new Map([...children, long].map((entry) => [entry.runId, entry]));
     registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([...runs.values()]);
-    readDescendantFacts.mockImplementation(async (params) => ({
-      unsettled: buildScopedSubagentRunReadIndexFromRuns(
-        runs,
-        params.requesterSessionKey,
-        params.requesterAgentId,
-        params.requesterStorePath,
-        params.rootRunIds,
-      ).hasDescendantRunAwaitingSettle(
-        params.requesterSessionKey,
-        params.settledEntry.runId,
-        params.settledBefore,
-      ),
-      active: 1,
-    }));
+    readDescendantFacts.mockImplementation(async (params) => descendantFacts(runs, params, 1));
 
     await maybeWakeRequesterAfterAllChildrenSettled(wakeParams({ settledEntry: children[0] }));
 

@@ -136,8 +136,6 @@ export async function registerAttachCli(program: Command) {
             defaultRuntime.exit(1);
             return;
           }
-          // A grant response can arrive after CLI cancellation. Its custody is
-          // already ours, so unwind through revocation before creating anything.
           signal?.throwIfAborted();
           const config = writeClaudeMcpConfig(grant.mcpConfig);
           cleanupConfig = config.cleanup;
@@ -171,8 +169,6 @@ export async function registerAttachCli(program: Command) {
           const onError = (error: Error) => {
             childError ??= error;
           };
-          // The child shares the foreground terminal group and receives Ctrl+C
-          // itself. Keep the parent alive to revoke its grant, without sending twice.
           const onSigint = () => {};
           const onSigterm = () => {
             if (!childClosed) {
@@ -187,7 +183,6 @@ export async function registerAttachCli(program: Command) {
             process.off("SIGINT", onSigint);
             process.off("SIGTERM", onSigterm);
           };
-          // Node emits close after exit or spawn error and after owned stdio closes.
           const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
             (resolve) => {
               child.once("close", (code, exitSignal) => {

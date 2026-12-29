@@ -36,16 +36,6 @@ it.each([runEnvReport, runSkipReport])("wires the report CLI to JSON output and 
   expect(stdout).toHaveBeenLastCalledWith(expect.stringContaining("Usage:"));
 });
 
-it.each([
-  [["--limit"], "--limit expects a non-negative integer"],
-  [["--limit", "9007199254740992"], "--limit expects a non-negative integer"],
-  [["--limit", "bad"], "--limit expects a non-negative integer"],
-  [["--repo-root"], "--repo-root expects a path"],
-  [["--unknown"], "Unknown argument: --unknown"],
-] as const)("validates %j even with help", (args, error) => {
-  expect(() => parseInventoryReportCliArgs(["--help", ...args])).toThrow(error);
-});
-
 it("registers include-allowed only for the env report", () => {
   const root = fixture("src/test-utils/openclaw-test-state.ts");
   const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);

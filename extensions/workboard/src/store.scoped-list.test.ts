@@ -1,6 +1,7 @@
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import type { WorkboardCard } from "@openclaw/workboard-contract";
 import { describe, expect, vi } from "vitest";
+import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import { createKernelStores } from "./test/sqlite-kernel.js";
 import { sqliteOnly as test } from "./test/sqlite-only.js";
 import { createWorkboardSqliteTestHarness } from "./test/sqlite-store.js";
@@ -84,6 +85,135 @@ function fixtureCard(id: string, overrides: Partial<WorkboardCard> = {}): Workbo
   };
 }
 
+async function captureWrite<T>(write: () => Promise<T>) {
+  const cardIds = new Set<unknown>();
+  const childCardIds = new Set<unknown>();
+  let cardSelects = 0;
+  const { value } = await captureRead(write, (sql, rows) => {
+    if (/^select\b.*\bfrom "?workboard_cards"?\b/isu.test(sql)) {
+      cardSelects++;
+    }
+    for (const row of rows) {
+      if ("card_id" in row) {
+        childCardIds.add(row.card_id);
+      } else if (/\bfrom "?workboard_cards"?\b/iu.test(sql) && "id" in row) {
+        cardIds.add(row.id);
+      }
+    }
+  });
+  return { value, cardIds, childCardIds, cardSelects };
+}
+
+describe("Workboard scoped write reads", () => {
+  test("creates at the column maximum and reuses only the matching board and tenant", async () => {
+    const { store } = setup();
+    const input = { boardId: "ops", title: "Scoped", idempotencyKey: "same" };
+    await store.create({ ...input, boardId: "other", position: 9000 });
+    await store.create({ ...input, tenant: "other", position: 327 });
+    await store.create({ ...input, idempotencyKey: "other", status: "done", position: 7000 });
+
+    const created = await captureWrite(() => store.create(input));
+    expect(created.value.position).toBe(1327);
+    expect(created.cardIds).toEqual(new Set());
+    expect(created.childCardIds).toEqual(new Set());
+
+    const expected = await store.addComment(created.value.id, { body: "Retain on retry" });
+    const reused = await captureWrite(() => store.create({ ...input, status: "done" }));
+    expect(reused.value).toEqual(expected);
+    expect(reused.cardIds).toEqual(new Set([expected.id]));
+    expect(reused.childCardIds).toEqual(new Set([expected.id]));
+  });
+
+  test("checks escaped candidates in one replay query without loading their children", async () => {
+    const { store } = setup();
+    const input = { title: "Replay", boardId: "ops", tenant: "ours", idempotencyKey: "same" };
+    const otherTenant = await store.create({ ...input, tenant: "other\0tenant" });
+    const otherKey = await store.create({ ...input, idempotencyKey: "other\0key" });
+    const original = await store.create(input);
+    expect(new Set([original.id, otherTenant.id, otherKey.id]).size).toBe(3);
+    const expected = await store.addComment(original.id, { body: "Keep on replay" });
+    const replay = await captureWrite(() => store.create(input));
+    expect(replay.value).toEqual(expected);
+    expect(replay.childCardIds).toEqual(new Set([original.id]));
+    expect(replay.cardSelects).toBe(1);
+  });
+
+  test("checks transitive parent links across boards without loading ancestor history", async () => {
+    const { store } = setup();
+    const root = await store.create({ title: "Root", boardId: "other" });
+    const parent = await store.create({ title: "Parent", parents: [root.id] });
+    const child = await store.create({ title: "Child" });
+    await store.create({ title: "Unrelated", boardId: "other" });
+    await store.addLink(root.id, { type: "relates_to", targetCardId: child.id });
+
+    const linked = await captureWrite(() => store.linkCards(parent.id, child.id));
+    expect(linked.value.status).toBe("todo");
+    await expect(store.linkCards(child.id, root.id)).rejects.toThrow(/cycle/);
+    expect(linked.cardIds).toEqual(new Set([parent.id, child.id]));
+    expect(linked.childCardIds).toEqual(new Set([parent.id, child.id]));
+  });
+
+  test("dispatch respects occupied slots on other boards without loading their history", async () => {
+    const { store } = setup();
+    await store.create({ title: "Running", status: "running", boardId: "other", agentId: "busy" });
+    const ready = { status: "ready", boardId: "ops" } as const;
+    const busy = await store.create({
+      ...ready,
+      title: "Busy",
+      agentId: "busy",
+      priority: "urgent",
+    });
+    const free = await store.create({ ...ready, title: "Free", agentId: "free" });
+    const dispatched = await captureWrite(() =>
+      dispatchAndStartWorkboardCards({
+        store,
+        options: { boardId: "ops", maxStarts: 1 },
+        subagent: { run: async () => ({ runId: "started" }) },
+      }),
+    );
+    expect(dispatched.value.startFailures).toEqual([]);
+    expect(dispatched.value.started.map((run) => run.cardId)).toEqual([free.id]);
+    expect(dispatched.childCardIds).toEqual(new Set([busy.id, free.id]));
+  });
+
+  test("deletes incoming links across boards without reading unrelated cards or children", async () => {
+    const { store } = setup();
+    const target = await store.create({ title: "Target" });
+    const unrelated = await store.create({ title: "Unrelated" });
+    await store.addComment(unrelated.id, { body: "Unrelated payload" });
+    const link = (id: string, targetCardId: string) => ({
+      id,
+      targetCardId,
+      type: "relates_to" as const,
+      createdAt: 1,
+    });
+    const keep = link("keep", unrelated.id);
+    const source = await store.create({
+      boardId: "other",
+      title: "Cross-board source",
+      metadata: { links: [link("first", target.id), keep, link("second", target.id)] },
+    });
+    const changes = vi.fn();
+    store.onChange = changes;
+    const removed = await captureWrite(() => store.delete(target.id));
+    const after = await store.get(source.id);
+    expect(after?.metadata?.links).toEqual([keep]);
+    expect(removed.value).toEqual({
+      deleted: true,
+      referenceUpdates: [
+        {
+          id: source.id,
+          previousUpdatedAt: source.updatedAt,
+          updatedAt: after?.updatedAt,
+        },
+      ],
+    });
+    expect(changes).toHaveBeenCalledOnce();
+    expect(removed.cardIds).toEqual(new Set([source.id]));
+    expect(removed.childCardIds).toEqual(new Set([source.id]));
+  });
+});
+
 describe("Workboard context and session-scoped reads", () => {
   test("normalizes structural session casing without hydrating colliding opaque identities", async () => {
     const { store, stores, dbPath } = setup();
@@ -123,6 +253,12 @@ describe("Workboard context and session-scoped reads", () => {
         stored: "Agent:Main:catalog:Ä",
         key: "agent:main:catalog:Ä",
         other: "agent:main:catalog:ä",
+      },
+      {
+        kind: "long-event",
+        stored: "Agent:Main:catalog:" + "x".repeat(3000) + "A",
+        key: "agent:main:catalog:" + "x".repeat(3000) + "A",
+        other: "agent:main:catalog:" + "x".repeat(3000) + "B",
       },
       {
         kind: "kelvin-event",
@@ -179,7 +315,6 @@ describe("Workboard context and session-scoped reads", () => {
     await expect(store.listCards(undefined)).rejects.toThrow(SyntaxError);
   });
 
-  // Intercepts native SQLite statements and edits the underlying file mid-read.
   test("hydrates only the completed parents and recent assignee work included in context", async () => {
     const { store, stores, dbPath } = setup();
     const parents = Array.from({ length: 8 }, (_, index) =>
@@ -273,7 +408,6 @@ describe("Workboard context and session-scoped reads", () => {
     await expect(store.get(parents[7]!.id)).resolves.toMatchObject({ status: "review" });
   });
 
-  // Injects legacy rows and counts reads through native SQLite handles.
   test("scopes session capture while preserving existing IDs, match preference, and execution fallback", async () => {
     const { store, stores, dbPath } = setup();
     const cases: Array<{
@@ -376,7 +510,6 @@ describe("Workboard context and session-scoped reads", () => {
 });
 
 describe("Workboard board-scoped SQLite hydration", () => {
-  // Injects legacy JSON through a native SQLite file handle.
   test("prunes empty legacy automation fields without losing persisted details", async () => {
     const { store, stores, dbPath } = setup();
     const card = await store.create({ title: "Legacy automation" });
@@ -402,7 +535,6 @@ describe("Workboard board-scoped SQLite hydration", () => {
     });
   });
 
-  // Measures fetched rows through the native SQLite statement prototype.
   test("reads only the requested board while preserving complete cards and order", async () => {
     const { store } = setup();
     const later = await store.create({ title: "Later", boardId: "ops", labels: ["one", "two"] });
@@ -414,7 +546,6 @@ describe("Workboard board-scoped SQLite hydration", () => {
     const expected = [await store.get(earlier.id), await store.get(later.id)];
     const { value, rowCount, queries } = await captureRead(() => store.list({ boardId: " OPS " }));
     expect(value).toEqual(expected);
-    // Two card rows, their three events, two labels and one comment.
     expect(rowCount).toBeGreaterThan(0);
     expect(rowCount).toBeLessThanOrEqual(8);
     expect(queries).toBeGreaterThan(0);
@@ -426,7 +557,6 @@ describe("Workboard board-scoped SQLite hydration", () => {
     await expect(store.list()).resolves.toHaveLength(4);
   });
 
-  // Moves the card through a native SQLite file handle during statement interception.
   test("hydrates captured card IDs even if another connection moves the card after selection", async () => {
     const { store, dbPath } = setup();
     const created = await store.create({ title: "Moving card", boardId: "ops", labels: ["keep"] });
@@ -464,7 +594,6 @@ describe("Workboard board-scoped SQLite hydration", () => {
 });
 
 describe("Workboard card-scoped notification reads", () => {
-  // Measures fetched rows through the native SQLite statement prototype.
   test("bounds fetched rows and preserves card scope, missing cards, and cursor advancement", async () => {
     const { store } = setup();
     const selected = await store.create({
@@ -529,7 +658,6 @@ describe("Workboard card-scoped notification reads", () => {
 });
 
 describe("Workboard dependency status reads", () => {
-  // Measures fetched rows through the native SQLite statement prototype.
   test("prepares a card with fifty parents without hydrating each parent's tree", async () => {
     const { store, stores } = setup();
     const parents = [];

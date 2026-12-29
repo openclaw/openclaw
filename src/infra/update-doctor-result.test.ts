@@ -56,7 +56,6 @@ it("carries digest evidence between the shipped bridge's Doctor capture workers"
   db.close();
   const stat = await fs.stat(file, { bigint: true });
   const input = readUpdateDatabaseGenerationPair([file]).committed;
-  // Measure only this file's hash reads; native SQLite admission remains enabled.
   await fs.writeFile(
     preload,
     [

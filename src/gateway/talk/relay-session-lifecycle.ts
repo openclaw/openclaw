@@ -3,7 +3,6 @@ import { throwSettledAggregate } from "../../infra/error-graph-internal.js";
 const MAX_RELAY_SESSIONS_PER_CONN = 2;
 const MAX_RELAY_SESSIONS_GLOBAL = 64;
 
-/** Admission refused because the Gateway or this connection has no free Talk session. */
 export class TalkRelayCapacityError extends Error {}
 
 type TalkRelayLifecycleSession = {
@@ -68,7 +67,6 @@ export async function closeTalkRelaySessionsForConnection<
   throwSettledAggregate(results, "Talk relay cleanup did not complete");
 }
 
-/** Returns the active session only when it belongs to the current connection. */
 export function requireActiveTalkRelaySession<TSession extends TalkRelayLifecycleSession>(params: {
   sessions: ReadonlyMap<string, TSession>;
   sessionId: string;

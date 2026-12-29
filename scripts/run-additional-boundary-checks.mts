@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Runs additional architecture and boundary checks with sharding, concurrency,
-// timeout handling, and grouped CI output.
 import { spawn, type ChildProcess } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import pMap from "p-map";
@@ -19,7 +17,6 @@ import { decodeUtf8Tail } from "./lib/output-tail.mts";
 
 const DEFAULT_CHECK_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_OUTPUT_MAX_BYTES = 512 * 1024;
-// Boundary checks are disposable subprocesses; bound descendant cleanup after timeout.
 const TIMEOUT_KILL_GRACE_MS = 250;
 const POST_FORCE_KILL_WAIT_MS = 250;
 
@@ -48,10 +45,6 @@ type RunChecksOptions = Partial<CheckExecutionOptions> & {
   output?: OutputWriter;
 };
 
-/** Ordered list of supplemental boundary checks used by CI sharding. */
-// prompt:snapshots:check is intentionally absent: it regenerates snapshots by
-// running real embedded-agent turns (~2min) and owns a dedicated CI lane
-// (check-prompt-snapshots) so no boundary shard carries that wall clock.
 export const BOUNDARY_CHECKS = (
   [
     ["plugin-extension-boundary", "pnpm", ["run", "lint:plugins:no-extension-imports"]],
@@ -62,8 +55,6 @@ export const BOUNDARY_CHECKS = (
     "lint:tmp:no-raw-channel-fetch",
     "lint:tmp:no-raw-http2-imports",
     "lint:agent:ingress-owner",
-    // One pass owns all focused AST guards, including forced process exits in
-    // runtime sources and shipped launchers, not unrelated developer tooling.
     "lint:no-chained-type-assertions",
     "lint:plugins:no-monolithic-plugin-sdk-entry-imports",
     "lint:plugins:no-extension-src-imports",
@@ -176,7 +167,6 @@ export function selectChecksForShard(
         : shardSpec
           ? [shardSpec]
           : null;
-  // Transfer only this obligation, after partitioning so other checks keep their owner.
   return checks.filter(
     (check, index) =>
       (!shards?.length || shards.some((shard) => index % shard.count === shard.index)) &&
@@ -307,8 +297,6 @@ function installActiveChildCleanup(activeChildren: Set<ChildProcess>) {
     }
     shutdownPromise = new Promise<void>((resolveForceKill) => {
       resolveShutdownForceKill = resolveForceKill;
-      // Keep this timer ref'ed: once the leader exits, group liveness can look
-      // gone while descendants are still running and still need the force kill.
       shutdownForceKillTimer = setTimeout(forceKillShutdownChildren, TIMEOUT_KILL_GRACE_MS);
     })
       .then(() =>

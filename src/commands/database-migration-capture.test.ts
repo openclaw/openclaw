@@ -81,7 +81,6 @@ beforeAll(async () => {
 });
 
 beforeAll(async () => {
-  // Restore cases share an immutable capsule, not a previous test's output.
   capsule = await createDatabaseMigrationCapture({
     baseArchive,
     output: state.path("canonical-capsule"),

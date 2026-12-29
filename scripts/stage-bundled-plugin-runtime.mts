@@ -1,5 +1,3 @@
-// Stages bundled plugin runtime overlays into dist-runtime with SDK aliases and
-// Windows-safe symlink fallbacks.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -69,9 +67,7 @@ function ensureSymlink(
     if (fs.lstatSync(targetPath).isSymbolicLink() && fs.readlinkSync(targetPath) === targetValue) {
       return;
     }
-  } catch {
-    // Fall through and recreate the target when inspection fails.
-  }
+  } catch {}
 
   removePathIfExists(targetPath);
   try {
@@ -113,7 +109,6 @@ function isPathOrNestedPath(relativePath: string, nestedPath: string) {
 function shouldCopyRuntimeFile(relativePath: string) {
   return (
     isBundledSkillRuntimePath(relativePath) ||
-    // The overview reader requires regular package-owned files rather than staging links.
     isPathOrNestedPath(relativePath, "README.md") ||
     isPathOrNestedPath(relativePath, "package.json") ||
     isPathOrNestedPath(relativePath, "openclaw.plugin.json") ||
@@ -143,8 +138,6 @@ function stagePluginRuntimeOverlay(
     const relativePath = path.join(relativeDir, dirent.name).replace(/\\/g, "/");
 
     if (dirent.isDirectory()) {
-      // Unpacked browser extensions are executable static payloads, not Node
-      // modules. Preserve the staged tree byte-for-byte so Chrome can load it.
       if (isRawBrowserExtensionAssetPath(relativePath)) {
         copyPathFallback(sourcePath, targetPath);
         continue;
@@ -204,7 +197,6 @@ function generateBundledPluginRuntime(repoRoot: string, runtimeRoot: string, ali
   }
 }
 
-/** Stages runtime plugin entries and aliases used by packaged bundled plugins. */
 export function stageBundledPluginRuntime(params: { cwd?: string; repoRoot?: string } = {}) {
   const repoRoot = params.cwd ?? params.repoRoot ?? process.cwd();
   const runtimeRoot = path.join(repoRoot, "dist-runtime");
@@ -228,7 +220,6 @@ function runtimeTreesEqual(expected: string, actual: string, finalPath = actual)
         target === fs.readlinkSync(actual)
       );
     }
-    // Windows may have materialized this exact canonical link as a copy.
     return (
       process.platform === "win32" &&
       runtimeTreesEqual(fs.realpathSync(path.resolve(path.dirname(finalPath), target)), actual)
@@ -273,8 +264,6 @@ type PreparedRuntimeRoot = {
   published: boolean;
 };
 
-/** Prepare canonical outputs without touching live artifacts. The caller holds
- * checkout artifact ownership through preparation, publication, and cleanup. */
 export const prepareBundledPluginRuntime: PrepareBundledPluginRuntime = (params) => {
   const repoRoot = fs.realpathSync(params.repoRoot);
   const distRoot = path.join(repoRoot, "dist");
@@ -357,8 +346,6 @@ export const prepareBundledPluginRuntime: PrepareBundledPluginRuntime = (params)
         for (const entry of roots.filter((root) => root.changed)) {
           await assertCurrent();
           assertRealOutputRoot(entry.destination);
-          // A root swap stays synchronous so cancellation cannot strand its
-          // original between saving it and publishing the replacement.
           if (fs.existsSync(entry.destination)) {
             fs.renameSync(entry.destination, entry.previous);
             entry.savedOriginal = true;

@@ -15,8 +15,6 @@ const runtimeParent = fs.realpathSync(tempDirs.make("openclaw-selection-runtime-
 const childTempDir = fs.realpathSync(tempDirs.make("openclaw-selection-tmp-"));
 
 beforeEach(() => {
-  // TSX keys transforms by source path. Reuse that path, but recreate package
-  // assets after the previous child has joined; scenario state stays private.
   fs.rmSync(path.join(runtimeParent, "runtime"), { recursive: true, force: true });
 });
 
@@ -76,8 +74,6 @@ function cliEnv(root: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   };
 }
 
-// Keep parsing, environment selection, preaction, and config admission real.
-// Replace only the final Gateway action; the built rig proves listener startup.
 function gatewayRunCliScript(args: string[]): string {
   return `
       import { registerHooks } from "node:module";
@@ -119,6 +115,36 @@ function readResult(result: Awaited<ReturnType<typeof runIsolatedModuleScript>>)
 }
 
 describe("Gateway config selection before migration admission", () => {
+  it.each(["lean", "standard"] as const)(
+    "selects %s before startup admission creates core workers",
+    async (profile) => {
+      const { configPath, env, options } = createFixture("openclaw-startup-resources-");
+      writeJson(configPath, {
+        gateway: { mode: "local", resources: { profile } },
+        plugins: { enabled: false },
+      });
+      const result = await runIsolatedModuleScript(
+        env,
+        `
+      const { selectGatewayRunEnvironment, prepareGatewayRunBootstrap } = await import("./src/cli/gateway-cli/pre-bootstrap.ts");
+      const { getGatewayResourceProfile } = await import("./src/infra/gateway-resource-profile.ts");
+      const { claimsSharedHostSlot } = await import("./src/infra/shared-worker-host.ts");
+      const { resolveRuntimeProcessEntrypointUrl } = await import("./src/infra/runtime-process-url.ts");
+      const runtime = { log() {}, error() {}, exit(code) { throw new Error("unexpected exit " + code); } };
+      const params = { opts: {}, runtime };
+      if (!await selectGatewayRunEnvironment(params)) throw new Error("selection refused");
+      if (!await prepareGatewayRunBootstrap(params)) throw new Error("preparation refused");
+      console.log("__RESULT__" + JSON.stringify({
+        profile: getGatewayResourceProfile()?.profile,
+        hosted: claimsSharedHostSlot(resolveRuntimeProcessEntrypointUrl("sqliteStore"), "sqlite-store:agent"),
+      }));
+    `,
+        options,
+      );
+      expect(readResult(result)).toEqual({ profile, hosted: profile === "lean" });
+    },
+  );
+
   it("refuses ambiguous legacy text keys without changing database bytes or references", async () => {
     const { root, configPath, env, options } = createFixture("openclaw-startup-key-conflict-");
     writeJson(configPath, { gateway: { mode: "local" }, plugins: { enabled: false } });
@@ -393,7 +419,6 @@ describe("Gateway config selection before migration admission", () => {
         writeJson(selectedPath, clobbered);
         writeJson(`${selectedPath}.bak`, future);
       } else if (name === "discarded clobbered environment") {
-        // Missing metadata alone is valid; retain a real gateway-mode loss signal.
         current = {
           ...clobbered,
           env: { vars: { OPENCLAW_GATEWAY_TOKEN: "discarded-test-token" } },
@@ -535,7 +560,6 @@ describe("Gateway config selection before migration admission", () => {
             properties: { endpoint: { type: "string" } },
           },
         });
-        // Core schema accepts this config; only the plugin's own schema rejects it.
         writeJson(configPath, {
           gateway: { mode: "local" },
           plugins: { load: { paths: [pluginDir] }, entries: { [plugin]: { config: {} } } },

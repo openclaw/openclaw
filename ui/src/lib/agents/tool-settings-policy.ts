@@ -12,7 +12,6 @@ import {
 import type { ToolsCatalogResult } from "../../api/types.ts";
 import type { AgentDisplayTools } from "./display.ts";
 
-/** The editable configuration, not a prediction of a particular session's inventory. */
 export function agentToolSettingsPolicy(
   global: AgentDisplayTools,
   agent: AgentDisplayTools,
@@ -28,7 +27,6 @@ export function agentToolSettingsPolicy(
       ) ?? [],
     toolMeta: ({ pluginId }) => (pluginId ? { pluginId } : undefined),
   });
-  // Group-wide rules also cover built-in rows when the plugin catalog is unavailable.
   groups.all.push(
     ...CORE_TOOL_DEFINITIONS.filter((tool) => tool.pluginBuilt).map((tool) => tool.id),
   );
@@ -77,7 +75,6 @@ export function agentToolSettingsPolicy(
       if (enabled) {
         deny.delete(name);
         if (!baseAllowed && (localExtras || !extraAllowed)) {
-          // An agent list replaces the inherited list. Only take a copy when a grant changes.
           (allow ??= new Set(normalizeToolList(extras))).add(name);
         }
       } else {

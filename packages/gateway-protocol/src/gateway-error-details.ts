@@ -20,7 +20,6 @@ export {
   type MissingScopeErrorDetails,
 } from "./missing-scope-error.js";
 
-/** Display projection for an assistant failure without visible reply content. */
 export const GATEWAY_ASSISTANT_ERROR_FALLBACK_TEXT =
   "The agent run failed before producing a reply.";
 
@@ -30,13 +29,13 @@ const GITHUB_PUBLICATION_SELECTION_REJECTED = "GITHUB_PUBLICATION_SELECTION_REJE
 const CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED = "CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED";
 const TEMPLATE_REVIEW_REQUIRED = "TEMPLATE_REVIEW_REQUIRED";
 
-/** Stable discriminants for structured method-level failures. */
 export const GatewayErrorDetailCodes = {
   CRON_JOB_NOT_FOUND,
   MISSING_SCOPE: MISSING_SCOPE_ERROR_CODE,
   MCP_APP_VIEW_EXPIRED,
   OUTBOUND_DELIVERY_QUEUED: "OUTBOUND_DELIVERY_QUEUED",
   USER_PREFS_LIMIT_EXCEEDED: "USER_PREFS_LIMIT_EXCEEDED",
+  ARCHIVED_SESSION_LABEL_IN_USE: "ARCHIVED_SESSION_LABEL_IN_USE",
   SESSION_COMPANION_BUSY: "SESSION_COMPANION_BUSY",
   PROJECT_CLONE_FAILED: "PROJECT_CLONE_FAILED",
   UNKNOWN_AGENT_ID: "UNKNOWN_AGENT_ID",
@@ -52,7 +51,6 @@ export const GatewayErrorDetailCodes = {
   OPENCLAW_CONFIG_READONLY: "OPENCLAW_CONFIG_READONLY",
 } as const;
 
-/** Missing cron automation identified by its exact store key. */
 export type CronJobNotFoundErrorDetails = Static<
   typeof ErrorSchemas.CronJobNotFoundErrorDetailsSchema
 >;
@@ -65,27 +63,22 @@ export type OutboundDeliveryQueuedErrorDetails = Static<
   typeof ErrorSchemas.OutboundDeliveryQueuedErrorDetailsSchema
 >;
 
-/** Per-profile preference quota details returned by users.prefs.set. */
 export type UserPrefsLimitExceededErrorDetails = Static<
   typeof ErrorSchemas.UserPrefsLimitExceededErrorDetailsSchema
 >;
 
-/** Unknown agent details carried by agent-scoped method validation failures. */
 export type UnknownAgentIdErrorDetails = Static<
   typeof ErrorSchemas.UnknownAgentIdErrorDetailsSchema
 >;
 
-/** Setup rejected before its task or wizard session was admitted. */
 export type SetupAdmissionBusyErrorDetails = Static<
   typeof ErrorSchemas.SetupAdmissionBusyErrorDetailsSchema
 >;
 
-/** This invocation rejected its selection before admission; earlier calls may still be pending. */
 export type GitHubPublicationSelectionRejectedErrorDetails = Static<
   typeof ErrorSchemas.GitHubPublicationSelectionRejectedErrorDetailsSchema
 >;
 
-/** Missing or expired process-local setup wizard session. */
 export type WizardNotFoundErrorDetails = Static<
   typeof ErrorSchemas.WizardNotFoundErrorDetailsSchema
 >;
@@ -103,12 +96,10 @@ export type ProjectCloneErrorDetails = {
   cause: ProjectCloneFailureCause;
 };
 
-/** Exact retained workspace owner that must be recovered or explicitly abandoned. */
 export type SessionWorkspaceRecoveryRequiredErrorDetails = Static<
   typeof ErrorSchemas.SessionWorkspaceRecoveryRequiredErrorDetailsSchema
 >;
 
-/** Structured details emitted by method-level failures. */
 export type TaskWorktreeSourceRequiredErrorDetails = Static<
   typeof ErrorSchemas.TaskWorktreeSourceRequiredErrorDetailsSchema
 >;
@@ -117,12 +108,10 @@ export type TemplateReviewRequiredErrorDetails = Static<
   typeof ErrorSchemas.TemplateReviewRequiredErrorDetailsSchema
 >;
 
-/** Requested pending inputs that are still queued or held by a settling turn. */
 export type PendingInputNotRetiredErrorDetails = Static<
   typeof ErrorSchemas.PendingInputNotRetiredErrorDetailsSchema
 >;
 
-/** Structured details emitted by method-level failures. */
 export type GatewayErrorDetails =
   | CronJobNotFoundErrorDetails
   | MissingScopeErrorDetails
@@ -168,7 +157,6 @@ export function readGitHubPublicationSelectionRejectedError(
     : null;
 }
 
-/** Reads a typed cron lookup miss without parsing operator-facing prose. */
 export function readCronJobNotFoundError(error: unknown): CronJobNotFoundErrorDetails | null {
   const record = asProtocolRecord(error);
   const details = asProtocolRecord(record?.details);

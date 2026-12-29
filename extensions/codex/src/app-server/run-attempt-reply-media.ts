@@ -24,8 +24,6 @@ export async function settleReplyMedia(
       }
       result.preparedReplyMedia = prepared.preparedMedia;
     } catch (error) {
-      // Cancellation still returns this attempt's terminal outcome and completed
-      // effects. Media preparation must not turn it into a retryable exception.
       if (!signal.aborted) {
         throw error;
       }

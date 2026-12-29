@@ -24,6 +24,7 @@ import { engineStringPosition } from "../infra/database-engine/scalar.js";
 import { executeSqliteQueryTakeFirstSync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { projectTranscriptSession } from "./read.js";
+import { TranscriptLibraryError } from "./store-errors.js";
 import { transcriptParticipants, transcriptSpeakerRosterRows } from "./store-speakers.js";
 import {
   meetingTranscriptDb,
@@ -34,20 +35,7 @@ import {
 import type { TranscriptReadEntry, TranscriptReadNotes } from "./store-types.js";
 import type { TranscriptSessionDescriptor, TranscriptsSummary } from "./types.js";
 
-export class TranscriptLibraryError extends Error {
-  constructor(
-    readonly type:
-      | "transcript_invalid_cursor"
-      | "transcript_invalid_filter"
-      | "transcript_session_not_found"
-      | "transcript_result_too_large"
-      | "transcript_export_too_large",
-    message: string,
-    readonly maxBytes?: number,
-  ) {
-    super(message);
-  }
-}
+export { TranscriptLibraryError };
 
 export function cursorScope(values: unknown[]): string {
   return createHash("sha256").update(JSON.stringify(values)).digest("hex");
@@ -69,9 +57,7 @@ export function decodeCursor(cursor: string | undefined, scope: string): unknown
     if (Array.isArray(value) && value[0] === 1 && value[1] === scope) {
       return value.slice(2);
     }
-  } catch {
-    /* Invalid or cross-query cursors are never used as selectors. */
-  }
+  } catch {}
   throw new TranscriptLibraryError(
     "transcript_invalid_cursor",
     "Invalid transcript cursor; restart pagination with the current filters.",
@@ -114,8 +100,6 @@ export function assertTranscriptByteCount(
 export type TranscriptReadPurpose = "page" | "export" | "legacy";
 
 function byteLimit(purpose: TranscriptReadPurpose) {
-  // The shipped unpaged reader bounded rows and projected text, not raw stored
-  // inputs. Its public result budget is enforced after projection in library.ts.
   return purpose === "legacy"
     ? undefined
     : purpose === "export"
@@ -147,8 +131,6 @@ function boundedText<T extends string | null>(
   if (maxBytes === undefined) {
     return expressionBuilder().parens(value);
   }
-  // CASE pairs the size decision with its payload in one statement. The empty
-  // branch preserves the row; callers reject its byte count before decoding.
   return expressionBuilder().case().when(bytes, "<=", maxBytes).then(value).else("").end();
 }
 
@@ -178,9 +160,6 @@ function readQuery(
       "=",
       eb.ref("meeting_transcript_sessions.started_at"),
     );
-  // Group source identities in SQL, then assign display suffixes after the
-  // existing byte gate. A label is not an identity: distinct source IDs may
-  // share it, while label-only imports remain distinct from those IDs.
   const speakers = transcriptSpeakerRosterRows(database, utterances);
   const participants = jsonArrayFrom(database, speakers, ["first_sequence"]).$castTo<string>();
   const lastAt = utterances
@@ -228,7 +207,6 @@ function readQuery(
   if (maxBytes === undefined) {
     return query.select(columns(bytes));
   }
-  // Reuse byte counts across payload guards without retaining unbounded bodies.
   const measured = meetingTranscriptDb(database)
     .with(
       (cte) => cte("read_sizes").materialized(),
@@ -264,7 +242,6 @@ function transcriptReadEntryFromRow(
       : undefined;
   return {
     session,
-    // Doctor owns historical selector repair; reads return the handle that actually resolves.
     selector: row.selector,
     hasSummary: Boolean(row.has_summary),
     utteranceCount: row.utterance_count,
@@ -282,7 +259,6 @@ export type TranscriptReadOptions = Omit<TranscriptsListParams, "cursor"> & {
   session?: Pick<TranscriptSessionDescriptor, "sessionId" | "startedAt">;
 };
 
-/** Chronological selection uses persisted instants; filters never turn into ownership. */
 function readTranscriptPage<Entry>(
   database: EngineConnection,
   options: TranscriptReadOptions,
@@ -317,7 +293,6 @@ function readTranscriptPage<Entry>(
   }
   if (options.after) {
     const after = options.after;
-    // The original string is identity only; its persisted instant survives timezone changes.
     const cursor = executeSqliteQueryTakeFirstSync(
       database,
       meetingTranscriptSessionQuery(database, after).select("started_at_ms"),
@@ -361,8 +336,6 @@ function readTranscriptPage<Entry>(
         eb.ref("title"),
         eb.ref("session_id"),
         eb.ref("provider_id"),
-        // Raw meeting URLs can contain credentials or tokens hidden by the public
-        // projection. Search must not expose those values through result membership.
         eb.ref("source_account_id"),
         eb.ref("source_guild_id"),
         eb.ref("source_channel_id"),
@@ -401,8 +374,6 @@ function readTranscriptPage<Entry>(
     .orderBy("session_id", "asc")
     .orderBy("started_at", "asc")
     .limit(limit + 1);
-  // Select identities before projecting notes and participants, so the scan
-  // evaluates expensive payloads only for this page and its lookahead.
   const rows = iterateSqliteQuerySync(
     database,
     readQuery(
@@ -424,7 +395,6 @@ function readTranscriptPage<Entry>(
   const entries: Entry[] = [];
   let bytes = 0;
   for (const row of rows) {
-    // Lookahead establishes presence only, even when its payload exceeds the cap.
     if (entries.length === limit) {
       return { entries, hasMore: true };
     }
@@ -436,7 +406,6 @@ function readTranscriptPage<Entry>(
   return { entries, hasMore: false };
 }
 
-/** Selectors are unique; identity and payload bounds remain in the same SQLite statement. */
 export function readTranscriptEntry(
   database: EngineConnection,
   selector: string,
@@ -486,7 +455,6 @@ export function queryTranscriptReadEntries(
   return options.projection === "public"
     ? readTranscriptPage(database, options, projectTranscriptSession)
     : readTranscriptPage(database, options, (entry) => {
-        // Reads need attribution, while provider authorization uses the unchanged source.
         const agentId = entry.session.metadata?.agentId;
         entry.session.metadata = typeof agentId === "string" ? { agentId } : undefined;
         return entry;
@@ -581,7 +549,6 @@ function readTranscriptUtterancePage(
   return { utterances: recent ? utterances.toReversed() : utterances, hasMore: false };
 }
 
-/** Omit the duplicated transcript in SQL before materializing the stored summary. */
 export function readStoredTranscriptNotes(
   database: EngineConnection,
   session: Pick<TranscriptSessionDescriptor, "sessionId" | "startedAt">,
@@ -668,7 +635,6 @@ export type TranscriptExportRead = {
   notes: ReturnType<typeof readStoredTranscriptNotes> | undefined;
 };
 
-/** Stream canonical rows and notes in the caller's read snapshot without materializing files. */
 export function* iterateTranscriptExport(
   database: EngineConnection,
   selector: string,

@@ -34,7 +34,6 @@ function createSentMessageCache(accountId: string) {
     ttlMs: TTL_MS,
     maxSize: MAX_ENTRIES,
     persistent: {
-      // Each named account owns its retention budget; keep the shipped default namespace intact.
       namespace: isDefault
         ? PERSISTENT_NAMESPACE
         : `${PERSISTENT_NAMESPACE}.account.v1.${accountDigest}`,
@@ -46,7 +45,6 @@ function createSentMessageCache(accountId: string) {
         "sent-message-state",
         "Microsoft Teams persistent sent-message state failed",
       ),
-      // Re-prime with the original send time so restored entries keep their TTL window.
       readTimestamp: (record) => record.sentAt,
     },
   });
@@ -67,7 +65,6 @@ function getSentMessageCache(accountId: string) {
 }
 
 function makeKey(conversationId: string, messageId: string, botId?: string): string {
-  // Bot-scoped records establish root ownership; legacy records retain reply-to-bot activation.
   return botId
     ? JSON.stringify([botId, conversationId, messageId])
     : `${conversationId}:${messageId}`;

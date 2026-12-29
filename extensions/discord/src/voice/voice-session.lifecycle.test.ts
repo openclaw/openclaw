@@ -425,7 +425,6 @@ defineDiscordVoiceTests((h) => {
         { voice: { enabled: true, mode: "agent-proxy", realtime: { provider: "openai" } } },
         client,
       );
-      // Bound the original microtask starvation so its regression failure can finish cleanup.
       let waits = 0;
       h.logVerboseMock.mockImplementation((message: string) => {
         if (message.includes("waiting for active guild join") && ++waits >= 100) {

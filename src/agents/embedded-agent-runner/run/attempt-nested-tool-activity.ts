@@ -27,7 +27,6 @@ export function createAttemptNestedToolActivityState(): AttemptNestedToolActivit
   return { scopeId: randomUUID(), successfulToolNames: new Set() };
 }
 
-/** Rehydrate accepted hook evidence only at delivery; SQLite owns the payload between calls. */
 export async function readAttemptNestedToolActivity(
   manager: Pick<SessionManager, "getEntries" | "getSessionId" | "getSessionTarget">,
   state: AttemptNestedToolActivityState,

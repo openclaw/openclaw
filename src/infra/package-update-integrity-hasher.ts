@@ -24,7 +24,6 @@ type Task = {
 };
 type Slot = { worker: Worker; tasks: Task[]; closing: boolean; failed: boolean };
 
-/** One walk owns its workers, queue, and fallback; no file bytes survive a job. */
 export function createPackageFileHasher(fallback: PackageFileHasher["hash"]): PackageFileHasher {
   const width = Math.min(4, availableParallelism());
   const batchSize = 16;
@@ -33,8 +32,6 @@ export function createPackageFileHasher(fallback: PackageFileHasher["hash"]): Pa
   const queued: Task[] = [];
   let closed = false;
   let flushing = false;
-  // The independently sealed recovery helper has no sibling modules. Its existing
-  // in-process path keeps hashing inside the recorded recovery artifact.
   let inProcess = typeof SEALED_RUNTIME_BUILD === "boolean" && SEALED_RUNTIME_BUILD;
   let fallbackRunning = 0;
 
@@ -44,13 +41,9 @@ export function createPackageFileHasher(fallback: PackageFileHasher["hash"]): Pa
     }
     slot.closing = true;
     if (slot.tasks.length) {
-      // Let the current sync syscall reach its finally; cancellation skips the
-      // rest of the batch. A timed-out reader must not await this OS work.
       try {
         slot.worker.postMessage("close", []);
-      } catch {
-        // An unavailable channel is reconciled by the worker's exit event.
-      }
+      } catch {}
       slot.worker.unref();
     } else {
       void slot.worker.terminate().catch(() => {});
@@ -63,9 +56,7 @@ export function createPackageFileHasher(fallback: PackageFileHasher["hash"]): Pa
       Atomics.store(cancel, 0, 1);
       try {
         log.debug("package-file-hasher-fallback", { error });
-      } catch {
-        // Logging must not replace a package result.
-      }
+      } catch {}
       for (const slot of slots) {
         retire(slot);
       }
@@ -79,8 +70,6 @@ export function createPackageFileHasher(fallback: PackageFileHasher["hash"]): Pa
       return;
     }
     if (inProcess) {
-      // Healthy workers may still be finishing their last batch after a peer
-      // fails. Together with fallback hashes, at most four files own OS work.
       const busy = slots.filter((slot) => slot.tasks.length).length;
       while (queued.length && fallbackRunning + busy < 4) {
         const task = queued.shift()!;
@@ -104,7 +93,6 @@ export function createPackageFileHasher(fallback: PackageFileHasher["hash"]): Pa
         const url = resolveRuntimeProcessEntrypointUrl("packageIntegrityHasher");
         const worker = new Worker(url, {
           execArgv: resolveRuntimeWorkerThreadExecArgv(url),
-          // Builtin-only reads need no ambient preload or compile-cache writes.
           env: {},
           workerData: { cancel },
         });

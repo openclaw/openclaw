@@ -110,7 +110,6 @@ function webPushClient(
 }
 
 export async function getExistingSubscription(): Promise<PushSubscription | null> {
-  // Passive reads must settle even when no worker is installed or activation is blocked.
   const registration = await navigator.serviceWorker.getRegistration();
   return (await registration?.pushManager?.getSubscription()) ?? null;
 }
@@ -142,8 +141,6 @@ async function registerPushSubscription(
     currentKey.length !== vapidPublicKey.length ||
     !currentKey.every((value, index) => value === vapidPublicKey[index])
   ) {
-    // Keep the browser subscription for its owning Gateway until the operator
-    // explicitly resets it; only this Gateway's unusable row is removed here.
     await client
       .request("push.web.unsubscribe", { endpoint: subscription.endpoint })
       .catch(() => undefined);
@@ -179,7 +176,6 @@ async function reconcileWebPushCapability(
   canManage: boolean,
   publish: (patch: WebPushCapabilityPatch) => void,
 ): Promise<WebPushCapabilityPatch> {
-  // WebKit can suspend enabled ID pages on a passive PushManager read before permission.
   const subscription =
     openClawIdDocumentConfig() && Notification.permission !== "granted"
       ? null
@@ -230,7 +226,6 @@ export function createWebPushCapabilityRuntime(params: {
         params.publish(patch);
       }
     };
-    // Bootstrap completion absorbs task errors; the task settles its own read receipt.
     const run = () => {
       if (!current()) {
         return Promise.resolve();
@@ -243,7 +238,6 @@ export function createWebPushCapabilityRuntime(params: {
         .then(publish)
         .then(completion.resolve, completion.reject);
     };
-    // The receipt describes admitted work even while the bootstrap queue holds it.
     void completion.promise.catch(() => {});
     publish({ read: completion.promise });
     void (queued && params.connectionBootstrap
@@ -280,7 +274,6 @@ export function createWebPushCapabilityRuntime(params: {
       reconcile(client, clientChanged);
     }
   };
-  // Connection receipts invalidate prior registration work before reconciling the new client.
   const stopGateway = params.gateway.subscribe(handleGateway);
   const stopEvents = params.gateway.subscribeEvents((event) => {
     const payload = event.payload;
@@ -319,7 +312,6 @@ export function createWebPushCapabilityRuntime(params: {
               attempt: { state: "pending" as const, agentIds: action.preferences.agentIds },
             }
           : undefined;
-      // Keep the submitted choice with its connection while the operator visits another page.
       if (selection) {
         agentSelections = { ...agentSelections, [selection.scope]: selection.attempt };
       }
@@ -331,7 +323,6 @@ export function createWebPushCapabilityRuntime(params: {
           };
         }
       };
-      // This command's readback supersedes any earlier passive reconciliation.
       retire();
       let writeAttempted = false;
       const noteWrite = () => {
@@ -374,7 +365,6 @@ export function createWebPushCapabilityRuntime(params: {
           settleSelection("failed");
           params.publish({ agentSelections });
         }
-        // After a write starts, even a failed readback cannot establish its outcome.
         const fallback = t(
           writeAttempted
             ? "notificationErrors.changeUnconfirmed"
@@ -431,7 +421,6 @@ export async function subscribeToWebPush(
   if (existingSubscription) {
     return await registerPushSubscription(client, existingSubscription, vapidPublicKey);
   }
-  // This browser API creates a push subscription; it does not observe rendering state.
   assertCanManage();
   onWrite?.();
   const pushSubscription = await pushManager.subscribe({
@@ -444,9 +433,7 @@ export async function subscribeToWebPush(
   } catch (error) {
     try {
       await pushSubscription.unsubscribe();
-    } catch {
-      // The Gateway error remains the actionable failure.
-    }
+    } catch {}
     throw error;
   }
 }
@@ -462,9 +449,7 @@ export async function unsubscribeFromWebPush(
     await client.request("push.web.unsubscribe", {
       endpoint: subscription.endpoint,
     });
-  } catch {
-    // Local unsubscribe still prevents a stale browser subscription.
-  }
+  } catch {}
   await subscription.unsubscribe();
 }
 

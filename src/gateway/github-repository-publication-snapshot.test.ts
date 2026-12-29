@@ -91,7 +91,6 @@ it("preserves committed CRLF bytes when capturing clean and edited workspaces", 
   await f.write(file, content);
   await f.write(".gitattributes", "* text=auto eol=lf\n");
   f.git("add", ".gitattributes");
-  // Model an existing CRLF blob: ordinary add would normalize a new file first.
   const blob = runGit(f.cwd, f.env, ["hash-object", "-w", "--no-filters", "--stdin"], content);
   f.git("update-index", "--add", "--cacheinfo", `100644,${blob},${file}`);
   f.git("commit", "--quiet", "-m", "existing CRLF blob");
@@ -99,7 +98,7 @@ it("preserves committed CRLF bytes when capturing clean and edited workspaces", 
   const tree = f.git("rev-parse", "HEAD^{tree}");
   expect(f.git("status", "--porcelain")).toBe("");
   const before = await state(f, [file]);
-  const manifestHome = temporary.make(".publication-home-", process.cwd());
+  const manifestHome = temporary.make(".publication-home-");
   for (const edited of [false, true]) {
     if (edited) {
       await f.write("counter.txt", "changed\r\n");
@@ -148,7 +147,6 @@ it("captures same-size unstaged edits with matching cached timestamps in a linke
   await fs.utimes(file, timestamp, timestamp);
   f.git("add", "counter.txt");
   const stagedTree = f.git("write-tree");
-  // Reproduce a coarse-timestamp filesystem without relying on execution timing.
   await fs.utimes(indexPath(f), timestamp, timestamp);
   await fs.writeFile(file, "latest\n");
   await fs.utimes(file, timestamp, timestamp);
@@ -313,6 +311,18 @@ it("rejects an unresolved index without changing conflict stages or working file
   expect(f.capture).toThrow();
   await expect(local(f)).rejects.toThrow();
   await expect(state(f, ["counter.txt"])).resolves.toEqual(before);
+});
+
+it.each([
+  ["--local", "url"],
+  ["--worktree", "pushurl"],
+] as const)("rejects a destination-shaped remote in %s (%s)", async (scope, key) => {
+  const f = await fixture("linked-config");
+  f.git("config", scope, "remote.origin." + key, "https://example.invalid/repo.git");
+  await f.write("counter.txt", "changed\n");
+  expect(f.capture()).toBeTruthy();
+  f.git("config", scope, "remote.https://example.invalid/repo.git." + key, "unused");
+  expect(f.capture).toThrow(/unsupported Git transport configuration/);
 });
 
 it.each(["--local", "--worktree"] as const)(

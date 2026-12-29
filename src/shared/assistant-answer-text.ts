@@ -6,7 +6,6 @@ import {
   readAssistantTextBlocksForPhase,
 } from "./chat-message-content.js";
 
-/** Selects canonical final-answer bytes before channel reply directives are parsed. */
 export function resolveRawAssistantAnswerText(message: unknown): string {
   const lastAssistant = asOptionalRecord(message);
   if (!lastAssistant) {
@@ -21,8 +20,6 @@ export function resolveRawAssistantAnswerText(message: unknown): string {
   if (finalBlocks.length > 0) {
     return finalBlocks.map((block) => block.text).join("");
   }
-  // Signed unphased Responses items retain their own answer semantics regardless of the message
-  // phase. Other providers' signatures, such as Gemini thought signatures, are not item ids.
   if (typeof lastAssistant.api === "string" && OPENAI_RESPONSES_APIS.has(lastAssistant.api)) {
     const signedUnphasedParts = readAssistantTextBlocksForPhase({
       content: lastAssistant.content,

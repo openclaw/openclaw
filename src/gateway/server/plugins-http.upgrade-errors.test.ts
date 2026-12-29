@@ -68,7 +68,6 @@ async function exchangeUpgrade(
   let closing: Promise<void> | undefined;
   function close() {
     closing ??= (async () => {
-      // A failed reservation rolls back its listener and claim before rejecting.
       const reserved = await reservation.catch(() => undefined);
       client.destroy();
       connection?.destroy();
@@ -114,7 +113,6 @@ async function exchangeUpgrade(
       client.on("data", onData);
       client.once("close", onClose);
       client.on("error", (error: NodeJS.ErrnoException) => {
-        // A destroyed peer may reset the connection. Use the bytes received by close.
         if (error.code !== "ECONNRESET") {
           reject(error);
         }
@@ -156,7 +154,6 @@ describe("plugin HTTP upgrade errors over TCP", () => {
       onTestFinished,
     );
 
-    // Check the captured state outside the callback because the dispatcher catches plugin errors.
     expect(writesAtThrow).toStrictEqual({ bytesWritten: 0, writableLength: 0 });
     expect(handled).toBe(true);
     expect(response, `upgrade response ${JSON.stringify(response)}`).toBe(SERVICE_UNAVAILABLE);

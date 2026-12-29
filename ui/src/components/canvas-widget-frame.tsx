@@ -5,7 +5,6 @@ import { t } from "../lib/reactive/i18n.ts";
 import type { CanvasWidgetViewState } from "./canvas-widget-view-owner.ts";
 import { resolveSandboxHostUrl } from "./sandbox-host.ts";
 
-/** Presentation only; the widget owner retains document and sandbox authority. */
 export function CanvasWidgetFrame(props: {
   state: CanvasWidgetViewState;
   source?: { src?: string; srcdoc?: string; error?: string };
@@ -38,7 +37,6 @@ export function CanvasWidgetFrame(props: {
           <Show
             when={props.state.pending || Boolean(props.state.view)}
             fallback={
-              // Preserve the empty reserved box across the lazy element's upgrade.
               <div
                 role="status"
                 aria-label={t("common.loading")}

@@ -66,8 +66,6 @@ export function createGatewayApprovalBroker(params: {
           ),
         request.signal,
       );
-      // Gateway approval calls may outlive their owning attempt. A late
-      // request result must not escape after exact authority has closed.
       assertActive();
       request.signal?.throwIfAborted();
       return result;
@@ -88,8 +86,6 @@ export function createGatewayApprovalBroker(params: {
           ),
         request.signal,
       );
-      // An allowed decision is useful only while this exact admitted owner is
-      // still live; fail closed if closure raced the awaited Gateway result.
       assertActive();
       if (result?.id !== request.approvalId) {
         return undefined;

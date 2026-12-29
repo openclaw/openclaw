@@ -139,7 +139,6 @@ async function expectReadableLastLine(page: Page, content: Locator) {
         const right = Math.ceil(sampleBounds.right * scaleX);
         const top = Math.floor(sampleBounds.top * scaleY);
         const sampleRow = (relativeY: number) => {
-          // Match an enclosing element crop while scaling CSS rows to device pixels.
           const y = top + Math.floor(relativeY * scaleY);
           if (left < 0 || right > image.width || right <= left || y < 0 || y >= image.height) {
             throw new Error("Disclosure sample falls outside the captured viewport");
@@ -225,7 +224,6 @@ suite.define(() => {
             ],
             timestamp: 1,
           },
-          // Source exceeds the threshold, but all five rendered lines fit the full preview.
           {
             role: "user",
             content: Array.from(
@@ -395,7 +393,6 @@ suite.define(() => {
               .getBoundingClientRect().bottom;
             return (bottom - lineTop) / lineHeight;
           });
-        // The visible summary owns the first preview line; prose supplies the next four.
         await expect.poll(fraction).toSatisfy((value: number) => value >= 0.66 && value <= 0.75);
       };
       for (const [index, body] of bodies.entries()) {
@@ -505,7 +502,6 @@ suite.define(() => {
         expect(await content.evaluate((element) => element.scrollTop)).toBe(0);
         expect(await markdown.locator("p").allTextContents()).toEqual(paragraphs);
 
-        // Browser descendant reveal can scroll an overflow-hidden preview without expanding it.
         const revealedParagraph = markdown.locator("p").nth(9);
         await revealedParagraph.scrollIntoViewIfNeeded();
         const geometry = await revealedParagraph.evaluate((paragraph) => {
@@ -515,7 +511,6 @@ suite.define(() => {
           }
           const clipRect = clip.getBoundingClientRect();
           const paragraphRect = paragraph.getBoundingClientRect();
-          // Read individual text nodes so BR boxes and duplicate element fragments are excluded.
           const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
           const lines: Array<{ top: number; bottom: number }> = [];
           for (let node = walker.nextNode(); node; node = walker.nextNode()) {

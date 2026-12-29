@@ -1,15 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApiKeyCredential } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
 import { makePluginLoaderTempDir } from "../../plugins/loader.test-fixtures.js";
+import { unstubEnvsAndRestoreMocks } from "../../test-utils/mock-cleanup.js";
 import { resolveProviderAuthOverview } from "./list.auth-overview.js";
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
-// Mirrors the channels/agents list regressions (#190257): the sync display resolver
-// emitted DEP_PLUGIN_SDK whenever a stored profile needed its auth store display path.
 describe("models auth overview deprecation warnings", () => {
   it("emits no DEP_PLUGIN_SDK warning for stored profiles", async () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", makePluginLoaderTempDir());
@@ -17,7 +13,6 @@ describe("models auth overview deprecation warnings", () => {
     const onWarning = (warning: Error & { code?: string }) =>
       emitted.push({ code: warning.code, message: warning.message });
     const emitWarning = vi.spyOn(process, "emitWarning");
-    // Deprecations are process-wide deduped; reset the budget so this path is observable.
     (globalThis as unknown as Record<symbol, Set<string>>)[
       Symbol.for("openclaw.pluginSdkDeprecations")
     ]?.clear();

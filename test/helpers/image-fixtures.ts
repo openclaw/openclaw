@@ -1,4 +1,3 @@
-// Image fixture helper re-exports shared media fixture paths.
 export {
   createNoisyPngBuffer,
   createSolidPngBuffer,

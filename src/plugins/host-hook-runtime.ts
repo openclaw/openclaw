@@ -116,9 +116,6 @@ async function waitForLiveTerminalEventHandlers(runId: string): Promise<"settled
 
 async function waitForTerminalEventHandlers(runId: string): Promise<void> {
   const settled = waitForLiveTerminalEventHandlers(runId);
-  // Promise.race bounds the host wait; JavaScript cannot cancel the plugin
-  // promises themselves, so timeout also marks the run expired to block late
-  // run-context resurrection by handlers that eventually settle.
   await raceWithTimeout(
     settled,
     PLUGIN_TERMINAL_EVENT_CLEANUP_WAIT_MS,
@@ -133,7 +130,6 @@ async function waitForTerminalEventHandlers(runId: string): Promise<void> {
   );
 }
 
-/** Stores JSON-compatible plugin run context for one run/plugin/namespace tuple. */
 export function setPluginRunContext(params: {
   pluginId: string;
   patch: PluginRunContextPatch;
@@ -147,9 +143,6 @@ export function setPluginRunContext(params: {
   if (!params.allowClosedRun && getPluginHostRuntimeState().closedRunIds.has(runId)) {
     return false;
   }
-  // Only an explicit `unset: true` deletes the run-context entry — silently
-  // treating an accidentally-omitted `value` as a clear is surprising and
-  // diverges from the stricter `sessions.pluginPatch` semantics.
   if (params.patch.unset === true) {
     clearPluginRunContext({
       pluginId: params.pluginId,
@@ -170,7 +163,6 @@ export function setPluginRunContext(params: {
   return true;
 }
 
-/** Reads previously stored plugin run context for one run/plugin/namespace tuple. */
 export function getPluginRunContext(params: {
   pluginId: string;
   get: PluginRunContextGetParams;
@@ -191,13 +183,11 @@ type PluginRunContextSelection = {
   namespace?: string;
 };
 
-/** Retained for the public test-runtime cleanup-scope option. */
 export function preparePluginRunContextCleanup(): <T>(run: () => T) => T {
   return (run) => run();
 }
 
 export function clearPluginRunContext(params: PluginRunContextSelection): void {
-  // Empty namespaces select all entries; set/get cannot address an empty key.
   const namespaceFilter = normalizePluginHostHookId(params.namespace) || undefined;
   const state = getPluginHostRuntimeState();
   const contexts = state.runContextByRunId;
@@ -248,7 +238,6 @@ function fitsAgentEventMetadataString(event: AgentEventPayload, key: string, val
   if (value.length <= 256) {
     return true;
   }
-  // Keep the exact call ID accepted by the worker wire. All other metadata keeps its UTF-16 limit.
   return (
     event.stream === "exec_audit" &&
     key === "toolCallId" &&
@@ -391,7 +380,6 @@ export function registerPluginSessionSchedulerJob(params: {
   return { id, pluginId: params.pluginId, sessionKey, kind };
 }
 
-/** Publish collected jobs and transfer dynamic jobs without rotating retained instances. */
 export function publishPluginSessionSchedulerJobs(registry: PluginRegistry): void {
   const state = getPluginHostRuntimeState();
   for (const [pluginId, jobs] of state.schedulerJobsByPlugin) {
@@ -403,7 +391,6 @@ export function publishPluginSessionSchedulerJobs(registry: PluginRegistry): voi
     }
   }
   for (const registration of registry.sessionSchedulerJobs) {
-    // Retained declarations have already published, even if their live job changed or ended.
     if (registration.generation !== undefined) {
       continue;
     }
@@ -484,7 +471,6 @@ export async function cleanupPluginSessionSchedulerJobs(params: {
       return;
     }
     if (shouldCleanup()) {
-      // A replacement may now own this id; delete only the generation we cleaned.
       deletePluginSessionSchedulerJob({
         pluginId,
         jobId,
@@ -513,7 +499,6 @@ export async function cleanupPluginSessionSchedulerJobs(params: {
         continue;
       }
       const liveRecord = state.schedulerJobsByPlugin.get(record.pluginId)?.get(jobId);
-      // Unpublished candidates have no generation and must never clean a live predecessor.
       if (
         record.generation === undefined ||
         !liveRecord ||
@@ -523,19 +508,11 @@ export async function cleanupPluginSessionSchedulerJobs(params: {
       }
       const preserveJob = params.preserveJobIds?.has(jobId) ?? false;
       if (preserveJob) {
-        // preserveJobIds means "do not run cleanup at all" — even across
-        // generation mismatches. The generation-matched deletion below would
-        // otherwise still call the OLD cleanup callback, which can remove
-        // external scheduled jobs (e.g. cron.remove) and break the live
-        // newer-generation registration that took over this jobId.
         continue;
       }
       if (liveRecord.generation === record.generation) {
         registryRecordKeys.add(schedulerJobKey(record.pluginId, jobId, sessionKey));
       }
-      // A newer generation may already own this id. The old cleanup callback can
-      // still release plugin-owned resources, while deletion below is generation
-      // matched so it cannot remove the newer live record.
       await cleanupJob(record.pluginId, jobId, record, sessionKey);
     }
   }
@@ -555,8 +532,6 @@ export async function cleanupPluginSessionSchedulerJobs(params: {
       if (params.sessionKey && record.job.sessionKey !== params.sessionKey) {
         continue;
       }
-      // Dynamic jobs share a process-global index. Registry retirement must only
-      // clean its own records or it can delete jobs owned by another live surface.
       if (
         params.cleanupOwnerRegistry !== undefined &&
         record.ownerRegistry !== params.cleanupOwnerRegistry

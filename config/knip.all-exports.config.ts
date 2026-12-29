@@ -16,6 +16,7 @@ import {
 } from "../scripts/lib/vitest-worker-build-entries.mts";
 import { vitestWorkerDeclarationEntries } from "../scripts/lib/vitest-worker-declarations.mts";
 import { schtasksNativeEntrypoints } from "../src/daemon/schtasks-native-entrypoints.test-support.ts";
+import { snoozeXmlExportExclusions } from "./knip-snooze-xml-exports.ts";
 import productionConfig from "./knip.config.ts";
 
 // Audit native entrypoints on every host without opting into their compilation.
@@ -51,13 +52,21 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
   "scripts/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
   "test/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
+  "test/e2e/bombadil/notifications.ts!",
+  "test/e2e/bombadil/no-internal-ids.js!",
   "test/e2e/qa-lab/plugins/whatsapp-contact-followups.proof.mjs!",
+  "test/e2e/qa-lab/plugins/zalouser-blockquote.gateway-proof.ts!",
+  "test/scripts/fixtures/dispatcher-retention-built.mjs!",
   // The isolated live steering launcher is invoked directly by its documented command.
   "test/helpers/run-quiet-steering-live.mts!",
   // The PR artifact Vitest suite launches this standalone Node regression by path.
   "test/scripts/pr-review-artifacts.node.mjs!",
   // The PR cache suite launches this standalone Node regression by path.
   "test/scripts/pr-cache-deferral.node.mjs!",
+  "test/scripts/pr-cache-budget.node.mjs!",
+  "test/scripts/pr-dependency-key.node.mjs!",
+  "test/scripts/pr-dependency-capacity.node.mjs!",
+  "test/scripts/pr-baseline-input.node.mjs!",
   // Compiler tests launch these dependency-hook fixtures by exact path.
   "test/scripts/fixtures/vitest-worker-build-identity.cjs!",
   "test/scripts/fixtures/vitest-worker-scheduling.cjs!",
@@ -84,6 +93,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/plugins/plugin-module-generation.bun.test-support.ts!",
   // The deprecated-import test launches this isolated SDK caller by path.
   "src/plugins/plugin-sdk-deprecated-member.test-support.ts!",
+  "src/infra/process-clock.bun.test-support.ts!",
+  "src/infra/sqlite-source-fence.bun.test-support.ts!",
   // The existing-store Bun regression launches this source fixture directly by path.
   "src/infra/sqlite-existing-database.bun.test-support.ts!",
   // The prepared-workspace test preloads this helper in its Node child and workers.
@@ -94,6 +105,7 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/infra/exec-host.native.test-support.ts!",
   // The authority retention test launches this isolated V8 heap proof by path.
   "src/agents/harness/tool-authority.runtime.retention.test-support.ts!",
+  "src/plugins/agent-event-observer.retention.test-support.ts!",
   // The hook retention test launches this native-ESM child through resolveRuntimeWorkerUrl.
   "src/gateway/hooks-mapping.retention.test-support.ts!",
   // The receipt retention test launches this heap snapshot probe through resolveRuntimeWorkerUrl.
@@ -163,6 +175,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   // Invoked directly by the Docker image-auth scenario.
   "test/e2e/qa-lab/runtime/openai-image-auth-docker-client.ts!",
   "test/e2e/qa-lab/runtime/system-agent-first-run-docker-client.ts!",
+  // The Google Ultra live QA helper launches this isolated OAuth probe by path.
+  "scripts/qa/google-ultra-oauth-worker.ts!",
   // QA scenario YAML dispatches these scripts/tests by path rather than import.
   ...QA_SCENARIO_EXECUTION_ENTRIES,
   // The channel video transcript test loads this plugin by directory.
@@ -231,6 +245,10 @@ const workspaces = Object.fromEntries(
             ]
           : [
               TEST_ENTRY_GLOB,
+              // The Browser MCP jobs launch this file by path with host string compilation disabled.
+              ...(workspace === "extensions/browser"
+                ? ["src/browser/playwright-callbacks.test-support.ts!"]
+                : []),
               // Realtime codec tests spawn these fixtures by basename.
               ...(workspace === "extensions/openai"
                 ? [
@@ -267,6 +285,8 @@ const workspaces = Object.fromEntries(
                     "test-fixtures/*/index.js!",
                     // The lifecycle test spawns this suite fixture as a separate Node process.
                     "src/suite-process-lifecycle.test-support.ts!",
+                    // The Google plan scenario passes this fixture through runtimePreloads.
+                    "src/test-support/google-ultra/google-plan-preload.mjs!",
                   ]
                 : []),
             ]),
@@ -299,6 +319,7 @@ const config = {
   // This fixture deliberately mixes used, aliased, and unused exports so the
   // topology analyzer can prove each classification.
   ignoreIssues: {
+    ...snoozeXmlExportExclusions,
     // Generated subprocess fixtures also consume these shared test helpers;
     // their imports are not all statically visible to Knip.
     "src/test-utils/**": ["exports", "nsExports"],

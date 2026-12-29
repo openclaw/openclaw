@@ -1,6 +1,6 @@
 import { createServer, request as httpRequest } from "node:http";
 import { registerPublicationCredentialFixture } from "./github-publication-credential.test-helpers.js";
-// Install shared transport mocks before publication owners enter the module cache.
+
 // oxfmt-ignore
 import {
     commandResult,
@@ -660,7 +660,6 @@ describe("shared GitHub publication requester authority", () => {
     });
     expect(await request(f, "started-before-revocation")).toMatchObject(published);
     expect(f.guest.assertCurrent).not.toThrow();
-    // The public SDK method stays cancellation-only.
     expect(f.guest.assertInvocationCurrent).not.toThrow();
     await expect(guestRequester(f)).rejects.toThrow(GatewayOperatorAccessDeniedError);
     expect(f.publishedTitles).toEqual(["started-before-revocation"]);

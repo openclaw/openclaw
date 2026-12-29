@@ -39,9 +39,6 @@ import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 import type { SessionEntry } from "./types.js";
 
-// Doctor-only cross-store transfer. Runtime readers never reconcile aliases.
-
-/** Doctor-only cross-store copy; the source node remains until lifecycle archival succeeds. */
 export function copySqliteSessionOwnedStateForCanonicalRepair(params: {
   canonicalKey: string;
   destinationDatabase: OpenClawAgentDatabase;
@@ -71,7 +68,6 @@ export function copySqliteSessionOwnedStateForCanonicalRepair(params: {
   );
 }
 
-/** Doctor-only inventory of every generation copied for one canonical-key group. */
 export function listSqliteSessionGenerationIdsForCanonicalRepair(params: {
   agentId: string;
   canonicalKey: string;
@@ -85,7 +81,6 @@ export function listSqliteSessionGenerationIdsForCanonicalRepair(params: {
   });
 }
 
-/** Doctor-only normalization of imported transcript rows before copy or archival. */
 export async function ensureSqliteTranscriptGenerationsForCanonicalRepair(
   sources: readonly {
     agentId: string;
@@ -130,8 +125,6 @@ export async function ensureSqliteTranscriptGenerationsForCanonicalRepair(
         .select("session_id")
         .where("session_id", "in", sqliteStringSet(readSessionIds(sourceDatabase))),
     ).rows;
-    // Doctor holds offline custody. Restore before reserving the writer because the archive
-    // owner needs that writer too; qualified legacy keys do not identify the physical owner.
     if (cold.length > 0) {
       const { restoreSessionColdTranscript } = await import("./session-cold-storage.js");
       for (const { session_id: sessionId } of cold) {
@@ -148,8 +141,6 @@ export async function ensureSqliteTranscriptGenerationsForCanonicalRepair(
       async () => {
         runOpenClawAgentWriteTransaction(
           (database) => {
-            // Inventory and generation creation share one snapshot so copied rows and later archive
-            // plans observe the same immutable identity for each imported transcript.
             const sessionIds = readSessionIds(database);
             const db = getSessionKysely(database.db);
             for (const sessionId of sessionIds) {
@@ -176,7 +167,6 @@ export async function ensureSqliteTranscriptGenerationsForCanonicalRepair(
   }
 }
 
-/** Doctor-only same-store rewrite for delivery attribution owned by removed aliases. */
 export function rehomeSqliteSessionDeliveryReferencesForCanonicalRepair(
   database: OpenClawAgentDatabase,
   canonicalKey: string,
@@ -187,7 +177,6 @@ export function rehomeSqliteSessionDeliveryReferencesForCanonicalRepair(
   ]);
 }
 
-/** Doctor-only batched delivery rewrite with one session identity inventory per database. */
 export function rehomeSqliteSessionDeliveryReferencesForCanonicalRepairBatch(
   database: OpenClawAgentDatabase,
   repairs: readonly { canonicalKey: string; previousKeys: readonly string[] }[],
@@ -380,8 +369,6 @@ function copySqliteSessionOwnedStateForRepair(params: {
       sourceWindowPresent: copiedWindowIds.has(sessionId),
     });
   }
-  // Membership is authorization state and follows the selected winner. Boards,
-  // suggestions, and heartbeat state merge by their own revision/id contracts.
   deleteSessionMembersForRepair(params.destination, params.canonicalKey);
   copySessionNodeArtifactsForRepair(
     params.source,

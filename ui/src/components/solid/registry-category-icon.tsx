@@ -6,7 +6,6 @@ function CategoryStrokeIcon(props: { children: JSX.Element }) {
   return <StrokeIcon> {props.children}</StrokeIcon>;
 }
 
-// Category-only SVGs stay in deferred catalog pages, outside the startup icon registry.
 const CATEGORY_ICONS: Readonly<Record<string, () => JSX.Element>> = {
   activity: () => <Icon name="activity" />,
   zap: () => <Icon name="zap" />,

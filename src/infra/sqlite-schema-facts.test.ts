@@ -403,7 +403,6 @@ describe("admitted SQLite schema facts", () => {
       const database = openDatabase(undefined, false);
       database.exec("BEGIN");
       admitSqliteSchema(database);
-      // The backup schema query orders tables before indexes with CASE ... END.
       const queries = [
         `SELECT type, name, tbl_name AS tableName, sql
         FROM sqlite_master
@@ -458,7 +457,6 @@ describe("admitted SQLite schema facts", () => {
     "refreshes foreign row commits while trusting admitted format through an active %s",
     (pin) => {
       const { filename, database: reader } = openFile(undefined, true, true);
-      // An external writer changes rows without publishing process-owned schema facts.
       const writer = new DatabaseSync(filename);
       databases.push(writer);
       const schemaMutation = vi.fn();
@@ -643,7 +641,6 @@ describe("admitted SQLite schema facts", () => {
     "keeps ended schema pins local until their transaction ends, sibling catalog published=%s, local TEMP DDL=%s",
     (publishCatalog, localTempDdl) => {
       const filename = databaseFile("sqlite-ended-schema-pin-");
-      // A cold writer publishes the DDL generation before admitting its new catalog.
       const writer = openDatabase(
         "PRAGMA journal_mode=WAL; CREATE TABLE original(id)",
         false,
@@ -658,7 +655,6 @@ describe("admitted SQLite schema facts", () => {
         if (publishCatalog) {
           admitSqliteSchema(writer);
         }
-        // The inner pin ended, but the outer native transaction still holds the old catalog.
         expect(
           reader.prepare("SELECT name FROM sqlite_schema WHERE name = 'newly_committed'").all(),
         ).toEqual([]);
@@ -666,7 +662,6 @@ describe("admitted SQLite schema facts", () => {
         if (localTempDdl) {
           reader.exec("CREATE TEMP TABLE local_tmp(value)");
         }
-        // Consecutive pins also retain the outer catalog without an admission between them.
         for (let pin = 0; pin < 2; pin++) {
           runSqliteSchemaReadSnapshotSync(reader, () => {
             expect(tableExists(reader, "newly_committed")).toBe(false);

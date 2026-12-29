@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { chunkMarkdownText } from "openclaw/plugin-sdk/reply-runtime";
+import { chunkText } from "openclaw/plugin-sdk/reply-runtime";
 import { describe, expect, it, vi } from "vitest";
 import {
   createDeps,
@@ -27,12 +27,11 @@ function deliverMedia(url: string, lineData: LineChannelData = {}, text?: string
   );
 }
 const createMediaDeps = (overrides: Partial<LineAutoReplyDeps> = {}) =>
-  createDeps({ processLineMessage: () => [], chunkMarkdownText: () => [], ...overrides });
+  createDeps({ processLineMessage: () => [], chunkText: () => [], ...overrides });
 const createOrderedDeps = () =>
-  createDeps({ processLineMessage: processOrderedLineMessage, chunkMarkdownText });
+  createDeps({ processLineMessage: processOrderedLineMessage, chunkText });
 
 describe("deliverLineAutoReply", () => {
-  // Empty carousels must not take down the accompanying text.
   it("still sends the reply text when a carousel carries nothing to render", async () => {
     const { replyMessageLine } = createDeps({ buildTemplateMessageFromPayload });
 

@@ -16,7 +16,6 @@ export type CodeModeSkillReader = (params: {
   signal?: AbortSignal;
 }) => Promise<string>;
 
-/** Select Code Mode skills from the exact catalog rendered into this run's prompt. */
 export function resolveCodeModeSkills(params: {
   skillsPrompt: string;
   candidates: readonly Skill[];

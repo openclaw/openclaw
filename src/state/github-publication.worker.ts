@@ -77,8 +77,6 @@ function assertMutationSource(
     return;
   }
   const { selector } = source;
-  // Validate authoritative postimages before COMMIT, so even a mismatched input
-  // receipt cannot use a different session's live source capability.
   for (const row of result.rows) {
     if (
       row.session_id !== selector.sessionId ||
@@ -243,7 +241,6 @@ function repositoryMutation(database: OpenClawStateDatabase, input: RepositoryPu
         selectGitHubPublicationDeferralsInDatabase(database.db, "repository", input.selection),
       );
     case "retire": {
-      // Recovery observed the stale source while holding the workspace reservation.
       const row = repository.failStaleRepositoryGitHubPublicationInDatabase(
         database,
         input.row,

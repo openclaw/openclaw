@@ -2,6 +2,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   collectManifestModelIdNormalizationPolicies,
   normalizeConfiguredProviderCatalogModelId,
+  stripSelfProviderModelPrefix,
 } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import {
   asFiniteNumber,
@@ -10,8 +11,18 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { DEFAULT_CONTEXT_TOKENS, resolveDefaultModelMaxTokens } from "../agents/defaults.js";
-import { resolveCatalogOwnedModelCompat } from "../agents/model-thinking-compat.js";
+import {
+  mergeConfiguredRequestThinking,
+  mergeConfiguredThinkingLevelMap,
+} from "../agents/model-catalog-metadata.js";
+import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
+import { SELF_HOSTED_DEFAULT_CONTEXT_WINDOW } from "../agents/self-hosted-provider-defaults.js";
+import {
+  projectOpenAICompatibleDefaults,
+  resolveVendorAlias,
+} from "../agents/vendor-model-alias.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
+import { copyProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import {
   DEFAULT_SUBAGENT_ARCHIVE_AFTER_MINUTES,
   DEFAULT_SUBAGENT_MAX_CONCURRENT,
@@ -22,7 +33,12 @@ import {
   normalizeAgentModelMapForConfig,
   normalizeAgentModelSelectionForConfig,
 } from "./model-input.js";
-import { materializeConfiguredProviderModelRows } from "./model-provider-rows.js";
+import {
+  materializeConfiguredProviderModelRows,
+  recordDefaultedInput,
+  recordDefaultedReasoning,
+  recordModelThinkingDefaults,
+} from "./model-provider-rows.js";
 import { recordSelectedOmlxDefaults } from "./omlx-model-defaults.js";
 import {
   applyProviderConfigDefaultsForConfig,
@@ -40,14 +56,14 @@ type ProviderPolicyDefaultsOptions = {
 let warnedAboutMainKey = false;
 
 export const DEFAULT_MODEL_ALIASES: Readonly<Record<string, string>> = {
-  opus: "anthropic/claude-opus-5-5",
-  sonnet: "anthropic/claude-sonnet-5-5",
+  opus: "anthropic/claude-opus-5-6",
+  sonnet: "anthropic/claude-sonnet-5-6",
 
   gpt: "openai/gpt-5.4",
   "gpt-mini": "openai/gpt-5.4-mini",
   "gpt-nano": "openai/gpt-5.4-nano",
 
-  gemini: "google/gemini-4-argon",
+  gemini: "google/gemini-4-carbon",
   "gemini-flash": "google/gemini-3.8-flash",
   "gemini-flash-lite": "google/gemini-3.5-flash-lite",
 };
@@ -59,7 +75,6 @@ const DEFAULT_MODEL_COST: ModelDefinitionConfig["cost"] = {
   cacheWrite: 0,
 };
 const DEFAULT_MODEL_INPUT: ModelDefinitionConfig["input"] = ["text"];
-// Mistral rejects output caps that fill the context window; keep its repair value conservative.
 const MISTRAL_UNKNOWN_MODEL_SAFE_MAX_TOKENS = 8_192;
 const MISTRAL_SAFE_MAX_TOKENS_BY_MODEL = {
   "devstral-medium-latest": 32_768,
@@ -82,6 +97,7 @@ function resolveModelCost(
     cacheRead: typeof raw?.cacheRead === "number" ? raw.cacheRead : DEFAULT_MODEL_COST.cacheRead,
     cacheWrite:
       typeof raw?.cacheWrite === "number" ? raw.cacheWrite : DEFAULT_MODEL_COST.cacheWrite,
+    ...(raw?.unpriced?.length ? { unpriced: raw.unpriced } : {}),
     ...(raw?.tieredPricing ? { tieredPricing: raw.tieredPricing } : {}),
   };
 }
@@ -153,7 +169,6 @@ export function applySessionDefaults(cfg: OpenClawConfig): OpenClawConfig {
   return next;
 }
 
-/** Catalog metadata eligible to fill fields the operator did not author. */
 type CatalogSeedModel = Pick<
   ModelDefinitionConfig,
   | "api"
@@ -168,12 +183,6 @@ type CatalogSeedModel = Pick<
   | "compat"
 >;
 
-/**
- * Indexes plugin manifest catalog rows so configured model entries can inherit
- * metadata the operator omitted. Without this, materialization would turn an
- * override entry that pins only sizing fields into a text-only, non-reasoning,
- * zero-cost model — silently dropping vision-gated tools downstream.
- */
 function buildManifestCatalogModelLookup(
   manifestRegistry: Pick<PluginManifestRegistry, "plugins"> | undefined,
   policies: ReturnType<typeof collectManifestModelIdNormalizationPolicies> | undefined,
@@ -201,10 +210,10 @@ function buildManifestCatalogModelLookup(
           for (const model of provider.models) {
             const key = keyFor(catalogProviderId, model.id);
             if (!index.has(key)) {
-              // SAFETY: ModelCatalogModel's seed fields are a structural subset of ModelDefinitionConfig; only the picked metadata fields are read from this entry.
-              const metadata = model as Partial<CatalogSeedModel>;
               index.set(key, {
-                ...metadata,
+                ...model,
+                input: model.input?.filter((item) => item !== "document"),
+                cost: model.cost && resolveModelCost(model.cost),
                 api: model.api ?? provider.api,
                 baseUrl: model.baseUrl ?? provider.baseUrl,
               });
@@ -213,7 +222,12 @@ function buildManifestCatalogModelLookup(
         }
       }
     }
-    return structuredClone(index.get(keyFor(providerId, modelId)));
+    const source = index.get(keyFor(providerId, modelId));
+    const seed = structuredClone(source);
+    if (seed?.compat) {
+      seed.compat = copyProfileDefaultOrigin(seed.compat, source?.compat);
+    }
+    return seed;
   };
 }
 
@@ -228,10 +242,19 @@ export function applyModelDefaults(
     const modelIdNormalizationPolicies = manifestRegistry
       ? collectManifestModelIdNormalizationPolicies(manifestRegistry.plugins)
       : undefined;
+    const catalogProviders = new Set(Object.keys(providerConfig).map(normalizeProviderId));
+    for (const provider of Object.values(providerConfig)) {
+      for (const model of provider.models ?? []) {
+        const vendor = resolveVendorAlias(model.id);
+        if (vendor) {
+          catalogProviders.add(vendor.provider);
+        }
+      }
+    }
     const resolveCatalogModel = buildManifestCatalogModelLookup(
       manifestRegistry,
       modelIdNormalizationPolicies,
-      new Set(Object.keys(providerConfig).map(normalizeProviderId)),
+      catalogProviders,
     );
     for (const [providerId, provider] of Object.entries(providerConfig)) {
       const normalizedProvider = materializeConfiguredProviderModelRows(
@@ -246,6 +269,7 @@ export function applyModelDefaults(
             modelId,
             modelIdNormalizationPolicies,
           ),
+        providerId,
       );
       const models = normalizedProvider.models;
       if (!Array.isArray(models) || models.length === 0) {
@@ -260,12 +284,20 @@ export function applyModelDefaults(
         const raw = model as ModelDefinitionLike;
         const id = raw.id;
 
-        // Config entries are overrides, not full definitions: authored fields
-        // win, the owning catalog row fills omitted fields, and only then do
-        // generic defaults apply. Defaulting straight past the catalog would
-        // erase field absence (for example turning an entry that pins only
-        // contextWindow into a text-only model, dropping vision-gated tools).
-        const catalogModel = resolveCatalogModel(providerId, id);
+        const api = raw.api ?? providerApi;
+        const exact = resolveCatalogModel(providerId, id);
+        const vendor = exact ? undefined : resolveVendorAlias(id, { api });
+        const defaults =
+          vendor &&
+          projectOpenAICompatibleDefaults(resolveCatalogModel(vendor.provider, vendor.id));
+        const catalogModel: Partial<CatalogSeedModel> | undefined =
+          exact ??
+          (defaults && {
+            ...defaults,
+            api,
+            baseUrl: raw.baseUrl ?? normalizedProvider.baseUrl,
+            ...(raw.reasoning === false && { compat: undefined, thinkingLevelMap: undefined }),
+          });
         const reasoning =
           typeof raw.reasoning === "boolean" ? raw.reasoning : (catalogModel?.reasoning ?? false);
 
@@ -279,45 +311,71 @@ export function applyModelDefaults(
           raw.cost.cacheRead !== cost.cacheRead ||
           raw.cost.cacheWrite !== cost.cacheWrite ||
           raw.cost.tieredPricing !== cost.tieredPricing;
+        // A gateway may require the provider prefix on the wire. Borrow only token limits.
+        const bareId = stripSelfProviderModelPrefix(providerId, id);
+        const limits =
+          catalogModel ?? (bareId !== id ? resolveCatalogModel(providerId, bareId) : undefined);
         const contextWindow =
           asPositiveFiniteNumber(raw.contextWindow) ??
-          asPositiveFiniteNumber(catalogModel?.contextWindow);
+          asPositiveFiniteNumber(limits?.contextWindow) ??
+          (vendor && ["sglang", "vllm"].includes(normalizeProviderId(providerId))
+            ? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW
+            : undefined);
         const contextTokens =
           asPositiveFiniteNumber(raw.contextTokens) ??
-          asPositiveFiniteNumber(catalogModel?.contextTokens);
+          asPositiveFiniteNumber(limits?.contextTokens);
 
         const maxTokenContextWindow = contextWindow ?? DEFAULT_CONTEXT_TOKENS;
-        // An authored provider cap wins; otherwise size the invented cap to the usable window.
-        const defaultMaxTokens =
-          providerMaxTokens !== undefined
-            ? Math.min(providerMaxTokens, maxTokenContextWindow)
-            : resolveDefaultModelMaxTokens(
-                Math.min(contextTokens ?? maxTokenContextWindow, maxTokenContextWindow),
-              );
         const rawMaxTokens =
           asPositiveFiniteNumber(raw.maxTokens) ??
-          asPositiveFiniteNumber(catalogModel?.maxTokens) ??
-          defaultMaxTokens;
+          providerMaxTokens ??
+          asPositiveFiniteNumber(limits?.maxTokens) ??
+          resolveDefaultModelMaxTokens(
+            Math.min(contextTokens ?? maxTokenContextWindow, maxTokenContextWindow),
+          );
         const maxTokens = resolveNormalizedProviderModelMaxTokens({
           providerId,
           modelId: id,
           contextWindow: maxTokenContextWindow,
           rawMaxTokens,
         });
-        const api = raw.api ?? providerApi;
-
-        const thinkingLevelMap =
-          raw.thinkingLevelMap === undefined && catalogModel?.thinkingLevelMap !== undefined
-            ? catalogModel.thinkingLevelMap
+        const matchingCatalog =
+          catalogModel &&
+          (raw.compat === undefined || raw.thinkingLevelMap === undefined) &&
+          modelTransportRoutesMatch(catalogModel, {
+            api,
+            baseUrl: raw.baseUrl ?? normalizedProvider.baseUrl,
+          })
+            ? catalogModel
             : undefined;
-        const compat =
-          raw.compat === undefined
-            ? resolveCatalogOwnedModelCompat({
-                catalogRoute: catalogModel,
-                catalogCompat: catalogModel?.compat,
-                configuredRoute: { api, baseUrl: raw.baseUrl ?? normalizedProvider.baseUrl },
-              })
+        const authoredMap = raw.thinkingLevelMap;
+        const configured = raw.metadataSource !== "models-add";
+        let thinkingLevelMap =
+          matchingCatalog && authoredMap === undefined
+            ? configured
+              ? mergeConfiguredThinkingLevelMap(matchingCatalog, raw)
+              : matchingCatalog.thinkingLevelMap
             : undefined;
+        let compat = raw.compat === undefined ? matchingCatalog?.compat : undefined;
+        if (configured && compat && authoredMap) {
+          const merged = mergeConfiguredRequestThinking(
+            {
+              ...matchingCatalog,
+              id,
+              provider: providerId,
+              api: api ?? matchingCatalog?.api,
+              baseUrl: raw.baseUrl ?? normalizedProvider.baseUrl ?? matchingCatalog?.baseUrl,
+            },
+            raw,
+            compat,
+          );
+          compat = merged.compat;
+          thinkingLevelMap = Object.fromEntries(
+            Object.entries(merged.thinkingLevelMap ?? {}).filter(([level]) =>
+              Object.hasOwn(authoredMap, level),
+            ),
+          );
+        }
         const modelMutated =
           raw.reasoning !== reasoning ||
           raw.input === undefined ||
@@ -346,8 +404,17 @@ export function applyModelDefaults(
           thinkingLevelMap !== undefined ? { thinkingLevelMap } : {},
           compat !== undefined ? { compat } : {},
         ) as ModelDefinitionConfig;
+        if (configured && matchingCatalog) {
+          recordModelThinkingDefaults(model, result, providerId, matchingCatalog);
+        }
         if (recordOmissions) {
           recordSelectedOmlxDefaults(model, result, providerMaxTokens);
+        }
+        if (typeof raw.reasoning !== "boolean" && catalogModel?.reasoning === undefined) {
+          recordDefaultedReasoning(result);
+        }
+        if (raw.input === undefined) {
+          recordDefaultedInput(result);
         }
         return result;
       });
@@ -400,7 +467,6 @@ export function applyModelDefaults(
           modelRef !== target &&
           normalizeLowercaseStringOrEmpty(candidate.alias) === normalizedAlias,
       );
-      // Preserve explicit alias ownership when a newer default target is also configured.
       if (aliasAlreadyOwned) {
         continue;
       }

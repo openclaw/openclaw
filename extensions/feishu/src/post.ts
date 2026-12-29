@@ -17,7 +17,6 @@ type PostFileAttachment = {
   kind: "file";
   key: string;
   fileName?: string;
-  // Top-level files[] are documents even without file_name; inline media is not.
   origin?: "top-level";
 };
 
@@ -51,7 +50,6 @@ function wrapInlineCode(text: string): string {
 }
 
 function applyInlineStyles(text: string, style: unknown): string {
-  // Keep boundary whitespace outside Markdown emphasis delimiters.
   const content = text.trim();
   if (!content || !Array.isArray(style)) {
     return text;
@@ -166,7 +164,6 @@ function renderElement(
         "\n",
       );
       const trailingNewline = code.endsWith("\n") ? "" : "\n";
-      // The enclosing fence must outlast any literal backtick run in the code.
       let fenceLength = 3;
       for (const run of code.matchAll(/`+/g)) {
         fenceLength = Math.max(fenceLength, run[0].length + 1);
@@ -242,7 +239,6 @@ type PostParseOptions = {
   includeCommandSource?: boolean;
   renderMediaPlaceholders?: boolean;
   emptyTextFallback?: string;
-  // Download collects top-level files[]; replay identity stays on inline media.
   includeTopLevelFiles?: boolean;
 };
 

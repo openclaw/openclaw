@@ -34,7 +34,6 @@ registerRouteSubtitlesEnglish();
 export type { ConfigPageId } from "./config-sections.ts";
 
 const Mcp = lazy(() => import("./mcp.tsx"), { export: "Mcp" });
-// Stays lazy: it pulls in the schema form, which pages without an editor never load.
 const McpServerEditor = lazy(() => import("./mcp-server-editor.tsx"), {
   export: "McpServerEditor",
 });
@@ -355,10 +354,7 @@ function ConfigPage(props: ConfigPageProps) {
 
 export type ConfigPageRouteData = ConfigRouteData & { pageId: ConfigPageId };
 
-// Keep renderer identity shared across subpages so route changes preserve this owner.
 export function ConfigRoute(props: SolidRouteProps<ConfigPageRouteData>) {
-  // A link to one setting names its section through the setting list or its config path. The
-  // list stays out of the boot bundle, so the route resolves it here rather than in its loader.
   const routeData = createMemo(() => {
     const data = props.data;
     const place = data?.targetBlockId ? findControlUiSetting(data.targetBlockId) : undefined;
@@ -367,7 +363,6 @@ export function ConfigRoute(props: SolidRouteProps<ConfigPageRouteData>) {
       ? {
           ...data,
           section: data.section ?? section,
-          // Hand-built rows sit outside the advanced group; only generic form rows need it open.
           advanced: data.advanced || !place,
         }
       : data;

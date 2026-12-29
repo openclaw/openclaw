@@ -1,4 +1,3 @@
-// Device-code pairing for browsers that hold no Gateway credential yet.
 import { randomInt, randomUUID } from "node:crypto";
 import { buildBrowserPairCode } from "../shared/browser-pair.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
@@ -10,9 +9,6 @@ import {
 } from "./device-pairing-worker.js";
 
 const BROWSER_PAIR_REQUEST_TTL_MS = 10 * 60 * 1000;
-// The route is public, so a source rotating its address can keep this table full and
-// delay other browsers for as long as it keeps filing. State stays bounded and
-// shared-secret and `openclaw dashboard` sign-in stay available.
 const BROWSER_PAIR_MAX_PENDING = 32;
 const BROWSER_PAIR_CODE_CANDIDATES = 4;
 
@@ -71,8 +67,6 @@ export async function collectBrowserPairRequest(
   if (collected.status !== "approved") {
     return collected;
   }
-  // The clock above was read before waiting for the lock and worker; the deadline
-  // bounds handing the token over, so check it again before it leaves.
   const { expiresAtMs, ...approved } = collected;
   return expiresAtMs <= Date.now() ? { status: "expired" as const } : approved;
 }
@@ -92,9 +86,7 @@ export async function decideBrowserPairRequest(
     code: string;
     requestId: string;
     decision: "approve" | "reject";
-    /** Scopes of the approving operator; the paired grant must stay within them. */
     callerScopes: readonly string[];
-    /** Live shared-auth generation; issued browser tokens are bound to it. */
     readSharedGatewaySessionGeneration?: () => string | undefined;
   },
 ) {
@@ -116,8 +108,6 @@ export async function decideBrowserPairRequest(
       {
         context,
         assertCurrent,
-        // The writer queue can hold an approval past the deadline the worker saw, so
-        // the live clock decides at admission and a late approval rolls back.
         admit: (facts) => {
           if (facts.kind !== "browser-pair.decision") {
             return;
@@ -126,7 +116,6 @@ export async function decideBrowserPairRequest(
             expired = true;
             throw new DevicePairingAuthorityRefusedError("Browser pairing request expired");
           }
-          // A shared secret rotated while queued would issue a token that is already stale.
           if (readSharedGatewaySessionGeneration?.() !== sharedGatewaySessionGeneration) {
             throw new DevicePairingAuthorityRefusedError("Gateway shared auth changed");
           }

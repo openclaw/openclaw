@@ -56,7 +56,6 @@ function resolveRegisteredAgentDatabaseStoredPath(
     database.db,
     db.selectFrom("agent_databases").select("path").where("agent_id", "=", params.agentId),
   );
-  // A canonical native open must update the existing configured locator, including external aliases.
   return rows.some((row) => row.path === storedPath)
     ? storedPath
     : (rows.find((row) =>
@@ -73,7 +72,6 @@ export function registerOpenClawAgentDatabase(
     path: string;
     env?: NodeJS.ProcessEnv;
     schemaVersion?: number;
-    /** Supplied only by the opener after integrity and canonical schema admission. */
     admittedDb?: EngineConnection;
   },
   observer?: OpenClawAgentDatabaseRegistrationObserver,
@@ -129,7 +127,6 @@ export function registerOpenClawAgentDatabase(
           stateDatabasePath: database.path,
           stateDatabaseIdentity: requireOpenClawStateDatabaseIdentity(database).key,
         });
-        // Record the native fact before fallible observers; the recorder never performs work.
         if (
           !stageSqliteTransactionState(database.db, {
             stage() {},
@@ -184,7 +181,6 @@ export function unregisterOpenClawAgentDatabase(params: {
   invalidateOpenClawAgentDatabaseValidation(params.path, "agent database unregistration");
 }
 
-/** Remove every durable database registration owned by a deleted agent. */
 export function unregisterOpenClawAgentDatabases(params: {
   agentId: string;
   env?: NodeJS.ProcessEnv;

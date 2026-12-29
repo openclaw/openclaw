@@ -70,7 +70,6 @@ describe("AppSidebar new group dialog", () => {
           ),
         }));
       }
-      // Projection absence is not deletion: both captured identities must reach the Gateway.
       const visible = partial
         ? [{ key: "agent:main:b", sessionId: "session:agent:main:b", agentId: "main" }]
         : [];
@@ -86,7 +85,6 @@ describe("AppSidebar new group dialog", () => {
           expect(dialog()?.querySelector("[role=alert]")?.textContent).toContain(failure),
         );
       } else {
-        // Closing proves the submit continuation completed before negative assertions.
         await waitForClose();
       }
       expect(harness.patchMany).toHaveBeenCalledWith(targets, { category: "Projects" });

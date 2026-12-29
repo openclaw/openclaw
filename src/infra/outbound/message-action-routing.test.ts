@@ -105,7 +105,6 @@ describe("runMessageAction plugin dispatch", () => {
     );
     onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
     const match = { channel: "telegram", accountId: "foreign" };
-    // A running Telegram account registers an empty reader when thread bindings are disabled.
     const adapter: SessionBindingAdapterV2 = {
       ...match,
       version: 2,
@@ -422,7 +421,7 @@ describe("runMessageAction plugin dispatch", () => {
       vi.clearAllMocks();
     });
     const sendAccountAction = (
-      params: Record<string, unknown> = {},
+      params: Record<string, unknown>,
       input: Partial<PluginActionInput> = {},
     ) =>
       runPluginAction("accountchat", {

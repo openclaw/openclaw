@@ -3,7 +3,6 @@ import { sortJsonValueKeys } from "./canonical-json.mjs";
 import { resolveDevTool } from "./dev-tool.mts";
 import { runManagedCommand } from "./managed-child-process.mts";
 
-/** Compare full diagnostic multisets, preserving spans and duplicate findings. */
 export function compareLintResults(
   oxlint: { status: number; stdout: string },
   bun: { status: number; stdout: string },

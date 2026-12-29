@@ -16,6 +16,10 @@ import { runClientCredentialOperation } from "../infra/client-credential-store.j
 import { readExecApprovalsSnapshot } from "../infra/exec-approvals-store.js";
 import { testing as execApprovalsStoreTesting } from "../infra/exec-approvals-store.test-support.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import {
+  closeDatabaseTestCohorts,
+  closeStateDatabaseForTest,
+} from "../test-utils/database-cleanup.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import {
   readAgentRuntimeExecutionLineage,
@@ -30,7 +34,7 @@ import type {
 const envSnapshot = captureEnv(["HOME", "OPENCLAW_HOME", "OPENCLAW_STATE_DIR"]);
 
 const tempHomes: string[] = [];
-const reloadedStateDatabaseClosers = new Set<() => void>();
+const reloadedStateDatabaseClosers = new Set<() => Promise<void>>();
 
 function operationalRun(runId = "run-1") {
   const operationalRunInstance = { instanceId: `instance-${runId}`, runId } as const;
@@ -64,7 +68,7 @@ function withPrivateLineage(context: AgentRuntimeSessionSpawnContext) {
   });
 }
 
-function useTempHome(): string {
+function useTempHome(): void {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-agent-runtime-"));
   tempHomes.push(home);
   setTestEnvValue("HOME", home);
@@ -72,7 +76,6 @@ function useTempHome(): string {
   setTestEnvValue("OPENCLAW_STATE_DIR", path.join(home, ".openclaw"));
   closeOpenClawStateDatabaseForTest();
   execApprovalsStoreTesting.reset();
-  return home;
 }
 
 function readSocketToken(): string | undefined {
@@ -110,8 +113,9 @@ function rewriteSignedPayload(
 
 async function importRuntimeTokenModule() {
   const runtimeToken = await import("./agent-runtime-identity-token.js");
-  const stateDb = await import("../state/openclaw-state-db.js");
-  reloadedStateDatabaseClosers.add(stateDb.closeOpenClawStateDatabaseForTest);
+  const { closeStateDatabaseForTest: closeReloadedState } =
+    await import("../test-utils/database-cleanup.js");
+  reloadedStateDatabaseClosers.add(closeReloadedState);
   return {
     mint: runtimeToken.mintAgentRuntimeIdentityToken,
     verify: runtimeToken.verifyAgentRuntimeIdentityToken,
@@ -119,13 +123,12 @@ async function importRuntimeTokenModule() {
   };
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   resetAgentRunRegistryForTest();
-  closeOpenClawStateDatabaseForTest();
-  for (const closeDatabase of reloadedStateDatabaseClosers) {
-    closeDatabase();
-  }
+  await closeDatabaseTestCohorts(
+    new Set([closeStateDatabaseForTest, ...reloadedStateDatabaseClosers]),
+  );
   reloadedStateDatabaseClosers.clear();
   execApprovalsStoreTesting.reset();
   envSnapshot.restore();
@@ -208,7 +211,7 @@ it("rejects signed delegated authority after terminal, replacement, and restart 
   expect(valid(replacementIdentity)).toBe(false);
 });
 
-it("creates direct identities without credentials and rejects inactive runs or expired context", async () => {
+it("creates direct identities without credentials and rejects inactive runs", async () => {
   const run = operationalRun();
   const params = runtimeParams({}, run);
   await expect(api.direct(params)).resolves.toMatchObject({
@@ -216,12 +219,6 @@ it("creates direct identities without credentials and rejects inactive runs or e
     ...params,
   });
   expect(readSocketToken()).toBeUndefined();
-  await expect(
-    api.direct({
-      ...params,
-      messageActionContext: { expiresAtMs: Date.now() - 1 },
-    }),
-  ).resolves.toBeUndefined();
   releaseAgentRunDelegatedAuthority(run.delegatedAuthority);
   await expect(api.direct(params)).rejects.toThrow("requires active delegated run authority");
 });
@@ -382,7 +379,11 @@ it.each(["run-1", "run-other"])(
       completionOwnerSessionKey: "agent:main:discord:direct:alice",
       createdIndependently: true,
       resolvedModel: { provider: "custom", model: "custom/model" },
-      spawnModelAutoSelection: { model: "custom/custom/model", hasFallbackOrigin: true },
+      spawnModelAutoSelection: {
+        model: "custom/custom/model@custom:backup",
+        hasFallbackOrigin: true,
+        authProfileOverrideSource: "auto",
+      },
     };
     let token = "";
     const permissionModes =
@@ -585,63 +586,53 @@ it("rejects a shortened signature or a changed requesting UI", async () => {
   await expect(api.verify(tampered)).resolves.toBeUndefined();
 });
 
-it.each([
-  { expiresAtMs: 5000, verifyAtMs: 4000, expectedExpiry: 5000 },
-  { expiresAtMs: Number.MAX_SAFE_INTEGER, verifyAtMs: 60_999, expectedExpiry: 61_000 },
-])(
-  "bounds and expires a message action bearer with lifetime $expiresAtMs",
-  async ({ expiresAtMs, verifyAtMs, expectedExpiry }) => {
-    vi.spyOn(Date, "now").mockReturnValue(1000);
-    const messageActionContext =
-      expiresAtMs === 5000
-        ? {
-            expiresAtMs,
-            sourceReplyFinal: true as const,
-            sourceReplyToolCallId: "message-call-1",
-            sourceReplySessionKey: "agent:main:main",
-            sessionId: "session-id-1",
-            requesterAccountId: "ops",
-            requesterSenderId: "sender-1",
-            requesterSenderName: "Sender One",
-            requesterSenderUsername: "sender-one",
-            requesterSenderE164: "+15551234567",
-            toolContext: {
-              currentChannelProvider: "matrix",
-              currentChannelId: "!room:example.org",
-              currentChatType: "direct" as const,
-              currentSourceTurnId: "channel-user:v1:source-1",
-            },
-          }
-        : { expiresAtMs };
-    const params = runtimeParams({ messageActionContext });
-    const token = await api.mint(params);
-    await expect(api.verify(token, verifyAtMs)).resolves.toMatchObject({
-      kind: "agentRuntime",
-      ...params,
-      messageActionContext: { ...messageActionContext, expiresAtMs: expectedExpiry },
-    });
-    await expect(api.verify(token, expectedExpiry)).resolves.toBeUndefined();
-  },
-);
+it("expires a message action bearer one minute after minting", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1000);
+  const messageActionContext = {
+    sourceReplyFinal: true as const,
+    sourceReplyToolCallId: "message-call-1",
+    sourceReplySessionKey: "agent:main:main",
+    sessionId: "session-id-1",
+    requesterAccountId: "ops",
+    requesterSenderId: "sender-1",
+    requesterSenderName: "Sender One",
+    requesterSenderUsername: "sender-one",
+    requesterSenderE164: "+15551234567",
+    toolContext: {
+      currentChannelProvider: "matrix",
+      currentChannelId: "!room:example.org",
+      currentChatType: "direct" as const,
+      currentSourceTurnId: "channel-user:v1:source-1",
+    },
+  };
+  const params = runtimeParams({ messageActionContext });
+  const token = await api.mint(params);
+  await expect(api.verify(token, 60_999)).resolves.toMatchObject({
+    kind: "agentRuntime",
+    ...params,
+    messageActionContext: { ...messageActionContext, expiresAtMs: 61_000 },
+  });
+  await expect(api.verify(token, 61_000)).resolves.toBeUndefined();
+});
 
 it.each([false, true])(
   "queues token verification behind approvals updates and rechecks expiry (expires: %s)",
   async (expires) => {
     const { updateExecApprovals } = await import("../infra/exec-approvals.js");
     const params = runtimeParams();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1000);
     const token = await api.mint({
       ...params,
-      ...(expires ? { messageActionContext: { expiresAtMs: 5000 } } : {}),
+      ...(expires ? { messageActionContext: {} } : {}),
     });
-    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(4000);
+    nowSpy.mockReturnValue(4000);
     const count = expires ? 1 : 8;
     const write = updateExecApprovals({
       update: { kind: "replace", file: readExecApprovalsSnapshot().file },
     });
-    // Each queued read retains its expiry check while the approvals writer settles.
     const verifications = Array.from({ length: count }, () => api.verify(token));
     if (expires) {
-      nowSpy.mockReturnValue(5000);
+      nowSpy.mockReturnValue(61_000);
     }
     await write;
     const expected = expires

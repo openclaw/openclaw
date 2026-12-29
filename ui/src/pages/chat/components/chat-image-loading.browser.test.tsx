@@ -1,5 +1,6 @@
 import { Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { mediaTicketPayload } from "../../../test-helpers/control-ui-attachment-fixtures.ts";
 import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
@@ -11,7 +12,6 @@ import { projectMessageMedia } from "./chat-message-media-projection.ts";
 import { releaseChatMediaResourceOwner } from "./chat-message-media.ts";
 import "../../../test-helpers/load-styles.ts";
 
-const browserMode = "__vitest_browser__" in globalThis;
 const containers: HTMLElement[] = [];
 const subscribers: (() => void)[] = [];
 type ImageFixtureProps = MessageImagesProps & {
@@ -186,7 +186,7 @@ function svgResponse(width: number, height: number) {
   );
 }
 
-describe.runIf(browserMode)("chat image loading geometry", () => {
+describe("chat image loading geometry", () => {
   let originalViewport: { width: number; height: number };
   let originalTheme: string | undefined;
   beforeEach(() => {
@@ -194,7 +194,6 @@ describe.runIf(browserMode)("chat image loading geometry", () => {
     originalTheme = document.documentElement.dataset.themeMode;
   });
   afterEach(async () => {
-    const { page } = await import("vitest/browser");
     await page.viewport(originalViewport.width, originalViewport.height);
     if (originalTheme === undefined) {
       delete document.documentElement.dataset.themeMode;
@@ -244,7 +243,6 @@ describe.runIf(browserMode)("chat image loading geometry", () => {
     const container = mount(500);
     const source = `/api/chat/media/outgoing/agent%3Amain%3Amain/${crypto.randomUUID()}/thumbnail?v=2`;
     const fetchMock = vi.fn(async (url: string) => {
-      // Model the old immutable response separately from the new bounded rendition.
       return new URL(url, location.href).searchParams.get("v") === "2"
         ? svgResponse(2400, 1200)
         : svgResponse(400, 200);
@@ -290,7 +288,6 @@ describe.runIf(browserMode)("chat image loading geometry", () => {
   });
 
   it("reserves the menu footprint before the next short panorama preview", async () => {
-    const { page } = await import("vitest/browser");
     await page.viewport(800, 600);
     const container = mount(500);
     vi.stubGlobal(
@@ -306,7 +303,10 @@ describe.runIf(browserMode)("chat image loading geometry", () => {
       })),
       role: "assistant",
     });
-    await waitForFast(() => expect(container.querySelectorAll("img")).toHaveLength(2));
+    await waitForFast(() => {
+      expect(container.querySelectorAll("img")).toHaveLength(2);
+      expect(container.querySelectorAll(".chat-image-actions")).toHaveLength(2);
+    });
     await Promise.all([...container.querySelectorAll("img")].map((image) => image.decode()));
     const frames = [...container.querySelectorAll<HTMLElement>(".chat-image-frame")];
     const first = frames[0]!;
@@ -325,8 +325,6 @@ describe.runIf(browserMode)("chat image loading geometry", () => {
   )(
     "anchors image actions around tiny and tall previews at $viewport px in $direction",
     async ({ viewport, direction }) => {
-      const { page } = await import("vitest/browser");
-      // The browser fixture does not scroll; keep all five previews reachable.
       await page.viewport(viewport, 1800);
       const container = mount(Math.min(500, viewport - 32));
       container.dir = direction;
@@ -347,9 +345,10 @@ describe.runIf(browserMode)("chat image loading geometry", () => {
       });
       vi.stubGlobal("fetch", fetchMock);
       drawImages(container, { images, role: "assistant" });
-      await waitForFast(() =>
-        expect(container.querySelectorAll("img")).toHaveLength(images.length),
-      );
+      await waitForFast(() => {
+        expect(container.querySelectorAll("img")).toHaveLength(images.length);
+        expect(container.querySelectorAll(".chat-image-actions")).toHaveLength(images.length);
+      });
       await decodeImages(container);
       const frames = [...container.querySelectorAll<HTMLElement>(".chat-image-frame--managed")];
       expect(frames[1]!.getBoundingClientRect().top).toBeGreaterThan(
@@ -408,7 +407,6 @@ describe.runIf(browserMode)("chat image loading geometry", () => {
   ] as const)(
     "keeps unavailable attachments compact at %s px in %s: %s %s×%s, %s blocked, document=%s, %s available",
     async (viewport, theme, role, imageWidth, imageHeight, count, withDocument, available) => {
-      const { page } = await import("vitest/browser");
       await page.viewport(viewport, 1600);
       document.documentElement.dataset.themeMode = theme;
       const container = mount(Math.min(700, viewport - 32));
@@ -511,7 +509,6 @@ describe.runIf(browserMode)("chat image loading geometry", () => {
         expect(card.parentElement!.querySelector(".chat-image-actions")).toBeNull();
         const cardCorners = cornerInsets(card);
         const rect = card.getBoundingClientRect();
-        // Hit-test both outlines at identical subpixel coordinates.
         const fileParent = file.parentNode!;
         const fileNext = file.nextSibling;
         document.body.append(file);
@@ -568,13 +565,14 @@ describe.runIf(browserMode)("chat image loading geometry", () => {
       await waitForFast(() => expect(frame(container).getAttribute("aria-busy")).toBe("false"));
       const card = attachmentCard(container)!;
       expect(card.textContent).toContain("Preview unavailable");
-      expect(
-        frame(container).querySelector('.chat-image-actions [aria-label="Image actions"]'),
-      ).not.toBeNull();
+      await waitForFast(() =>
+        expect(
+          frame(container).querySelector('.chat-image-actions [aria-label="Image actions"]'),
+        ).not.toBeNull(),
+      );
       expectContentSizedError(card);
       expect(geometry(container).height).toBeCloseTo(card.getBoundingClientRect().height, 1);
       expect(geometry(container).height).toBeLessThan(before.height);
-      const { page } = await import("vitest/browser");
       await page.getByRole("button", { name: "Retry", exact: true }).click();
       await waitForFast(() => expect(container.querySelector("img")).not.toBeNull());
       await container.querySelector("img")!.decode();

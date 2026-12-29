@@ -1,5 +1,3 @@
-// Lazy tree-sitter runtime caches the bash parser and enforces source-size/time
-// limits for command explanation.
 import { createRequire } from "node:module";
 import type * as TreeSitter from "web-tree-sitter";
 
@@ -30,10 +28,7 @@ async function loadParser(): Promise<BashCommandParser> {
   return parseBashForCommandExplanation.bind(null, new TreeSitter.Parser().setLanguage(language));
 }
 
-/** Callers own each returned tree and must delete it before yielding. */
 export function getBashParserForCommandExplanation(): Promise<BashCommandParser> {
-  // Reset the cache on load failure so transient filesystem or WASM init errors
-  // do not poison all later command explanations in the process.
   parserPromise ??= loadParser().catch((error: unknown) => {
     parserPromise = null;
     throw error;

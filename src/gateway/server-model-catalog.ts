@@ -13,7 +13,6 @@ import {
   type PreparedModelRuntimeAuthScope,
 } from "../agents/prepared-model-runtime-auth.js";
 import { isPreparedModelCatalogFull } from "../agents/prepared-model-runtime.full-catalog.js";
-// Gateway catalog reads use the atomic prepared runtime generation.
 import { getRuntimeConfig } from "../config/io.js";
 import { findProviderRuntimeRegistrationInRegistry } from "../plugins/provider-registry-selection.js";
 import type { PreparedGatewayModelCatalogSnapshot } from "./server-model-catalog-auth.js";
@@ -198,7 +197,6 @@ function readPreparedGatewayModelCatalogSync(
   });
 }
 
-/** Reads the newest completed published catalog without starting provider discovery. */
 export async function readPreparedGatewayModelCatalog(
   params?: ReadPreparedGatewayModelCatalogParams,
 ): Promise<PreparedGatewayModelCatalog | undefined> {
@@ -221,7 +219,6 @@ export async function readPreparedGatewayModelCatalogBatch(
   const { getPreparedModelCatalogOwnerSnapshot, withPreparedModelRuntimeReadBatch } =
     await import("../agents/prepared-model-catalog.js");
   const config = (params?.getConfig ?? getRuntimeConfig)();
-  // Both read scopes end before yielding, so publication cannot leave stale candidates behind.
   return withPreparedModelRuntimeReadBatch(() =>
     withAgentRosterFactsBatch(config, () =>
       agentIds.map((agentId): PreparedGatewayModelCatalogReadResult => {
@@ -245,7 +242,6 @@ export async function readPreparedGatewayModelCatalogBatch(
   );
 }
 
-/** Reads the published owner generation without activating full catalog discovery. */
 export async function readPreparedGatewayModelCatalogOwnerSnapshot(
   params?: LoadGatewayModelCatalogParams,
 ): Promise<PreparedGatewayModelCatalogSnapshot | undefined> {

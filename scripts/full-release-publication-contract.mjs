@@ -28,7 +28,6 @@ export {
   publicationSourceJson,
 } from "./lib/full-release-publication-inputs.mjs";
 
-// Qualification preflight and source admission share the same committed-version policy.
 export function validatePublicationVersionSelection(version, selection) {
   const parsed = parseReleaseVersion(version);
   if (!parsed) {
@@ -84,7 +83,6 @@ const coverageInputs = {
   allow_unreleased_changelog: "allowUnreleasedChangelog",
 };
 
-// This marker belongs to the top-level workflow env, not artifact-controlled data.
 export function publicationSourceContract(workflowSource) {
   if (typeof workflowSource !== "string" || Buffer.byteLength(workflowSource) > 1024 * 1024) {
     throw new Error("missing or oversized source-admission workflow contract");
@@ -236,7 +234,6 @@ function validatePublicationSourceFact(value, expected = {}) {
     "run_release_soak",
     "coverage_policy",
   ];
-  // Pre-cutover evidence can bind these empty legacy fields into its digest.
   object(
     value.coverage,
     [...coverageKeys, "known_flaky_jobs_json", "telegram_waiver"],
@@ -493,7 +490,6 @@ function observationTime(value) {
   return time;
 }
 
-// These exact canonical bytes are uploaded once; their digest is not the ZIP digest.
 export function publicationObservationJson(value) {
   return `${JSON.stringify(canonicalizeJsonValue(value))}\n`;
 }
@@ -520,7 +516,6 @@ function observationNames(rows, label, maximum = 1024) {
 }
 
 function validateObservationPlan(plan, registry, required, observations) {
-  // Retained v1 artifacts keep their original boolean-only, digest-bound shape.
   const publicationGroups =
     registry === "clawhub" &&
     (Object.hasOwn(plan, "pendingPublication") || Object.hasOwn(plan, "failedPublication"))
@@ -606,8 +601,6 @@ function validateObservationPlan(plan, registry, required, observations) {
   }
 }
 
-// The worker and retained-receipt reader use the same state-to-authority decision.
-// Package membership/version is the authenticated A projection, not caller input.
 export function publicationPendingAuthority(source, registry, row) {
   const selected = source.projection?.packages.find(
     (entry) =>
@@ -1040,9 +1033,7 @@ let invokedAsMain = false;
 if (process.argv[1]) {
   try {
     invokedAsMain = import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
-  } catch {
-    // Inline and stdin importers need not have a filesystem entrypoint.
-  }
+  } catch {}
 }
 if (invokedAsMain) {
   try {

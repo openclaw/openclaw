@@ -1,4 +1,3 @@
-// Uses the same long-history fixture as transcript-broadcast-measure.ts.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -154,7 +153,6 @@ try {
       console.log(JSON.stringify(sample));
     }
   }
-  // Observe natural/idle collection separately; no forced collection contaminates the tasks.
   await delay(3000);
   writeFileSync(
     path.join(output, "result.json"),

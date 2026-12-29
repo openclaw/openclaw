@@ -20,8 +20,6 @@ export async function createTarArchive(
   const tarBin = process.platform !== "win32" ? "/usr/bin/tar" : "tar";
   const timeoutMs = 60_000;
 
-  // chdir binds the worker to one directory object. Verifying that bound cwd
-  // before spawning tar prevents a later path replacement from changing input.
   const result = await runCommandBuffered(
     [
       process.execPath,

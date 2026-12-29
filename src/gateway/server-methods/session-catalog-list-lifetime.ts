@@ -32,7 +32,6 @@ type CatalogSubscriber = {
   remove: () => void;
 };
 
-// Native work still owns its admitted resources after delivery expires.
 class CatalogListWork {
   private pending = 0;
   private nativePending = 0;
@@ -68,8 +67,6 @@ class CatalogListWork {
   }
 }
 
-// Keep raw completion reactions outside the provider frame so a hung promise
-// cannot retain its request captures after the delivery callback is detached.
 function trackCatalogCompletion(
   completion: Promise<void>,
   work: CatalogListWork,
@@ -81,7 +78,6 @@ function trackCatalogCompletion(
   let delivery: { signal: AbortSignal; settled: () => void } | undefined = { signal, settled };
   const close = () => {
     const current = delivery;
-    // Abort reasons can retain request frames through Error stacks.
     delivery = undefined;
     current?.signal.removeEventListener("abort", close);
     current?.settled();
@@ -120,7 +116,6 @@ function createProviderCallbacks(
   };
 }
 
-/** The aggregate response can finish before the native host publications it owns. */
 export class SessionCatalogListLifetime {
   private readonly controller = new AbortController();
   private readonly subscribers = new Map<string, CatalogSubscriber>();
@@ -133,7 +128,6 @@ export class SessionCatalogListLifetime {
   private readonly sourceSignal: AbortSignal;
 
   constructor(signals: readonly AbortSignal[]) {
-    // This bounds delivery captures, not custody of native work that ignores abort.
     this.deadline = setTimeout(
       () => this.retire(new Error("Session catalog list expired")),
       SESSION_CATALOG_LIST_LIFETIME_MS,
@@ -197,7 +191,6 @@ export class SessionCatalogListLifetime {
         subscriber.remove();
         continue;
       }
-      // Retain one frame per selected catalog/observed host, independent of update churn.
       for (const host of catalog.hosts) {
         subscriber.queued.set(JSON.stringify([catalog.id, host.hostId]), {
           catalog: { ...catalog, hosts: [host] },
@@ -249,7 +242,6 @@ export class SessionCatalogListLifetime {
     } catch {
       subscriber.queued.clear();
       subscriber.preparing = false;
-      // Retirement intentionally ends delivery; an active subscriber needs a visible failure.
       if (this.currentSubscriber(subscriber)) {
         catalogLog.warn("Session catalog progress update failed; refresh the catalog to retry.");
       }
@@ -321,8 +313,6 @@ export class SessionCatalogListLifetime {
 
   finishListing(): void {
     this.listing = false;
-    // Node retains composites with listeners. Native producers receive the
-    // source signal directly so response cleanup does not cancel their work.
     this.removeAbortListener?.();
     this.removeAbortListener = undefined;
     this.releaseUnusedPublishers();
@@ -330,7 +320,6 @@ export class SessionCatalogListLifetime {
   }
 
   private releaseUnusedPublishers(): void {
-    // Active lists can gain followers; settled lists cannot. Retirement clears every capture.
     if (!this.controller.signal.aborted && (this.listing || this.subscribers.size > 0)) {
       return;
     }
@@ -348,7 +337,6 @@ export class SessionCatalogListLifetime {
 
   retire(reason?: unknown): void {
     clearTimeout(this.deadline);
-    // Clear captured clients and snapshots immediately, even when a producer ignores abort.
     this.controller.abort(reason);
     for (const subscriber of this.subscribers.values()) {
       subscriber.remove();

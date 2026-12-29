@@ -272,9 +272,6 @@ describe("channel-health-monitor", () => {
   });
 
   it("restarts a running channel with a live socket but dead ingress", async () => {
-    // A restart is the only way to re-prove ingress, so recovery from a transient
-    // queue-open failure must stay automatic. Without the ingress dimension this
-    // account evaluated as healthy and was never touched at all.
     const manager = createAccountManager("slack", {
       running: true,
       connected: true,
@@ -328,7 +325,6 @@ describe("channel-health-monitor", () => {
     const monitor = await startAndRunCheck(manager);
     expectRecovery(manager, "discord");
     markRestartPending(account);
-    // Exact virtual wakes permit one restart every three checks, even across retry changes.
     for (let check = 1; check <= 12; check++) {
       account.reconnectAttempts = check === 2 ? 2 : 0;
       await advanceHealthCheck();
@@ -352,14 +348,11 @@ describe("channel-health-monitor", () => {
 
     const monitor = await startAndRunCheck(manager);
     expect(manager.startChannel).not.toHaveBeenCalled();
-    // Deferring must not burn the attempt ladder the supervisor is still walking.
     expect(manager.resetRestartAttempts).not.toHaveBeenCalled();
 
     await advanceHealthCheck();
     expect(manager.startChannel).not.toHaveBeenCalled();
 
-    // Once the supervisor gives up it no longer owns recovery, so the monitor
-    // becomes the account's last restart owner again.
     autoRestartScheduled = false;
     await advanceHealthCheck();
     expect(manager.startChannel).toHaveBeenCalledWith("whatsapp", "default", {

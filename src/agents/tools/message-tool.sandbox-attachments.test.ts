@@ -88,7 +88,6 @@ async function createBridge(stateDir: string, mirrored: boolean, contents: strin
         sandbox: {
           ...sandbox,
           backend: {
-            // Only emulate metadata lookup; retain the pinned host-file read.
             runShellCommand: async () => ({
               stdout: Buffer.from("/sandbox/chart.txt\n"),
               stderr: Buffer.alloc(0),

@@ -1,4 +1,3 @@
-// Canonical outbound settlement returns cleanup facts only after custody commits.
 import { settleCronDeliveryInDatabase } from "../../cron/store/run-receipt-delivery.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { transitionOwnedDeliveryQueueEntryInDatabase } from "../delivery-queue-sqlite-claim.kernel.js";
@@ -20,7 +19,6 @@ import type {
 import type { QueuedDelivery } from "./delivery-queue-types.js";
 import { preparedOutboundPayloads } from "./prepared-batch.js";
 
-/** Retires an unsent live claim while its adapter preparation still owns resources. */
 export function retireUnsentDeliveryInDatabase(
   database: OpenClawStateDatabase,
   params: {
@@ -49,11 +47,8 @@ export function retireUnsentDeliveryInDatabase(
       ) {
         return;
       }
-      // The claim and absence of send evidence are checked in the same transaction
-      // that retires custody. A stale snapshot must not erase a dispatched attempt.
       // SAFETY: This namespace's pending rows contain the prepared outbound batch.
       const entry = current as QueuedDelivery;
-      // Completion-bearing rows need resumable projection through failure staging.
       if (terminalOutcome === "failed" && entry.deliveryCompletion) {
         return;
       }
@@ -83,8 +78,6 @@ export function retireUnsentDeliveryInDatabase(
           )
         : undefined;
       if (terminalOutcome !== "failed") {
-        // Cancellation removes custody without recording a successful receipt,
-        // including for stable intents with completion retention.
         deleteDeliveryQueueEntryInDatabase(database, queueName, entry.id);
       }
       retired = { spoolPaths: artifacts, retention };
@@ -101,13 +94,8 @@ export function ackDeliveryInDatabase(
 ): { spoolPaths: string[]; cronStoreKey?: string } {
   const stateDir = requestedStateDir;
   const queueName = resolveOutboundDeliveryQueueNameInDatabase(database, id);
-  // Read the media references before the row goes, then unlink only after the
-  // delete commits. A crash in between leaves an orphan for the retention sweep;
-  // unlinking first could strip media from a row that still has to replay.
   let spoolPaths: string[] = [];
   let cronStoreKey: string | undefined;
-  // A claimless caller has no owner to assert, so an unclaimed row settles and an
-  // already-missing row is a no-op; either way it must never touch a live claim.
   const hasExpectedClaim = Boolean(options && "expectedPlatformSendAttemptId" in options);
   const settled = transitionOwnedDeliveryQueueEntryInDatabase(
     database,
@@ -172,7 +160,6 @@ export function ackDeliveryInDatabase(
   return { spoolPaths, cronStoreKey };
 }
 
-/** Conditionally dead-letter a freshly re-read pending entry without a claimed state. */
 export function failPendingDeliveryInDatabase(
   database: OpenClawStateDatabase,
   params: {
@@ -185,7 +172,6 @@ export function failPendingDeliveryInDatabase(
 ): FailPendingDeliveryResult {
   const queueName = outboundDeliveryQueueName(params.entry);
   const terminal = { queueName, id: params.id, entry: params.entry };
-  // An unmatched claim must remain a no-op; standalone calls validate before opening state.
   const prepared =
     params.expectedPlatformSendAttemptId === undefined
       ? (preparedTerminal ?? prepareDeliveryQueueTerminalEntry(terminal))

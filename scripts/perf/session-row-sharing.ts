@@ -1,24 +1,3 @@
-// Sidebar fact-sharing owner benchmark (synthetic rows; no Gateway or persisted state).
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-row-sharing.ts \
-//   --rows 2000 --churn 1 --iterations 400 --mode timing
-// Optional --baseline <module> compares an entrypoint from the baseline revision in
-// the same process, alternating arm order; otherwise run on each revision. Baseline
-// snapshots must import the SAME row identity/serializer dependencies as the candidate;
-// rewrite only the sharing owner module import when materializing historical sources.
-// Run five AB/BA passes on baseline/candidate. Use --churn many for 25% changed rows,
-// --mode allocation for a separate collected-allocation pass, or --mode parity for
-// deterministic response bytes across row modes, reorder/remove/add and conditional reads.
-// A warm row's identity is retained; changed rows are replaced each operation, as at
-// publication. Timing includes row-vector replacement and packing/serialization. Allocation
-// uses Node 26 V8 total_allocated_bytes, including collected objects. CPU uses the main
-// thread; host load is reported. Byte parity is mandatory; judge paired CPU/allocation
-// deltas against matched A/A controls before attributing an adverse result.
-// --warmup 1000 --iterations 5000 extends short, noisy small-page passes.
-// --churn <0..rows> selects an exact replacement count. --request full (default),
-// delta, unchanged or mixed selects the response. Mixed cycles two unknown-base full
-// reads, one delta and one unchanged read: a sensitivity case, not an observed day mix.
-// Conditional reads include full packing for publication accounting before the reply.
-// Discard the entire paired pass if either arm reports measurementValid: false.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { loadavg } from "node:os";
@@ -134,7 +113,6 @@ function request(
   if (responseKind !== "unchanged") {
     churn(shape, replacements);
   }
-  // list() prepares the full response before cache admission, even for a delta reply.
   const full = share(rows);
   if (before) {
     return share(rows, `${SESSION_ROWS_DELTA_PREFIX}${before.revision}`, [before]);
@@ -165,7 +143,6 @@ for (let pass = 0; pass < (values.mode === "parity" ? 1 : passes); pass++) {
       let responses = 0;
       let bytes = 0;
       const record = (response: ReturnType<typeof shareSidebarSessionRows>) => {
-        // Revision tokens are intentionally random; their equality/delta behavior is checked below.
         const encoded = JSON.stringify({
           ...response,
           rowsRevision: "revision",
@@ -213,14 +190,11 @@ for (let pass = 0; pass < (values.mode === "parity" ? 1 : passes); pass++) {
           if (index % 5 === 0) {
             const duplicated = [rows[0]!, ...rows, rows[0]!];
             record(share(duplicated));
-            // Repacking an alias must not change a previously retained wire response.
             record(full);
           }
         }
       }
       const originalResponses = responses;
-      // Keep the original differential intact, then vary replacement rates and response
-      // kinds independently: telemetry does not expose the production joint distribution.
       for (const mode of [undefined, "compact", "sidebar", "dashboard"] as const) {
         rows = Array.from({ length: count }, (_, index) => fixture(index, mode));
         for (const replacements of [0, 1, Math.max(1, Math.floor(count / 4)), count]) {

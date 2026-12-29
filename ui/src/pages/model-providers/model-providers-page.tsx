@@ -3,8 +3,9 @@ import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profi
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import type { ModelSetupFirstRunState } from "../model-setup/model-setup-owner.ts";
 import { modelCatalogRef } from "./data.ts";
-import { buildLoginProviders } from "./login-providers.ts";
+import { buildLoginProviders, findFreeStart } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
 import type { ModelProvidersRouteData } from "./route.ts";
@@ -13,14 +14,12 @@ import {
   renderModelProvidersPageShell as ModelProvidersPageShell,
 } from "./view.tsx";
 
-// The route loader starts this import with first-run data, so detected models arrive with the page.
 const FirstRunModelSetup = lazy(() => import("../model-setup/model-setup-page.tsx"), {
   export: "FirstRunModelSetup",
 });
 
 export function ModelProvidersContent(props: {
   controller: ModelProvidersOwner;
-  /** First-run setup adds detected models, activation recovery and the onboarding handoff. */
   firstRun?: boolean;
 }) {
   const current = createMemo(() => props.controller.viewProps());
@@ -58,20 +57,22 @@ export function ModelProvidersContent(props: {
       configuredProviders={configuredProviders()}
     />
   );
-  // First-run setup owns local discovery, so its activations keep their recovery receipt.
   const [firstRunDiscovery, setFirstRunDiscovery] = createSignal(false);
-  // First-run state: an unresolved activation may still commit, so no catalog attempt may
-  // replace it; detection finishing after the catalog paints sends its results below.
-  const [firstRunState, setFirstRunState] = createSignal({ unresolved: false, detected: false });
-  const resultsBelow = createMemo<boolean | undefined>((placed) => {
-    if (placed !== undefined) {
-      return placed;
-    }
-    const view = current().props;
-    return showProviderDetails() && !view.loading ? !firstRunState().detected : undefined;
+  const [firstRunState, setFirstRunState] = createSignal<ModelSetupFirstRunState>({
+    unresolved: false,
+    detected: false,
+    candidates: [],
   });
-  const firstRunSetup = (
-    <Show when={props.firstRun}>
+  const firstRunSetup = (findingAi: () => boolean) => {
+    const resultsBelow = createMemo<boolean | undefined>((placed) => {
+      if (placed !== undefined) {
+        return placed;
+      }
+      return showProviderDetails() && !current().props.loading && !findingAi()
+        ? !firstRunState().detected
+        : undefined;
+    });
+    return (
       <Loading>
         <FirstRunModelSetup
           discoveryOpen={firstRunDiscovery()}
@@ -85,10 +86,8 @@ export function ModelProvidersContent(props: {
           }}
         />
       </Loading>
-    </Show>
-  );
-  // Installed agents report their own listing failures on their rows; an error naming only them
-  // repeats that. A failing provider without a card isn't set up, so it stays quiet too.
+    );
+  };
   const agentFailuresOnly = createMemo(() => {
     const failures = current().cards.filter((card) => card.catalogStatus === "unavailable");
     return (
@@ -96,18 +95,26 @@ export function ModelProvidersContent(props: {
       failures.every((card) => props.controller.installedAgents.owns(card.id))
     );
   });
-  // The catalog and provider rows show the same ways to connect. Typing doesn't change them.
   const catalogProviders = createMemo(() =>
     buildLoginProviders({
       authStatus: props.controller.mutations.authStatus(),
       allowQuickApiKey: true,
     }),
   );
+  const freeStart = createMemo(() => {
+    const choice = findFreeStart(props.controller.mutations.authStatus());
+    return choice && { id: choice.authProvider, label: choice.groupLabel ?? choice.label, choice };
+  });
+  // An installed tool without a sign-in, a refused sign-in or a utility model cannot answer.
+  const aiFound = () =>
+    firstRunState().candidates.some(
+      ({ credentials, modelTarget }) => credentials !== false && modelTarget !== "utility",
+    );
+  const canConnect = () =>
+    current().props.canMutate && !props.controller.login.busy && !firstRunState().unresolved;
   const connectableProviders = createMemo(
     () => new Set(catalogProviders().flatMap((group) => group.authProviders)),
   );
-  // Sign-in sets the agent's own model and leaves the global default alone, so the default row
-  // names the model this agent really uses when the two differ.
   const agentModel = createMemo(() => {
     const view = current().props;
     const model = view.agentModelRef ? splitTrailingAuthProfile(view.agentModelRef).model : "";
@@ -131,7 +138,7 @@ export function ModelProvidersContent(props: {
           logoutSaving={props.controller.logoutSaving()}
           providerDetailsReady={showProviderDetails()}
           accountRecovery={<Recovery />}
-          firstRunSetup={firstRunSetup}
+          firstRunSetup={props.firstRun ? firstRunSetup : undefined}
           firstRunUnresolved={firstRunState().unresolved}
           installedAgents={current().installedAgentsAvailable ? installedAgents : undefined}
           modelPull={modelPull}
@@ -145,18 +152,22 @@ export function ModelProvidersContent(props: {
               providers.has(card.id) || card.credentialProviderIds.some((id) => providers.has(id))
             );
           }}
-          onCatalogConnect={(providerId) => {
+          onCatalogConnect={(providerId, trigger) => {
             const { login } = props.controller;
             const group = catalogProviders().find((entry) => entry.id === providerId);
-            // A provider with one way in starts it; the rest open its method step.
-            if (
-              group &&
-              current().props.canMutate &&
-              !login.busy &&
-              !firstRunState().unresolved &&
-              !login.enter(group)
-            ) {
-              void login.open(group.authProviders, { select: group.id });
+            if (group && canConnect()) {
+              login.setReturnFocusTarget(trigger);
+              if (!login.enter(group)) {
+                void login.open(group.authProviders, { select: group.id, returnTarget: trigger });
+              }
+            }
+          }}
+          freeProvider={freeStart()}
+          aiAlreadyFound={props.firstRun && !firstRunState().detected ? undefined : aiFound()}
+          onStartFree={() => {
+            const free = freeStart();
+            if (free && canConnect()) {
+              props.controller.login.startChoice(free.choice, true);
             }
           }}
           onDiscover={() =>
@@ -182,7 +193,7 @@ export function ModelProvidersContent(props: {
   );
 }
 
-export type ModelProvidersPageProps = {
+type ModelProvidersPageProps = {
   routeData?: ModelProvidersRouteData;
   loaderPending?: boolean;
 };
@@ -194,7 +205,6 @@ function SettingsModelProviders(props: ModelProvidersPageProps) {
 
 function FirstRunModelProviders(props: ModelProvidersPageProps) {
   const context: ApplicationContext = useApplication();
-  // First run sets up the agent the app uses, so that is the agent this Models page edits.
   const firstRunContext: ApplicationContext = Object.create(context, {
     settingsAgentSelection: { value: context.agentSelection },
   });
@@ -202,9 +212,14 @@ function FirstRunModelProviders(props: ModelProvidersPageProps) {
   return <ModelProvidersContent controller={controller} firstRun />;
 }
 
-export function ModelProvidersPageBody(props: ModelProvidersPageProps) {
-  // Each mode keeps one selection owner for its mount; changing mode remounts the page body.
-  const firstRun = createMemo(() => props.routeData?.firstRun === true);
+function ModelProvidersPageBody(props: ModelProvidersPageProps) {
+  // Until the loader answers, the URL decides. Starting as plain Settings would replace the page,
+  // and drop what the person already chose, once the data arrives.
+  const firstRun = createMemo(
+    () =>
+      props.routeData?.firstRun ??
+      ["1", "explicit"].includes(new URLSearchParams(window.location.search).get("firstRun") ?? ""),
+  );
   return (
     <Show when={firstRun()} fallback={<SettingsModelProviders {...props} />}>
       <FirstRunModelProviders {...props} />

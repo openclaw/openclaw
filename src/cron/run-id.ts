@@ -6,7 +6,6 @@ export const DIRECT_CRON_DELIVERY_COMPLETION_RETENTION = {
   maxEntries: 2_000,
 } as const satisfies DeliveryQueueCompletionRetention;
 
-/** Builds the stable diagnostic/session execution id for a single cron run. */
 export function createCronExecutionId(jobId: string, startedAt: number): string {
   return `cron:${jobId}:${startedAt}`;
 }

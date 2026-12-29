@@ -18,7 +18,6 @@ const resultSchema = z.strictObject({
   configPaths: z.array(z.string()).max(4096),
 });
 
-/** Called by the existing post-ready sentinel owner before Gateway-owned completion. */
 export async function commitRestartPluginCohort(
   runId: string,
   params: {

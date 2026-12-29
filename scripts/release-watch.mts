@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Read-only publication watcher for any OpenClaw Release Publish parent run.
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { watchPublication } from "./lib/release-publication-watch.mts";

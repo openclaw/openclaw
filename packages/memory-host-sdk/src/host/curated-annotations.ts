@@ -1,4 +1,3 @@
-// Pure curated-memory annotation parsing shared by runtime and doctor paths.
 export const INVALID_PROJECT_ANNOTATION_KEY = "!invalid-project-annotation";
 
 function* scanMemoryAnnotations(text: string, marker: RegExp, lineScoped = false) {
@@ -7,8 +6,6 @@ function* scanMemoryAnnotations(text: string, marker: RegExp, lineScoped = false
   const lineBreak = /[\r\n]/gu;
   for (let match = marker.exec(text); match; match = marker.exec(text)) {
     const valueStart = marker.lastIndex;
-    // Failed carriers can contain later openers. Reuse forward-only delimiter
-    // positions so those openers never rescan the same unterminated suffix.
     if (closing < valueStart) {
       closing = text.indexOf("-->", valueStart);
       if (closing < 0) {
@@ -37,7 +34,6 @@ function* scanMemoryAnnotations(text: string, marker: RegExp, lineScoped = false
 export function stripMemoryAnnotationCarriers(text: string): string {
   const parts: string[] = [];
   let cursor = 0;
-  // Only the body is line-scoped; preserve the existing whitespace-prefix grammar.
   for (const annotation of scanMemoryAnnotations(
     text,
     /<!--\s*(trigger|importance|project)\s*:/giu,
@@ -76,9 +72,6 @@ export function normalizeProjectAnnotationKey(value: string): string | null {
   if (separator < 1) {
     return trimmed;
   }
-  // Preserve remote path case so case-sensitive hosts fail closed. Providers
-  // with case-insensitive slugs may miss boosts/digests across casing variants,
-  // but folding paths could cross-inject memory between distinct repositories.
   return `${trimmed.slice(0, separator).toLowerCase()}${trimmed.slice(separator)}`;
 }
 
@@ -88,8 +81,6 @@ export function extractProjectKeysFromCuratedEntry(text: string): CuratedProject
   let parsedCount = 0;
   let rawCount = 0;
   let validCount = 0;
-  // Projects are scanned independently: a project marker inside another
-  // annotation still scopes the entry, and nested project markers stay invalid.
   for (const annotation of scanMemoryAnnotations(text, /<!--\s*(project)\s*:/giu)) {
     parsedCount += 1;
     for (const rawKey of annotation.value.split(";")) {
@@ -122,8 +113,6 @@ export function extractCuratedEntryRecallMetadata(params: {
     ? extractProjectKeysFromCuratedEntry(params.sourceLines.join("\n"))
     : { annotated: false, valid: true, keys: [] };
   for (const line of params.curatedRoot ? params.sourceLines : []) {
-    // The original suffix may span intervening text or ordinary comments.
-    // Its only additional constraint is a closing marker at the end of the line.
     if (!line.trimEnd().endsWith("-->")) {
       continue;
     }
@@ -145,11 +134,9 @@ export function extractCuratedEntryRecallMetadata(params: {
       }
     }
   }
-  // Missing annotations retain neutral ranking and never become trigger candidates.
   return {
     importance,
     triggers: phrases.size > 0 ? [...phrases].join("; ") : null,
-    // Invalid project metadata must not turn a scoped entry into global memory.
     projectKey:
       projectAnnotations.annotated && !projectAnnotations.valid
         ? INVALID_PROJECT_ANNOTATION_KEY

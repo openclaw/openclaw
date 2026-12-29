@@ -29,8 +29,6 @@ async function resolveApiKeyFromProfiles(params: {
     if (cred?.type !== "api_key") {
       continue;
     }
-    // Profile order already reflects config preference and store defaults; use
-    // the first resolvable API-key profile to match interactive auth behavior.
     const resolved = await resolveApiKeyForProfile({
       cfg: params.cfg,
       store,
@@ -84,8 +82,6 @@ export async function resolveNonInteractiveApiKey(params: {
       }
       return returnOperatorKey(explicitEnvKey, "env", explicitEnvVar);
     }
-    // A literal flag value cannot be converted into a durable secret reference;
-    // require an env var so the stored config can reference a stable name.
     return reject(
       [
         `${params.flagName} cannot be used with --secret-input-mode ref unless ${params.envVar} is set in env.`,
@@ -113,7 +109,6 @@ export async function resolveNonInteractiveApiKey(params: {
   };
   if (resolvedEnv.key) {
     if (useSecretRefMode && !resolvedEnv.envVarName) {
-      // Ref mode needs a concrete env var name for the stored reference.
       return reject(
         [
           `--secret-input-mode ref requires an explicit environment variable for provider "${params.provider}".`,
@@ -124,8 +119,6 @@ export async function resolveNonInteractiveApiKey(params: {
     return returnOperatorKey(resolvedEnv.key, "env", resolvedEnv.envVarName);
   }
 
-  // Stored profiles are pre-existing state: doctor diagnoses them, while a new
-  // flag or env value must remain able to replace them during onboarding.
   if (params.allowProfile ?? true) {
     const profileKey = await resolveApiKeyFromProfiles({
       provider: params.provider,

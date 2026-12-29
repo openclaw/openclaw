@@ -53,7 +53,6 @@ it("releases completed reload preludes while disposed instance signals remain re
   for (let generation = 0; generation < 20; generation++) {
     retired.push(await retire());
   }
-  // Inspect before error matchers render the lazy abort stack and hide the retained callback.
   await expectLiveObjects(reloadRegistries, 0);
   for (const instance of retired) {
     expect(instance.owner?.registry).toBeUndefined();
@@ -253,7 +252,6 @@ it.each(["sync", "promise", "thenable"] as const)(
         if (kind === "promise") {
           return pending;
         }
-        // The custom then getter and receiver must be consumed only once.
         const thenable: PromiseLike<typeof payload> = {
           // oxlint-disable-next-line unicorn/no-thenable -- Exercise exactly-once foreign thenable assimilation.
           get then() {
@@ -352,7 +350,6 @@ it("releases the adopted registry only after consumer and module cleanup settle"
     finish.resolve();
     expect((await disposal).errors).toEqual([]);
     expect(instance.owner?.registry).toBeUndefined();
-    // Removing the value association would turn stale cleanup into an unowned call.
     expect(getPluginValueInstance(value)).toBe(instance);
     expect(() => runPluginCleanup(value, value.execute)).toThrow("retiring");
     expect(() => call()).toThrow(PluginInstanceUnavailableError);

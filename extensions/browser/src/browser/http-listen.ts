@@ -16,11 +16,8 @@ export function listenBrowserHttpServer(
       server.off("error", onError);
       resolve(server);
     };
-    // Install both terminal listeners before listen so Express cannot settle
-    // its callback with a bind error before this startup Promise rejects.
     server.once("error", onError);
     server.once("listening", onListening);
-    // A cached bridge must not keep the turn that prepared it alive through its TCP handle.
     runInDetachedAsyncContext(() => server.listen(port, host));
   });
 }

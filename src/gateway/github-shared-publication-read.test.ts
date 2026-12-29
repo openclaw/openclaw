@@ -548,7 +548,6 @@ describe("shared worktree receipt observation", () => {
         });
       }
       const database = openOpenClawStateDatabase();
-      // v2026.9.1 persisted these receipt fields without any lifecycle companion.
       if (missing === "table") {
         database.db.exec("DROP TABLE github_publication_session_lifecycles");
       } else {
@@ -570,7 +569,6 @@ describe("shared worktree receipt observation", () => {
           status,
         });
         expect(await fs.readFile(databasePath)).toEqual(bytes);
-        // Live readers may create WAL/SHM; historical rows and other artifacts stay unchanged.
         expect(
           (await fs.readdir(path.dirname(databasePath))).filter(
             (name) =>

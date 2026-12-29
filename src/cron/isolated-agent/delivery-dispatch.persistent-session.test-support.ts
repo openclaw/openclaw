@@ -3,7 +3,6 @@ import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { dispatchCronDelivery } from "./delivery-dispatch.js";
 import { makeBaseParams, makeResolvedDelivery } from "./delivery-dispatch.test-fixtures.js";
 
-/** Reuses the delivery suite's isolated transport and transcript assertions. */
 export function registerPersistentSessionDeliveryTests({
   commitBackgroundResultToSessionMock,
   deliverOutboundPayloads,
@@ -38,7 +37,7 @@ export function registerPersistentSessionDeliveryTests({
       expect(commitBackgroundResultToSessionMock).toHaveBeenCalledWith(
         expect.objectContaining({
           sessionKey: params.agentSessionKey,
-          text: "[Test Job]\nThe release approval is ready.",
+          text: "The release approval is ready.",
           displayOnly: true,
         }),
       );
@@ -74,7 +73,6 @@ export function registerPersistentSessionDeliveryTests({
       name: "different destination thread",
       executionKey: "agent:main:telegram:group:-100123:topic:42",
       destinationThread: "43",
-      // Outbound records another conversation; the run itself commits nothing there.
       commits: 0,
     },
   ])(
@@ -115,7 +113,7 @@ export function registerPersistentSessionDeliveryTests({
         channel: "telegram",
         to: "-100123",
         threadId: destinationThread,
-        payloads: [{ text: "[Test Job]\nPersistent session report" }],
+        payloads: [{ text: "Persistent session report" }],
       });
       expect(outboundSend.mock.calls[0]?.[0]).toMatchObject({ transcriptRoute: sessionRoute });
       expect(commitBackgroundResultToSessionMock).toHaveBeenCalledTimes(commits);
@@ -123,7 +121,7 @@ export function registerPersistentSessionDeliveryTests({
         expect(commitBackgroundResultToSessionMock).toHaveBeenCalledWith(
           expect.objectContaining({
             sessionKey: destinationKey,
-            text: "[Test Job]\nPersistent session report",
+            text: "Persistent session report",
             displayOnly: true,
           }),
         );

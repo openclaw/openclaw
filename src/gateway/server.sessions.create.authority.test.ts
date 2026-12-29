@@ -322,7 +322,6 @@ test("sessions.create gives an initial turn in an existing session chat.send's r
       { client: guestClient, context },
     );
 
-  // An invited member whose role requires a sandbox gets chat.send's refusal, not a host run.
   expect(await adopt(hostKey, "run on the host")).toMatchObject({
     ok: true,
     payload: {

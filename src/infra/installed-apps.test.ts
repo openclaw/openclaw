@@ -45,7 +45,7 @@ async function makeFixtureRoot() {
   redirectedRoots.set("/Applications", applications);
   redirectedRoots.set(path.join(os.homedir(), "Applications"), userApplications);
   redirectedRoots.set("/System/Applications", systemApplications);
-  return { root, applications, userApplications, systemApplications };
+  return { applications, userApplications, systemApplications };
 }
 
 async function createApp(root: string, name: string, plist?: string): Promise<string> {

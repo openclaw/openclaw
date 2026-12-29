@@ -3,7 +3,6 @@ import { pathToFileURL } from "node:url";
 import { convertPathToPattern } from "tinyglobby";
 import { writeFixture } from "./vitest-worker-artifacts.test-support.js";
 
-/** Exercise the real declaration bridge and cache without rebuilding unrelated workers. */
 export function workerTransformProbe(directory: string, layout: "single" | "projects") {
   const root = process.cwd();
   const value = writeFixture(directory, "value.ts", 'export const value: string = "first";');

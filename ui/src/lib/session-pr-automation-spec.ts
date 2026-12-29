@@ -24,7 +24,6 @@ const ACTION_NAMES: Record<CiAutomationOption, string> = {
   autoArchive: "Auto-archive on merge or close",
 };
 
-/** PR work survives conversation resets; only archive targets a specific incarnation. */
 export function ciAutomationDeclarationKey(
   target: CiAutomationTarget,
   option: CiAutomationOption,
@@ -111,7 +110,6 @@ export function ciAutomationJobSpec(target: CiAutomationTarget, option: CiAutoma
   } satisfies CronAddParams;
 }
 
-/** Enabled state and editable prose never determine which checkbox owns a job. */
 export function ciAutomationJobMatches(
   job: Pick<
     CronJob,

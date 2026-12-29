@@ -10,7 +10,6 @@ import {
 import type { AgentRunContext } from "./agent-run-registry.types.js";
 
 export function getAgentEventState(): AgentEventState {
-  // Lifecycle owners can register before an importing runtime chunk finishes initialization.
   return resolveGlobalSingleton<AgentEventState>(Symbol.for("openclaw.agentEvents.state"), () => ({
     runs: new Map(),
     listeners: { registrations: [] },
@@ -20,7 +19,6 @@ export function getAgentEventState(): AgentEventState {
   }));
 }
 
-/** Subscribes the plugin bridge to private tool attempt and review events. */
 export function onAgentExecAuditEvent(listener: (evt: AgentEventPayload) => void) {
   return registerListener(getAgentEventState().auditListeners.exec, listener);
 }

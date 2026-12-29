@@ -107,6 +107,36 @@ async function mountParent() {
   return { harness, sidebar, data, publishChildChanged, expand, retry };
 }
 
+it("switches an expanded parent between shared and placement-specific child reads", async () => {
+  const { harness, sidebar, expand } = await mountParent();
+  const moved = {
+    key: "agent:main:moved",
+    kind: "direct" as const,
+    sidebarParentKey: parentKey,
+    label: "Moved child",
+  };
+  harness.list
+    .mockResolvedValueOnce(result([child]))
+    .mockResolvedValueOnce(result([child, moved]))
+    .mockResolvedValue(result([child]));
+  expand();
+  await waitForFast(() => expect(rowElement(sidebar, childKey)).not.toBeNull());
+  harness.publishList({
+    result: result([{ ...parentRow, sidebarMoves: { added: [moved.key], removed: [] } }]),
+  });
+  await waitForFast(() =>
+    expect(rowElement(sidebar, moved.key)?.textContent).toContain(moved.label),
+  );
+  harness.publishList({ result: result([parentRow]) });
+  await waitForFast(() => expect(harness.list).toHaveBeenCalledTimes(3));
+  await waitForFast(() => expect(rowElement(sidebar, moved.key)).toBeNull());
+  expect(harness.list.mock.calls.map(([options]) => options?.sidebarChildren)).toEqual([
+    undefined,
+    true,
+    undefined,
+  ]);
+});
+
 it("hydrates a connection replacement while an old child page is pending", async () => {
   const children = Array.from({ length: 101 }, (_, index) => ({
     ...child,
@@ -146,7 +176,6 @@ it("hydrates a connection replacement while an old child page is pending", async
       () => result([replacement]),
     );
     harness.publish({ client: createTestGatewayClient(newRequest) });
-    // Wait for the replacement parent, not the old toggle awaiting retirement.
     await waitForFast(() =>
       expect(sidebar.querySelector(`[data-session-key="${parentKey}"]`)?.textContent).toContain(
         "Replacement parent",
@@ -205,7 +234,6 @@ it("keeps a selected child query across unrelated publications", async () => {
   expandCollapsed(sidebar);
   await waitForFast(() => expect(sidebar.textContent).toContain("Original child"));
   expect(childList).toHaveBeenCalledTimes(1);
-  // The newer child list already covers the initial selected descriptor.
   await vi.advanceTimersByTimeAsync(5_000);
   expect(childList).toHaveBeenCalledTimes(1);
   await settleLitElement(sidebar);
@@ -220,7 +248,6 @@ it("keeps a selected child query across unrelated publications", async () => {
   }
   expect(childList).toHaveBeenCalledTimes(1);
   expect(bootstrapRun.mock.calls.filter(([key]) => key === childScope)).toHaveLength(0);
-  // Settled observations need at most the full projection for each render.
   expect(projectSections.mock.calls.length).toBeGreaterThan(0);
   expect(projectRows.mock.calls.length).toBeLessThanOrEqual(projectSections.mock.calls.length);
   expect(rowElement(sidebar, queryChildKey)?.textContent).toContain("Original child");
@@ -456,4 +483,94 @@ it("retains a queued child refresh failure until explicit retry", async () => {
     queued.resolve(result([child]));
     await load;
   }
+});
+
+it("keeps a categorized home child current after its run stops", async () => {
+  vi.useFakeTimers();
+  const homeKey = "agent:main:main";
+  const workerKey = "agent:atlas:dashboard:worker";
+  const home = { key: homeKey, sessionId: "home-session", kind: "direct" as const };
+  const running: GatewaySessionRow = {
+    key: workerKey,
+    sessionId: "worker-session",
+    kind: "direct",
+    spawnedBy: homeKey,
+    category: "Switchboard",
+    label: "Compare print quotes",
+    status: "running",
+    hasActiveRun: true,
+    updatedAt: 1,
+  };
+  let worker = running;
+  const childList = vi.fn(async () => result([worker]));
+  const roster = await mountChildren({ ...home, childSessions: [workerKey] }, childList);
+  onTestFinished(() => disposeRoster(roster));
+  const { sidebar, harness } = roster;
+  const spinning = () =>
+    rowElement(sidebar, workerKey)?.classList.contains("session-row-host--running");
+  await waitForFast(() => expect(spinning()).toBe(true));
+  await vi.advanceTimersByTimeAsync(5_000);
+  await settleLitElement(sidebar);
+
+  worker = { ...running, status: "killed", hasActiveRun: false, updatedAt: 2 };
+  harness.publishEvent("sessions.changed", {
+    sessionKey: workerKey,
+    agentId: "atlas",
+    reason: "end",
+    spawnedBy: homeKey,
+    sessionId: worker.sessionId,
+    kind: "direct",
+    status: "killed",
+    hasActiveRun: false,
+    updatedAt: 2,
+  });
+  await vi.advanceTimersByTimeAsync(5_000);
+  await settleLitElement(sidebar);
+  expect(spinning()).toBe(false);
+});
+
+it.each([
+  ["the roster already lists", true],
+  ["its open-chat descriptor supplies", false],
+])("does not read a collapsed parent's children for a categorized chat %s", async (_, listed) => {
+  const groupedKey = "agent:main:grouped";
+  const parent = { ...parentRow, sessionId: "parent-session", childSessions: [groupedKey] };
+  const grouped: GatewaySessionRow = {
+    key: groupedKey,
+    sessionId: "grouped-session",
+    kind: "direct",
+    spawnedBy: parentKey,
+    parentSessionKey: parentKey,
+    category: "Planning",
+    label: "Grouped chat",
+    owner: { actor: { type: "human", id: "profile-owner" } },
+    updatedAt: 2,
+  };
+  const childList = vi.fn(async () => result([grouped]));
+  const roster = await mountRoster((method, params) => {
+    if (method === "sessions.subscribe") {
+      return { subscribed: true };
+    }
+    if (method === "sessions.list") {
+      return (params as { spawnedBy?: string })?.spawnedBy
+        ? childList()
+        : result(listed ? [parent, grouped] : [parent]);
+    }
+    if (method === "sessions.describe") {
+      return { session: (params as { key?: string })?.key === parentKey ? parent : grouped };
+    }
+    return {};
+  });
+  onTestFinished(() => disposeRoster(roster));
+  const { sidebar, data } = roster;
+  if (!listed) {
+    sidebar.setSessionOwnerFilter("profile-owner");
+    await settleLitElement(sidebar);
+  }
+  sidebar.activeRouteId = "chat";
+  sidebar.sessionKey = groupedKey;
+  await waitForFast(() => expect(data.childSessionRowsByParent[parentKey]).toBeDefined());
+  await settleLitElement(sidebar);
+  expect(rowElement(sidebar, groupedKey)).not.toBeNull();
+  expect(childList).not.toHaveBeenCalled();
 });

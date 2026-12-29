@@ -15,7 +15,10 @@ import {
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
 
-const suite = createControlUiE2eSuite({ name: "Chat content context copy" });
+const suite = createControlUiE2eSuite({
+  name: "Chat content context copy",
+  browserLaunchOptions: { headless: true },
+});
 const userMarkdown = "Please preserve **this formatting**.\n\nSecond paragraph.";
 const code =
   "\n  const lines = [\n" +
@@ -122,7 +125,6 @@ suite.define(() => {
         await expandedTable.waitFor({ state: "visible" });
         await page.evaluate(async (mode) => {
           await navigator.clipboard.writeText("Before modal fallback copy.");
-          // Only the modern write transport is faulted. execCommand and readText stay real.
           Object.defineProperty(navigator.clipboard, "writeText", {
             configurable: true,
             value:
@@ -247,7 +249,9 @@ suite.define(() => {
 
       const prose = assistant.getByText(selectionParagraph, { exact: true });
       await prose.scrollIntoViewIfNeeded();
-      const selectionPoint = await prose.evaluate((element) => {
+      const selectionPoint = await prose.evaluate(async (element) => {
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
         const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
         let text = walker.nextNode();
         while (text && !text.textContent?.includes("these words")) {
@@ -302,7 +306,6 @@ suite.define(() => {
         assistant.getByAltText("Copy boundary image"),
         assistant.locator("video"),
       ]) {
-        // Center read-only controls above the floating composer before forced pointer input.
         await control.evaluate((element) => element.scrollIntoView({ block: "center" }));
         await control.evaluate((element) => {
           element.addEventListener(
@@ -316,7 +319,6 @@ suite.define(() => {
             { capture: true, once: true },
           );
         });
-        // Task checkboxes are read-only. Force bypasses enabled-state waiting, not pointer input.
         await control.click({ button: "right", force: true });
         await polledAttribute(control, "data-context-menu-prevented").toBe("false");
         expect(await control.getAttribute("data-context-menu-trusted")).toBe("true");

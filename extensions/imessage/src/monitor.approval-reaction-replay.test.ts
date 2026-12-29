@@ -3,8 +3,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { IMessagePayload } from "./monitor/types.js";
 import { loadFreshIMessageReplyCacheForTest } from "./test-support/runtime.js";
 
-let closeOpenClawStateDatabaseForTest: typeof import("openclaw/plugin-sdk/plugin-state-test-runtime").closeOpenClawStateDatabaseForTest;
-
 const resolveApproval = vi.hoisted(() => vi.fn());
 
 // mock-isolation: Keep Gateway approval resolution synthetic while exercising the real durable queue.
@@ -14,16 +12,20 @@ vi.mock("openclaw/plugin-sdk/approval-gateway-runtime", () => ({
 
 vi.useRealTimers();
 
-afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
-  vi.restoreAllMocks();
-});
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    const { closeOpenClawStateDatabaseAsync, closeOpenClawStateDatabaseForTest } =
+      await import("openclaw/plugin-sdk/sqlite-runtime-testing");
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+    vi.restoreAllMocks();
+    cleanup();
+  }),
+);
 
 it("replays approvals durably", { timeout: 30_000 }, async () => {
   await loadFreshIMessageReplyCacheForTest();
   const state = await import("openclaw/plugin-sdk/plugin-state-test-runtime");
-  closeOpenClawStateDatabaseForTest = state.closeOpenClawStateDatabaseForTest;
   const { handleIMessageApprovalReaction, registerIMessageApprovalReactionTarget } =
     await import("./approval-reactions.js");
   const { createIMessageDurableIngress } = await import("./monitor/ingress.js");
@@ -33,7 +35,6 @@ it("replays approvals durably", { timeout: 30_000 }, async () => {
     accountId: "default",
     stateDir: tempDirs.make("openclaw-imessage-ingress-replay-"),
   });
-  // Hold redelivery open: released-pending has no stable backoff window.
   const { promise: secondAttemptGate, resolve: openSecondAttempt } = Promise.withResolvers<void>();
   resolveApproval
     .mockReset()
@@ -58,7 +59,6 @@ it("replays approvals durably", { timeout: 30_000 }, async () => {
   const monitor = createIMessageDurableIngress({
     accountId: "default",
     queue,
-    // Match production: handled approvals complete; resolver errors reach the drain.
     dispatchPriority: async (message) => {
       const { handled } = await handleIMessageApprovalReaction({
         cfg: { channels: { imessage: { allowFrom: ["+15551230000"] } } },
@@ -100,7 +100,6 @@ it("replays approvals durably", { timeout: 30_000 }, async () => {
     expect(await queue.listPending({ limit: "all" })).toHaveLength(0);
     expect(await queue.listClaims()).toHaveLength(0);
 
-    // The durable completion tombstone prevents a third dispatch.
     await monitor.receive(reactionRow);
     await monitor.waitForIdle();
     expect(resolveApproval).toHaveBeenCalledTimes(2);

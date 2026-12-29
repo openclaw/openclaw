@@ -10,10 +10,10 @@ struct ChatHistorySessionRowTests {
         try JSONDecoder().decode(T.self, from: Data(json.utf8))
     }
 
-    private func history(label: String, updatedAt: Int) throws -> OpenClawChatHistoryPayload {
+    private func history() throws -> OpenClawChatHistoryPayload {
         try self.decode("""
-        {"sessionKey":"\(self.key)","messages":[],"sessionInfo":{"key":"\(self.key)","label":"\(label)",
-        "spawnedCwd":"/projects/Fieldnotes","updatedAt":\(updatedAt),"hasActiveRun":false}}
+        {"sessionKey":"\(self.key)","messages":[],"sessionInfo":{"key":"\(self.key)","label":"Field recording plan",
+        "spawnedCwd":"/projects/Fieldnotes","updatedAt":5,"hasActiveRun":false}}
         """)
     }
 
@@ -30,7 +30,7 @@ struct ChatHistorySessionRowTests {
         let viewModel = try self.model()
         defer { viewModel.detachTransport() }
         #expect(try viewModel.applyHistoryPayload(
-            self.history(label: "Field recording plan", updatedAt: 5),
+            self.history(),
             for: viewModel.beginHistoryRequest(),
             preservingOptimisticLocalMessages: false,
             decodedMessages: []))
@@ -46,7 +46,7 @@ struct ChatHistorySessionRowTests {
         viewModel.retainedActiveSession = try self.decode(
             "{\"key\":\"\(self.key)\",\"label\":\"Renamed plan\",\"updatedAt\":8}")
         #expect(try viewModel.applyHistoryPayload(
-            self.history(label: "Field recording plan", updatedAt: 5),
+            self.history(),
             for: viewModel.beginHistoryRequest(),
             preservingOptimisticLocalMessages: false,
             decodedMessages: []))

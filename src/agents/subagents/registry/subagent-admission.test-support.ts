@@ -6,7 +6,6 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { recordLatestSubagentRun } from "./subagent-run-generation.js";
 import { isRetainedUnendedSubagentRun } from "./subagent-run-liveness.js";
 
-/** Frozen pre-index admission algorithm for differential proof and the benchmark control. */
 export function countAdmissionBefore(
   persisted: ReadonlyMap<string, SubagentRunReadRecord>,
   live: ReadonlyMap<string, SubagentRunRecord>,
@@ -72,7 +71,6 @@ export function admissionFixture(owners = 800, now = Date.now()) {
         requesterDisplayKey: session,
         requesterAgentId: child % 2 ? "main" : "research",
         collect: child % 3 === 0,
-        // No group is required by admission, unlike the swarm display index.
         swarmRequesterSessionKey: child % 3 === 0 ? ` ${session} ` : undefined,
         task: "synthetic admission workload",
         cleanup: "keep",
@@ -104,7 +102,6 @@ export function admissionFixture(owners = 800, now = Date.now()) {
         };
         persisted.set(descendant.runId, descendant);
         if (child === 8) {
-          // A different run generation globally vetoes this former requester's edge.
           live.set(`new-${runId}`, {
             ...descendant,
             runId: `new-${runId}`,

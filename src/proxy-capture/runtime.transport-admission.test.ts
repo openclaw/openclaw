@@ -342,7 +342,6 @@ it.each(["success", "failure"] as const)(
     }).then(succeeded, failed);
     try {
       await acquired.promise;
-      // Drain this turn's ready work without resolving the worker gate or polling.
       await nextEventLoopTurn();
       expect(transport).toHaveBeenCalledTimes(1);
       expect([succeeded.mock.calls.length, failed.mock.calls.length]).toEqual(

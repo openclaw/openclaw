@@ -28,7 +28,6 @@ export function isRecoverableManagerAcpxExitError(message: string): boolean {
   return /^acpx exited with (code \d+|signal [a-z0-9]+)/i.test(message.trim());
 }
 
-/** Prepares a one-time fresh-handle retry only before authoritative prompt submission. */
 export async function prepareFreshManagerRuntimeHandleRetry(params: {
   attempt: number;
   cfg: OpenClawConfig;
@@ -186,7 +185,6 @@ async function clearPersistedRuntimeResumeState(params: {
   return Boolean(updated && (!stale || cleared));
 }
 
-/** Clears persisted runtime resume identifiers while preserving the manager session shell. */
 export async function discardPersistedManagerRuntimeState(params: {
   assertCommitAllowed?: () => void;
   expectedControlBinding?: AcpSessionControlBinding;
@@ -199,7 +197,6 @@ export async function discardPersistedManagerRuntimeState(params: {
   await clearPersistedRuntimeResumeState({ ...params, discardPersistentState: true });
 }
 
-/** Every skipped reset records why, so retained backend history is visible to the caller. */
 export async function tryPrepareFreshManagerRuntimeSession(params: {
   deps: Pick<AcpSessionManagerDeps, "getRuntimeBackend">;
   cfg: OpenClawConfig;

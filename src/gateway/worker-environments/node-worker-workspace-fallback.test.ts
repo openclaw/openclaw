@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { SpawnResult } from "../../process/exec.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { createNodeWorkerWorkspaceFallback } from "./node-worker-workspace-fallback.js";
 import type { WorkerLocalWorkspaceSyncRequest as SyncRequest } from "./tunnel-contract.js";
 
@@ -202,14 +202,12 @@ describe("node worker workspace origin fallback", () => {
   );
 
   it("awaits seed storage before releasing the synced workspace and tolerates its failure", async () => {
-    const storing = createDeferredCore();
-    const stored = createDeferredCore();
+    const storingGate = createEnteredGate();
     const events: string[] = [];
     const exec = vi.fn<WorkspaceExec>(async ({ argv, seed }) => {
       if (seed?.action === "store") {
         events.push("storing");
-        storing.resolve();
-        await stored.promise;
+        await storingGate.hold();
         throw new Error("seed cache is full");
       }
       return originStdout({ argv, seed });
@@ -220,9 +218,9 @@ describe("node worker workspace origin fallback", () => {
         events.push("synced");
         return outcome;
       });
-    await Promise.race([storing.promise, syncing]);
+    await Promise.race([storingGate.entered, syncing]);
     expect(events).toEqual(["storing"]);
-    stored.resolve();
+    storingGate.release();
     await expect(syncing).resolves.toMatchObject({ kind: "synced", seeded: false });
     expect(events).toEqual(["storing", "synced"]);
   });

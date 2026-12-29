@@ -13,6 +13,7 @@ struct ChatAssistantListCell: Identifiable {
     let group: ChatAssistantRunGroup
     let position: Int
     private let partIndex: Int
+    private(set) var hasLaterAnswer = false
 
     var part: ChatAssistantRunGroup.Part? {
         self.partIndex < self.group.parts.count ? self.group.parts[self.partIndex] : nil
@@ -155,6 +156,7 @@ struct ChatAssistantListCell: Identifiable {
                     guard part.runID == group.runID else { return nil }
                     group.parts.append(part)
                 }
+                if case let .run(_, _, segment) = group.id, segment > 0, group.answerID == nil { return nil }
             }
             var cells = previous.cells
             cells.removeLast(live.group.parts.count + 1)
@@ -165,9 +167,20 @@ struct ChatAssistantListCell: Identifiable {
 
     static func cells(_ groups: ArraySlice<ChatAssistantRunGroup>) -> [Self] {
         var cells: [Self] = []
+        var lastAnswers: [String: Int] = [:]
         cells.reserveCapacity(groups.reduce(0) { $0 + $1.cellCount })
         for group in groups {
+            if case let .run(run, _, segment) = group.id, segment > 0, group.includesLive || group.answerID != nil {
+                lastAnswers[run] = segment
+            }
             self.append(group, to: &cells)
+        }
+        if !lastAnswers.isEmpty {
+            for index in cells.indices {
+                if case let .run(run, _, segment) = cells[index].group.id, segment < lastAnswers[run, default: 0] {
+                    cells[index].hasLaterAnswer = true
+                }
+            }
         }
         return cells
     }

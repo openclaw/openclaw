@@ -39,7 +39,6 @@ export async function initializeNodeWorkerGitWorkspace(params: {
     });
   await git(["init", "--quiet", `--object-format=${objectFormat}`, "."]);
   if (process.platform === "win32") {
-    // Manifest capture and later worker Git commands reuse this private repository.
     await git(["config", "--local", "core.longpaths", "true"]);
   }
   if (params.packPath) {
@@ -102,7 +101,6 @@ export async function initializeNodeWorkerGitWorkspace(params: {
   }
 }
 
-/** Capture immutable worker commits and stream their versioned upload trailer. */
 export async function prepareNodeWorkerGitResult(params: {
   resultVersion?: 2;
   workspaceDir: string;

@@ -96,12 +96,6 @@ export async function worktreeHasGitlinks(
   return entries.split("\0").some((entry) => entry.startsWith("160000 "));
 }
 
-/**
- * Git reads repository config from GIT_COMMON_DIR, and config.worktree only when
- * that config enables extensions.worktreeConfig (Git config.c). Keep the actual
- * Git dir/index/HEAD and shared object/ref storage; substitute only trusted config
- * for this operation. No repository or operator config is changed or locked.
- */
 export async function withWorktreeGitConfig<T>(
   cwd: string,
   sourceOnly: boolean,
@@ -201,8 +195,6 @@ export async function withWorktreeGitConfig<T>(
   };
   try {
     await prepareMetadata(directory);
-    // Serialize only the selected filesystem/ignore settings; never program drivers.
-    // Windows cannot represent executable bits; POSIX content checks remain strict.
     await fs.writeFile(
       path.join(directory, "config"),
       `[core]\nrepositoryformatversion=${format === "sha256" || refStorage === "reftable" ? 1 : 0}\nbare=false\nfilemode=${process.platform !== "win32"}\n${[...layout].map(([key, value]) => `${key.slice("core.".length)}=${quoteGitConfig(value)}\n`).join("")}[gc]\nauto=0\n[maintenance]\nauto=false\n[extensions]\n${format === "sha256" ? "objectFormat=sha256\n" : ""}${refStorage === "reftable" ? "refStorage=reftable\n" : ""}`,
@@ -228,8 +220,6 @@ export async function withWorktreeGitConfig<T>(
       }
       let commandDirectory = directory;
       if (process.platform === "win32") {
-        // File symlinks need privileges on Windows. Each process gets immutable
-        // read metadata, never a file another broker request can truncate in place.
         commandDirectory = await fs.mkdtemp(path.join(directory, "command-"));
         await prepareMetadata(commandDirectory);
         await fs.copyFile(path.join(directory, "config"), path.join(commandDirectory, "config"));
@@ -238,7 +228,6 @@ export async function withWorktreeGitConfig<T>(
       const env = Object.fromEntries(
         Object.entries(inherited).filter(([key]) => !key.toUpperCase().startsWith("GIT_")),
       );
-      // Only the operation owner may supply an index, optional-lock policy or commit identity.
       for (const [key, value] of Object.entries(options.env ?? {})) {
         if (
           value !== undefined &&
@@ -310,8 +299,6 @@ export async function withWorktreeGitConfig<T>(
     };
     return await run({
       sourceOnly: true,
-      // Streaming pack writers need the same config boundary without buffering
-      // the pack in memory. Keep its view alive until the entire stream settles.
       withContentEnvironment: (operation) =>
         track(async () => {
           const options = await optionsFor(["pack-objects"], { env: {} });

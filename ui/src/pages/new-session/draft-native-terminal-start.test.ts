@@ -282,7 +282,6 @@ describe("DraftSubmissionFlow native terminal", () => {
       folder: "/node/existing-project",
     });
 
-    // Same-route revalidation can retire the capability without changing the chosen node.
     data.startTerminal = false;
     data.catalogLabel = "";
     place.adoptAgentDefaults({ preserveSelectedAgent: true, preserveSelectedFolder: true });

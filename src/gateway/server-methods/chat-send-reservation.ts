@@ -7,7 +7,6 @@ import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Bind pending reservation and acceptance updates to one captured chat-send attempt. */
 export function createPendingChatSendReservationAccess(params: {
   context: GatewayRequestHandlerOptions["context"];
   client: GatewayRequestHandlerOptions["client"];
@@ -17,15 +16,23 @@ export function createPendingChatSendReservationAccess(params: {
   session: PreparedChatSendSession;
 }) {
   const { pendingChatSendKey: key, clientRunId: runId } = params.session;
-  // Reservation facts stay fixed while retry and placement preparation await.
   const { now, sessionKey, backingSessionId, rawSessionKey, selectedAgent, timeoutMs } =
     params.session;
   const { turnKind } = params.request;
-  const read = () =>
-    readPreRegisteredRun({
+  const read = () => {
+    const pending = readPreRegisteredRun({
       key,
       entry: params.context.dedupe.get(key),
     });
+    return (
+      pending && {
+        ...pending,
+        owned:
+          pending.runId === runId &&
+          normalizeOptionalString(pending.payload.attemptId) === params.attemptId,
+      }
+    );
+  };
   return {
     read,
     abort: (stopReason: string) =>
@@ -33,6 +40,8 @@ export function createPendingChatSendReservationAccess(params: {
         context: params.context,
         runId,
         stopReason,
+        admission: params,
+        reservation: read(),
         attemptId: params.attemptId,
         requestIdentity: params.requestIdentity,
       }),
@@ -62,12 +71,10 @@ export function createPendingChatSendReservationAccess(params: {
     },
     clear: () => {
       const pending = read();
-      if (
-        pending?.runId === runId &&
-        normalizeOptionalString(pending.payload.attemptId) === params.attemptId
-      ) {
+      if (pending?.owned) {
         params.context.dedupe.delete(key);
       }
+      return pending;
     },
     markInputAccepted: (unstaged: boolean) => {
       const accepted = params.context.dedupe.get("chat:" + runId);
@@ -80,7 +87,6 @@ export function createPendingChatSendReservationAccess(params: {
         throw new Error("Chat input acceptance marker changed before acknowledgment");
       }
       accepted.effectAccepted = true;
-      // Commands without a durable input transfer custody here, rather than at append/stage.
       if (
         unstaged &&
         (!params.request.systemInputProvenance ||
@@ -96,7 +102,6 @@ export function createPendingChatSendReservationAccess(params: {
   };
 }
 
-/** A retained request identity is not an ACK; only response-bearing rows may replay. */
 export function readChatSendDedupeResponse(
   dedupe: Map<string, DedupeEntry>,
   runId: string,

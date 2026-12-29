@@ -25,7 +25,6 @@ it("explains why a stopped managed browser cannot start", async ({ onTestFinishe
       browser: {
         enabled: true,
         executablePath: `~/${missingExecutable}`,
-        // Keep all default profile names on task-owned ports, with no host-profile or relay access.
         profiles: {
           openclaw: { cdpPort: port + 16 },
           user: { cdpPort: port + 17 },

@@ -1,6 +1,9 @@
 {
   "id": "tencent",
   "categories": ["models"],
+  "homepage": "https://www.tencentcloud.com/",
+  "privacyPolicyUrl": "https://www.tencentcloud.com/document/product/301/17345",
+  "termsOfServiceUrl": "https://www.tencentcloud.com/document/product/301/9248",
   "activation": {
     "onStartup": false
   },

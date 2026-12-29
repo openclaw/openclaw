@@ -7,7 +7,10 @@ import {
   type CiAutomationOption,
   type CiAutomationTarget,
 } from "../../ui/src/lib/session-pr-automation-spec.js";
-import { resolveAdmittedRunActiveAssertion } from "../agents/admitted-run-context.js";
+import {
+  resolveAdmittedRunActiveAssertion,
+  type AdmittedRunContext,
+} from "../agents/admitted-run-context.js";
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
 import type { RunEmbeddedAgentParams } from "../agents/embedded-agent-runner/run/params.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
@@ -103,8 +106,6 @@ const sessionRunner = vi.hoisted(() => ({
 const publicationCommandMocks = vi.hoisted(() => ({
   run: vi.fn<typeof import("../process/exec.js").runCommandBuffered>(),
 }));
-// Use the publication harness's subprocess boundary: exported transport spies
-// cannot replace module-local references used by the native command runner.
 vi.mock("../process/exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../process/exec.js")>()),
   runCommandBuffered: publicationCommandMocks.run,
@@ -139,7 +140,6 @@ export const agentResult = () => ({
   payloads: [{ text: "Synthetic request settled" }],
   meta: { agentMeta: {} },
 });
-// Scheduled runs check that the session creator's recorded human owner still exists.
 installRequesterCronAuthorityTestHooks("pr-automation-owner@example.test");
 const createRepo = useManagedWorktreeTestRepository();
 const localCommands =
@@ -147,7 +147,6 @@ const localCommands =
 beforeEach(() => {
   publicationCommands.run.mockImplementation(localCommands.runCommandBuffered);
   resetRunCronIsolatedAgentTurnHarness();
-  // The isolated-model harness normally substitutes a target. This suite proves real source admission.
   vi.mocked(sessionEventTarget.captureSessionEventTargetForHost).mockImplementation(
     actualSessionEventTarget.captureSessionEventTargetForHost,
   );
@@ -169,7 +168,6 @@ beforeEach(() => {
     .mockImplementation((params) => runEmbeddedAgentMock(params));
 });
 
-// Synthetic model: transports recipe targets; does not prove autonomous merging.
 export function readRecipeTarget(prompt: string) {
   const line = expectDefined(
     prompt.split("\n").find((value) => value.includes("for this exact target: ")),
@@ -198,8 +196,12 @@ export async function createFixture(
   direct = false,
   messageOverride?: string,
   triggerScript?: string,
+  repositoryOrigin?: string,
 ) {
   const repoRoot = await createRepo(path.join(stateDir, "source"));
+  if (repositoryOrigin) {
+    await git(repoRoot, "remote", "set-url", "origin", repositoryOrigin);
+  }
   const repositoryIdentity = await managedWorktrees.resolveRepositoryIdentity(repoRoot);
   const worktree = await materializeManagedWorktreeFixture({
     env: process.env,
@@ -366,7 +368,6 @@ export async function createFixture(
   const requestFromUi = async (method: string, params: Record<string, unknown>) => {
     const id = `${method}-${++requestSequence}`;
     await dispatch.dispatcher.dispatch({ type: "req", id, method, params }, client);
-    // A revoked browser receives no further frame; dispatch completion still joins its work.
     return asRecord(dispatch.send.mock.calls.find(([frame]) => asRecord(frame).id === id)?.[0]);
   };
   const add = async (selected: CiAutomationTarget) => {
@@ -431,7 +432,6 @@ export async function createFixture(
     );
     expect(creator.context.resolveGatewayContext?.()).toBe(creator.context);
     if (!direct) {
-      // The source links its conversation by key, so edits and resets keep it.
       expect(selected.operatorSource?.source).toMatchObject({ sessionKey: SESSION });
       expect(selected.operatorSource?.source).not.toHaveProperty("sessionId");
     }
@@ -439,7 +439,6 @@ export async function createFixture(
   const other = await add({ ...target, number: 42 });
   expect(other.id).not.toBe(selected.id);
   if (legacy && direct) {
-    // Model a historical row before source capture existed, persisted before a fresh scheduler loads.
     const store = await loadCronJobsStore(creator.context.cronStorePath);
     for (const job of store.jobs) {
       delete job.operatorSource;
@@ -453,68 +452,69 @@ export async function createFixture(
   sdkResources.bindScheduler(scheduler);
   let finished = createDeferredCore<CronEvent>();
   let lastFinished: CronEvent | undefined;
-  const work = new AsyncWorkScope();
-  const { cron: execution, state: executionState } = createCronServiceWithStateForTest(
-    cronTestDeps({
-      scheduler,
-      nowMs: clock.clock.now,
-      storePath: path.join(stateDir, "cron", "jobs.json"),
-      defaultAgentId: "main",
-      runSchedulerOwned: createScheduledGatewayRunner(creator.context.resolveGatewayContext),
-      evaluateCronTrigger: createCronScriptRuntime({
-        config,
-        resolveGatewayContext: creator.context.resolveGatewayContext,
-        prepareRuntime: async () => ({
-          createTools: async () => [],
-          context: {
-            config,
-            agentId: "main",
-            sessionKey: `agent:main:cron:trigger`,
-            cwd: stateDir,
-            workspaceDir: stateDir,
-          },
-          scheduledToolPolicy: undefined,
-        }),
-      }).evaluateTrigger,
-      onEvent: (event) => {
-        if (event.action === "finished") {
-          lastFinished = event;
-          finished.resolve(event);
-        }
-      },
-      admitScheduledOccurrence: ({ job }) =>
-        admitScheduledOccurrence({ cfg: config, job, agentId: "main", trigger: "cron" }),
-      runSessionEvent: (request) =>
-        work.track(() =>
-          runCronSessionTurn({
-            ...request,
-            cfg: config,
-            agentId: "main",
-            sessionKey: expectDefined(
-              resolveCronSessionTargetSessionKey(request.job.sessionTarget),
-              "explicit recipe session target",
-            ),
+  let work = new AsyncWorkScope();
+  const createExecution = () =>
+    createCronServiceWithStateForTest(
+      cronTestDeps({
+        scheduler,
+        nowMs: clock.clock.now,
+        storePath: path.join(stateDir, "cron", "jobs.json"),
+        defaultAgentId: "main",
+        runSchedulerOwned: createScheduledGatewayRunner(creator.context.resolveGatewayContext),
+        evaluateCronTrigger: createCronScriptRuntime({
+          config,
+          resolveGatewayContext: creator.context.resolveGatewayContext,
+          prepareRuntime: async () => ({
+            createTools: async () => [],
+            context: {
+              config,
+              agentId: "main",
+              sessionKey: `agent:main:cron:trigger`,
+              cwd: stateDir,
+              workspaceDir: stateDir,
+            },
+            scheduledToolPolicy: undefined,
           }),
-        ),
-      runIsolatedAgentJob: (request) =>
-        work.track(() =>
-          runCronIsolatedAgentTurn({
-            ...request,
-            cfg: config,
-            deps: {},
-            agentId: "main",
-            sessionKey: `cron:${request.job.id}`,
-          }),
-        ),
-    }),
-  );
-  // The executing scheduler must reload cron.add's persisted state.
+        }).evaluateTrigger,
+        onEvent: (event) => {
+          if (event.action === "finished") {
+            lastFinished = event;
+            finished.resolve(event);
+          }
+        },
+        admitScheduledOccurrence: ({ job }) =>
+          admitScheduledOccurrence({ cfg: config, job, agentId: "main", trigger: "cron" }),
+        runSessionEvent: (request) =>
+          work.track(() =>
+            runCronSessionTurn({
+              ...request,
+              cfg: config,
+              agentId: "main",
+              sessionKey: expectDefined(
+                resolveCronSessionTargetSessionKey(request.job.sessionTarget),
+                "explicit recipe session target",
+              ),
+            }),
+          ),
+        runIsolatedAgentJob: (request) =>
+          work.track(() =>
+            runCronIsolatedAgentTurn({
+              ...request,
+              cfg: config,
+              deps: {},
+              agentId: "main",
+              sessionKey: `cron:${request.job.id}`,
+            }),
+          ),
+      }),
+    );
+  let { cron: execution, state: executionState } = createExecution();
   await execution.start();
   creator.context.cron = execution;
   expect((await execution.list({ includeDisabled: true })).map((job) => job.id).toSorted()).toEqual(
     [selected.id, other.id].toSorted(),
   );
-  const tick = async (waitForCore = true) => {
+  const startTick = async () => {
     finished = createDeferredCore<CronEvent>();
     lastFinished = undefined;
     const due = (await execution.list({ includeDisabled: false }))
@@ -523,25 +523,30 @@ export async function createFixture(
     clock.setTime(Math.max(clock.clock.now() + 300_000, ...due));
     const core = work.track(() => onTimer(executionState));
     void core.catch((error: unknown) => finished.reject(error));
+    return { core, finished: finished.promise };
+  };
+  const tick = async (waitForCore = true) => {
+    const { core, finished: completion } = await startTick();
     if (waitForCore) {
       await core;
       await AsyncWorkScope.runWhenAllIdle(
         () => [work],
         () => {},
       );
-      // fire:false is intentionally quiet: its committed evaluation has no finished event.
       return lastFinished;
     }
-    return await finished.promise;
+    return await completion;
   };
   const stop = async () => {
     execution.stop();
     await execution.waitForIdle();
-    // Cancellation publishes its result before the core finishes touching session state.
     await work.drain();
   };
   return {
     creator,
+    repoRoot,
+    commands: publicationCommands.run,
+    useWallClock: () => now.mockRestore(),
     workspaceDir,
     profile,
     ...github,
@@ -566,9 +571,19 @@ export async function createFixture(
     selected,
     triggerState: () => execution.getJob(selected.id)?.state.triggerState,
     other,
-    execution,
+    get execution() {
+      return execution;
+    },
+    reload: async () => {
+      await stop();
+      work = new AsyncWorkScope();
+      ({ cron: execution, state: executionState } = createExecution());
+      creator.context.cron = execution;
+      await execution.start();
+    },
     seed,
     tick,
+    startTick,
     expectQuietTicks: async (count: number) => {
       for (let index = 0; index < count; index++) {
         expect(await tick()).toBeUndefined();
@@ -579,6 +594,7 @@ export async function createFixture(
     modelTools: async <T>(
       params: RunEmbeddedAgentParams,
       run: (tools: {
+        admitted: AdmittedRunContext;
         automation: ReturnType<typeof createCronTool>;
         publication: ReturnType<typeof createGitHubPublishTool>;
       }) => Promise<T>,
@@ -592,19 +608,21 @@ export async function createFixture(
       await params.onExecutionStarted?.();
       await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
       bindGatewayContextResolver(admitted, () => creator.context);
+      const sessionKey = params.sessionKey ?? SESSION;
       const caller = expectDefined(
         createAdmittedGatewayToolCallerIdentity({
           admittedRunContext: admitted,
           agentId: "main",
-          sessionKey: SESSION,
+          sessionKey,
         }),
         "native caller",
       );
       return await withGatewayToolCallerIdentity(caller, () =>
         run({
+          admitted,
           automation: createCronTool({
             config,
-            agentSessionKey: SESSION,
+            agentSessionKey: sessionKey,
             agentId: "main",
             runId: params.runId,
             selfRemoveOnlyJobId: selected.id,

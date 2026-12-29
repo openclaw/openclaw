@@ -25,6 +25,7 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plug
 import { AVATAR_MAX_DATA_URL_CHARS } from "../shared/avatar-limits.js";
 import { AVATAR_MAX_BYTES } from "../shared/avatar-policy.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -46,6 +47,7 @@ import {
 } from "./control-ui.http.test-support.js";
 import { handleControlUiAvatarRequest, handleControlUiHttpRequest } from "./control-ui.js";
 import { ANIMATED_GIF_BYTES, APNG_BYTES } from "./http-image.test-support.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 import { createAuthRateLimiterSpy, makeMockHttpResponse } from "./test-http-response.js";
 
@@ -62,7 +64,6 @@ type FileHandleRead = (
 const resolvePlaybackTranscodeMock = vi.hoisted(() =>
   vi.fn(async (): Promise<PlaybackTranscodeResolution> => ({ kind: "passthrough" })),
 );
-// Keep bootstrap independent of this checkout's branch.
 vi.mock("../infra/dev-install-branch.js", () => ({
   resolveDevInstallGitBranch: async () => null,
 }));
@@ -75,7 +76,12 @@ const REAL_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   "base64",
 );
-const testTempDirs = useAutoCleanupTempDirTracker(afterEach);
+const testTempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeOpenClawStateDatabaseAsync();
+    cleanup();
+  }),
+);
 const tokenAuth = { mode: "token", token: "test-token", allowTailscale: false } as const;
 const sharedAuth = { ...tokenAuth, token: "shared-token" };
 const authenticated = { auth: tokenAuth, headers: { authorization: "Bearer test-token" } };
@@ -377,7 +383,7 @@ it("sets security headers for Control UI responses", async () => {
     `script-src 'self' 'sha256-${createHash("sha256").update(script).digest("base64")}' 'wasm-unsafe-eval'`,
   );
   expect(String(csp)).toContain(
-    "connect-src 'self' ws: wss: data: blob: https://api.openai.com https://tweakcn.com",
+    "connect-src 'self' ws: wss: data: blob: https://api.openai.com https://generativelanguage.googleapis.com/v1beta/interactions/ https://tweakcn.com",
   );
   expect(String(csp)).not.toContain("https://*.tweakcn.com");
   expect(String(csp)).not.toContain("script-src 'self' 'unsafe-inline'");
@@ -403,6 +409,40 @@ it("uses effective terminal availability instead of raw restart-pending config",
     terminalEnabled: true,
   });
   expect(parseBootstrapPayload(bootstrap.end).terminalEnabled).toBe(true);
+});
+
+it("allows WebAssembly in the ML-DSA worker without allowing it on the page", async () => {
+  const tmp = await createControlUiRoot();
+  await fs.mkdir(path.join(tmp, "assets"));
+  const request = async (name: string) => {
+    await fs.writeFile(path.join(tmp, "assets", name), "");
+    const reply = await runControlUiRequest(tmp, `/assets/${name}`, { terminalEnabled: false });
+    return String(reply.headers["Content-Security-Policy"]);
+  };
+  const worker = await request("ml-dsa.worker-AbC_1-2.js");
+  expect(worker).toContain("default-src 'none'");
+  expect(worker).toContain("script-src 'self' 'wasm-unsafe-eval'");
+  expect(worker).toContain("connect-src 'self'");
+  expect(await request("index-AbC.js")).not.toContain("wasm-unsafe-eval");
+});
+
+it("offers Control UI browser telemetry only when the OTel trace exporter opts in", async () => {
+  const tmp = await createControlUiRoot();
+  const readTelemetry = async (otel: NonNullable<OpenClawConfig["diagnostics"]>["otel"]) =>
+    parseBootstrapPayload(
+      (
+        await runControlUiRequest(tmp, CONTROL_UI_BOOTSTRAP_CONFIG_PATH, {
+          config: { diagnostics: { otel } },
+        })
+      ).end,
+    ).browserTelemetry;
+
+  expect(await readTelemetry({ enabled: true, sampleRate: 0.25 })).toBeUndefined();
+  expect(await readTelemetry({ enabled: false, controlUi: true })).toBeUndefined();
+  expect(await readTelemetry({ enabled: true, traces: false, controlUi: true })).toBeUndefined();
+  expect(await readTelemetry({ enabled: true, sampleRate: 0.25, controlUi: true })).toEqual({
+    sampleRate: 0.25,
+  });
 });
 
 it.each([
@@ -468,7 +508,6 @@ it("serves a bounded inbound photo preview without replacing its original", asyn
     expect(original.headers).toMatchObject({ "Content-Length": String(bytes.byteLength) });
     expect(await fs.readFile(photoPath)).toEqual(bytes);
     const solid = createSolidPngBuffer(600, 300, { r: 20, g: 40, b: 60 });
-    // PNG decoders ignore trailing bytes; pad this fixture to preserve the source size.
     const replacement = Buffer.concat([solid, Buffer.alloc(bytes.byteLength - solid.byteLength)]);
     await fs.writeFile(photoPath, replacement);
     await fs.utimes(photoPath, modified, modified);
@@ -944,18 +983,11 @@ it("sets least-privilege route-bound cookies for multiple external plugin tabs",
 it("rejects paired device-token bootstrap when team roles cannot bind a durable person", async () => {
   await withPairedOperatorDeviceToken(async (operatorToken) => {
     vi.spyOn(configIo, "getRuntimeConfig").mockReturnValue({
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: {
-            guest: {
-              sessions: { others: "view" },
-              agents: ["guest"],
-              scopes: ["operator.read"],
-            },
-          },
-        },
-      },
+      gateway: gatewayWithRole("guest", {
+        sessions: { others: "view" },
+        agents: ["guest"],
+        scopes: ["operator.read"],
+      }),
     });
     const reply = await runBootstrapConfigRequest({
       auth: sharedAuth,
@@ -1199,7 +1231,6 @@ it.each(["hardlink", "symlink", "outside"] as const)(
   },
 );
 
-// Session-scoped readers (guests) receive avatar URLs from agent.identity.get.
 it.each(["", "operator.sessions.write"])("gates avatar metadata on scopes %j", async (scopes) => {
   const reply = await runAvatarRequest({
     url: "/avatar/main?meta=1",
@@ -1260,6 +1291,18 @@ it("serves hashed assets from the other trial release after a switch or rollback
   });
 });
 
+it("serves .mjs modules as JavaScript and never falls back to HTML for missing modules", async () => {
+  const tmp = await createControlUiRoot();
+  await writeFile(tmp, "app.mjs", "export default 42;");
+
+  for (const method of ["GET", "HEAD"] as const) {
+    const reply = await runControlUiRequest(tmp, "/app.mjs", { method });
+    expectStatus(reply);
+    expect(reply.headers["Content-Type"]).toBe("application/javascript; charset=utf-8");
+    expectStatus(await runControlUiRequest(tmp, "/missing.mjs", { method }), 404);
+  }
+});
+
 it("clamps future filesystem mtimes so validators cannot postdate the response", async () => {
   const tmp = await createControlUiRoot();
   const fontPath = await writeFile(tmp, "fonts/lora-latin.woff2", "wOF2-mock-bytes");
@@ -1274,8 +1317,6 @@ it("clamps future filesystem mtimes so validators cannot postdate the response",
   const lastModified = reply.headers["Last-Modified"];
   expect(typeof lastModified).toBe("string");
   const emitted = Date.parse(lastModified as string);
-  // A future validator would 304 later replacements; it must never
-  // postdate the response, only trail it by clock/floor slack.
   expect(emitted).toBeLessThanOrEqual(Date.now());
   expect(emitted).toBeLessThan(future.getTime());
 });

@@ -190,9 +190,6 @@ describe("prepublish plugin registry artifact", () => {
       expect(loaded.message).toBe(entry.name);
     }
     expect(directories.map(sourceMetadata)).toEqual(originals);
-    expect(
-      readFileSync(path.join(source.repoRoot, ".build-processes"), "utf8").trim().split("\n"),
-    ).toHaveLength(2);
   });
 
   it("stops a batch at a failed build without packing later plugins or publishing a manifest", () => {

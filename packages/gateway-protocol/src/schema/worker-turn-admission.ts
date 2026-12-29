@@ -26,6 +26,13 @@ const WorkerTurnAdmissionResultSchema = Type.Union([
   closedObject({
     outcome: Type.Literal("allow"),
     baseLeafId: Type.Union([WorkerIdentifierSchema, Type.Null()]),
+    replyExpectation: Type.Optional(
+      Type.Union([
+        Type.Literal("optional"),
+        Type.Literal("required"),
+        Type.Literal("result-required"),
+      ]),
+    ),
   }),
   closedObject({ outcome: Type.Literal("block") }),
 ]);

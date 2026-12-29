@@ -78,8 +78,6 @@ it.each(["automatic", "post-session"] as const)(
         pluginId === "external-owner"
           ? `fs.writeFileSync(${JSON.stringify(external)}, "mutated live source");`
           : "";
-      // The outside path is declared by a sibling in the other phase. It must
-      // prevent this owner's first action from detecting or writing as well.
       const sibling =
         pluginId === "external-owner"
           ? `, {
@@ -141,7 +139,6 @@ it.each(["automatic", "post-session"] as const)(
     expect(readDeferredPluginMigrations({ env })).toEqual([
       expect.objectContaining({ pluginId: "external-owner", requiresStateMigration: true }),
     ]);
-    // Inspect config code explicitly; the state-path deferral above must not withhold it.
     const contracts = await readPluginDoctorContracts({
       config,
       env,
@@ -152,7 +149,6 @@ it.each(["automatic", "post-session"] as const)(
     expect(contracts.applyCompatibilityMigrations(config).changes).toContain(
       "external-owner config repaired",
     );
-    // An update marker alone is also used by live Doctor and cannot defer work.
     delete env.OPENCLAW_SKIP_CHANNELS;
     const live = await run();
     expect(fs.readFileSync(external, "utf8")).toBe("mutated live source");

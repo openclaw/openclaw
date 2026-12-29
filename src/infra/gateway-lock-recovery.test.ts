@@ -61,7 +61,6 @@ describe("explicit Gateway lock recovery", () => {
     const holder = defaultPayload(databasePath);
     const namespace = holder.processNamespace;
     if (namespace?.platform === "linux") {
-      // Containers can share PID numbers while reporting different hostnames.
       holder.processNamespace = { ...namespace, host: `${namespace.host}-peer` };
     }
     const confirm = async () =>
@@ -106,8 +105,6 @@ describe("explicit Gateway lock recovery", () => {
         host: "stopped-foreign-container",
         pidNsInode: local.pidNsInode === "12345" ? "12346" : "12345",
       };
-      // Retain the actual maintenance writer's records and witness; select only
-      // the foreign namespace fixture to model files left after it stopped.
       for (const record of records) {
         fs.writeFileSync(
           record.pathname,
@@ -170,7 +167,9 @@ describe("explicit Gateway lock recovery", () => {
         await expect(recovery).resolves.toMatchObject({ recovered: true, removed: 3 });
         expect(lockPaths.every((pathname) => !fs.existsSync(pathname))).toBe(true);
       } else {
-        await expect(recovery).rejects.toThrow("stop it before recovering");
+        await expect(recovery).rejects.toThrow(
+          "stop it before recovering its lock. If it has already stopped, wait two minutes",
+        );
         expect(lockPaths.every((pathname) => fs.existsSync(pathname))).toBe(true);
       }
     },
@@ -256,7 +255,6 @@ describe("explicit Gateway lock recovery", () => {
     const identity = fs.statSync(paths.ownerLockPath, { bigint: true });
     let ctime = identity.ctimeNs;
     const fstat = fs.fstatSync;
-    // Model separate timestamp ticks without depending on kernel ctime granularity.
     vi.spyOn(fs, "fstatSync").mockImplementation((...args) => {
       if (!args[1]?.bigint) {
         return fstat(...args);
@@ -407,7 +405,6 @@ describe("explicit Gateway lock recovery", () => {
           pid: payload.pid,
           host: "stopped-foreign-container",
           startedAt: payload.startTime ?? null,
-          // Pre-namespace releases persisted the owner without processNamespace.
         },
         port: 18789,
         mode: "foreground",

@@ -221,7 +221,6 @@ describe("skill command discovery through workspace loading", () => {
   });
 
   it("loads Gateway bundled instructions with Harness binary eligibility despite a workspace collision", async () => {
-    // Host facts differ from the Gateway; command filtering must use these facts.
     const { root, release, params } = await remoteFixture("control-ui", "Workspace replacement", [
       "remote-dashboard-helper",
     ]);
@@ -287,7 +286,6 @@ describe("skill command discovery through workspace loading", () => {
           ...params,
           includeAllowlistHidden: true,
         });
-        // Learned (Workshop) skills belong to their agent and bypass its allowlist.
         const visible = source === "workshop" ? ["allowed", "hidden"] : ["allowed"];
         expect(skillNames(skillCommands)).toEqual(visible);
         expect(await prepareSkillCommandsForAgents({ cfg: config, agentIds: ["alpha"] })).toEqual(
@@ -311,8 +309,6 @@ describe("skill command discovery through workspace loading", () => {
     },
   );
 
-  // The Gateway preview takes the same host routing from the registry; the commands.list
-  // owner proves that half in commands.project-skills.test.ts.
   it("keeps a created session's registered project root Gateway-owned", async () => {
     const root = tempDirs.make("node-agent-created-project-");
     const gateway = path.join(root, "missing-gateway-workspace");
@@ -330,7 +326,6 @@ describe("skill command discovery through workspace loading", () => {
       const skills = skillNames(await load()).toSorted();
       return { skills, nodeRoots: [...node.executionRoots] };
     };
-    // Reply-path loaders and the commands.list catalog resolve a session's root alike.
     const sessionCommands = async (entry: Record<string, unknown>) => {
       const sessionEntry: SessionEntry = { sessionId: "s", updatedAt: 0, ...entry };
       const reply = await observe(() =>
@@ -345,21 +340,17 @@ describe("skill command discovery through workspace loading", () => {
     };
     const both = ["gateway-project-skill", "node-agent-skill"];
     await withBundledDir(root, async () => {
-      // sessions.create records a registered project as projectId plus its admitted spawnedCwd.
       expect(await sessionCommands({ projectId: "registered-alpha", spawnedCwd: project })).toEqual(
         { skills: both, nodeRoots: [undefined] },
       );
-      // A cwd without a registered project is node-owned: the node is asked, the Gateway never reads it.
       expect(await sessionCommands({ spawnedCwd: project })).toEqual({
         skills: ["node-agent-skill"],
         nodeRoots: [project],
       });
-      // The agent-workspace pseudo-project is the node workspace itself.
       expect(await sessionCommands({ projectId: "workspace:main", spawnedCwd: project })).toEqual({
         skills: ["node-agent-skill"],
         nodeRoots: [project],
       });
-      // Managed worktrees keep their canonical Gateway source.
       const worktree = {
         id: "wt",
         branch: "main",

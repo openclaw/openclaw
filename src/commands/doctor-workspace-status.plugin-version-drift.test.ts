@@ -87,7 +87,6 @@ function report(source: Drift["source"], targetResolution: Drift["targetResoluti
   });
 }
 
-// Detection, correction cohorts, and registry compatibility belong to plugin-version-drift.test.ts.
 it.each(["npm", "clawhub"] as const)("renders confirmed %s repair targets", (source) => {
   expect(report(source, { ...target, status: "resolved", version: gatewayVersion })).toEqual([
     expect.objectContaining({
@@ -98,8 +97,8 @@ it.each(["npm", "clawhub"] as const)("renders confirmed %s repair targets", (sou
       message: expect.stringContaining("confirmed plugin target is 2026.9.4"),
       fixHint:
         source === "npm"
-          ? "openclaw gateway stop && openclaw plugins update @openclaw/whatsapp@2026.9.4 && openclaw gateway start"
-          : "openclaw gateway stop && openclaw plugins update whatsapp && openclaw gateway start",
+          ? "Stop the Gateway, run `openclaw plugins update @openclaw/whatsapp@2026.9.4`, then start the Gateway again, even if the update fails."
+          : "Stop the Gateway, run `openclaw plugins update whatsapp`, then start the Gateway again, even if the update fails.",
     }),
   ]);
 });
