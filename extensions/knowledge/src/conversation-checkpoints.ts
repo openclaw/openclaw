@@ -202,6 +202,12 @@ function tabCursor(line: string, receipts: Receipts) {
   };
 }
 
+function markdownProgress(remaining: string, next: string | undefined) {
+  const dates = times(remaining);
+  const continued = dates.length === 0 && next !== undefined && progressLine(next);
+  return { dates: continued ? times(next) : dates, continued };
+}
+
 function skipEvidence(lines: string[], index: number, remaining: string, explicit: boolean) {
   const dates = times(remaining);
   let annotated = /\d/u.test(remaining) || progressLabel.test(remaining);
@@ -275,8 +281,9 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
       }
       continue;
     }
-    const remaining = line.replaceAll(key, "");
-    const explicitSkip = !tab && legacySkipKey(line) === key;
+    const skipKey = tab ? undefined : legacySkipKey(line);
+    const explicitSkip = skipKey === key || skipKey === key + ":" || skipKey === key + ".";
+    const remaining = line.replaceAll(explicitSkip ? (skipKey ?? key) : key, "");
     if (
       !tab &&
       !explicitSkip &&
@@ -304,12 +311,7 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
       uncertain ||= annotated && dates.length === 0;
       continue;
     }
-    let dates = times(remaining);
-    const next = lines[index + 1];
-    const continued = !dates.length && next && progressLine(next);
-    if (continued) {
-      dates = times(next);
-    }
+    const { dates, continued } = markdownProgress(remaining, lines[index + 1]);
     const [through] = dates;
     if (through === undefined) {
       uncertain = true;
@@ -462,6 +464,20 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
       );
       if (tab?.owner !== undefined) {
         owned.add(tab.owner);
+      } else if (!tab && !partial && exact === undefined) {
+        const [key, other] = [...keys].filter((name) => name.startsWith("agent:"));
+        if (key !== undefined && other === undefined) {
+          const remaining = line.replaceAll(key, "");
+          const { dates } = markdownProgress(remaining, page.lines[n + 1]);
+          const [through] = dates;
+          if (
+            !skipped.test(remaining) &&
+            Number.isFinite(through) &&
+            dates.every((d) => d === through)
+          ) {
+            owned.add(key);
+          }
+        }
       }
       const aliases = new Set(
         tab?.suffixAliases ??

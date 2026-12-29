@@ -572,6 +572,32 @@ it("keeps a later Markdown skip on a punctuation-ending neighbor separate", () =
   );
 });
 
+it.each([`- \`${key}\` — ${iso}`, `- \`${key}\`\nLast learned: ${iso}`])(
+  "keeps the exact Markdown cursor %j ahead of a neighboring skip alias",
+  (cursor) => {
+    const punctuated = key + ".";
+    const later = new Date(through + 10_000).toISOString();
+    const skip = `- \`${punctuated}\` — skipped\n\nthrough: ${later}\n`;
+    const pages = new Map([
+      [1, note(1, cursor + "\n")],
+      [2, note(2, skip)],
+    ]);
+    const resolve = conversationCheckpoints(pages, receipts);
+    expect(resolve(key).cursor?.through).toBe(through);
+    expect(() => resolve(punctuated)).toThrow("is ambiguous");
+  },
+);
+
+it.each(["through", "Last learned"])(
+  "keeps qualified %s progress on a wrapped skip found through its suffix alias",
+  (label) => {
+    const row = `- \`${key}:\` — skipped\n\n${label}: ${iso}\n`;
+    const resolve = conversationCheckpoints(new Map([[1, note(1, row)]]), receipts);
+    expect(() => resolve(key + ":")).toThrow("is ambiguous");
+    expect(() => resolve(key)).toThrow("is ambiguous");
+  },
+);
+
 it("retains a decorated suffix alias when it has no exact owner", () => {
   const row = `\`${key}.\`\t${iso}`;
   expect(conversationCheckpoints(new Map([[1, note(1, row)]]), receipts)(key).cursor?.through).toBe(
