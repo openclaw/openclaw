@@ -977,6 +977,30 @@ it.each(["before", "after"] as const)("restores a split answer with commentary %
   expect(projectStable([assistant(blocks, { stopReason: "stop" })])).toEqual([]);
 });
 
+it("reopens unkeyed provider narration from a settled split only when progress is requested", () => {
+  const note = {
+    ...text("Looking."),
+    textSignature: JSON.stringify({ v: 1, anthropicProgressUpdate: "progress" }),
+  };
+  const reply = text("Found it.");
+  const source = assistant([note, reply], {
+    __openclaw: { id: "stored-reply" },
+    stopReason: "stop",
+    openclawSplitAnswer: true,
+  });
+  expect(projectStable([source])).toMatchObject([{ content: [reply] }]);
+  expect(projectStable([source], { includeCommentaryFallbacks: true })).toMatchObject([
+    {
+      openclawStreamFallback: {
+        source: "segment",
+        itemId: "stored-reply",
+        replacementText: "Looking.",
+      },
+    },
+    { content: [reply] },
+  ]);
+});
+
 it("prefers an explicit final over a draft and keeps silent split answers hidden", () => {
   const note = phasedText("Checking.", "commentary");
   const final = phasedText("Use counter B.", "final_answer");

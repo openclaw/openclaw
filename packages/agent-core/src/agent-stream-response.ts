@@ -332,10 +332,7 @@ export async function streamAgentResponse(
     (responseHasDenial ||
       mayBlockPendingToolCalls(config, context.tools, content, classifiedContentCount, unfinished));
   let repeatDecision: Promise<void> | undefined;
-  const enqueueTools = (
-    message: AssistantMessage,
-    commitAssistant?: (hasDenial: boolean) => Promise<void>,
-  ) => {
+  const enqueueTools = (message: AssistantMessage) => {
     if (message.stopReason === "error" || message.stopReason === "aborted") {
       return;
     }
@@ -370,14 +367,9 @@ export async function streamAgentResponse(
           onRepeatDecision: decision
             ? async (blocked) => {
                 responseHasDenial ||= blocked;
-                if (!commitAssistant) {
-                  pendingHold = undefined;
-                  classifiedContentCount += message.content.length;
-                }
+                pendingHold = undefined;
+                classifiedContentCount += message.content.length;
                 decision.resolve();
-                if (commitAssistant) {
-                  await commitAssistant(responseHasDenial);
-                }
                 await previousAdmission;
               }
             : undefined,
@@ -807,17 +799,17 @@ export async function streamAgentResponse(
             finalMessage.content.some(
               (item) => item.type === "toolCall" && !executedIds.has(item.id),
             );
-          const toolResponse = recoveryEnabled && (pendingTools || executedIds.size > 0);
-          const answerPhase = toolResponse
-            ? finalAnswerPhaseAfterToolCalls(finalMessage)
-            : undefined;
-          const snapshotAnswer =
-            toolResponse && result.stopReason === "stop" && answerPhase === "unphased";
+          const successful =
+            finalMessage.stopReason === "stop" || finalMessage.stopReason === "toolUse";
           const releasedAnswer =
-            answerPhase === "final_answer" &&
+            pendingTools &&
             releasedText &&
+            !signal?.aborted &&
+            !hasHeldLead(finalMessage.content) &&
+            !shouldHoldForSettlement(result.content) &&
             finalAnswerPhaseAfterToolCalls({
               stopReason: finalMessage.stopReason,
+              endTurn: finalMessage.endTurn,
               content: finalMessage.content.filter((block, index) => {
                 if (block.type !== "text") {
                   return true;
@@ -826,124 +818,71 @@ export async function streamAgentResponse(
                 return sent?.text === block.text && sent.textSignature === block.textSignature;
               }),
             }) === "final_answer";
-          const heldToolResponse =
-            toolResponse &&
-            (lastHeldIndex >= committedContentCount ||
-              (result.stopReason === "toolUse" && (recovering || !releasedAnswer)));
-          const splitAtLastCall =
-            heldToolResponse ||
-            (recovering && pendingTools) ||
-            hasHeldLead(recovering ? result.content : finalMessage.content);
-          const unfinished = canRecoverToolCalls && finalMessage.endTurn === false;
-          const hold = unfinished || splitAtLastCall || shouldHoldForSettlement(result.content);
-          const canFinish = hold && hasFinalAnswerAfterToolCalls(finalMessage);
-          async function splitOffCalls(original: AssistantMessage) {
+          const split =
+            recoveryEnabled &&
+            successful &&
+            !releasedAnswer &&
+            (committedContentCount > 0 ||
+              (pendingTools &&
+                (finalMessage.stopReason === "stop" ||
+                  hasFinalAnswerAfterToolCalls(finalMessage) ||
+                  signal?.aborted)));
+          if (split) {
             const boundary =
-              original.content.findLastIndex((block) => block.type === "toolCall") + 1;
-            const prefix = await commitFragment(
-              {
-                ...original,
-                stopReason: "toolUse",
-                content: original.content.slice(0, boundary),
-                usage: createEmptyTransportUsage(),
-              },
-              "prefix",
-            );
-            committedContentCount += boundary;
-            const tail: AssistantMessage = {
-              ...original,
-              content: original.content.slice(boundary),
+              finalMessage.content.findLastIndex((item) => item.type === "toolCall") + 1;
+            if (boundary > 0) {
+              const prefix = await commitFragment(
+                {
+                  ...finalMessage,
+                  stopReason: "toolUse",
+                  content: finalMessage.content.slice(0, boundary),
+                  usage: createEmptyTransportUsage(),
+                },
+                "prefix",
+              );
+              committedContentCount += boundary;
+              enqueueTools(prefix);
+            }
+            finalMessage = {
+              ...finalMessage,
+              content: finalMessage.content.slice(boundary),
               stopReason: "stop",
               openclawSplitAnswer: true,
             };
-            return { prefix, tail };
-          }
-          if (
-            pendingTools &&
-            !snapshotAnswer &&
-            !canFinish &&
-            partialIndex === undefined &&
-            !signal?.aborted
-          ) {
-            await startFragment(finalMessage);
-          }
-          if (snapshotAnswer) {
-            if (pendingTools) {
-              const { prefix, tail } = await splitOffCalls(finalMessage);
-              finalMessage = tail;
-              enqueueTools(prefix);
-            } else {
-              finalMessage = { ...finalMessage, openclawSplitAnswer: true };
-            }
             commitAnswer = commitFragment;
-            if (hold && !splitAtLastCall && repeatDecision) {
-              await repeatDecision;
-            }
             if (
-              !splitAtLastCall &&
-              !responseHasDenial &&
-              !executionFailure &&
+              partialIndex === undefined &&
               !signal?.aborted &&
-              partialIndex === undefined
+              hasFinalAnswerAfterToolCalls(finalMessage)
             ) {
-              await startFragment(finalMessage);
+              if (repeatDecision && shouldHoldForSettlement(result.content)) {
+                await repeatDecision;
+              }
+              if (!responseHasDenial && !executionFailure && !signal?.aborted) {
+                await startFragment(finalMessage);
+              }
             }
-            await executions;
-          } else if (pendingTools && (canFinish || signal?.aborted)) {
-            const original = finalMessage;
-            commitAnswer = commitFragment;
-            enqueueTools(original, async (hasDenial) => {
-              if (executionFailure) {
-                return;
-              }
-              if (
-                !hasDenial &&
-                !splitAtLastCall &&
-                partialIndex === undefined &&
-                !signal?.aborted
-              ) {
-                await startFragment(original);
-              }
-              if (!hasDenial && !splitAtLastCall && !signal?.aborted) {
-                commitAnswer = undefined;
-                finalMessage = await commitFragment(original);
-                return;
-              }
-              finalMessage = (await splitOffCalls(original)).tail;
-            });
-            await executions;
           } else {
-            if (canFinish && repeatDecision) {
-              await repeatDecision;
-            }
+            const unfinished = canRecoverToolCalls && finalMessage.endTurn === false;
+            const progress =
+              unfinished ||
+              hasHeldLead(finalMessage.content) ||
+              shouldHoldForSettlement(result.content);
             if (
-              (canFinish &&
-                (splitAtLastCall || responseHasDenial || executionFailure || signal?.aborted)) ||
-              (toolResponse &&
-                finalMessage.stopReason === "stop" &&
-                !answerPhase &&
-                finalMessage.content.some((item) => item.type === "text"))
+              (unfinished && successful) ||
+              (canRecoverToolCalls && hasUnphasedAnswerBesideCommentary(finalMessage))
             ) {
               finalMessage = { ...finalMessage, openclawSplitAnswer: true };
-              commitAnswer = commitFragment;
-            } else {
-              if (
-                (unfinished &&
-                  (finalMessage.stopReason === "stop" || finalMessage.stopReason === "toolUse")) ||
-                (canRecoverToolCalls && hasUnphasedAnswerBesideCommentary(finalMessage))
-              ) {
-                finalMessage = { ...finalMessage, openclawSplitAnswer: true };
-              }
-              finalMessage = await commitFragment(
-                finalMessage,
-                hold && !canFinish ? "progress" : undefined,
-              );
-              if (executedIds.size > 0) {
-                enqueueTools(finalMessage);
-              }
             }
-            await executions;
+            finalMessage = await commitFragment(
+              finalMessage,
+              progress && !hasFinalAnswerAfterToolCalls(finalMessage) ? "progress" : undefined,
+            );
+            if (executedIds.size > 0) {
+              enqueueTools(finalMessage);
+            }
           }
+          await executions;
           let continuationRequired: boolean;
           try {
             if (executionFailure) {

@@ -379,10 +379,9 @@ async function runLoop(
       }
       if (streamed.commitAnswer) {
         message = await streamed.commitAnswer(
-          streamed.continuationRequired ||
-            (!executedToolBatch?.terminate && !toolRepeatState.recovery?.pendingGuidance)
-            ? { ...message, endTurn: false }
-            : message,
+          executedToolBatch?.terminate && !streamed.continuationRequired
+            ? message
+            : { ...message, endTurn: false },
         );
       }
       const toolResults = executedToolBatch?.messages ?? [];
@@ -443,7 +442,7 @@ async function runLoop(
       }
 
       const nextTurnSnapshot = await config.prepareNextTurn?.({
-        message,
+        message: toolRepeatState.recovery?.pendingGuidance ? streamed.message : message,
         toolResults,
         context: state.context,
         newMessages,
