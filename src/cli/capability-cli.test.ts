@@ -134,6 +134,7 @@ const mocks = await vi.hoisted(async () => ({
   })),
   updateTtsPrefsAsync: vi.fn(),
   getTtsProviderAsync: vi.fn(() => "openai"),
+  resolveProviderAuthProfileApiKey: vi.fn(async () => undefined as string | undefined),
   listSpeechProviders: vi.fn(() => []),
   resolveTtsConfig: vi.fn(() => ({ providerConfigs: {} })),
   resolveExplicitTtsOverridesAsync: vi.fn(async () => ({})),
@@ -349,14 +350,22 @@ vi.mock("../video-generation/runtime.js", () => ({
 vi.mock("../tts/tts.js", () => ({
   getTtsPersona: vi.fn(() => undefined),
   getTtsProviderAsync: mocks.getTtsProviderAsync,
-  isTtsProviderConfiguredAsync: vi.fn(async () => false),
   listTtsPersonas: vi.fn(() => []),
   listSpeechVoices: vi.fn(async () => []),
   resolveTtsConfig: mocks.resolveTtsConfig,
   resolveTtsPrefsPathAsync: vi.fn(async () => "/tmp/tts.json"),
-  resolveTtsProviderOrder: vi.fn((provider: string) => [provider]),
   resolveExplicitTtsOverridesAsync: mocks.resolveExplicitTtsOverridesAsync,
   textToSpeech: mocks.textToSpeech,
+}));
+
+vi.mock("../tts/tts-synthesis.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../tts/tts-synthesis.js")>()),
+  textToSpeechCore: mocks.textToSpeech,
+}));
+
+vi.mock("../plugins/provider-auth-availability.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/provider-auth-availability.js")>()),
+  resolveProviderAuthProfileApiKey: mocks.resolveProviderAuthProfileApiKey,
 }));
 
 vi.mock("../tts/tts-settings-write-worker.js", async (importOriginal) => ({
@@ -1754,6 +1763,13 @@ describe("capability cli", () => {
       overrides: { provider: "microsoft" },
       disableFallback: false,
     });
+  });
+
+  it("does not hydrate fallback keys into the cold synthesis discovery config", async () => {
+    mocks.resolveProviderAuthProfileApiKey.mockResolvedValueOnce("saved-fallback-key");
+    await convertTts();
+    expect(firstTextToSpeechCall()?.cfg).toEqual({});
+    expect(mocks.resolveProviderAuthProfileApiKey).not.toHaveBeenCalled();
   });
 
   it("rejects conflicting TTS provider and model selections", async () => {

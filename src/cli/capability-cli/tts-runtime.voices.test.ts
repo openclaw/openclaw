@@ -1,10 +1,13 @@
 import fs from "node:fs/promises";
 import { expect, it, vi } from "vitest";
+import * as elevenlabsConfig from "../../../extensions/elevenlabs/config-api.js";
 import * as authProfiles from "../../agents/auth-profiles/oauth.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
+import * as providerAuth from "../../plugins/provider-auth-availability.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import * as ttsRuntime from "../../tts/tts.js";
 import { runTtsConvert, runTtsVoices } from "./tts-runtime.js";
 
 it("uses saved keys for voice listing and fallback speech while preserving explicit keys", async () =>
@@ -113,6 +116,68 @@ it("uses saved keys for voice listing and fallback speech while preserving expli
             expect(profileLookup).not.toHaveBeenCalled();
           } finally {
             profileLookup.mockRestore();
+          }
+        },
+      );
+    },
+  ));
+
+it("does no fallback readiness or saved-key lookup after successful OpenAI speech", async () =>
+  withOpenClawTestState(
+    {
+      env: {
+        ELEVENLABS_API_KEY: undefined,
+        XI_API_KEY: undefined,
+        OPENAI_API_KEY: undefined,
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+      },
+    },
+    async (state) => {
+      const audio = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(128)]);
+      let requests = 0;
+      await withServer(
+        (request, response) => {
+          expect(request.headers.authorization).toBe("Bearer synthetic-primary-key");
+          requests++;
+          response.writeHead(200, { "content-type": "audio/mpeg" });
+          response.end(audio);
+        },
+        async (baseUrl) => {
+          const cfg: OpenClawConfig = {
+            agents: {
+              defaults: { voiceModel: { fallbacks: ["elevenlabs/eleven_multilingual_v2"] } },
+            },
+            tts: {
+              provider: "openai",
+              providers: {
+                openai: { apiKey: "synthetic-primary-key", baseUrl },
+                elevenlabs: {},
+              },
+            },
+          };
+          await state.writeConfig(cfg);
+          setRuntimeConfigSnapshot(cfg, cfg);
+          const lookup = vi.spyOn(providerAuth, "resolveProviderAuthProfileApiKey");
+          const readiness = vi.spyOn(ttsRuntime, "isTtsProviderConfiguredAsync");
+          const shellProfile = vi.spyOn(
+            elevenlabsConfig,
+            "resolveElevenLabsApiKeyWithProfileFallback",
+          );
+          try {
+            const result = await runTtsConvert({ text: "Use my primary", transport: "local" });
+            expect(result).toMatchObject({
+              provider: "openai",
+              attempts: [{ provider: "openai", outcome: "success" }],
+            });
+            expect(await fs.readFile(result.outputs[0]?.path ?? "")).toEqual(audio);
+            expect(requests).toBe(1);
+            expect(lookup).not.toHaveBeenCalled();
+            expect(readiness).not.toHaveBeenCalled();
+            expect(shellProfile).not.toHaveBeenCalled();
+          } finally {
+            lookup.mockRestore();
+            readiness.mockRestore();
+            shellProfile.mockRestore();
           }
         },
       );
