@@ -1,6 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import {
   createAdmittedRunOperatorAuthority,
@@ -56,7 +55,11 @@ import {
   setOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
 } from "../openclaw-id/tunnel-principal.js";
-import { admitScheduledRequesterGrant, decideTurnGrant } from "../operator-admission.js";
+import {
+  admitScheduledRequesterGrant,
+  decideChannelOwnerPrincipal,
+  decideTurnGrant,
+} from "../operator-admission.js";
 import {
   captureChannelOperatorRunAuthority,
   prepareGatewayOperatorRunAuthority,
@@ -1414,23 +1417,16 @@ it.each([
 
 it("saves and edits a linked chat owner's automations as that person", async () => {
   const profileId = ensureProfileForEmail("linked-chat-owner@example.test").id;
-  linkUserChannelIdentity(profileId, {
-    channelId: "telegram",
-    accountId: "default",
-    senderId: "123",
+  const sender = { channelId: "telegram", accountId: "default", senderId: "123" };
+  linkUserChannelIdentity(profileId, sender);
+  onTestFinished((await prepareUserProfileCatalog()).release);
+  config = { ...config, commands: { ownerAllowFrom: ["telegram:123"] } };
+  setRuntimeConfigSnapshot(config);
+  fixture = heldCron(config);
+  const authority = captureChannelOperatorRunAuthority({
+    ...expectDefined(decideChannelOwnerPrincipal(config, sender), "chat owner"),
+    getRuntimeConfig: () => config,
   });
-  const signedIn = expectDefined(
-    await prepareGatewayOperatorRunAuthority({
-      client: createOperatorClient({
-        profileId: GATEWAY_OWNER_PROFILE_ID,
-        scopes: ["operator.admin"],
-      }),
-      context: fixture.context,
-      sourceAuthority: null,
-    }),
-    "chat owner access",
-  );
-  onTestFinished(signedIn.release);
   const turn = (runId: string, work: (tools: CreatorTransportTools) => Promise<unknown>) =>
     inRun(
       runId,
@@ -1459,7 +1455,7 @@ it("saves and edits a linked chat owner's automations as that person", async () 
           );
         });
       }),
-      signedIn.authority,
+      authority,
     );
   await turn("linked-owner-create", (tools) =>
     addJob(tools, "Garden check", { enabled: false, sessionTarget: "isolated" }),
