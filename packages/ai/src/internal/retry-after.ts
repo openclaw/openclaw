@@ -440,9 +440,9 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
   } catch {
     body = undefined;
   }
-  const envelope = asOptionalRecord(body);
-  const selected = envelope && selectedTimingRecord(envelope);
-  const outer = asOptionalRecord(envelope?.error);
+  const envelope = asOptionalRecord(timingDetails(body));
+  const path = envelope ? [envelope, ...selectedTimingRecord(envelope).selectedPath] : [];
+  const records = path.flatMap((entry) => [entry, asOptionalRecord(entry.error)]);
   const messageDelay = (record?: Record<string, unknown>) => {
     if (typeof record?.message !== "string") {
       return undefined;
@@ -454,19 +454,13 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
     return maxDefined(parseRetryTextFloorSeconds(text, nowMs), googleRetryDelayTextSeconds(text));
   };
   const filter = (text: string) => withoutRejectedInput(text, { timing: true });
+  // Re-scanning a serialized history would restore waits from superseded attempts.
   const fallback =
-    typeof outer?.message !== "string" &&
-    typeof envelope?.message !== "string" &&
-    !selected?.selectedAttempt;
+    path.length <= 1 && !records.some((record) => typeof record?.message === "string");
   return maxDefined(
     headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
     nestedRetryInfoSeconds(body),
-    messageDelay(outer),
-    messageDelay(envelope),
-    selected?.selectedAttempt ? messageDelay(selected.record) : undefined,
-    selected?.selectedAttempt && selected.payload !== selected.record
-      ? messageDelay(selected.payload)
-      : undefined,
+    ...records.map(messageDelay),
     fallback ? parseRetryTextFloorSeconds(filter(params.bodyText ?? ""), nowMs) : undefined,
     fallback ? parseGoogleRetryDelaySeconds(body ?? params.bodyText, filter) : undefined,
   );

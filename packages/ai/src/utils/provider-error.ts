@@ -173,7 +173,6 @@ export function providerTimingBody(snapshot: unknown) {
       return body;
     }
   }
-  // A named RPC status and a numeric HTTP status can describe the same failure.
   const statuses = (sources: (Record<string, unknown> | undefined)[]) =>
     sources
       .flatMap((source) => [

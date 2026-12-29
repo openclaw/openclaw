@@ -362,23 +362,55 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
   });
   it.each([
     {
-      error: { message: 'Invalid value for mode: "retry in 75 seconds"' },
+      body: { error: { message: 'Invalid value for mode: "retry in 75 seconds"' } },
       header: "2",
       expected: 2000,
     },
-    { error: { attempts: [attempt("75s"), attempt("12s")] }, header: "2", expected: 12000 },
-    { error: { attempts: [attempt("75s"), attempt("1.5s")] }, header: "1", expected: 1500 },
     {
-      error: {
-        message: "Retry after 12s",
-        attempts: [{ details: { message: "Resource exhausted" } }],
+      body: { error: { attempts: [attempt("75s"), attempt("12s")] } },
+      header: "2",
+      expected: 12000,
+    },
+    {
+      body: { error: { attempts: [attempt("75s"), attempt("1.5s")] } },
+      header: "1",
+      expected: 1500,
+    },
+    {
+      body: [{ param: "mode", message: 'Invalid value: "Retry after 75s"' }],
+      header: "2",
+      expected: 2000,
+    },
+    {
+      body: {
+        error: {
+          attempts: [
+            attempt("75s"),
+            {
+              details: {
+                message: "Retry after 12s",
+                attempts: [attempt("75s"), { details: { message: "Resource exhausted" } }],
+              },
+            },
+          ],
+        },
+      },
+      header: "2",
+      expected: 12000,
+    },
+    {
+      body: {
+        error: {
+          message: "Retry after 12s",
+          attempts: [{ details: { message: "Resource exhausted" } }],
+        },
       },
       header: "2",
       expected: 12000,
     },
   ])(
-    "honors the $expected ms Vertex minimum for both retry owners ($error)",
-    async ({ error, header, expected }) => {
+    "honors the $expected ms Vertex minimum for both retry owners ($body)",
+    async ({ body, header, expected }) => {
       vi.useFakeTimers();
       vi.stubEnv("GOOGLE_CLOUD_PROJECT", "fixture");
       vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
@@ -386,7 +418,7 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         guardedFetch
           .mockReset()
           .mockResolvedValueOnce(
-            Response.json({ error }, { status: 429, headers: { "retry-after": header } }),
+            Response.json(body, { status: 429, headers: { "retry-after": header } }),
           )
           .mockResolvedValueOnce(response([terminal]));
         const stream = await createGoogleVertexTransportStreamFn()(

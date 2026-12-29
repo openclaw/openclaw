@@ -6,6 +6,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   createProviderAttemptSelector,
   lastProviderAttempt,
+  ownDataValue,
   providerAttemptList,
 } from "../internal/provider-attempt.js";
 import type { ProviderErrorProjection } from "./provider-error.js";
@@ -541,7 +542,13 @@ function proxyFailure(payload: ErrorPayload, status: number, selected: ErrorPayl
 }
 
 export function timingDetails(details: unknown) {
-  return typeof details === "string" ? (readDiagnostic(details) ?? details) : details;
+  const value =
+    typeof details === "string"
+      ? ((details.trimStart().startsWith("[") ? safeParseJson(details) : readDiagnostic(details)) ??
+        details)
+      : details;
+  // A single response identifies one diagnostic. Never select a winner from a batch.
+  return Array.isArray(value) && value.length === 1 ? ownDataValue(value, "0") : value;
 }
 
 function selectFailurePayload(
@@ -596,9 +603,13 @@ function selectFailurePayload(
 }
 
 export function selectedTimingRecord(preview: ErrorPayload) {
-  const { payload, selectedAttempt } = selectFailurePayload(preview, "rejection", true);
+  const { payload, selectedAttempt, selectedPath } = selectFailurePayload(
+    preview,
+    "rejection",
+    true,
+  );
   const nested = asOptionalRecord(payload.error);
-  return { payload, selectedAttempt, record: nested ?? payload };
+  return { payload, selectedAttempt, selectedPath, record: nested ?? payload };
 }
 
 export function apiErrorInfo(
