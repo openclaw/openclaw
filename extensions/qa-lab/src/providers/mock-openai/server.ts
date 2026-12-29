@@ -1904,18 +1904,20 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       ((prior.write !== undefined && !compactionTask) ||
         (prior.promptDigest !== undefined && prior.promptDigest !== promptDigest));
     const attachedWrite = compactionTask && (matchesWrite || isCompactionRetryWrite(completion));
-    const newWriteAfterSuccess =
+    // A terminal receipt can arrive after the next kickoff. Whether the old
+    // write succeeded or failed, keep that receipt with its original task.
+    const newWriteAfterResult =
       compactionRequested &&
       activeTask.startsTask &&
       matchesWrite &&
-      canonicalWrite &&
+      (canonicalWrite || completion.writeState === "failed") &&
       !completion.conflictingEcho;
     const startsTask =
       (requestKind === "agent-initial" || requestKind === "tool-continuation") &&
       currentPrompt &&
       subagentTurn?.kind !== "completion" &&
       subagentTurn?.kind !== "settled" &&
-      (!attachedWrite || newWriteAfterSuccess) &&
+      (!attachedWrite || newWriteAfterResult) &&
       (activeTask.startsTask ||
         replacesUnanchoredCall ||
         (requestKind === "agent-initial" && !prior.started));

@@ -542,7 +542,18 @@ export const extractToolOutputValue = (input: ResponsesInputItem[]) =>
 
 export function hasReceiptError(item: unknown) {
   const record = asOptionalRecord(item);
-  return !!record && (record.is_error === true || record.isError === true || "error" in record);
+  if (!record) {
+    return false;
+  }
+  return (
+    record.is_error === true ||
+    record.isError === true ||
+    "error" in record ||
+    record.status === "failed" ||
+    record.status === "error" ||
+    record.status === "failure" ||
+    record.status === "aborted"
+  );
 }
 
 export function extractToolOutputStructuredError(input: ResponsesInputItem[]) {
@@ -570,10 +581,6 @@ export function readToolOutputState(item: ResponsesInputItem | undefined, text: 
     hasReceiptError(item?.output) ||
     hasReceiptError(output) ||
     (output.status === "completed" && hasReceiptError(output.value)) ||
-    output.status === "failed" ||
-    output.status === "error" ||
-    output.status === "failure" ||
-    output.status === "aborted" ||
     text === "aborted" ||
     /^Script (?:failed|terminated)(?:\r?\n|$)/u.test(text)
   ) {

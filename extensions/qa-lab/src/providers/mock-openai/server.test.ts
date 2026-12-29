@@ -1055,6 +1055,10 @@ describe("qa mock openai server", () => {
       { status: "aborted", output: "Successfully wrote the file" },
       "exec failed (internal_error, guest phase, tools may have run): boom\nOutput before the failure:\nSuccessfully wrote the file",
       "Script failed\nWall time: 0.1 seconds\nOutput:\nSuccessfully wrote the file",
+      ...["failed", "error", "failure", "aborted"].map((status) => ({
+        status: "completed",
+        value: { status, message: "Successfully wrote the file" },
+      })),
     ]) {
       const reply = await send(
         toolResult(id, typeof output === "string" ? output : JSON.stringify(output)),
@@ -1765,23 +1769,31 @@ describe("qa mock openai server", () => {
     expect(outputText(after)).not.toBe("Protocol note: replay unsafe after write.");
   });
 
-  it("starts one replacement write when its predecessor reports success", async () => {
-    const server = await startMockServer();
-    const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
-    const success = (call: Record<string, unknown>) =>
-      toolResult(callIdOf(call, "write"), JSON.stringify(compactionWriteResult));
-    const late = success(write);
-    const kickoff = userInputs(write, compactionPrompt, late);
-    const replacement = findToolCall(await respondOpenAi(server, kickoff), "write");
-    const current = success(replacement);
-    expect(current.call_id).not.toBe(late.call_id);
-    for (const input of [kickoff, [late]]) {
-      const replay = await respondOpenAi(server, input);
-      expectNoTool(replay);
-      expect(outputText(replay)).toBe("");
-    }
-    expect(await openAiReply(server, [current])).toBe("Protocol note: replay unsafe after write.");
-  });
+  it.each(["success", "failure"])(
+    "starts one replacement write when its predecessor reports %s",
+    async (outcome) => {
+      const server = await startMockServer();
+      const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+      const success = (call: Record<string, unknown>) =>
+        toolResult(callIdOf(call, "write"), JSON.stringify(compactionWriteResult));
+      const late =
+        outcome === "success"
+          ? success(write)
+          : toolResult(callIdOf(write, "write"), JSON.stringify({ status: "failed" }));
+      const kickoff = userInputs(write, compactionPrompt, late);
+      const replacement = findToolCall(await respondOpenAi(server, kickoff), "write");
+      const current = success(replacement);
+      expect(current.call_id).not.toBe(late.call_id);
+      for (const input of [kickoff, [late]]) {
+        const replay = await respondOpenAi(server, input);
+        expectNoTool(replay);
+        expect(outputText(replay)).toBe("");
+      }
+      expect(await openAiReply(server, [current])).toBe(
+        "Protocol note: replay unsafe after write.",
+      );
+    },
+  );
 
   it("keeps the first write through a receipt-free resume", async () => {
     const server = await startMockServer();
@@ -1943,7 +1955,7 @@ describe("qa mock openai server", () => {
     }
   });
 
-  it.each(["exec", "wait"])(
+  it.each(["exec", "wait", "nested wait"])(
     "keeps a failed compaction %s closed after redelivery",
     async (stage) => {
       const server = await startMockServer();
@@ -1961,7 +1973,9 @@ describe("qa mock openai server", () => {
         failedId,
         stage === "exec"
           ? "exec failed (internal_error, guest phase, tools may have run): boom"
-          : JSON.stringify({ status: "failed", error: "boom" }),
+          : stage === "wait"
+            ? JSON.stringify({ status: "failed", error: "boom" })
+            : JSON.stringify({ status: "completed", value: { status: "failed" } }),
       );
       const success = JSON.stringify(compactionWriteResult.value);
       for (const receipt of [
