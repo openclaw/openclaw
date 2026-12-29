@@ -148,7 +148,6 @@ export interface ProcessSession {
   retainAfterExit?: boolean;
   requestCancelled?: boolean;
   cleanupUncertain?: boolean;
-  confirmSandboxStopped?: () => Promise<boolean>;
   finalizationFailed?: boolean;
   terminalStatus?: Exclude<ProcessStatus, "running">;
   noOutputTimedOut?: boolean;

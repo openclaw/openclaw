@@ -45,6 +45,7 @@ import {
   type DeliveryContext,
 } from "../utils/delivery-context.shared.js";
 import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
+import { adoptUnconfirmedSandbox } from "./bash-process-adopted.js";
 import { createProcessSessionId } from "./bash-process-id.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
@@ -86,6 +87,7 @@ import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import { captureAgentCleanupScope, recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import { SandboxScanUnavailableError } from "./sandbox/process-cleanup.js";
 import { getSandboxSurvivors } from "./sandbox/process-survivors.js";
 import { openPrivateTempFileStream, type SpillOwner } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
@@ -567,14 +569,20 @@ export async function runExecProcess({
         }),
       ]);
       const termination = sandboxTermination ? await sandboxTermination : undefined;
-      // Drains can start while artifact cleanup is still pending.
-      if (scanUnavailable && session.requestCancelled && !sandboxTermination) {
-        session.cleanupUncertain = true;
-        session.confirmSandboxStopped = confirmSandboxStopped;
+      const failedStop = termination && !sandboxTerminationHandled ? termination : undefined;
+      const missingScanner = failedStop?.error instanceof SandboxScanUnavailableError;
+      // Only a failed Stop or waiting drain needs a recovery owner. A successful
+      // Stop supersedes the scan warning; artifact failures remain independent.
+      const recovery =
+        missingScanner || (scanUnavailable && session.requestCancelled && !sandboxTermination)
+          ? confirmSandboxStopped
+          : undefined;
+      if (recovery) {
+        adoptUnconfirmedSandbox(session, recovery);
       }
       const errors = [
         ...(stopFailure === undefined ? [] : [stopFailure]),
-        ...(termination && !sandboxTerminationHandled ? [termination.error] : []),
+        ...(failedStop && !recovery ? [failedStop.error] : []),
       ];
       if (artifacts.status === "rejected") {
         errors.push(artifacts.reason);

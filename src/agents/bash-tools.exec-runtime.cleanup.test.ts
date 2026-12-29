@@ -490,6 +490,8 @@ it.each(["stopped", "retry", "empty after failure"])(
 it.each([
   "empty",
   "no scanner",
+  "missing scanner Stop",
+  "missing scanner Stop and artifact error",
   "archive without scanner",
   "agent deletion without scanner",
   "archive during finalization",
@@ -512,13 +514,18 @@ it.each([
   const lateDrain = mode.endsWith("during finalization");
   const lifecycleDrain = lateDrain || mode.endsWith("without scanner");
   const confirmStopped = vi.fn(async () => false);
-  const noScanner = mode === "no scanner" || lifecycleDrain;
+  const scannerStop = mode.startsWith("missing scanner Stop");
+  const artifactError = mode.endsWith("artifact error");
+  const noScanner = mode === "no scanner" || lifecycleDrain || scannerStop;
   const requestRetry = mode === "request retry" || mode === "request retry fails";
   const retry = requestRetry || mode === "retry" || mode === "early retry";
   const survives = retry || ["stop", "shutdown", "kill", "overlap", "no process"].includes(mode);
   const identity = { runId: "sandbox-handoff", sessionKey: "agent:main:handoff" };
   const terminate = vi.fn(async () => {});
 
+  if (scannerStop) {
+    terminate.mockRejectedValueOnce(new SandboxScanUnavailableError());
+  }
   if (retry || mode === "empty during shutdown") {
     terminate.mockRejectedValueOnce(new Error("temporary cleanup failure"));
   }
@@ -554,11 +561,13 @@ it.each([
     queueRun(
       async () =>
         createRunExit(
-          mode === "early retry" ? { reason: "manual-cancel", exitCode: null } : { exitCode: 0 },
+          scannerStop || mode === "early retry"
+            ? { reason: "manual-cancel", exitCode: null }
+            : { exitCode: 0 },
         ),
       "",
       (input) => {
-        if (mode === "early retry") {
+        if (scannerStop || mode === "early retry") {
           input.onCancel?.("manual-cancel");
         }
         return {};
@@ -574,6 +583,9 @@ it.each([
       sandbox: {
         containerName: "shared-fixture",
         finalizeExec: async () => {
+          if (artifactError) {
+            throw new Error("workspace checkpoint failed");
+          }
           if (lateDrain) {
             await probeGate.wait();
           }
@@ -593,25 +605,41 @@ it.each([
         }),
       },
     });
-    if (lifecycleDrain) {
-      if (lateDrain) {
+    if (lifecycleDrain || scannerStop) {
+      if (lateDrain || scannerStop) {
         markBackgrounded(run.session);
       }
-      await probeGate.waitForEntry(run.promise, "launcher did not reach drain gate");
-      const drain = mode.startsWith("archive")
-        ? stopSessionExecProcesses(["sandbox-handoff"], vi.fn())
-        : drainAgentExecProcesses("main", vi.fn());
-      probeGate.release();
-      await expect(drain).rejects.toThrow(/command cleanup is still draining/);
-      expect(run.session.cleanupUncertain).toBe(true);
-      if (mode === "agent deletion during finalization") {
-        await expect(drainAgentExecProcesses("main", vi.fn())).rejects.toThrow(
-          /command cleanup is still draining/,
-        );
-        confirmStopped.mockResolvedValue(true);
-        await expect(drainAgentExecProcesses("main", vi.fn())).resolves.toBeUndefined();
-        expect(confirmStopped).toHaveBeenCalledTimes(2);
-        expect(run.session.cleanupUncertain).toBe(false);
+      const drain = () =>
+        mode.startsWith("archive")
+          ? stopSessionExecProcesses(["sandbox-handoff"], vi.fn())
+          : drainAgentExecProcesses("main", vi.fn());
+      if (lifecycleDrain) {
+        await probeGate.waitForEntry(run.promise, "launcher did not reach drain gate");
+        const first = drain();
+        probeGate.release();
+        await expect(first).rejects.toThrow(/command cleanup is still draining/);
+      }
+      await run.promise;
+      expect(Boolean(run.session.finalizationFailed)).toBe(artifactError);
+      const pending = listRunningSessions().filter((item) => item.scopeKey === "sandbox-handoff");
+      expect(pending).toHaveLength(1);
+      expect(pending[0]?.cleanupUncertain).toBe(true);
+      if (!artifactError) {
+        deleteSession(run.session.id);
+      }
+      confirmStopped.mockRejectedValueOnce(new Error("engine unreachable"));
+      await expect(drain()).rejects.toThrow(/command cleanup is still draining/);
+      await expect(drain()).rejects.toThrow(/command cleanup is still draining/);
+      confirmStopped.mockResolvedValue(true);
+      if (artifactError) {
+        await expect(drain()).rejects.toThrow(/command cleanup is still draining/);
+      } else {
+        await expect(drain()).resolves.toBeUndefined();
+      }
+      expect(pending[0]?.exited).toBe(true);
+      if (scannerStop) {
+        expect(terminate).toHaveBeenCalledOnce();
+        return;
       }
     }
     if (requestRetry) {
