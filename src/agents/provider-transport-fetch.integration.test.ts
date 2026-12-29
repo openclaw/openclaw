@@ -42,7 +42,7 @@ it("names the blocked redirect destination in the model fetch warning", async ()
       record.message.includes("[model-fetch] error"),
     )?.message;
     expect(warning).toContain("name=SsrFBlockedError");
-    expect(warning).toContain("origin=http://127.0.0.1:9 ");
+    expect(warning).toContain("lastRequestOrigin=http://127.0.0.1:9 ");
     expect(warning).not.toContain("private");
   } finally {
     capture.cleanup();

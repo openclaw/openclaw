@@ -439,11 +439,15 @@ export function buildGuardedModelFetch(
         ),
         { baseUrl: model.baseUrl, providerId: model.provider, url },
       );
+      const lastRequestOrigin = redactProviderResponseErrorText(
+        redirectOrigin ?? URL.parse(rawUrl)?.origin ?? "<invalid-url>",
+        swappedEgress.headers ?? rawHeaders ?? {},
+      );
       emitModelTransportError(
         log,
         "model-fetch",
         `provider=${model.provider} api=${model.api} model=${model.id} ` +
-          `origin=${redirectOrigin ?? URL.parse(rawUrl)?.origin ?? "<invalid-url>"} ` +
+          `lastRequestOrigin=${lastRequestOrigin} ` +
           `elapsedMs=${Date.now() - fetchStartedAt} ${summarizeProviderTransportError(remediatedError)}${diagnosticContext}`,
         baseSignal,
       );
