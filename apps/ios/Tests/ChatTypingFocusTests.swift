@@ -69,15 +69,18 @@ private final class ChatTypingKeyboardLoop {
 @MainActor
 private final class ChatTypingRenderProbe {
     private(set) var renderedPhase: Int?
+    private(set) var renderedPresentationID: UUID?
 
-    func record(_ phase: Int) {
+    func record(_ phase: Int, presentationID: UUID? = nil) {
         self.renderedPhase = phase
+        self.renderedPresentationID = presentationID
     }
 }
 
 private struct ChatTypingRenderBoundary: UIViewRepresentable {
     let phase: Int
     let probe: ChatTypingRenderProbe
+    var presentationID: UUID?
 
     func makeUIView(context: Context) -> UIView {
         UIView()
@@ -85,7 +88,7 @@ private struct ChatTypingRenderBoundary: UIViewRepresentable {
 
     func updateUIView(_: UIView, context: Context) {
         // Record only; tests read the phase after their own run loop settles.
-        self.probe.record(self.phase)
+        self.probe.record(self.phase, presentationID: self.presentationID)
     }
 }
 
@@ -108,7 +111,10 @@ private struct ChatTypingSubmissionBoundary: View {
         let cards = self.appModel.chatPresentation.viewModel?.visibleQuestionCards ?? []
         let submitting = cards.contains { $0.status() == .submitting }
         let ready = submitting && self.appModel.pendingDesktopCommand == nil
-        ChatTypingRenderBoundary(phase: ready ? 1 : 0, probe: self.probe)
+        ChatTypingRenderBoundary(
+            phase: ready ? 1 : 0,
+            probe: self.probe,
+            presentationID: self.appModel.chatPresentation.presentationID)
     }
 }
 
@@ -711,6 +717,9 @@ final class ChatTypingFocusTests: XCTestCase {
         await replacement.bootstrapTask?.value
         XCTAssertFalse(replacement === model)
         XCTAssertNotEqual(owner.presentationID, presentationID)
+        // Bootstrap finishes independently of SwiftUI. Let Chat retire the old
+        // viewer before presenting a command for its replacement.
+        ChatTypingMainRunLoop.settle { renderedOwner.submissionProbe.renderedPresentationID == owner.presentationID }
         XCTAssertTrue(owner.isCurrent(appModel: app))
         XCTAssertTrue(replacement.pendingDesktopHandoffs.isEmpty)
         XCTAssertNil(Self.desktopWebView(in: controller.view))
