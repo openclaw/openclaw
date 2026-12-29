@@ -91,6 +91,7 @@ li { margin: 14px 0; }
     if (!response.ok) throw new Error();
     const result = await response.json();
     for (const [key, label] of Object.entries(__CHECK_LABELS__)) {
+      if (!(key in result.checks)) continue;
       const item = document.createElement("li");
       item.textContent = (result.checks[key] ? "PASS: " : "FAIL: ") + label;
       item.className = result.checks[key] ? "pass" : "fail";
@@ -137,8 +138,11 @@ def saved_config(source, credential, gateway_url):
 
 
 def config_checks(config_path, original, credential, values):
-    raw = config_path.read_text()
-    current = json.loads(raw)
+    try:
+        raw = config_path.read_text()
+        current = json.loads(raw)
+    except (OSError, ValueError):
+        return None
     expected_remote = original["gateway"]["remote"]
     gateway = current.get("gateway") if isinstance(current, dict) else None
     remote = gateway.get("remote") if isinstance(gateway, dict) else None
@@ -157,28 +161,27 @@ def verify_reconnect(launch, payload):
         "credential_matches": launch.connected.wait(15) and launch.matched,
         "gateway_matches": payload.get("gatewayMatches") is True,
         "url_has_no_credentials": payload.get("cleanUrl") is True,
-        **launch.config_checks(),
     }
-    code = "PASS"
-    if not all(checks.values()):
-        if not all(checks[key] for key in (
-            "bootstrap_received", "credential_matches", "gateway_matches",
-            "url_has_no_credentials",
-        )):
-            code = "NATIVE_AUTH_MISMATCH"
-        elif not checks["reference_retained"]:
-            code = "SECRET_REF_REPLACED"
-        elif not checks["resolved_bytes_absent"]:
-            code = "RESOLVED_BYTES_PERSISTED"
-        else:
-            code = "SAVED_CONFIG_CHANGED"
+    saved = launch.config_checks()
+    if saved is None:
+        code = "SAVED_CONFIG_UNREADABLE"
+    elif not all(checks.values()):
+        code = "NATIVE_AUTH_MISMATCH"
+    elif not saved["reference_retained"]:
+        code = "SECRET_REF_REPLACED"
+    elif not saved["resolved_bytes_absent"]:
+        code = "RESOLVED_BYTES_PERSISTED"
+    elif not saved["config_unchanged"]:
+        code = "SAVED_CONFIG_CHANGED"
+    else:
+        code = "PASS"
     passed = code == "PASS"
     return {
         "phase": launch.phase,
         "passed": passed,
         "code": code,
         "heading": f"PASS: {launch.phase} reconnect" if passed else f"FAIL: {code}",
-        "checks": checks,
+        "checks": {**checks, **(saved or {})},
     }
 
 
@@ -446,10 +449,9 @@ def drive(binary, source, credential, label, artifacts):
             finally:
                 stop_app(app)
             # Also catch a write during native shutdown, before rotating.
-            try:
-                final = launch.config_checks()
-            except (OSError, ValueError) as error:
-                raise SmokeFailure("Cannot read saved config after native shutdown") from error
+            final = launch.config_checks()
+            if final is None:
+                raise SmokeFailure("Cannot read saved config after native shutdown")
             report["phases"][-1]["config_after_shutdown"] = final
             if result is not launch.result:
                 report["phases"][-1]["after_capture"] = launch.result
