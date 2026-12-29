@@ -596,6 +596,11 @@ test("capable and legacy sockets produce identical session payloads and consumer
       expect(decoded.payload).toHaveProperty("message");
       if (index < fullBodiesFrom) {
         delete expectedPayload.message;
+        if (body?.role === "user") {
+          expectedPayload.messageRole = "user";
+        } else if (!expectedPayload.runId && asOptionalRecord(body?.["__openclaw"])?.runId) {
+          expectedPayload.messageHasRun = true;
+        }
         expect(rosterFrame.payload).not.toHaveProperty("message");
         omittedRosterMessages++;
       } else {
@@ -870,21 +875,21 @@ test("skips off-chat tool receipts on a 60-client roster and delivers every term
   expect(rosterChangeFrames).toHaveLength(roster.length * keys.length);
 }, 45_000);
 
-test("roster frames omit custom bodies unless the client subscribed exactly or requested bodies", async () => {
+test("roster frames omit custom bodies and preserve user and run activity without message bodies", async () => {
   const key = "agent:main:roster-custom-bodies";
   const clients = await Promise.all([
     harness.openClient(),
-    harness.openClient(),
+    harness.openClient({ caps: ["roster-message-bodies-optional"] }),
     harness.openClient(),
   ]);
   onTestFinished(async () => {
     await Promise.all(clients.map(({ ws }) => closeSessionRowSocket(ws)));
   });
-  const [roster, full, exact] = clients.map(({ ws }) => ws) as [WebSocket, WebSocket, WebSocket];
+  const [{ ws: roster }, { ws: optional }, { ws: exact }] = clients;
   await request(roster, "sessions.create", { key });
   await Promise.all([
     request(roster, "sessions.subscribe"),
-    request(full, "sessions.subscribe", { includeMessageBodies: true }),
+    request(optional, "sessions.subscribe", { includeMessageBodies: true }),
     // The Android open chat sends this exact subscription.
     request(exact, "sessions.messages.subscribe", {
       key,
@@ -899,11 +904,10 @@ test("roster frames omit custom bodies unless the client subscribed exactly or r
     let seen: Promise<{ payload?: unknown }[]> | undefined;
     await persistSessionTranscriptTurn(target, {
       touchSessionEntry: true,
-      runId: "roster-custom-run",
       messages: [entry],
       onMessageCommitted: ({ messageId }) => {
         seen = Promise.all(
-          [roster, full, exact].map((ws) =>
+          [roster, optional, exact].map((ws) =>
             onceMessage(
               ws,
               (frame) =>
@@ -940,8 +944,20 @@ test("roster frames omit custom bodies unless the client subscribed exactly or r
   for (const payload of custom.slice(1)) {
     expect(payload.message).toMatchObject({ role: "custom" });
   }
-  const [rosterUser] = await deliver(
+  await request(optional, "sessions.subscribe", { includeMessageBodies: false });
+  const [rosterUser, omittedUser] = await deliver(
     transcriptEvent("roster-custom-user", "user", textContent("Synthetic question")),
   );
   expect(rosterUser?.message).toMatchObject({ role: "user" });
+  const [, omittedReply] = await deliver(
+    transcriptEvent("roster-command", "assistant", textContent("Synthetic reply"), {
+      __openclaw: { runId: "command" },
+    }),
+  );
+  for (const payload of [omittedUser, omittedReply]) {
+    expect(payload).not.toHaveProperty("message");
+    expect(payload).not.toHaveProperty("runId");
+  }
+  expect(omittedUser).toHaveProperty("messageRole", "user");
+  expect(omittedReply).toHaveProperty("messageHasRun", true);
 });

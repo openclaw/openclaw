@@ -2204,9 +2204,11 @@ describe("Matrix threads sharing an outbox", () => {
     ["collapsed update", 0, "sessions.changed", { ...update, phase: "message" }],
     ["idle session", 1, "sessions.changed", { sessionKey: ready, hasActiveRun: false }],
     ["user message", 1, "session.message", { ...entry, message: { role: "user" } }],
+    ["omitted user body", 1, "session.message", { ...entry, messageRole: "user" }],
     ["run", 1, "session.message", { ...entry, runId: "run" }],
     ["client run", 1, "session.message", { ...entry, clientRunId: "client" }],
     ["command reply", 1, "session.message", { ...entry, message: reply }],
+    ["omitted command reply", 1, "session.message", { ...entry, messageHasRun: true }],
   ] as const)(
     "%s keeps the held thread blocked (automatic sends in the other thread = %i)",
     async (_, sends, event, payload) => {

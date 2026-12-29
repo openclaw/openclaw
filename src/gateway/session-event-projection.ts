@@ -9,6 +9,7 @@ import {
 import type { SessionRow } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { SessionRowWire } from "../../packages/gateway-protocol/src/session-row-deltas.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { readGatewayAccessRevision } from "./gateway-access-revision.js";
 import type {
   PrepareSessionEventProjection,
@@ -544,6 +545,13 @@ export function prepareSessionEventProjection(
             }
             envelopeFields.length = count;
             wirePayload = Object.fromEntries(envelopeFields);
+            if (omitMessage && isRecord(base.message)) {
+              if (base.message.role === "user") {
+                wirePayload.messageRole = "user";
+              } else if (!base.runId && readSessionTranscriptRunId(base.message)) {
+                wirePayload.messageHasRun = true;
+              }
+            }
             if (refs) {
               wirePayload.sessionFieldRefs = refs.indices;
             }
