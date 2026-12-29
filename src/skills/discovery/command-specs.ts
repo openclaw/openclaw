@@ -129,11 +129,7 @@ function resolveCommandSkillLoadOptions(opts?: WorkspaceSkillCommandOptions) {
     bundledSkillsDir: opts?.bundledSkillsDir,
     librarySelections: opts?.librarySelections,
     agentId: opts?.agentId,
-    agentSkillFilter: opts?.includeAllowlistHidden ? ("ignore" as const) : ("apply" as const),
-    skillFilter: opts?.includeAllowlistHidden
-      ? undefined
-      : (normalizeSkillFilter(opts?.skillFilter) ??
-        resolveEffectiveAgentSkillFilter(opts?.config, opts?.agentId)),
+    agentSkillFilter: "ignore" as const,
     eligibility: opts?.eligibility,
     pluginMetadataSnapshot: opts?.pluginMetadataSnapshot,
     libraryOnly: opts?.libraryOnly,
@@ -151,7 +147,7 @@ export function buildWorkspaceSkillCommandSpecs(
   const eligible = opts?.entries
     ? filterSkillEntries(opts.entries, loadOptions)
     : loadVisibleSkills(workspaceDir, loadOptions);
-  return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, loadOptions.skillFilter, opts);
+  return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, opts);
 }
 
 export async function prepareWorkspaceSkillCommandSpecs(
@@ -164,23 +160,27 @@ export async function prepareWorkspaceSkillCommandSpecs(
   const loadOptions = resolveCommandSkillLoadOptions(opts);
   const eligible = await prepareWorkspaceSkills(workspaceDir, loadOptions, assertCurrent);
   assertCurrent?.();
-  return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, loadOptions.skillFilter, opts);
+  return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, opts);
 }
 
 function assembleWorkspaceSkillCommandSpecs(
   workspaceDir: string,
   eligible: SkillEntry[],
-  skillFilter: readonly string[] | undefined,
   opts?: WorkspaceSkillCommandOptions,
 ): SkillCommandSpec[] {
+  const skillFilter = opts?.includeAllowlistHidden
+    ? undefined
+    : (normalizeSkillFilter(opts?.skillFilter) ??
+      resolveEffectiveAgentSkillFilter(opts?.config, opts?.agentId));
   const used = new Set<string>();
   for (const reserved of opts?.reservedNames ?? []) {
     used.add(normalizeLowercaseStringOrEmpty(reserved));
     used.add(sanitizeSkillCommandName(reserved));
   }
+  const namedCommandNames = skillFilter ? new Set(used) : used;
 
   const specs: SkillCommandSpec[] = [];
-  const claimName = (rawName: string, bundle = false) => {
+  const claimName = (rawName: string, bundle = false, names = used) => {
     const prefix = bundle ? "bundle-" : "";
     const label = bundle ? "bundle" : "skill";
     const level = bundle ? "debug" : "trace";
@@ -193,7 +193,7 @@ function assembleWorkspaceSkillCommandSpecs(
         level,
       );
     }
-    const unique = resolveUniqueSkillCommandName(base, used);
+    const unique = resolveUniqueSkillCommandName(base, names);
     if (unique !== base) {
       logSkillCommandOnce(
         `${prefix}dedupe:${rawName}:${unique}`,
@@ -202,7 +202,7 @@ function assembleWorkspaceSkillCommandSpecs(
         level,
       );
     }
-    used.add(unique);
+    names.add(unique);
     return unique;
   };
   for (const entry of eligible) {
@@ -213,6 +213,12 @@ function assembleWorkspaceSkillCommandSpecs(
       continue;
     }
     const rawName = entry.skill.name;
+    if (skillFilter) {
+      claimName(rawName, false, namedCommandNames);
+    }
+    if (!isSkillEntrySelected(entry, skillFilter, undefined)) {
+      continue;
+    }
     const unique = claimName(rawName);
     const description = entry.skill.description?.trim() || rawName;
     const dispatch = entry.disableCommandDispatch
@@ -276,6 +282,7 @@ function assembleWorkspaceSkillCommandSpecs(
       includeDisabled: true,
     });
     const normalizedPlugins = normalizePluginsConfig(opts?.config?.plugins);
+    const unrestrictedCommandKeys = new Set<string>();
     const namedCommands: Array<{
       command: ReturnType<typeof readBundleNamedCommands>[number];
       rootDir: string;
@@ -334,6 +341,10 @@ function assembleWorkspaceSkillCommandSpecs(
           if (!rawName) {
             continue;
           }
+          if (skillFilter) {
+            claimName(rawName, true, namedCommandNames);
+            unrestrictedCommandKeys.add(JSON.stringify([rawName, canonicalizePath(filePath)]));
+          }
           const name = claimName(rawName, true);
           if (skillFilter && !skillFilter.includes(rawName)) {
             continue;
@@ -357,6 +368,7 @@ function assembleWorkspaceSkillCommandSpecs(
       }
     }
     const parsedSources = new Map<string, { promptTemplate: string; description: string }>();
+    const recoveredCommands: SkillCommandSpec[] = [];
     for (const spec of namedCommands.length > 0 ? specs : []) {
       if (spec.sourceFilePath && spec.promptTemplate) {
         parsedSources.set(canonicalizePath(spec.sourceFilePath), {
@@ -374,15 +386,14 @@ function assembleWorkspaceSkillCommandSpecs(
         continue;
       }
       const sourcePath = canonicalizePath(filePath);
-      const sameName = specs.find(
-        (spec) =>
-          spec.skillName === command.name &&
-          spec.sourceFilePath &&
-          canonicalizePath(spec.sourceFilePath) === sourcePath,
-      );
-      if (sameName) {
-        sameName.description = command.description ?? sameName.description;
-        continue;
+      const matchesCommandSource = (spec: SkillCommandSpec) =>
+        spec.skillName === command.name &&
+        spec.sourceFilePath &&
+        canonicalizePath(spec.sourceFilePath) === sourcePath;
+      const sameName = specs.find(matchesCommandSource);
+      const recovered = recoveredCommands.find(matchesCommandSource);
+      if (recovered) {
+        recovered.description = command.description ?? recovered.description;
       }
       let parsed = parsedSources.get(sourcePath);
       if (!parsed) {
@@ -411,12 +422,38 @@ function assembleWorkspaceSkillCommandSpecs(
         };
         parsedSources.set(sourcePath, parsed);
       }
-      const name = claimName(command.name, true);
-      const skillName = name === sanitizeSkillCommandName(command.name) ? command.name : name;
-      if (skillFilter && !skillFilter.includes(skillName)) {
+      let unrestrictedName: string | undefined;
+      if (skillFilter && !unrestrictedCommandKeys.has(JSON.stringify([command.name, sourcePath]))) {
+        unrestrictedName = claimName(command.name, true, namedCommandNames);
+        unrestrictedCommandKeys.add(
+          JSON.stringify([
+            unrestrictedName === sanitizeSkillCommandName(command.name)
+              ? command.name
+              : unrestrictedName,
+            sourcePath,
+          ]),
+        );
+      }
+      if (sameName) {
+        sameName.description = command.description ?? sameName.description;
         continue;
       }
-      specs.push(
+      let name = claimName(command.name, true);
+      let skillName = name === sanitizeSkillCommandName(command.name) ? command.name : name;
+      let target = specs;
+      if (skillFilter && !skillFilter.includes(skillName)) {
+        if (
+          !unrestrictedName ||
+          unrestrictedName === name ||
+          !skillFilter.includes(unrestrictedName)
+        ) {
+          continue;
+        }
+        name = unrestrictedName;
+        skillName = unrestrictedName;
+        target = recoveredCommands;
+      }
+      target.push(
         recordNamedBundleCommand({
           name,
           skillName,
@@ -427,6 +464,10 @@ function assembleWorkspaceSkillCommandSpecs(
           sourceFilePath: filePath,
         }),
       );
+    }
+    if (recoveredCommands.length > 0) {
+      const selectedNames = new Set(specs.flatMap(({ name, skillName }) => [name, skillName]));
+      specs.push(...recoveredCommands.filter(({ name }) => !selectedNames.has(name)));
     }
   }
   return specs;

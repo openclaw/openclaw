@@ -30,11 +30,12 @@ vi.mock("./plugin-registry-contributions.js", async (importOriginal) => ({
   loadPluginManifestRegistryForPluginRegistry: () => ({ diagnostics: [], plugins: mocks.plugins }),
 }));
 
-const { prepareSkillCommandsForAgents } = await import("../skills/discovery/chat-commands.js");
+const { prepareSkillCommandsForAgents, prepareSkillCommandsForWorkspace } =
+  await import("../skills/discovery/chat-commands.js");
 const { buildWorkspaceSkillCommandSpecs } = await import("../skills/discovery/command-specs.js");
 
 const tempDirs = createTempDirTracker();
-const plugins = { entries: { fixture: { enabled: true } } };
+const plugins = { allow: ["fixture"], entries: { fixture: { enabled: true } } };
 
 afterEach(async () => {
   await closeSkillsWatchers(true);
@@ -83,6 +84,155 @@ function loadCommands(skills?: string[]) {
 }
 
 describe("Bundle command discovery", () => {
+  it("keeps a named bundle command reachable when only its numbered name is allowed", async () => {
+    const homeDir = tempDirs.make("openclaw-bundle-command-allowlist-");
+    await withEnvAsync(
+      {
+        HOME: homeDir,
+        USERPROFILE: homeDir,
+        OPENCLAW_HOME: undefined,
+        OPENCLAW_STATE_DIR: undefined,
+      },
+      async () => {
+        const pluginRoot = writeCommands(homeDir, {
+          "actions/triage.md": "Bundle triage: $ARGUMENTS",
+        });
+        writeArtifacts(pluginRoot, {
+          ".claude-plugin/plugin.json": {
+            name: "fixture",
+            commands: { triage: { source: "./actions/triage.md" } },
+          },
+        });
+        writeArtifacts(homeDir, {
+          "skills/triage/SKILL.md": markdown(
+            "Workspace triage.",
+            "name: triage",
+            "description: Workspace triage",
+          ),
+          "skills/foo-bar/SKILL.md": markdown(
+            "Workspace review.",
+            "name: foo-bar",
+            "description: Workspace review",
+          ),
+        });
+        const loadNamedCommands = async (skills?: string[], workspaceDir = homeDir) => {
+          const cfg = {
+            agents: { entries: { main: { workspace: workspaceDir, skills } } },
+            skills: { allowBundled: [], load: { watch: false } },
+            plugins,
+          };
+          const commands = await prepareSkillCommandsForWorkspace({
+            workspaceDir,
+            cfg,
+            agentId: "main",
+          });
+          expect(
+            buildWorkspaceSkillCommandSpecs(workspaceDir, { config: cfg, agentId: "main" }),
+          ).toEqual(commands);
+          return commands;
+        };
+        for (const [skills, expected] of [
+          [undefined, ["foo_bar", "triage", "triage_2"]],
+          [[], []],
+          [["triage"], ["triage"]],
+          [["triage_2"], ["triage_2"]],
+          [
+            ["triage", "triage_2"],
+            ["triage", "triage_2"],
+          ],
+        ] as [string[] | undefined, string[]][]) {
+          const commands = await loadNamedCommands(skills);
+          expect(commands.map(({ name }) => name)).toEqual(expected);
+          if (expected.includes("triage_2")) {
+            expect(
+              expandExplicitSkillReferences({
+                text: "/skill triage_2 login fails",
+                skillCommands: commands,
+              }).body,
+            ).toBe("Bundle triage: login fails");
+          }
+        }
+        writeArtifacts(pluginRoot, {
+          ".claude-plugin/plugin.json": {
+            name: "fixture",
+            commands: {
+              triage: { source: "./actions/triage.md" },
+              triage_2: { source: "./actions/explicit.md" },
+              foo_bar: { source: "./actions/legacy.md" },
+            },
+          },
+          "actions/explicit.md": "Explicit triage: $ARGUMENTS",
+          "actions/legacy.md": "Legacy map: $ARGUMENTS",
+        });
+        const existingCommands = await loadNamedCommands(["triage_2", "foo_bar"]);
+        expect(existingCommands.map(({ name }) => name)).toEqual(["triage_2", "foo_bar"]);
+        for (const [name, prompt] of [
+          ["triage_2", "Explicit triage: login fails"],
+          ["foo_bar", "Legacy map: login fails"],
+        ]) {
+          expect(
+            expandExplicitSkillReferences({
+              text: "/skill " + name + " login fails",
+              skillCommands: existingCommands,
+            }).body,
+          ).toBe(prompt);
+        }
+        const coalescingWorkspace = path.join(homeDir, "coalescing");
+        writeArtifacts(coalescingWorkspace, {
+          "skills/foo-bar/SKILL.md": markdown(
+            "First skill.",
+            "name: foo-bar",
+            "description: First",
+          ),
+          "skills/foo_bar/SKILL.md": markdown(
+            "Second skill.",
+            "name: foo_bar",
+            "description: Second",
+          ),
+        });
+        writeArtifacts(pluginRoot, {
+          ".claude-plugin/plugin.json": {
+            name: "fixture",
+            commands: {
+              foo_bar: { source: "./commands/foo_bar.md" },
+              "foo-bar": { source: "./actions/other.md" },
+            },
+          },
+          "commands/foo_bar.md": "Directory prompt: $ARGUMENTS",
+          "actions/other.md": "Distinct map: $ARGUMENTS",
+        });
+        const coalescedCommands = await loadNamedCommands(["foo_bar_4"], coalescingWorkspace);
+        expect(coalescedCommands.map(({ name }) => name)).toEqual(["foo_bar_4"]);
+        expect(
+          expandExplicitSkillReferences({
+            text: "/skill foo_bar_4 login fails",
+            skillCommands: coalescedCommands,
+          }).body,
+        ).toBe("Distinct map: login fails");
+        writeArtifacts(pluginRoot, {
+          ".claude-plugin/plugin.json": {
+            name: "fixture",
+            commands: {
+              foo_bar: { source: "./actions/other.md" },
+              "foo-bar-4": { source: "./actions/legacy.md" },
+              foo_bar_4: {
+                source: "./actions/other.md",
+                description: "Updated map description",
+              },
+            },
+          },
+        });
+        expect(await loadNamedCommands(["foo_bar_4"], coalescingWorkspace)).toEqual([
+          expect.objectContaining({
+            name: "foo_bar_4",
+            description: "Updated map description",
+            promptTemplate: "Distinct map: $ARGUMENTS",
+          }),
+        ]);
+      },
+    );
+  });
+
   it("loads enabled Claude bundle markdown commands and honors invocation policy", async () => {
     const homeDir = tempDirs.make("openclaw-bundle-commands-home-");
     await withEnvAsync(
@@ -125,6 +275,18 @@ describe("Bundle command discovery", () => {
             "description: Office hours",
           ),
         });
+        const directoryOnly = await prepareSkillCommandsForWorkspace({
+          workspaceDir: homeDir,
+          cfg: {
+            agents: { entries: { main: { workspace: homeDir, skills: ["office-hours"] } } },
+            skills: { allowBundled: [], load: { watch: false } },
+            plugins,
+          },
+          agentId: "main",
+        });
+        expect(directoryOnly.map(({ name, skillName }) => [name, skillName])).toEqual([
+          ["office_hours", "office-hours"],
+        ]);
         const entries = {
           first: { workspace: homeDir, skills: ["workflows-review", "office_hours"] },
           second: {

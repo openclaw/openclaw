@@ -337,6 +337,7 @@ OpenClaw registers bundle MCP tools with provider-safe names in the form
 
     - `commands/`, `agents/`, and `output-styles/` are treated as skill content
     - A `commands` map in `plugin.json`, such as `{"triage": {"source": "./actions/triage.md"}}`, adds each entry's `source` file as a slash command named by its key (`/triage`). Files in `commands/` keep their file-name commands too, so a listed file there answers to both names. Entries that set inline `content` instead of `source` are not loaded
+    - If a map command's name is already taken, use its numbered name, such as `triage_2`, in the agent's skill allowlist and with `/skill triage_2`. You do not need to allow the command or skill that owns the original name. An already-allowed command using that numbered name keeps it
     - `settings.json` is imported into embedded OpenClaw settings (shell override keys are sanitized)
     - `.mcp.json` exposes supported stdio tools to embedded OpenClaw
     - `.lsp.json` plus manifest-declared `lspServers` paths load into embedded OpenClaw LSP defaults
