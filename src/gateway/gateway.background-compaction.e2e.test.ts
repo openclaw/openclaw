@@ -539,6 +539,21 @@ it("summarizes behind a turn that ends without a visible reply", async () => {
   expect(chat.errors).toEqual([]);
 }, 180_000);
 
+it("saves no notes after a silent turn without an early summary", async () => {
+  background = false;
+  await start("memory");
+  answerText = "NO_REPLY";
+  await fill("agent:main:silent-notes", ABOVE_TRIGGER);
+
+  answerText = "Short answer.";
+  for (const text of ["First question", "Second question"]) {
+    await send("agent:main:visible-notes", text, 1_000);
+  }
+  await send("agent:main:visible-notes", "Third question", ABOVE_TRIGGER);
+  await until(() => expect(requests.at(-1)).toBe("notes"));
+  expect(requests).toEqual(["answer", "answer", "answer", "answer", "notes"]);
+}, 180_000);
+
 it("summarizes behind a turn once when that summary fails, and the helper still reports back", async () => {
   helpers = 1;
   summaries = "fail";

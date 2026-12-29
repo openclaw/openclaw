@@ -41,6 +41,7 @@ async function scheduleMaintenance(
   context: FinalizeReplyAgentRunInput,
   accounting: Awaited<ReturnType<typeof accountAgentTurn>>,
   sessionEntry: FinalizeReplyAgentRunInput["activeSessionEntry"],
+  earlySummaryOnly = accounting.runResult.meta?.yielded,
 ): Promise<void> {
   const { cfg, execution, followupRun, replyOperation, sessionKey, storePath } = context;
   const meta = accounting.runResult.meta;
@@ -86,7 +87,7 @@ async function scheduleMaintenance(
     lifecycleRevision: sessionEntry.lifecycleRevision,
     lifecycleGeneration: replyOperation.lifecycleGeneration,
     startedAt: replyOperation.startedAtMs,
-    earlySummaryOnly: meta?.yielded,
+    earlySummaryOnly,
   });
   if (request) {
     scheduleSessionMaintenance(
@@ -137,7 +138,7 @@ export async function finalizeReplyAgentRun(
           preflightCompactionApplied: context.preflightCompactionApplied,
         });
         const entry = (await completion?.complete()) ?? accounting.activeSessionEntry;
-        await scheduleMaintenance(context, accounting, entry);
+        await scheduleMaintenance(context, accounting, entry, true);
         if (!diagnostics) {
           return { result: prepared.value, accounting };
         }
