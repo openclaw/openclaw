@@ -74,11 +74,11 @@ openclaw doctor
 
   </Accordion>
   <Accordion title="Authority refusal turned the job off">
-    OpenClaw rechecks the sign-in that created or last authorized the job before each run. Refusal disables the job but preserves its history.
+    OpenClaw rechecks the saved requester’s authority before every run. Refusal disables the job but preserves its history.
 
-    - `The operator authority that created this automation was refused (device, access grant, role or definition changed); recreate it from an authenticated turn. Cause: <reason>`: read the `Cause` under **Activity history** → **Show details** or run `openclaw automations runs <jobId> --limit 1`. Fix the cause, then re-enable as the saved requester in **Automations** or the CLI. A signed-in administrator can resume the job once the owner's grant is valid again.
-    - `OpenClaw's sign-in token or password changed`: for eligible jobs, the saved requester can sign in with the new one and re-enable. This cannot renew invitation-bound access or restore a removed device's authority. Try device review below if offered.
-    - **Removed OpenClaw ID device:** Use the new device's Control UI, not the CLI. Sign in with the OpenClaw ID and owner profile that authorized the job. Resume the paused agent-turn job in **Automations**. If prompted `Choose Edit to review and save it on this device.`, leave settings unchanged, select **Save changes**, then enable.
+    - `The operator authority that created this automation was refused (device, access grant, role or definition changed); recreate it from an authenticated turn. Cause: <reason>`: read the `Cause` under **Activity history** → **Show details** or run `openclaw automations runs <jobId> --limit 1`. Fix the cause and re-enable as the saved requester in **Automations** or the CLI. A signed-in administrator can resume jobs under a restored owner grant.
+    - `OpenClaw's sign-in token or password changed`: the saved requester can sign in with the new one and re-enable eligible jobs. This cannot renew invitation-bound access or restore a removed device's authority.
+    - **Removed OpenClaw ID device:** In the new device's Control UI (not CLI), use the authorizing OpenClaw ID and owner profile. Resume the paused agent-turn job in **Automations**. For pending transfers, the recipient chooses **Accept and use my account** instead. If prompted `Choose Edit to review and save it on this device.`, leave settings unchanged, select **Save changes**, then enable.
 
     Check history: enabling can succeed while runs fail. For one-time jobs with no next run, use **Run now** or reschedule and verify. Recreate from an authorized sign-in only if recovery is impossible.
 
