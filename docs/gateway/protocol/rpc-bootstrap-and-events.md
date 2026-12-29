@@ -224,7 +224,8 @@ diagnostics. The `cron_changed` plugin hook still receives the full job. A `fini
 event already carries the next-run time, so do not expect a separate `scheduled` event for it.
 
 `cron.inventory.changed` is a payload-free notice after a definition change, a transfer
-offer, or a delete, reset or move of a session that decides which members can see a job.
+offer, or when a session that decides which members can see a job is created, deleted, reset
+or moved.
 It reaches every connection that can read cron; refresh your own inventory, and
 debounce. Ordinary run events do not trigger it, but a run that disables its job does. Check `hello-ok.features.events` for support; when
 it is absent, refresh on `cron` events instead.

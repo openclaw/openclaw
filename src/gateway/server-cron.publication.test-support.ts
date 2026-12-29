@@ -313,6 +313,9 @@ export function registerGatewayCronPublicationTests({
           );
         };
         broadcast.mockClear();
+        mutate("delete", "main", "agent:main:daily");
+        expect(inventoryChanges()).toBe(0);
+        await state.cron.listPage();
         mutate("delete", "main", "agent:main:subagent:done");
         mutate("reset", "main", "agent:main:subagent:done");
         mutate("reset", "research", "agent:main:daily");

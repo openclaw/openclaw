@@ -834,13 +834,21 @@ export function buildGatewayCronService(params: {
     return stopPromise;
   };
   const automationSource = createSessionAutomationSource(cron, cronEnabled);
-  const publishVisibilityTargetChanges = () =>
-    publishCronVisibilityTargetChanges({
+  let stopVisibilityTargetPublication: (() => void) | undefined;
+  const publishVisibilityTargetChanges = () => {
+    stopVisibilityTargetPublication ??= publishCronVisibilityTargetChanges({
       broadcast: params.broadcast,
       getJobs: () => cron.getLoadedJobs(),
       getDefaultAgentId: () => cron.getDefaultAgentId(),
     });
-  let stopVisibilityTargetPublication: (() => void) | undefined = publishVisibilityTargetChanges();
+  };
+  const listPage = cron.listPage.bind(cron);
+  cron.listPage = (...args) => {
+    if (!stopped) {
+      publishVisibilityTargetChanges();
+    }
+    return listPage(...args);
+  };
   const stopCron = cron.stop.bind(cron);
   let stopped = false;
   let started = false;
@@ -976,7 +984,7 @@ export function buildGatewayCronService(params: {
       return await startPromise;
     }
     stopped = false;
-    stopVisibilityTargetPublication ??= publishVisibilityTargetChanges();
+    publishVisibilityTargetChanges();
     startPromise = startCronLifecycle();
     try {
       await startPromise;
