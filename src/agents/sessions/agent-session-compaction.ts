@@ -92,7 +92,8 @@ export type BilledReply = {
 
 /**
  * Records what each summary reply cost. A reply that ended early has incomplete token counts, so
- * only its charge is kept. A record that cannot be written does not stop the others.
+ * only its charge is kept, as a partial one unless the provider stated the total. A record that
+ * cannot be written does not stop the others.
  */
 export async function recordBilledReplies(
   manager: Pick<SessionManager, "appendCustomEntryAsync">,
@@ -103,7 +104,15 @@ export async function recordBilledReplies(
     await manager
       .appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, {
         ...reply,
-        usage: usage.usageReport?.state === "unavailable" ? { cost: usage.cost } : usage,
+        usage:
+          usage.usageReport?.state !== "unavailable"
+            ? usage
+            : {
+                cost:
+                  usage.cost?.totalOrigin === "provider-billed"
+                    ? usage.cost
+                    : { ...usage.cost, status: "partial" },
+              },
       })
       .catch((error: unknown) =>
         log.warn(`Compaction summary usage was not recorded: ${formatErrorMessage(error)}`),

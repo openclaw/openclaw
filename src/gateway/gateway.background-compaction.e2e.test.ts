@@ -62,6 +62,7 @@ let summaries:
   | "too long"
   | "unusable" = "hold";
 const FREE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+const PAID = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
 let price = FREE;
 let outputTokens = 20;
 let maxTokens = 4_096;
@@ -1521,8 +1522,10 @@ it("writes a new summary for a request with instructions", async () => {
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
+const SUMMARY_CHARGE = { cacheRead: expect.closeTo(0.049945, 5) };
+
 it("records a cached summary reply that broke off", async () => {
-  price = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
+  price = PAID;
   await start();
   const key = "agent:main:manual-broken";
   await fill(key, 100_000);
@@ -1530,12 +1533,17 @@ it("records a cached summary reply that broke off", async () => {
   summaries = "break once";
   expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
   expect(requests).toEqual(["answer", "summary", "summary"]);
-  const charge = expect.objectContaining({ cacheRead: expect.closeTo(0.049945, 5) });
   const billed = await billedSummaries(key);
   expect(billed).toEqual([
-    expect.objectContaining({ usage: { cost: charge } }),
     expect.objectContaining({
-      usage: expect.objectContaining({ cacheRead: 99_890, output: 20, cost: charge }),
+      usage: { cost: expect.objectContaining({ ...SUMMARY_CHARGE, status: "partial" }) },
+    }),
+    expect.objectContaining({
+      usage: expect.objectContaining({
+        cacheRead: 99_890,
+        output: 20,
+        cost: expect.objectContaining(SUMMARY_CHARGE),
+      }),
     }),
   ]);
   const { sessionId } = stored(key)!;
@@ -1551,11 +1559,13 @@ it("records a cached summary reply that broke off", async () => {
     config: {},
   });
   expect(total?.cacheReadCost).toBeCloseTo(((2 * 890 + 3 * 99_890) * 0.5) / 1_000_000, 5);
+  expect(total?.missingCostEntries).toBe(1);
 }, 180_000);
 
 it.each(["before the next one", "while it arrives"])(
   "records a paid summary reply when the compaction is stopped %s",
   async (moment) => {
+    price = PAID;
     await start();
     const sessionKey = `agent:main:manual-stopped-${moment.replaceAll(" ", "-")}`;
     await fill(sessionKey, 100_000);
@@ -1579,10 +1589,15 @@ it.each(["before the next one", "while it arrives"])(
       await until(() => expect(requests).toEqual(["answer", "summary", "summary"]));
     }
     await chat.client.request("chat.abort", { sessionKey, runId });
-    await vi.waitFor(async () => expect(await billedSummaries(sessionKey)).toHaveLength(1), {
-      timeout: 20_000,
-      interval: 100,
-    });
+    await vi.waitFor(
+      async () =>
+        expect(await billedSummaries(sessionKey)).toEqual([
+          expect.objectContaining({
+            usage: expect.objectContaining({ cost: expect.objectContaining(SUMMARY_CHARGE) }),
+          }),
+        ]),
+      { timeout: 20_000, interval: 100 },
+    );
     expect(compactions(sessionKey)).toBe(0);
   },
   180_000,
