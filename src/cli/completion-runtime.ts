@@ -421,13 +421,14 @@ async function removeHooksKeepingBashSyntax(
   original: string,
   hookCount: number,
   render: (retired: ReadonlySet<number>) => string,
+  retireWhenUnverified: boolean,
 ): Promise<string> {
   const removed = render(new Set());
-  if (
-    hookCount === 0 ||
-    (await isBashSyntaxValid(removed)) !== false ||
-    (await isBashSyntaxValid(original)) !== true
-  ) {
+  if (hookCount === 0 || removed === original || (await isBashSyntaxValid(removed)) !== false) {
+    return removed;
+  }
+  const originalValid = await isBashSyntaxValid(original);
+  if (originalValid === undefined || (originalValid === false && !retireWhenUnverified)) {
     return removed;
   }
   const retired = new Set(Array.from({ length: hookCount }, (_, index) => index));
@@ -514,7 +515,7 @@ export async function removeCompletionRegistrations(
       };
       const next =
         shell === "bash" || shell === "zsh"
-          ? await removeHooksKeepingBashSyntax(content, matches.length, render)
+          ? await removeHooksKeepingBashSyntax(content, matches.length, render, false)
           : render(new Set());
       if (next === content) {
         continue;
@@ -766,7 +767,7 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
     };
     const next =
       shell === "bash"
-        ? await removeHooksKeepingBashSyntax(content, hookIndexes.length, render)
+        ? await removeHooksKeepingBashSyntax(content, hookIndexes.length, render, true)
         : render(new Set());
     const writeEncoding =
       shell === "powershell" &&
