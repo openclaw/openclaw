@@ -168,6 +168,66 @@ it("pins age eligibility across pages and immediately revisits the next due boun
   expect(loadSessionEntry({ storePath, sessionKey: key(64) })?.archiveReason).toBe("age-retention");
 });
 
+it("keeps a quiet cron base until its last recorded activity expires", async () => {
+  const now = Date.now();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const { options, storePath } = createStore(0);
+  const sessionKey = "agent:main:cron:daily";
+  const entry = {
+    sessionId: "daily",
+    updatedAt: now - 31 * DAY_MS,
+    sessionStartedAt: now - 60_000,
+    lastActivityAt: now,
+  };
+  runOpenClawAgentWriteTransaction((database) => {
+    writeSessionEntry(database, sessionKey, entry);
+  }, options);
+  const operation = await createPlanningOperation(options, {
+    maintenance: resolveMaintenanceConfigFromInput({ pruneAfter: "30d" }),
+  });
+  const maintain = () => reclaimSessionMaintenanceInTransaction(operation, {});
+  expect(maintain()).toMatchObject({ kind: "maintenance-plan", value: { pruned: 0 } });
+  expect(loadSessionEntry({ storePath, sessionKey })).toMatchObject(entry);
+
+  const cutoff = now + 30 * DAY_MS;
+  vi.setSystemTime(cutoff);
+  expect(maintain()).toMatchObject({ nextAt: cutoff + 1, value: { pruned: 0 } });
+  vi.setSystemTime(cutoff + 1);
+  expect(maintain()).toMatchObject({
+    value: { pruned: 1, entryRemovals: [{ sessionKey, maintenanceReason: "pruned" }] },
+  });
+});
+
+it.each([
+  ["agent:main:cron:daily", 30],
+  ["agent:main:cron:daily:run:123", 1],
+  ["agent:main:cron:daily\0:run:123", 1],
+  ["agent:main:hook:cron:daily", 1],
+] as const)(
+  "keeps the same deadline for %j after an insert and a fresh scan",
+  (sessionKey, days) => {
+    const now = Date.now();
+    const { options } = createStore(0);
+    const maintenance = resolveMaintenanceConfigFromInput({
+      pruneAfter: "30d",
+      archiveDashboardAfter: false,
+    });
+    runOpenClawAgentWriteTransaction((database) => {
+      ageFacts.recordSessionEntryMaintenanceAgeFact(database, maintenance, now);
+      writeSessionEntry(database, sessionKey, {
+        sessionId: "daily",
+        updatedAt: now - 29 * DAY_MS,
+        sessionStartedAt: now,
+      });
+      const updated = ageFacts.readSessionEntryMaintenanceAgeFact(database.db, maintenance);
+      const scanned = ageFacts.recordSessionEntryMaintenanceAgeFact(database, maintenance, now);
+      expect(updated?.next.at).toBe(now + days * DAY_MS + 1);
+      expect(scanned.next.at).toBe(updated?.next.at);
+    }, options);
+  },
+);
+
 async function createPlanningOperation(
   options: ReturnType<typeof createStore>["options"],
   input: Partial<SessionEntryMaintenanceInput> = {},
@@ -253,13 +313,13 @@ it.each(["participant", "owner"] as const)(
     const factReads = vi.spyOn(ageFacts, "recordSessionEntryMaintenanceAgeFact");
     const queries = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(database.db),
-      ["after", "dashboards", "pending", "unexpected"],
+      ["after", "namespaces", "pending", "unexpected"],
       (sql) => {
         if (!sql.includes('"session_started_at"') || !sql.includes('from "session_nodes"')) {
           return null;
         }
         if (sql.includes('"age_namespaces"')) {
-          return "dashboards";
+          return "namespaces";
         }
         if (sql.includes('"session_canonical_validation_pending"')) {
           return "pending";
@@ -267,8 +327,8 @@ it.each(["participant", "owner"] as const)(
         return sql.includes('"updated_at" > ?') ? "after" : "unexpected";
       },
     );
-    const expectedProbes = { after: 1, dashboards: 1, pending: 0, unexpected: 0 };
-    const expectedRows = { after: 1, dashboards: 0, pending: 0, unexpected: 0 };
+    const expectedProbes = { after: 1, namespaces: 2, pending: 0, unexpected: 0 };
+    const expectedRows = { after: 1, namespaces: 0, pending: 0, unexpected: 0 };
     try {
       await renameEntry(storePath, 0, "warm age facts");
       expect(factReads).toHaveBeenCalledTimes(1);
@@ -704,7 +764,7 @@ it.each(["dashboard", "recent"] as const)(
       write("agent:main:dashboard:archived", { archivedAt: now });
       const queries = readSessionMaintenanceAgeQueries(database.db);
       const rows = Array.from(
-        kind === "dashboard" ? queries.dashboardsBefore(maximum) : queries.activityBefore(maximum),
+        kind === "dashboard" ? queries.dashboard.before(maximum) : queries.activityBefore(maximum),
       );
       const expected = [
         "agent:zeta:dashboard:activity",

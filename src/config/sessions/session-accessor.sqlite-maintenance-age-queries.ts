@@ -39,7 +39,7 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
     .orderBy("updated_at", "asc")
     .orderBy("session_key", "desc");
 
-  const dashboards = db
+  const namespaces = db
     .withRecursive("age_namespaces", (query) =>
       query
         .selectFrom("session_nodes")
@@ -70,27 +70,50 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
         ),
     )
     .selectFrom("age_namespaces")
-    .crossJoin(projection.as("age_rows"))
-    .where(
-      "age_rows.session_key",
-      ">=",
-      /* kysely-allow-raw: this range is a coarse selector; the canonical key decoder still decides dashboard eligibility. */
-      sql<string>`substr(first_key, 1, 6 + ${position}(substr(first_key, 7), ':')) || 'dashboard:'`,
-    )
-    .where(
-      "age_rows.session_key",
-      "<",
-      /* kysely-allow-raw: exclusive upper bound for the same dashboard namespace. */
-      sql<string>`substr(first_key, 1, 6 + ${position}(substr(first_key, 7), ':')) || 'dashboard;'`,
-    )
-    .where("archived_at", "is", null)
-    .selectAll("age_rows");
+    .crossJoin(projection.as("age_rows"));
+  const namespaceRows = (kind: "dashboard" | "cron") =>
+    namespaces
+      .where(
+        "age_rows.session_key",
+        ">=",
+        /* kysely-allow-raw: the canonical key decoder decides eligibility within this indexed range. */
+        sql<string>`substr(first_key, 1, 6 + ${position}(substr(first_key, 7), ':')) || ${kind + ":"}`,
+      )
+      .where(
+        "age_rows.session_key",
+        "<",
+        /* kysely-allow-raw: exclusive upper bound for the same namespace. */
+        sql<string>`substr(first_key, 1, 6 + ${position}(substr(first_key, 7), ':')) || ${kind + ";"}`,
+      )
+      .$if(kind === "cron", (query) =>
+        query
+          .where("age_rows.session_key", "not like", "agent:%:cron:%:%")
+          .where(
+            "age_rows.session_key",
+            "not in",
+            db.selectFrom("session_canonical_validation_pending").select("session_key"),
+          ),
+      )
+      .where("archived_at", "is", null)
+      .selectAll("age_rows");
   const uncertified = db
     .selectFrom("session_canonical_validation_pending as pending")
     .crossJoin(projection.as("age_rows"))
     .whereRef("pending.session_key", "=", "age_rows.session_key")
     .where("archived_at", "is", null)
     .selectAll("age_rows");
+  function activityQueries(kind: "dashboard" | "cron") {
+    const rows = namespaceRows(kind);
+    return {
+      all: prepareSqliteQueryIterator(database, () => rows.unionAll(uncertified)),
+      before: prepareSqliteQueryIterator<number, ActivityRow>(database, (parameter) => {
+        const maximum = parameter((value) => value);
+        return rows
+          .where("age_rows.updated_at", "<", maximum)
+          .unionAll(uncertified.where("age_rows.updated_at", "<", maximum));
+      }),
+    };
+  }
   type AgeRow = Pick<ActivityRow, "session_key" | "updated_at">;
   const pageSize = 64;
   const after = prepareSqliteQueryIterator<{ minimum: number; previous?: AgeRow }, AgeRow>(
@@ -106,6 +129,7 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
       }
       const timestamp = parameter(({ minimum, previous }) => previous?.updated_at ?? minimum);
       return query
+        .where("session_key", "!~", "^agent:[^:]+:cron:[^:]+$")
         .where("updated_at", ">=", timestamp)
         .where((eb) =>
           eb.or([
@@ -146,12 +170,7 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
         parameter((maximum) => maximum),
       ),
     ),
-    dashboards: prepareSqliteQueryIterator(database, () => dashboards.unionAll(uncertified)),
-    dashboardsBefore: prepareSqliteQueryIterator<number, ActivityRow>(database, (parameter) => {
-      const maximum = parameter((value) => value);
-      return dashboards
-        .where("age_rows.updated_at", "<", maximum)
-        .unionAll(uncertified.where("age_rows.updated_at", "<", maximum));
-    }),
+    dashboard: activityQueries("dashboard"),
+    cron: activityQueries("cron"),
   };
 });

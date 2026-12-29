@@ -46,6 +46,22 @@ const archived = (sessionId: string) => ({
 });
 
 describe("pruneStaleEntries", () => {
+  it("applies the activity override only to cron bases", () => {
+    const now = Date.now();
+    const entry = { updatedAt: now - 31 * DAY_MS, lastInteractionAt: now };
+    const base = "agent:main:cron:daily";
+    const run = base + ":run:123";
+    const store = makeStore([
+      [base, { ...entry, sessionId: "daily" }],
+      [run, { ...entry, sessionId: "run" }],
+      ["ordinary", { ...entry, sessionId: "ordinary" }],
+    ]);
+    expect(pruneStaleEntries(store, 30 * DAY_MS, { nowMs: now, log: false })).toBe(1);
+    expect(store[base]).toMatchObject(entry);
+    expect(store[run]).toBeUndefined();
+    expect(store.ordinary).toMatchObject(archived("ordinary"));
+  });
+
   it.each([
     ["agent:main:dashboard:child", { spawnedBy: "agent:main:main" }, "age-retention"],
     ["agent:main:subagent:child", {}, undefined],

@@ -13,6 +13,10 @@ export function isGatewayModelRunSessionKey(sessionKey: string): boolean {
   );
 }
 
+export function isCronBaseSessionKey(sessionKey: string): boolean {
+  return /^cron:[^:]+$/i.test(parseAgentSessionKey(sessionKey)?.rest ?? "");
+}
+
 export function getSessionMaintenanceActivityAt(
   entry:
     | Pick<SessionEntry, "updatedAt" | "lastInteractionAt" | "lastActivityAt" | "sessionStartedAt">
