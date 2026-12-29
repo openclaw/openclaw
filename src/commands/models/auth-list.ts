@@ -8,6 +8,7 @@ import {
   resolveAuthProfileDisplayLabel,
   resolveAuthStatePathForDisplayAsync,
 } from "../../agents/auth-profiles.js";
+import { resolveAuthProfileDisplayName } from "../../agents/auth-profiles/identity.js";
 import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import {
   isActiveUnusableWindow,
@@ -71,6 +72,7 @@ export async function modelsAuthListCommand(
             profileId,
           })
         : undefined;
+    const displayName = resolveAuthProfileDisplayName({ cfg, store, profileId });
     summaries.push({
       id: profileId,
       provider: resolveProviderIdForAuth(profile.provider, {
@@ -80,7 +82,7 @@ export async function modelsAuthListCommand(
       type: profile.type,
       label: resolveAuthProfileDisplayLabel({ cfg, store, profileId }),
       ...(profile.email ? { email: profile.email } : {}),
-      ...(profile.displayName ? { displayName: profile.displayName } : {}),
+      ...(displayName ? { displayName } : {}),
       ...(expiresAt ? { expiresAt } : {}),
       ...(blockedUntil
         ? {

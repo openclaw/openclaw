@@ -32,7 +32,9 @@ To set up your first reminder, follow the [Automations quick start](/automation/
 | ---------- | ------------------------------------------------------------------ |
 | `announce` | Send the result, then record confirmed delivery in the destination |
 | `webhook`  | POST finished event payload to a URL                               |
-| `none`     | No automatic notification or delivery to another chat              |
+| `none`     | Skip automatic delivery                                            |
+
+Main-chat reminders can still reply to the last chat saved for that session even with `none` or `webhook`. For quiet runs, use an isolated agent turn with `none`.
 
 ### Webhook results
 
@@ -46,12 +48,11 @@ When `gateway.publicOrigin` is configured and the Control UI is enabled, chat no
 
 With `cron.labelResults: true` (default off), an announced result with text opens with a `[job name]` line (the job id when it has no name).
 
-With `announce`, the delivered result also becomes an assistant message in the receiving chat's history, so the next reply can use it as context.
+With `announce`, the receiving chat saves the result as an assistant message for later replies.
 
 - Delivery to a different chat or topic writes the result **only in the destination**.
 - With no external route, such as a WebChat-created job, the creating conversation receives the result.
 - With `session:<key>` and delivery `none`, the final reply still appears in the conversation where the job ran.
-- `none` and `webhook` add no message to a separate destination chat.
 - If the destination chat belongs to a different agent, the result is sent but not added to either agent’s conversation.
 - A result with no text, such as a channel-native card, is sent without a conversation entry and records a warning. Without an external route, it is **Not delivered**.
 

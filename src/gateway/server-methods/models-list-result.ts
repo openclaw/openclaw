@@ -351,6 +351,7 @@ export async function prepareModelsListResult({
         ? undefined
         : await withCurrentReadAuthority(authority, () =>
             prepareChatAccountSelection({
+              cfg,
               authStore: projector.authStore,
               sessionEntry: draft ? sessionEntry : scope?.sessionEntry,
               requesterProfileId:
