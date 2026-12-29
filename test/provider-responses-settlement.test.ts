@@ -9502,6 +9502,27 @@ const displacedSnapshots: Array<{
       bound: retain ? 20 : undefined,
     })),
   ),
+  ...["draft:internal", "draft:int"].flatMap((retained) =>
+    [true, false].flatMap((remove) =>
+      [true, false].map((split) => ({
+        name:
+          "stronger source " + retained + " split=" + String(split) + " remove=" + String(remove),
+        prefix: split ? "old\n" : "",
+        seed: "draft",
+        delta: ":internal",
+        later: split ? "" : "draft footer",
+        raw: split
+          ? ["new\n", "draft public\n", retained]
+          : ["draft public\n" + retained, "final footer"],
+        from: remove ? retained : "draft public\n",
+        visible:
+          (split ? "new\n" : "") +
+          (remove ? "draft public\n" : retained) +
+          (split ? "" : "final footer"),
+        bound: remove ? undefined : 20,
+      })),
+    ),
+  ),
   {
     name: "near duplicate sibling grows",
     seed: "AB",

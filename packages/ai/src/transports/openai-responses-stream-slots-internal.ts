@@ -221,6 +221,23 @@ function uniquePosition(text: string, source: string) {
   return at >= 0 && !text.includes(source, at + 1) ? at : undefined;
 }
 
+function retainedPrefix(text: string, context: string, minimum: number) {
+  if (context.length === minimum || text.includes(context)) {
+    return context;
+  }
+  let upper = Math.min(text.length, context.length);
+  let lower = minimum;
+  while (lower < upper) {
+    const middle = Math.ceil((lower + upper) / 2);
+    if (text.includes(context.slice(0, middle))) {
+      lower = middle;
+    } else {
+      upper = middle - 1;
+    }
+  }
+  return context.slice(0, lower);
+}
+
 function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
   const raw = before.map((part) => part.text).join("");
   const final = after.map((part) => part.text).join("");
@@ -236,31 +253,41 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
   } else {
     suffix = Math.min(suffix, shared - prefix);
   }
-  let offset = 0;
-  const offsets = before.map((part) => {
-    const at = offset;
-    offset += part.text.length;
-    return at;
-  });
   const runs = contiguousTextParts(after);
-  const targetOffsets: number[] = [];
-  let targetStart = 0;
-  for (const part of after) {
-    targetOffsets.push(targetStart);
-    targetStart += part.text.length;
-  }
+  let baseOffset = 0;
+  let targetOffset = 0;
+  let lower = 0;
+  const positions = before.map((part, index) => {
+    const indexed = after[index];
+    const anchored =
+      part.text.length > 0 &&
+      indexed?.refusal === part.refusal &&
+      indexed.text.startsWith(part.text);
+    const position = {
+      base: baseOffset,
+      target: targetOffset,
+      anchored,
+      lower,
+      upper: final.length,
+    };
+    if (anchored) {
+      lower = targetOffset + part.text.length;
+    }
+    baseOffset += part.text.length;
+    targetOffset += indexed?.text.length ?? 0;
+    return position;
+  });
+  positions.reduceRight((upper, position) => {
+    position.upper = upper;
+    return position.anchored ? position.target : upper;
+  }, final.length);
   return (seed: SnapshotPart, fragment: string, inside: number) => {
     const text = before[seed.index];
-    const base = offsets[seed.index];
-    if (
-      !text ||
-      base === undefined ||
-      inside < 0 ||
-      !fragment ||
-      !text.text.startsWith(fragment, inside)
-    ) {
+    const position = positions[seed.index];
+    if (!text || !position || inside < 0 || !fragment || !text.text.startsWith(fragment, inside)) {
       return undefined;
     }
+    const { base, target } = position;
     const start = base + inside;
     const length = fragment.length;
     const fits = (at: number) =>
@@ -271,14 +298,9 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
           at + length <= run.offset + run.text.length,
       );
     const indexed = after[seed.index];
-    const target = targetOffsets[seed.index];
     if (embedded !== undefined) {
       const at = embedded + start;
-      const samePart =
-        indexed &&
-        target !== undefined &&
-        target <= at &&
-        at + length <= target + indexed.text.length;
+      const samePart = indexed && target <= at && at + length <= target + indexed.text.length;
       if (raw.length > length || samePart) {
         return fits(at) ? at : undefined;
       }
@@ -286,17 +308,16 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     const left = Math.min(base, prefix);
     const right = Math.min(raw.length - base - text.text.length, suffix);
     const source = raw.slice(left, raw.length - right);
-    const destination = final.slice(left, final.length - right);
+    const from = Math.max(left, position.lower);
+    const to = Math.min(final.length - right, position.upper);
+    const destination = final.slice(from, to);
     const context = text.text.slice(inside);
-    if (
-      context.length > length &&
-      source.indexOf(fragment) >= base - left &&
-      source.lastIndexOf(fragment) + length <= base - left + text.text.length &&
-      uniquePosition(source, context) === start - left
-    ) {
-      const at = uniquePosition(destination, context);
-      if (at !== undefined && fits(left + at)) {
-        return left + at;
+    const retained = retainedPrefix(destination, context, length);
+    const original = uniquePosition(source, retained) === start - left;
+    if (original) {
+      const at = uniquePosition(destination, retained);
+      if (at !== undefined && fits(from + at)) {
+        return from + at;
       }
     }
     const aligned =
@@ -309,24 +330,13 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
       return fits(aligned) ? aligned : undefined;
     }
     if (
+      original &&
       indexed?.refusal === seed.refusal &&
-      target !== undefined &&
-      target >= left &&
-      target + length <= final.length - right
+      target >= from &&
+      target + retained.length <= to &&
+      indexed.text.startsWith(retained)
     ) {
-      const retained = sharedPrefixLength(context, indexed.text);
-      if (
-        retained >= length &&
-        uniquePosition(source, context.slice(0, retained)) === start - left
-      ) {
-        return target;
-      }
-    }
-    if (uniquePosition(source, fragment) === start - left) {
-      const at = uniquePosition(destination, fragment);
-      if (at !== undefined && fits(left + at)) {
-        return left + at;
-      }
+      return target;
     }
     return undefined;
   };
