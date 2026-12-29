@@ -8503,7 +8503,8 @@ struct ChatViewModelTests {
             "Tool changes apply to the next reply.")
     }
 
-    @Test func `restrictive composer patch serializes ahead of immediate send`() async throws {
+    @Test(arguments: [false, true])
+    func `restrictive composer patch serializes ahead of immediate send`(revokeAccess: Bool) async throws {
         let patchCalls = AsyncCounter()
         let releasePatch = AsyncGate()
         let catalog = permissionPatchCatalog()
@@ -8521,12 +8522,18 @@ struct ChatViewModelTests {
         await MainActor.run { vm.selectComposerPermissionMode(.guarded) }
         await patchCalls.wait { $0 >= 1 }
         #expect(await patchCalls.current() == 1)
-        let send = await MainActor.run {
+        let send = try await MainActor.run {
             vm.input = "wait for restrictions"
-            return vm.send(queueMode: nil) { Issue.record("An earlier send must not dismiss a newer draft") }
+            return try #require(vm.send(queueMode: nil) { Issue.record("Unexpected composer acceptance") })
         }
-        try await Task.sleep(for: .milliseconds(50))
-        await MainActor.run { vm.input = "next draft" }
+        await waitForObservedState { vm.pendingRunCount == 1 }
+        await MainActor.run {
+            if revokeAccess {
+                vm.allowsSessionSubmission = { false }
+            } else {
+                vm.input = "next draft"
+            }
+        }
 
         #expect(await transport.calls.sentRunIds.isEmpty)
         #expect(await transport.calls.sessionSettingsTargets.map(\.sessionKey) == ["main"])
@@ -8534,7 +8541,12 @@ struct ChatViewModelTests {
         #expect(await transport.calls.sessionSettingsPatches.map(\.expectedSessionID) == ["sess-main"])
 
         await releasePatch.open()
-        await send?.value
+        await send.value
+        if revokeAccess {
+            #expect(await transport.calls.sentRunIds.isEmpty)
+            #expect(await MainActor.run { vm.input == "wait for restrictions" && vm.pendingRunCount == 0 })
+            return
+        }
         #expect(await MainActor.run { vm.input } == "next draft")
         #expect(await MainActor.run { vm.composerPermissionMode } == .guarded)
         #expect(await transport.calls.sentRunIds.count == 1)

@@ -156,7 +156,7 @@ extension OpenClawChatViewModel {
         async -> Bool
     {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
+        guard !trimmed.isEmpty, self.isDraftSubmissionAllowed,
               let attachment = await self.imageAttachmentForComment(attachment, in: session),
               !self.hasBlockingRunActivity || self.canSendDuringRun else { return false }
         return await self.sendSeparateAttachment(attachment, text: text, replyingTo: sourceID, in: session)
@@ -195,7 +195,8 @@ extension OpenClawChatViewModel {
     }
 
     var canSendSeparateAttachment: Bool {
-        !self.usesWebConversation && !self.usesSuggestionComposer && !self.isSubmittingDraft && !self.isSending &&
+        self.isDraftSubmissionAllowed && !self.usesWebConversation && !self.usesSuggestionComposer &&
+            !self.isSubmittingDraft && !self.isSending &&
             !self.isSwitchingSessionBranch && (!self.hasBlockingRunActivity || self.outbox != nil) &&
             self.composerModelAvailabilityMessage == nil
     }
@@ -487,7 +488,8 @@ extension OpenClawChatViewModel {
         if case let .finished(accepted) = await self.prepareLiveRoute(for: draft) { return .finished(accepted) }
         guard await self.validateAttachmentBudgetForSend(draft.attachments, session: draft.session)
         else { return .finished(false) }
-        guard self.composerModelAvailabilityMessage == nil else { return .finished(false) }
+        guard self.isDraftSubmissionAllowed, self.composerModelAvailabilityMessage == nil
+        else { return .finished(false) }
         let attempt = self.beginLiveSend(draft)
         return await self.deliverLiveSend(attempt)
     }
@@ -948,6 +950,7 @@ extension OpenClawChatViewModel {
                 return .finished(false)
             }
             guard isCurrentSession(attempt.draft.session) else { return .finished(false) }
+            guard self.isDraftSubmissionAllowed else { throw OpenClawChatTransportSendError.notDispatched }
             let sendSessionSettingsExpectation = self.composerSessionSettingsExpectation()
             let thinkingLevel = effectiveThinkingLevelForSend(attempt.storedThinkingLevel)
             preparedDelivery = (self.durableSessionSettingsExpectation(), thinkingLevel)

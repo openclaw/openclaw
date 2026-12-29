@@ -57,6 +57,18 @@ struct ChatSideChatTests {
         }
         app.gatewayAgents = [bravo]
         #expect(!(visit.isComposerSendEnabled && side.canSend))
+        if incognito {
+            let file = OpenClawPendingAttachment(
+                url: nil, data: Data([1]), fileName: "note.txt", mimeType: "text/plain", preview: nil)
+            side.attachments.append(file)
+            let blocked = visit.recoveryStatus(choose: {})
+            #expect(blocked?.text == String(localized: "Remove attachments to switch agents."))
+            #expect(blocked?.action?.title == nil)
+            side.removeAttachment(file.id)
+            #expect(visit.recoveryStatus(choose: {})?.action?.title == String(localized: "Choose agent"))
+            #expect(side.input == "Keep this quote here")
+            #expect(side.replyTarget == quote)
+        }
         side.input = "/new with text"
         #expect(!side.canSend)
         side.input = "/new"
@@ -75,6 +87,47 @@ struct ChatSideChatTests {
         try #require(app.apply(.dropped, to: .operator, route: nil))
         #expect(!app.isOperatorGatewayConnected)
         #expect(!focus.startNewChat(in: side))
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    @MainActor func `a Home reroute preserves the visit but navigation and disconnect do not`(
+        incognito: Bool, newDraft: Bool) throws
+    {
+        let app = NodeAppModel()
+        app.connectedGatewayID = "side-visit-" + UUID().uuidString
+        try #require(app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil))
+        app.gatewayDefaultAgentId = "alpha"
+        app.gatewayAgents = [AgentSummary(id: "bravo")]
+        let home = OpenClawChatSessionTarget(sessionKey: app.chatSessionKey, agentID: nil)
+        let key = incognito ? "agent:bravo:dashboard:incognito-child" : "agent:bravo:dashboard:child"
+        let visit = ChatSideChatVisit(key: key, appModel: app, incognito: incognito)
+        defer {
+            visit.model.detachTransport()
+            app.voiceWake.stop()
+        }
+        if newDraft { try #require(visit.model.openNewChatDraft?(false) == true) }
+        try #require(visit.model.isNewChatDraft == newDraft)
+        let target = visit.model.currentSessionTarget
+        visit.model.input = "Unsent edit"
+        app.gatewayAgents = [AgentSummary(id: "charlie")]
+        let next = OpenClawChatSessionTarget(sessionKey: app.chatSessionKey, agentID: nil)
+        try #require(home.sessionKey == "agent:bravo:main" && next.sessionKey == "agent:charlie:main")
+        #expect(visit.survivesParentChange(from: home, to: next))
+        #expect(visit.model.currentSessionTarget == target)
+        #expect(visit.model.input == "Unsent edit")
+        if incognito {
+            #expect(visit.model.composerDraftStore == nil)
+            #expect(visit.model.outbox == nil)
+        }
+        let other = OpenClawChatSessionTarget(sessionKey: "agent:charlie:thread", agentID: nil)
+        #expect(!visit.survivesParentChange(from: home, to: other))
+        #expect(!visit.survivesParentChange(from: other, to: next))
+        if newDraft {
+            app.openChat(sessionKey: nil)
+        } else {
+            try #require(app.apply(.dropped, to: .operator, route: nil))
+        }
+        #expect(!visit.survivesParentChange(from: home, to: next))
     }
 
     @Test func `side chat immediately follows new chat for a saved chat only`() {

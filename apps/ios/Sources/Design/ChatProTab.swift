@@ -707,9 +707,7 @@ struct ChatProTab: View {
                 self.linkedSession = nil
                 self.showsPeople = false
                 self.showsShare = false
-                if self.sideChat?.model.isNewChatDraft != true ||
-                    !self.appModel.isHomeReroute(from: previous, to: target)
-                {
+                if self.sideChat?.survivesParentChange(from: previous, to: target) != true {
                     self.sideChat = nil
                 }
                 self.sideChatRequest = nil
@@ -1245,7 +1243,7 @@ struct ChatProTab: View {
                     return
                 }
                 if !appModel.talkMode.isEnabled {
-                    appModel.focusChatSession(sessionKey)
+                    appModel.focusLiveVoiceChat(sessionKey)
                 }
                 appModel.setTalkEnabled(!appModel.talkMode.isEnabled)
             })

@@ -58,6 +58,7 @@ public final class OpenClawChatViewModel {
     public var openNewChatDraft: (@MainActor (_ focusComposer: Bool) -> Bool)?
     public var usesIncognitoDrafts = false
     public var allowsDraftSubmission: (@MainActor (_ key: String) -> Bool)?
+    public var allowsSessionSubmission: (@MainActor () -> Bool)?
     @ObservationIgnored var newChatCommandRevision: UInt64?
 
     var isPendingIncognitoDraft: Bool {
@@ -65,8 +66,10 @@ public final class OpenClawChatViewModel {
     }
 
     public var isDraftSubmissionAllowed: Bool {
-        guard self.newChatDraft?.key == self.sessionKey, let allowsDraftSubmission else { return true }
-        return allowsDraftSubmission(self.sessionKey)
+        if self.newChatDraft?.key == self.sessionKey {
+            return self.allowsDraftSubmission?(self.sessionKey) ?? true
+        }
+        return self.allowsSessionSubmission?() ?? true
     }
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?

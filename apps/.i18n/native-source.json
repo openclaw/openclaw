@@ -3148,6 +3148,7 @@
     {"path":"apps/ios/Sources/Design/ChatSideChat.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e52053bcf34faa72","source":"Couldn’t open Side chat. Check your Gateway connection and try again."},
     {"path":"apps/ios/Sources/Design/ChatSideChat.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ca6e31cefcdbd376","source":"Couldn’t start a new chat. Try again."},
     {"path":"apps/ios/Sources/Design/ChatSideChat.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.94e8781348d76e64","source":"No agents available"},
+    {"path":"apps/ios/Sources/Design/ChatSideChat.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9d912394b50dc240","source":"Remove attachments to switch agents."},
     {"path":"apps/ios/Sources/Design/ChatSideChat.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.18b282438241f78f","source":"Side chat"},
     {"path":"apps/ios/Sources/Design/ChatSideChat.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.b6d4075c856ca5b8","source":"Side chat is temporarily unavailable. Try again in a moment."},
     {"path":"apps/ios/Sources/Design/ChatSideChat.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.f20b357a7d1f554b","source":"Side chat needs write access. Ask the session owner for permission."},

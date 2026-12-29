@@ -466,21 +466,51 @@ struct ChatSessionRoutingRestoreTests {
         let linked = try #require(owner.viewModel)
         #expect(linked.sessionKey == "agent:alpha:main")
         #expect(!app.allowsChatSubmission(in: linked))
+        #expect(!linked.isDraftSubmissionAllowed)
+        #expect(!linked.canSendSeparateAttachment)
     }
 
-    @Test @MainActor func `offline New Chat from an invitation uses the last allowed agent`() async throws {
+    @Test(arguments: [false, true])
+    @MainActor func `live voice keeps automatic Home distinct from an explicit link`(explicit: Bool) throws {
+        let app = NodeAppModel()
+        defer { app.voiceWake.stop() }
+        try #require(app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil))
+        app.gatewayDefaultAgentId = "alpha"
+        app.gatewayAgents = [AgentSummary(id: "bravo")]
+        let bravo = "agent:bravo:main"
+        app.openChat(sessionKey: explicit ? bravo : nil)
+        try #require(app.chatSessionKey == bravo)
+        app.focusLiveVoiceChat(app.chatSessionKey)
+        app.gatewayAgents = [AgentSummary(id: "charlie")]
+        #expect(app.chatSessionKey == (explicit ? bravo : "agent:charlie:main"))
+        app.focusLiveVoiceChat("agent:bravo:shared")
+        #expect(app.chatSessionKey == "agent:bravo:shared")
+    }
+
+    @Test(arguments: ["new", "main", "alias", "saved", "default"])
+    @MainActor func `offline Home and New Chat from an invitation use the last allowed roster`(
+        destination: String) async throws
+    {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
         let owner = app.chatPresentation
         defer {
             owner.viewModel?.detachTransport()
+            GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: fixture.gatewayID, agentId: nil)
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: fixture.gatewayID, sessionKey: nil)
             fixture.close()
         }
         _ = try await fixture.seed("main")
         await app.restoreChatSessionRoutingIdentityIfNeeded()
         app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
         app.gatewayDefaultAgentId = "alpha"
-        app.gatewayAgents = [AgentSummary(id: "bravo")]
+        app.gatewayAgents = [
+            AgentSummary(id: "system", kind: .system),
+            AgentSummary(id: "bravo"),
+            AgentSummary(id: "charlie"),
+        ]
+        if destination == "default" { app.gatewayAgents.append(AgentSummary(id: "alpha")) }
+        if destination == "saved" { app.setSelectedAgentId("charlie") }
         let invitation = "agent:alpha:shared"
         app.openChat(sessionKey: invitation)
         owner.sync(appModel: app, restoring: [])
@@ -489,13 +519,30 @@ struct ChatSessionRoutingRestoreTests {
         let chat = try #require(owner.viewModel)
         #expect(chat.sessionKey == invitation)
         #expect(app.allowsChatSubmission(in: chat))
-        #expect(!app.startNewChatDraft(in: chat, selecting: "alpha"))
-        try #require(app.startNewChatDraft(in: chat))
+        if destination != "default" { #expect(!app.startNewChatDraft(in: chat, selecting: "alpha")) }
+        if destination == "new" {
+            try #require(app.startNewChatDraft(in: chat))
+        } else {
+            app.openChat(sessionKey: destination == "alias" ? "main" : nil)
+        }
         owner.sync(appModel: app)
-        let draft = try #require(owner.viewModel)
-        #expect(draft.isNewChatDraft)
-        #expect(draft.currentSessionSnapshot().deliveryAgentID == "bravo")
-        #expect(app.allowsChatSubmission(in: draft))
+        let opened = try #require(owner.viewModel)
+        let expected = ["saved": "charlie", "default": "alpha"][destination] ?? "bravo"
+        #expect(opened.isNewChatDraft == (destination == "new"))
+        #expect(opened.currentSessionSnapshot().deliveryAgentID == expected)
+        #expect(opened.outboxAgentID(for: opened.currentSessionSnapshot()) == expected)
+        #expect(app.allowsChatSubmission(in: opened))
+        #expect(app.selectedAgentId == (destination == "saved" ? "charlie" : nil))
+        if destination == "main" {
+            app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+            owner.sync(appModel: app)
+            await app.refreshGatewayOverviewIfConnected()
+            #expect(app.showsGatewayAgentRosterRetry)
+            #expect(!app.allowsChatSubmission(in: opened))
+            app.gatewayAgents = [AgentSummary(id: expected)]
+            owner.sync(appModel: app)
+            #expect(app.allowsChatSubmission(in: opened))
+        }
         app.openChat(sessionKey: invitation)
         owner.sync(appModel: app)
         #expect(owner.viewModel?.sessionKey == invitation)
@@ -728,6 +775,7 @@ struct ChatSessionRoutingRestoreTests {
         #expect(app.allowsChatSubmission(in: chat))
         app.gatewayAgents = [charlie]
         #expect(app.allowsChatSubmission(in: chat) == invited)
+        #expect(chat.isDraftSubmissionAllowed == invited)
         app.gatewayAgents = [AgentSummary(id: "bravo"), charlie]
         chat.removeAttachment(tile)
         #expect(app.chatSessionKey == "agent:charlie:main")

@@ -231,6 +231,9 @@ final class IOSChatViewModelOwner {
             if controlUIInputs != nil { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         }
         viewModel.statusStrip.toasts = appModel.toasts
+        viewModel.allowsSessionSubmission = { [weak appModel, weak viewModel] in
+            viewModel.flatMap { appModel?.allowsChatSubmission(in: $0) } ?? false
+        }
         viewModel.allowsDraftSubmission = { [weak appModel, weak viewModel] _ in
             viewModel.flatMap { appModel?.allowsChatSubmission(in: $0, forDraft: true) } ?? false
         }

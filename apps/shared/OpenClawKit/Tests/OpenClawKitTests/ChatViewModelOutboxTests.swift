@@ -1392,6 +1392,37 @@ struct ChatViewModelBusySendTests {
         #expect(await store.loadCommands().isEmpty)
     }
 
+    @Test @MainActor
+    func `draft losing access during attachment routing stays in the composer`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { vm.detachTransport() }
+        try #require(vm.startNewChatDraft(agentID: "main"))
+        await vm.bootstrapTask?.value
+        try #require(vm.healthOK)
+        let key = vm.sessionKey
+        vm.allowsDraftSubmission = { $0 == key }
+        vm.input = "keep this caption"
+        vm.attachments.append(.init(
+            url: nil, data: Data([1]), fileName: "brief.txt", mimeType: "text/plain", preview: nil))
+        let gate = OutboxTestGate()
+        await transport.state.update { $0.routeLeaseGate = gate }
+        let send = try #require(vm.send())
+        await gate.waitUntilStarted()
+        vm.allowsDraftSubmission = { _ in false }
+        await gate.release()
+        await send.value
+
+        #expect(vm.sessionKey == key)
+        #expect(vm.input == "keep this caption")
+        #expect(vm.attachments.map(\.fileName) == ["brief.txt"])
+        #expect(await userTexts(vm).isEmpty)
+        #expect(await store.loadCommands().isEmpty)
+        #expect(await transport.state.sentMessages.isEmpty)
+    }
+
     @Test(arguments: [false, true]) @MainActor
     func `image comment preserves composer and queues only selected image`(oversized: Bool) async throws {
         let (store, _, directory) = try makeOutboxStore()
@@ -1415,6 +1446,18 @@ struct ChatViewModelBusySendTests {
             preview: nil)
         vm.input = "Same text"
         vm.setReplyTarget(messageID: UUID(), text: "Other message", senderLabel: "Agent", sourceMessageID: "other")
+        if !oversized {
+            vm.allowsSessionSubmission = { false }
+            #expect(await !vm.sendImageComment(
+                "Same text",
+                attachment: attachment,
+                replyingTo: "album",
+                in: vm.currentSessionSnapshot()))
+            #expect(await store.loadCommands().isEmpty)
+            #expect(vm.input == "Same text")
+            #expect(vm.replyTarget?.sourceMessageID == "other")
+            vm.allowsSessionSubmission = { true }
+        }
         #expect(await vm.sendImageComment(
             "Same text",
             attachment: attachment,

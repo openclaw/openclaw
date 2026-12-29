@@ -1181,10 +1181,15 @@ final class NodeAppModel {
             self.chatSessionRoutingContract != nil
     }
 
+    private func preferredAgentID(in agents: [String]) -> String? {
+        let selected = Self.trimmedOrNil(self.selectedAgentId)
+        let canonical = Self.trimmedOrNil(self.gatewayDefaultAgentId)
+        return agents.first { $0 == selected } ?? agents.first { $0 == canonical } ?? agents.first
+    }
+
     private var offlineNewChatAgentID: String? {
         guard let agents = self.confirmedAgentIDs else { return self.chatDeliveryAgentId }
-        return agents.first { $0 == self.selectedAgentId } ??
-            agents.first { $0 == self.gatewayDefaultAgentId } ?? agents.first
+        return self.preferredAgentID(in: agents)
     }
 
     private var usesNewChatRoster: Bool {
@@ -4003,6 +4008,14 @@ extension NodeAppModel {
         return true
     }
 
+    func focusLiveVoiceChat(_ sessionKey: String) {
+        if sessionKey == self.chatSessionKey {
+            self.synchronizeTalkSessionKey()
+        } else {
+            self.focusChatSession(sessionKey)
+        }
+    }
+
     func requestLiveVoiceStart() {
         self.pendingLiveVoiceStart = true
     }
@@ -4022,7 +4035,8 @@ extension NodeAppModel {
                 kind: .warning))
             return
         }
-        self.openChat(sessionKey: self.chatSessionKey)
+        self.synchronizeTalkSessionKey()
+        self.openChatRequestID &+= 1
         guard !self.talkMode.isEnabled else { return }
         self.setTalkEnabled(true)
         if !self.talkMode.isEnabled {
@@ -4220,15 +4234,13 @@ extension NodeAppModel {
     }
 
     var activeAgentID: String? {
-        let selected = Self.trimmedOrNil(self.selectedAgentId)
-        let canonical = Self.trimmedOrNil(self.gatewayDefaultAgentId)
-        guard self.operatorConnected, let canonical, !self.gatewayAgents.isEmpty || self.agentRosterState == .ready
-        else {
-            let retained = self.warmHome.flatMap { OpenClawChatSessionKey.agentID(from: $0.target.sessionKey) }
-            return selected ?? retained ?? canonical
+        if let agents = self.confirmedAgentIDs, !agents.isEmpty {
+            return self.preferredAgentID(in: agents)
         }
-        let agents = self.gatewayAgents.filter(\.isSelectableAgent)
-        return agents.first { $0.id == selected }?.id ?? agents.first { $0.id == canonical }?.id ?? agents.first?.id
+        let canonical = Self.trimmedOrNil(self.gatewayDefaultAgentId)
+        guard self.operatorConnected, canonical != nil, !self.gatewayAgents.isEmpty || self.agentRosterState == .ready
+        else { return Self.trimmedOrNil(self.selectedAgentId) ?? canonical }
+        return self.preferredAgentID(in: self.gatewayAgents.filter(\.isSelectableAgent).map(\.id))
     }
 
     func agentDisplayName(for agentId: String) -> String {

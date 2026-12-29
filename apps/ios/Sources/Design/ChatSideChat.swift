@@ -58,9 +58,45 @@ struct ChatSideChatVisit: Identifiable {
     let id = UUID()
     let model: OpenClawChatViewModel
     private let currentOwner: () -> NodeAppModel?
+    private let parentRequestID: Int
 
     var isComposerSendEnabled: Bool {
         self.model.isDraftSubmissionAllowed || self.currentOwner()?.canStartNewChat == true
+    }
+
+    func recoveryStatus(choose: @escaping @MainActor @Sendable () -> Void) -> OpenClawChatStatus? {
+        guard self.model.isNewChatDraft, !self.model.isDraftSubmissionAllowed,
+              let appModel = self.currentOwner() else { return nil }
+        let empty = appModel.displayAgents.isEmpty
+        if !empty, !self.model.canCarryNewChatDraft {
+            return OpenClawChatStatus(
+                id: "side-draft-agent",
+                priority: OpenClawChatStatusPriority.composerReplacement,
+                text: String(localized: "Remove attachments to switch agents."),
+                tone: .info,
+                scope: .app)
+        }
+        let title = empty ? String(localized: "Try again") : String(localized: "Choose agent")
+        return OpenClawChatStatus(
+            id: "side-draft-agent",
+            priority: OpenClawChatStatusPriority.composerReplacement,
+            text: empty ? String(localized: "No agents available") : String(localized: "Agent unavailable"),
+            tone: .info,
+            action: .init(title: title) { [weak appModel] in
+                if empty {
+                    await appModel?.refreshSidebarAgentRoster()
+                } else {
+                    choose()
+                }
+            },
+            scope: .app)
+    }
+
+    func survivesParentChange(from old: OpenClawChatSessionTarget?, to new: OpenClawChatSessionTarget?) -> Bool {
+        guard let appModel = self.currentOwner(), appModel.openChatRequestID == self.parentRequestID else {
+            return false
+        }
+        return appModel.isHomeReroute(from: old, to: new)
     }
 
     static func agentID(for model: OpenClawChatViewModel) -> String? {
@@ -71,6 +107,7 @@ struct ChatSideChatVisit: Identifiable {
         let isPrivate = incognito || OpenClawChatSessionEntry(key: key).isIncognitoSession
         let store = isPrivate ? nil : appModel.makeChatOfflineStore()
         let owner = appModel.chatViewModelOwnerID
+        self.parentRequestID = appModel.openChatRequestID
         self.model = OpenClawChatViewModel(
             sessionKey: key,
             transport: appModel.makeChatTransport(outboxGatewayID: store?.gatewayID, incognito: isPrivate),
@@ -91,6 +128,7 @@ struct ChatSideChatVisit: Identifiable {
                   appModel.isOperatorGatewayConnected else { return nil }
             return appModel
         }
+        self.model.allowsSessionSubmission = { [currentOwner] in currentOwner() != nil }
         self.model.allowsDraftSubmission = { [currentOwner] key in
             guard let appModel = currentOwner(), let agent = OpenClawChatSessionKey.agentID(from: key),
                   !isPrivate || OpenClawChatSessionEntry(key: key).isIncognitoSession else { return false }
@@ -128,21 +166,7 @@ struct ChatSideChatSheet: View {
     }
 
     private var recovery: OpenClawChatStatus? {
-        guard !self.visit.model.isDraftSubmissionAllowed else { return nil }
-        let empty = self.appModel.displayAgents.isEmpty
-        return OpenClawChatStatus(
-            id: "side-draft-agent",
-            priority: OpenClawChatStatusPriority.composerReplacement,
-            text: empty ? String(localized: "No agents available") : String(localized: "Agent unavailable"),
-            tone: .info,
-            action: .init(title: empty ? String(localized: "Try again") : String(localized: "Choose agent")) {
-                if empty {
-                    await self.appModel.refreshSidebarAgentRoster()
-                } else {
-                    self.showsAgents = true
-                }
-            },
-            scope: .app)
+        self.visit.recoveryStatus { [showsAgents = self.$showsAgents] in showsAgents.wrappedValue = true }
     }
 
     var body: some View {
@@ -198,6 +222,9 @@ struct ChatSideChatSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("chat-side-chat-sheet")
-        .onDisappear { self.visit.model.detachTransport() }
+        .onDisappear {
+            self.visit.model.statusStrip.clear("side-draft-agent")
+            self.visit.model.detachTransport()
+        }
     }
 }
