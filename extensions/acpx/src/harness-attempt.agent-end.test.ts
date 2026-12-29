@@ -1951,6 +1951,14 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "First line.\nSecond line.",
     },
     {
+      name: "an anonymous reply after a tool, a whitespace chunk, and a usage update",
+      agent: "antigravity",
+      advertisesAntigravity: true,
+      events: [chunk("Checking."), tool, chunk(" "), usage, chunk("Done.")],
+      text: "Done.",
+      visible: "Done.",
+    },
+    {
       name: "a standalone control comment split across reply chunks",
       agent: "antigravity",
       advertisesAntigravity: true,

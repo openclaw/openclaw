@@ -1877,7 +1877,7 @@ export async function runAcpHarnessAttempt(params: {
               preserveSegmentSpacing =
                 antigravity && messageBoundary === undefined && !toolBoundaryPending;
             }
-            if (toolBoundaryPending) {
+            if (toolBoundaryPending && (!antigravity || event.messageId || event.text.trim())) {
               toolBoundaryPending = false;
               if (!sameIdentifiedSegment) {
                 preToolEmitted = false;
