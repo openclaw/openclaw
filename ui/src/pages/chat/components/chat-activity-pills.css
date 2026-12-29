@@ -290,8 +290,11 @@
   pointer-events: none;
 }
 .chat-activity-pills[data-presented="false"] [data-run-motion] {
-  animation-play-state: paused;
-  will-change: auto;
+  &,
+  &.shimmer-light * {
+    animation-play-state: paused;
+    will-change: auto;
+  }
 }
 @keyframes activity-pill-wave {
   0% {

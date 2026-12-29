@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "../pages/chat/components/chat-activity-pills.css";
 import "../styles/lobster-pet.css";
 import "../test-helpers/load-styles.ts";
 import { installRunAnimationSync } from "./run-animation-sync.ts";
@@ -103,6 +104,19 @@ describe.skipIf(navigator.userAgent.includes("jsdom"))("run animation sync", () 
     light.remove();
     label.classList.remove("text-shimmer");
     expect(label.outerHTML).toBe('<span class="">Compacting</span>');
+  });
+
+  it("pauses a pill's light while its dock is inactive", async () => {
+    const dock = start("chat-activity-pills");
+    dock.innerHTML =
+      '<span class="text-shimmer">Working<span class="shimmer-light"><span><span data-text="Working"></span></span></span></span>';
+    const sweep = () => dock.getAnimations({ subtree: true }).map((mark) => mark.playState);
+    await expect.poll(() => dock.querySelector("[data-run-motion]")).not.toBeNull();
+    expect(sweep()).toEqual(["running", "running"]);
+    dock.dataset.presented = "false";
+    expect(sweep()).toEqual(["paused", "paused"]);
+    dock.dataset.presented = "true";
+    expect(sweep()).toEqual(["running", "running"]);
   });
 
   it("resumes a scrolled mark only when both visible and focused", async () => {
