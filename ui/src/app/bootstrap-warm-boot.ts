@@ -88,13 +88,18 @@ export function subscribeWarmBootConnection(
       retainedScope = undefined;
       admittedOwner = undefined;
     }
+    if (pendingBoot && snapshot.client && snapshot.lastErrorPairing) {
+      pendingBoot.proxy = true;
+      snapshot.client.offlineRecoveryPending = true;
+    }
     if (pendingBoot?.proxy && !snapshot.lastErrorAuthReason) {
+      const retry = snapshot.phase === "connecting" || snapshot.phase === "reconnecting";
       if (!snapshot.client && snapshot.phase === "stopped") {
         onRejected();
       } else if (
         snapshot.phase === "reload-required" ||
         snapshot.lastErrorCode === "PROTOCOL_MISMATCH" ||
-        (snapshot.phase === "connecting" && snapshot.lastErrorPairing?.waitForResolution)
+        (retry && snapshot.lastErrorPairing)
       ) {
         return;
       }

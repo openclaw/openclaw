@@ -106,6 +106,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/widget-sandbox-host.ts":
     case "ui/src/lib/reactive/window-message.ts":
       return "widget-sandbox-runtime";
+    case "ui/src/app/browser-auth-recovery-dialog.tsx":
     case "ui/src/components/modal-dialog.tsx":
     case "ui/src/components/solid/modal-dialog.tsx":
     case "ui/src/components/solid/modal-dialog.css":

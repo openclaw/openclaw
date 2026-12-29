@@ -5,6 +5,7 @@ import type {
   GatewayHelloOk,
 } from "../api/gateway.ts";
 import { loadCurrentDeviceAuthToken } from "../lib/nodes/index.ts";
+import { retireBootComposer } from "./boot-composer.ts";
 import {
   bootRecordOwner,
   clearBootRecords,
@@ -12,8 +13,8 @@ import {
   resolveBootRecordAuth,
   sameBootRecordOwner,
   selectBootRecordSignIn,
-  type BootRecord,
   type BootRecordOwner,
+  type PendingBoot,
 } from "./boot-record.ts";
 import type { ApplicationGatewayConnection } from "./gateway.ts";
 import { retirePluginRecoveryStorage } from "./plugin-recovery-storage.ts";
@@ -27,47 +28,35 @@ type GatewayCredentials = Pick<
   Pick<GatewayBrowserClientOptions, "offlineRecoveryAuth">;
 
 export function readCredentialBootRecord(
+  pending: PendingBoot,
   connection: Pick<
     ApplicationGatewayConnection,
     "gatewayUrl" | "token" | "bootstrapToken" | "password"
   >,
-  pendingRead?: { record?: BootRecord },
 ) {
-  const boot =
-    !connection.bootstrapToken && !connection.password
-      ? readBootRecord(
-          gatewayCredentialScope(connection.gatewayUrl),
-          (method) =>
-            method === "token"
-              ? connection.token
-              : connection.token.trim()
-                ? null
-                : method === "device-token"
-                  ? loadCurrentDeviceAuthToken(connection.gatewayUrl)
-                  : "",
-          undefined,
-          pendingRead,
-        )
-      : null;
-  if (boot?.credential === "") {
-    boot.proxy = true;
-  }
-  return boot;
+  const readPendingRecord = (scope: string, credential: Parameters<typeof readBootRecord>[1]) =>
+    readBootRecord(scope, credential, pending);
+  return !connection.bootstrapToken && !connection.password
+    ? readPendingRecord(gatewayCredentialScope(connection.gatewayUrl), (method) =>
+        method === "token"
+          ? connection.token
+          : connection.token.trim()
+            ? null
+            : method === "device-token"
+              ? loadCurrentDeviceAuthToken(connection.gatewayUrl)
+              : "",
+      )
+    : null;
 }
 
-export function createGatewayCredentials(
-  ownsWarmBoot: boolean,
-  pendingRead: { record?: BootRecord } = {},
-) {
+export function createGatewayCredentials(ownsWarmBoot: boolean, pending: PendingBoot = {}) {
   const canOwnWarmBoot = ownsWarmBoot && !isRemoteControlUiIngress();
   let scope: string | undefined;
   let capturedOwner: BootRecordOwner | undefined;
   let liveOwner: BootRecordOwner | undefined;
   let hasReceivedHello = false;
-  let awaiting: BootRecord | undefined;
   return {
-    pending: () =>
-      scope && capturedOwner ? readBootRecord(scope, () => "", capturedOwner, pendingRead) : null,
+    pending: () => (scope && pending.record ? readBootRecord(scope, () => "", pending) : null),
     get hasWarmBoot() {
       return capturedOwner !== undefined;
     },
@@ -77,26 +66,19 @@ export function createGatewayCredentials(
       previousClient: Pick<GatewayBrowserClient, "offlineRecoveryScope"> | null,
     ): GatewayCredentials {
       scope = gatewayCredentialScope(connection.gatewayUrl);
-      if (credentialsChanged || pendingRead.record?.scope !== scope) {
-        pendingRead.record = undefined;
-      }
-      const pending = awaiting ?? pendingRead.record;
       const boot =
         canOwnWarmBoot && !credentialsChanged
-          ? pending?.scope === scope
-            ? pending
-            : readCredentialBootRecord(connection, pendingRead)
+          ? readCredentialBootRecord(pending, connection)
           : null;
-      awaiting = boot?.proxy ? boot : undefined;
       if (boot) {
         capturedOwner = bootRecordOwner(boot);
         selectBootRecordSignIn(boot.authMethod);
+      } else if (pending.record) {
+        capturedOwner = undefined;
       }
+      const credential = boot && !boot.proxy ? boot.credential : "";
       return {
-        offlineRecoveryAuth: boot && {
-          authMethod: boot.authMethod,
-          credential: boot.proxy ? "" : boot.credential,
-        },
+        offlineRecoveryAuth: boot && { authMethod: boot.authMethod, credential },
         offlineRecoveryScope:
           canOwnWarmBoot && !credentialsChanged
             ? (previousClient?.offlineRecoveryScope ?? boot?.recoveryScope)
@@ -112,8 +94,7 @@ export function createGatewayCredentials(
       if (!canOwnWarmBoot) {
         return;
       }
-      pendingRead.record = undefined;
-      awaiting = undefined;
+      pending.record = undefined;
       selectBootRecordSignIn(auth?.method);
       const credentials = resolveBootRecordAuth(auth, token);
       liveOwner = auth?.recoveryScope
@@ -137,13 +118,15 @@ export function createGatewayCredentials(
       retirePluginRecoveryStorage(gatewayUrl, recoveryScope);
     },
     retire(clearCaches: boolean): void {
+      if (clearCaches) {
+        retireBootComposer();
+      }
       const gatewayScope = scope;
       const owners = capturedOwner ? [capturedOwner] : [];
       if (liveOwner && !sameBootRecordOwner(capturedOwner, liveOwner)) {
         owners.push(liveOwner);
       }
-      pendingRead.record = undefined;
-      awaiting = undefined;
+      pending.record = undefined;
       capturedOwner = undefined;
       liveOwner = undefined;
       if (!gatewayScope) {

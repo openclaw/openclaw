@@ -273,55 +273,63 @@ describe("Control UI boot record", () => {
     expect(readBootRecord(recordScope, credential)).toBeNull();
     expect(clearBootRecords).not.toThrow();
   });
-  it.each(["trusted-proxy", "password", "tailscale"])("guards %s pairing", async (authMethod) => {
-    const { scope, key } = createConnection();
-    const device = record({ scope, authMethod: "device-token", recoveryScope: "account-a" });
-    persistBootRecord(Object.freeze(device));
-    localStorage.setItem(key, JSON.stringify({ ...accountRecord(scope), authMethod, savedAt: 0 }));
-    await settleWrite();
-    expect(readBootRecord(scope, () => "")).toBeNull();
-    expect(readBootRecord(scope, credential)).toEqual({ ...device, proxy: true });
-    const protectedCopy = localStorage.getItem(key);
+  const failWrite = () =>
     vi.spyOn(localStorage, "setItem").mockThrow(new DOMException("quota", "QuotaExceededError"));
+  const identifyViewer = (basePath = "", profileId = "profile-a") =>
+    vi.spyOn(document.documentElement, "dataset", "get").mockReturnValue({
+      openclawBootstrapConfig: JSON.stringify({ preferences: { profileId }, basePath }),
+    });
+  const deviceRecord = (scope: string) =>
+    record({ scope, authMethod: "device-token", recoveryScope: "account-a" });
+  it.each(["trusted-proxy", "password", "tailscale", "peer"])("keeps %s pairing", async (prior) => {
+    const { scope, key } = createConnection();
+    const device = deviceRecord(scope);
+    let preserved: string | null;
+    if (prior === "peer") {
+      preserved = JSON.stringify({ ...device, recoveryScope: "account-b" });
+      localStorage.setItem(key, preserved);
+      identifyViewer();
+    } else {
+      persistBootRecord(Object.freeze(device));
+      const expired = { ...accountRecord(scope), authMethod: prior, savedAt: 0 };
+      localStorage.setItem(key, JSON.stringify(expired));
+      await settleWrite();
+      expect(readBootRecord(scope, () => "")).toBeNull();
+      expect(readBootRecord(scope, credential)).toEqual({ ...device, proxy: true });
+      preserved = localStorage.getItem(key);
+    }
+    failWrite();
     await write(device);
-    expect(localStorage.getItem(key)).toBe(protectedCopy);
+    expect(localStorage.getItem(key)).toBe(preserved);
   });
-  it.each(["read", "rename", "growth", "read at limit", "rename at limit"])(
-    "cannot reopen an unprotected device copy after a failed confirmation update: %s",
-    async (action) => {
-      const { scope, key } = createConnection();
-      const device = record({ scope, authMethod: "device-token", recoveryScope: "account-a" });
-      const token = { ...device, authMethod: "token" };
-      await write(token);
-      const atLimit = action.endsWith("at limit");
-      if (atLimit) {
-        device.sectionOrder = [""];
-        const bytes = new TextEncoder().encode(JSON.stringify(device)).length;
-        device.sectionOrder[0] = "x".repeat(65536 - bytes);
-      }
-      localStorage.setItem(key, JSON.stringify(device));
-      const page = vi.spyOn(document.documentElement, "dataset", "get").mockReturnValue({
-        openclawBootstrapConfig: '{"preferences":{"profileId":"profile-a"},"basePath":""}',
-      });
-      const failure = atLimit
-        ? null
-        : vi
-            .spyOn(localStorage, "setItem")
-            .mockThrow(new DOMException("quota", "QuotaExceededError"));
-      const paired = (method: string) => (method === "device-token" ? credential() : "");
-      if (action.startsWith("read")) {
-        expect(readBootRecord(scope, paired)).toEqual({ ...device, proxy: true });
-      } else {
-        const name = action === "growth" ? "More work" : "Home";
-        await write({ ...device, groups: [{ name, position: 0 }] });
-      }
-      page.mockRestore();
-      failure?.mockRestore();
-      expect(localStorage.getItem(key)).toBeNull();
-      expect(readBootRecord(scope, paired)).toBeNull();
-      expect(readBootRecord(scope, credential)).toEqual(token);
-    },
-  );
+  const edits = ["read", "rename", "growth", "read at limit", "rename at limit"];
+  it.each(edits)("retires only the unprotected device after a failed %s", async (action) => {
+    const { scope, key } = createConnection();
+    const device = deviceRecord(scope);
+    const token = { ...device, authMethod: "token" };
+    await write(token);
+    const atLimit = action.endsWith("at limit");
+    if (atLimit) {
+      device.sectionOrder = [""];
+      const bytes = new TextEncoder().encode(JSON.stringify(device)).length;
+      device.sectionOrder[0] = "x".repeat(65536 - bytes);
+    }
+    localStorage.setItem(key, JSON.stringify(device));
+    const page = identifyViewer();
+    const failure = atLimit ? null : failWrite();
+    const paired = (method: string) => (method === "device-token" ? credential() : "");
+    if (action.startsWith("read")) {
+      expect(readBootRecord(scope, paired)).toEqual({ ...device, proxy: true });
+    } else {
+      const name = action === "growth" ? "More work" : "Home";
+      await write({ ...device, groups: [{ name, position: 0 }] });
+    }
+    page.mockRestore();
+    failure?.mockRestore();
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(readBootRecord(scope, paired)).toBeNull();
+    expect(readBootRecord(scope, credential)).toEqual(token);
+  });
   it.each([
     ["http", "ws"],
     ["https", "wss"],
@@ -333,35 +341,17 @@ describe("Control UI boot record", () => {
     const alias = socket + "://viewer.example.test/ui?view=compact";
     const other = origin + "/ui?view=full";
     const separate = origin + "/different?view=compact";
-    const saved = (scope: string) =>
-      record({ scope, authMethod: "device-token", recoveryScope: "account-a" });
     for (const scope of [selected, alias, other, separate]) {
-      localStorage.setItem(key + scope, JSON.stringify(saved(scope)));
+      localStorage.setItem(key + scope, JSON.stringify(deviceRecord(scope)));
     }
-    vi.spyOn(document.documentElement, "dataset", "get").mockReturnValue({
-      openclawBootstrapConfig: '{"preferences":{"profileId":"viewer"},"basePath":"/ui"}',
-    });
-    const marked = { ...saved(selected), proxy: true };
-    expect(readBootRecord(gatewayCredentialScope(selected), credential)).toEqual(marked);
-    expect(localStorage.getItem(key + selected)).toBe(JSON.stringify(marked));
-    expect(localStorage.getItem(key + alias)).toBe(JSON.stringify(saved(alias)));
-    expect(localStorage.getItem(key + other)).toBe(JSON.stringify(saved(other)));
-    expect(readBootRecord(gatewayCredentialScope(alias), credential)).toEqual({
-      ...saved(alias),
-      proxy: true,
-    });
-    expect(readBootRecord(separate, credential)).toEqual(saved(separate));
-  });
-  it("keeps a different owner's device record after a failed confirmation write", async () => {
-    const { scope, key } = createConnection();
-    const peer = record({ scope, authMethod: "device-token", recoveryScope: "account-b" });
-    localStorage.setItem(key, JSON.stringify(peer));
-    vi.spyOn(document.documentElement, "dataset", "get").mockReturnValue({
-      openclawBootstrapConfig: '{"preferences":{"profileId":"profile-a"},"basePath":""}',
-    });
-    vi.spyOn(localStorage, "setItem").mockThrow(new DOMException("quota", "QuotaExceededError"));
-    await write({ ...peer, recoveryScope: "account-a" });
-    expect(localStorage.getItem(key)).toBe(JSON.stringify(peer));
+    identifyViewer("/ui", "viewer");
+    const marked = (scope: string) => ({ ...deviceRecord(scope), proxy: true });
+    expect(readBootRecord(gatewayCredentialScope(selected), credential)).toEqual(marked(selected));
+    expect(localStorage.getItem(key + selected)).toBe(JSON.stringify(marked(selected)));
+    expect(localStorage.getItem(key + alias)).toBe(JSON.stringify(deviceRecord(alias)));
+    expect(localStorage.getItem(key + other)).toBe(JSON.stringify(deviceRecord(other)));
+    expect(readBootRecord(gatewayCredentialScope(alias), credential)).toEqual(marked(alias));
+    expect(readBootRecord(separate, credential)).toEqual(deviceRecord(separate));
   });
   it.each(["trusted-proxy", "tailscale", "password"])(
     "retains %s storage identity without a credential",

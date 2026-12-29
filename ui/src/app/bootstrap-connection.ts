@@ -113,19 +113,16 @@ export function prepareApplicationStartup() {
   const ownsWarmBoot =
     startsApplicationRouter && !isRemoteControlUiIngress() && !hasEmbedderTransport();
   const hasPendingGateway = startup.pendingGatewayUrl !== null;
-  const pendingRead: { record?: BootRecord } = {};
+  const pendingRead: Parameters<typeof readCredentialBootRecord>[0] = {};
+  const readPendingRecord = readCredentialBootRecord.bind(null, pendingRead);
   const readStartupBootRecord = () =>
     ownsWarmBoot && !hasPendingGateway
-      ? (pendingRead.record ??
-        readCredentialBootRecord(
-          {
-            gatewayUrl: settings.gatewayUrl,
-            token: settings.token,
-            bootstrapToken: startup.pendingBootstrapToken ?? "",
-            password: startup.password ?? "",
-          },
-          pendingRead,
-        ))
+      ? readPendingRecord({
+          gatewayUrl: settings.gatewayUrl,
+          token: settings.token,
+          bootstrapToken: startup.pendingBootstrapToken ?? "",
+          password: startup.password ?? "",
+        })
       : null;
   let snapshotReadStarted = false;
   return {

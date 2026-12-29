@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it } from "vitest";
+import { mountFailure } from "../components/login-gate.test-support.ts";
 import {
   adoptBootComposer,
   bootComposerElement,
@@ -24,7 +25,7 @@ afterEach(() => {
 });
 
 describe("boot composer", () => {
-  it("carries the static composer through a frame swap and hands it to one pane", () => {
+  it.each([false, true])("hands off the boot composer (pairing=%s)", async (pairing) => {
     const textarea = bootDocument();
     textarea.value = "Ship it";
     textarea.setAttribute("data-submit-queued", "");
@@ -39,6 +40,28 @@ describe("boot composer", () => {
     settleBootComposer();
     expect(document.activeElement).toBe(textarea);
 
+    if (pairing) {
+      const gate = await mountFailure("pairing required", "PAIRING_REQUIRED");
+      expect(gate.querySelector("textarea")).toBe(textarea);
+      expect(document.activeElement).toBe(textarea);
+      expect(gate.textContent).toContain("Queued: sends after reconnecting to the same account");
+      const button = gate.querySelector<HTMLButtonElement>("label + button")!;
+      expect(button.textContent).toBe("Cancel queued send");
+      button.focus();
+      button.click();
+      await gate.updateComplete;
+      expect(document.activeElement).toBe(button);
+      expect(textarea.hasAttribute("data-submit-queued")).toBe(false);
+      expect(button.textContent).toBe("Queue send");
+      for (const text of ["", "Ship it"]) {
+        textarea.value = text;
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+        await gate.updateComplete;
+        expect(button.disabled).toBe(!text);
+      }
+      button.click();
+      textarea.focus();
+    }
     textarea.setSelectionRange(2, 4, "backward");
     expect(takeBootComposer()).toEqual({
       text: "Ship it",

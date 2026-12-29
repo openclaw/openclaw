@@ -37,7 +37,7 @@ export function startEarlyApplicationGateway(
   if (route?.kind !== "literal") {
     return undefined;
   }
-  const credentials = createGatewayCredentials(true);
+  const credentials = createGatewayCredentials(true, initial.pendingRead);
   const connection = credentials.prepare(
     {
       gatewayUrl: settings.gatewayUrl,

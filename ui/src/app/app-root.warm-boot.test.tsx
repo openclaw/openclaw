@@ -386,6 +386,23 @@ describe("warm boot app root", () => {
     expect(container.querySelector("openclaw-app-shell")).toBeNull();
   });
 
+  it.each(["connecting", "reconnecting"] as const)("offers pairing while %s", async (phase) => {
+    const { container, draw, snapshot } = await createWarmSurface();
+    const previous = { ...snapshot };
+    await draw({
+      phase,
+      client: Object.assign(createTestGatewayClient(vi.fn()), { offlineRecoveryPending: true }),
+      lastError: "pairing required",
+      lastErrorCode: "PAIRING_REQUIRED",
+      lastErrorPairing: { code: "PAIRING_REQUIRED", waitForResolution: true },
+      reconnectAt: Date.now() + 1000,
+    });
+    expectSurface(["openclaw-login-gate"], ["openclaw-app-shell"]);
+    expect(container.textContent).toContain("Approve this browser");
+    await draw(previous);
+    expectSurface(["openclaw-app-shell"], ["openclaw-login-gate"]);
+  });
+
   it("keeps saved-sign-in recovery reachable after auth fails without admitting other routes", async () => {
     const { container, draw } = await createWarmSurface();
     await settleImports();

@@ -170,12 +170,11 @@ function saveBootRecord(kv: Storage, key: string, rec: BootRecord, json?: string
       ? saved.recoveryScope === rec.recoveryScope
       : saved?.authMethod === rec.authMethod && saved.credential === rec.credential;
   const raw = globalThis.document?.documentElement.dataset.openclawBootstrapConfig;
-  const page: ControlUiBootstrapConfig | undefined = device && raw ? JSON.parse(raw) : undefined;
-  const origin = globalThis.location?.origin;
+  const page: ControlUiBootstrapConfig | undefined =
+    device && raw && globalThis.location ? JSON.parse(raw) : undefined;
   const external =
     page?.preferences?.profileId &&
-    origin &&
-    viewerEndpoint(rec.scope) === viewerEndpoint(origin + page.basePath);
+    viewerEndpoint(rec.scope) === viewerEndpoint(location.origin + page.basePath);
   if (!external && !(needsConfirmation(old) && matches(old))) {
     return json ? kv.setItem(key, json) : undefined;
   }
@@ -195,11 +194,12 @@ function saveBootRecord(kv: Storage, key: string, rec: BootRecord, json?: string
   return false;
 }
 
+export type PendingBoot = { record?: BootRecord; removed?: boolean };
+
 export function readBootRecord(
   scope: string,
   credentialForMethod: (method: string) => string | null | undefined,
-  owner?: BootRecordOwner,
-  pendingRead?: { record?: BootRecord },
+  pendingRead?: PendingBoot,
 ): BootRecord | null {
   const storage = getSafeLocalStorage();
   let key = bootRecordKey(scope, true);
@@ -208,18 +208,18 @@ export function readBootRecord(
       key = bootRecordKey(scope);
     }
     const json = storage?.getItem(key);
+    const held = pendingRead?.record;
     if (json == null) {
-      const local = pendingRead?.record;
-      return owner && local?.scope === scope && sameBootRecordOwner(owner, bootRecordOwner(local))
-        ? local
-        : null;
+      return pendingRead?.removed && held?.scope === scope ? held : null;
     }
     const record = parseBootRecord(json, scope);
     if (record && Date.now() - record.savedAt <= BOOT_RECORD_MAX_AGE) {
       try {
-        if (owner) {
+        if (pendingRead && held?.scope === scope) {
+          pendingRead.removed = false;
           record.proxy = true;
-          return sameBootRecordOwner(owner, bootRecordOwner(record)) ? record : null;
+          const matches = sameBootRecordOwner(bootRecordOwner(held), bootRecordOwner(record));
+          return matches ? record : null;
         }
         const credential = credentialForMethod(record.authMethod);
         const matchesCredentialSelection = ["trusted-proxy", "tailscale", "password"].includes(
@@ -227,9 +227,11 @@ export function readBootRecord(
         )
           ? credential === ""
           : record.credential === credentialFingerprint(credential);
-        if (matchesCredentialSelection && !record.proxy && storage) {
-          if (saveBootRecord(storage, key, record) === false && pendingRead) {
-            pendingRead.record = record;
+        if (matchesCredentialSelection && storage) {
+          const removed = !record.proxy && saveBootRecord(storage, key, record) === false;
+          if (pendingRead && needsConfirmation(record)) {
+            record.proxy = true;
+            Object.assign(pendingRead, { record, removed });
           }
         }
         return matchesCredentialSelection ? record : null;

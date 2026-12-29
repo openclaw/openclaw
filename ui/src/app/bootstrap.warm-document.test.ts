@@ -1,15 +1,11 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import * as browserGateway from "../api/gateway.ts";
 import type { GatewayBrowserClientOptions } from "../api/gateway.ts";
+import * as nodes from "../lib/nodes/index.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
-import {
-  adoptBootComposer,
-  bootComposerElement,
-  retireBootComposer,
-  takeBootComposer,
-} from "./boot-composer.ts";
+import * as boot from "./boot-composer.ts";
 import { clearBootRecords } from "./boot-record.ts";
 import { makeBootRecord } from "./bootstrap.test-support.ts";
 import { bootstrapApplication, type ApplicationRuntime } from "./bootstrap.ts";
@@ -30,6 +26,7 @@ const mainRecord = () =>
   });
 const replies = new Map<string, () => unknown>([
   ["agents.list", () => mainRecord().agents],
+  ["sessions.list", () => ({ sessions: [] })],
   ["sessions.groups.list", () => ({ groups: [], sectionOrder: [] })],
   ["sessions.groups.defaults", () => ({ defaults: {} })],
 ]);
@@ -57,7 +54,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   runtimes.splice(0).forEach((runtime) => runtime.stop());
-  retireBootComposer();
+  boot.retireBootComposer();
   document.documentElement.removeAttribute("data-openclaw-boot-chat");
   clearBootRecords();
   await vi.dynamicImportSettled();
@@ -104,57 +101,118 @@ function reject(opts: GatewayBrowserClientOptions, message: string) {
   });
 }
 
-function selectExternalAccount() {
-  persistSessionToken(loadSettings().gatewayUrl, "");
-  bytes = JSON.stringify({ ...mainRecord(), authMethod: "trusted-proxy", credential: "" });
-  localStorage.setItem(key, bytes);
+function queueDraft() {
+  document.documentElement.dataset.openclawBootChat = "";
+  document.body.innerHTML =
+    '<textarea id="openclaw-boot-composer" data-submit-queued>Send later</textarea>';
+  boot.adoptBootComposer(true);
+  const draft = boot.bootComposerElement();
+  expect(draft?.value).toBe("Send later");
+  return draft;
 }
 
-describe.each([
+it.each([{ token: "another-sign-in" }, { gatewayUrl: "wss://other.example.test" }])(
+  "discards a cold startup draft only when the connection changes: %o",
+  (change) => {
+    localStorage.removeItem(key);
+    const { gateway } = open("/chat/main").runtime.context;
+    const draft = queueDraft();
+    gateway.connect();
+    expect(boot.bootComposerElement()).toBe(draft);
+    gateway.connect(change);
+    expect(boot.takeBootComposer()).toBeNull();
+  },
+);
+
+it.each(["main-device", "other-device"])("settles a pairing draft for %s", (scope) => {
+  const { opts } = open("/chat/main");
+  const draft = queueDraft();
+  const details = { code: "PAIRING_REQUIRED", requestId: "request", deviceId: "device" };
+  const error = { code: "NOT_PAIRED", message: "Pairing", details };
+  opts.onClose?.({ code: 1008, reason: "Pairing", willRetry: true, error });
+  expect(boot.bootComposerElement()).toBe(draft);
+  admit(opts, scope);
+  expect(boot.takeBootComposer()?.submit).toBe(scope === "main-device" ? true : undefined);
+});
+
+function checkRetry(legacy: boolean, pairing: boolean, reason: object, result: string) {
+  persistSessionToken(loadSettings().gatewayUrl, "");
+  const account = legacy
+    ? { authMethod: "device-token", recoveryScope: undefined, proxy: true }
+    : { authMethod: "trusted-proxy", credential: "" };
+  if (legacy) {
+    vi.spyOn(nodes, "loadCurrentDeviceAuthToken").mockReturnValue("test-token");
+  }
+  localStorage.setItem(key, JSON.stringify({ ...mainRecord(), ...account }));
+  const { runtime, opts } = open("/chat/main");
+  const { gateway, sessions } = runtime.context;
+  const draft = queueDraft();
+  if (legacy) {
+    const auth = { role: "operator", scopes: ["operator.read"], recoveryScope: "main-device" };
+    opts.onHello?.({ type: "hello-ok", protocol: 1, auth });
+    expect(gateway.snapshot.client?.offlineRecoveryPending).toBe(true);
+    opts.onClose?.({ code: 1006, reason: "Restart", willRetry: true });
+  }
+
+  const close = (code: string, details: object, willRetry = true) => {
+    const error = { code, message: "Retry", retryable: willRetry, details };
+    opts.onClose?.({ code: 1013, reason: error.message, willRetry, error });
+  };
+  close("UNAVAILABLE", reason);
+  expect(gateway.snapshot.lastError).toBeNull();
+  expect(boot.bootComposerElement()).toBe(draft);
+  expect(sessions.state.groupSettings).toEqual([]);
+  const approval = { code: "PAIRING_REQUIRED", requestId: "request", deviceId: "device" };
+  if (pairing) {
+    for (const code of ["NOT_PAIRED", "PAIRING_REQUIRED"]) {
+      for (const waitForResolution of [true, false]) {
+        close(code, { ...approval, waitForResolution, pauseReconnect: false });
+        expect(gateway.snapshot.lastErrorPairing?.waitForResolution).toBe(waitForResolution);
+        expect(boot.bootComposerElement()).toBe(draft);
+      }
+    }
+    expect(sessions.state.groupSettings).toEqual([]);
+  }
+
+  if (result === "rejected") {
+    reject(opts, "Sign-in rejected");
+  } else if (result === "stopped") {
+    gateway.stop();
+  } else if (result === "expired") {
+    close("NOT_PAIRED", { code: "PAIRING_EXPIRED" }, false);
+  } else if (result === "denied") {
+    close("NOT_PAIRED", { ...approval, authReason: "trusted_proxy_user_not_allowed" });
+  } else {
+    const same = result === "same";
+    const user = { id: same ? "same-profile" : "other-profile" };
+    const presence = [{ ts: 0, instanceId: opts.instanceId, user }];
+    const scope = legacy || same ? "main-device" : "other-device";
+    admit(opts, scope, undefined, legacy || pairing ? { presence } : undefined);
+    expect(gateway.snapshot.client?.offlineRecoveryPending).toBe(false);
+    if (same) {
+      expect(boot.takeBootComposer()).toMatchObject({ text: "Send later", submit: true });
+      close("PAIRING_REQUIRED", approval);
+      expect(gateway.snapshot.phase).toBe("connecting");
+    }
+  }
+  expect(boot.takeBootComposer()).toBeNull();
+}
+
+const outcomes = ["same", "changed", "rejected", "stopped", "expired", "denied"] as const;
+const retries = [
   ["operator access", { code: "OPERATOR_ACCESS_UNAVAILABLE" }],
   ["restart", { reason: "gateway-restarting" }],
   ["suspension", { reason: "gateway-suspending", phase: "prepared" }],
-] as const)("startup retry during %s", (_, details) => {
-  it.each(["same account", "changed account", "rejected", "stopped"])(
-    "holds a queued draft until sign-in settles: %s",
-    (outcome) => {
-      selectExternalAccount();
-      const { runtime, opts } = open("/chat/main");
-      const box = document.createElement("textarea");
-      box.id = "openclaw-boot-composer";
-      document.body.append(box);
-      document.documentElement.setAttribute("data-openclaw-boot-chat", "");
-      adoptBootComposer(true);
-      box.value = "Review the outline";
-      box.setAttribute("data-submit-queued", "");
-      opts.onClose?.({
-        code: 1013,
-        reason: "Retry sign-in",
-        willRetry: true,
-        error: {
-          code: "UNAVAILABLE",
-          message: "Retry sign-in",
-          retryable: true,
-          details,
-        },
-      });
-      expect(bootComposerElement()).toBe(box);
-      expect(runtime.context.gateway.snapshot.lastError).toBeNull();
-      expect(runtime.context.sessions.state.groupSettings).toEqual([]);
-      if (outcome === "stopped") {
-        runtime.context.gateway.stop();
-      } else if (outcome === "rejected") {
-        reject(opts, "Sign-in rejected");
-      } else {
-        admit(opts, outcome === "same account" ? "main-device" : "other-device");
-      }
-      if (outcome === "same account") {
-        expect(takeBootComposer()).toMatchObject({ text: "Review the outline", submit: true });
-      }
-      expect(takeBootComposer()).toBeNull();
-    },
-  );
-});
+] as const;
+for (const legacy of [false, true]) {
+  const stage = legacy ? "after hello" : "at startup";
+  for (const pairing of [false, true]) {
+    for (const [retry, details] of retries) {
+      const title = `keeps a queued draft through ${retry} ${stage} (pairing=${pairing})`;
+      it.each(outcomes)(`${title}: %s`, (result) => checkRetry(legacy, pairing, details, result));
+    }
+  }
+}
 
 it.each([false, true])("handles peer boot retirement with Loader transport=%s", (loader) => {
   const root = document.documentElement;
@@ -166,7 +224,9 @@ it.each([false, true])("handles peer boot retirement with Loader transport=%s", 
     vi.stubGlobal("__openclawTransport", { createWebSocket: () => undefined });
   }
   try {
-    selectExternalAccount();
+    persistSessionToken(loadSettings().gatewayUrl, "");
+    bytes = JSON.stringify({ ...mainRecord(), authMethod: "trusted-proxy", credential: "" });
+    localStorage.setItem(key, bytes);
     const { runtime, opts } = open("/chat/main");
     expect(root.getAttribute("data-openclaw-remote-ingress")).toBeNull();
     expect(runtime.warmBoot).toBe(!loader);
@@ -175,8 +235,12 @@ it.each([false, true])("handles peer boot retirement with Loader transport=%s", 
     window.dispatchEvent(new StorageEvent("storage", { key, oldValue: bytes, newValue: null }));
     expect(runtime.context.gateway.snapshot.phase).toBe(loader ? "connecting" : "stopped");
     if (loader) {
+      const draft = queueDraft();
       admit(opts, "returning-owner-device", undefined, { authMode: "token" });
       expect(runtime.context.gateway.snapshot.phase).toBe("connected");
+      expect(boot.bootComposerElement()).toBe(draft);
+      runtime.context.gateway.connect({ token: "another-sign-in" });
+      expect(boot.takeBootComposer()).toBeNull();
     }
   } finally {
     previous.forEach(({ name, value }) => {

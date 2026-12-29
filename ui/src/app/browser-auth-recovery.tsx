@@ -8,7 +8,6 @@ import { isGatewayCapabilityAdvertised } from "../lib/gateway-methods.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
 import { openExternalUrlSafe } from "../lib/open-external-url.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import RecoveryDialog from "./browser-auth-recovery-dialog.tsx";
 import {
   browserSignIn,
   notifyBrowserAuthRestored,
@@ -21,7 +20,6 @@ import {
   type ControlUiAuthSource,
 } from "./control-ui-auth.ts";
 import { registerControlUiReloadGuard } from "./document-reload-guard.ts";
-import { ensureCustomElementDefined } from "./lazy-custom-element.ts";
 import { webKitHostWindow } from "./native-webkit-bridge.ts";
 
 function renewBrowserSession(url: URL, signal: AbortSignal): Promise<void> {
@@ -65,12 +63,7 @@ export function startBrowserAuthRecovery(
         ? null
         : undefined;
   });
-  const modalHost = createIdleImport(() =>
-    ensureCustomElementDefined(
-      "openclaw-modal-dialog",
-      () => import("../components/modal-dialog.tsx"),
-    ),
-  );
+  const modalHost = createIdleImport(() => import("./browser-auth-recovery-dialog.tsx"));
   modalHost.schedule();
   let pending: Promise<void> | undefined;
   let lastProbeAt = Number.NEGATIVE_INFINITY;
@@ -84,7 +77,7 @@ export function startBrowserAuthRecovery(
     if (dialog || dismissed || lifetime.signal.aborted) {
       return;
     }
-    void withPromiseModalHost<void>({ signal: lifetime.signal, value: undefined }, (modal) => {
+    void withPromiseModalHost({ signal: lifetime.signal, value: undefined }, async (modal) => {
       const dismiss = () => {
         dismissed = true;
         modal.finish(undefined);
@@ -108,7 +101,9 @@ export function startBrowserAuthRecovery(
         openExternalUrlSafe(root.href);
         update?.();
       }
-      const content = () => {
+      dialog = { close: () => modal.finish(undefined), update: () => update?.() };
+      const { default: RecoveryDialog } = await modalHost.load();
+      modal.render(() => {
         const [view, setView] = createStore(
           { openedSignIn, probe: pending, probeResult },
           { shallow: true },
@@ -128,9 +123,7 @@ export function startBrowserAuthRecovery(
             onDismiss={dismiss}
           />
         );
-      };
-      dialog = { close: () => modal.finish(undefined), update: () => update?.() };
-      modal.render(content);
+      });
     }).finally(() => {
       dialog = undefined;
     });

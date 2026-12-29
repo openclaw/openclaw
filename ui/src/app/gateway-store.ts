@@ -19,7 +19,6 @@ import {
 import { CONTROL_UI_BUILD_INFO, controlUiBuildDiffersFrom } from "../build-info.ts";
 import { configuredUiDevGateway, isConfiguredUiDevGateway } from "../dev-gateway.ts";
 import { t } from "../i18n/index.ts";
-import { readConnectionAuthReason } from "../lib/connection-error.ts";
 import { formatUiError, formatUiExternalText } from "../lib/format-error.ts";
 import { createGatewayRetryOwner } from "../lib/gateway-retry.ts";
 import { resolveSessionKey } from "../lib/sessions/navigation.ts";
@@ -553,7 +552,12 @@ export function createApplicationGateway(
           return;
         }
         canvasSurface.stop();
-        if (readConnectionAuthReason(error?.details) || error?.code === "PAIRING_REQUIRED") {
+        const failure = readConnectFailureDetails(error?.details, false);
+        const pairingWait =
+          willRetry &&
+          failure.lastErrorPairing &&
+          (nextClient.offlineRecoveryPending || (!everConnected && credentials.hasWarmBoot));
+        if (failure.lastErrorAuthReason || (error?.code === "PAIRING_REQUIRED" && !pairingWait)) {
           nextClient.retireOfflineRecoveryScope?.();
           updateAvatarContext();
           everConnected = false;
@@ -570,12 +574,10 @@ export function createApplicationGateway(
         }
         const startupPending =
           !buildMismatch &&
-          !everConnected &&
           willRetry &&
-          (isRetryableGatewayStartupUnavailableError(error) ||
-            (nextClient.offlineRecoveryPending &&
-              error?.code === "UNAVAILABLE" &&
-              error.retryable === true));
+          (nextClient.offlineRecoveryPending
+            ? error?.code === "UNAVAILABLE" && error.retryable === true
+            : !everConnected && isRetryableGatewayStartupUnavailableError(error));
         if (startupPending && snapshot.phase === "starting") {
           return;
         }
@@ -627,7 +629,7 @@ export function createApplicationGateway(
                     code: String(code),
                   }),
           lastErrorCode: startupPending ? null : busy ? "GATEWAY_BUSY" : lastErrorCode,
-          ...readConnectFailureDetails(error?.details, startupPending),
+          ...(startupPending ? CLEARED_CONNECT_FAILURE : failure),
         });
       },
       onGap: ({ expected, received }) => {

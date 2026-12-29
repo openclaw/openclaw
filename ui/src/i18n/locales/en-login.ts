@@ -183,6 +183,10 @@ const enLogin = {
           "This previews the newest request. Run the printed approval command only if the device matches this browser.",
         stepReconnect: "Once approved, choose Connect.",
         waiting: "Waiting for approval… This page connects automatically once approved.",
+        queuedDraft:
+          "Queued: sends after reconnecting to the same account. Edit or cancel to stop it.",
+        cancelSend: "Cancel queued send",
+        queueSend: "Queue send",
         checkNow: "Check now",
         declinedTitle: "Access request declined",
         declinedSummary:

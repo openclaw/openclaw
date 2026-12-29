@@ -200,15 +200,16 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
   const showLoginGate = () => {
     const browserSignInRecovery =
       connectionRoute() && (context.gateway.hasStoredDeviceToken?.() ?? false);
+    const pairingPending = snapshot().client?.offlineRecoveryPending && snapshot().lastErrorPairing;
     return (
       !connected() &&
       !(
         isRemoteControlUiIngress() ||
         browserSignInRecovery ||
         initialConnectPending() ||
-        snapshot().phase === "reconnecting" ||
+        (snapshot().phase === "reconnecting" && !pairingPending) ||
         (snapshot().phase === "reload-required" && !snapshot().client?.offlineRecoveryPending) ||
-        automaticConnectPending()
+        (automaticConnectPending() && !pairingPending)
       )
     );
   };

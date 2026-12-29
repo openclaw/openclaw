@@ -13,7 +13,7 @@ import {
 } from "solid-js";
 import type { ThemeBranding, ThemeMascot } from "../../../packages/gateway-protocol/src/theme.ts";
 import { normalizeBasePath } from "../app-route-paths.ts";
-import { bootComposerElement } from "../app/boot-composer.ts";
+import * as boot from "../app/boot-composer.ts";
 import { canReloadControlUiDocument } from "../app/document-reload-guard.ts";
 import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
 import { controlUiPublicAssetPath } from "../app/public-assets.ts";
@@ -291,7 +291,19 @@ function StatusBody(
     now: number;
   },
 ) {
-  const draft = bootComposerElement();
+  const draft = boot.bootComposerElement();
+  const pairing = () => props.feedback.kind === "pairing-required";
+  const status = () => (draft?.value.trim() ? draft.hasAttribute("data-submit-queued") : null);
+  const [submit, setSubmit] = createSignal(status);
+  const toggle = (send: boolean) => {
+    draft?.toggleAttribute("data-submit-queued", send);
+    setSubmit(status());
+  };
+  const toggleSend = () => toggle(!status());
+  onSettled(() => {
+    boot.settleBootComposer();
+    return boot.snapshotBootComposerScroll;
+  });
   const waiting = () => props.feedback.kind === "pairing-required" && props.model.reconnectPending;
   const retrySeconds = () =>
     Math.max(0, Math.ceil(((props.model.reconnectAt ?? 0) - props.now) / 1000));
@@ -327,8 +339,20 @@ function StatusBody(
         )}
       </Show>
       <Steps feedback={props.feedback} />
-      {props.feedback.refreshAction && draft?.value && (
-        <label class="field">{[t("lazyView.bootDraftRecovery"), draft]}</label>
+      {draft?.value && (props.feedback.refreshAction || pairing()) && (
+        <div data-copy={props.feedback.refreshAction && ""}>
+          <label class="field" onInput={() => toggle(false)} onKeyDown={() => setSubmit(status())}>
+            {pairing()
+              ? t(submit() ? "login.failure.pairing.queuedDraft" : "sessionsView.unsentDraft")
+              : t("lazyView.bootDraftRecovery")}
+            {draft}
+          </label>
+          {pairing() && (
+            <button type="button" class="btn" disabled={submit() === null} onClick={toggleSend}>
+              {t(submit() ? "login.failure.pairing.cancelSend" : "login.failure.pairing.queueSend")}
+            </button>
+          )}
+        </div>
       )}
       {props.feedback.kind === "busy" && (
         <p class="login-gate__retry" aria-live="off">

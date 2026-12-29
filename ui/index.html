@@ -690,7 +690,7 @@
           border-radius: 20px;
         }
 
-        #openclaw-boot-composer:focus,
+        .loading-skeleton #openclaw-boot-composer:focus,
         .loading-skeleton:has(.loading-skeleton__content) #openclaw-boot-composer {
           min-height: 90px;
           max-height: 192px;
@@ -707,7 +707,7 @@
       }
 
       @media (pointer: coarse) and (max-width: 768px) {
-        #openclaw-boot-composer:focus {
+        .loading-skeleton #openclaw-boot-composer:focus {
           max-height: 210px;
           line-height: 24px;
         }
@@ -1595,7 +1595,7 @@
         input.addEventListener("keydown", function (event) {
           if (
             event.key !== "Enter" ||
-            input.closest("openclaw-login-gate") ||
+            input.closest("[data-copy]") ||
             event.shiftKey ||
             touch ||
             event.isComposing ||

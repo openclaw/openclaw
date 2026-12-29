@@ -1,4 +1,5 @@
 import { createMemo, Errored, isPending, latest, Loading, Show } from "solid-js";
+import "../components/modal-dialog.tsx";
 import { t } from "../lib/reactive/i18n.ts";
 
 type ProbeResult = "unavailable" | "sign-in" | undefined;
