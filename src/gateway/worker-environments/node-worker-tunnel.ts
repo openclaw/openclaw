@@ -78,7 +78,10 @@ import { boundedWorkerError } from "./worker-error.js";
 import { workerWorkspaceCommandSucceeded } from "./workspace-sync-helpers.js";
 
 const getDefaultCommandTimeoutMs = () =>
-  resolveTimeoutMs("gateway.node-worker-tunnel.command", 60_000);
+  Math.min(
+    resolveTimeoutMs("gateway.node-worker-tunnel.command", 60_000),
+    NODE_WORKER_WORKSPACE_TIMEOUT_MAX_MS,
+  );
 const COMMAND_RESULT_GRACE_MS = 5_000;
 const RETRY_DELAY_MS = 100;
 const WORKSPACE_DIAGNOSTIC_MAX_CHARS = 500;
@@ -168,7 +171,10 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       }
       command.assertCurrent?.();
     };
-    const commandTimeoutMs = command.timeoutMs ?? getDefaultCommandTimeoutMs();
+    const requestedTimeoutMs = command.timeoutMs ?? getDefaultCommandTimeoutMs();
+    const commandTimeoutMs = command.transfer
+      ? requestedTimeoutMs
+      : Math.min(requestedTimeoutMs, NODE_WORKER_WORKSPACE_TIMEOUT_MAX_MS);
     const transportTimeoutMs =
       addTimerTimeoutGraceMs(
         commandTimeoutMs,
@@ -265,6 +271,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           command: NODE_WORKER_WORKSPACE_EXEC_COMMAND,
           params,
           timeoutMs: remainingMs,
+          ...(input.transfer ? { workTimeoutMs: commandTimeoutMs } : {}),
           signal,
           onDispatchReady: () => {
             if (input.quiescence?.action === "acquire") {

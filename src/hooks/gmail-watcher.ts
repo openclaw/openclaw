@@ -198,14 +198,17 @@ function settleProcess(proc: ChildProcess): Promise<void> {
         settle();
       }
     };
+    const graceMs = resolveTimeoutMs("hooks.gmail-watcher.stop", 3_000);
+    const finalMs = resolveTimeoutMs("hooks.gmail-watcher.kill", graceMs + 5_000);
+    const escalationSettledMs = graceMs + 25;
     const finalTimeout = setTimeout(
       () => {
-        if (!settled) {
+        if (!processSettled) {
           log.warn("gog process did not exit after SIGKILL; giving up");
-          settle();
         }
+        settle();
       },
-      resolveTimeoutMs("hooks.gmail-watcher.kill", 8_000),
+      typeof proc.pid === "number" ? Math.max(escalationSettledMs, finalMs) : finalMs,
     );
 
     proc.on("exit", settleAfterEscalation);
@@ -213,7 +216,6 @@ function settleProcess(proc: ChildProcess): Promise<void> {
     proc.on("error", settleAfterEscalation);
 
     if (typeof proc.pid === "number") {
-      const graceMs = resolveTimeoutMs("hooks.gmail-watcher.stop", 3_000);
       killProcessTree(proc.pid, {
         graceMs,
         detached: process.platform !== "win32",
@@ -223,7 +225,7 @@ function settleProcess(proc: ChildProcess): Promise<void> {
         if (processSettled) {
           settle();
         }
-      }, graceMs + 25);
+      }, escalationSettledMs);
     } else {
       try {
         proc.kill("SIGTERM");

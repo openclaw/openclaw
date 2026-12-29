@@ -217,8 +217,12 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
     }
     const lastOutputAt = session.processActivity?.lastOutputAtMs ?? session.startedAt;
     const quietMs = Date.now() - lastOutputAt;
-    if (!session.backgrounded || quietMs < getExecStallQuietMs()) {
-      return schedule(Math.max(getExecStallQuietMs() - Math.max(quietMs, 0), 60_000));
+    const remainingQuietMs = getExecStallQuietMs() - Math.max(quietMs, 0);
+    if (!session.backgrounded) {
+      return schedule(Math.max(remainingQuietMs, 60_000));
+    }
+    if (remainingQuietMs > 0) {
+      return schedule(remainingQuietMs);
     }
     session.stallNotice = null;
     notifyExecStall(session, sessionKey, quietMs);

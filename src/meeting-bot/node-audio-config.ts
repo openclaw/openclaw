@@ -1,3 +1,6 @@
+import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MeetingAudioBackendSelection, MeetingAudioRuntime } from "./audio-backend.js";
 import type { MeetingRealtimeAudioFormat } from "./realtime-audio-format.js";
 
@@ -63,6 +66,11 @@ function readAudioBufferBytes(value: unknown): number | undefined {
     return value;
   }
   throw new Error("audioBufferBytes must be a positive safe integer");
+}
+
+export function meetingNodeSetupRpcTimeoutMs(config: OpenClawConfig) {
+  const probeMs = resolveTimeoutMs("meeting-bot.node-host.audio", 10_000, config);
+  return addTimerTimeoutGraceMs(probeMs, 2_000) ?? probeMs;
 }
 
 export async function prepareMeetingNodeAudio(

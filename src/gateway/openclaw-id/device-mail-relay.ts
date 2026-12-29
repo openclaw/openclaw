@@ -55,19 +55,22 @@ export async function relayDeviceMail(params: {
   if (!(await params.stillAuthorized()) || params.signal?.aborted) {
     throw new Error("the owner device is no longer active");
   }
+  const deadline = AbortSignal.timeout(
+    resolveTimeoutMs("gateway.device-mail-relay.relay-device-mail", DEVICE_MAIL_RELAY_TIMEOUT_MS),
+  );
+  const signal = params.signal ? AbortSignal.any([params.signal, deadline]) : deadline;
+  const bodyTimeoutMs = resolveTimeoutMs("gateway.device-mail-relay.relay-device-mail", 5_000);
   const response = await fetch(`${params.baseUrl.replace(/\/+$/, "")}${route.path}`, {
     method: route.method,
     headers,
     redirect: "error",
     ...(route.method === "POST" ? { body: r.body } : {}),
-    signal: params.signal
-      ? AbortSignal.any([params.signal, AbortSignal.timeout(DEVICE_MAIL_RELAY_TIMEOUT_MS)])
-      : AbortSignal.timeout(DEVICE_MAIL_RELAY_TIMEOUT_MS),
+    signal,
   });
   const body = (
     await readResponseWithLimit(response, 1_048_576, {
-      signal: params.signal,
-      timeoutMs: resolveTimeoutMs("gateway.device-mail-relay.relay-device-mail", 5_000),
+      signal,
+      timeoutMs: bodyTimeoutMs,
     })
   ).toString("utf8");
   return { status: response.status, body };

@@ -28,7 +28,7 @@ export const callDevicesGateway = async <T = Record<string, unknown>>(
 ) =>
   callGatewayFromCliWithTransport<T>(method, opts, params, {
     label: `Devices ${method}`,
-    defaultTimeoutMs: await defaultDeviceTimeoutMs(opts),
+    requestTimeoutMs: await defaultDeviceTimeoutMs(opts),
     scopes: callOpts?.scopes,
     signal: callOpts?.signal,
     sharedStateMode: "read-only",

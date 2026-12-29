@@ -720,10 +720,13 @@ describe("gateway/node-registry", () => {
       const workspaceInvoke = transport.invoke({
         node: proof,
         command: NODE_WORKER_WORKSPACE_EXEC_COMMAND,
+        timeoutMs: 905_000,
+        workTimeoutMs: 900_000,
         isDispatchAuthorized: () => true,
       });
       await vi.waitFor(() => expect(frames).toHaveLength(1));
       const request = readRequest(frames);
+      expect(request.timeoutMs).toBe(900_000);
       expect(finish(registry, request.id, { ok: true, payloadJSON: "null" })).toBe(true);
       await expect(workspaceInvoke).resolves.toMatchObject({ ok: true, payloadJSON: "null" });
 

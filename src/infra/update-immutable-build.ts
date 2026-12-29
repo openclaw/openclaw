@@ -139,6 +139,7 @@ export async function runImmutableBuild(params: {
   const controlGroup = `/system.slice/${unit}`;
   const worker = resolveRuntimeProcessEntrypointUrl("immutableBuild");
   const resolver = JSON.stringify((await fs.realpath("/etc/resolv.conf")).replaceAll("%", "%%"));
+  const networkTimeoutMs = resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS);
   const properties = [
     `User=${account.uid}`,
     `Group=${account.gid}`,
@@ -166,7 +167,7 @@ export async function runImmutableBuild(params: {
     "TemporaryFileSystem=/run:ro",
     `BindReadOnlyPaths=-/run/systemd/resolve ${resolver}`,
     `ReadWritePaths=${stage}`,
-    `RuntimeMaxSec=${Math.ceil((timeoutMs * 12 + resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS) * 2) / 1000)}`,
+    `RuntimeMaxSec=${Math.ceil((timeoutMs * 12 + networkTimeoutMs * 2) / 1000)}`,
     `InaccessiblePaths=-/root ${descriptor.service.stateDir} ${descriptor.service.configPath}`,
     ...(build
       ? [`MemoryMax=${build.resources.memoryMaxBytes}`, `TasksMax=${build.resources.tasksMax}`]
@@ -220,6 +221,7 @@ export async function runImmutableBuild(params: {
         String(params.workTimeoutMs ?? 0),
         descriptor.current.path,
         descriptor.current.sha,
+        String(networkTimeoutMs),
       ],
       cwd: stage,
       runCommand: run,

@@ -62,6 +62,7 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
   params?: unknown,
   extra?: GatewayRpcExtraOptions & {
     defaultTimeoutMs?: number | "gateway";
+    requestTimeoutMs?: number;
     startupTimeoutMs?: number;
     timeoutMs?: number | null;
     label?: string;
@@ -81,7 +82,8 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
     timeoutMs = null;
   } else if (
     timeoutMs === undefined &&
-    (opts.timeout !== undefined || extra?.defaultTimeoutMs !== "gateway")
+    (opts.timeout !== undefined ||
+      (extra?.defaultTimeoutMs !== "gateway" && extra?.requestTimeoutMs === undefined))
   ) {
     timeoutMs = parseTimeoutMsWithFallback(
       opts.timeout,
@@ -120,6 +122,9 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
         signal: extra?.signal,
         timeoutMs,
         ...(extra?.defaultTimeoutMs === "gateway" ? { defaultRequestTimeoutMs: 10_000 } : {}),
+        ...(extra?.requestTimeoutMs === undefined
+          ? {}
+          : { requestTimeoutMs: extra.requestTimeoutMs }),
         ...(extra?.startupTimeoutMs !== undefined
           ? { startupTimeoutMs: extra.startupTimeoutMs }
           : {}),

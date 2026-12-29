@@ -46,10 +46,11 @@ export async function loadProviderUsageSummary(
   } = {},
 ): Promise<UsageSummary> {
   const now = Date.now();
-  const timeoutMs =
-    opts.timeoutMs ?? resolveTimeoutMs("infra.provider-usage", PROVIDER_USAGE_TIMEOUT_MS);
   const config = opts.config ?? getRuntimeConfig();
   const env = opts.env ?? process.env;
+  const timeoutMs =
+    opts.timeoutMs ??
+    resolveTimeoutMs("infra.provider-usage", PROVIDER_USAGE_TIMEOUT_MS, config, env);
   const requestedProviders = opts.providers ?? opts.auth?.map(({ provider }) => provider);
   const descriptors: ProviderUsagePluginDescriptor[] = requestedProviders
     ? requestedProviders.map((provider) => ({

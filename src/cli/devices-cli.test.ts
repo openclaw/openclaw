@@ -355,7 +355,10 @@ describe("mutations", () => {
       try {
         callGateway.mockResolvedValueOnce({ requestId: "req-1", deviceId: "device-1" });
         await run("reject", "  req-1  ", ...args);
-        expectCall(0, "device.pair.reject", { params: { requestId: "req-1" }, timeoutMs });
+        expectCall(0, "device.pair.reject", {
+          params: { requestId: "req-1" },
+          ...(args.length ? { timeoutMs } : { requestTimeoutMs: timeoutMs, timeoutMs: undefined }),
+        });
       } finally {
         vi.unstubAllEnvs();
       }

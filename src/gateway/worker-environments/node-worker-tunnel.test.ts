@@ -580,7 +580,12 @@ describe("node worker tunnel manager", () => {
     );
   });
 
-  it("keeps node command deadlines and rechecks turn authority after discovery", async () => {
+  it("keeps node command deadlines and rechecks turn authority after discovery", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const record = environment();
     const snapshot = workspaceSnapshot("/gateway/workspace");
     const { manifestRef } = snapshot;
@@ -641,6 +646,15 @@ describe("node worker tunnel manager", () => {
     expect(commandTimeoutMs).toBe(60_000);
     expect(transportTimeoutMs).toBeGreaterThan(60_000);
     expect(transportTimeoutMs).toBeLessThanOrEqual(65_000);
+
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "gateway.node-worker-tunnel.command": 900_000 }),
+    );
+    await handle.runWorkspaceCommand({ argv: ["slow-command"], transportRetry: "never" });
+    expect(commandTimeoutMs).toBe(600_000);
+    expect(transportTimeoutMs).toBeGreaterThan(600_000);
+    expect(transportTimeoutMs).toBeLessThanOrEqual(605_000);
 
     await handle.runWorkspaceCommand({
       argv: ["openclaw-internal-workspace-transfer"],
@@ -761,6 +775,7 @@ describe("node worker tunnel manager", () => {
       const input = parseNodeWorkerWorkspaceExecInput(JSON.stringify(request.params));
       expect(input.transfer?.direction).toBe("download");
       expect(input).not.toHaveProperty("timeoutMs");
+      expect(request.workTimeoutMs).toBe(900_000);
       expect(request.timeoutMs).toBeGreaterThan(900_000);
       expect(request.timeoutMs).toBeLessThanOrEqual(905_000);
       return {

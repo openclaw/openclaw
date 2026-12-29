@@ -70,6 +70,7 @@ type NodeWorkerPrivateInvoke = {
   command: NodeWorkerPrivateCommand;
   params?: unknown;
   timeoutMs?: number;
+  workTimeoutMs?: number;
   signal?: AbortSignal;
   idempotencyKey?: string;
   authorizeDispatch?: () => Promise<boolean>;
@@ -164,6 +165,7 @@ async function invokeNodeRegistryCore(
   params: NodeInvokeParams,
   allowPrivateCommand: boolean,
   isCompletionAuthorized?: () => boolean,
+  workTimeoutMs?: number,
 ): Promise<NodeInvokeResult> {
   const turnSource = params.turnSource ? { ...params.turnSource } : undefined;
   let timeoutMs = resolveTimerTimeoutMs(
@@ -339,7 +341,11 @@ async function invokeNodeRegistryCore(
           if (timeoutMs === 0) {
             return { result: nodeInvokeError("TIMEOUT", "node invoke timed out") };
           }
-          payload.timeoutMs = Math.min(Math.ceil(timeoutMs), workTimeoutLimit);
+          payload.timeoutMs = Math.min(
+            Math.ceil(timeoutMs),
+            workTimeoutLimit,
+            workTimeoutMs ?? Infinity,
+          );
         }
         const result = new Promise<NodeInvokeResult>((resolve, reject) => {
           const pending: PendingInvoke = {
@@ -617,6 +623,7 @@ export function registerNodeRegistryPrivateRuntime(
           },
           true,
           isCompletionCurrent,
+          params.workTimeoutMs,
         );
       },
       openDuplex: async ({ signal, maxMessageBytes, ...params }) =>

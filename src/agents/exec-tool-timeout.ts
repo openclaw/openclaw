@@ -67,10 +67,14 @@ export function resolveNodeExecTimeouts(
     (execHost === "app" && runTimeoutSec > 0
       ? resolveTimeoutMs("infra.exec-host-response-grace", EXEC_HOST_RESPONSE_GRACE_MS)
       : 0);
+  const minimumInvokeDeadlineMs = resolveTimeoutMs("agents.exec-tool.invoke-deadline", 10_000);
   const invokeDeadlineMs =
     !Number.isFinite(baseTimeoutSec) || baseTimeoutSec <= 0
-      ? resolveTimeoutMs("agents.exec-tool.invoke-deadline", 10_000)
-      : Math.max(10_000, addSafeTimeoutDelayGraceMs(baseTimeoutSec * 1000, invokeGraceMs));
+      ? minimumInvokeDeadlineMs
+      : Math.max(
+          minimumInvokeDeadlineMs,
+          addSafeTimeoutDelayGraceMs(baseTimeoutSec * 1000, invokeGraceMs),
+        );
   return {
     runTimeoutMs:
       Number.isFinite(runTimeoutSec) && runTimeoutSec > 0

@@ -481,7 +481,10 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
   }
   const context = await resolveGatewayCallContext(input);
   let preferences = context.config;
-  if (context.configSkipped && input.timeoutMs === undefined) {
+  if (
+    context.configSkipped &&
+    (input.timeoutMs === undefined || input.preauthHandshakeTimeoutMs === undefined)
+  ) {
     try {
       preferences =
         getRuntimeConfigSnapshot() ?? readGatewayDispatchConfig({ configPath: context.configPath });
@@ -492,7 +495,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       input.timeoutMs,
       input.timeoutMs === null && input.startupTimeoutMs !== undefined
         ? input.startupTimeoutMs
-        : preferences.gateway?.callTimeoutMs,
+        : (input.requestTimeoutMs ?? preferences.gateway?.callTimeoutMs),
       input.method === "openclaw.setup.detect"
         ? resolveTimeoutMs("cli.gateway.setup-detect", 40_000, preferences)
         : input.defaultRequestTimeoutMs,

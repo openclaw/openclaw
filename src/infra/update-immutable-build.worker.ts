@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { collectGitRuntimeErrors } from "./update-git-runtime.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
@@ -14,7 +14,8 @@ async function build(): Promise<void> {
   if (process.geteuid?.() === 0) {
     throw new Error("Immutable builds require a non-root build account.");
   }
-  const [stage, sha, deadline, workDeadline = "0", current, currentSha] = process.argv.slice(2);
+  const [stage, sha, deadline, workDeadline = "0", current, currentSha, networkDeadline] =
+    process.argv.slice(2);
   if (
     !stage ||
     !current ||
@@ -27,11 +28,16 @@ async function build(): Promise<void> {
   }
   const timeoutMs = Number(deadline);
   const workTimeoutMs = Number(workDeadline);
+  const networkTimeoutMs =
+    networkDeadline === undefined ? UPDATE_NETWORK_TIMEOUT_MS : Number(networkDeadline);
   if (
     !Number.isSafeInteger(timeoutMs) ||
     timeoutMs <= 0 ||
     !Number.isSafeInteger(workTimeoutMs) ||
-    workTimeoutMs < 0
+    workTimeoutMs < 0 ||
+    !Number.isSafeInteger(networkTimeoutMs) ||
+    networkTimeoutMs < 1 ||
+    networkTimeoutMs > MAX_TIMER_TIMEOUT_MS
   ) {
     throw new Error("Invalid immutable build command deadline.");
   }
@@ -58,9 +64,7 @@ async function build(): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       const result = await runStep({
         ...step(name, argv, cwd),
-        timeoutMs: fetch
-          ? resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS)
-          : timeoutMs,
+        timeoutMs: fetch ? networkTimeoutMs : timeoutMs,
       });
       if (result.exitCode === 0 && (!result.termination || result.termination === "exit")) {
         return;

@@ -318,13 +318,18 @@ describe("meeting Chrome transport", () => {
     });
     const runtime = { nodes: { invoke } } as unknown as PluginRuntime;
 
-    const result = await transport.launchOnNode({ ...launchParams, runtime });
+    const result = await transport.launchOnNode({
+      ...launchParams,
+      runtime,
+      fullConfig: { timeouts: { "meeting-bot.node-host.audio": 20_000 } },
+    });
     expect(result.audioBridge).toMatchObject({ type: "node-command-pair", providerId: "openai" });
     expect(createNodeAudioTransport).toHaveBeenCalledWith(
       expect.objectContaining({ audioPullMaxMs: 4500 }),
     );
     expect(runtime.nodes.invoke).toHaveBeenCalledWith(
       expect.objectContaining({
+        timeoutMs: 22_000,
         params: expect.objectContaining({
           action: "setup",
           audioBackend: "auto",

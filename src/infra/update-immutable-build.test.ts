@@ -32,9 +32,15 @@ beforeEach(() => {
 });
 afterEach(restoreMocksAndEnvs);
 
-it.each(["operator", "root", "state-owner", "provisioned"])(
-  "builds in private staging as a non-root account (%s)",
-  async (mode) => {
+it.each([
+  { mode: "operator", networkMs: undefined, workerMs: 300_000, unitSeconds: 612 },
+  { mode: "root", networkMs: 25_000, workerMs: 25_000, unitSeconds: 62 },
+  { mode: "state-owner", networkMs: undefined, workerMs: 300_000, unitSeconds: 612 },
+  { mode: "provisioned", networkMs: 450_000, workerMs: 450_000, unitSeconds: 912 },
+])(
+  "builds in private staging as a non-root account ($mode)",
+  async ({ mode, networkMs, workerMs, unitSeconds }) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "infra.update-network": networkMs }));
     const isolated = mode === "provisioned";
     const parent = dirs.make("immutable-operator-build-");
     const descriptor = immutableLayout(parent, {
@@ -114,9 +120,12 @@ it.each(["operator", "root", "state-owner", "provisioned"])(
         `--property=InaccessiblePaths=-/root ${descriptor.service.stateDir} ${descriptor.service.configPath}`,
         `PATH=${isolated ? "/usr/bin:/usr/bin:/bin" : mode === "operator" ? "/operator/bin:/usr/bin:/bin" : "/home/fixture/bin:/usr/bin:/bin"}`,
         `--property=ReadWritePaths=${stage}`,
+        `--property=RuntimeMaxSec=${unitSeconds}`,
         `HOME=${stage}/home`,
       ]),
     );
+    expect(launch?.[0].at(-1)).toBe(String(workerMs));
+    expect(launch?.[0]).not.toContainEqual(expect.stringMatching(/^OPENCLAW_TIMEOUTS=/));
     expect(mocks.command.mock.calls.at(-1)?.[0].slice(0, 2)).toEqual([
       "/usr/bin/systemctl",
       "stop",

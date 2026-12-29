@@ -25,6 +25,7 @@ export type CallGatewayBaseOptions = Pick<
     params?: unknown;
     expectFinal?: boolean;
     timeoutMs?: number | null;
+    requestTimeoutMs?: number;
     defaultRequestTimeoutMs?: number;
     startupTimeoutMs?: number;
     signal?: AbortSignal;

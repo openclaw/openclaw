@@ -27,6 +27,7 @@ import type {
   MeetingChromeTransportConfig,
   MeetingChromeTransportOptions,
 } from "./chrome-transport-types.js";
+import { meetingNodeSetupRpcTimeoutMs } from "./node-audio-config.js";
 import type { MeetingBrowserRequestCaller } from "./platform-adapter-contract.js";
 import type { MeetingRealtimeAudioTransport } from "./realtime-audio-transport.js";
 import { createBrowserMeetingRealtimeAudioTransport } from "./realtime-browser-audio-transport.js";
@@ -427,7 +428,11 @@ function createMeetingChromeTransportWithAudioPolicy<
               action: "setup",
               ...audioParams,
             },
-            timeoutMs: resolveTimeoutMs("meeting-bot.chrome.node-launch", 12_000),
+            timeoutMs: resolveTimeoutMs(
+              "meeting-bot.chrome.node-launch",
+              meetingNodeSetupRpcTimeoutMs(params.fullConfig),
+              params.fullConfig,
+            ),
           }),
         )
       : undefined;

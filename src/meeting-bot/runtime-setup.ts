@@ -6,6 +6,7 @@ import type { PluginRuntime } from "../plugins/runtime/types.js";
 import { resolveMeetingAudioRuntimeForFormat, type MeetingAudioRuntime } from "./audio-backend.js";
 import { resolveMeetingBrowserNodeInfo } from "./browser-node.js";
 import { isMeetingTalkBackMode } from "./meeting-modes.js";
+import { meetingNodeSetupRpcTimeoutMs } from "./node-audio-config.js";
 import type { MeetingPluginConfig } from "./plugin-config.js";
 import { addMeetingSetupCheck, createMeetingSetupStatus } from "./setup-checks.js";
 
@@ -94,7 +95,11 @@ export function createMeetingRuntimeSetup<Config extends MeetingPluginConfig, Mo
                 ? { bargeInInputCommand: params.config.chrome.bargeInInputCommand }
                 : {}),
             },
-            timeoutMs: resolveTimeoutMs("meeting-bot.runtime-setup", 12_000),
+            timeoutMs: resolveTimeoutMs(
+              "meeting-bot.runtime-setup",
+              meetingNodeSetupRpcTimeoutMs(params.fullConfig),
+              params.fullConfig,
+            ),
           });
           status = addMeetingSetupCheck(status, {
             id: "chrome-node-audio-prerequisites",

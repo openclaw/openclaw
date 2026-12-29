@@ -109,6 +109,33 @@ describe("shared browser meeting configuration and setup", () => {
     }
   });
 
+  it.each([
+    [20_000, undefined, 22_000],
+    [20_000, 8_000, 8_000],
+    [500, undefined, 2_500],
+  ] as const)(
+    "uses the setup probe budget %s with an RPC override of %s",
+    async (probe, rpc, expected) => {
+      await plugin.setupStatus({
+        config: resolveConfig({ chromeNode: { node: "Zoom-node" } }),
+        fullConfig: {
+          timeouts: {
+            "meeting-bot.node-host.audio": probe,
+            ...(rpc ? { "meeting-bot.runtime-setup": rpc } : {}),
+          },
+        },
+        runtime,
+        options: { mode: "agent", transport: "chrome-node" },
+      });
+      expect(runtime.nodes.invoke).toHaveBeenCalledWith(
+        expect.objectContaining({
+          params: expect.objectContaining({ action: "setup" }),
+          timeoutMs: expected,
+        }),
+      );
+    },
+  );
+
   it("stops local audio probing on an unsupported platform", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     runtime.system = { ...runtime.system, runCommandWithTimeout: vi.fn() };

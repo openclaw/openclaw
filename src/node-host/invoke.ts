@@ -285,6 +285,7 @@ export async function handleInvoke(
     const workerSupervisorResult = await invokeNodeWorkerSupervisorCommand({
       command,
       paramsJSON: frame.paramsJSON,
+      workTimeoutMs: frame.timeoutMs ?? undefined,
       bundleInstaller: runtime.workerBundleInstaller,
       supervisor: runtime.workerSupervisor,
       localMcp: runtime.localMcp,

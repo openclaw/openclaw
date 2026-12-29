@@ -467,6 +467,22 @@ describe("callGateway url resolution", () => {
     expect(lastClientOptions?.deviceIdentity).toEqual(deviceIdentityState.value);
   });
 
+  it.each(["wss://remote.example.test/ws", "ws://127.0.0.1:18789"])(
+    "applies the configured handshake to an explicitly bounded remote call at %s",
+    async (url) => {
+      getRuntimeConfig.mockReturnValue({ timeouts: { "gateway.preauth-handshake": 45_000 } });
+      await callGatewayCli({
+        method: "health",
+        url,
+        token: "test-token",
+        timeoutMs: 75_000,
+      });
+      expect(lastClientOptions?.preauthHandshakeTimeoutMs).toBe(45_000);
+      expect(eventLoopReadyState.calls[0]?.maxWaitMs).toBe(75_000);
+      expect(lastRequestOptions?.opts?.timeoutMs).toBe(75_000);
+    },
+  );
+
   it("connects to an explicit URL despite an unreadable config", async () => {
     const url = "wss://override.example/ws";
     const token = "test-token";
@@ -1296,6 +1312,19 @@ describe("callGateway error details", () => {
       expect(lastRequestOptions?.opts?.timeoutMs).toBe(expected);
     },
   );
+
+  it("keeps the devices request budget after a separately bounded handshake", async () => {
+    const { callDevicesGateway } = await import("../cli/devices-cli-gateway.js");
+    await callDevicesGateway("device.pair.list", {
+      config: {
+        gateway: { mode: "local", callTimeoutMs: 1_234 },
+        timeouts: { "cli.devices-cli-gateway.devices": 500, "gateway.preauth-handshake": 25_000 },
+      },
+      json: true,
+    });
+    expect(eventLoopReadyState.calls[0]?.maxWaitMs).toBe(25_000);
+    expect(lastRequestOptions?.opts?.timeoutMs).toBe(500);
+  });
 
   it("uses the local request preference, not the local target, with an authenticated URL", async () => {
     setGatewayConfig({ mode: "local", callTimeoutMs: 20_000 });

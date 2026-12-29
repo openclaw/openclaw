@@ -18,7 +18,7 @@ export function resolveSubagentAnnounceTimeoutMs(cfg: OpenClawConfig): number {
   const configured = cfg.agents?.defaults?.subagents?.announceTimeoutMs;
   return (
     clampTimerTimeoutMs(configured) ??
-    resolveTimeoutMs("agents.subagent-announce", DEFAULT_SUBAGENT_ANNOUNCE_TIMEOUT_MS)
+    resolveTimeoutMs("agents.subagent-announce", DEFAULT_SUBAGENT_ANNOUNCE_TIMEOUT_MS, cfg)
   );
 }
 
