@@ -221,6 +221,7 @@ describe("matrix channel message adapter", () => {
         reconcileUnknownSend: () => {
           expect(adapter.durableFinal?.reconcileUnknownSend).toBeTypeOf("function");
           expect(adapter.durableFinal?.afterUnknownSendTerminal).toBeTypeOf("function");
+          expect(adapter.durableFinal?.afterRejectedDelivery).toBeTypeOf("function");
         },
       },
     });

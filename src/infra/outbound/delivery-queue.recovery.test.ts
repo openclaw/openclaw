@@ -1288,6 +1288,37 @@ describe("delivery-queue recovery", () => {
       }
     },
   );
+  it.each([false, true])(
+    "scopes rejection cleanup without invoking unknown-send callbacks (retryable: %s)",
+    async (retryable) => {
+      const id = await enqueue();
+      const afterUnknownSendTerminal = vi.fn();
+      const afterRejectedDelivery = vi.fn();
+      const afterCommit = vi.fn();
+      installReconciler(
+        vi.fn(),
+        { afterUnknownSendTerminal, afterRejectedDelivery },
+        { send: { lifecycle: { afterCommit } } },
+      );
+      deliver.mockRejectedValue(
+        retryable
+          ? new PlatformMessageNotDispatchedError("temporary", { cause: undefined })
+          : permanentRejection,
+      );
+      await recover({ deliver });
+      expect(afterUnknownSendTerminal).not.toHaveBeenCalled();
+      expect(afterCommit).not.toHaveBeenCalled();
+      if (retryable) {
+        await expectPending({ id, retryCount: 1 });
+        expect(afterRejectedDelivery).not.toHaveBeenCalled();
+      } else {
+        await expectRemoved(id);
+        expect(afterRejectedDelivery).toHaveBeenCalledOnce();
+        expect(afterRejectedDelivery.mock.calls[0]?.[0]).toMatchObject({ queueId: id });
+      }
+    },
+  );
+
   it.each([
     ["msteams", "user:user-aad", "No conversation reference found for user:user-aad"],
     ["matrix", "!room:example", "MatrixError: [403] User @bot:example not in room !room:example"],

@@ -64,6 +64,7 @@ import {
 } from "./delivery-queue-media-staging.js";
 import {
   buildReconciledSentResult,
+  cleanupRejectedQueuedDelivery,
   buildUnknownSendContext,
   needsUnknownSendReconciliation,
   reconcileUnknownQueuedDelivery,
@@ -285,9 +286,7 @@ async function settleQueuedFailure(
     const settlement: DeliveryFailureSettlement = params.entry.settlement ?? {
       error: params.error,
       ...(params.terminals ? { terminals: params.terminals } : {}),
-      ...(unknownSend || params.rejectionError !== undefined
-        ? { unknownSendCleanup: true as const }
-        : {}),
+      ...(unknownSend ? { unknownSendCleanup: true as const } : {}),
       ...(params.rejectionError !== undefined
         ? { outcome: "failed" as const, rejectionError: params.rejectionError }
         : { outcome: unknownSend ? ("unknown" as const) : ("failed" as const) }),
@@ -330,6 +329,14 @@ async function settleQueuedFailure(
         return "already-gone";
       }
       terminalized = true;
+      if (settlement.outcome === "failed" && settlement.rejectionError !== undefined) {
+        await cleanupRejectedQueuedDelivery({
+          entry,
+          cfg: params.cfg,
+          warn: (message) => params.log.warn(message),
+          assertCurrent: () => stateContext.workerContext.admission.assertCurrent(),
+        });
+      }
       emitRecoveredTerminalEvents(entry, { error: settlement.error, collected: params.events });
       emitQueuedAuditTerminals(
         entry,

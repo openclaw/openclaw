@@ -367,6 +367,8 @@ const matrixMessageAdapter = {
     reconcileUnknownSendKinds: { text: true, media: true },
     reconcileUnknownSend: async (ctx) =>
       await (await loadMatrixChannelRuntime()).reconcileMatrixUnknownSend(ctx),
+    afterRejectedDelivery: async (ctx) =>
+      await (await loadMatrixChannelRuntime()).cleanupMatrixDeliveryPlans({ queueId: ctx.queueId }),
     afterUnknownSendTerminal: async (ctx) =>
       await (await loadMatrixChannelRuntime()).cleanupMatrixDeliveryPlans({ queueId: ctx.queueId }),
   },

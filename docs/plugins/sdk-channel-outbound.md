@@ -326,6 +326,8 @@ The callback must use provider-side duplicate prevention or authoritative readba
 
 Implement `afterUnknownSendTerminal(...)` to remove provider-owned evidence after the queue row moves to failed. It is best effort and must be safe to repeat.
 
+Implement `afterRejectedDelivery(...)` to dispose provider-owned recovery artifacts after a definitive rejection has durably finalized, for both live sends and recovery. It is best effort and must be safe to repeat. It does not run for retryable or ambiguous failures, and does not broaden `afterUnknownSendTerminal` or successful-commit callbacks.
+
 ## Deferred delivery admission
 
 Use `message.durableFinal.admitDeferredDelivery(...)` when an account cannot safely accept proactive or deferred delivery. Core calls it before live outbound work and again before replaying a recovered message. The context includes `cfg`, `channel`, `to`, `accountId`, and a `phase` of `live` or `recovery`.

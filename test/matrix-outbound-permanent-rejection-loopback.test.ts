@@ -42,6 +42,8 @@ const closeDatabases = () => {
 
 it.each([
   "wire",
+  "live-wire",
+  "live-finalization-failure",
   "wire-ambiguous",
   "saved-wire-ambiguous",
   "saved-client-replaced",
@@ -52,6 +54,8 @@ it.each([
 ] as const)(
   "recovers production Matrix plugin %s with queue ordering and database reopen",
   async (mode) => {
+    const liveWire = mode === "live-wire" || mode === "live-finalization-failure";
+    const freshWire = mode === "wire" || liveWire;
     const savedWire = mode === "saved-wire-ambiguous" || mode === "saved-client-replaced";
     const ambiguousWire = mode === "wire-ambiguous" || savedWire;
     const room = "!room:example.org";
@@ -110,7 +114,7 @@ it.each([
           sends += 1;
           response.once("finish", () => wireStatuses.push(response.statusCode));
           wirePaths.push(route);
-          if (fault && (mode === "wire" || ambiguousWire)) {
+          if (fault && (freshWire || ambiguousWire)) {
             if (ambiguousWire && sends === 1) {
               response.setHeader("retry-after", "0");
               replyJson(
@@ -134,7 +138,7 @@ it.each([
           replyJson(response, { content_uri: "mxc://example.org/fixture" });
         } else if (route.includes("/state/m.room.encryption")) {
           checks += 1;
-          if (fault && mode !== "wire" && !ambiguousWire && (mode !== "media" || checks >= 2)) {
+          if (fault && !freshWire && !ambiguousWire && (mode !== "media" || checks >= 2)) {
             const status = mode === "transient" ? 503 : 403;
             if (mode !== "transient") {
               fault = false;
@@ -214,6 +218,10 @@ it.each([
           recoveryFixture = await instance.run(() =>
             createMatrixRecoveryTestFixture({ cfg, roomId: room }),
           );
+          using finalization = vi.spyOn(deliveryQueueStorage, "finalizeDeliveryFailureSettlement");
+          if (mode === "live-finalization-failure") {
+            finalization.mockRejectedValueOnce(new Error("Injected live finalization failure"));
+          }
           for (const id of [first, later]) {
             const staged = await sendDurableMessageBatch({
               cfg,
@@ -235,19 +243,35 @@ it.each([
                   ...(id === first && mode === "media" ? { mediaUrl: media } : {}),
                 },
               ],
-              deps: {
-                matrix: async () => {
-                  throw new PlatformMessageNotDispatchedError("staged before transport", {
-                    cause: undefined,
-                  });
-                },
-              },
+              deps: liveWire
+                ? undefined
+                : {
+                    matrix: async () => {
+                      throw new PlatformMessageNotDispatchedError("staged before transport", {
+                        cause: undefined,
+                      });
+                    },
+                  },
             });
-            expect(staged.status).toBe("failed");
+            expect(staged.status).toBe(liveWire && id === later ? "sent" : "failed");
             expect(
               getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, id, stateDir),
               JSON.stringify(staged),
-            ).toBe("pending");
+            ).toBe(liveWire ? (id === first ? "failed" : "completed") : "pending");
+          }
+          let liveFinalizationFailureRetainedPlan: boolean | undefined;
+          if (mode === "live-finalization-failure") {
+            const fixture = recoveryFixture;
+            liveFinalizationFailureRetainedPlan = await instance.run(() =>
+              fixture.planExists(first),
+            );
+            expect(liveFinalizationFailureRetainedPlan).toBe(true);
+            expect(
+              loadDeliveryQueueEntry(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir, "unfinished"),
+            ).toMatchObject({
+              recoveryState: "settlement_pending",
+              settlement: { outcome: "failed" },
+            });
           }
           let savedPlan: { transactionId: string; planExists(): Promise<boolean> } | undefined;
           if (
@@ -288,9 +312,10 @@ it.each([
           }
           await drain();
           const fixture = recoveryFixture;
-          const freshPlanRetained =
-            mode === "wire" ? await instance.run(() => fixture.planExists(first)) : undefined;
-          if (mode === "wire") {
+          const freshPlanRetained = freshWire
+            ? await instance.run(() => fixture.planExists(first))
+            : undefined;
+          if (freshWire) {
             expect(freshPlanRetained).toBe(false);
           }
           const retainedPlan = savedPlan;
@@ -336,15 +361,7 @@ it.each([
             ).toBe(false);
           } else {
             expect(sends).toBe(
-              mode === "transient"
-                ? 0
-                : savedWire
-                  ? 2
-                  : ambiguousWire
-                    ? 3
-                    : mode === "wire"
-                      ? 2
-                      : 1,
+              mode === "transient" ? 0 : savedWire ? 2 : ambiguousWire ? 3 : freshWire ? 2 : 1,
             );
           }
           const afterInitial = {
@@ -397,7 +414,7 @@ it.each([
               ? mode === "saved-client-replaced"
                 ? 5
                 : 4
-              : mode === "transient" || mode === "wire" || mode === "saved-settlement-failure"
+              : mode === "transient" || freshWire || mode === "saved-settlement-failure"
                 ? 2
                 : 1,
           );
@@ -418,7 +435,7 @@ it.each([
               wirePaths.filter((route) => route.endsWith("/" + retainedPlan.transactionId)),
             ).toHaveLength(1);
           }
-          if (mode === "wire") {
+          if (freshWire) {
             expect(await instance.run(() => fixture.planExists(first))).toBe(false);
           }
           expect(wireStatuses).toHaveLength(sends);
@@ -433,6 +450,7 @@ it.each([
                 afterInitial,
                 planRetainedBeforeRetry,
                 freshPlanRetained,
+                liveFinalizationFailureRetainedPlan,
                 afterReopen: {
                   first: getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir),
                   later: getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, later, stateDir),

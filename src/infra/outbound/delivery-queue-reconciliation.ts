@@ -12,6 +12,7 @@ import { collectErrorGraphCandidates, formatErrorMessage } from "../errors.js";
 import { resolveOutboundChannelMessageAdapter } from "./channel-resolution.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
 import type { QueuedDelivery } from "./delivery-queue-types.js";
+import { preparedOutboundPayloads } from "./prepared-batch.js";
 
 export type QueuedUnknownSendReconciliationResult =
   | ChannelMessageUnknownSendReconciliationResult
@@ -126,5 +127,33 @@ export async function reconcileUnknownQueuedDelivery(params: {
           return reason === "chat not found" || reason === "user not found";
         }));
     return { status: "unresolved", error: message, retryable };
+  }
+}
+
+export async function cleanupRejectedQueuedDelivery(params: {
+  entry: QueuedDelivery;
+  cfg: OpenClawConfig;
+  warn: (message: string) => void;
+  assertCurrent?: () => void;
+}): Promise<void> {
+  try {
+    const adapter = await resolveOutboundChannelMessageAdapter({
+      channel: params.entry.channel,
+      cfg: params.cfg,
+      agentId: params.entry.session?.agentId,
+      allowBootstrap: true,
+      assertCurrent: params.assertCurrent,
+    });
+    await adapter?.durableFinal?.afterRejectedDelivery?.(
+      buildUnknownSendContext({
+        entry: params.entry,
+        payloads: preparedOutboundPayloads(params.entry.preparedBatch),
+        cfg: params.cfg,
+      }),
+    );
+  } catch (error) {
+    params.warn(
+      `Delivery entry ${params.entry.id} rejection cleanup failed: ${formatErrorMessage(error)}`,
+    );
   }
 }

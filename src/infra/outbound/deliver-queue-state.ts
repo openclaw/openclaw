@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { DeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
 import {
@@ -20,6 +21,7 @@ import {
 import { settleDurableDelivery, type ConversationDeliveryTarget } from "./delivery-completion.js";
 import { retireUnsentDelivery } from "./delivery-queue-ack.js";
 import { collectEntrySpoolPaths, releaseSpoolArtifacts } from "./delivery-queue-media-spool.js";
+import { cleanupRejectedQueuedDelivery } from "./delivery-queue-reconciliation.js";
 import {
   ackDelivery,
   failDelivery,
@@ -212,6 +214,7 @@ export async function rejectQueuedDelivery(
   owner: QueuedDeliveryOwner,
   rejection: PlatformMessageNotDispatchedError,
   params: {
+    cfg: OpenClawConfig;
     deliveryQueueStateContext?: DeliveryQueueStateContext;
     conversationDeliveryTarget?: ConversationDeliveryTarget;
   },
@@ -268,6 +271,12 @@ export async function rejectQueuedDelivery(
     if (!(await owner.finalizeFailure(entry))) {
       return false;
     }
+    await cleanupRejectedQueuedDelivery({
+      entry,
+      cfg: params.cfg,
+      warn: (message) => log.warn(message),
+      assertCurrent: () => owner.signal?.throwIfAborted(),
+    });
     await releaseSpoolArtifacts(spoolPaths, owner.stateDir);
   } catch (error) {
     log.warn(
