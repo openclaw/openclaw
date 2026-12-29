@@ -181,14 +181,18 @@ export async function updateSecretStoreAllowedHosts(
 ): Promise<void> {
   const context = captureOpenClawStateWorkerContext(params.database);
   const { database: _database, assertCurrent, ...input } = params;
-  await runOpenClawStateWorkerOperation(
-    context,
-    (owner) =>
-      owner.execute({
-        type: "secrets.allowedHosts",
-        input: { ...structuredClone(input), now: Date.now() },
-      }),
-    admission(context, assertCurrent),
+  await observeSecretStoreMutation(
+    runOpenClawStateWorkerOperation(
+      context,
+      (owner) =>
+        owner.execute({
+          type: "secrets.allowedHosts",
+          input: { ...structuredClone(input), now: Date.now() },
+        }),
+      admission(context, assertCurrent),
+    ),
+    context.admission.databasePath,
+    [params.name],
   );
 }
 

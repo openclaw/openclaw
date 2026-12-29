@@ -21,6 +21,7 @@ import {
   readSecretStoreExecEnvironment,
   SECRET_STORE_DEFAULT_INJECTION,
   type SecretStoreWriteParams,
+  updateSecretStoreAllowedHosts,
   updateSecretStoreInjection,
   writeSecretStoreEntry,
   writeSecretStoreEntryWithRollback,
@@ -194,6 +195,41 @@ describe("on-request state", () => {
     expect(reads).toHaveBeenCalledTimes(3);
     expect(errors).not.toHaveBeenCalled();
     reads.mockRestore();
+  });
+
+  it("counts a protected entry as soon as it gets its first allowed host", async () => {
+    await write("KEY", { kind: "secret" });
+    const errors = vi.fn();
+    const watch = watchSecretStoreOnRequestState(errors);
+    try {
+      await ensureSecretStoreOnRequestState(errors);
+      expect(readSecretStoreOnRequestState().protected).toBe(false);
+      await updateSecretStoreAllowedHosts({
+        scope,
+        name: "KEY",
+        allowedHosts: ["api.example.test"],
+        updatedBy: "test",
+      });
+      await ensureSecretStoreOnRequestState(errors);
+      expect(readSecretStoreOnRequestState().protected).toBe(true);
+    } finally {
+      watch.stop();
+    }
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("makes a run wait for a watcher read that is still running", async () => {
+    await refreshSecretStoreOnRequestState();
+    await write("REGION");
+    const errors = vi.fn();
+    const watch = watchSecretStoreOnRequestState(errors);
+    try {
+      await ensureSecretStoreOnRequestState(errors);
+      expect(readSecretStoreOnRequestState().env).toBe(true);
+    } finally {
+      watch.stop();
+    }
+    expect(errors).not.toHaveBeenCalled();
   });
 
   it("refreshes after a store change until stopped", async () => {
