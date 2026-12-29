@@ -9,6 +9,7 @@ import { readActiveTranscriptEntryAnchor } from "../../../config/sessions/sessio
 import { rewritePreparedTranscriptMessageAtAnchor } from "../../../config/sessions/session-message-rewrite.js";
 import { commitBackgroundResultToSession } from "../../../sessions/background-session-result.js";
 import { beginSessionEffect } from "../../../sessions/session-controller.lifecycle.js";
+import { openOpenClawAgentDatabase } from "../../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import { createBackgroundResultPlacement } from "../../sessions/background-result-placement.js";
@@ -18,92 +19,158 @@ import { stripSessionsYieldArtifacts } from "./attempt-sessions-yield.js";
 import { normalizeCompactionRecoveryTranscriptTail } from "./attempt-transcript-helpers.js";
 import { canContinueFromMessage } from "./compaction-timeout.js";
 
-const cases = (["recovery", "yield"] as const).flatMap((caller) =>
-  (["none", "before", "after", "after metadata following", "right after"] as const).flatMap(
-    (arrival) => [false, true].map((bounded) => ({ caller, arrival, bounded })),
-  ),
-);
+type Caller = "recovery" | "yield";
 
-it.each(cases)(
+const callers = ["recovery", "yield"] as const;
+const window = { maxBytes: 64_000, maxEvents: 20 };
+const user = { role: "user" as const, content: "Continue the task", timestamp: 1 };
+
+function failedReply(caller: Caller, timestamp = 2) {
+  return makeAgentAssistantMessage({
+    content: [],
+    stopReason: caller === "yield" ? "aborted" : "error",
+    errorMessage: "stopped",
+    timestamp,
+  });
+}
+
+async function withChat(
+  run: (chat: Awaited<ReturnType<typeof openChat>>) => Promise<void>,
+  writer?: { expectedWriterRunId: string; expectedLifecycleRevision: string },
+) {
+  await withOpenClawTestState({ label: "late-result" }, async (state) => {
+    const chat = await openChat(state.agentDir(), state.workspaceDir, writer);
+    try {
+      await run(chat);
+    } finally {
+      chat.release();
+    }
+  });
+}
+
+async function openChat(
+  agentDir: string,
+  cwd: string,
+  writer?: { expectedWriterRunId: string; expectedLifecycleRevision: string },
+) {
+  const target = {
+    agentId: "main",
+    sessionId: "late-result",
+    sessionKey: "agent:main:late-result",
+    storePath: path.join(agentDir, "openclaw-agent.sqlite"),
+    ...writer,
+  };
+  await upsertSessionEntryCore(target, {
+    sessionId: target.sessionId,
+    updatedAt: 1,
+    ...(writer
+      ? {
+          activeWriterRunId: writer.expectedWriterRunId,
+          lifecycleRevision: writer.expectedLifecycleRevision,
+        }
+      : {}),
+  });
+  const work = await beginSessionEffect({
+    scope: target.storePath,
+    identities: [target.sessionKey, target.sessionId],
+    agentId: target.agentId,
+    assertAllowed: () => {},
+  });
+  return {
+    target,
+    release: () => work.release(),
+    reopen: () => SessionManager.openAsync(target, cwd),
+    open: async (limits?: { maxBytes: number; maxEvents: number }) =>
+      guardSessionManager(await SessionManager.openAsync(target, cwd, limits), {
+        agentId: target.agentId,
+        sessionKey: target.sessionKey,
+      }),
+    resultArrives: async (text = "Sub-agent finding") => {
+      const committed = await commitBackgroundResultToSession({
+        agentId: target.agentId,
+        sessionKey: target.sessionKey,
+        text,
+        idempotencyKey: "sub-agent-result",
+        provenance: { kind: "subagent-completion" },
+        config: { session: { store: target.storePath } },
+      });
+      expect(committed).toEqual({ ok: true });
+    },
+    editUserMessage: async (entryId: string, message: typeof user) => {
+      const anchor = readActiveTranscriptEntryAnchor({ ...target, entryId });
+      const edited =
+        anchor &&
+        (await rewritePreparedTranscriptMessageAtAnchor(anchor, () => ({
+          ...message,
+          __openclaw: { steerTargetRunId: "steered-run" },
+        })));
+      expect(edited?.generation).toBe(anchor?.generation);
+    },
+    stored: async () =>
+      (await loadTranscriptEvents(target))
+        .filter(isRecord)
+        .flatMap((event) => (isRecord(event.message) ? [event.message] : [])),
+  };
+}
+
+type Chat = Awaited<ReturnType<typeof openChat>>;
+type Manager = Awaited<ReturnType<Chat["open"]>>;
+
+function startCleanup(
+  caller: Caller,
+  sessionManager: Manager,
+  messages: (typeof user | ReturnType<typeof failedReply>)[],
+) {
+  const activeSession = {
+    messages,
+    agent: { state: { messages: [...messages] } },
+    sessionManager,
+  };
+  const done: Promise<unknown> =
+    caller === "recovery"
+      ? normalizeCompactionRecoveryTranscriptTail({ activeSession, sessionManager })
+      : stripSessionsYieldArtifacts(activeSession);
+  return { activeSession, done };
+}
+
+const readView = (manager: Manager) => ({
+  entries: structuredClone(manager.getEntries()),
+  leafId: manager.getLeafId(),
+  messages: structuredClone(manager.buildSessionContext().messages),
+});
+
+it.each(
+  callers.flatMap((caller) =>
+    (["none", "before", "after", "after metadata following", "right after"] as const).flatMap(
+      (arrival) => [false, true].map((bounded) => ({ caller, arrival, bounded })),
+    ),
+  ),
+)(
   "keeps a sub-agent result that lands $arrival the failed reply when $caller trims (bounded=$bounded)",
   async ({ caller, arrival, bounded }) => {
-    await withOpenClawTestState({ label: "late-result" }, async (state) => {
-      const target = {
-        agentId: "main",
-        sessionId: "late-result",
-        sessionKey: "agent:main:late-result",
-        storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
-        expectedWriterRunId: "running-turn",
-        expectedLifecycleRevision: "revision",
-      };
-      await upsertSessionEntryCore(target, {
-        sessionId: target.sessionId,
-        updatedAt: 1,
-        activeWriterRunId: target.expectedWriterRunId,
-        lifecycleRevision: target.expectedLifecycleRevision,
-      });
-      const work = await beginSessionEffect({
-        scope: target.storePath,
-        identities: [target.sessionKey, target.sessionId],
-        agentId: target.agentId,
-        assertAllowed: () => {},
-      });
-      try {
-        const sessionManager = guardSessionManager(
-          await SessionManager.openAsync(
-            target,
-            state.workspaceDir,
-            bounded ? { maxBytes: 64_000, maxEvents: 20 } : undefined,
-          ),
-          { agentId: target.agentId, sessionKey: target.sessionKey },
-        );
-        const resultArrives = async () => {
-          const committed = await commitBackgroundResultToSession({
-            agentId: target.agentId,
-            sessionKey: target.sessionKey,
-            text: "Sub-agent finding",
-            idempotencyKey: "sub-agent-result",
-            provenance: { kind: "subagent-completion" },
-            config: { session: { store: target.storePath } },
-          });
-          expect(committed).toEqual({ ok: true });
-        };
-        const user = { role: "user" as const, content: "Continue the task", timestamp: 1 };
-        const failed = makeAgentAssistantMessage({
-          content: [],
-          stopReason: caller === "yield" ? "aborted" : "error",
-          errorMessage: "stopped",
-          timestamp: 2,
-        });
+    await withChat(
+      async (chat) => {
+        const sessionManager = await chat.open(bounded ? window : undefined);
+        const failed = failedReply(caller);
         await sessionManager.appendMessageAsync(user);
         if (arrival === "before") {
-          await resultArrives();
+          await chat.resultArrives();
         }
         await sessionManager.appendMessageAsync(failed);
         if (arrival === "after metadata following") {
           await sessionManager.appendCustomEntryAsync("test-usage", { value: 1 });
         }
         if (arrival === "after" || arrival === "after metadata following") {
-          await resultArrives();
+          await chat.resultArrives();
           await sessionManager.appendCustomEntryAsync("test-metadata", { value: 1 });
         }
         if (arrival === "right after") {
-          await resultArrives();
+          await chat.resultArrives();
         }
-        const messages = [user, failed];
-        const activeSession = {
-          messages,
-          agent: { state: { messages: [...messages] } },
-          sessionManager,
-        };
-        const stored = async () =>
-          (await loadTranscriptEvents(target))
-            .filter(isRecord)
-            .flatMap((event) => (isRecord(event.message) ? [event.message] : []));
         const results = async () =>
-          (await stored()).filter((message) => message.model === "automation-result");
+          (await chat.stored()).filter((message) => message.model === "automation-result");
         const replies = async () =>
-          (await stored()).filter((message) => message.errorMessage === "stopped");
+          (await chat.stored()).filter((message) => message.errorMessage === "stopped");
         const expectedResults = arrival === "none" ? 0 : 1;
         expect(await results()).toHaveLength(expectedResults);
         for (const message of await results()) {
@@ -111,11 +178,8 @@ it.each(cases)(
         }
         expect(await replies()).toHaveLength(1);
 
-        const failure = await (
-          caller === "recovery"
-            ? normalizeCompactionRecoveryTranscriptTail({ activeSession, sessionManager })
-            : stripSessionsYieldArtifacts(activeSession)
-        ).then(
+        const { activeSession, done } = startCleanup(caller, sessionManager, [user, failed]);
+        const failure = await done.then(
           () => undefined,
           (error: unknown) => String(error),
         );
@@ -127,7 +191,7 @@ it.each(cases)(
         }).toEqual({ failure: undefined, results: expectedResults, failedReplies: 0 });
         expect(canContinueFromMessage(activeSession.agent.state.messages.at(-1))).toBe(true);
 
-        const reopened = await SessionManager.openAsync(target, state.workspaceDir);
+        const reopened = await chat.reopen();
         expect(reopened.getLeafId()).toBe(sessionManager.getLeafId());
         const placement = createBackgroundResultPlacement(reopened);
         try {
@@ -136,20 +200,16 @@ it.each(cases)(
         } finally {
           placement.dispose();
         }
-        const context = JSON.stringify(
-          (await SessionManager.openAsync(target, state.workspaceDir)).buildSessionContext()
-            .messages,
-        );
+        const context = JSON.stringify((await chat.reopen()).buildSessionContext().messages);
         expect(context.split("Sub-agent finding")).toHaveLength(expectedResults + 1);
-      } finally {
-        work.release();
-      }
-    });
+      },
+      { expectedWriterRunId: "running-turn", expectedLifecycleRevision: "revision" },
+    );
   },
 );
 
 it.each(
-  (["recovery", "yield"] as const).flatMap((caller) =>
+  callers.flatMap((caller) =>
     (["user message", "metadata edit", "command notice", "reset"] as const).flatMap((change) =>
       [false, true].map((bounded) => ({ caller, change, bounded })),
     ),
@@ -157,82 +217,96 @@ it.each(
 )(
   "refuses the $caller trim when a $change comes with the late result (bounded=$bounded)",
   async ({ caller, change, bounded }) => {
-    await withOpenClawTestState({ label: "late-change" }, async (state) => {
-      const target = {
-        agentId: "main",
-        sessionId: "late-change",
-        sessionKey: "agent:main:late-change",
-        storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
-      };
-      await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-      const work = await beginSessionEffect({
-        scope: target.storePath,
-        identities: [target.sessionKey, target.sessionId],
-        agentId: target.agentId,
-        assertAllowed: () => {},
-      });
-      try {
-        const sessionManager = guardSessionManager(
-          await SessionManager.openAsync(
-            target,
-            state.workspaceDir,
-            bounded ? { maxBytes: 64_000, maxEvents: 20 } : undefined,
-          ),
-          { agentId: target.agentId, sessionKey: target.sessionKey },
-        );
-        const user = { role: "user" as const, content: "Continue the task", timestamp: 1 };
-        const failed = makeAgentAssistantMessage({
-          content: [],
-          stopReason: caller === "yield" ? "aborted" : "error",
-          errorMessage: "stopped",
-          timestamp: 2,
-        });
-        const userId = await sessionManager.appendMessageAsync(user);
-        await sessionManager.appendMessageAsync(failed);
-        const committed = await commitBackgroundResultToSession({
-          agentId: target.agentId,
-          sessionKey: target.sessionKey,
-          text: "Sub-agent finding",
-          idempotencyKey: "sub-agent-result",
-          provenance: { kind: "subagent-completion" },
-          config: { session: { store: target.storePath } },
-        });
-        expect(committed).toEqual({ ok: true });
-        if (change === "metadata edit") {
-          const anchor = readActiveTranscriptEntryAnchor({ ...target, entryId: userId! });
-          const edited =
-            anchor &&
-            (await rewritePreparedTranscriptMessageAtAnchor(anchor, () => ({
-              ...user,
-              __openclaw: { steerTargetRunId: "steered-run" },
-            })));
-          expect(edited?.generation).toBe(anchor?.generation);
+    await withChat(async (chat) => {
+      const sessionManager = await chat.open(bounded ? window : undefined);
+      const failed = failedReply(caller);
+      const userId = await sessionManager.appendMessageAsync(user);
+      await sessionManager.appendMessageAsync(failed);
+      await chat.resultArrives();
+      if (change === "metadata edit") {
+        await chat.editUserMessage(userId!, user);
+      } else {
+        const other = await chat.reopen();
+        if (change === "user message") {
+          await other.appendMessageAsync({ role: "user", content: "New request", timestamp: 3 });
+        } else if (change === "command notice") {
+          await other.appendCustomMessageEntryAsync("command-exit", "exit 0", false);
         } else {
-          const other = await SessionManager.openAsync(target, state.workspaceDir);
-          if (change === "user message") {
-            await other.appendMessageAsync({ role: "user", content: "New request", timestamp: 3 });
-          } else if (change === "command notice") {
-            await other.appendCustomMessageEntryAsync("command-exit", "exit 0", false);
-          } else {
-            await other.appendResetBoundaryAsync("reset");
-          }
+          await other.appendResetBoundaryAsync("reset");
         }
-        const before = await loadTranscriptEvents(target);
-        const messages = [user, failed];
-        const activeSession = {
-          messages,
-          agent: { state: { messages: [...messages] } },
-          sessionManager,
-        };
-        await expect(
-          caller === "recovery"
-            ? normalizeCompactionRecoveryTranscriptTail({ activeSession, sessionManager })
-            : stripSessionsYieldArtifacts(activeSession),
-        ).rejects.toThrow("transcript changed while preparing suffix removal");
-        expect(await loadTranscriptEvents(target)).toEqual(before);
-      } finally {
-        work.release();
       }
+      const before = await loadTranscriptEvents(chat.target);
+      const view = readView(sessionManager);
+      await expect(startCleanup(caller, sessionManager, [user, failed]).done).rejects.toThrow(
+        "transcript changed while preparing suffix removal",
+      );
+      expect(await loadTranscriptEvents(chat.target)).toEqual(before);
+      expect(readView(sessionManager)).toEqual(view);
     });
   },
 );
+
+it.each(callers.flatMap((caller) => [false, true].map((clockBehind) => ({ caller, clockBehind }))))(
+  "refuses the $caller trim when the late result displaces an edited message (clockBehind=$clockBehind)",
+  async ({ caller, clockBehind }) => {
+    await withChat(async (chat) => {
+      if (clockBehind) {
+        await (await chat.reopen()).appendMessageAsync({ ...user, content: "Earlier" });
+        const { db } = openOpenClawAgentDatabase({
+          agentId: chat.target.agentId,
+          path: chat.target.storePath,
+        });
+        db.prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?").run(
+          Date.now() + 60_000,
+          chat.target.sessionId,
+        );
+      }
+      const sessionManager = await chat.open(window);
+      const long = { ...user, content: "x".repeat(50_000) };
+      const failed = failedReply(caller);
+      const userId = await sessionManager.appendMessageAsync(long);
+      await sessionManager.appendMessageAsync(failed);
+      await chat.editUserMessage(userId!, long);
+      await chat.resultArrives("y".repeat(20_000));
+      const loaded = (await chat.open(window)).getEntries();
+      expect(loaded.map((entry) => entry.id)).not.toContain(userId);
+
+      const before = await loadTranscriptEvents(chat.target);
+      const view = readView(sessionManager);
+      await expect(startCleanup(caller, sessionManager, [long, failed]).done).rejects.toThrow(
+        "transcript changed while preparing suffix removal",
+      );
+      expect(await loadTranscriptEvents(chat.target)).toEqual(before);
+      expect(JSON.stringify(before)).toContain("steered-run");
+      expect(readView(sessionManager)).toEqual(view);
+    });
+  },
+);
+
+it("changes nothing when an older failed reply outside the window blocks the trim", async () => {
+  await withChat(async (chat) => {
+    const seed = await chat.reopen();
+    const failed = failedReply("recovery", 3);
+    await seed.appendMessageAsync(user);
+    await seed.appendMessageAsync(failedReply("recovery"));
+    await seed.appendMessageAsync(failed);
+    const sessionManager = await chat.open({ maxBytes: 64_000, maxEvents: 1 });
+    await chat.resultArrives();
+
+    const before = await loadTranscriptEvents(chat.target);
+    const view = readView(sessionManager);
+    for (const _attempt of [1, 2]) {
+      await expect(startCleanup("recovery", sessionManager, [failed]).done).rejects.toThrow(
+        "cannot cross the hydrated removal window",
+      );
+      expect(await loadTranscriptEvents(chat.target)).toEqual(before);
+      expect(readView(sessionManager)).toEqual(view);
+    }
+
+    await startCleanup("recovery", await chat.open(window), [user, failed]).done;
+    expect((await chat.stored()).map(({ role, model }) => ({ role, model }))).toEqual([
+      { role: "user", model: undefined },
+      { role: "assistant", model: "automation-result" },
+    ]);
+  });
+});
