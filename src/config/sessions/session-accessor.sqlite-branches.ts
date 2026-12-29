@@ -186,8 +186,9 @@ export function cacheSessionBranchSummaries(
   const current = sessionBranchCache.peek(cacheKey)?.snapshot;
   if (
     current?.scan &&
-    !isSameTranscript(current, snapshot) &&
-    !isSameTranscript(current, previous)
+    (isSameTranscript(current, snapshot)
+      ? (current.maxSeq ?? -1) > (snapshot.maxSeq ?? -1)
+      : !isSameTranscript(current, previous))
   ) {
     return;
   }

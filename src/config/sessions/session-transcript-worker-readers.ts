@@ -103,8 +103,8 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
   kind: Request["kind"],
   prepare: (input: Input) => Request,
   project: (value: SessionTranscriptWorkerValues[Request["kind"]]) => T,
-): (input: Input, signal?: AbortSignal, onDispatch?: () => void) => Promise<T> {
-  return async function (this: ReaderContext, input, signal, onDispatch) {
+): (input: Input, signal?: AbortSignal) => Promise<T> {
+  return async function (this: ReaderContext, input, signal) {
     let binaryBytes = 0;
     const text = JSON.stringify(input, (_key, value: unknown) => {
       if (value instanceof Uint8Array) {
@@ -115,7 +115,6 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
     });
     return this.runRequest<Request, T>(
       () => {
-        onDispatch?.();
         const request = prepare(input);
         if ("scope" in request && request.scope.env) {
           return { ...request, scope: { ...request.scope, env: { ...request.scope.env } } };

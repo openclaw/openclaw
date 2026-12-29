@@ -660,7 +660,6 @@ type CancellableSessionHistoryReader<
 > = (
   input: Parameters<SessionHistoryReader<Kind, Field>>[0],
   signal?: AbortSignal,
-  onDispatch?: () => void,
 ) => ReturnType<SessionHistoryReader<Kind, Field>>;
 
 export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &

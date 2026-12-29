@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
@@ -10,6 +11,7 @@ import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoin
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import {
   readSqliteDatabaseScopedWriteTokenForPath,
+  readSqliteDatabaseWriteTokenForPath,
   sqliteSessionIdWriteScope,
 } from "../../infra/sqlite-database-admission.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
@@ -41,6 +43,8 @@ import {
   expectBranchList,
 } from "./session-accessor.sqlite-branch-fixtures.test-support.js";
 import {
+  advanceSessionBranchScan,
+  cacheSessionBranchSummaries,
   invalidateSessionBranchCache,
   readCachedSessionBranchSummaries,
   type SessionBranchSummaryReadRequest,
@@ -568,7 +572,7 @@ describe("SQLite session branches", () => {
         runDatabaseRead(() => {
           const input = prepare();
           if (input.kind === "branch-summaries") {
-            queueMicrotask(() => controller.abort());
+            setImmediate(() => controller.abort());
           }
           return input;
         }, options),
@@ -616,6 +620,48 @@ describe("SQLite session branches", () => {
       reads.mockRestore();
     },
   );
+
+  it("drops a branch read whose request ends before the worker receives it", async () => {
+    const { scope } = await createSession();
+    const controller = new AbortController();
+    const { pool } = sessionStoreLane;
+    const runDatabaseRead = pool.runDatabaseRead.bind(pool);
+    const dispatches = vi.spyOn(pool, "runDatabaseRead");
+    dispatches.mockImplementation((prepare, options) =>
+      runDatabaseRead(() => {
+        const input = prepare();
+        if (input.kind === "branch-summaries") {
+          controller.abort();
+        }
+        return input;
+      }, options),
+    );
+    await expect(listSessionBranches({ ...scope, signal: controller.signal })).resolves.toEqual({
+      status: "failed",
+    });
+    await expect(dispatches.mock.results.at(-1)?.value).rejects.toBeInstanceOf(
+      WorkerTaskQueueAbortError,
+    );
+  });
+
+  it("keeps newer scan progress when an older complete list settles", async () => {
+    const { scope } = await createSession();
+    const databasePath = openOpenClawAgentDatabase(scope).path;
+    const writeToken = readSqliteDatabaseWriteTokenForPath(databasePath);
+    const chat = {
+      generation: "generation",
+      source: { sessionId: scope.sessionId, databaseIdentity: "database" },
+      branches: [],
+    };
+    const progress = { ...chat, scan: [new Uint8Array(1)], maxSeq: 85_000 };
+    advanceSessionBranchScan(databasePath, scope.sessionKey, undefined, progress);
+    const cachedSeq = (maxSeq: number) => {
+      cacheSessionBranchSummaries(databasePath, scope.sessionKey, writeToken, { ...chat, maxSeq });
+      return readCachedSessionBranchSummaries(databasePath, scope.sessionKey)?.maxSeq;
+    };
+    expect(cachedSeq(80_000)).toBe(85_000);
+    expect(cachedSeq(90_000)).toBe(90_000);
+  });
 
   it("refreshes a long listed chat in parts after a side branch was added", async () => {
     const { scope } = await createSession();
