@@ -3,15 +3,16 @@ import { truncateText } from "../lib/format.ts";
 import { markdownContentHtml, type MarkdownContent } from "../lib/markdown-content.ts";
 import { markdownHighlightingPending } from "./markdown-code-blocks.ts";
 import {
-  MARKDOWN_PARSE_LIMIT,
   normalizeMarkdownRenderOptions,
   type MarkdownRenderOptions,
 } from "./markdown-render-options.ts";
 import { streamingMarkdownState } from "./markdown-streaming-state.ts";
 import {
-  hasStreamingMarkdownHtml,
+  canAppendStreamingMarkdown,
+  hasFileLabelCollision,
   repairStreamingMarkdownTail,
   splitStableStreamingMarkdown,
+  streamingTailParseLimit,
 } from "./markdown-streaming.ts";
 import { isMarkdownBlockArtText, normalizeMarkdownLineBreaks } from "./markdown-text.ts";
 import { renderMarkdownTokens } from "./markdown-tokens.ts";
@@ -46,10 +47,8 @@ function normalizeStreamingMarkdownInput(markdownLocal: string, streamKey?: stri
   return normalized;
 }
 
-function liveTailParseLimit(parseLimit: number, unstableTailLength: number): number {
-  return parseLimit > MARKDOWN_PARSE_LIMIT && unstableTailLength > MARKDOWN_PARSE_LIMIT
-    ? MARKDOWN_PARSE_LIMIT
-    : parseLimit;
+function filePaths(html: string): Set<string> {
+  return new Set([...html.matchAll(/data-file-path="([^"]*)"/gu)].map((match) => match[1]!));
 }
 
 export function toStreamingMarkdownDomParts(
@@ -78,7 +77,7 @@ export function toStreamingMarkdownDomParts(
     streamKey,
     truncated.text.length,
   );
-  const tailParseLimit = liveTailParseLimit(
+  const tailParseLimit = streamingTailParseLimit(
     renderOptions.parseLimit,
     input.length - candidateBoundary,
   );
@@ -93,17 +92,11 @@ export function toStreamingMarkdownDomParts(
   const previous = state?.rendered;
   const renderKey = markdownRenderKey(renderOptions);
   const append = previous && stableMarkdown.startsWith(previous.markdown);
-  const hasHtml = append
-    ? previous.hasHtml || hasStreamingMarkdownHtml(stableMarkdown.slice(previous.markdown.length))
-    : hasStreamingMarkdownHtml(stableMarkdown);
   const incremental =
     previous?.options === renderKey &&
     append &&
     (previous.markdown === stableMarkdown ||
-      (previous.markdown.endsWith("\n") &&
-        !/^(?: {4}| {0,3}[\t>])/mu.test(stableMarkdown) &&
-        !/^ {0,3}(?:[-+*]|\d{1,9}[.)])$/mu.test(stableMarkdown) &&
-        !hasHtml &&
+      (canAppendStreamingMarkdown(previous.markdown, stableMarkdown) &&
         !isMarkdownBlockArtText(stableMarkdown) &&
         !previous.html.includes('class="markdown-block-art"') &&
         boundary <= renderOptions.parseLimit));
@@ -121,8 +114,7 @@ export function toStreamingMarkdownDomParts(
     if (
       (stableHtml.length > 0 && isMarkdownBlockArtText(stableAppend)) ||
       (renderOptions.fileLinks &&
-        stableHtml.includes('class="markdown-file-link"') &&
-        appendedHtml.includes('class="markdown-file-link"'))
+        hasFileLabelCollision(filePaths(stableHtml), filePaths(appendedHtml)))
     ) {
       mathBudget.rendered = 0;
       stableHtml = markdownContentHtml(
@@ -147,7 +139,6 @@ export function toStreamingMarkdownDomParts(
       options: renderKey,
       markdown: stableMarkdown,
       html: stableHtml,
-      hasHtml,
       mathExpressions: mathBudget.rendered,
     };
   }

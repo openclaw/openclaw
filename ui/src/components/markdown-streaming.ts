@@ -21,11 +21,12 @@ import {
   type StreamingMarkdownCursor,
   type StreamingMarkdownLinkReferenceCandidate,
   type StreamingMarkdownSplit,
+  type StreamingMarkdownState,
 } from "./markdown-streaming-state.ts";
 
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 const FENCE_CONTAINER_PREFIX_RE = /^[ \t]{0,3}(?:(?:>\s?)|(?:(?:[-+*]|\d{1,9}[.)])[ \t]+))/;
-const LIST_ITEM_OPEN_RE = /^[ \t]{0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/u;
+const LIST_ITEM_OPEN_RE = /^[ \t]{0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/u;
 const LINK_REFERENCE_START_RE = /^[ \t]*\[/u;
 // CommonMark labels allow at most 999 code points; UTF-16 can use two units each.
 const MAX_LINK_REFERENCE_LABEL_LENGTH = 2_000;
@@ -76,18 +77,15 @@ function scanLinkReferenceCandidate(
   pending: StreamingMarkdownLinkReferenceCandidate | null,
   openEnded: boolean,
 ): { definition: boolean; pending: StreamingMarkdownLinkReferenceCandidate | null } {
-  if (pending) {
-    const state = scanLinkReferenceLabel(content, pending.labelLength, openEnded);
-    return {
-      definition: Boolean(state?.closed && state.definition),
-      pending: state && !state.closed ? { labelLength: state.labelLength } : null,
-    };
+  let state = pending && scanLinkReferenceLabel(content, pending.labelLength, openEnded);
+  if (!state) {
+    // A broken label can be followed by a definition after an intervening block.
+    const start = LINK_REFERENCE_START_RE.exec(content)?.[0];
+    if (start === undefined) {
+      return { definition: false, pending: null };
+    }
+    state = scanLinkReferenceLabel(content.slice(start.length), 0, openEnded);
   }
-  const start = LINK_REFERENCE_START_RE.exec(content)?.[0];
-  if (start === undefined) {
-    return { definition: false, pending: null };
-  }
-  const state = scanLinkReferenceLabel(content.slice(start.length), 0, openEnded);
   return {
     definition: Boolean(state?.closed && state.definition),
     pending: state && !state.closed ? { labelLength: state.labelLength } : null,
@@ -205,10 +203,14 @@ function findCompletedStreamingContainerBoundary(
   for (let line = 0; line < last.map[0]; line++) {
     offset = markdown.indexOf("\n", offset) + 1;
   }
-  return {
-    boundary: offset,
-    containerOffset: STREAMING_CONTAINER_TYPES.has(last.type) ? offset : null,
-  };
+  if (STREAMING_CONTAINER_TYPES.has(last.type)) {
+    return { boundary: offset, containerOffset: offset };
+  }
+  // A list past the unparsed raw HTML keeps the boundary pinned until it closes too.
+  const laterList = new RegExp(LIST_ITEM_OPEN_RE, "mu").test(
+    markdown.slice(start + containerSource.length),
+  );
+  return { boundary: offset, containerOffset: laterList ? offset : null };
 }
 
 function createStreamingRawHtmlScanner(
@@ -343,6 +345,19 @@ function scanStableStreamingMarkdown(
       const rawHtmlRange = findRawHtmlRange(line, index);
       rawHtmlLine = rawHtmlRange !== undefined;
       const startsListItem = LIST_ITEM_OPEN_RE.test(line);
+      // A root block after a blank line closes a list without reparsing the whole list.
+      if (
+        containerOffset !== null &&
+        !rawHtmlLine &&
+        !startsListItem &&
+        detailsStack.length === 0 &&
+        /^[^\s<]/u.test(line) &&
+        (nextLineBreak !== -1 || !/^[-+*\d]/u.test(line)) &&
+        followsBlankLine(markdownLocal, index)
+      ) {
+        containerOffset = null;
+        boundary = Math.max(boundary, index);
+      }
       if (
         containerOffset === null &&
         startsListItem &&
@@ -379,24 +394,25 @@ function scanStableStreamingMarkdown(
               index,
             );
           }
-          if (detailsStack.length === 0) {
-            if (startsListItem) {
-              pendingLinkReference = null;
-            }
-            const linkReference = scanLinkReferenceCandidate(
-              strippedLine.content,
-              pendingLinkReference,
-              nextLineBreak === -1,
-            );
-            pendingLinkReference = linkReference.pending;
-            if (linkReference.definition) {
-              hasLinkReferenceDefinition = true;
-              pendingLinkReference = null;
-            }
-            if (/^[ \t]*$/u.test(line)) {
-              pendingLinkReference = null;
-              boundary = lineEnd;
-            }
+          // Definitions inside disclosures resolve references anywhere in the reply.
+          if (startsListItem) {
+            pendingLinkReference = null;
+          }
+          const linkReference = scanLinkReferenceCandidate(
+            strippedLine.content,
+            pendingLinkReference,
+            nextLineBreak === -1,
+          );
+          pendingLinkReference = linkReference.pending;
+          if (linkReference.definition) {
+            hasLinkReferenceDefinition = true;
+            pendingLinkReference = null;
+          }
+          if (/^[ \t]*$/u.test(strippedLine.content)) {
+            pendingLinkReference = null;
+          }
+          if (detailsStack.length === 0 && /^[ \t]*$/u.test(line)) {
+            boundary = lineEnd;
           }
         }
       }
@@ -424,7 +440,8 @@ function scanStableStreamingMarkdown(
     }
   }
 
-  if (containerOffset !== null && !hasLinkReferenceDefinition) {
+  // Unclosed math parses as ordinary blocks, which must not retire the surrounding list.
+  if (containerOffset !== null && !hasLinkReferenceDefinition && !mathCloser) {
     const retired = findCompletedStreamingContainerBoundary(markdownLocal, containerOffset);
     if (retired) {
       containerOffset = retired.containerOffset;
@@ -465,37 +482,67 @@ function scanStableStreamingMarkdown(
   };
 }
 
+function followsBlankLine(markdown: string, lineStart: number): boolean {
+  const previousStart = markdown.lastIndexOf("\n", lineStart - 2) + 1;
+  return lineStart > 0 && !markdown.slice(previousStart, lineStart).trim();
+}
+
+/** Whether rendering the appendix on its own yields the same blocks as rendering both together. */
+export function canAppendStreamingMarkdown(previous: string, next: string): boolean {
+  if (!previous.endsWith("\n") || !next.startsWith(previous)) {
+    return false;
+  }
+  if (
+    !/^(?: {4}| {0,3}[\t>])/mu.test(next) &&
+    !/^ {0,3}(?:[-+*]|\d{1,9}[.)])$/mu.test(next) &&
+    !hasStreamingMarkdownHtml(next)
+  ) {
+    return true;
+  }
+  // Quotes, indented code, and disclosures cannot continue into an unindented block.
+  const lastLineStart = previous.lastIndexOf("\n", previous.length - 2) + 1;
+  const lastLine = previous.slice(lastLineStart);
+  return (
+    (!lastLine.trim() || /^(?:`{3,}|~{3,})[ \t]*\n$/u.test(lastLine)) &&
+    /^\n*(?![-+*][ \t]|\d{1,9}[.)][ \t])\S/u.test(next.slice(previous.length))
+  );
+}
+
+/** Shortened file labels depend on every path, so a shared basename needs a joint render. */
+export function hasFileLabelCollision(
+  previous: ReadonlySet<string>,
+  appended: Iterable<string>,
+): boolean {
+  const basename = (path: string) => path.slice(path.search(/[^\\/]*$/u));
+  const paths = [...previous];
+  return [...appended].some((path) =>
+    paths.some((existing) => existing !== path && basename(existing) === basename(path)),
+  );
+}
+
 function canResumeStreamingLine(line: string, fence: FenceMarker | null): boolean {
   const content = stripMarkdownContainerPrefixes(line).content;
-  const first = content.charAt(0);
-  if (!first || (!fence && (content === "$" || content === "\\"))) {
+  // An indented closer can arrive after its indentation.
+  const first = (fence ? content.trimStart() : content).charAt(0);
+  // Retiring the previous list must rescan a partial item that opens the next one.
+  if (!first || (!fence && (content === "$" || content === "\\" || LIST_ITEM_OPEN_RE.test(line)))) {
     return false;
   }
   return fence ? first !== fence.marker : !/[\s`~<[\]*+\-\d>]/u.test(first);
 }
 
-export function streamingMarkdownBoundaries(
-  input: string,
-  parseLimit: number,
-  stablePrefixLength = input.length,
-): { boundary: number; tailParseLimit: number } {
-  const { boundary } = splitStableStreamingMarkdown(input, undefined, stablePrefixLength);
-  const unstableTailLength = input.length - boundary;
-  return {
-    boundary,
-    tailParseLimit:
-      parseLimit > MARKDOWN_PARSE_LIMIT && unstableTailLength > MARKDOWN_PARSE_LIMIT
-        ? MARKDOWN_PARSE_LIMIT
-        : parseLimit,
-  };
+export function streamingTailParseLimit(parseLimit: number, unstableTailLength: number): number {
+  return parseLimit > MARKDOWN_PARSE_LIMIT && unstableTailLength > MARKDOWN_PARSE_LIMIT
+    ? MARKDOWN_PARSE_LIMIT
+    : parseLimit;
 }
 
 export function splitStableStreamingMarkdown(
   markdownLocal: string,
-  streamKey?: string,
+  streamKey?: string | StreamingMarkdownState,
   stablePrefixLength = markdownLocal.length,
 ): StreamingMarkdownSplit {
-  const state = streamingMarkdownState(streamKey);
+  const state = typeof streamKey === "object" ? streamKey : streamingMarkdownState(streamKey);
   if (!state) {
     return scanStableStreamingMarkdown(markdownLocal).result;
   }

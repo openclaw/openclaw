@@ -250,23 +250,6 @@ describe("toStreamingMarkdownParts", () => {
     expect(streamHtml(completed, {}, key)).toBe(streamHtml(completed));
   });
 
-  it("bounds splitter block parsing of an unfinished list to the live work budget", () => {
-    const row = `- ${"unfinished item ".repeat(50)}\n`;
-    let source = "";
-    const key = "unfinished-list-parser-budget";
-    workInputs.blockParseLengths.length = 0;
-    withSanitizerBudget(() => {
-      for (let index = 0; index < 120; index += 1) {
-        source += row;
-        streamHtml(source, { parseLimit: 140_000 }, key);
-      }
-    });
-    expect(source.length).toBeGreaterThan(80_000);
-    expect(workInputs.blockParseLengths.length).toBeGreaterThan(0);
-    expect(workInputs.blockParseLengths.filter((length) => length > 40_000)).toEqual([]);
-    expect(Math.max(...workInputs.blockParseLengths)).toBeLessThanOrEqual(40_000);
-  });
-
   it.each(["table", "list"] as const)(
     "bounds repeated live parsing of an unfinished %s above the streaming budget",
     (kind) => {
@@ -276,6 +259,7 @@ describe("toStreamingMarkdownParts", () => {
           : `- ${"unfinished item ".repeat(50)}\n`;
       let source = kind === "table" ? "| Heading | Detail |\n| --- | --- |\n" : "";
       const key = `unfinished-${kind}-budget`;
+      workInputs.blockParseLengths.length = 0;
       withSanitizerBudget(() => {
         for (let index = 0; index < 105; index += 1) {
           source += row;
@@ -292,6 +276,8 @@ describe("toStreamingMarkdownParts", () => {
         }
       });
       expect(source.length).toBeGreaterThan(80_000);
+      expect(workInputs.blockParseLengths.length).toBeGreaterThan(0);
+      expect(Math.max(...workInputs.blockParseLengths)).toBeLessThanOrEqual(40_000);
     },
   );
 

@@ -7,7 +7,13 @@ import { truncateText } from "../lib/format.ts";
 import { prepareMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { parseMarkdownJson, renderMarkdownJsonTree } from "./markdown-json.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
-import { streamingMarkdownBoundaries } from "./markdown-streaming.ts";
+import type { StreamingMarkdownState } from "./markdown-streaming-state.ts";
+import {
+  canAppendStreamingMarkdown,
+  hasFileLabelCollision,
+  splitStableStreamingMarkdown,
+  streamingTailParseLimit,
+} from "./markdown-streaming.ts";
 import {
   MARKDOWN_PARSE_LIMIT,
   normalizeMarkdownRenderOptions,
@@ -27,7 +33,7 @@ type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode" | "parseLimit"> & {
   streaming?: boolean;
   userSkillCommands?: readonly SlashCommandDef[];
 };
-type MarkdownVisiblePart = { markdown: string; parseLimit: number };
+type MarkdownVisiblePart = { markdown: string; parseLimit: number; stable?: boolean };
 type SessionLinkReference = {
   key: string;
   href: string;
@@ -43,6 +49,42 @@ type VisibleTexts = {
     readTitle: (key: string, href: string) => string | undefined,
   ) => readonly SessionTextProjection[];
 };
+type Projection = {
+  parts: string[];
+  trees: [number, string][] | undefined;
+  sessionLinks: SessionLinkReference[];
+  mathLabels: string[];
+  filePaths: Set<string>;
+};
+// Live messages are new objects on every delta, so reuse is keyed by their append-only text.
+type StreamProjection = {
+  key: string;
+  split: StreamingMarkdownState;
+  stable?: Projection & { markdown: string };
+};
+const STREAM_PROJECTION_LIMIT = 8;
+const streamProjections: StreamProjection[] = [];
+
+function streamProjection(key: string, markdown: string): StreamProjection {
+  const index = streamProjections.findIndex(
+    (entry) => entry.key === key && markdown.startsWith(entry.split.split?.markdown ?? ""),
+  );
+  const entry = index < 0 ? { key, split: {} } : streamProjections.splice(index, 1)[0]!;
+  streamProjections.unshift(entry);
+  streamProjections.length = Math.min(streamProjections.length, STREAM_PROJECTION_LIMIT);
+  return entry;
+}
+
+function emptyProjection(assistant: boolean): Projection {
+  return {
+    parts: [],
+    trees: assistant ? [] : undefined,
+    sessionLinks: [],
+    mathLabels: [],
+    filePaths: new Set(),
+  };
+}
+
 const visibleTexts = new WeakMap<
   object,
   {
@@ -61,22 +103,21 @@ export function mathSearchLabel(source: string): string | undefined {
   return label === source ? undefined : label.normalize("NFC");
 }
 
-function collectVisibleText(
-  tokens: readonly Token[],
-  parts: string[],
-  trees: [number, string][] | undefined,
-  sessionLinks: SessionLinkReference[],
-  mathLabels: string[],
-): void {
+function collectVisibleText(tokens: readonly Token[], projection: Projection): void {
+  const { parts, trees, sessionLinks, mathLabels, filePaths } = projection;
   let sessionLink: SessionLinkReference | undefined;
   for (const token of tokens) {
     switch (token.type) {
       case "inline":
-        collectVisibleText(token.children ?? [], parts, trees, sessionLinks, mathLabels);
+        collectVisibleText(token.children ?? [], projection);
         break;
       case "link_open": {
         const key = String(token.attrGet("data-session-key") ?? "");
         const href = String(token.attrGet("data-session-href") ?? "");
+        const filePath = token.attrGet("data-file-path");
+        if (filePath !== null) {
+          filePaths.add(String(filePath));
+        }
         if (
           (key || href) &&
           !String(token.attrGet("class") ?? "")
@@ -174,7 +215,7 @@ export function markdownVisibleTexts(
   ) {
     return cached.visible;
   }
-  const sessionLinks: SessionLinkReference[] = [];
+  let sessionLinks: SessionLinkReference[] = [];
   const texts: string[] = [];
   let sessionTexts: SessionTextPart[][] | undefined;
   let raw = markdown;
@@ -198,19 +239,28 @@ export function markdownVisibleTexts(
     ? appendMarkdownTruncationNotice(truncated)
     : normalizedMarkdown;
   const parsedParts: MarkdownVisiblePart[] = [];
+  let live: StreamProjection | undefined;
   if (streaming && !document) {
     if (humanMentions?.length) {
       parsedParts.push({ markdown: formattedMarkdown, parseLimit });
     } else {
-      const { boundary, tailParseLimit } = streamingMarkdownBoundaries(
+      live = streamProjection(
+        `${assistant}\0${parseLimit}\0${options.userSkillCommands?.length ?? -1}`,
         formattedMarkdown,
-        parseLimit,
+      );
+      const { boundary } = splitStableStreamingMarkdown(
+        formattedMarkdown,
+        live.split,
         truncated?.text.length ?? formattedMarkdown.length,
+      );
+      const tailParseLimit = streamingTailParseLimit(
+        parseLimit,
+        formattedMarkdown.length - boundary,
       );
       const stableMarkdown = formattedMarkdown.slice(0, boundary);
       const tailMarkdown = formattedMarkdown.slice(boundary);
       if (stableMarkdown) {
-        parsedParts.push({ markdown: stableMarkdown, parseLimit });
+        parsedParts.push({ markdown: stableMarkdown, parseLimit, stable: true });
       }
       if (tailMarkdown) {
         parsedParts.push({ markdown: tailMarkdown, parseLimit: tailParseLimit });
@@ -234,7 +284,8 @@ export function markdownVisibleTexts(
   if (json?.root && assistant) {
     tree = renderMarkdownJsonTree(json, "text");
   } else if (parsedParts.length > 0 && !json) {
-    const parts: string[] = [];
+    const projection = emptyProjection(assistant);
+    const { parts, trees } = projection;
     try {
       parser ??= createMarkdownParser();
       const environment = normalizeMarkdownRenderOptions({
@@ -247,20 +298,55 @@ export function markdownVisibleTexts(
         skillReferences: transcriptSkillReferences(formattedMarkdown, options.userSkillCommands),
       });
       environment.humanMentionTokens = mentionSource.tokens;
-      const trees: [number, string][] | undefined = assistant ? [] : undefined;
-      for (const part of parsedParts) {
-        if (partFormattedLength(part) > part.parseLimit || PLAIN_PROSE.test(part.markdown)) {
-          parts.push(part.markdown);
-          continue;
-        }
+      const markdownParser = parser;
+      const parse = (source: string, target: Projection, streamingPrefix = false) =>
         collectVisibleText(
-          parser.parse(part.markdown, environment),
-          parts,
-          trees,
-          sessionLinks,
-          texts,
+          markdownParser.parse(source, { ...environment, streamingPrefix }),
+          target,
         );
+      for (const part of parsedParts) {
+        if (partFormattedLength(part) > part.parseLimit) {
+          parts.push(part.markdown);
+        } else if (part.stable && live) {
+          let stable = live.stable;
+          if (stable?.markdown !== part.markdown) {
+            const appended = emptyProjection(assistant);
+            const reuse = stable && canAppendStreamingMarkdown(stable.markdown, part.markdown);
+            if (reuse) {
+              parse(part.markdown.slice(stable!.markdown.length), appended, true);
+            }
+            if (!reuse || hasFileLabelCollision(stable!.filePaths, appended.filePaths)) {
+              stable = { ...emptyProjection(assistant), markdown: part.markdown };
+              parse(part.markdown, stable, true);
+            } else {
+              const offset = stable!.parts.length;
+              stable!.markdown = part.markdown;
+              stable!.parts.push(...appended.parts);
+              stable!.trees?.push(
+                ...appended.trees!.map(([index, text]): [number, string] => [index + offset, text]),
+              );
+              stable!.sessionLinks.push(
+                ...appended.sessionLinks.map((link) =>
+                  Object.assign(link, { start: link.start + offset, end: link.end + offset }),
+                ),
+              );
+              stable!.mathLabels.push(...appended.mathLabels);
+              appended.filePaths.forEach((path) => stable!.filePaths.add(path));
+            }
+            live.stable = stable;
+          }
+          parts.push(...stable!.parts);
+          trees?.push(...stable!.trees!);
+          projection.sessionLinks.push(...stable!.sessionLinks.map((link) => ({ ...link })));
+          projection.mathLabels.push(...stable!.mathLabels);
+        } else if (PLAIN_PROSE.test(part.markdown)) {
+          parts.push(part.markdown);
+        } else {
+          parse(part.markdown, projection);
+        }
       }
+      sessionLinks = projection.sessionLinks;
+      texts.push(...projection.mathLabels);
       raw = parts.join("");
       const projections = sessionLinks.length ? [trees?.length ? [...parts] : parts] : undefined;
       if (trees?.length) {

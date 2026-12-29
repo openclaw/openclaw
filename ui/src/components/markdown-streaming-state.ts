@@ -26,7 +26,7 @@ export type StreamingMarkdownCursor = {
   pendingLinkReference: StreamingMarkdownLinkReferenceCandidate | null;
 };
 
-type StreamingMarkdownState = {
+export type StreamingMarkdownState = {
   input?: { source: string; normalized: string };
   split?: {
     cursor: StreamingMarkdownCursor;
@@ -38,7 +38,6 @@ type StreamingMarkdownState = {
     options: string;
     markdown: string;
     html: string;
-    hasHtml: boolean;
     mathExpressions: number;
   };
 };
