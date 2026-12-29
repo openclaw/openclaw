@@ -248,6 +248,15 @@ export function createRealtimeVoiceBridgeSession(
         }
       }
     },
+    ...(params.onAssistantTranscriptItem
+      ? {
+          onAssistantTranscriptItem: (text: string) => {
+            if (isAdmitting()) {
+              params.onAssistantTranscriptItem?.(text);
+            }
+          },
+        }
+      : {}),
     ...(params.onIncompleteTranscript
       ? {
           onIncompleteTranscript: (text: string) => {

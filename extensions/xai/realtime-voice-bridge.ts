@@ -405,9 +405,11 @@ export class XaiRealtimeVoiceBridge
         }
         // An item can finish before the enclosing response fails.
         if (this.config.onIncompleteTranscript) {
-          const text = event.transcript || event.text;
+          const text =
+            event.transcript || event.text || this.assistantTranscript.get(event.item_id ?? "");
           if (text) {
             this.assistantTranscript.set(event.item_id ?? "", text);
+            this.config.onAssistantTranscriptItem?.(text);
           }
         } else {
           this.flushAssistantTranscript(event.transcript ?? event.text);
@@ -504,10 +506,7 @@ export class XaiRealtimeVoiceBridge
                     : "",
               )
               .join("");
-            this.flushAssistantTranscript(
-              terminalTranscript,
-              outcome.status === "failed" || outcome.status === "incomplete",
-            );
+            this.flushAssistantTranscript(terminalTranscript, outcome.status !== "completed");
           }
           if (this.outputResponse) {
             this.outputResponse.ended = true;

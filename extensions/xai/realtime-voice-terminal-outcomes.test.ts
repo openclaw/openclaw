@@ -12,6 +12,7 @@ import { buildXaiRealtimeVoiceProvider } from "./realtime-voice-provider.js";
 
 type CaptureRealtimeOutcomeOptions = {
   onIncompleteTranscript?: (text: string) => void;
+  observeItem?: boolean;
   closeOnToolCall?: boolean;
   completeQueuedResponse?: boolean;
   queuedUserMessage?: string;
@@ -64,6 +65,13 @@ async function captureRealtimeOutcome(
     providerConfig: { apiKey: "fixture-value", baseUrl: `http://127.0.0.1:${port}/v1` },
     ...(options.onIncompleteTranscript
       ? { onIncompleteTranscript: options.onIncompleteTranscript }
+      : {}),
+    ...(options.observeItem
+      ? {
+          onAssistantTranscriptItem: (text: string) => {
+            callbackOrder.push(`item:${text}`);
+          },
+        }
       : {}),
     onAudio() {},
     onClearAudio() {},
@@ -330,4 +338,28 @@ it("reports an item as incomplete on local close without a response outcome", as
   );
   expect(result.transcripts).toEqual([]);
   expect(fragments).toEqual(["Pending"]);
+});
+
+it("keeps a cancelled item out of confirmed transcripts", async () => {
+  const fragments: string[] = [];
+  const result = await captureRealtimeOutcome(
+    [
+      { type: "response.output_text.done", item_id: "first", text: "Bring the" },
+      terminal("cancelled"),
+    ],
+    { onIncompleteTranscript: (text) => fragments.push(text) },
+  );
+  expect(result.transcripts).toEqual([]);
+  expect(fragments).toEqual(["Bring the"]);
+});
+it("delivers playback text before the terminal recording callback", async () => {
+  const result = await captureRealtimeOutcome(
+    [
+      { type: "response.output_text.done", item_id: "first", text: "Stop now" },
+      terminal("completed"),
+    ],
+    { observeItem: true, onIncompleteTranscript: () => {} },
+  );
+  expect(result.callbackOrder).toEqual(["item:Stop now", "transcript", "outcome", "terminal"]);
+  expect(result.transcripts).toEqual([{ speaker: "assistant", text: "Stop now", final: true }]);
 });

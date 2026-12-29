@@ -376,3 +376,32 @@ it.each([true, false])(
     input.seal("batch");
   },
 );
+
+it("does not reuse the previous reply's save result for a different carried answer", async () => {
+  const { saved, session, capture, speak, stop } = meeting();
+  const original = session();
+  const next = session();
+  speak(original);
+  original.beginReply({ text: "A", saved: Promise.resolve(true) });
+  original.finish(true);
+  next.reply("B", { text: "B", capture, recordable: true, recording: original });
+  await stop();
+  expect(saved).toEqual(["B"]);
+});
+it("lets a provider reset revoke a reply while Stop awaits receive completion", async () => {
+  const { saved, session, capture, stop } = meeting();
+  const r = session();
+  const input = new DiscordRealtimeRecordingInput(false);
+  const receipt = { capture, recordingEpoch: 1n, startedAt: 1 };
+  input.noteReceipt(receipt);
+  r.attach(input, { id: "owner", label: "Owner" });
+  input.submit(receipt);
+  r.reply("Invalid");
+  const stopping = stop();
+  await Promise.resolve();
+  r.resetContinuity();
+  input.seal("audio");
+  await stopping;
+  input.seal("batch");
+  expect(saved).toEqual([]);
+});

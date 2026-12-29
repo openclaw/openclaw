@@ -20,7 +20,7 @@ export class DiscordRealtimeRecordingInput {
   eligible = true;
   replyCapture: Capture;
   readonly settled = createDeferred<void>();
-  readonly audioClosed = createDeferred<void>();
+  onAudioClosed?: () => void;
   unavailable: boolean;
   private readonly sealed = { audio: false, batch: false };
   private pending = 0;
@@ -81,14 +81,14 @@ export class DiscordRealtimeRecordingInput {
 
   reject(): void {
     this.replyCapture = undefined;
-    this.audioClosed.resolve();
+    this.onAudioClosed?.();
     this.exclude();
   }
 
   seal(input: "audio" | "batch"): void {
     this.sealed[input] = true;
     if (input === "audio") {
-      this.audioClosed.resolve();
+      this.onAudioClosed?.();
     }
     this.onChange?.();
     this.settleWhenComplete();
@@ -98,6 +98,10 @@ export class DiscordRealtimeRecordingInput {
     if (this.complete) {
       this.settled.resolve();
     }
+  }
+
+  get receiving(): boolean {
+    return Boolean(this.initialReceipt && !this.sealed.audio && this.replyCapture);
   }
 
   get complete(): boolean {
@@ -148,6 +152,12 @@ export class DiscordRealtimeRecording {
   ) {}
 
   attach(input: DiscordRealtimeRecordingInput, speaker: { id: string; label: string }): void {
+    input.onAudioClosed = () => {
+      input.onAudioClosed = undefined;
+      if (this.draining) {
+        void this.publish();
+      }
+    };
     const sequence = ++this.inputSequence;
     this.unsettled.add(sequence);
     void input.settled.promise.then(() => {
@@ -246,14 +256,20 @@ export class DiscordRealtimeRecording {
     const response = this.responding;
     this.endReply();
     const speech = response?.speech ?? activeSpeech;
-    // A voice switch moves playback, not the question's write queue.
-    if (speech?.recording && speech.recording !== this) {
-      speech.recording.reply(text, speech);
-      return;
-    }
-    const moved = speech?.recordable !== undefined;
-    const input = moved ? undefined : response?.input;
-    const capture = moved ? speech.capture : input?.replyCapture;
+    const owner = speech?.recording ?? this;
+    owner.enqueueReply(
+      text,
+      speech,
+      speech?.recordable === undefined ? response?.input : undefined,
+    );
+  }
+
+  private enqueueReply(
+    text: string,
+    speech?: RetainedSpeech,
+    input?: DiscordRealtimeRecordingInput,
+  ): void {
+    const capture = input ? input.replyCapture : speech?.capture;
     if (!capture?.isCurrent()) {
       return;
     }
@@ -390,7 +406,7 @@ export class DiscordRealtimeRecording {
       if (!row) {
         break;
       }
-      if (!row.ready && !(this.draining && row.reply)) {
+      if (!row.ready && !(this.draining && row.reply && !row.input?.receiving)) {
         return;
       }
       this.rows.shift();
@@ -401,14 +417,6 @@ export class DiscordRealtimeRecording {
       }
       this.publishing = row;
       try {
-        // Stop may bypass batch ordering, never the receive stream's acceptance.
-        if (this.draining && row.input?.initialReceipt && !row.input.complete) {
-          await row.input.audioClosed.promise;
-          if (!row.input.replyCapture) {
-            row.saved.resolve(false);
-            continue;
-          }
-        }
         if (row.replayOf && (await row.replayOf)) {
           row.saved.resolve(true);
           continue;

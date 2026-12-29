@@ -226,6 +226,7 @@ export class DiscordRealtimeSpeakerSession {
         this.playback.drainQueuedExactSpeechMessages();
       }
     };
+    let itemSuppressed: boolean | undefined;
     this.bridge = this.harness.createBridge({
       provider: resolved.provider,
       capabilities,
@@ -269,7 +270,14 @@ export class DiscordRealtimeSpeakerSession {
           this.harness.flushOutput(() => this.playback.clearOutputAudio("provider-clear-audio"));
         },
       },
-      onIncompleteTranscript: () => this.recording.endReply(),
+      onAssistantTranscriptItem: (text) => {
+        itemSuppressed =
+          this.playback.suppressDuplicateControlSpeech(text) || itemSuppressed === true;
+      },
+      onIncompleteTranscript: () => {
+        itemSuppressed = undefined;
+        this.recording.endReply();
+      },
       onTranscript: (role, text, isFinal) => {
         if (this.lifecycle.status === "stopped") {
           return;
@@ -278,7 +286,8 @@ export class DiscordRealtimeSpeakerSession {
           this.recording.beginReply(this.playback.activeExactSpeech());
         }
         if (isFinal && role === "assistant") {
-          const duplicate = this.playback.suppressDuplicateControlSpeech(text);
+          const duplicate = itemSuppressed ?? this.playback.suppressDuplicateControlSpeech(text);
+          itemSuppressed = undefined;
           if (
             !duplicate &&
             !this.playback.isDiscardedUnheard() &&
@@ -338,6 +347,7 @@ export class DiscordRealtimeSpeakerSession {
         }
         this.markProviderGenerationObserved();
         this.recording.endReply();
+        itemSuppressed = undefined;
         this.playback.handleResponseDone(outcome);
         if (outcome.status === "cancelled") {
           logger.info(
