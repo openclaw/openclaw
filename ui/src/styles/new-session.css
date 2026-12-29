@@ -1876,10 +1876,6 @@ span.new-session-page__select {
   max-width: 8.5em;
 }
 
-.new-session-page .chat-controls__effort-trigger .chat-controls__inline-select-label {
-  min-width: 5.5em;
-}
-
 @container chat-composer (max-width: 560px) {
   .new-session-page .chat-controls__effort-picker--reserved {
     display: block;
