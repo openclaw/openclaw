@@ -1,3 +1,4 @@
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
@@ -12,13 +13,13 @@ export async function attachSessionEventReplyMedia(params: {
   binding: { sessionId: string; lifecycleRevision?: string };
   runId: string;
   payloads: ReplyPayload[];
-  requester: MsgContext;
-  permissions: Pick<SessionEntry, "permissionMode" | "sessionRoot">;
+  requester: MsgContext & Pick<Partial<AdmittedRunOperatorAuthority>, "participationCeiling">;
+  permissionMode: SessionEntry["permissionMode"];
   warn: (message: string) => void;
   signal: AbortSignal;
   assertCurrent: () => void;
 }): Promise<void> {
-  const { agentId, binding, cfg, permissions, runId, sessionKey, storePath } = params;
+  const { agentId, binding, cfg, permissionMode, runId, sessionKey, storePath } = params;
   if (!params.payloads.length || isIncognitoSessionKey(sessionKey)) {
     return;
   }
@@ -37,7 +38,7 @@ export async function attachSessionEventReplyMedia(params: {
       session: { agentId, cfg, sessionKey, storePath, sessionLoadOptions: { agentId } },
       requesterContext: params.requester,
       accountId: params.requester.AccountId,
-      workerPermissions: permissions.permissionMode && permissions,
+      workerPermissions: permissionMode && { permissionMode },
       logGateway: { warn: params.warn },
       getRunId: () => runId,
       isCurrent: () => {

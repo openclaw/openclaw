@@ -36,11 +36,8 @@ import {
 export async function finalizeAgentRunMedia(
   params: Omit<
     Parameters<typeof createAssistantCommentaryMediaCustody>[0],
-    "logGateway" | "prepareAssistantTranscriptMessage" | "workerPermissions"
+    "logGateway" | "prepareAssistantTranscriptMessage"
   > & {
-    workerPermissions?: Parameters<
-      typeof captureWebchatReplyMediaAuthority
-    >[0]["workerPermissions"];
     logGateway: Parameters<typeof prepareWebchatReplyMediaForDisplay>[0]["logGateway"];
     options: Parameters<typeof selectSourceDeliverablePayloads>[1];
   },

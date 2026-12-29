@@ -18,7 +18,7 @@ import {
   isAgentRunResetAbortReason,
   isQueueClearedWithoutStop,
 } from "../../agents/run-termination.js";
-import { intersectSessionPermissionModes } from "../../agents/session-permission-mode.js";
+import { resolveSenderPermissionCeiling } from "../../agents/session-permission-mode.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   composeSessionSourceAssertion,
@@ -1138,8 +1138,6 @@ export function enqueueSessionEventForHost(
               !options.scheduledAutomation &&
               binding
             ) {
-              const participation = operatorAuthority?.participationCeiling;
-              const mediaCeiling = participation ? "guarded" : permissionCeiling;
               attachReplyMedia = (payloads) =>
                 attachSessionEventReplyMedia({
                   cfg,
@@ -1149,16 +1147,13 @@ export function enqueueSessionEventForHost(
                   binding,
                   runId,
                   payloads,
-                  requester: ctx,
-                  permissions: {
-                    permissionMode: mediaCeiling
-                      ? intersectSessionPermissionModes(
-                          settings?.permissionMode ?? "full",
-                          mediaCeiling,
-                        )
-                      : settings?.permissionMode,
-                    ...(participation && { sessionRoot: participation.source.root }),
+                  requester: {
+                    ...ctx,
+                    participationCeiling: operatorAuthority?.participationCeiling,
                   },
+                  permissionMode:
+                    resolveSenderPermissionCeiling(permissionCeiling, settings?.permissionMode) ??
+                    settings?.permissionMode,
                   warn: (message) => log.warn(message, { occurrenceId }),
                   signal,
                   assertCurrent: assertEffectCurrent,
