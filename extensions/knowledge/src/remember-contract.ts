@@ -124,6 +124,9 @@ const PreviousCursors = Type.Optional(
       sessionKey: Type.String(),
       through: Type.Integer(),
       recoverBoundary: Type.Optional(Type.Literal(true)),
+      partialBefore: Type.Optional(Type.Integer()),
+      resumeAfter: Type.Optional(Type.Integer()),
+      coveredFrom: Type.Optional(Type.Integer()),
     }),
   ),
 );
@@ -145,6 +148,7 @@ export const ConversationInventory = Type.Object(
       Type.Array(ConversationPlanInput.properties.sources.items.properties.sessionKey),
     ),
     unavailable: Type.Optional(Type.Integer({ minimum: 0 })),
+    requiredAfter: Type.Optional(Type.Integer()),
   },
   { additionalProperties: false },
 );
@@ -190,6 +194,7 @@ export const FinishConversationInput = Type.Object(
       ),
       { maxItems: 24 },
     ),
+    partial: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 );
@@ -201,14 +206,14 @@ const refreshInstruction =
 export const conversationTools = {
   plan_conversations: {
     kind: "query",
-    description: `Plan this Scribe's in-scope page with each selected source's exact sessionKey and updatedAt. Read pending sources and learn only from newer messages. ${refreshInstruction} Covered windows need no work; requestId identifies the original receipt. Planning grants no history access and advances no checkpoint.`,
+    description: `Plan in-scope sources (sessionKey, updatedAt). Learn pending unread messages (newer than cursor, plus older pages if partialBefore/coveredFrom set). ${refreshInstruction} Covered rows need no work; requestId names receipt. Grants no history access.`,
     input: ConversationPlanInput,
     output: ConversationPlan,
     tool: { name: "knowledge_plan_conversations", label: "Plan conversation learning" },
   },
   finish_conversation: {
     kind: "action",
-    description: `Publish a read window's excerpt-backed lessons and checkpoint (also after an exhausted limit: 1 retry). Empty array if none. ${refreshInstruction} Never call for empty, missing, unretried incomplete or failed history. Recovered alreadyPublished adds no lessons. Count new checkpoint writes only with checkpointReceipt.`,
+    description: `Publish lessons and checkpoint (also after exhausted limit: 1 retry; empty if none; partial: true saves while hasMore; on partialBefore/coveredFrom pass max(saved through, newest read)). ${refreshInstruction} Never call for empty, missing, unretried incomplete or failed history. alreadyPublished adds no lessons; count checkpoints only with checkpointReceipt.`,
     input: FinishConversationInput,
     output: Type.Object(
       {
@@ -217,6 +222,7 @@ export const conversationTools = {
         checkpointReceipt: Type.Optional(Receipt),
         sessionKey: FinishConversationInput.properties.sessionKey,
         through: FinishConversationInput.properties.through,
+        partialBefore: Type.Optional(Type.Integer()),
       },
       { additionalProperties: false },
     ),

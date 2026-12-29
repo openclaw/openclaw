@@ -16,6 +16,7 @@ import {
   readPreviousIndexedTranscriptEventSync,
 } from "../../config/sessions/session-accessor.sqlite-suffix-read.js";
 import type { SessionMaintenanceOperations } from "../../config/sessions/session-manager-write-contract.js";
+import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
 import type {
   SessionTranscriptMaintenanceRead,
   SessionTranscriptMaintenanceFacts,
@@ -39,6 +40,7 @@ import { prepareSessionManagerHydration } from "./session-manager-incognito.js";
 import { receiveSessionManagerCommit } from "./session-manager-persistence-error.js";
 import { SessionManagerPersistence } from "./session-manager-persistence.js";
 import type { SessionEntry } from "./session-manager-types.js";
+import { keepPendingResults } from "./session-manager-view-types.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
 import {
   runSessionPersistenceAsync,
@@ -46,6 +48,14 @@ import {
   sessionPersistenceStep,
   type SessionPersistenceStep,
 } from "./session-persistence-operation.js";
+
+const isPendingResultEntry = (entry: SessionEntry) =>
+  entry.type === "message" && isPendingBackgroundResultMessage(entry.message);
+
+export type TrimOptions = {
+  preserveTrailing?(entry: SessionEntry): boolean;
+  [keepPendingResults]?: true;
+};
 
 export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
   /** @deprecated Await removeTrailingEntriesAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
@@ -59,7 +69,7 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
 
   async removeTrailingEntriesAsync(
     predicate: (entry: SessionEntry) => boolean,
-    options?: { preserveTrailing?: (entry: SessionEntry) => boolean },
+    options?: TrimOptions,
   ): Promise<number> {
     return withSessionManagerWrite(this, async (admission) => {
       if (!admission) {
@@ -140,7 +150,7 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
 
   private *prepareTrailingEntriesRemoval(
     predicate: (entry: SessionEntry) => boolean,
-    options?: { preserveTrailing?: (entry: SessionEntry) => boolean },
+    options?: TrimOptions,
     worker?: {
       read(request: SessionTranscriptMaintenanceRead): Promise<SessionTranscriptMaintenanceFacts>;
       replace(
@@ -150,67 +160,70 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
   ): Generator<SessionPersistenceStep, number, void> {
     this.assertTranscriptWriteActive();
     const activeBranch = this.getBranch();
-    let candidatePreservedStart = activeBranch.length;
-    while (candidatePreservedStart > 0) {
-      const entry = activeBranch[candidatePreservedStart - 1];
-      if (!entry || !options?.preserveTrailing?.(entry)) {
-        break;
-      }
-      candidatePreservedStart -= 1;
-    }
     const removableEntryIds = new Set<string>();
-    let candidateRemoveStart = candidatePreservedStart;
-    while (candidateRemoveStart > 0) {
-      const entry = activeBranch[candidateRemoveStart - 1];
-      if (!entry || !predicate(entry)) {
+    let scanStart = activeBranch.length;
+    let candidateRemoveStart = scanStart;
+    while (scanStart > 0) {
+      const entry = activeBranch[scanStart - 1];
+      const kept =
+        entry &&
+        ((options?.[keepPendingResults] && isPendingResultEntry(entry)) ||
+          (!removableEntryIds.size && options?.preserveTrailing?.(entry)));
+      if (!entry || (!kept && !predicate(entry))) {
         break;
       }
-      removableEntryIds.add(entry.id);
-      candidateRemoveStart -= 1;
+      scanStart -= 1;
+      if (!kept) {
+        removableEntryIds.add(entry.id);
+        candidateRemoveStart = scanStart;
+      }
     }
-    if (candidateRemoveStart === candidatePreservedStart) {
+    if (removableEntryIds.size === 0) {
       return 0;
     }
-    if (
-      this.boundedContextIncomplete &&
-      candidateRemoveStart === 0 &&
-      this.persistenceTarget &&
-      this.persistedSuffixStartSeq !== undefined
-    ) {
-      const target = this.persistenceTarget;
-      const beforeSeq = this.persistedSuffixStartSeq;
-      const previous = yield* sessionPersistenceStep(
-        () => readPreviousIndexedTranscriptEventSync(target, beforeSeq)?.event,
+    const target = this.persistenceTarget;
+    const readSeq = (owner: NonNullable<typeof target>, eventId: string) =>
+      sessionPersistenceStep(
+        () =>
+          readTranscriptIdentityByEventId(
+            openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteTranscriptReadScope(owner))),
+            owner.sessionId,
+            eventId,
+          )?.seq,
         worker
-          ? async () => (await worker.read({ operation: "previous", beforeSeq })).previous
+          ? async () => (await worker.read({ operation: "identity", eventId })).seq
           : undefined,
       );
-      // SAFETY: Indexed SQLite transcript rows deserialize to the persisted SessionEntry union.
-      const previousEntry = previous as SessionEntry | undefined;
-      if (previousEntry && predicate(previousEntry)) {
-        throw new RangeError("Bounded transcript cleanup cannot cross the hydrated removal window");
+    const candidate = activeBranch[candidateRemoveStart];
+    const candidateSeq =
+      target && isIndexedSessionEntry(candidate) ? yield* readSeq(target, candidate.id) : undefined;
+    const persistedSuffixStartSeq = candidateSeq ?? this.persistedSuffixStartSeq;
+    const scanned = activeBranch.slice(scanStart);
+    const mayCrossGap = scanStart === 0 || scanned.some(isPendingResultEntry);
+    if (this.boundedContextIncomplete && mayCrossGap && target) {
+      const oldest = scanned.find((entry) => !isPendingResultEntry(entry));
+      for (const start of [candidate, oldest]) {
+        let nextSeq = (start && (yield* readSeq(target, start.id))) ?? persistedSuffixStartSeq;
+        while (nextSeq !== undefined) {
+          const beforeSeq = nextSeq;
+          const previous = yield* sessionPersistenceStep(
+            () => readPreviousIndexedTranscriptEventSync(target, beforeSeq)?.event,
+            worker
+              ? async () => (await worker.read({ operation: "previous", beforeSeq })).previous
+              : undefined,
+          );
+          // SAFETY: Indexed SQLite transcript rows deserialize to the persisted SessionEntry union.
+          const previousEntry = previous as SessionEntry | undefined;
+          const pendingResult = previousEntry && isPendingResultEntry(previousEntry);
+          if (previousEntry && !pendingResult && predicate(previousEntry)) {
+            throw new RangeError(
+              "Bounded transcript cleanup cannot cross the hydrated removal window",
+            );
+          }
+          nextSeq = pendingResult ? yield* readSeq(target, previousEntry.id) : undefined;
+        }
       }
     }
-    const candidate = activeBranch[candidateRemoveStart];
-    const target = this.persistenceTarget;
-    const candidateSeq =
-      target && isIndexedSessionEntry(candidate)
-        ? yield* sessionPersistenceStep(
-            () =>
-              readTranscriptIdentityByEventId(
-                openOpenClawAgentDatabase(
-                  toDatabaseOptions(resolveSqliteTranscriptReadScope(target)),
-                ),
-                target.sessionId,
-                candidate.id,
-              )?.seq,
-            worker
-              ? async () =>
-                  (await worker.read({ operation: "identity", eventId: candidate.id })).seq
-              : undefined,
-          )
-        : undefined;
-    const persistedSuffixStartSeq = candidateSeq ?? this.persistedSuffixStartSeq;
     this.ownTranscriptEntries([
       ...this.fileEntries,
       ...this.opaqueFileEntries.map((entry) => entry.record),
@@ -300,6 +313,34 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
         retainedContextPrefix = [];
         expectedPersistedEntries = currentEntries;
         useFullTranscriptFallback = true;
+      }
+    }
+    let expectedMutationAt = this.transcriptMutationAt;
+    let lateResults: SessionEntry[] = [];
+    const stored = expectedPersistedEntries.filter(isIndexedSessionEntry);
+    const leafIndex = stored.findLastIndex(({ id }) => id === this.leafId);
+    const late = options?.[keepPendingResults] ? stored.slice(leafIndex + 1) : [];
+    if (late.length > 0) {
+      const facts = yield* sessionPersistenceStep<SessionTranscriptMaintenanceFacts | undefined>(
+        () => undefined,
+        worker ? () => worker.read({ operation: "version" }) : undefined,
+      );
+      const loaded = this.transcriptVersion;
+      const updatedAt = facts?.version?.updatedAt ?? null;
+      const rawSeq = (loaded?.rawSeq ?? 0) + late.length;
+      if (
+        loaded &&
+        (facts?.rewrittenAt ?? Infinity) < (this.transcriptMutationAt ?? 0) &&
+        sameSessionTranscriptContextVersion({ ...loaded, rawSeq, updatedAt }, facts?.version) &&
+        !this.appendMode &&
+        this.appendParentId === this.leafId &&
+        late.every(
+          (entry, index) =>
+            isPendingResultEntry(entry) && entry.parentId === stored[leafIndex + index]?.id,
+        )
+      ) {
+        expectedMutationAt = updatedAt;
+        lateResults = late;
       }
     }
     const preparedEntries = [...retainedContextPrefix, ...expectedPersistedEntries];
@@ -428,14 +469,13 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
     prepared.clampOpaqueFileEntryIndexes();
     prepared.buildIndex();
     restoreOmittedParentAncestry(this, prepared);
-    const preservedResult = activeBranch
-      .slice(candidatePreservedStart)
-      .findLast(
-        (entry) =>
-          (entry.type === "custom" &&
-            entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) ||
-          (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)),
-      );
+    const preservedResult = [...activeBranch.slice(candidateRemoveStart), ...lateResults].findLast(
+      (entry) =>
+        !removedEntryIds.has(entry.id) &&
+        ((entry.type === "custom" &&
+          entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) ||
+          isPendingResultEntry(entry)),
+    );
     prepared.leafId = preservedResult?.id ?? replacementParentId;
     prepared.appendParentId = prepared.leafId;
     const events = prepared.getPersistedFileEntries(prepared.appendMode);
@@ -485,7 +525,7 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
           expectedPersistedEntries,
           replacementEvents,
           useFullTranscriptFallback ? 0 : persistedPrefixLength,
-          this.transcriptMutationAt,
+          expectedMutationAt,
           persistedSuffixStartSeq !== undefined && !useFullTranscriptFallback,
           useFullTranscriptFallback ? [] : retainedCustomDataIds,
         ];

@@ -386,7 +386,10 @@ it.each([
   const clean = captureQwenTemplate("high", { ...clearEffort, ...retained });
   const expected = await clean.completion.send(clean.stream);
   expect(expected).toMatchObject({ ...templateOn, ...clearEffort, ...retained });
-  expect(await completion.sendCopies(stream)).toEqual(expected);
+  const copy = await completion.sendCopies(stream);
+  assert(direct && typeof direct === "object" && "reasoning_effort" in direct);
+  expect(copy).toHaveProperty("reasoning_effort", direct.reasoning_effort);
+  expect(copy).toEqual(expected);
   expect(extraParams.extra_body).toEqual(body);
 });
 
@@ -437,6 +440,92 @@ it.each([
     expect(await completion.send(stream)).toEqual(direct);
   },
 );
+
+it.each(["extra_body", "chat_template_kwargs"])(
+  "isolates a provider-installed hook after an explicit clear via %s",
+  async (source) => {
+    const fixture = makeProviderModelFixture<"openai-completions">({
+      provider: "qwen",
+      id: "qwen4-max",
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://example.invalid/v1",
+      compat: binaryTemplate,
+    });
+    const template = { enable_thinking: true, options: { language: "en" } };
+    const settings =
+      source === "extra_body"
+        ? { extra_body: { ...clearEffort, chat_template_kwargs: template } }
+        : { extra_body: clearEffort, chat_template_kwargs: template };
+    const transport = createOpenAICompletionsTransportStreamFn();
+    let edit = true;
+    const providerStream: StreamFn = (model, context, options) =>
+      transport(model, context, {
+        ...options,
+        async onPayload(input, target) {
+          const payload = (await options?.onPayload?.(input, target)) ?? input;
+          assert(payload && typeof payload === "object" && "chat_template_kwargs" in payload);
+          const current = payload.chat_template_kwargs;
+          assert(current && typeof current === "object");
+          if (edit) {
+            assert("options" in current && current.options && typeof current.options === "object");
+            Object.assign(current.options, { language: "fr" });
+            Object.assign(current, { enable_thinking: false });
+          }
+          return payload;
+        },
+      });
+    const stream = createOpenAICompletionsPayloadPolicyWrapper(providerStream, [settings]);
+    const completion = captureCompletion(fixture, "high");
+    expect(await completion.send(stream)).toMatchObject({
+      ...clearEffort,
+      chat_template_kwargs: { enable_thinking: false, options: { language: "fr" } },
+    });
+    edit = false;
+    expect(template).toEqual({ enable_thinking: true, options: { language: "en" } });
+    expect(await completion.send(stream)).toMatchObject({
+      ...clearEffort,
+      chat_template_kwargs: { enable_thinking: true, options: { language: "en" } },
+    });
+  },
+);
+
+it.each([
+  { provider: "xiaomi", id: "mimo-v2.5" },
+  { provider: "zai", id: "glm-5.2" },
+])("isolates nested settings across $provider requests", async (route) => {
+  for (const effort of [{}, clearEffort]) {
+    const thinking = { type: "enabled", options: { note: "original" } };
+    const reasoning = { exclude: false };
+    const extra_body = { ...effort, thinking, reasoning };
+    const { completion, stream } = captureConfiguredTemplate(
+      "high",
+      { extra_body },
+      highOnly,
+      route,
+    );
+    const original = await completion.send(stream);
+    for (const copy of [false, true]) {
+      const edited = await completion.send(stream, (input) => {
+        assert(input && typeof input === "object");
+        const local = Reflect.get(input, "thinking") as typeof thinking;
+        local.type = "disabled";
+        local.options.note = "edited";
+        const current: unknown = Reflect.get(input, "reasoning");
+        assert(current && typeof current === "object");
+        Object.assign(current, { exclude: true });
+        return copy ? { ...input } : undefined;
+      });
+      expect(edited).toMatchObject({
+        thinking: { type: "disabled", options: { note: "edited" } },
+        reasoning: { exclude: true },
+      });
+      expect(thinking).toEqual({ type: "enabled", options: { note: "original" } });
+      expect(reasoning.exclude).toBe(false);
+      expect(await completion.send(stream)).toEqual(original);
+    }
+  }
+});
 
 it.each(["extra_body", "chat_template_kwargs", "chatTemplateKwargs"])(
   "isolates annotated Qwen template settings across requests via %s",
@@ -831,6 +920,67 @@ it.each(["https://api.xiaomimimo.com/v1", "https://proxy.example.invalid/v1"])(
       messages: [{ role: "user" as const, content: "hello", timestamp: 1 }],
       tools: [createStubTool("lookup")],
     };
+    async function checkRestrictedAccount(
+      compat: Model<"openai-completions">["compat"],
+      wireEffort: "high" | "max" | undefined,
+    ) {
+      const model = attachModelProviderRuntimePluginHandle(
+        makeProviderModelFixture<"openai-completions">({
+          id,
+          provider: providerId,
+          api: "openai-completions",
+          baseUrl,
+          reasoning: true,
+          compat,
+        }),
+        { provider: providerId, modelId: id, plugin },
+      );
+      const extraParams = { extra_body: pin };
+      const prepared = prepareModelForSimpleCompletion({
+        apiRegistry: runtime.registry,
+        model,
+        cfg: { agents: { defaults: { params: extraParams } } },
+      });
+      const managed = plugin.wrapStreamFn?.({
+        provider: providerId,
+        modelId: id,
+        model,
+        thinkingLevel: "high",
+        extraParams,
+        streamFn: createOpenAICompletionsTransportStreamFn(),
+      });
+      assert(managed);
+      const completion = captureCompletion(model, "high");
+      const stream = createOpenAICompletionsPayloadPolicyWrapper(managed, [extraParams]);
+      for (const onPayload of [undefined, (payload: unknown) => structuredClone(payload)]) {
+        const directResult = await runtime.completeSimple(prepared, context, {
+          apiKey: "fixture",
+          reasoning: "high",
+          onPayload,
+        });
+        expect(directResult.stopReason, directResult.errorMessage).toBe("stop");
+        const directRequest = requests.shift();
+        assert(directRequest);
+        const direct = await directRequest.json();
+        const managedBody = await completion.send(stream, onPayload);
+        if (wireEffort) {
+          expect(direct).toHaveProperty("reasoning_effort", wireEffort);
+          expect(managedBody).toHaveProperty("reasoning_effort", wireEffort);
+        } else {
+          expect(direct).not.toHaveProperty("reasoning_effort");
+          expect(managedBody).not.toHaveProperty("reasoning_effort");
+        }
+        expect(pin.reasoning_effort).toBe("max");
+      }
+    }
+    await checkRestrictedAccount({}, "max");
+    await checkRestrictedAccount(lowAndHigh, "high");
+    await checkRestrictedAccount(lowOnly, undefined);
+    await checkRestrictedAccount(highOnly, "high");
+    await checkRestrictedAccount(noEfforts, undefined);
+    await checkRestrictedAccount(disabledMax, undefined);
+    await checkRestrictedAccount(highAndMax, "max");
+
     await fc.assert(
       fc.asyncProperty(
         fc.constantFrom<ThinkingLevel | undefined>(undefined, "off", "low", "high", "max"),

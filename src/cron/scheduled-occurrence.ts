@@ -1,6 +1,7 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
+import type { ScheduledOwnerSender } from "../agents/scheduled-tool-policy.js";
 import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -41,6 +42,7 @@ export type MintedScheduledExecution = Readonly<{
 
 export type ScheduledOccurrence = Readonly<{
   pause?: CronParentUnavailable;
+  ownerSender?: () => ScheduledOwnerSender | undefined;
   childParent?: Readonly<{
     binding?: Readonly<{ sessionKey: string; entry: SessionEntry }>;
     sandbox?: "required";

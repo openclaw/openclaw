@@ -78,7 +78,11 @@ owner's time zone).
    it returns as `pending` need work. A `covered` entry is already learned;
    count zero new writes for it and continue. A later plan cannot cancel earlier work.
 3. **Learn.** Use `sessions_history` only for pending keys from this run's
-   in-scope list. Learn only from messages newer than the corresponding checkpoint.
+   in-scope list. Learn only from messages newer than the corresponding checkpoint,
+   except when `previousCursors` includes `partialBefore` or `coveredFrom`: in
+   those resumed or widened runs, learn from all returned unread messages (both
+   newer arrivals and older unread pages at or before `partialBefore` /
+   `coveredFrom`).
    A checkpoint is a cursor, not a source list: ignore old entries that do not
    match a listed key, including entries for other agents. Leave those entries
    and existing claims unchanged for the owner to review.
@@ -129,6 +133,18 @@ owner's time zone).
    operation publishes the new claims and this window's checkpoint in the same
    batch. It supplies the mutation UUID. Inspect and recover an uncertain
    receipt before moving on.
+   For a long multi-page history that cannot finish in one run, after reading
+   contiguous pages from `offset: 0` with `contentTruncated: false` while
+   `hasMore: true`, pass `partial: true` to `knowledge_finish_conversation` with
+   the newest read `through` timestamp and the lessons from those pages. The
+   checkpoint records partial progress so the next run resumes older messages
+   and any newer arrivals without re-reading the saved segment. When resuming a
+   `partialBefore` or widening a `coveredFrom` entry from `previousCursors`,
+   pass `through` equal to the greater of the saved `previousCursors` `through`
+   and the newest read message timestamp (never lower than the saved `through`);
+   if a complete read of the remaining pages leaves zero visible messages after
+   filtering, still call `knowledge_finish_conversation` with that saved
+   `through` and `lessons: []` to settle the checkpoint.
 5. A published receipt has a `checkpoint` item and one `lesson…` item per new
    claim. An `alreadyPublished` result returns the original receipt for the
    window. Count none of its original items again. A separate `checkpointReceipt`

@@ -463,7 +463,6 @@ else
 fi
 
 command -v openclaw
-openclaw --version
 EOF
 
 
@@ -511,6 +510,18 @@ export NPM_CONFIG_PREFIX="/npm-global"
 export PATH="$NPM_CONFIG_PREFIX/bin:$PATH"
 export OPENCLAW_NPM_TELEGRAM_REPO_ROOT="/app"
 export OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION="$(node -e 'const pkg = require("/npm-global/lib/node_modules/openclaw/package.json"); process.stdout.write(pkg.version)')"
+codex_version=""
+if [[ "$OPENCLAW_QA_PACKAGE_SOURCE_KIND" == "npm-package" && "$OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC" == openclaw@[0-9]* ]]; then
+  codex_version="$(node --input-type=module -e '
+    import { parseReleaseVersion } from "./scripts/lib/release-version.mjs";
+    const { OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION: installed, OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC: requested } = process.env;
+    const release = parseReleaseVersion(installed);
+    if (!release || requested !== `openclaw@${installed}`) {
+      throw new Error(`Requested ${requested}, installed openclaw@${installed}`);
+    }
+    process.stdout.write(release.correctionNumber === undefined ? release.version : release.baseVersion);
+  ')"
+fi
 sut_command="/npm-global/bin/openclaw"
 plugin_registry_pid=""
 
@@ -626,6 +637,8 @@ if [ "${OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH:-0}" != "1" ]; then
     if [ -n "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR:-}" ]; then
       # A mounted candidate must use its sealed npm companion, not a published ClawHub fallback.
       codex_install_args=("npm:@openclaw/codex@${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION:?missing candidate version}" --pin)
+    elif [ -n "$codex_version" ]; then
+      codex_install_args=("npm:@openclaw/codex@$codex_version" --pin)
     fi
     openclaw_e2e_fixture_plugin_command "$sut_command" -- plugins install "${codex_install_args[@]}" \
       >/tmp/openclaw-npm-telegram-codex-install.log 2>&1 </dev/null

@@ -19,7 +19,7 @@ export const learningProgress = new AsyncContext<LearningProgress>(
 
 export const conversationReadActivity = new WeakMap<
   object,
-  { scan: object; activity: number | null }
+  { scan: object; activity: number | null; bounded?: boolean }
 >();
 
 export function transferConversationReadActivity(source: unknown, target: unknown) {
@@ -114,6 +114,8 @@ export function isKnowledgeScribeScope(
 ): value is "conversations" | "memory" | MemoryScribeSelection {
   return value === "conversations" || value === "memory" || isMemoryScribeSelection(value);
 }
+
+export const scheduledScribe = new AsyncContext<boolean>(Symbol.for("openclaw.scheduledScribe"));
 
 export function scheduledKnowledgeScribeBindings(
   job?: Pick<CronStoredJob, "declarationKey" | "payload"> & { createdAtMs?: number },

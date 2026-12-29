@@ -4,6 +4,7 @@ import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
 } from "../../agents/cli-execution-auth.js";
+import { readCliExitUsage } from "../../agents/cli-runner/exit-usage.js";
 import { resolveCliRuntimeToolsAllow } from "../../agents/cli-runner/tool-policy.js";
 import { settleCliSessionResult } from "../../agents/cli-session-store.js";
 import {
@@ -19,6 +20,7 @@ import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook
 import {
   keepsLearning,
   scheduledKnowledgeScribeBindings,
+  scheduledScribe,
 } from "../../agents/knowledge-scribe-scope.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
@@ -225,6 +227,11 @@ export function createCronPromptExecutor(
       toolsAllow: params.agentPayload?.toolsAllow,
       operatorAuthority: params.operatorAuthority,
     });
+    const ownerSender = params.occurrence.ownerSender?.();
+    const runToolPolicy =
+      scheduledToolPolicy && ownerSender
+        ? { ...scheduledToolPolicy, ownerSender }
+        : scheduledToolPolicy;
     const cronAdmission = prepareCronRunAdmission({
       storeAdmission: params.preRunSessionPersisted ? params.cronSession : undefined,
       scheduledExecution,
@@ -338,6 +345,7 @@ export function createCronPromptExecutor(
         const liveAuth = resolveLiveAuth(providerOverride);
         params.lifecycle.beginAttempt();
         attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(params.runSessionKey);
+        params.beforeCandidate?.();
         if (params.abortSignal?.aborted) {
           throw new Error(params.abortReason());
         }
@@ -432,7 +440,7 @@ export function createCronPromptExecutor(
             sourceReplyDeliveryMode: sourceDelivery.sourceReplyDeliveryMode,
             requireExplicitMessageTarget: sourceDelivery.messageTool.requireExplicitTarget,
             messageToolFinalByDefault: sourceDelivery.messageTool.finalByDefault,
-            scheduledToolPolicy,
+            scheduledToolPolicy: runToolPolicy,
             onExecutionStarted: (info?: { lifecycleGeneration?: string }) => {
               userTurn.canReadmitRuntime = false;
               return params.onExecutionStarted?.({
@@ -584,6 +592,7 @@ export function createCronPromptExecutor(
             );
             return result;
           } catch (error) {
+            params.onFailedCandidateUsage?.(readCliExitUsage(error));
             deferredLifecycle.signal.throwIfAborted();
             throw error;
           } finally {
@@ -646,7 +655,10 @@ export function createCronPromptExecutor(
         return result;
       },
     };
-    const runEntry = () => runEmbeddedAgentEntry(entryParams);
+    const runEntry = () =>
+      scheduledScribe.run(job.declarationKey?.startsWith("knowledge:scribe:"), () =>
+        runEmbeddedAgentEntry(entryParams),
+      );
     const fallbackResult = await runEntry()
       .catch((error: unknown) => {
         if (
