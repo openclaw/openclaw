@@ -23,6 +23,17 @@ fi
 
 # This bootstrap stays inline: no local helper is trusted before code selection.
 pr_git() { "${GIT_EXEC:-${OPENCLAW_PR_GIT:-git}}" "$@"; }
+pr_time_phase() {
+  local phase="$1"
+  shift
+  if [ "${OPENCLAW_PR_PHASE_TIMINGS:-}" = 1 ]; then
+    local TIMEFORMAT=$'\n'"openclaw-pr-timing phase=$phase seconds=%3R"
+    time "$@"
+  else
+    "$@"
+  fi
+}
+
 pr_run_bounded() (
   set +e
   # Separate jobs let the deadline reap a hung launcher and its children.
@@ -1580,7 +1591,7 @@ if [ -n "${OPENCLAW_PR_ANCHOR_REPO_ROOT:-}" ]; then
     pr_batch_wrapper_git bootstrap-cache-recovery-source "$canonical_repo_root" "" >/dev/null || exit 1
   fi
   pr_read_workflow_binding "$@"
-  pr_prepare_bootstrap "$script_parent_dir/.." || exit 1
+  pr_time_phase wrapper-bootstrap pr_prepare_bootstrap "$script_parent_dir/.." || exit 1
   if [ "${OPENCLAW_PR_ANCHOR_CREATOR_PID:-}" = "$$" ] && [ "${OPENCLAW_PR_ANCHOR_FD:-}" = 9 ]; then
     trap 'pr_retire_created_anchor "$pr_bootstrap_anchor" || true' EXIT
     pr_start_dependency_lifetime || exit 1
@@ -1688,7 +1699,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           anchor_helper=$(pr_batch_wrapper_git handoff-verify "$canonical_repo_root" "$anchor_commit" "$canonical_repo_root" scripts/pr scripts/pr-lib) || exit 1
           if [ "$anchor_helper" != bootstrap ]; then
             hold_pr_workflow_selection "$anchor_commit" "$canonical_repo_root" || exit 1
-            pr_prepare_dependency_handoff "$canonical_repo_root/scripts/pr-lib/cache-lifetime.mjs" "$anchor_commit" "$anchor_helper" || exit $?
+            pr_time_phase dependency-handoff pr_prepare_dependency_handoff "$canonical_repo_root/scripts/pr-lib/cache-lifetime.mjs" "$anchor_commit" "$anchor_helper" || exit $?
             echo "scripts/pr wrapper in this worktree $wrapper_route_reason; running the canonical checkout's wrapper (matches the $anchor_description trust anchor): $canonical_repo_root" >&2
             pr_bind_git_invocation || exit 1
             exec "$canonical_self" "$@"
@@ -1720,19 +1731,19 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           trap 'exit 141' PIPE
           trap 'exit 143' TERM
           exec 9< "$anchor_exec_dir"
-          pr_prepare_bootstrap "$anchor_exec_dir" "$anchor_commit" || exit 1
+          pr_time_phase wrapper-bootstrap pr_prepare_bootstrap "$anchor_exec_dir" "$anchor_commit" || exit 1
           trap 'pr_retire_created_anchor "$anchor_exec_dir" || true' EXIT
           pr_start_dependency_lifetime "$anchor_commit" || exit 1
           pr_batch_wrapper_git bootstrap-disjoint "$anchor_git_root" "$anchor_commit" \
             "${anchor_components[@]}" || exit 1
           anchor_extraction_valid=0
-          if "${pr_exporter_command[@]}" "$pr_bootstrap_root/$pr_exporter_path" "$GIT_EXEC" \
+          if pr_time_phase wrapper-export "${pr_exporter_command[@]}" "$pr_bootstrap_root/$pr_exporter_path" "$GIT_EXEC" \
             "$anchor_git_root" "$anchor_commit" "$anchor_exec_dir" "${anchor_components[@]}"; then
             # Verify every extracted file byte-matches its anchor blob so an
             # export fault can never smuggle different code past the
             # trust boundary. The temp dir is 0700 and exec'd immediately —
             # the same TOCTOU class as the canonical-substitution exec above.
-            if anchor_helper=$(pr_batch_wrapper_git handoff-verify "$anchor_git_root" "$anchor_commit" \
+            if anchor_helper=$(pr_time_phase wrapper-verify pr_batch_wrapper_git handoff-verify "$anchor_git_root" "$anchor_commit" \
               "$anchor_exec_dir" "${anchor_components[@]}"); then
               anchor_extraction_valid=1
             fi
@@ -1751,7 +1762,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
             if [ ! -f "$anchor_dependency_owner" ]; then
               anchor_dependency_owner="$pr_bootstrap_root/scripts/pr-lib/materialize-dependencies.mjs"
             fi
-            pr_prepare_dependency_handoff "$anchor_exec_dir/scripts/pr-lib/cache-lifetime.mjs" "$anchor_commit" "$anchor_helper" \
+            pr_time_phase dependency-handoff pr_prepare_dependency_handoff "$anchor_exec_dir/scripts/pr-lib/cache-lifetime.mjs" "$anchor_commit" "$anchor_helper" \
               "$anchor_dependency_owner" "$anchor_exec_dir/node_modules" || exit $?
             # Bash re-reads this copy: successful exec hands cleanup to the
             # same creator PID, in anchored bash or its drained supervisor.
@@ -2359,7 +2370,7 @@ main() {
 
   if is_locked_pr_command "$cmd"; then
     local locked_pr="${1-}"
-    acquire_pr_operation_lock "$locked_pr"
+    pr_time_phase operation-lock acquire_pr_operation_lock "$locked_pr"
     begin_pr_operation_validation_phase
     # Temp-backed shell redirections must fail while the supervisor can auto-release.
     validate_pr_temp_storage
@@ -2406,17 +2417,17 @@ main() {
     review-init)
       local pr="${1-}"
       [ -n "$pr" ] || { usage; exit 2; }
-      review_init "$pr"
+      pr_time_phase review-init review_init "$pr"
       ;;
     review-checkout-main)
       local pr="${1-}"
       [ -n "$pr" ] || { usage; exit 2; }
-      review_checkout_main "$pr"
+      pr_time_phase review-checkout-main review_checkout_main "$pr"
       ;;
     review-checkout-pr)
       local pr="${1-}"
       [ -n "$pr" ] || { usage; exit 2; }
-      review_checkout_pr "$pr"
+      pr_time_phase review-checkout-pr review_checkout_pr "$pr"
       ;;
     review-claim)
       local pr="${1-}"
@@ -2431,7 +2442,7 @@ main() {
     review-artifacts-init)
       local pr="${1-}"
       [ -n "$pr" ] || { usage; exit 2; }
-      review_artifacts_init "$pr"
+      pr_time_phase review-artifacts-init review_artifacts_init "$pr"
       ;;
     review-validate-artifacts)
       local pr="${1-}"

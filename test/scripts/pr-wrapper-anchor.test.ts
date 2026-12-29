@@ -266,15 +266,19 @@ exec "$anchor/scripts/pr" "$@"
       "}",
     ].join("\n");
     const path = "scripts/pr";
-    const source = readScript(join(fixture.linked, path))
+    const anchoredExport =
+      'if pr_time_phase wrapper-export "${pr_exporter_command[@]}" "$pr_bootstrap_root/$pr_exporter_path" "$GIT_EXEC" \\\n' +
+      '            "$anchor_git_root" "$anchor_commit" "$anchor_exec_dir" "${anchor_components[@]}"; then';
+    const wrapper = readScript(join(fixture.linked, path));
+    expect(wrapper).toContain(anchoredExport);
+    const source = wrapper
       .replace(/pr_prepare_bootstrap\(\) \{[\s\S]*?\n\}/u, () => legacyPrepare)
       .replace(
         / {2}local components=\([\s\S]*?(?= {2}pr_bootstrap_revision="\$revision")/u,
         '  pr_batch_wrapper_git verify "$canonical_repo_root" "$revision" "$pr_bootstrap_root" "${pr_bootstrap_components[@]}" || return 1\n',
       )
       .replace(
-        'if "${pr_exporter_command[@]}" "$pr_bootstrap_root/$pr_exporter_path" "$GIT_EXEC" \\\n' +
-          '            "$anchor_git_root" "$anchor_commit" "$anchor_exec_dir" "${anchor_components[@]}"; then',
+        anchoredExport,
         'if pr_git -C "$anchor_git_root" archive "$anchor_commit" -- "${anchor_components[@]}" > "$anchor_exec_dir/anchor.tar" &&\n' +
           '            tar -xf "$anchor_exec_dir/anchor.tar" -C "$anchor_exec_dir"; then\n' +
           '            rm "$anchor_exec_dir/anchor.tar"',
@@ -715,8 +719,17 @@ echo "canonical wrapper executed";`,
     }
     fixture.commit(["--", directory], true);
     parkCanonicalOffAnchor(fixture);
-    const result = runWrapper(fixture, ["ci-dispatch", "123"]);
+    const result = runWrapper(fixture, ["ci-dispatch", "123"], "linked", {
+      env: { ...fixture.env, OPENCLAW_PR_PHASE_TIMINGS: "1", LC_ALL: "C" },
+    });
     expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
+    expect(result.stdout).not.toContain("openclaw-pr-timing");
+    expect(
+      Array.from(
+        result.stderr.matchAll(/^openclaw-pr-timing phase=(\S+) seconds=\d+\.\d{3}$/gm),
+        ([, phase]) => phase,
+      ).filter((phase) => phase !== "wrapper-bootstrap"),
+    ).toEqual(["wrapper-export", "wrapper-verify", "dependency-handoff", "operation-lock"]);
     expect(result.stdout).toContain("canonical wrapper executed");
     expect(result.stdout).toContain("anchored paths verified");
     expect(result.stdout).not.toContain("local wrapper executed");
@@ -799,6 +812,7 @@ if (process.env.PR_TEST_INTERRUPT !== "1") process.exit(Number(process.env.PR_TE
       }
       expect(result.status, result.stdout + result.stderr).toBe(exitCode);
       expect(result.stderr).toContain("running wrapper code materialized from");
+      expect(result.stderr).not.toContain("openclaw-pr-timing");
       if (args[0] === "ci-dispatch") {
         expect(readScript(started)).toBe("operation started\n");
       }

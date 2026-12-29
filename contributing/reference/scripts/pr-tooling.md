@@ -365,6 +365,15 @@ later invocations without it collect normally. No persistent setting is written.
 
 ## Qualify the workspace before review
 
+To diagnose slow review setup, set `OPENCLAW_PR_PHASE_TIMINGS=1` for the
+command, for example `OPENCLAW_PR_PHASE_TIMINGS=1 scripts/pr review-init <PR>`.
+Look for `openclaw-pr-timing` lines on stderr. They report elapsed seconds for
+the wrapper bootstrap, export, verification, dependency handoff, PR lock
+acquisition, and review setup steps that ran. A review setup step can include
+Git and GitHub work. A retained workflow without timing support can emit fewer
+phases. A shell that exits during a phase can also omit that timing. Use the
+existing command exit status to determine the result.
+
 Before the first `review-init`, run:
 
 ```bash
