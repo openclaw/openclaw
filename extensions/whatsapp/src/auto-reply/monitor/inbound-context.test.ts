@@ -107,6 +107,72 @@ describe("groupHistoryScope readNewerCaption", () => {
   });
 });
 
+describe("recovering a quoted text WhatsApp did not include", () => {
+  const jid = "15550002222@s.whatsapp.net";
+  const marked = "[Forwarded message, original sender unknown]\nsecond";
+
+  function quoteScope(row: GroupHistoryEntry) {
+    const histories = new Map([["group", [row]]]);
+    const history = { sender: row.sender, body: "" };
+    const scope = groupHistoryScope(
+      histories,
+      "group",
+      undefined,
+      [history],
+      [{ entry: row, senderIds: [jid] }],
+      {
+        id: "B",
+        rawBody: "[quoted message unavailable]",
+        body: "[quoted message unavailable]",
+        sender: { jid },
+      },
+    );
+    return { histories, history, scope, target: scope.replyTarget! };
+  }
+
+  const single = (forwarded: boolean): GroupHistoryEntry => ({
+    sender: "Alice",
+    senderJid: jid,
+    id: "B",
+    body: "second",
+    ...(forwarded ? { forwarded: true as const } : {}),
+  });
+  const restored = () =>
+    restoreGroupHistory({
+      entries: [
+        {
+          senderIds: [jid],
+          sender: "Alice",
+          parts: [
+            { id: "A", body: "first" },
+            { id: "B", body: "second", forwarded: true },
+          ],
+        },
+      ],
+    })[0]!;
+
+  it.each([
+    ["a single forwarded text", () => single(true), marked, ""],
+    ["a forwarded part of a restored batch", restored, marked, "first"],
+    ["a typed text", () => single(false), "second", ""],
+  ])("labels %s by who wrote it", (_name, row, body, historyWithoutCaption) => {
+    const { target } = quoteScope(row());
+
+    expect(target.readNewerCaption()).toEqual({ body, historyWithoutCaption });
+    expect(target.snapshot()?.body).toBe("second");
+  });
+
+  it("drops the label with a withdrawn forwarded text", async () => {
+    const { histories, history, scope, target } = quoteScope(single(true));
+    const window = new AbortController();
+    scope.retainQueuedRows(() => [history, target.retainedEntry], window.signal);
+    await editGroupHistory(histories, "group", { messageId: "B", sender: { jid } }, null);
+    window.abort();
+
+    expect(target.readNewerCaption()).toEqual({ body: "", historyWithoutCaption: "" });
+  });
+});
+
 describe("forwarded singleton checkpoint", () => {
   const jid = "15550002222@s.whatsapp.net";
   const sender = "Alice (+15550002222)";
