@@ -5,6 +5,8 @@ import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
 import type { RuntimeConfigState } from "./config-state-model.ts";
 
+export class ConfigDraftConflictError extends Error {}
+
 export function configMutationFailure(
   state: RuntimeConfigState,
   error: unknown,
@@ -32,7 +34,20 @@ export function configMutationFailure(
     }
     return { status: "error" as const, message };
   }
-  if (message.includes("config changed since last load")) {
+  if (details?.mutationAccepted === true) {
+    return { status: "error" as const, message };
+  }
+  if (
+    error instanceof ConfigDraftConflictError ||
+    (error instanceof GatewayRequestError &&
+      error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
+      details?.persistedConfig === undefined &&
+      (details?.code === "CONFIG_MUTATION_CONFLICT" ||
+        (details?.code === undefined &&
+          /^config changed since last load(?:; re-run config.get and retry)?$/u.test(
+            error.message,
+          ))))
+  ) {
     return { status: "conflict" as const, message };
   }
   if (
@@ -63,6 +78,9 @@ export function isDefinitiveConfigMutationRejection(err: unknown): boolean {
   const details = isRecord(err.details) ? err.details : null;
   if (details && (details.publication === "partial" || details.publication === "complete")) {
     return details.rollbackStatus === "restored";
+  }
+  if (details?.mutationAccepted === true) {
+    return false;
   }
   return err.gatewayCode === ErrorCodes.INVALID_REQUEST || err.gatewayCode === ErrorCodes.FORBIDDEN;
 }

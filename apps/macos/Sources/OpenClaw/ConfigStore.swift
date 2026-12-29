@@ -185,25 +185,19 @@ enum ConfigStore {
     }
 
     private static func permitsLocalFallback(after error: Error) -> Bool {
-        if error is CancellationError || error is GatewayConnectAuthError ||
-            (error as? GatewayResponseError)?.isAuthorizationFailure == true
-        {
+        if error is GatewayRequestSocketLost { return true }
+        let nativeError = error as NSError
+        if nativeError.domain == "Gateway", [4, 5, 7, 9, 10, 12].contains(nativeError.code) {
+            return true
+        }
+        guard let error = error as? URLError else { return false }
+        switch error.code {
+        case .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+             .networkConnectionLost, .timedOut:
+            return true
+        default:
             return false
         }
-        let nsError = error as NSError
-        let message = "\(nsError.domain) \(nsError.localizedDescription)".lowercased()
-        let blockedFragments = [
-            "invalid_request",
-            "invalid request",
-            "invalid config",
-            "config changed since last load",
-            "base hash",
-            "basehash",
-            "unauthorized",
-            "token mismatch",
-            "auth",
-        ]
-        return !blockedFragments.contains { message.contains($0) }
     }
 
     @MainActor

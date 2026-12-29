@@ -18,6 +18,7 @@ import {
 } from "../config-form-utils.ts";
 import { parseJson5Text, warmJson5 } from "../json5-runtime.ts";
 import { configContentConflicts, replayConfigDraftEdits } from "./config-draft-replay.ts";
+import { ConfigDraftConflictError } from "./config-mutation-error.ts";
 import {
   resolveAgentConfigEntryTarget,
   resolveEditableSnapshotConfig,
@@ -245,7 +246,9 @@ export function assertConfigDraftCurrent(state: RuntimeConfigState): void {
   }
   const current = configFormForSubmit(state) ?? parseConfigRawDraft(state.configRaw);
   if (!current || configContentConflicts(original, current, canonical)) {
-    throw new Error("config changed since last load; re-run config.get and retry");
+    throw new ConfigDraftConflictError(
+      "config changed since last load; re-run config.get and retry",
+    );
   }
 }
 

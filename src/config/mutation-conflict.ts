@@ -1,5 +1,9 @@
 export class ConfigMutationConflictError extends Error {
   readonly retryable: boolean;
+  readonly details = {
+    code: "CONFIG_MUTATION_CONFLICT",
+    mutationAccepted: false,
+  } as const;
 
   constructor(message: string, params: { retryable?: boolean } = {}) {
     super(message);

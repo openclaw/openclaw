@@ -162,6 +162,27 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it.each(["config.set", "config.patch", "config.apply"] as const)(
+  "%s rejects a stale revision before committing with conflict identity",
+  async (method) => {
+    const { harness, operation } = startConfigWrite(method, {
+      raw: { hooks: { enabled: true } },
+      baseHash: "stale-revision",
+    });
+    await operation;
+    expect(harness.respond).toHaveBeenCalledExactlyOnceWith(
+      false,
+      undefined,
+      expect.objectContaining({
+        code: "INVALID_REQUEST",
+        details: { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
+        retryable: true,
+      }),
+    );
+    expect(configWriteMocks.commitGatewayConfigWrite).not.toHaveBeenCalled();
+  },
+);
+
 it("does not report plugin defaults discovered after the write snapshot", async () => {
   const pluginId = "defaulted-plugin";
   modelNormalizationPluginMetadata = createPluginMetadataSnapshotFixture();
@@ -497,6 +518,14 @@ describe("config.patch hash-free ui.prefs LWW", () => {
       retryable
         ? expect.stringContaining("config changed since last load")
         : "config path owned by another writer",
+    );
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({
+        details: { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
+        retryable,
+      }),
     );
     if (retryable) {
       expect(storedConfig.ui?.prefs).toEqual({ locale: "de" });

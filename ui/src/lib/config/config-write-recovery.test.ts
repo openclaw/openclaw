@@ -6,6 +6,7 @@ import {
   createGatewayStoreTestStore,
   stubGatewayStoreTestGlobals,
 } from "../../app/gateway-store.test-support.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { setAvatarGatewayOrigin } from "../identity-avatar-context.ts";
 import { expectCalls, expectStoredConfig } from "./config-suite.test-support.ts";
@@ -66,7 +67,10 @@ function createRecoveryHarness(
     const submission = params as { raw: string; baseHash: string };
     submissions.push(submission);
     if (submission.baseHash !== hash) {
-      throw new Error("config changed since last load; re-run config.get and retry");
+      throw gatewayRequestError(
+        "INVALID_REQUEST",
+        "config changed since last load; re-run config.get and retry",
+      );
     }
     const first = submissions.length === 1;
     if (!first || outcome !== "uncommitted") {

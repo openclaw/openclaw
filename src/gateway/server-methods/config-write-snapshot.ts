@@ -1,5 +1,7 @@
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { readConfigFileSnapshotForWrite, resolveConfigSnapshotHash } from "../../config/io.js";
+import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
+import { redactToolDetail } from "../../logging/redact.js";
 import { invalidateConfigGetResponseCache } from "../config-get-response.js";
 import type { GatewayConfigRevisionProjector } from "../config-revision-token.js";
 import { resolveBaseHashParam } from "./base-hash.js";
@@ -26,11 +28,9 @@ function requireConfigBaseHash(
     return false;
   }
   if (baseHash !== revisionProjector.projectRawHash(snapshotHash)) {
-    invalidateConfigGetResponseCache();
-    respondError(
+    respondConfigMutationConflict(
       respond,
-      ErrorCodes.INVALID_REQUEST,
-      "config changed since last load; re-run config.get and retry",
+      new ConfigMutationConflictError("config changed since last load"),
     );
     return false;
   }
@@ -47,4 +47,21 @@ export async function readConfigWriteSnapshotOrRespond(
     return null;
   }
   return result;
+}
+
+export function respondConfigMutationConflict(
+  respond: RespondFn,
+  error: ConfigMutationConflictError,
+): void {
+  if (error.retryable) {
+    invalidateConfigGetResponseCache();
+  }
+  respondError(
+    respond,
+    ErrorCodes.INVALID_REQUEST,
+    redactToolDetail(
+      error.retryable ? `${error.message}; re-run config.get and retry` : error.message,
+    ),
+    { details: error.details, retryable: error.retryable },
+  );
 }

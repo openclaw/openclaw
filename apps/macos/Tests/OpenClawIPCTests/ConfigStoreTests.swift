@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 import Testing
 @testable import OpenClaw
 
@@ -202,6 +203,52 @@ struct ConfigStoreTests {
             #expect(didThrow)
             let after = try String(contentsOf: configPath, encoding: .utf8)
             #expect(after == before)
+        }
+    }
+
+    @Test(arguments: ["INVALID_REQUEST", "FORBIDDEN", "UNAVAILABLE"])
+    func `gateway load refusal never becomes a local edit`(code: String) async throws {
+        let failure = GatewayResponseError(
+            method: "config.get", code: code, message: "Request declined", details: nil)
+        let gateway = GatewayConnection(testEndpointProvider: { throw failure })
+        try await self.withOverrides(mode: .local, .init()) {
+            let document = await ConfigStore.load(gateway: gateway)
+            #expect(document.root.isEmpty)
+            do {
+                try await ConfigStore.save(document)
+                Issue.record("Expected load refusal to prevent saving")
+            } catch {
+                #expect((error as? GatewayResponseError)?.code == code)
+            }
+        }
+    }
+
+    @Test func `unknown load failure cannot authorize local editing`() async throws {
+        let failure = NSError(domain: "ConfigStoreTests", code: 91, userInfo: [
+            NSLocalizedDescriptionKey: "Request declined",
+        ])
+        let gateway = GatewayConnection(testEndpointProvider: { throw failure })
+        try await self.withOverrides(mode: .local, .init()) {
+            let document = await ConfigStore.load(gateway: gateway)
+            do {
+                try await ConfigStore.save(document)
+                Issue.record("Expected unknown failure to prevent saving")
+            } catch {
+                #expect(error as NSError == failure)
+            }
+        }
+    }
+
+    @Test func `offline transport still loads the local document regardless of wording`() async {
+        let gateway = GatewayConnection(testEndpointProvider: {
+            throw NSError(domain: NSURLErrorDomain, code: URLError.cannotConnectToHost.rawValue, userInfo: [
+                NSLocalizedDescriptionKey: "auth service offline",
+            ])
+        })
+        await self.withOverrides(mode: .local, .init()) {
+            OpenClawConfigFile.saveDict(["browser": ["enabled": false]])
+            let document = await ConfigStore.load(gateway: gateway)
+            #expect((document.root["browser"] as? [String: Any])?["enabled"] as? Bool == false)
         }
     }
 
