@@ -28,6 +28,7 @@ actor RemoteTunnelManager {
         let configuration: RemotePortTunnel.Configuration
         let lifecycleGeneration: UInt64
         let task: Task<RemotePortTunnel, Error>
+        var completionWaiters = 0
     }
 
     private struct SandboxForwardAttempt {
@@ -368,6 +369,9 @@ actor RemoteTunnelManager {
         _ create: TunnelCreation,
         ifCurrent: @Sendable () async -> Bool) async throws -> Route
     {
+        if self.createInFlight?.token == create.token {
+            self.createInFlight?.completionWaiters += 1
+        }
         let tunnel: RemotePortTunnel
         do {
             tunnel = try await create.task.value
@@ -375,9 +379,14 @@ actor RemoteTunnelManager {
             if self.createInFlight?.token == create.token { self.createInFlight = nil }
             throw error
         }
-        guard await ifCurrent(), self.lifecycleGeneration == create.lifecycleGeneration else {
+        let admitted = await ifCurrent()
+        if self.createInFlight?.token == create.token {
+            self.createInFlight?.completionWaiters -= 1
+        }
+        guard admitted, !Task.isCancelled, self.lifecycleGeneration == create.lifecycleGeneration else {
             if self.lifecycleGeneration == create.lifecycleGeneration,
-               self.createInFlight?.token == create.token
+               self.createInFlight?.token == create.token,
+               self.createInFlight?.completionWaiters == 0
             {
                 self.beginRetirement()
             }

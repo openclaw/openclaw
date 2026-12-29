@@ -71,6 +71,7 @@ actor GatewayEndpointStore {
         let target: String
         let identity: String
         let hostKeyPolicy: String
+        let effectiveRemotePort: Int?
         let configuredRemotePort: Int?
         let configuredRemoteURL: String?
     }
@@ -1009,11 +1010,7 @@ extension GatewayEndpointStore {
                     tailscaleIP: TailscaleService.shared.tailscaleIP)
             },
             acceptSource: { source in
-                guard AppStateStore.shared.gatewayRoutingGeneration == source.routingGeneration else { return false }
-                // Close the old native transcript owner before a new route can reach
-                // RPC, including disk edits that beat the config watcher.
-                WebChatManager.shared.preparePrimaryGateway(gatewayID: source.deviceAuthGatewayID)
-                return true
+                AppStateStore.shared.gatewayRoutingGeneration == source.routingGeneration
             },
             profile: .current,
             beforeConfigRead: {})
@@ -1067,6 +1064,9 @@ extension GatewayEndpointStore {
                 target: sshSettings.target,
                 identity: sshSettings.identity.trimmingCharacters(in: .whitespacesAndNewlines),
                 hostKeyPolicy: sshSettings.sshHostKeyPolicy.rawValue,
+                effectiveRemotePort: CommandResolver.parseSSHTarget(sshSettings.target).map {
+                    RemotePortTunnel.ports(root: root, sshHost: $0.host).remote
+                },
                 configuredRemotePort: GatewayRemoteConfig.resolveRemotePort(root: root),
                 configuredRemoteURL: GatewayRemoteConfig.resolveUrlString(root: root))
         } else {

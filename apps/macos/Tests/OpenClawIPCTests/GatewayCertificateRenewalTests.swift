@@ -239,7 +239,7 @@ struct GatewayCertificateRenewalTests {
             let initialURL = try #require(URL(string: "ws://127.0.0.1:18789"))
             let recoveredURL = try #require(URL(string:
                 recovery == "tailnet" ? "ws://100.64.0.9:18789" : initialURL.absoluteString))
-            let source: @Sendable (String) -> GatewayEndpointStore.SourceSnapshot = { policy in
+            let source: @Sendable (String, Bool) -> GatewayEndpointStore.SourceSnapshot = { policy, recovered in
                 .init(
                     routingGeneration: nil,
                     mode: recovery == "ssh" ? .remote : .local,
@@ -247,9 +247,9 @@ struct GatewayCertificateRenewalTests {
                     password: nil,
                     deviceAuthGatewayID: nil,
                     localPort: 18789,
-                    localHost: "127.0.0.1",
+                    localHost: recovery == "tailnet" && recovered ? "100.64.0.9" : "127.0.0.1",
                     scheme: "ws",
-                    bindMode: "loopback",
+                    bindMode: recovery == "tailnet" && recovered ? "tailnet" : "loopback",
                     remoteTransport: .ssh,
                     directRemoteURL: nil,
                     remoteTLSFingerprint: policy == "retired-tls-policy" ? String(repeating: "a", count: 64) : nil,
@@ -257,6 +257,7 @@ struct GatewayCertificateRenewalTests {
                         target: "operator@gateway.example",
                         identity: "",
                         hostKeyPolicy: policy == "retired-ssh-policy" ? "openssh" : "strict",
+                        effectiveRemotePort: 18789,
                         configuredRemotePort: nil,
                         configuredRemoteURL: nil))
             }
@@ -264,7 +265,7 @@ struct GatewayCertificateRenewalTests {
                 config: (initialURL, "synthetic-token", nil),
                 routeAuthority: 1,
                 revision: 1,
-                sourceSelection: source("current")))
+                sourceSelection: source("current", false)))
             let recovered = LockIsolated(false)
             let actions = LockIsolated<[String]>([])
             let methods = LockIsolated<[String]>([])
@@ -277,7 +278,7 @@ struct GatewayCertificateRenewalTests {
                         nil),
                     routeAuthority: 2,
                     revision: 2,
-                    sourceSelection: source(selection)))
+                    sourceSelection: source(selection, true)))
             }
             let session = GatewayTestWebSocketSession(taskFactory: {
                 GatewayTestWebSocketTask(sendHook: { socket, message, _ in
@@ -293,7 +294,7 @@ struct GatewayCertificateRenewalTests {
                                 nil),
                             routeAuthority: 3,
                             revision: 3,
-                            sourceSelection: source("current")))
+                            sourceSelection: source("current", true)))
                     }
                     socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id)))
                 }, receiveHook: { socket, index in
@@ -310,7 +311,7 @@ struct GatewayCertificateRenewalTests {
                         config: (recoveredURL, "synthetic-token", nil),
                         routeAuthority: 3,
                         revision: 3,
-                        sourceSelection: source("retired-ssh-policy")))
+                        sourceSelection: source("retired-ssh-policy", true)))
                 }
             }
             let connection = GatewayConnection(
@@ -338,7 +339,7 @@ struct GatewayCertificateRenewalTests {
                         return endpoint.value
                     },
                     recoverRemoteTunnel: { capturedSource in
-                        let currentSource = source(selection)
+                        let currentSource = source(selection, true)
                         guard let capturedSource,
                               capturedSource.hasSameConnectionIdentity(as: currentSource)
                         else {

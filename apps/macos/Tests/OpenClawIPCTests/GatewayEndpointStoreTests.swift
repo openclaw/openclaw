@@ -183,6 +183,73 @@ struct GatewayEndpointStoreTests {
         }
     }
 
+    @MainActor
+    @Test(arguments: [false, true])
+    func `SSH source binds effective destination before recovery effects`(explicitRemotePort: Bool) async throws {
+        let configURL = URL(fileURLWithPath: TestIsolation.tempConfigPath())
+        defer { try? FileManager.default.removeItem(at: configURL) }
+        try await TestIsolation.withIsolatedState(env: [
+            "OPENCLAW_CONFIG_PATH": configURL.path,
+            "OPENCLAW_GATEWAY_PORT": nil,
+            "OPENCLAW_GATEWAY_TOKEN": nil,
+            "OPENCLAW_GATEWAY_PASSWORD": nil,
+        ], defaults: [connectionModeKey: "unconfigured", "gatewayPort": nil]) {
+            func config(port: Int) throws -> Data {
+                var remote: [String: Any] = [
+                    "transport": "ssh", "sshTarget": "operator@gateway.example", "token": "synthetic-token",
+                ]
+                if explicitRemotePort { remote["remotePort"] = 19989 }
+                return try JSONSerialization.data(withJSONObject: [
+                    "gateway": ["mode": "remote", "port": port, "remote": remote],
+                ])
+            }
+            try config(port: 19789).write(to: configURL)
+            let state = AppState(preview: true)
+            let originalSource = try await GatewayEndpointStore._testLiveSourceSnapshot(state: state)
+            #expect(originalSource.mode == .remote)
+            #expect(originalSource.sshRouteIdentity?.effectiveRemotePort == (explicitRemotePort ? 19989 : 19789))
+            let sourceGate = GatewayEndpointSourceGate(originalSource)
+            let running = LockIsolated<RemoteTunnelManager.Route?>(.init(localPort: 49218, generation: 7))
+            let effects = LockIsolated<[String]>([])
+            let store = self.makeStore(
+                sourceSnapshot: { await sourceGate.snapshot() },
+                remoteRouteIfRunning: { running.value },
+                ensureRemoteTunnel: {
+                    effects.withValue { $0.append("ensure") }
+                    let route = RemoteTunnelManager.Route(localPort: 49219, generation: 8)
+                    running.setValue(route)
+                    return route
+                },
+                stopRemoteTunnel: { admitted in
+                    guard await admitted() else { return }
+                    effects.withValue { $0.append("stop") }
+                })
+            let original = try await store.requireEndpoint()
+            try config(port: 19889).write(to: configURL)
+            let replacement = try await GatewayEndpointStore._testLiveSourceSnapshot(state: state)
+            #expect(replacement.sshRouteIdentity?.effectiveRemotePort == (explicitRemotePort ? 19989 : 19889))
+            #expect((originalSource.sshRouteIdentity == replacement.sshRouteIdentity) == explicitRemotePort)
+            await sourceGate.update(replacement)
+            running.setValue(nil)
+            if explicitRemotePort {
+                let sameSelection = try await store.requireEndpoint(ifSameSourceAs: originalSource)
+                #expect(sameSelection.routeAuthority == 8)
+            } else {
+                await #expect(throws: CancellationError.self) {
+                    try await store.requireEndpoint(ifSameSourceAs: originalSource)
+                }
+                await #expect(throws: CancellationError.self) {
+                    try await store.recoverRemoteControlTunnel(expectedSource: originalSource)
+                }
+                #expect(effects.value.isEmpty)
+                #expect(store.routeRevision == original.revision)
+                let fresh = try await store.requireEndpoint()
+                #expect(fresh.routeAuthority == 8)
+            }
+            #expect(effects.value == ["ensure"])
+        }
+    }
+
     private func makeLaunchAgentSnapshot(
         env: [String: String] = [:],
         token: String? = nil,
@@ -246,6 +313,7 @@ struct GatewayEndpointStoreTests {
                     target: "user@gateway.example",
                     identity: "",
                     hostKeyPolicy: sshHostKeyPolicy,
+                    effectiveRemotePort: 18789,
                     configuredRemotePort: nil,
                     configuredRemoteURL: nil)
                 : nil)

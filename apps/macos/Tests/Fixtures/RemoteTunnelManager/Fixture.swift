@@ -48,6 +48,32 @@ actor SourceAdmission {
     }
 }
 
+actor JoinerCompletionAdmission {
+    private var calls = 0
+    private let entered: AsyncStream<Void>.Continuation
+    private let release: AsyncStream<Void>
+    private let admitted: Bool
+
+    init(entered: AsyncStream<Void>.Continuation, release: AsyncStream<Void>, admitted: Bool) {
+        self.entered = entered
+        self.release = release
+        self.admitted = admitted
+    }
+
+    func permits() async -> Bool {
+        self.calls += 1
+        // The existing join path admits ensure, lookup, lookup result, and join before
+        // waiting for creation. Its fifth admission is completion, before publication.
+        if self.calls == 5 {
+            self.entered.yield(())
+            for await _ in self.release {
+                break
+            }
+        }
+        return self.calls < 5 || self.admitted
+    }
+}
+
 /// Stands in for the SSH process. Gateway tunnels and sandbox forwards are separate processes;
 /// `sandboxForwardPort`/`canAddSandboxForward` keep the fixture compiling against the earlier
 /// single-process manager so it can show that manager's failure.
@@ -130,6 +156,9 @@ enum RemoteTunnelManagerFixture {
         await self.sourceAdmissionCannotStopASuccessor()
         await self.refusedCompletedCreationSettlesItsProcess()
         await self.refusedCompletionPreservesAnAdmittedJoiner()
+        await self.refusedCreatorBeforeJoinerPublication(joinerCurrent: true)
+        await self.refusedCreatorBeforeJoinerPublication(joinerCurrent: false)
+        await self.refusedCreatorBeforeJoinerPublication(joinerCurrent: true, stopBeforePublication: true)
         if self.failures > 0 { exit(1) }
         print("PASS: RemoteTunnelManager headless reuse regressions")
     }
@@ -189,6 +218,58 @@ enum RemoteTunnelManagerFixture {
         creationEntered = nil
         creationRelease = nil
         await manager.shutdown()
+    }
+
+    private static func refusedCreatorBeforeJoinerPublication(
+        joinerCurrent: Bool, stopBeforePublication: Bool = false) async
+    {
+        self.reset()
+        let manager = RemoteTunnelManager()
+        let admission = SourceAdmission()
+        let entered = AsyncStream<Void>.makeStream()
+        let released = AsyncStream<Void>.makeStream()
+        let refusal = AsyncStream<Void>.makeStream()
+        let completionEntered = AsyncStream<Void>.makeStream()
+        let completionRelease = AsyncStream<Void>.makeStream()
+        let joinerAdmission = JoinerCompletionAdmission(
+            entered: completionEntered.continuation, release: completionRelease.stream, admitted: joinerCurrent)
+        creationEntered = entered.continuation
+        creationRelease = released.stream
+        let retired = Task {
+            try await manager.ensureControlTunnelRoute(ifCurrent: { await admission.permits() })
+        }
+        for await _ in entered.stream {
+            break
+        }
+        await admission.revoke(refusalRelease: refusal.stream)
+        let joined = Task {
+            try await manager.ensureControlTunnelRoute(ifCurrent: { await joinerAdmission.permits() })
+        }
+        released.continuation.yield(())
+        released.continuation.finish()
+        for await _ in completionEntered.stream {
+            break
+        }
+        refusal.continuation.yield(())
+        refusal.continuation.finish()
+        if case .success = await retired.result { self.expect(false, "retired creator received the joined route") }
+        if stopBeforePublication { await manager.stopAll() }
+        completionRelease.continuation.yield(())
+        completionRelease.continuation.finish()
+        let successor = try? await joined.value
+        let current = await manager.controlTunnelRouteIfRunning()
+        if joinerCurrent, !stopBeforePublication {
+            self.expect(successor != nil, "admitted joiner failed after creator refused before publication")
+            self.expect(current != nil && current == successor, "admitted joiner did not own the current route")
+            self.expect(controlTunnels.filter(\.isRunning).count == 1, "joiner did not leave exactly one owned process")
+        } else {
+            self.expect(successor == nil && current == nil, "refused or stopped joiner received a route")
+            self.expect(controlTunnels.allSatisfy { !$0.isRunning }, "refused or stopped joiner left a process running")
+        }
+        creationEntered = nil
+        creationRelease = nil
+        await manager.shutdown()
+        self.expect(controlTunnels.allSatisfy { !$0.isRunning }, "joiner cleanup left a process running")
     }
 
     private static func refusedCompletedCreationSettlesItsProcess() async {
