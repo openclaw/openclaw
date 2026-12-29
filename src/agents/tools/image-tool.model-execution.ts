@@ -33,12 +33,6 @@ import {
   runWithImageModelFallback,
 } from "../model-fallback-image.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
-import {
-  mergeProviderRequestHeaders,
-  normalizeBaseUrl,
-  resolveProviderRequestConfig,
-  sanitizeConfiguredProviderRequest,
-} from "../provider-request-config.js";
 import { resolveConfiguredImageModelRefs, type ImageModelConfig } from "./image-tool.helpers.js";
 import { applyAgentDefaultModelConfig } from "./model-config.helpers.js";
 
@@ -218,52 +212,13 @@ export async function runImagePrompt(params: {
             : {
                 resolveRequestEndpoint: () => {
                   assertCurrent();
-                  let endpointEntry = transportEntry;
-                  if (exact?.request?.auth?.mode === "header" && transportEntry !== exact) {
-                    const imageBaseUrl = normalizeBaseUrl(media?.image?.baseUrl);
-                    const baseUrl = normalizeBaseUrl(transportEntry?.baseUrl, imageBaseUrl);
-                    const inheritedAuth =
-                      transportEntry?.request?.auth ??
-                      (baseUrl === imageBaseUrl &&
-                      ![transportEntry?.headers, transportEntry?.request?.headers].some((headers) =>
-                        Object.keys(headers ?? {}).some(
-                          (name) => name.trim().toLowerCase() === "authorization",
-                        ),
-                      )
-                        ? media?.image?.request?.auth
-                        : undefined);
-                    const preserveBearer =
-                      baseUrl &&
-                      exact.request.auth.headerName.trim().toLowerCase() !== "authorization" &&
-                      ![exact.headers, exact.request.headers].some((headers) =>
-                        Object.keys(headers ?? {}).some(
-                          (name) => name.trim().toLowerCase() === "authorization",
-                        ),
-                      ) &&
-                      inheritedAuth?.mode === "authorization-bearer";
-                    const bearer = preserveBearer
-                      ? resolveProviderRequestConfig({
-                          provider,
-                          request: sanitizeConfiguredProviderRequest({
-                            auth: inheritedAuth,
-                          }),
-                        }).headers?.Authorization
-                      : undefined;
-                    endpointEntry = {
-                      ...transportEntry,
-                      request: {
-                        ...transportEntry?.request,
-                        headers: mergeProviderRequestHeaders(
-                          transportEntry?.request?.headers,
-                          bearer ? { Authorization: bearer } : undefined,
-                          exact.headers,
-                          exact.request.headers,
-                        ),
-                        auth: exact.request.auth,
-                      },
-                    };
-                  }
-                  return resolveImageRequestEndpoint(media?.image, endpointEntry);
+                  return resolveImageRequestEndpoint(
+                    media?.image,
+                    transportEntry,
+                    undefined,
+                    true,
+                    exact,
+                  );
                 },
               }),
           profile: selected?.entry.profile,

@@ -868,8 +868,11 @@ it.each([
       headers: {
         "Content-Type": "application/json",
         "x-chat-key": "chat-only",
-        "x-api-key": "provider-only",
-        Authorization: "Bearer chat-only",
+        "x-api-key": "vision-only",
+        "x-plain-image": "plain-image",
+        ...(authorization
+          ? { authorization: "Bearer vision-only" }
+          : { Authorization: "Bearer chat-only" }),
       },
     });
   } else {

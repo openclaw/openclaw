@@ -115,6 +115,7 @@ export async function resolveImageRequestEndpoint(
   entry: MediaUnderstandingModelConfig | undefined,
   resolveModelRequest?: ResolveImageModelRequest,
   allowHeaderAuth = true,
+  authOverlay?: MediaUnderstandingModelConfig,
 ) {
   const imageBaseUrl = normalizeBaseUrl(config?.baseUrl);
   const baseUrl = normalizeBaseUrl(entry?.baseUrl, imageBaseUrl);
@@ -122,53 +123,69 @@ export async function resolveImageRequestEndpoint(
     return undefined;
   }
   const image = baseUrl === imageBaseUrl ? config : undefined;
+  const overlay =
+    allowHeaderAuth && authOverlay !== entry && authOverlay?.request?.auth?.mode === "header"
+      ? authOverlay
+      : undefined;
+  const headerKey = (name: string) => (overlay ? name.trim() : name).toLowerCase();
   const overriddenHeaders = new Set<string>();
-  const resolveRequest = (
-    owner: MediaUnderstandingModelConfig | undefined,
-    inheritAuth: boolean,
-  ) => {
-    if (!owner?.request || !resolveModelRequest) {
-      return owner?.request;
-    }
-    const useBearer = inheritAuth && owner.request.auth?.mode === "authorization-bearer";
-    const useHeader = allowHeaderAuth && inheritAuth && owner.request.auth?.mode === "header";
-    if (useBearer) {
-      overriddenHeaders.add("authorization");
-    }
-    if (useHeader && owner.request.auth?.mode === "header") {
-      overriddenHeaders.add(owner.request.auth.headerName.trim().toLowerCase());
+  let inheritAuth = true;
+  const layers = [overlay, entry, image].map((owner) => {
+    const auth = owner?.request?.auth;
+    const authHeader =
+      allowHeaderAuth && auth?.mode === "header"
+        ? auth.headerName.trim().toLowerCase()
+        : "authorization";
+    const useAuth =
+      inheritAuth &&
+      !overriddenHeaders.has(authHeader) &&
+      (!overlay || owner === overlay || auth?.mode === "authorization-bearer");
+    const useBearer = useAuth && auth?.mode === "authorization-bearer";
+    const useHeader = allowHeaderAuth && useAuth && auth?.mode === "header";
+    if (useBearer || useHeader) {
+      overriddenHeaders.add(authHeader);
     }
     const headerNames = Object.keys(
-      mergeProviderRequestHeaders(owner.request.headers) ?? {},
-    ).filter((name) => !overriddenHeaders.has(name.toLowerCase()));
-    return resolveModelRequest(owner, headerNames, useBearer, useHeader);
-  };
-  const request = await resolveRequest(entry, true);
-  const modelHeaders = mergeProviderRequestHeaders(entry?.headers, request?.headers);
-  for (const name of Object.keys(modelHeaders ?? {})) {
-    overriddenHeaders.add(name.toLowerCase());
+      mergeProviderRequestHeaders(owner?.request?.headers) ?? {},
+    ).filter((name) => !overriddenHeaders.has(headerKey(name)));
+    for (const name of Object.keys(
+      mergeProviderRequestHeaders(owner?.headers, owner?.request?.headers) ?? {},
+    )) {
+      overriddenHeaders.add(headerKey(name));
+    }
+    if (owner !== overlay) {
+      inheritAuth &&= !auth;
+    }
+    return { owner, headerNames, useBearer, useHeader };
+  });
+  let selected: Record<string, SecretInput | null> | undefined;
+  let originBoundHeaderNames: string[] | undefined;
+  for (const { owner, headerNames, useBearer, useHeader } of layers) {
+    if (!owner) {
+      continue;
+    }
+    const request =
+      owner.request && resolveModelRequest
+        ? await resolveModelRequest(owner, headerNames, useBearer, useHeader)
+        : owner.request;
+    const auth = sanitizeConfiguredProviderRequest({
+      auth: useBearer || useHeader ? request?.auth : undefined,
+    })?.auth;
+    selected = mergeProviderRequestHeaders<SecretInput | null>(
+      owner.headers,
+      request?.headers,
+      auth
+        ? resolveProviderRequestConfig({
+            provider: entry?.provider ?? "",
+            request: { auth },
+          }).headers
+        : undefined,
+      selected,
+    );
+    if (auth?.mode === "header") {
+      originBoundHeaderNames = [auth.headerName];
+    }
   }
-  const imageAuthHeader =
-    allowHeaderAuth && image?.request?.auth?.mode === "header"
-      ? image.request.auth.headerName.trim().toLowerCase()
-      : "authorization";
-  const inheritAuth = !request?.auth && !overriddenHeaders.has(imageAuthHeader);
-  const imageRequest = await resolveRequest(image, inheritAuth);
-  const selectedAuth = inheritAuth ? imageRequest?.auth : request?.auth;
-  const auth = sanitizeConfiguredProviderRequest({
-    auth: selectedAuth?.mode === "header" && !allowHeaderAuth ? undefined : selectedAuth,
-  })?.auth;
-  const selected = mergeProviderRequestHeaders<SecretInput | null>(
-    image?.headers,
-    imageRequest?.headers,
-    modelHeaders,
-    auth
-      ? resolveProviderRequestConfig({
-          provider: entry?.provider ?? "",
-          request: { auth },
-        }).headers
-      : undefined,
-  );
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(selected ?? {})) {
     if (typeof value === "string") {
@@ -180,7 +197,7 @@ export async function resolveImageRequestEndpoint(
   return {
     baseUrl,
     headers,
-    ...(auth?.mode === "header" ? { originBoundHeaderNames: [auth.headerName] } : {}),
+    ...(originBoundHeaderNames ? { originBoundHeaderNames } : {}),
   };
 }
 
