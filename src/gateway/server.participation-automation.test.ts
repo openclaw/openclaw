@@ -126,7 +126,7 @@ it.each(["isolated", "current"] as const)(
         expect(tools, JSON.stringify({ state: (await read()).state, turns })).not.toEqual([]);
         const result = await withinTest(ran.promise, signal);
         expect(result.tools).toContain("read");
-        expect(result.tools).not.toContain("write");
+        expect(result.output).toMatch(/session creator denied this call/u);
         await expect(fs.stat(forbidden)).rejects.toMatchObject({ code: "ENOENT" });
         await expect
           .poll(async () => (await read()).state.lastRunStatus, { timeout: 30_000 })
