@@ -146,13 +146,18 @@ Set `channels.discord.activities` to let the `show_widget` tool post HTML widget
 - Grant least-privilege Discord permissions.
 - If slash commands look out of date, restart the gateway and re-check with `openclaw channels status --probe`.
 
-When upgrading from a version before July 2026, `discord/model-picker-preferences.json`
-and `discord/thread-bindings.json` are not imported. The Gateway starts without them.
+If you still run a version from before July 2026 and want to keep recent models and
+thread bindings, [upgrade through OpenClaw 2026.9.5](/install/updating#upgrading-very-old-versions)
+first and run `openclaw doctor --fix` there.
 
-- **If you don't need them:** move them out of the state folder before you run `openclaw doctor --fix`.
-- **To import them:** leave them in place and
-  [upgrade through OpenClaw 2026.9.5](/install/updating#upgrading-very-old-versions) before you
-  install the latest version. Run `openclaw doctor --fix` there, then move out any that are left.
+After you update to a current version, `openclaw doctor --fix` moves
+`discord/model-picker-preferences.json` and `discord/thread-bindings.json` into
+`discord/retired-before-july-2026/` in the state folder and keeps them there. The Gateway
+may already do this when it starts. Current versions don't read these files, so recent
+models and thread bindings saved by the old version aren't carried over. If OpenClaw
+can't move a file, for example because it's a symbolic link, it leaves the file in place
+and warns you. Move it out of the state folder yourself. To import the files after
+updating, restore a backup from before the update and upgrade through 2026.9.5.
 
 ## Related
 

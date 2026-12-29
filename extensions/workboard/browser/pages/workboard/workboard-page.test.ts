@@ -281,6 +281,27 @@ it.each(["New card", "Edit card"] as const)(
   },
 );
 
+it("distinguishes agents with the same name in the board scope picker", async () => {
+  const page = mountPage();
+  page.fixture.connection.connected = true;
+  page.fixture.notify();
+  page.agents([
+    { id: "main", name: "Riley" },
+    { id: "writer", identity: { name: "Riley" } },
+  ]);
+  await page.fixture.host.agents.refresh();
+  await afterWorkboardUpdate(() => {
+    const picker = page.container.querySelector<HTMLElement & ControlUiAgentPickerProps>(
+      ".workboard-agent-filter [data-test-agent-picker]",
+    );
+    expect(picker?.options.map(({ label }) => label)).toEqual([
+      "All agents",
+      "Riley (main)",
+      "Riley (writer)",
+    ]);
+  });
+});
+
 it("keeps scope writer recoverable after the roster shrinks to one agent", async () => {
   const scope = "writer";
   const page = mountPage();
