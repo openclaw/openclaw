@@ -1315,11 +1315,11 @@ export async function trimMirrorStaging(
     const candidates = slots
       .flatMap((key) => {
         try {
-          if (!/^[a-f0-9]{64}$/u.test(key)) {
+          if (signal?.aborted || performance.now() >= deadline || !/^[a-f0-9]{64}$/u.test(key)) {
             return [];
           }
           const current = mirrorSlot(syncRoot, key);
-          if (!signal?.aborted && performance.now() < deadline && deadMirror(current)) {
+          if (deadMirror(current)) {
             released += Number(releaseDeadMirrorSlot(syncRoot, key));
             return [];
           }
