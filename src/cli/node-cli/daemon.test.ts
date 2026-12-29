@@ -1206,7 +1206,16 @@ describe("runNodeDaemonInstall", () => {
     expect(installedPlan().environment?.OPENCLAW_PROXY_URL).toBe(current);
   });
 
-  it.each([
+  it.each<{
+    name: string;
+    platform?: NodeJS.Platform;
+    shell?: string;
+    fallback?: string;
+    installed?: string | null;
+    source?: "file";
+    expected: string | undefined;
+    expectedSource?: "file";
+  }>([
     { name: "keeps the installed system CA setting", expected: "1" },
     { name: "prefers a system CA setting from the shell", shell: "0", expected: "0" },
     {
