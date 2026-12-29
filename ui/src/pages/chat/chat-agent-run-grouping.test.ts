@@ -366,12 +366,34 @@ describe("coalesceAgentRunFrames", () => {
     const tool = group("tool", "old-tool", "run-1");
     const stream = streamRun("run-1", "send:steer", "reading:steered", 2);
     const items = coalesceAgentRunFrames([tool, stream]);
-    expect(items[0]).toBe(tool);
+    expect(requireFrame(items[0])).toMatchObject({ parts: [tool] });
     expect(requireFrame(items[1])).toMatchObject({
       boundaryId: "send:steer",
       outcome: { kind: "active" },
       parts: [stream],
     });
+  });
+
+  it("keeps a promptless run in one stable frame while paused and as history loads", () => {
+    const run = [
+      group("assistant", "first-note", "run-2", { stopReason: "toolUse" }),
+      group("tool", "first-step", "run-2"),
+      group("assistant", "second-note", "run-2", { stopReason: "toolUse" }),
+      group("tool", "second-step", "run-2"),
+    ];
+    const running = coalesceAgentRunFrames(run, { activeRunId: "run-2" });
+    const paused = coalesceAgentRunFrames(run);
+    const withOlderHistory = coalesceAgentRunFrames([
+      userBoundary(),
+      { kind: "notice", key: "notice:resumed", text: "Resumed", timestamp: 1 },
+      group("assistant", "older-answer", "run-1"),
+      ...run,
+    ]);
+
+    expect(paused).toHaveLength(1);
+    expect(requireFrame(paused[0]).parts).toEqual(run);
+    expect(requireFrame(paused[0]).key).toBe(requireFrame(running[0]).key);
+    expect(requireFrame(withOlderHistory.at(-1)).key).toBe(requireFrame(paused[0]).key);
   });
 
   it("leaves active search projections uncomposed", () => {

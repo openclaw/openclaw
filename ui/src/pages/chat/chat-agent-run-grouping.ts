@@ -350,6 +350,8 @@ export function coalesceAgentRunFrames(
       chatItemGroups(item).some(groupEndsRunInFailure);
     if (runId && runId !== candidateRunId) {
       flush();
+      boundaryId = candidateBoundaryId;
+      segmentId = undefined;
     }
     runId = candidateRunId;
     addPart(item);
