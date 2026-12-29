@@ -407,12 +407,10 @@ export function finalizeCronRunsInWorker(
                 const scheduled =
                   previous.request_run_id === null
                     ? previous
-                    : job.state.forcePreservedNextRunAtMs === checkAt
-                      ? executeSqliteQueryTakeFirstSync(
-                          db,
-                          priorRuns.where("request_run_id", "is", null),
-                        )
-                      : undefined;
+                    : executeSqliteQueryTakeFirstSync(
+                        db,
+                        priorRuns.where("request_run_id", "is", null),
+                      );
                 if (
                   scheduled?.status === "error" &&
                   scheduled.config_revision === receipt.configRevision &&
