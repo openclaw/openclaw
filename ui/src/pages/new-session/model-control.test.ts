@@ -1481,3 +1481,26 @@ it.each([
   expect(control.thinkingLevel).toBe("low");
   expect(stored).toMatchObject({ model, thinkingLevel: level });
 });
+
+it("saves Effort after a complete catalog dropped the remembered model", async () => {
+  const state = contextWith([{ provider: "example", id: "default", name: "Default" }]);
+  state.context.config.current.newSessionModelDefaults = "last-used";
+  const models = [{ provider: "example", id: "default", name: "Default", reasoning: true }];
+  state.request.mockResolvedValueOnce({ models });
+  state.request.mockResolvedValue({ models, pendingProviders: ["other"] });
+  const stored: Record<string, unknown> = { model: "remembered/model", thinkingLevel: "high" };
+  const control = managed.make(
+    () => undefined,
+    (patch) => Object.assign(stored, patch),
+  );
+  const agent = { id: "main", model: { primary: "example/default" } };
+  control.load(state.context, "main", true, { agent, preference: { ...stored } });
+  await waitForFast(() => expect(stored.model).toBe(""));
+  state.emitCatalogChanged();
+  await waitForFast(() => expect(state.request).toHaveBeenCalledTimes(2));
+  await control.metadataRead;
+  (control as unknown as { selectThinkingLevel: (value: string) => void }).selectThinkingLevel(
+    "low",
+  );
+  expect(stored).toMatchObject({ model: "", thinkingLevel: "low" });
+});
