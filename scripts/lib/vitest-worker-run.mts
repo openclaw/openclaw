@@ -118,7 +118,10 @@ export function createVitestWorkerRun(
           ...(preset === "full" ? [] : [`--preset=${preset}`]),
         ],
         cwd: root,
-        env: createVitestChildEnv(env),
+        env:
+          compilerExecPath === process.execPath && !process.versions.bun
+            ? createVitestChildEnv(env)
+            : env,
         shell: false,
         stdio: ["inherit", "inherit", "inherit", "ipc"],
         onReady: (compiler) => compiler.on("message", observeVitestWork(preparationAdvanced)),
