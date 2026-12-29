@@ -90,6 +90,10 @@ function isRepeatable(repeatable: ToolRepeatable | undefined, args: unknown): bo
   return typeof action === "string" && repeatable?.actions.includes(action) === true;
 }
 
+function exactRepeatKey(call: AgentToolCall): string {
+  return `${call.name}\0${stableStringify(call.arguments ?? {})}`;
+}
+
 export function mayBlockPendingToolCalls(
   config: Pick<AgentLoopConfig, "toolRepeatState" | "beforeToolCall" | "resolveDeferredTool">,
   tools: AgentContext["tools"],
@@ -105,6 +109,8 @@ export function mayBlockPendingToolCalls(
     return false;
   }
   const preview = { ...state };
+  let deferredName: string | undefined;
+  let deferredCount = 0;
   for (let index = start; index < content.length; index++) {
     const block = content[index];
     if (block?.type !== "toolCall") {
@@ -112,8 +118,28 @@ export function mayBlockPendingToolCalls(
     }
     const tool = tools?.find((candidate) => candidate.name === block.name);
     if (!tool && config.resolveDeferredTool) {
-      return true;
+      const exact = exactRepeatKey(block);
+      const unresolved = block.name + "\0unknown";
+      const projected = block.name + "\0projected:";
+      if (deferredName !== block.name) {
+        deferredName = block.name;
+        deferredCount =
+          preview.key === unresolved || preview.key?.startsWith(projected) ? preview.count : 0;
+        for (const key of state.recovery?.blocked.keys() ?? []) {
+          if (key === unresolved || key.startsWith(projected)) {
+            return true;
+          }
+        }
+      }
+      if (++deferredCount >= TOOL_REPEAT_STOP_AT) {
+        return true;
+      }
+      if (observeRepeatKeys(preview, block, exact, exact)?.kind === "stop") {
+        return true;
+      }
+      continue;
     }
+    deferredName = undefined;
     if (
       observeToolRepeat(preview, block, tool, !hasEffectiveBeforeToolCall(config.beforeToolCall))
         ?.kind === "stop"
@@ -134,9 +160,7 @@ export function observeToolRepeat(
     resetStreak(state);
     return undefined;
   }
-  const key = tool
-    ? `${toolCall.name}\0${stableStringify(toolCall.arguments ?? {})}`
-    : `${toolCall.name}\0unknown`;
+  const key = tool ? exactRepeatKey(toolCall) : `${toolCall.name}\0unknown`;
   const projected =
     tool && allowArgumentProjection
       ? getInternalToolRepeatArguments(tool)?.(toolCall.arguments)
@@ -145,6 +169,15 @@ export function observeToolRepeat(
     projected !== undefined && projected !== toolCall.arguments
       ? `${toolCall.name}\0projected:${stableStringify(projected)}`
       : key;
+  return observeRepeatKeys(state, toolCall, key, comparisonKey);
+}
+
+function observeRepeatKeys(
+  state: ToolRepeatState,
+  toolCall: AgentToolCall,
+  key: string,
+  comparisonKey: string,
+): ToolRepeatVerdict | undefined {
   // Exact repeats count across eligibility changes. Only consecutive eligible calls
   // count toward a projected stop: never seed a new projection with the exact streak.
   state.exactCount = state.exactKey === key ? state.exactCount + 1 : 1;

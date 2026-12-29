@@ -20,6 +20,7 @@ import {
   TOOL_REPEAT_NOTE_AT,
   TOOL_REPEAT_STOP_AT,
   createToolRepeatState,
+  mayBlockPendingToolCalls,
   observeToolRepeat,
   type ToolRepeatVerdict,
 } from "./tool-repeat-guard.js";
@@ -135,6 +136,18 @@ describe("observeToolRepeat", () => {
       kind: "note",
       count: TOOL_REPEAT_NOTE_AT,
     });
+  });
+
+  it("holds two unresolved calls after eighteen without spending the live streak", () => {
+    const state = createToolRepeatState();
+    for (let i = 0; i < 18; i++) {
+      observeToolRepeat(state, call("ghost", { n: i }), undefined);
+    }
+    const args = { toolRepeatState: state, resolveDeferredTool: () => undefined };
+    const calls = [call("ghost", { n: 18 }, "one"), call("ghost", { n: 19 }, "two")];
+    expect(mayBlockPendingToolCalls(args, [], calls, 0)).toBe(true);
+    expect(mayBlockPendingToolCalls(args, [], calls, 1)).toBe(false);
+    expect(state.count).toBe(18);
   });
 
   it("keys an unknown tool by name, so churned arguments still repeat", () => {

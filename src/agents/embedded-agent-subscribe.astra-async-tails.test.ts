@@ -278,12 +278,14 @@ it.each(
 const deliveryPaths = [
   { mode: "sync", asyncCall: false, deferred: false },
   { mode: "async", asyncCall: true, deferred: false },
-  { mode: "deferred", asyncCall: true, deferred: true },
+  { mode: "deferred-async", asyncCall: true, deferred: true },
+  { mode: "deferred-sync", asyncCall: false, deferred: true },
 ] as const;
 const deliveryCases = [
   { path: "ordinary", attempts: 0, stop: false },
   { path: "ordinary", attempts: 1, stop: false },
   { path: "fresh", attempts: 1, stop: false },
+  { path: "independent", attempts: 1, stop: false },
   { path: "denied", attempts: 1, stop: false },
   { path: "denied", attempts: 1, stop: true },
 ] as const;
@@ -346,11 +348,12 @@ it.each(
       },
     };
     const targetRequest = ordinary ? 1 : denied ? 2 : 3;
+    const tools = [read, { ...read, name: "inspect" }];
     let count = 0;
-    const { agent } = captureAgent(deferred ? [] : [read], {
+    const { agent } = captureAgent(deferred ? [] : tools, {
       initialState: { model },
       resolveDeferredTool: deferred
-        ? ({ toolCall }) => (toolCall.name === "read" ? read : undefined)
+        ? ({ toolCall }) => tools.find((tool) => tool.name === toolCall.name)
         : undefined,
       afterToolOutcome: async ({ executionStarted }) => {
         if (denied && !executionStarted) {
@@ -366,15 +369,18 @@ it.each(
             Array.from({ length: 19 }, (_, i) => syncLookup(i)),
           );
         }
-        if (path === "fresh" && count === 2) {
+        if (targetRequest === 3 && count === 2) {
           return responsesStream("resp_denied", [syncLookup(19)]);
         }
         if (count !== targetRequest) {
           throw new Error("Unexpected extra request");
         }
         const call = { ...syncLookup(ordinary ? 0 : denied ? 19 : 20), async: asyncCall };
-        if (path === "fresh") {
+        if (targetRequest === 3) {
           call.arguments = JSON.stringify({ path: "fresh.txt" });
+        }
+        if (path === "independent") {
+          call.name = "inspect";
         }
         return responsesStream(
           "resp_answer",
@@ -429,7 +435,7 @@ it.each(
     expect(count).toBe(targetRequest);
     expect(reads).toEqual([
       ...Array<string>(ordinary ? 1 : 19).fill("counter.txt"),
-      ...(path === "fresh" ? ["fresh.txt"] : []),
+      ...(targetRequest === 3 ? ["fresh.txt"] : []),
     ]);
     if (ordinary) {
       expect(live).toContain("Checking.");
