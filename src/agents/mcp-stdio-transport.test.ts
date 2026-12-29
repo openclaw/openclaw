@@ -15,6 +15,7 @@ import {
   disposeMcpClient,
   ensureMcpSessionConnected,
 } from "./mcp-client-lifecycle.js";
+import { redactMcpDiagnosticError } from "./mcp-error.js";
 import { OpenClawStdioClientTransport } from "./mcp-stdio-transport.js";
 import {
   createStdioProcessFixture,
@@ -59,6 +60,10 @@ async function startedFixture(params: Partial<TransportParams> = {}) {
   return fixture;
 }
 
+function launchHint(transport: OpenClawStdioClientTransport, error: Error) {
+  return transport.launchFailureHint(error, redactMcpDiagnosticError(error));
+}
+
 function readRequest(stdin: PassThrough) {
   return JSONRPCRequestSchema.parse(JSON.parse(stdin.read().toString("utf8")));
 }
@@ -101,22 +106,25 @@ describe("OpenClawStdioClientTransport", () => {
       });
       spawnMock.mockRejectedValueOnce(error);
       await expect(transport.start()).rejects.toBe(error);
-      const hint = transport.launchFailureHint(error);
+      const hint = launchHint(transport, error);
       expect(hint).toContain('"launcher"');
       expect(hint).toContain(code);
       expect(hint).toContain("working directory");
       expect(hint).not.toContain("private");
-      expect(transport.launchFailureHint(new Error("handshake failed"))).toBeUndefined();
+      expect(launchHint(transport, new Error("handshake failed"))).toBeUndefined();
     },
   );
 
-  it("leaves out a launcher name covered by a whole-value diagnostic pattern", () => {
-    const command = "example-private-tool";
-    vi.spyOn(loggingConfig, "readLoggingConfig").mockReturnValue({
-      redactPatterns: ["^example-private-tool$"],
-    });
-    const hint = createTransport({ command }).launchFailureHint(
-      Object.assign(new Error("unavailable"), {
+  it.each([
+    { label: "basename", pattern: "^example-private-tool$" },
+    { label: "full command", pattern: "^private-directory.example-private-tool$" },
+    { label: "spawn diagnostic", pattern: "spawn private-directory.example-private-tool" },
+  ])("omits the launcher when the $label is redacted", ({ pattern }) => {
+    const command = path.join("private-directory", "example-private-tool");
+    vi.spyOn(loggingConfig, "readLoggingConfig").mockReturnValue({ redactPatterns: [pattern] });
+    const hint = launchHint(
+      createTransport({ command }),
+      Object.assign(new Error(`spawn ${command} EACCES`), {
         path: command,
         syscall: "spawn",
         code: "EACCES",
@@ -132,7 +140,7 @@ describe("OpenClawStdioClientTransport", () => {
     const transport = createTransport({ prepareDataDir: "/owned-plugin-data" });
     await expect(transport.start()).rejects.toThrow("unable to prepare PLUGIN_DATA");
     expect(spawnMock).not.toHaveBeenCalled();
-    expect(transport.launchFailureHint(error)).toBeUndefined();
+    expect(launchHint(transport, error)).toBeUndefined();
   });
 
   it.each(["startup", "reply", "close"] as const)(
@@ -150,15 +158,19 @@ describe("OpenClawStdioClientTransport", () => {
       fixture.root.resolve({ code: 127, signal: null });
       fixture.extinction.resolve();
       await fixture.child.wait();
-      const hint = transport.launchFailureHint(failed);
+      const hint = launchHint(transport, failed);
       if (mode === "startup") {
-        expect(hint).toContain("exited with code 127");
+        expect(hint).toContain('Stdio launcher "example" exited with code 127');
+        vi.spyOn(loggingConfig, "readLoggingConfig").mockReturnValue({
+          redactPatterns: ["discovery closed"],
+        });
+        expect(launchHint(transport, failed)).toContain("Stdio launcher exited with code 127");
         expect(hint).not.toContain("not found");
         expect(probe.canRestartLegacy(failed)).toBe(true);
       } else {
         expect(hint).toBeUndefined();
       }
-      expect(transport.launchFailureHint(new Error("unrelated"))).toBeUndefined();
+      expect(launchHint(transport, new Error("unrelated"))).toBeUndefined();
       probe.detach();
       await transport.close();
     },

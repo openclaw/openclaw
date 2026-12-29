@@ -44,9 +44,10 @@ function bundleMcpRuntimeDiagnosticFinding(diagnostic: McpToolCatalogDiagnostic)
     message: `Configured MCP server "${diagnostic.serverName}" could not expose runtime tools for schema validation.`,
     path: `mcp.servers.${diagnostic.serverName}`,
     requirement: diagnostic.message,
-    fixHint:
-      diagnostic.promptMessage ??
-      "Fix or disable the offending MCP server, then rerun doctor before relying on assistant tool startup.",
+    fixHint: diagnostic.launchHint
+      ? `${diagnostic.launchHint} After repairs, rerun openclaw doctor.`
+      : (diagnostic.promptMessage ??
+        "Fix or disable the offending MCP server, then rerun doctor before relying on assistant tool startup."),
   };
 }
 

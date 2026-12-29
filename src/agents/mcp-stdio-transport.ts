@@ -11,6 +11,7 @@ import {
   type JSONRPCMessage,
 } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment } from "@modelcontextprotocol/client/stdio";
+import { formatErrorMessage as formatUnredactedErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { captureMcpTrace } from "../infra/diagnostic-trace-propagation.js";
 import { isErrno } from "../infra/errno.js";
 import { materializeErrorStack, throwCollectedErrors } from "../infra/error-graph-internal.js";
@@ -218,7 +219,7 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
     }
   }
 
-  launchFailureHint(error: unknown): string | undefined {
+  launchFailureHint(error: unknown, diagnostic: string): string | undefined {
     if (this.docker) {
       return undefined;
     }
@@ -243,8 +244,12 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
       return undefined;
     }
     const name = path.basename(command);
+    // A rule may mask the executable only in the original spawn error or its full path.
     const label =
-      /^[a-zA-Z0-9_.+-]{1,80}$/.test(name) && redactToolPayloadText(name) === name
+      /^[a-zA-Z0-9_.+-]{1,80}$/.test(name) &&
+      diagnostic === formatUnredactedErrorMessage(error) &&
+      redactToolPayloadText(command) === command &&
+      (name === command || redactToolPayloadText(name) === name)
         ? ` "${name}"`
         : "";
     return `Stdio launcher${label} ${reason}. Check that the program is installed and executable, then verify the working directory and PATH in the Gateway environment.`;

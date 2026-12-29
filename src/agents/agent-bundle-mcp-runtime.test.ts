@@ -986,15 +986,16 @@ describe("session MCP runtime", () => {
     expect(diagnostic.promptMessage).not.toContain(workspaceDir);
   });
 
-  it.each(["pattern", "registered"])(
+  it.each(["pattern", "registered", "spawn context"])(
     "redacts a %s launcher name on failure and cooldown",
     async (mode) => {
       const workspaceDir = tempDirTracker.make("launcher-advice");
       const command = `example-private-launcher-${randomUUID()}`;
-      if (mode === "pattern") {
+      if (mode !== "registered") {
+        const pattern = mode === "spawn context" ? `spawn ${command}` : command;
         const config = vi
           .spyOn(loggingConfig, "readLoggingConfig")
-          .mockReturnValue({ redactPatterns: [command] });
+          .mockReturnValue({ redactPatterns: [pattern] });
         onTestFinished(() => config.mockRestore());
       } else {
         const snapshot = captureSecretRedactionRegistrySnapshot();
@@ -1020,6 +1021,8 @@ describe("session MCP runtime", () => {
           expect(text).toContain("working directory");
           expect(text).toContain("reload MCP");
         }
+        expect(failure.launchHint).toContain("Stdio launcher could not start (ENOENT)");
+        expect(failure.launchHint).not.toContain(command);
       }
       expect(connect).toHaveBeenCalledTimes(1);
     },
@@ -1044,6 +1047,8 @@ describe("session MCP runtime", () => {
       for (const failure of [diagnostic, cooldown]) {
         const deadline = expectDefined(failure.message.match(/retry after \S+Z/)?.[0], "retry");
         expect(failure.message).toContain(command);
+        expect(failure.launchHint).toContain(command);
+        expect(failure.launchHint).not.toContain("retry after");
         expect(failure.promptMessage).toContain(command);
         expect(failure.promptMessage).toContain("PATH");
         expect(failure.promptMessage).not.toContain("private-argument");

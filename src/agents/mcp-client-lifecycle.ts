@@ -106,9 +106,13 @@ export async function connectMcpClient(params: {
   }
 }
 
-export function getMcpStdioLaunchHint(transport: Transport, error: unknown): string | undefined {
+export function getMcpStdioLaunchHint(
+  transport: Transport,
+  error: unknown,
+  diagnostic: string,
+): string | undefined {
   return transport instanceof OpenClawStdioClientTransport
-    ? transport.launchFailureHint(error)
+    ? transport.launchFailureHint(error, diagnostic)
     : undefined;
 }
 

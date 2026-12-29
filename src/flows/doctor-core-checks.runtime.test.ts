@@ -161,7 +161,7 @@ function mcpServers(servers: NonNullable<OpenClawConfig["mcp"]>["servers"]) {
   return { mcp: { servers } };
 }
 
-function mockBundleDiagnostic(serverName = "fuzzplugin", promptMessage?: string) {
+function mockBundleDiagnostic(serverName = "fuzzplugin", launchHint?: string) {
   mocks.mcpRuntime.mockReturnValueOnce({
     tools: [],
     diagnostics: [
@@ -170,7 +170,9 @@ function mockBundleDiagnostic(serverName = "fuzzplugin", promptMessage?: string)
         safeServerName: serverName,
         launchSummary: "node fuzzplugin-mcp.mjs",
         message: invalidMcpSchema,
-        promptMessage,
+        launchHint,
+        promptMessage:
+          launchHint && `You can retry after a delay or reload MCP after repairs. ${launchHint}`,
       },
     ],
     dispose: mocks.disposeMcp,
@@ -405,18 +407,21 @@ describe("doctor runtime tool schema checks", () => {
     expect(mocks.disposeMcp).toHaveBeenCalledTimes(1);
   });
 
-  it("shows launcher advice in the plain summary without exposing the raw diagnostic", async () => {
+  it("shows launcher advice and a Doctor rerun without the live retry deadline", async () => {
     const hint = 'Stdio launcher "example" could not start (ENOENT). Check PATH.';
+    const fixHint = `${hint} After repairs, rerun openclaw doctor.`;
     mockBundleDiagnostic("fuzzplugin", hint);
     const findings = await inspectSchemas(mcpConfig());
-    expectSchemaError(findings, { requirement: invalidMcpSchema, fixHint: hint });
+    expectSchemaError(findings, { requirement: invalidMcpSchema, fixHint });
     const log = vi.fn();
     showDoctorHealthSummary({
       runtime: { log, error: log, exit() {} },
       healthFindings: [...findings],
     });
-    expect(log).toHaveBeenCalledWith(`  Next step: ${hint}`);
+    expect(log).toHaveBeenCalledWith(`  Next step: ${fixHint}`);
     const output = log.mock.calls.flat().join("\n");
+    expect(output).not.toContain("retry after");
+    expect(output).not.toContain("reload MCP");
     expect(output).not.toContain(invalidMcpSchema);
     expect(output).not.toContain("fuzzplugin-mcp.mjs");
   });

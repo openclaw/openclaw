@@ -15,7 +15,7 @@ import {
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
 import { McpOAuthDiagnosticError } from "./mcp-oauth-identity.js";
 
-type LaunchHint = (error: unknown) => string | undefined;
+type LaunchHint = (error: unknown, diagnostic: string) => string | undefined;
 type RateLimitKeys = { catalog: string; initialize: string };
 
 type StartupState = {
@@ -73,6 +73,7 @@ export class McpStartupBackoffError extends Error {
   readonly retryAfterMs: number;
   readonly authorizationRequired: boolean;
   readonly promptMessage?: string;
+  readonly launchHint?: string;
 
   constructor(
     state: StartupState,
@@ -96,6 +97,7 @@ export class McpStartupBackoffError extends Error {
     );
     this.retryAfterMs = retryAfterMs;
     this.authorizationRequired = state.authorization !== undefined;
+    this.launchHint = state.launchHint;
     this.promptMessage =
       state.promptMessage ??
       (state.launchHint
@@ -234,9 +236,9 @@ async function connectWithMcpStartupBackoff(
     }
     state.delayMs = Math.min(state.delayMs * 2, 600_000);
     state.retryAfterMs = monotonicDeadlineAfter(state.delayMs);
-    const hint = launchHint?.(error);
-    state.launchHint = hint ? redactMcpDiagnosticError(hint) : undefined;
     const message = redactMcpDiagnosticError(error);
+    const hint = launchHint?.(error, message);
+    state.launchHint = hint ? redactMcpDiagnosticError(hint) : undefined;
     state.message = state.launchHint ? `${message}. ${state.launchHint}` : message;
     const oauthError = collectErrorGraphCandidates(error, readErrorCauses).find(
       (candidate) => candidate instanceof McpOAuthDiagnosticError,

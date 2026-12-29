@@ -569,8 +569,8 @@ function createServerMcpRuntime(
                 await connect(session);
               }
             };
-            await startup.connect(handshake, (error) =>
-              getMcpStdioLaunchHint(session!.transport, error),
+            await startup.connect(handshake, (error, diagnostic) =>
+              getMcpStdioLaunchHint(session!.transport, error, diagnostic),
             );
           } finally {
             probe?.detach();
