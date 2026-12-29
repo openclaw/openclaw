@@ -406,6 +406,7 @@ export function copyAssistantEventTimes(
       const arrivals = queuedToolArrivals.get(queued);
       assistantEventTimes.set(target, {
         ...times,
+        toolPreview: arrivals?.[0]?.timing.toolPreview ?? times.toolPreview,
         last: last?.last ?? times.last,
         lastOrder: last?.lastOrder ?? last?.order ?? times.lastOrder,
         toolArrivals: arrivals && arrivals.length > 1 ? arrivals : times.toolArrivals,
@@ -618,7 +619,9 @@ export class AssistantMessageEventStream
       (event.type === "toolcall_start" ||
         event.type === "toolcall_delta" ||
         event.type === "toolcall_end") &&
-      (observedToolStreams.has(this) || toolInterest?.getStore())
+      (observedToolStreams.has(this) ||
+        toolInterest?.getStore() ||
+        (typeof timing === "object" && "toolAcceptance" in timing))
     ) {
       const observed = assistantEventTimes.get(event);
       if (observed && observed.toolPreview === undefined) {

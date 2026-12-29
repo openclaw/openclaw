@@ -4666,13 +4666,20 @@ it.each([
   "implicit 257",
   "accepted whitespace",
   "prebuffered",
+  "prebuffered mutable",
+  "prebuffered singleton",
+  "prebuffered merged",
+  "prebuffered implicit",
   "trim each",
 ])("queued tool repair arguments: %s", async (mode) => {
   const whitespace = mode === "whitespace";
-  const prebuffered = mode === "prebuffered";
+  const prebuffered = mode.startsWith("prebuffered");
+  const mutable = mode === "prebuffered mutable";
+  const projected = prebuffered && !mutable && mode !== "prebuffered";
   const trim = mode === "trim each";
   const blank = mode === "accepted whitespace";
-  const split = mode === "identity" || mode === "decision" || prebuffered || trim || blank;
+  const split =
+    mode === "identity" || mode === "decision" || (prebuffered && !projected) || trim || blank;
   const many = mode.endsWith("257");
   const disabled = mode === "unobserved 257";
   if (disabled) {
@@ -4688,7 +4695,7 @@ it.each([
         await gate.promise;
       }
       const observation = providerRequestObservation.get(options);
-      if (observation && split) {
+      if (observation && (split || projected)) {
         observation.admittedToolAt = () => tool;
       }
       return source;
@@ -4723,7 +4730,17 @@ it.each([
   clock.mockReturnValue(start + 20);
   source.push({ type: "text_delta", contentIndex: 0, delta: marker });
   clock.mockReturnValue(start + 40);
-  if (split) {
+  const before = { ...tool, id: "before" };
+  const original = makeAssistantMessageFixture({
+    content: [{ type: "text", text: marker }, before],
+  });
+  if (mutable) {
+    source.push(
+      { type: "toolcall_delta", contentIndex: 1, partial: original, delta: '{"path":' },
+      { toolAcceptance: { confirmed: true } },
+    );
+    original.content[1] = tool;
+  } else if (split) {
     source.push(
       {
         type: "toolcall_delta",
@@ -4770,13 +4787,24 @@ it.each([
   }
   clock.mockReturnValue(start + 60);
   const raw = JSON.stringify(tool.arguments);
-  const fragments = many ? Array.from(raw) : [trim ? 're"}' : split ? '"here"}' : raw];
+  const fragments =
+    mode === "prebuffered merged"
+      ? ['{"path":', '"here"}']
+      : many
+        ? Array.from(raw)
+        : [trim ? 're"}' : split ? '"here"}' : raw];
   if (many) {
     expect(fragments).toHaveLength(257);
   }
-  const timing = split || (many && mode !== "implicit 257") ? acceptedTiming : undefined;
+  const timing =
+    split || (many && mode !== "implicit 257") || (projected && mode !== "prebuffered implicit")
+      ? acceptedTiming
+      : undefined;
   for (const delta of fragments) {
-    source.push({ type: "toolcall_delta", contentIndex: 1, partial: message, delta }, timing);
+    source.push(
+      { type: "toolcall_delta", contentIndex: 1, partial: projected ? original : message, delta },
+      timing,
+    );
   }
   clock.mockReturnValue(start + 100);
   source.push({ type: "done", reason: "toolUse", message });
@@ -4795,7 +4823,11 @@ it.each([
   }
   expect((await stream.result()).content).toEqual([tool]);
   expect(await exportedTiming(disabled)).toEqual(
-    disabled ? undefined : { first: 60, bound: undefined, generation: 40 },
+    disabled
+      ? undefined
+      : projected
+        ? { first: undefined, bound: 100, generation: undefined }
+        : { first: 60, bound: undefined, generation: 40 },
   );
 });
 
