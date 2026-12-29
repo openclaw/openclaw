@@ -211,9 +211,18 @@ async function withOwners(
 }
 
 it.each([
-  { name: "a script", definition: { payload: script } },
-  { name: "a command with a condition", definition: { payload: command, trigger: condition } },
-])("$name waits for the new owner before a manual run", async ({ definition }) => {
+  {
+    name: "a script",
+    definition: { payload: script },
+    nextStep: "The new owner can open it on the Automations page and turn it on.",
+  },
+  {
+    name: "a command with a condition",
+    definition: { payload: command, trigger: condition },
+    nextStep:
+      "An administrator who is not its owner can choose themselves as Owner under Edit > Advanced on the Automations page, then turn it on.",
+  },
+])("$name waits for the new owner before a manual run", async ({ definition, nextStep }) => {
   await withOwners(async ({ add, update, runNow, readJob, nextOwner, probe }) => {
     const id = await add(definition);
     await update("first", id, { enabled: false });
@@ -223,7 +232,7 @@ it.each([
     for (const person of ["first", "next"] as const) {
       const outcome = await runNow(person, id);
       expect(probe).not.toHaveBeenCalled();
-      expect(outcome).toMatch(/new owner .* turn it on/);
+      expect(outcome).toContain(nextStep);
     }
 
     await update("next", id, { enabled: true });

@@ -28,8 +28,8 @@ import {
 } from "../../state/agent-database-preparation-context.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronCreatorActor } from "../creator-actor.js";
-import { cronExecutionActor } from "../human-owner.js";
 import { checksCronOwnerAtStart } from "../execution-context.js";
+import { cronExecutionActor } from "../human-owner.js";
 import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
