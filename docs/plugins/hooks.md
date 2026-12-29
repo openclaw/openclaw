@@ -179,8 +179,8 @@ include `contextStartTimestamp` in milliseconds since the Unix epoch. It marks
 the start of the original prompt context, including any leading compaction summary.
 
 On a Gateway reset, `before_reset` keeps transcript positions and can include
-a placeholder for an oversized message. On a command reset, a message larger
-than the 8 MiB fallback page can be skipped, even if it’s the newest one.
+a placeholder for an oversized message. On a command reset, OpenClaw keeps
+the newest message even if it exceeds the 8 MiB fallback page size.
 
 To read older messages, check `ctx.history?.available` while your handler runs.
 The reader needs conversation access and a stored chat. Incognito sessions,

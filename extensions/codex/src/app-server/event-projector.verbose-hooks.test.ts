@@ -1,3 +1,4 @@
+import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as compactionActivity from "./context-compaction-activity.js";
 import { createNativeCommandItem } from "./event-projector-command.test-support.js";
@@ -101,6 +102,33 @@ describe("CodexAppServerEventProjector verbose output and hook projection", () =
     ]);
     expect(result.assistantTexts).toEqual(["final answer"]);
     expect(JSON.stringify(result.messagesSnapshot)).not.toContain("Codex plan:");
+  });
+
+  it("keeps the active context for compaction hooks on a large session file", async () => {
+    const params = await createParams();
+    const manager = openFileBackedSessionManagerForTest(params.sessionFile);
+    await manager.appendMessageAsync({
+      role: "user",
+      content: "x".repeat(16 * 1024 * 1024),
+      timestamp: 1,
+    });
+    const kept = await manager.appendMessageAsync({ role: "user", content: "keep", timestamp: 2 });
+    if (!kept) {
+      throw new Error("Missing session entry for compaction");
+    }
+    await manager.appendCompactionAsync("summary", kept, 1000);
+    const before = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_compaction", handler: before, conversationAccessAllowed: true },
+      ]),
+    );
+    const projector = await createProjector(params);
+    await fixture.start(projector, { type: "contextCompaction", id: "compact-1" });
+    expect(before.mock.calls[0]?.[0]).toMatchObject({
+      messageCount: 2,
+      messages: [{ role: "compactionSummary" }, { role: "user", content: "keep" }],
+    });
   });
 
   it("projects repeated Codex compaction completion once", async () => {

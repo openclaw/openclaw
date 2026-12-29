@@ -21,7 +21,6 @@ import {
 } from "./session-history-read.js";
 
 export type CodexMirroredSessionHistoryTarget = {
-  forCompactionHook?: boolean;
   agentId?: string;
   sessionFile: string;
   sessionId: string;
@@ -116,14 +115,7 @@ export async function readCodexMirroredSessionHistoryMessages(
         ),
     );
   } else {
-    const history = await readCodexNativeHistory(
-      resolved.kind === "file" && target.forCompactionHook
-        ? { ...resolved, maxBytes: resolveAgentHarnessHistoryLimits().maxBytes }
-        : resolved,
-      target.sessionId,
-      read,
-      admission,
-    );
+    const history = await readCodexNativeHistory(resolved, target.sessionId, read, admission);
     result = history.status === "ok" ? history.value : undefined;
   }
   signal?.throwIfAborted();

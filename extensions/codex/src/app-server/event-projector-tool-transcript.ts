@@ -718,7 +718,6 @@ export class CodexToolTranscriptProjection {
           sessionId: this.params.sessionId,
           sessionKey: this.params.sessionKey,
           sessionTarget: this.params.sessionTarget,
-          forCompactionHook: true,
         },
         undefined,
         signal,
