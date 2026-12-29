@@ -2,7 +2,6 @@ import {
   findNormalizedProviderValue,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
-import { normalizeEmbeddingBaseUrl } from "../../packages/memory-host-sdk/src/host/embedding-destination.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
@@ -74,38 +73,6 @@ export function stripOpenAICompatibleEmbeddingModelPrefix(
     }
   }
   return model;
-}
-
-export function normalizeConfiguredEmbeddingProviderBaseUrl(params: {
-  config: OpenClawConfig;
-  provider?: string;
-}): OpenClawConfig {
-  const resolved = resolveConfiguredOpenAICompatibleProvider(params);
-  const rawBaseUrl = resolved?.config.baseUrl;
-  if (!resolved || !rawBaseUrl?.trim()) {
-    return params.config;
-  }
-  const baseUrl = normalizeEmbeddingBaseUrl(rawBaseUrl.trim());
-  if (baseUrl === rawBaseUrl) {
-    return params.config;
-  }
-  const providers = params.config.models?.providers;
-  if (!providers) {
-    return params.config;
-  }
-  return {
-    ...params.config,
-    models: {
-      ...params.config.models,
-      providers: {
-        ...providers,
-        [resolved.providerId]: {
-          ...resolved.config,
-          baseUrl,
-        },
-      },
-    },
-  };
 }
 
 export function resolveConfiguredGenericEmbeddingProviderId(

@@ -688,7 +688,7 @@ it("uses the explicit core provider id with a case-variant saved memory provider
   }
 });
 
-it("matches provider-only credentials after normalizing a trailing query slash", async () => {
+it("withholds provider credentials when the saved Memory tenant differs from a trailing-slash provider URL", async () => {
   const requests: Array<{
     url?: string;
     authorization?: string;
@@ -779,7 +779,10 @@ it("matches provider-only credentials after normalizing a trailing query slash",
     });
   };
   try {
-    await runOnce("embedding-query-slash-provider-only");
+    await runOnce(
+      "embedding-query-slash-provider-only",
+      `http://127.0.0.1:${fixture.claim.port}/v1?tenant=a`,
+    );
     await runOnce(
       "embedding-query-slash-distinct-tenant",
       `http://127.0.0.1:${fixture.claim.port}/v1?tenant=b`,
@@ -788,8 +791,8 @@ it("matches provider-only credentials after normalizing a trailing query slash",
     expect(requests).toEqual([
       {
         url: "/v1/embeddings?tenant=a",
-        authorization: "Bearer synthetic-provider-key",
-        providerHeader: "provider",
+        authorization: undefined,
+        providerHeader: undefined,
         body: { model: "bge-m3", input: ["hello"], dimensions: 4 },
       },
       {

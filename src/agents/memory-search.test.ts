@@ -1368,6 +1368,48 @@ describe("memory search config", () => {
     expect(resolved?.remote?.headers).toBeUndefined();
   });
 
+  it("withholds shared-router credentials when the source adapter uses another request path", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "ollama",
+          model: "nomic-embed-text",
+          remote: {
+            baseUrl: "https://ollama.example/v1",
+            apiKey: "router-owned-key",
+            headers: { "X-Router": "owner" },
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: { provider: "box", model: "box-owned-model" },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          box: {
+            api: "openai-completions",
+            baseUrl: "https://box.example/v1",
+            apiKey: "box-owned-key",
+            models: [],
+          },
+        },
+      },
+    });
+
+    const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "box");
+    expect(resolved?.remote).toMatchObject({ baseUrl: "https://ollama.example/v1" });
+    expect(resolved?.remote?.apiKey).toBeUndefined();
+    expect(resolved?.remote?.headers).toBeUndefined();
+  });
+
   it("rejects a malformed saved Memory endpoint before provider fallback", () => {
     const cfg = asConfig({
       memory: {

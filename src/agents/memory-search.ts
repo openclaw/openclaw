@@ -182,6 +182,17 @@ function resolveEmbeddingRouteDestination(
   return resolveEmbeddingDestinationKey(normalized);
 }
 
+function canShareEmbeddingDestination(
+  sourceAdapterId: string | undefined,
+  targetAdapterId: string | undefined,
+): boolean {
+  return (
+    targetAdapterId === OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID &&
+    (sourceAdapterId === OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID ||
+      sourceAdapterId === DEFAULT_MEMORY_EMBEDDING_PROVIDER)
+  );
+}
+
 function stripProviderScopedMemoryDefaults(cfg: OpenClawConfig): OpenClawConfig {
   const search = cfg.memory?.search;
   if (!search) {
@@ -355,15 +366,20 @@ function produceMemorySearchConfig(
     }
     if (candidateInheritedRemote) {
       const defaultProviderId = resolveMemorySearchProviderId(defaults?.provider ?? provider);
+      const defaultAdapter = getConfiguredMemoryEmbeddingProvider(defaultProviderId, cfg);
+      const defaultAdapterId =
+        defaultAdapter?.id ??
+        (defaultProviderId === DEFAULT_MEMORY_EMBEDDING_PROVIDER
+          ? DEFAULT_MEMORY_EMBEDDING_PROVIDER
+          : undefined);
       const defaultBaseUrl =
         normalizeOptionalString(defaultRemote?.baseUrl) ??
         resolveConfiguredProviderBaseUrl(defaultProviderId, cfg);
-      const defaultDestination = resolveEmbeddingRouteDestination(
-        defaultBaseUrl,
-        getConfiguredMemoryEmbeddingProvider(defaultProviderId, cfg)?.id,
-      );
+      const defaultDestination = resolveEmbeddingRouteDestination(defaultBaseUrl, defaultAdapterId);
       inheritedRemote =
-        defaultDestination !== undefined && selectedDestination === defaultDestination
+        canShareEmbeddingDestination(defaultAdapterId, primaryAdapter?.id) &&
+        defaultDestination !== undefined &&
+        selectedDestination === defaultDestination
           ? candidateInheritedRemote
           : {
               ...candidateInheritedRemote,
