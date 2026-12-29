@@ -16,6 +16,7 @@ const catalog = {
         unknownRisk: "unknown",
         noRationale: "No rationale was provided.",
       },
+      readWithoutResponse: "Read · no response written",
       modelSignIn: "OpenClaw couldn’t sign in. Check your account in Models.",
       managedRules:
         "OpenClaw couldn’t apply one of your organization’s rules. Ask your admin to review it.",
