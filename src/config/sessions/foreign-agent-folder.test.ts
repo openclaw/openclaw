@@ -30,7 +30,12 @@ afterEach(async () => {
 
 async function createDatabases(databases: Record<string, string>) {
   const stateDir = fs.realpathSync.native(tempDirs.make("openclaw-foreign-folder-"));
-  const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir, OPENCLAW_PROFILE: undefined };
+  const env = {
+    ...process.env,
+    OPENCLAW_STATE_DIR: stateDir,
+    OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
+    OPENCLAW_PROFILE: undefined,
+  };
   const agentsDir = path.join(stateDir, "agents");
   const paths = Object.entries(databases).map(([folder, agentId]) => {
     const pathname = path.join(agentsDir, folder, "agent", "openclaw-agent.sqlite");
@@ -39,6 +44,12 @@ async function createDatabases(databases: Record<string, string>) {
   });
   await closeOpenClawAgentDatabasesAsync(stateDir);
   return { env, stateDir, agentsDir, database: paths[0]! };
+}
+
+function addRow(database: string, sql = "CREATE TABLE later (id); INSERT INTO later VALUES (1)") {
+  const db = openNodeSqliteDatabase(database);
+  db.exec(sql);
+  db.close();
 }
 
 async function refuse(cfg: OpenClawConfig, fixture: Awaited<ReturnType<typeof createDatabases>>) {
@@ -67,6 +78,7 @@ it.each<{ layout: string; databases: Record<string, string>; agents: string[] }>
   },
 ])("names the folder and its owner when $layout", async ({ databases, agents }) => {
   const fixture = await createDatabases(databases);
+  addRow(fixture.database);
   const entries = Object.fromEntries(["main", ...agents].map((id) => [id, {}]));
   const { gateway, doctor } = await refuse({ agents: { entries } }, fixture);
   expect(gateway).toBe(
@@ -237,16 +249,25 @@ it("does not list an unused folder that belongs to an agent with its own databas
   expect(await listFolders(stateDir)).toEqual(["formerext"]);
 });
 
+it("keeps listing the folder when it holds a chat", async () => {
+  const { env, stateDir, agentsDir, database } = await createDatabases({ ext: "ext" });
+  await replaceSessionEntry(
+    { agentId: "ext", env, sessionKey: "agent:ext:old", storePath: database },
+    { sessionId: "old", updatedAt: 1 },
+  );
+  await closeOpenClawAgentDatabasesAsync(stateDir);
+  fs.renameSync(path.join(agentsDir, "ext"), path.join(agentsDir, "formerext"));
+  openOpenClawAgentDatabase({ agentId: "ext", env });
+  await closeOpenClawAgentDatabasesAsync(stateDir);
+  expect(await listFolders(stateDir)).toEqual(["ext", "formerext"]);
+});
+
 it.each([
-  ["a chat", "INSERT INTO session_nodes DEFAULT VALUES"],
-  ["a remembered fact", "INSERT INTO standing_intents DEFAULT VALUES"],
-  ["data this version does not know", "CREATE TABLE later (id); INSERT INTO later VALUES (1)"],
+  ["memory", "INSERT INTO memory_index_meta VALUES ('provider', '{}')"],
+  ["data this version does not know", undefined],
 ])("keeps listing the folder when it holds %s", async (_what, sql) => {
   const { stateDir, database } = await createDatabases({ formerext: "ext", ext: "ext" });
-  const db = openNodeSqliteDatabase(database);
-  db.exec("PRAGMA ignore_check_constraints = ON; PRAGMA foreign_keys = OFF;");
-  db.exec(sql);
-  db.close();
+  addRow(database, sql);
   expect(await listFolders(stateDir)).toEqual(["ext", "formerext"]);
 });
 
