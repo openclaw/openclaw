@@ -215,17 +215,12 @@ export class MemoryDB {
     });
   }
 
-  /** Rewrites one stored memory in a single commit. Returns false, changing nothing, if it is gone. */
-  async replace(
-    agentId: string,
-    id: string,
-    entry: Omit<MemoryEntry, "id" | "createdAt">,
-  ): Promise<boolean> {
+  async replace(agentId: string, id: string, entry: Omit<MemoryEntry, "id">): Promise<boolean> {
     return await this.useTable(async (table) => {
       const result = await table
         .mergeInsert(["id", "agentId"])
         .whenMatchedUpdateAll()
-        .execute(this.buildRow({ ...entry, id, createdAt: Date.now(), agentId }));
+        .execute(this.buildRow({ ...entry, id, agentId }));
       return result.numUpdatedRows > 0;
     });
   }

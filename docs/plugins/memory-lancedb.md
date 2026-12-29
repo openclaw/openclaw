@@ -272,12 +272,20 @@ Agents get three tools from the active memory plugin:
 
 - `memory_recall`: vector search over stored memories. Shows each memory's ID.
 - `memory_store`: save a fact, preference, decision, or entity. Rejects text
-  that looks like prompt injection and skips exact duplicates. With `replaces`
-  set to a memory's ID, the new text takes that memory's place in one write. If
-  the new text can't be saved, the old memory stays. The ID, and any importance
-  or category you leave out, stay the same.
+  that looks like prompt injection and skips exact duplicates.
 - `memory_forget`: delete by `memoryId`, or by `query`. A single match above 90%
   is deleted automatically; otherwise the tool lists candidate IDs.
+
+A fourth tool, `memory_replace`, corrects one memory by `memoryId` in a single
+write. If the new text can't be saved, the old memory stays. It keeps the ID and
+creation time, and any importance or category you leave out. It is off by default
+because it overwrites stored text. Turn it on with:
+
+```json5
+{
+  tools: { alsoAllow: ["memory_replace"] },
+}
+```
 
 ## Storage
 

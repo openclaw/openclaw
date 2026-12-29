@@ -17,6 +17,7 @@ import { makeUserMessage } from "../test-support/message-fixtures.test-support.j
 import type { MemoryConfig } from "./config.js";
 import { createEmbeddings, isMemoryRecallTimeoutError } from "./embeddings.js";
 import memoryPlugin from "./index.js";
+import { MemoryDB } from "./lancedb-store.js";
 import { looksLikeEnvelopeSludge } from "./memory-capture-sanitization.js";
 import { normalizeRecallQuery, shouldCapture } from "./memory-policy.js";
 import { installTmpDirHarness } from "./test-helpers.js";
@@ -1072,14 +1073,19 @@ describe("memory plugin e2e", () => {
           getRuntimeConfig: () => configFile,
         }),
       );
-    expect(toolsFor()).toEqual([null, null, null]);
-    expect(toolsFor("xiaohuo")).toEqual([null, null, null]);
+    expect(toolsFor()).toEqual([null, null, null, null]);
+    expect(toolsFor("xiaohuo")).toEqual([null, null, null, null]);
     const enabledTools = toolsFor("main");
     expect(enabledTools).toMatchObject([
       { name: "memory_recall" },
       { name: "memory_store" },
+      { name: "memory_replace" },
       { name: "memory_forget" },
     ]);
+    expect(mockApi.registerTool.mock.calls.map(([, options]) => options)).toContainEqual({
+      name: "memory_replace",
+      optional: true,
+    });
 
     const recallEvent = {
       prompt: "what editor should i use?",
@@ -2030,7 +2036,7 @@ describe("memory plugin e2e", () => {
     expect(add).toHaveBeenCalledTimes(2);
   });
 
-  describe("memory_store replaces", () => {
+  describe("memory_replace", () => {
     const office = "My office is in Berlin";
     const vectors: Record<string, number[]> = {
       [office]: [1, 0, 0],
@@ -2059,50 +2065,72 @@ describe("memory plugin e2e", () => {
         const tool = registeredTool(harness.api.registerTool, "memory_recall", { agentId });
         return await tool.execute("recall", { query: "office" });
       };
-      return { ...harness, embeddingsCreate, recall, store: harness.tool("memory_store") };
+      return {
+        ...harness,
+        embeddingsCreate,
+        recall,
+        replace: harness.tool("memory_replace"),
+        store: harness.tool("memory_store"),
+      };
     }
 
     test("updates the recalled memory in place and keeps it when the new text cannot be saved", async () => {
-      const { embeddingsCreate, recall, store } = setupRealStore();
+      const storedAt = Date.now();
+      vi.useFakeTimers({ toFake: ["Date"], now: storedAt });
+      const { embeddingsCreate, recall, replace, store } = setupRealStore();
       const { id } = (
         await store.execute("store", { text: office, importance: 0.9, category: "fact" })
       ).details;
+      vi.setSystemTime(storedAt + 60_000);
       expect((await recall()).content[0].text).toMatch(
         new RegExp(`^1\\. \\[fact\\] ${office} \\(\\d+%, id ${id}\\)$`, "m"),
       );
 
       embeddingsCreate.mockRejectedValueOnce(new Error("embedding unavailable"));
-      const update = { text: "My office is in Lisbon", replaces: id };
-      await expect(store.execute("failed", update)).rejects.toThrow("embedding unavailable");
-      expect((await recall()).details.memories).toMatchObject([{ id, text: office }]);
+      const update = { text: "My office is in Lisbon", memoryId: id };
+      await expect(replace.execute("failed", update)).rejects.toThrow("embedding unavailable");
+      const [before] = (await recall()).details.memories;
+      expect(before).toMatchObject({ id, text: office });
 
-      const replaced = await store.execute("replace", update);
+      const replaced = await replace.execute("replace", update);
       expect(replaced.details).toEqual({ action: "replaced", id });
       const { memories } = (await recall()).details;
       expect(memories).toMatchObject([
         { id, text: "My office is in Lisbon", category: "fact", importance: 0.9 },
       ]);
+      const db = new MemoryDB(getDbPath(), 3);
+      onTestFinished(() => db.close());
+      await replace.execute("recategorize", { ...update, category: "decision", importance: 0.2 });
+      const [row] = await db.list("main");
+      expect(row).toMatchObject({
+        id,
+        category: "decision",
+        importance: 0.2,
+        createdAt: storedAt,
+      });
     });
 
-    test("stores nothing for an unknown or another agent's memory, or a text already stored", async () => {
-      const { api, recall, store } = setupRealStore();
+    test("changes nothing for an unknown or another agent's memory, or a text already stored", async () => {
+      const { api, recall, replace, store } = setupRealStore();
       const { id } = (await store.execute("store", { text: office })).details;
-      const other = registeredTool(api.registerTool, "memory_store", { agentId: "other" });
+      const other = registeredTool(api.registerTool, "memory_replace", { agentId: "other" });
       const unknown = "890e1fae-1234-4678-abcd-ef0123456789";
-      for (const [tool, replaces] of [
-        [store, unknown],
-        [store, "x' OR '1'='1"],
+      for (const [tool, memoryId] of [
+        [replace, unknown],
+        [replace, "x' OR '1'='1"],
+        [replace, ""],
         [other, id],
       ] as const) {
-        const missing = await tool.execute("missing", { text: "I drink tea", replaces });
-        expect(missing.details).toMatchObject({ action: "not_found", id: replaces });
+        const missing = await tool.execute("missing", { text: "I drink tea", memoryId });
+        expect(missing.details).toMatchObject({ action: "not_found", id: memoryId });
         expect(isToolResultError(missing)).toBe(true);
       }
       expect((await recall("other")).details.count).toBe(0);
 
       const tea = (await store.execute("tea", { text: "I drink tea" })).details.id;
-      const duplicate = await store.execute("duplicate", { text: "I drink tea", replaces: id });
-      expect(duplicate.details).toMatchObject({ action: "already_present", existingId: tea });
+      const duplicate = await replace.execute("duplicate", { text: "I drink tea", memoryId: id });
+      expect(duplicate.details).toMatchObject({ action: "conflict", existingId: tea, id });
+      expect(isToolResultError(duplicate)).toBe(true);
       const { memories } = (await recall()).details;
       expect(memories.map((memory: { text: string }) => memory.text).toSorted()).toEqual([
         "I drink tea",
