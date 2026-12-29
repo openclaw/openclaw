@@ -425,10 +425,12 @@ it.each([
   ["placed background results past the limit", 1],
   ["more messages than the limit since the summary", 1],
   ["a hidden message without a summary", 0],
+  ["placed background results past the limit without a summary", 1],
 ] as const)("loads a chat once with %s", (kind, expectedReads) =>
   withTranscriptState("load-once", async ({ scope: target }) => {
     const { source } = await seedUser(target);
-    const summarized = kind !== "a hidden message without a summary";
+    const summarized = !kind.endsWith("without a summary");
+    const expandsPastLimit = kind.startsWith("placed background results past the limit");
     const oldIds: (string | undefined)[] = [];
     for (let index = 0; index < (summarized ? 30 : 3); index++) {
       oldIds.push(await source.appendMessageAsync(userMessage(`old ${index}`, index + 2)));
@@ -454,7 +456,7 @@ it.each([
     } else if (kind.endsWith("background result")) {
       resultId = await source.appendMessageAsync(hidden("background result", true));
       keptId = await source.appendMessageAsync(assistantText("answer after the result"));
-    } else if (kind === "placed background results past the limit") {
+    } else if (expandsPastLimit) {
       for (let index = 0; index < 5; index++) {
         resultIds.push(await source.appendMessageAsync(hidden(`result ${index}`, true)));
       }
@@ -478,8 +480,10 @@ it.each([
     const since =
       kind === "more messages than the limit since the summary"
         ? 25
-        : kind === "placed background results past the limit"
-          ? 16
+        : expandsPastLimit
+          ? summarized
+            ? 16
+            : 12
           : 3;
     for (let index = 0; index < since; index++) {
       await source.appendMessageAsync(userMessage(`new ${index}`, index + 50));

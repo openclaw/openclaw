@@ -150,19 +150,15 @@ function loadedModelWindow(
   const boundary = branch.findLast(
     (entry) => entry.type === "compaction" || entry.type === "reset",
   );
-  if (boundary?.type !== "compaction") {
-    const skipped = context.skippedPromptCheckpoints?.length ?? 0;
-    return boundary
-      ? context.completeActivePath === true && loaded + skipped === context.totalEvents
-      : !context.truncated;
-  }
-  const kept = context.firstKeptRanges.get(boundary.id);
-  return (
-    !context.omittedAfterBoundary &&
-    kept !== undefined &&
-    !kept.truncated &&
-    Array.from(iterateSessionContextEntries(branch)).length <= maxEvents
-  );
+  const kept = boundary && context.firstKeptRanges.get(boundary.id);
+  const skipped = context.skippedPromptCheckpoints?.length ?? 0;
+  const complete =
+    boundary?.type === "compaction"
+      ? !context.omittedAfterBoundary && kept !== undefined && !kept.truncated
+      : boundary
+        ? context.completeActivePath === true && loaded + skipped === context.totalEvents
+        : !context.truncated;
+  return complete && Array.from(iterateSessionContextEntries(branch)).length <= maxEvents;
 }
 
 export class SessionManager extends SessionManagerBranching {
