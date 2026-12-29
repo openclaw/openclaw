@@ -1,6 +1,7 @@
 import type { Bot } from "grammy";
 import type { InlineKeyboardMarkup, Message, MessageEntity } from "grammy/types";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
+import { isTelegramMessageNotModifiedError } from "./network-errors.js";
 import { withTelegramNativeQuoteFallback } from "./reply-parameters.js";
 import {
   removeTelegramRichNativeQuoteParam,
@@ -8,9 +9,10 @@ import {
 } from "./rich-message.js";
 import { warnTelegramRichBlocksDegradations } from "./rich-plain-fallback.js";
 import {
-  deliverTelegramTextPage,
+  sendTelegramTextPageParts,
   type TelegramTextDeliveryPage,
 } from "./telegram-text-delivery.js";
+import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./text-chunk-limit.js";
 
 export type TelegramDraftPreview = {
   text: string;
@@ -29,10 +31,11 @@ export type TelegramDraftMessageSnapshot = {
   text: string;
   sourceText: string;
   sourceTextMode?: "html" | "markdown";
+  clippedFrom?: { sourceText: string; plainText?: string };
   replyToMessageId?: number;
 };
 
-export function toDraftSnapshot(page: TelegramTextDeliveryPage): TelegramDraftMessageSnapshot {
+function toDraftSnapshot(page: TelegramTextDeliveryPage): TelegramDraftMessageSnapshot {
   return {
     text: page.plainText,
     sourceText: page.sourceText,
@@ -44,6 +47,8 @@ async function deliverDraftPage<T>(params: {
   page: TelegramTextDeliveryPage;
   context: string;
   warn?: (message: string) => void;
+  /** A live preview replaces one visible message; its plain fallback stays one bounded send. */
+  previewFallback?: boolean;
   send: (
     content: Pick<TelegramDraftPreview, "text" | "parseMode" | "richMessage"> & {
       entities?: MessageEntity[];
@@ -60,12 +65,13 @@ async function deliverDraftPage<T>(params: {
     });
   }
   const send = async () => {
-    const [delivery] = await deliverTelegramTextPage({
+    const parts = sendTelegramTextPageParts({
+      // Report degradation before request admission only.
       page: { ...page, degradationReasons: undefined },
       html: page.sourceTextMode === "html",
       context: params.context,
       warn: (message) => params.warn?.(message),
-      fallbackLimit: Number.MAX_SAFE_INTEGER,
+      fallbackLimit: params.previewFallback ? TELEGRAM_TEXT_CHUNK_LIMIT : Number.MAX_SAFE_INTEGER,
       sender: {
         sendPlain: (text, _fallback, _label, entities) =>
           params.send({ text, ...(entities?.length ? { entities } : {}) }),
@@ -73,7 +79,11 @@ async function deliverDraftPage<T>(params: {
         sendRich: (richMessage) => params.send({ text: page.plainText, richMessage }),
       },
     });
-    return { message: delivery!.result, snapshot: toDraftSnapshot(delivery!.page) };
+    // A draft owns one message. Leave any further plain parts for final delivery.
+    for await (const part of parts) {
+      return { message: part.result, snapshot: toDraftSnapshot(part.page) };
+    }
+    throw new Error("Telegram draft produced no message");
   };
   return await (params.request ? params.request(send) : send());
 }
@@ -85,8 +95,10 @@ export async function editTelegramDraftMessage(params: {
   page: TelegramTextDeliveryPage;
   linkPreviewParams: NonNullable<Parameters<Bot["api"]["editMessageText"]>[3]>;
   replyMarkup?: InlineKeyboardMarkup;
+  assertCurrent: () => void;
   request: <T>(send: () => Promise<T>) => Promise<T>;
   warn?: (message: string) => void;
+  previewFallback?: boolean;
 }): Promise<TelegramDraftMessageSnapshot> {
   const markup = params.replyMarkup ? { reply_markup: params.replyMarkup } : {};
   const delivery = await deliverDraftPage<unknown>({
@@ -94,24 +106,35 @@ export async function editTelegramDraftMessage(params: {
     context: "stream preview edit",
     warn: params.warn,
     request: params.request,
-    send: ({ text, parseMode, richMessage, entities }) => {
-      if (richMessage) {
-        return params.api.raw.editMessageText({
-          chat_id: params.chatId,
-          message_id: params.messageId,
-          rich_message: richMessage,
+    previewFallback: params.previewFallback,
+    send: async ({ text, parseMode, richMessage, entities }) => {
+      // Fallback can run after the original message was retired.
+      params.assertCurrent();
+      try {
+        if (richMessage) {
+          return await params.api.raw.editMessageText({
+            chat_id: params.chatId,
+            message_id: params.messageId,
+            rich_message: richMessage,
+            ...markup,
+          });
+        }
+        const other = {
+          ...(parseMode ? { parse_mode: parseMode } : {}),
+          ...(entities?.length ? { entities } : {}),
+          ...params.linkPreviewParams,
           ...markup,
-        });
+        };
+        return Object.keys(other).length > 0
+          ? await params.api.editMessageText(params.chatId, params.messageId, text, other)
+          : await params.api.editMessageText(params.chatId, params.messageId, text);
+      } catch (error) {
+        // An unchanged edit confirms this part, which may be shorter than the rich page.
+        if (!isTelegramMessageNotModifiedError(error)) {
+          throw error;
+        }
+        return true;
       }
-      const other = {
-        ...(parseMode ? { parse_mode: parseMode } : {}),
-        ...(entities?.length ? { entities } : {}),
-        ...params.linkPreviewParams,
-        ...markup,
-      };
-      return Object.keys(other).length > 0
-        ? params.api.editMessageText(params.chatId, params.messageId, text, other)
-        : params.api.editMessageText(params.chatId, params.messageId, text);
     },
   });
   return delivery.snapshot;
@@ -123,8 +146,9 @@ export async function sendTelegramDraftMessage(params: {
   page: TelegramTextDeliveryPage;
   sendMessageParams: Record<string, unknown>;
   linkPreviewParams: Record<string, unknown>;
-  assertCurrentSend: () => void;
+  assertCurrentSend: (plainText: string) => void;
   warn?: (message: string) => void;
+  previewFallback?: boolean;
 }) {
   const { chatId, linkPreviewParams, page, assertCurrentSend } = params;
   const sendPlannedMessage = (sendMessageParams: Record<string, unknown>) =>
@@ -132,8 +156,9 @@ export async function sendTelegramDraftMessage(params: {
       page,
       context: "stream preview",
       warn: params.warn,
+      previewFallback: params.previewFallback,
       send: ({ text, parseMode, richMessage, entities }) => {
-        assertCurrentSend();
+        assertCurrentSend(parseMode ? page.plainText : text);
         return richMessage
           ? params.api.raw.sendRichMessage({
               chat_id: chatId,

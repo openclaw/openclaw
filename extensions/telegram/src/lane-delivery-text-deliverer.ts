@@ -82,7 +82,6 @@ type CreateLaneTextDelivererParams = {
     finalText: string;
     laneName: LaneName;
     payload: ReplyPayload;
-    candidateTexts: readonly (string | undefined)[];
   }) => Promise<ReplyPayload | undefined> | ReplyPayload | undefined;
   resolveFinalPresentationText?: (params: {
     payload: ReplyPayload;
@@ -166,6 +165,25 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
       streamedErrorDraftText =
         existing && !existing.endsWith(notice) ? `${existing}\n\n${notice}` : existing || notice;
     }
+    const previewCandidate = (finalText: string) => {
+      const clipped = lane.stream?.currentMessageSnapshot()?.clippedFrom;
+      const settled = clipped?.sourceText ?? lane.stream?.lastDeliveredText();
+      const partial = lane.lastPartialText;
+      const source = selectLongerFinalText({
+        finalText,
+        candidateTexts: settled && partial.startsWith(settled) ? [partial] : [settled, partial],
+      });
+      if (source) {
+        return { source, match: source };
+      }
+      // A plain prefix can identify a Markdown answer, but parsing the projection
+      // again would turn literal punctuation inside code into formatting.
+      if (!clipped?.plainText) {
+        return undefined;
+      }
+      const rendered = selectLongerFinalText({ finalText, candidateTexts: [clipped.plainText] });
+      return rendered ? { source: clipped.sourceText, match: rendered } : undefined;
+    };
     const recoveryText = streamedErrorDraftText ?? text;
     const canRecoverFromTextPreview =
       allowStream && !reply.hasMedia && (!payload.isError || streamedErrorDraftText !== undefined);
@@ -191,14 +209,17 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
             finalText: recoveryText,
             laneName,
             payload,
-            candidateTexts: [lane.stream?.lastDeliveredText(), lane.lastPartialText],
           });
           return candidate?.text;
         },
       });
       if (candidate) {
-        payload = candidate;
-        text = candidate.text ?? "";
+        const preview = previewCandidate(recoveryText);
+        payload =
+          preview && preview.match.length > (candidate.text ?? "").trimEnd().length
+            ? applyTextToPayload(candidate, preview.source)
+            : candidate;
+        text = payload.text ?? "";
         reply = resolveSendableOutboundReplyParts(payload, { text });
         streamedErrorDraftText = streamedErrorDraftText === undefined ? undefined : text;
       }
@@ -229,17 +250,22 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
       }
 
       const finalText = previewInput.trimEnd();
-      const recoveredText = isDurableFinal
+      const preview =
+        isDurableFinal && isPotentialTruncatedFinal(finalText)
+          ? previewCandidate(finalText)
+          : undefined;
+      const matchedText = preview
         ? await resolveTranscriptBackedChannelFinalText({
             payload,
             finalText,
-            resolveCandidateText: async () =>
-              selectLongerFinalText({
-                finalText,
-                candidateTexts: [stream.lastDeliveredText(), lane.lastPartialText],
-              }),
+            resolveCandidateText: async () => preview.match,
           })
         : finalText;
+      const recoveredText = preview && matchedText === preview.match ? preview.source : finalText;
+      if (recoveredText !== finalText && !allowErrorPayload) {
+        // A failed final edit must fall back with the same answer we tried to show.
+        text = recoveredText;
+      }
       const previewText =
         finalizePreview && payload.presentation
           ? ((await params.resolveFinalPresentationText?.({
@@ -251,27 +277,32 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
       lane.hasStreamedMessage = true;
       lane.finalized = false;
       const previewAlreadyVisible = stream.lastDeliveredText() === previewText;
+      let needsClaim =
+        finalizePreview && Boolean(onPlatformSendDispatch || assertPlatformSendAuthorized);
+      const claimPreview = async () => {
+        await onPlatformSendDispatch?.();
+        assertPlatformSendAuthorized?.();
+        needsClaim = false;
+      };
       if (!previewAlreadyVisible) {
-        if (finalizePreview && onPlatformSendDispatch) {
+        if (needsClaim) {
           stream.update(previewText, {
-            onPlatformSendDispatch,
+            onPlatformSendDispatch: claimPreview,
             assertPlatformSendAuthorized,
           });
         } else {
           stream.update(previewText);
         }
-      } else if (finalizePreview) {
-        await onPlatformSendDispatch?.();
-        assertPlatformSendAuthorized?.();
       }
       if (finalizePreview) {
         if (previewAlreadyVisible) {
-          await lane.stream?.stop().catch(() => undefined);
+          await claimPreview();
+          await stream.stop({ keepVisible: true }).catch(() => undefined);
         } else {
-          await lane.stream?.stop();
+          await stream.stop();
         }
       } else {
-        await lane.stream?.flush();
+        await stream.flush();
         if (buttons) {
           await stream.waitForInFlight();
         }
@@ -319,6 +350,11 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
         return undefined;
       }
 
+      // A rejected edit can leave the final already visible without dispatching
+      // the queued update. Claim that message before issuing its receipt.
+      if (needsClaim) {
+        await claimPreview();
+      }
       params.markDelivered();
       const activeSnapshot =
         finalizePreview || buttons ? stream.currentMessageSnapshot() : undefined;
@@ -482,9 +518,6 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
       preservesPreviewReplyTarget && finalizePreview && lane.retainedPromptContextPages.length > 0
         ? lane.stream?.remainingFinalContent()
         : undefined;
-    const afterAcceptedDraft =
-      retainedFinalContent !== undefined || lane.stream?.hasConsumedReplyTarget() === true;
-
     if (finalizePreview) {
       await recordRetainedPromptContextPages(lane, promptContextSequence);
       await lane.stream?.discard().catch((error: unknown) => {
@@ -492,6 +525,15 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
       });
     }
 
+    // A successful replacement retires this draft. A retained page or earlier message
+    // still owns its single-use reply, even if the current message is replaced.
+    const replacesTarget =
+      finalizePreview &&
+      !lane.finalized &&
+      lane.stream?.currentMessageSnapshot()?.replyToMessageId !== undefined;
+    const afterAcceptedDraft =
+      retainedFinalContent !== undefined ||
+      (!replacesTarget && lane.stream?.hasConsumedReplyTarget() === true);
     const deliveryResult = await params.sendPayload(
       applyTextToPayload(payload, retainedFinalContent?.sourceText ?? text),
       {

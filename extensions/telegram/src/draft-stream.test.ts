@@ -899,6 +899,34 @@ describe("createTelegramDraftStream", () => {
     expectNthPreviewSend(api, 3, "ABCDEFGHIJ");
   });
 
+  it("retains the update check when stop leaves the next page for a later attempt", async () => {
+    const api = createMockDraftApi();
+    const stream = createDraftStream(api, { maxChars: 10 });
+    const dispatch = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const assertCurrent = vi.fn<() => void>();
+    stream.update("1234567890ABCDEFGHIJ", {
+      onPlatformSendDispatch: dispatch,
+      assertPlatformSendAuthorized: assertCurrent,
+    });
+    await stream.flush();
+    api.sendMessage.mockRejectedValue(floodError("retry after 1"));
+    await stream.stop();
+    expect(stream.remainingFinalContent()?.text).toBe("ABCDEFGHIJ");
+    expect(api.sendMessage.mock.calls.map((call) => call[1])).toEqual([
+      "1234567890",
+      "ABCDEFGHIJ",
+      "ABCDEFGHIJ",
+    ]);
+    assertCurrent.mockClear().mockImplementation(() => {
+      throw new Error("Retired preview");
+    });
+    await stream.stop();
+
+    expect(assertCurrent).toHaveBeenCalled();
+    expect(api.sendMessage).toHaveBeenCalledTimes(3);
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
   it("resumes final pagination at the first rejected page", async () => {
     await withFakeTimers(async () => {
       const accepted: string[] = [];
@@ -1206,4 +1234,253 @@ describe("Telegram preview send authority", () => {
     await stopping.catch(() => undefined);
     expect(api.editMessageText).toHaveBeenCalledOnce();
   });
+});
+
+describe("rich draft plain fallback limits", () => {
+  const RICH_REJECTION = "400: Bad Request: RICH_MESSAGE_ENTITIES_INVALID";
+
+  function oversizedRichAnswer(label: string): string {
+    return Array.from({ length: 900 }, (_, index) => `${label}${index}`).join(" ");
+  }
+
+  it("bounds an oversized rich preview send and edit fallback to one plain message", async () => {
+    const api = createMockDraftApi();
+    api.raw.sendRichMessage.mockRejectedValue(new Error(RICH_REJECTION));
+    api.raw.editMessageText.mockRejectedValue(new Error(RICH_REJECTION));
+    const stream = createDraftStream(api, { richMessages: true });
+    const firstAnswer = oversizedRichAnswer("preview");
+    expect(firstAnswer.length).toBeGreaterThan(4096);
+
+    stream.update(firstAnswer);
+    await stream.flush();
+
+    expect(api.raw.sendRichMessage).toHaveBeenCalledTimes(1);
+    expect(api.sendMessage).toHaveBeenCalledOnce();
+    const sendCall = api.sendMessage.mock.calls[0];
+    expect(sendCall?.[0]).toBe(123);
+    // One visible preview message, bounded by Telegram's plain text chunk limit.
+    const sentText = sendCall?.[1] ?? "";
+    expect(sentText.length).toBeLessThanOrEqual(4000);
+    expect(firstAnswer.startsWith(sentText)).toBe(true);
+    // A bounded fallback must not stop the live preview for the rest of the turn.
+    expect(stream.isStopped()).toBe(false);
+
+    const secondAnswer = oversizedRichAnswer("edited");
+    stream.update(secondAnswer);
+    await stream.flush();
+
+    expect(api.raw.editMessageText).toHaveBeenCalledTimes(1);
+    expect(api.editMessageText).toHaveBeenCalledOnce();
+    const editCall = api.editMessageText.mock.calls[0];
+    expect(editCall?.[1]).toBe(17);
+    const editedText = editCall?.[2] ?? "";
+    expect(editedText.length).toBeLessThanOrEqual(4000);
+    expect(secondAnswer.startsWith(editedText)).toBe(true);
+    expect(stream.isStopped()).toBe(false);
+    expect(api.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    "delivers the tail when stop overtakes an unchanged plain edit (Stop button: %s)",
+    async (withStop) => {
+      const api = createMockDraftApi();
+      api.raw.sendRichMessage.mockRejectedValue(new Error(RICH_REJECTION));
+      api.raw.editMessageText.mockRejectedValue(new Error(RICH_REJECTION));
+      const pending = createDeferred<true>();
+      api.editMessageText.mockReturnValueOnce(pending.promise);
+      const stream = createDraftStream(api, {
+        richMessages: true,
+        stopButtonAccountId: withStop ? "pending" : undefined,
+      });
+      const prefix = "a".repeat(4000);
+      const finalText = `${prefix}b`;
+      await updateAndFlush(stream, prefix);
+      stream.update(finalText);
+      const flushing = stream.flush();
+      await vi.waitFor(() => expect(api.editMessageText).toHaveBeenCalledOnce());
+      stream.update(finalText);
+      const stopping = stream.stop();
+      pending.reject(new Error("400: Bad Request: message is not modified"));
+      await Promise.all([flushing, stopping]);
+
+      expect(api.editMessageText.mock.calls.map((call) => call[2])).toEqual([prefix, finalText]);
+      expect(api.editMessageText).toHaveBeenLastCalledWith(123, 17, finalText);
+      expect(stream.currentMessageSnapshot()?.text).toBe(finalText);
+      expect(stream.lastDeliveredText()).toBe(finalText);
+      expect(liveTelegramStopButtons.has("pending:123:17")).toBe(false);
+    },
+  );
+
+  it("rechecks the update before expanding a clipped preview during stop", async () => {
+    const pending = createDeferred<MockSentMessage>();
+    const api = createMockDraftApi(() => pending.promise);
+    api.raw.sendRichMessage.mockRejectedValueOnce(new Error(RICH_REJECTION));
+    const stream = createDraftStream(api, { richMessages: true });
+    const answer = "a".repeat(5000);
+    let authorized = true;
+    stream.update(answer, {
+      assertPlatformSendAuthorized: () => {
+        if (!authorized) {
+          throw new Error("Retired preview");
+        }
+      },
+    });
+    await vi.waitFor(() => expect(api.sendMessage).toHaveBeenCalledOnce());
+    const stopping = stream.stop();
+    authorized = false;
+    pending.resolve({ message_id: 17 });
+    await stopping;
+
+    expectPreviewSend(api, answer.slice(0, 4000));
+    expect(api.raw.editMessageText).not.toHaveBeenCalled();
+    expect(api.editMessageText).not.toHaveBeenCalled();
+    expect(stream.lastDeliveredText()).not.toBe(answer);
+    expect(stream.currentMessageSnapshot()?.text).toBe(answer.slice(0, 4000));
+  });
+
+  it.each(["discard", "keep", "rotate", "revoke"])(
+    "does not issue a plain edit after a rich edit loses its target (%s)",
+    async (retire) => {
+      const api = createMockDraftApi();
+      const pending = createDeferred<true>();
+      api.raw.editMessageText.mockReturnValueOnce(pending.promise);
+      const stream = createDraftStream(api, { richMessages: true });
+      await updateAndFlush(stream, "Visible");
+      let authorized = true;
+      stream.update("b".repeat(5000), {
+        assertPlatformSendAuthorized: () => {
+          if (!authorized) {
+            throw new Error("Retired preview");
+          }
+        },
+      });
+      const flushing = stream.flush();
+      await vi.waitFor(() => expect(api.raw.editMessageText).toHaveBeenCalledOnce());
+      let retired: Promise<void> | undefined;
+      if (retire === "discard") {
+        retired = stream.discard();
+      } else if (retire === "keep") {
+        retired = stream.stop({ keepVisible: true });
+      } else if (retire === "rotate") {
+        stream.forceNewMessage();
+      } else {
+        authorized = false;
+      }
+      pending.reject(new Error(RICH_REJECTION));
+      await Promise.all([flushing, retired]);
+      expect(api.editMessageText).not.toHaveBeenCalled();
+      expect(stream.currentMessageSnapshot()?.text).toBe(
+        retire === "rotate" ? undefined : "Visible",
+      );
+      await stream.discard();
+    },
+  );
+
+  it("ignores an unchanged edit after the preview target rotates", async () => {
+    const api = createMockDraftApi();
+    const pending = createDeferred<true>();
+    api.editMessageText.mockReturnValueOnce(pending.promise);
+    const stream = createDraftStream(api);
+    await updateAndFlush(stream, "Working");
+    stream.update("Still working");
+    const flushing = stream.flush();
+    await vi.waitFor(() => expect(api.editMessageText).toHaveBeenCalledOnce());
+    stream.forceNewMessage();
+    pending.reject(new Error("400: Bad Request: message is not modified"));
+    await flushing;
+
+    expect(stream.messageId()).toBeUndefined();
+    expect(stream.currentMessageSnapshot()).toBeUndefined();
+    expect(stream.lastDeliveredText()).toBe("");
+  });
+
+  it("limits an uncertain first send to the plain part actually attempted", async () => {
+    const api = createMockDraftApi();
+    api.raw.sendRichMessage.mockRejectedValue(new Error(RICH_REJECTION));
+    api.sendMessage.mockRejectedValue(new Error("lost response"));
+    const stream = createDraftStream(api, { richMessages: true });
+    const answer = "a".repeat(5000);
+    await updateAndFlush(stream, answer);
+    await stream.stop();
+
+    expect(api.sendMessage).toHaveBeenCalledOnce();
+    expectPreviewSend(api, answer.slice(0, 4000));
+    expect(stream.messageId()).toBeUndefined();
+    expect(stream.sendMayHaveLanded(answer)).toBe(false);
+    expect(stream.sendMayHaveLanded(answer.slice(0, 4000))).toBe(true);
+  });
+
+  it("drops queued edits and withdraws delivery credit after a lost edit response", async () => {
+    await withFakeTimers(async () => {
+      const api = createMockDraftApi();
+      const pending = createDeferred<true>();
+      api.editMessageText.mockReturnValueOnce(pending.promise);
+      const stream = createDraftStream(api, { stopButtonAccountId: "queued", throttleMs: 250 });
+      await updateAndFlush(stream, "Visible");
+      stream.update("Visible later");
+      await vi.advanceTimersByTimeAsync(250);
+      expect(api.editMessageText).toHaveBeenCalledOnce();
+      stream.update("Visible later still");
+      await vi.advanceTimersByTimeAsync(250);
+      const stopping = stream.stop({ keepVisible: true });
+      pending.reject(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+      await stopping;
+      await stream.stop();
+
+      expect(api.editMessageText).toHaveBeenCalledOnce();
+      expect(stream.lastDeliveredText()).toBe("");
+      expect(stream.messageId()).toBe(17);
+      expect(api.editMessageReplyMarkup).toHaveBeenCalledOnce();
+      expect(liveTelegramStopButtons.has("queued:123:17")).toBe(false);
+    });
+  });
+
+  it.each([
+    [5000, "already truncated"],
+    [4000, "fits until the append"],
+  ])(
+    "keeps the visible preview bounded when an unchanged fallback edit is accepted (%i chars, %s)",
+    async (size) => {
+      const api = createMockDraftApi();
+      api.raw.sendRichMessage.mockRejectedValue(new Error(RICH_REJECTION));
+      api.raw.editMessageText.mockRejectedValue(new Error(RICH_REJECTION));
+      const notModified = new Error("400: Bad Request: message is not modified");
+      let plainEditCalls = 0;
+      api.editMessageText.mockImplementation(async (_chatId, _messageId, text: string) => {
+        plainEditCalls += 1;
+        if (plainEditCalls === 1) {
+          throw notModified;
+        }
+        if (text.length > 4096) {
+          throw Object.assign(new Error("400: Bad Request: message is too long"), {
+            error_code: 400,
+          });
+        }
+        return true;
+      });
+      const stream = createDraftStream(api, { richMessages: true });
+      const preview = "a".repeat(size);
+      const answer = `${preview}b`;
+
+      stream.update(preview);
+      await stream.flush();
+      // One bounded plain preview is visible, never more than one chunk.
+      expect(api.sendMessage).toHaveBeenCalledOnce();
+      expect(stream.lastDeliveredText()).toHaveLength(4000);
+
+      stream.update(answer);
+      await stream.flush();
+      // An unchanged plain edit confirms the visible prefix, not the appended character.
+      expect(api.editMessageText).toHaveBeenCalledTimes(1);
+      expect(stream.lastDeliveredText()).toHaveLength(4000);
+      expect(stream.isStopped()).toBe(false);
+
+      await stream.stop();
+
+      // A final that fits can finish in the draft. An oversized edit leaves the
+      // visible snapshot for the outer delivery fallback to recognize as incomplete.
+      expect(api.editMessageText.mock.calls.at(-1)?.[2]).toBe(answer);
+      expect(stream.lastDeliveredText()).toBe(size > 4096 ? preview.slice(0, 4000) : answer);
+    },
+  );
 });

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createDraftStream, createMockDraftApi } from "./draft-stream.api.test-helpers.js";
 import { createTelegramDraftStream } from "./draft-stream.js";
 import { createTestDraftStream } from "./draft-stream.test-helpers.js";
 import { renderTelegramHtmlText, telegramHtmlToPlainTextFallback } from "./format.js";
@@ -36,6 +37,35 @@ describe("createLaneTextDeliverer", () => {
     expectFinal(harness, await deliver(harness, "answer"), "answer");
     expect(harness.answer?.lastDeliveredText()).toBe("answer");
   });
+
+  it.each(["shorter", "longer"] as const)(
+    "compares the rendered match with a %s transcript and preserves its payload",
+    async (length) => {
+      const prefix = "a".repeat(80);
+      const sourceText = `**${prefix}** ${"b".repeat(120)} \`**value**\``;
+      const plainText = `${prefix} ${"b".repeat(120)} **value**`;
+      const transcript = length === "shorter" ? plainText.slice(0, 150) : `${plainText}!`;
+      const answer = createTestDraftStream({ messageId: 999 });
+      answer.update(prefix);
+      answer.currentMessageSnapshot.mockReturnValue({
+        text: prefix,
+        sourceText: prefix,
+        clippedFrom: { sourceText, plainText },
+      });
+      const harness = createHarness({
+        answerStream: answer,
+        resolveFinalPayloadCandidate: () => ({ text: transcript, mediaUrl: photoPayload.mediaUrl }),
+      });
+      harness.lanes.answer.hasStreamedMessage = true;
+      harness.lanes.answer.lastPartialText = sourceText;
+      await deliver(harness, `${prefix}…`);
+      expect(answer.lastDeliveredText()).toBe(length === "shorter" ? sourceText : transcript);
+      expect(harness.sendPayload).toHaveBeenCalledWith(
+        expect.objectContaining({ mediaUrl: photoPayload.mediaUrl }),
+        expect.anything(),
+      );
+    },
+  );
 
   it("preserves a finalized preview receipt when the final history write fails", async () => {
     const harness = createHarness({ answerMessageId: 999 });
@@ -75,6 +105,123 @@ describe("createLaneTextDeliverer", () => {
     expect(events).toEqual(["custody", "finalize"]);
     expect(answer.update).not.toHaveBeenCalled();
     expectFinal(harness, result, HELLO_FINAL);
+  });
+
+  it.each(["applied", "lost after apply", "lost before apply", "rejected", "removed", "revoked"])(
+    "requires an authorized, visible final after an overlapping edit (%s)",
+    async (outcome) => {
+      const api = createMockDraftApi();
+      const pending = Promise.withResolvers<true>();
+      let visible = "Final";
+      api.editMessageText
+        .mockReturnValueOnce(pending.promise)
+        .mockImplementationOnce(async (_chatId, _messageId, text: string) => {
+          if (text === visible) {
+            throw new Error("400: Bad Request: message is not modified");
+          }
+          visible = text;
+          return true;
+        });
+      const stream = createDraftStream(api);
+      stream.update(visible);
+      await stream.flush();
+      stream.update("Later draft");
+      const flushing = stream.flush();
+      await vi.waitFor(() => expect(api.editMessageText).toHaveBeenCalledOnce());
+      const harness = streamedHarness(stream);
+      const stop = vi.spyOn(stream, "stop");
+      const onPlatformSendDispatch = vi.fn(async () => {});
+      const assertPlatformSendAuthorized = vi.fn(() => {
+        if (outcome === "revoked") {
+          throw new Error("No final custody");
+        }
+      });
+      const final = deliver(harness, "Final", {
+        onPlatformSendDispatch,
+        assertPlatformSendAuthorized,
+      });
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+      expect(harness.markDelivered).not.toHaveBeenCalled();
+      if (outcome === "applied" || outcome === "lost after apply") {
+        visible = "Later draft";
+      }
+      if (outcome === "applied") {
+        pending.resolve(true);
+      } else if (outcome === "removed") {
+        visible = "";
+        pending.reject(
+          Object.assign(new Error("400: Bad Request: message to edit not found"), {
+            error_code: 400,
+          }),
+        );
+      } else if (outcome === "rejected" || outcome === "revoked") {
+        pending.reject(Object.assign(new Error("Bad Request"), { error_code: 400 }));
+      } else {
+        pending.reject(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+      }
+      await flushing;
+      if (outcome === "removed") {
+        expect((await final).kind).toBe("sent");
+        expectSentPayload(harness, { text: "Final" }, true);
+        expect(harness.markDelivered).not.toHaveBeenCalled();
+        return;
+      }
+      if (outcome === "revoked") {
+        await expect(final).rejects.toThrow("No final custody");
+        expect(harness.markDelivered).not.toHaveBeenCalled();
+        expect(harness.sendPayload).not.toHaveBeenCalled();
+        return;
+      }
+      expect(expectPreviewFinalized(await final)).toMatchObject({
+        messageId: 17,
+        content: "Final",
+      });
+      expect(onPlatformSendDispatch).toHaveBeenCalledOnce();
+      expect(assertPlatformSendAuthorized).toHaveBeenCalled();
+      expect(visible).toBe("Final");
+      expect(api.editMessageText.mock.calls).toEqual(
+        outcome === "rejected"
+          ? [[123, 17, "Later draft"]]
+          : [
+              [123, 17, "Later draft"],
+              [123, 17, "Final"],
+            ],
+      );
+      expect(api.sendMessage).toHaveBeenCalledOnce();
+      expect(harness.sendPayload).not.toHaveBeenCalled();
+    },
+  );
+
+  it("retains the targeted preview if its replacement fails", async () => {
+    const api = createMockDraftApi();
+    const rejected = new Error("400: Bad Request: RICH_MESSAGE_ENTITIES_INVALID");
+    api.raw.sendRichMessage.mockRejectedValue(rejected);
+    api.raw.editMessageText.mockRejectedValue(rejected);
+    api.editMessageText.mockRejectedValue(new Error("400: Bad Request: message is too long"));
+    const answer = createDraftStream(api, {
+      richMessages: true,
+      replyToMode: "first",
+      replyToMessageId: 7,
+    });
+    const text = "x".repeat(5000);
+    answer.update(text);
+    await answer.flush();
+    const harness = streamedHarness(answer);
+    const failure = new Error("replacement rejected");
+    harness.sendPayload.mockRejectedValueOnce(failure);
+
+    await expect(deliver(harness, text)).rejects.toBe(failure);
+    expect(harness.sendPayload).toHaveBeenCalledWith(
+      { text },
+      expect.objectContaining({ afterAcceptedDraft: false }),
+    );
+    expect(harness.markDelivered).not.toHaveBeenCalled();
+    expect(answer.currentMessageSnapshot()).toMatchObject({
+      replyToMessageId: 7,
+      text: text.slice(0, 4000),
+    });
+    expect(answer.hasConsumedReplyTarget()).toBe(true);
+    expect(api.deleteMessage).not.toHaveBeenCalled();
   });
 
   it("keeps throwing late media failures without a concrete preview receipt", async () => {
