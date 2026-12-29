@@ -93,6 +93,12 @@ const PROVIDER_DISPATCH_RESERVE_MS = 250;
 const PROMPT_RESPONSE_HEADROOM_MS = 2_000;
 
 function optionalCapacityWaitMs(remainingBudgetMs: number): number {
+  // A checkpoint summary has its own watchdog in agent-session-compaction.ts,
+  // which reaches this wrapper only as an abort signal while the observer sees
+  // the parent turn deadline. Skip optional waiting on both summary paths.
+  if (checkpointSummaryRequest.getStore() === true) {
+    return 0;
+  }
   return remainingBudgetMs >= SESSION_READ_CAPACITY_WAIT_MS + PROMPT_RESPONSE_HEADROOM_MS
     ? SESSION_READ_CAPACITY_WAIT_MS
     : 0;
@@ -872,7 +878,7 @@ export async function preparePromptCacheHistory(
           ? !error.capacityAvailable
             ? "[prompt-cache] history preparation input exceeds worker capacity; preparing locally"
             : budgetExpired
-              ? "[prompt-cache] history preparation budget expired; preparing locally"
+              ? "[prompt-cache] history preparation worker is busy and the turn has too little time to wait; preparing locally"
               : "[prompt-cache] history preparation worker capacity still saturated after wait; preparing locally"
           : isWorkerTaskError(error, "timeout")
             ? "[prompt-cache] history preparation worker timed out; preparing locally"

@@ -1097,6 +1097,43 @@ describe("provider prompt worker capacity handling", () => {
     }
   });
 
+  it("bypasses optional provider capacity waiting during checkpoint summary requests", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    const payload = { input: "checkpoint summary provider", model: model.id };
+    const capacity = createDeferred();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValue(overloadedError(capacity.promise));
+
+    try {
+      const startedAt = performance.now();
+      const turnDeadlineAtMs = Date.now() + 30_000;
+      let done = false;
+      const pending = checkpointSummaryRequest.run(true, () =>
+        submitProviderPrompt(payload, {
+          firstEventTimeoutMs: 30_000,
+          getRunAbortDeadlineAtMs: () => turnDeadlineAtMs,
+        }).then(() => {
+          done = true;
+        }),
+      );
+      const settled = Promise.allSettled([pending]);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(done).toBe(true);
+      expect(performance.now() - startedAt).toBe(0);
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
+      expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
+      await settled;
+    } finally {
+      await vi.advanceTimersByTimeAsync(2_000);
+      capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the full provider capacity wait when the remaining turn budget absorbs it", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
     const payload = { input: "affordable turn deadline provider", model: model.id };
@@ -1730,7 +1767,7 @@ describe("history prompt worker capacity handling", () => {
       // Later batches were refused on their first admission after the budget
       // expired, so they never waited and go inline without a capacity warning.
       for (const call of warn.mock.calls.slice(1)) {
-        expect(call[0]).toMatch(/budget expired; preparing locally/);
+        expect(call[0]).toMatch(/worker is busy and the turn has too little time to wait/);
         expect(call[0]).not.toMatch(/capacity saturated/);
         expect(call[0]).not.toMatch(/after wait/);
         expect(call[0]).not.toMatch(/unavailable/i);
@@ -1774,7 +1811,9 @@ describe("history prompt worker capacity handling", () => {
       expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
       expect(vi.mocked(fingerprintMessage)).toHaveBeenCalledTimes(3);
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn.mock.calls[0]?.[0]).toMatch(/budget expired; preparing locally/);
+      expect(warn.mock.calls[0]?.[0]).toMatch(
+        /worker is busy and the turn has too little time to wait/,
+      );
       expect(warn.mock.calls[0]?.[0]).not.toMatch(/capacity saturated/);
       await settled;
     } finally {
@@ -1814,7 +1853,51 @@ describe("history prompt worker capacity handling", () => {
       expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
       expect(vi.mocked(fingerprintMessage)).toHaveBeenCalledTimes(3);
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn.mock.calls[0]?.[0]).toMatch(/budget expired; preparing locally/);
+      expect(warn.mock.calls[0]?.[0]).toMatch(
+        /worker is busy and the turn has too little time to wait/,
+      );
+      expect(warn.mock.calls[0]?.[0]).not.toMatch(/capacity saturated/);
+      await settled;
+    } finally {
+      await vi.advanceTimersByTimeAsync(2_000);
+      capacity.resolve();
+      worker.mockRestore();
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("bypasses optional history capacity waiting during checkpoint summary requests", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    const messages = historyMessages(3, "checkpoint summary history");
+    vi.mocked(fingerprintMessage).mockClear();
+    const capacity = createDeferred();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValue(overloadedError(capacity.promise));
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+
+    try {
+      const startedAt = performance.now();
+      const turnDeadlineAtMs = Date.now() + 30_000;
+      let done = false;
+      const pending = checkpointSummaryRequest.run(true, () =>
+        preparePromptCacheHistory(messages, undefined, false, turnDeadlineAtMs).then(() => {
+          done = true;
+        }),
+      );
+      const settled = Promise.allSettled([pending]);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(done).toBe(true);
+      expect(performance.now() - startedAt).toBe(0);
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
+      expect(vi.mocked(fingerprintMessage)).toHaveBeenCalledTimes(3);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]?.[0]).toMatch(
+        /worker is busy and the turn has too little time to wait/,
+      );
       expect(warn.mock.calls[0]?.[0]).not.toMatch(/capacity saturated/);
       await settled;
     } finally {
@@ -1889,7 +1972,9 @@ describe("history prompt worker capacity handling", () => {
       expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
       expect(vi.mocked(fingerprintMessage)).toHaveBeenCalledTimes(3);
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn.mock.calls[0]?.[0]).toMatch(/budget expired; preparing locally/);
+      expect(warn.mock.calls[0]?.[0]).toMatch(
+        /worker is busy and the turn has too little time to wait/,
+      );
       expect(warn.mock.calls[0]?.[0]).not.toMatch(/capacity saturated/);
     } finally {
       capacity.resolve();
