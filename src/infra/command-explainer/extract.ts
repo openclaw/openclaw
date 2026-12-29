@@ -451,7 +451,8 @@ function hasAmbiguousTokenSeparator(
     if (
       node.type === "redirected_statement" &&
       child.type === "heredoc_redirect" &&
-      /^[ \t]+-[ \t]+$/u.test(gap)
+      /^[ \t]+-[ \t]+$/u.test(gap) &&
+      !child.childForFieldName("argument")
     ) {
       let command = child.previousSibling;
       while (command?.type === "list" || command?.type === "pipeline") {
