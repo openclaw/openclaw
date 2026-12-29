@@ -192,8 +192,11 @@ export class ShellChromeOwner {
             return;
           }
           const restoreFocus =
-            event.destination.index < current.index && event.cancelable && canCancelBack;
-          // Cancel before history commits so return-position owners see no false departure.
+            event.destination.index < current.index &&
+            event.userInitiated &&
+            event.cancelable &&
+            canCancelBack;
+          // Cancel browser Back before history commits; app-owned returns must still run.
           if (restoreFocus) {
             event.preventDefault();
           }

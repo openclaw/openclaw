@@ -15,6 +15,7 @@ type NavigationAttempt = {
   index: number;
   url: string;
   cancelable: boolean;
+  userInitiated: boolean;
   sameDocument: boolean;
   prevented: boolean;
 };
@@ -56,7 +57,8 @@ const INSTALL_OBSERVATION = `((destinationKey) => {
   const result = { navigationErrors: [], errors: [], commits: 0, popstates: 0, overflow: false, cancellation: null };
   const describe = (event) => ({
     key: event.destination.key, index: event.destination.index, url: event.destination.url,
-    cancelable: event.cancelable, sameDocument: event.destination.sameDocument,
+    cancelable: event.cancelable, userInitiated: event.userInitiated,
+    sameDocument: event.destination.sameDocument,
     prevented: event.defaultPrevented,
   });
   const historySnapshot = () => ({
@@ -222,6 +224,7 @@ async function browserBackThroughDrawer(page: Page, steps: number, returned?: ()
         index: previous.index,
         url: previous.url,
         cancelable: true,
+        userInitiated: true,
         sameDocument: true,
         prevented: true,
       };

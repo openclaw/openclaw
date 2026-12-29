@@ -66,12 +66,14 @@ function navigationEvents(mobile = true) {
       index = 1,
       sameDocument = true,
       navigationType = "traverse",
+      userInitiated = true,
       cancelable = true,
       prevented = false,
       url = window.location.href,
     } = {}) {
       const event = Object.assign(new Event("navigate", { cancelable }), {
         navigationType,
+        userInitiated,
         destination: { index, sameDocument, url },
       });
       if (prevented) {
@@ -275,8 +277,11 @@ it.each([
   { name: "wide layout", mobile: false, remainsOpen: true },
   { name: "native mobile", native: true, remainsOpen: true },
   { name: "noncancelable Back", cancelable: false, remainsOpen: false },
+  { name: "script Back", userInitiated: false, remainsOpen: false },
   { name: "Forward", index: 3, remainsOpen: false },
 ])("preserves the $name navigation contract", (scenario) => {
+  const vendor = vi.spyOn(navigator, "vendor", "get").mockReturnValue("Google Inc.");
+  onTestFinished(() => vendor.mockRestore());
   const events = navigationEvents(scenario.mobile);
   const frames = frameScheduler();
   const { shell, trigger, composer } = focusableShell();
