@@ -118,7 +118,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     },
   );
 
-  it("stops optional 45-second naming at the busy checkout's earlier cutoff", async () => {
+  it("preserves the final session read's custody wait after optional naming times out", async () => {
     await withTitleProvider("Too late", async ({ cfg, env, workspaceDir, storePath, requests }) => {
       const database = openOpenClawStateDatabase({ env });
       ensureProjectRegistrySchema({ database });
@@ -149,12 +149,19 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
         let elapsed = 0;
         using clock = vi.spyOn(performance, "now");
         clock.mockImplementation(() => elapsed);
-        using sleep = vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async (ms) => {
-          elapsed = elapsed === 0 ? 29_999 : elapsed + ms;
-        });
-        const onError = vi.fn(() => {
-          sleep.mockRestore();
-          release.resolve();
+        const waitBudget = { remainingMs: 31_000 };
+        const onError = vi.fn(() => elapsed);
+        using _ = vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async (ms) => {
+          const namingEndedAt = onError.mock.results[0]?.value;
+          if (namingEndedAt === undefined) {
+            elapsed = elapsed === 0 ? 29_999 : elapsed + ms;
+          } else if (elapsed === namingEndedAt) {
+            elapsed += 30_999;
+          } else {
+            await replaceSessionEntry(scope, { ...entry, label: "Release planning" });
+            release.resolve();
+            await holding;
+          }
         });
         await expect(
           generateWorktreeSessionTitle({
@@ -164,13 +171,15 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
             cfg: { ...cfg, timeouts: { "session-title": 45_000 } },
             userMessage: "Plan the upcoming release",
             withSource: selected.withCurrent,
+            waitBudget,
             onError,
           }),
-        ).resolves.toBeUndefined();
+        ).resolves.toBe("Release planning");
         expect(onError).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ code: "OPENCLAW_STATE_LEASE_HELD" }),
         );
-        expect(elapsed).toBe(30_000);
+        expect(onError).toHaveReturnedWith(30_000);
+        expect(waitBudget.remainingMs).toBe(1);
         expect(requests).toHaveLength(0);
         expect(loadSessionEntry(scope)).toMatchObject(entry);
         expect(loadSessionEntry(scope)?.displayName).toBeUndefined();
