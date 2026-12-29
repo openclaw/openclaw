@@ -981,15 +981,25 @@ describe("full tail after a long live turn", () => {
     expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 7 });
   });
 
-  it.each(["offline", "unanchored"])(
+  it.each(["offline", "unanchored", "byte-limited"])(
     "keeps the retryable boundary for a %s gap read",
     async (kind) => {
+      let reads = 0;
       const { state } = await loadAfterLiveTurn(tailFrom(2), async () => {
+        if (kind === "byte-limited" && ++reads <= 7) {
+          return {
+            messages: transcript.slice(1, 2),
+            olderCursor: "older:tail",
+            hasMore: true,
+            sessionInfo,
+          };
+        }
         if (kind === "unanchored") {
           return { messages: transcript.slice(1, 2), hasMore: true, sessionInfo };
         }
         throw new Error("offline");
       });
+      expect(reads).toBe(kind === "byte-limited" ? 6 : 0);
       expect(state.chatMessages).not.toContainEqual(prompt);
       expect(state.chatHistoryPagination).toEqual({
         hasMore: true,
@@ -1040,7 +1050,7 @@ it.each([
     });
   const state = createState({ messages: [] });
   state.currentSessionId = "session";
-  state.chatDisplayedLeafEntryId = "leaf-held";
+  state.chatDisplayedLeafEntryId = total - held === 80 ? `leaf-${total}` : "leaf-held";
   state.chatMessages = rows(firstHeld, held);
   state.chatHistoryPagination = { hasMore: true, olderCursor: "older:held", totalMessages: held };
   const sessionInfo = { ...historySession, activeLeafEntryId: `leaf-${total}` };
@@ -1271,7 +1281,7 @@ it.each([false, true])(
       );
     await loadChatHistory(state);
     expect(request.mock.calls.filter(([, params]) => "cursor" in (params as object))).toHaveLength(
-      replacement ? 1 : 4,
+      replacement ? 1 : 3,
     );
     expect(state.chatMessages).toEqual(latest.messages);
     expect(state.chatHistoryPagination).toEqual(page);

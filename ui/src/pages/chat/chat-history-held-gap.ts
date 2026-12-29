@@ -622,7 +622,9 @@ function heldHistoryGap(options: {
     if (
       previous.totalMessages === undefined ||
       previous.totalMessages > pageStart ||
-      (previous.totalMessages === pageStart && options.sameLeaf)
+      (previous.totalMessages === pageStart &&
+        options.sameLeaf &&
+        !options.result.messages?.some(isImportedHistoryMessage))
     ) {
       return null;
     }
@@ -696,8 +698,9 @@ export async function fillHeldHistoryGap(
   let limit = Math.min(gap.rows, CHAT_HISTORY_OLDER_PAGE_LIMIT);
   let messages = tail.messages ?? [];
   let left = gap.rows + CHAT_HISTORY_OLDER_PAGE_LIMIT;
-  let restarts = 3;
-  while (selector && left > 0) {
+  let remainingReads = 6;
+  while (selector && left > 0 && remainingReads > 0) {
+    remainingReads -= 1;
     const older: ChatHistoryResult | undefined = await requestOlderChatHistoryPage(
       client,
       sessionKey,
@@ -708,11 +711,11 @@ export async function fillHeldHistoryGap(
       false,
       limit,
     ).catch(() => undefined);
-    if (older?.windowReset && "cursor" in selector && restarts > 0) {
+    if (older?.windowReset && "cursor" in selector && remainingReads > 0) {
       // A late entry changes the transcript revision and retires the cursor. The
       // pages already read are from the prior revision, so restart from a fresh
       // newest page bound to the current transcript instead of keeping them.
-      restarts -= 1;
+      remainingReads -= 1;
       const fresh = await restart().catch(() => undefined);
       if (!fresh) {
         break;

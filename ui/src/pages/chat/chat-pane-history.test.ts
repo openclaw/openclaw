@@ -17,7 +17,7 @@ import { createGatewayBrowserClientFixture } from "./chat-application-context.te
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { resetChatHistoryProjection } from "./chat-history-state.ts";
+import { getChatRefreshSendTarget, resetChatHistoryProjection } from "./chat-history-state.ts";
 import { message, renderedText } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
@@ -1679,13 +1679,23 @@ it.each([true, false])(
     };
     const messages = [entry];
     const request = vi.fn(async (method: string) =>
-      method === "chat.history" ? { messages, sessionId: "one" } : { models: [], sessions: [] },
+      method === "chat.history"
+        ? {
+            messages,
+            sessionId: "one",
+            sessionInfo: { sessionId: "one", activeLeafEntryId: "leaf" },
+          }
+        : { models: [], sessions: [] },
     );
     const { pane, state } = testPane(request);
     await loadChatHistory(state);
     pane.presented = false;
+    pane.sessionHydration = { resume: vi.fn() };
     request.mockClear();
     pane.presented = true;
+    if (imported) {
+      expect(getChatRefreshSendTarget(state)).toMatchObject({ leaf: "leaf", refreshing: true });
+    }
     await vi.dynamicImportSettled();
     expect(request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(
       Number(imported),

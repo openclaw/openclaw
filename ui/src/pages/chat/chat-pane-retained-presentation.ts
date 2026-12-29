@@ -558,21 +558,24 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     state: ChatPageHost,
     row: ReturnType<typeof selectedChatSessionRow>,
   ): void {
+    if (!state.connected || !this.resolveChatReadTarget()) {
+      return;
+    }
+    const reconcileBeforeSend = Boolean(
+      state.chatRunId ||
+      row?.hasActiveRun ||
+      (row?.lastRunId && row.lastRunId !== getAcceptedChatHistorySession(state)?.lastRunId),
+    );
     if (
-      state.connected &&
-      this.resolveChatReadTarget() &&
-      (state.chatRunId ||
-        row?.hasActiveRun ||
-        // CLI imports can grow while parked without changing the Gateway run ID.
-        (getChatHistoryLoadState(state).phase === "committed" &&
-          state.chatMessages.some(
-            (message) =>
-              asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.importedFrom ===
-              "claude-cli",
-          )) ||
-        (row?.lastRunId && row.lastRunId !== getAcceptedChatHistorySession(state)?.lastRunId))
+      (reconcileBeforeSend && !this.transcriptHydrationPending) ||
+      (getChatHistoryLoadState(state).phase === "committed" &&
+        state.chatMessages.some(
+          (message) =>
+            asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.importedFrom ===
+            "claude-cli",
+        ))
     ) {
-      void loadChatHistory(state, { deferBranches: true, reconcileBeforeSend: true });
+      void loadChatHistory(state, { deferBranches: true, reconcileBeforeSend });
     }
   }
 
@@ -606,11 +609,13 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         resumeChatMetadata(state);
       }
       const deferredHydrationActive = this.resumeDeferredSessionHydration();
-      if (state && !deferredHydrationActive) {
+      if (state) {
         const row = selectedChatSessionRow(state);
-        this.markSessionRead(row);
         this.catchUpPresentedRun(state, row);
-        void refreshChatBranches(state, { ifStale: true });
+        if (!deferredHydrationActive) {
+          this.markSessionRead(row);
+          void refreshChatBranches(state, { ifStale: true });
+        }
       }
       this.refreshSwarmRoster();
       void this.refreshSessionPullRequests();
