@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
 import { runWithAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import { createCodeModeHarness } from "./code-mode.test-support.js";
 import { selectSessionToolPolicyDigest } from "./embedded-agent-runner/run/participation-tool-series.js";
@@ -712,6 +713,7 @@ describe("applyAgentToolSurfaceCatalog", () => {
     { exclude: "knowledge_status", expected: ["knowledge_status"] },
     { exclude: "knowledge_record", client: true, expected: ["knowledge_record"] },
     { exclude: "unrelated", client: true, expected: ["knowledge_lookup"] },
+    { exclude: "unrelated", refused: true, expected: ["knowledge_lookup"] },
     { exclude: "unrelated", directOnly: true, expected: ["knowledge_status"] },
     { exclude: "unrelated", pinned: true, expected: [] },
     { exclude: "unrelated", pinned: true, client: true, expected: ["knowledge_record"] },
@@ -719,7 +721,7 @@ describe("applyAgentToolSurfaceCatalog", () => {
     { exclude: "unrelated", include: [{ name: "*" }], expected: [] },
   ])(
     "budgets routine tools with selectors %j",
-    ({ exclude, include, pinned, directOnly, client, expected }) => {
+    ({ exclude, include, pinned, directOnly, client, refused, expected }) => {
       const config: OpenClawConfig = {
         tools: { toolSearch: { include, exclude: [{ name: exclude }] } },
       };
@@ -741,7 +743,9 @@ describe("applyAgentToolSurfaceCatalog", () => {
           description: "x".repeat(size),
         };
         setPluginToolMeta(tool, { pluginId: "knowledge", optional: false, alwaysLoadedRank: 0 });
-        return tool;
+        return refused && name === "knowledge_record"
+          ? markAgentToolExecutionUnavailable(tool)
+          : tool;
       };
       const controls = createToolSearchTools({ config, catalogRef, executeTool }).filter(
         (tool) => !include || tool.name !== "dispatch_action",

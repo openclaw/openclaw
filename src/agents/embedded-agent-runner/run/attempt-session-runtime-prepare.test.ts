@@ -2062,6 +2062,30 @@ describe("saved MCP aliases", () => {
     expect(findToolSearchCatalogEntry(entries, alias).source).toBe("mcp");
   });
 
+  it("drops provisional Knowledge dispatch advice when the saved list omits dispatch", async () => {
+    const { build, fixture } = weatherSession();
+    const tool = createStubTool("knowledge_remember");
+    setPluginToolMeta(tool, { pluginId: "knowledge", optional: false, alwaysLoadedRank: 2 });
+    fixture.input.bundleTools.clientTools = [createClientToolDefinition(tool.name)];
+    const catalog = await build([tool], {
+      enabled: true,
+      mode: "tools",
+      exclude: [{ source: "client" }],
+    });
+    const directory = () =>
+      buildRunGrantedToolDirectory(fixture.input.toolBase.toolSearchCatalogRef);
+    const id = "openclaw:knowledge:knowledge_remember";
+    expect(directory()).toContain(id);
+    const saved = catalog.effectiveTools
+      .filter((t) => t.name !== "dispatch_action")
+      .map(({ name, description, parameters }) => ({ name, description, parameters }));
+    await catalog.installToolListingPin(
+      (tools) => tools,
+      () => saved,
+    );
+    expect(directory()).not.toContain(id);
+  });
+
   it("keeps Gateway-denied MCP tools out of the loading budget", async () => {
     const native = { ...createStubTool("directions"), description: "x".repeat(6_000) };
     setPluginToolMeta(native, { pluginId: "maps", optional: false, alwaysLoadedRank: 0 });

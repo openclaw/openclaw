@@ -760,7 +760,9 @@ export function applyToolCatalogCompaction(
     const isDirect = (tool: AnyAgentTool) =>
       !catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name);
     const eligible = tools.filter(
-      (tool) => isDirect(tool) || (unique.has(tool.name) && !shadowedByClient(tool)),
+      (tool) =>
+        isDirect(tool) ||
+        (isAgentToolExecutionAvailable(tool) && unique.has(tool.name) && !shadowedByClient(tool)),
     );
     promoted = new Set(params.selectDirectTools(eligible, isDirect));
   }

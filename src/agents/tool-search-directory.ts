@@ -14,6 +14,7 @@ import {
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { getToolSearchCatalogDescriptors } from "./tool-search-prepared-catalog.js";
 import {
+  TOOL_CALL_RAW_TOOL_NAME,
   TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES,
   TOOL_SEARCH_RAW_TOOL_NAME,
   type CatalogVisibilityOptions,
@@ -136,6 +137,9 @@ export const RUN_GRANTED_TOOLS_HEADING =
 export const NO_RUN_GRANTED_TOOLS = `${RUN_GRANTED_TOOLS_HEADING}\nnone (earlier grants have ended; other deferred tools are unaffected)`;
 
 export function buildRunGrantedToolDirectory(catalogRef: ToolSearchCatalogRef | undefined): string {
+  const dispatchListed =
+    !catalogRef?.hasSessionToolListing ||
+    catalogRef.sessionPinnedToolNames?.has(TOOL_CALL_RAW_TOOL_NAME);
   const entries = catalogRef?.current?.entries ?? [];
   const nameCounts = new Map<string, number>();
   for (const entry of entries) {
@@ -144,13 +148,13 @@ export function buildRunGrantedToolDirectory(catalogRef: ToolSearchCatalogRef | 
   const rows = entries
     .filter(
       (entry) =>
-        (entry.knowledgeClientCollision ||
+        ((entry.knowledgeClientCollision && dispatchListed) ||
           (!entry.directVisible && isRunGrantedDirectoryEntry(entry))) &&
         isAgentToolExecutionAvailable(entry.tool),
     )
     .map((entry) => {
       const row = prepareToolDirectoryRow(entry);
-      if (row && entry.knowledgeClientCollision) {
+      if (row && entry.knowledgeClientCollision && dispatchListed) {
         const client = entries.find(
           (candidate) =>
             candidate.source === "client" &&
