@@ -2127,7 +2127,12 @@ describe("memory plugin e2e", () => {
       }
       expect((await recall("other")).details.count).toBe(0);
 
-      for (const invalid of [{ text: " \n" }, { text: "I drink tea", category: "drinks" }]) {
+      for (const invalid of [
+        { text: ctxHeader("Context:") },
+        { text: " \n" },
+        { text: "I drink tea", category: "drinks" },
+        {},
+      ]) {
         const refused = await replace.execute("invalid", { ...invalid, memoryId: id });
         expect(refused.details).toMatchObject({ action: "invalid_input", id });
         expect(isToolResultError(refused)).toBe(true);
@@ -2142,6 +2147,20 @@ describe("memory plugin e2e", () => {
         "I drink tea",
         office,
       ]);
+    });
+
+    test("finds another copy of the text however far its vector is", async () => {
+      const { replace, store } = setupRealStore();
+      const { id } = (await store.execute("store", { text: "I drink tea" })).details;
+      const db = new MemoryDB(getDbPath(), 3);
+      onTestFinished(() => db.close());
+      const memory = { importance: 0.7, category: "other" as const };
+      for (let index = 0; index < 6; index++) {
+        await db.store("main", { ...memory, text: `Office ${index}`, vector: [1, 0, 0] });
+      }
+      const copy = await db.store("main", { ...memory, text: `${office}\r\n`, vector: [0, 0, 1] });
+      const farDuplicate = await replace.execute("far", { text: office, memoryId: id });
+      expect(farDuplicate.details).toMatchObject({ action: "conflict", existingId: copy.id, id });
     });
   });
 

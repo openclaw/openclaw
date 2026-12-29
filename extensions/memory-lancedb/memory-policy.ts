@@ -178,6 +178,10 @@ function normalizeStoredMemoryText(text: string): string {
   return text.replace(/\r\n?/gu, "\n").normalize("NFC").trim();
 }
 
+export function isSameMemoryText(left: string, right: string): boolean {
+  return normalizeStoredMemoryText(left) === normalizeStoredMemoryText(right);
+}
+
 export async function findCleanDuplicateMemory(
   db: Pick<MemoryDB, "search">,
   agentId: string,

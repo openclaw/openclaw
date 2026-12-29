@@ -44,6 +44,8 @@ import {
   findCleanDuplicateMemory,
   formatRecalledMemoryForModel,
   formatRelevantMemoriesContext,
+  isRecallableMemoryText,
+  isSameMemoryText,
   looksLikePromptInjection,
   normalizeRecallQuery,
   prepareAutoCaptureMessages,
@@ -459,6 +461,17 @@ export default definePluginEntry({
           const currentCfg = resolveCurrentHookConfig();
           const input = readMemoryInput(params);
           const { memoryId = "", text, category } = input;
+          if (
+            typeof text !== "string" ||
+            !isRecallableMemoryText(text) ||
+            (category !== undefined && !MEMORY_CATEGORIES.includes(category))
+          ) {
+            return memoryReplaceFailureResult(
+              memoryId,
+              "invalid_input",
+              `it needs a plain text without message headers, and a category, if set, must be one of: ${MEMORY_CATEGORIES.join(", ")}.`,
+            );
+          }
           const rejected = rejectMemoryText(ctx.sessionKey, text, currentCfg.captureMaxChars);
           if (rejected) {
             return rejected;
@@ -470,29 +483,24 @@ export default definePluginEntry({
               "not_found",
               "it was not found. Use memory_recall to get its current ID.",
             );
-          if (!text.trim() || (category !== undefined && !MEMORY_CATEGORIES.includes(category))) {
-            return memoryReplaceFailureResult(
-              memoryId,
-              "invalid_input",
-              `it needs a text, and a category, if set, must be one of: ${MEMORY_CATEGORIES.join(", ")}.`,
-            );
-          }
-          const previous = await db.find(agentId, memoryId);
+          const memories = await db.list(agentId);
+          const previous = memories.find(({ id }) => id === memoryId);
           if (!previous) {
             return missing();
           }
-
-          const vector = await embeddings.embed(agentId, text, currentCfg.embedding);
-          const existing = await findCleanDuplicateMemory(db, agentId, vector, text);
-          if (existing && existing.entry.id !== memoryId) {
+          const existing = memories.find(
+            (memory) => memory.id !== memoryId && isSameMemoryText(memory.text, text),
+          );
+          if (existing) {
             return memoryReplaceFailureResult(
               memoryId,
               "conflict",
-              `memory ${existing.entry.id} already has this text. Both were kept.`,
-              existing.entry.id,
+              `memory ${existing.id} already has this text. Both were kept.`,
+              existing.id,
             );
           }
 
+          const vector = await embeddings.embed(agentId, text, currentCfg.embedding);
           const replaced = await db.replace(agentId, memoryId, {
             text,
             vector,

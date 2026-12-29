@@ -79,16 +79,6 @@ function scopedPredicate(agentId: string, filter?: MemoryQueryFilter): string {
   return filter ? `(${scope}) AND (${formatQueryFilter(filter)})` : scope;
 }
 
-function toMemoryListEntry(row: Record<string, unknown>): MemoryListEntry {
-  return {
-    id: row.id as string,
-    text: row.text as string,
-    importance: row.importance as number,
-    category: row.category as MemoryEntry["category"],
-    createdAt: row.createdAt as number,
-  };
-}
-
 export class MemoryDB {
   private db: LanceDB.Connection | null = null;
   private table: LanceDB.Table | null = null;
@@ -278,21 +268,18 @@ export class MemoryDB {
       columns: [...MEMORY_QUERY_COLUMNS],
       limit: options.orderByCreatedAt ? undefined : limit,
     });
-    const entries = rows.map(toMemoryListEntry);
+    const entries = rows.map((row) => ({
+      id: row.id as string,
+      text: row.text as string,
+      importance: row.importance as number,
+      category: row.category as MemoryEntry["category"],
+      createdAt: row.createdAt as number,
+    }));
     if (options.orderByCreatedAt) {
       entries.sort((a, b) => b.createdAt - a.createdAt);
     }
 
     return limit === undefined ? entries : entries.slice(0, limit);
-  }
-
-  async find(agentId: string, id: string): Promise<MemoryListEntry | undefined> {
-    const [row] = await this.query(agentId, {
-      columns: [...MEMORY_QUERY_COLUMNS],
-      filter: { column: "id", operator: "=", value: id },
-      limit: 1,
-    });
-    return row && toMemoryListEntry(row);
   }
 
   async query(agentId: string, options: MemoryQueryOptions): Promise<Record<string, unknown>[]> {
