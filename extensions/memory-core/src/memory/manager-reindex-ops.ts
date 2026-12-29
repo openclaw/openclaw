@@ -205,7 +205,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
           providerKey: this.syncProviderGeneration
             ? this.syncProviderGeneration.providerKey
             : this.providerKey!,
-          sources: resolveConfiguredSourcesForMeta(this.sources),
+          sources: resolveConfiguredSourcesForMeta(this.settings.sources),
           scopeHash: this.resolveConfiguredMemoryScopeHash(),
           chunkTokens: this.settings.chunking.tokens,
           chunkOverlap: this.settings.chunking.overlap,

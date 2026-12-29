@@ -267,6 +267,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         chunkOverlap: this.settings.chunking.overlap,
         vectorReady,
         hasIndexedChunks,
+        hasIndexedSessions: this.database.facts.hasIndexedSessions,
         ftsTokenizer: this.settings.store.fts.tokenizer,
       });
       if (
@@ -463,21 +464,6 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         await this.pruneEmbeddingCacheIfNeeded();
       }
     }
-  }
-
-  protected async labelIndexedSessions(): Promise<void> {
-    const meta = this.database.facts.meta;
-    if (
-      !meta ||
-      meta.sources?.includes("sessions") ||
-      (await this.database.readSourceState({ source: "sessions" })).length === 0
-    ) {
-      return;
-    }
-    await this.database.writeMetadata({
-      ...meta,
-      sources: resolveConfiguredSourcesForMeta([...(meta.sources ?? []), "sessions"]),
-    });
   }
 
   protected markTargetArchiveFilesDirty(targetArchiveFiles?: Iterable<string> | null): boolean {
