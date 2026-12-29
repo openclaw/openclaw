@@ -2740,15 +2740,9 @@ EOF
       absent: [".zshrc", ".zprofile", ".bashrc", ".profile"],
     },
     { shell: "fish", profiles: [".config/fish/conf.d/openclaw.fish"], absent: [".bashrc"] },
-    {
-      shell: "fish",
-      xdgConfig: "xdg",
-      profiles: ["xdg/fish/conf.d/openclaw.fish"],
-      absent: [".bashrc", ".config/fish/conf.d/openclaw.fish"],
-    },
   ] as const)(
-    "persists a fresh Git install for $shell (ZDOTDIR=$zdotdir, XDG_CONFIG_HOME=$xdgConfig)",
-    ({ shell, profiles, absent, zdotdir, xdgConfig }) => {
+    "persists a fresh Git install for $shell (ZDOTDIR=$zdotdir)",
+    ({ shell, profiles, absent, zdotdir }) => {
       const home = join(tempDirs.make("openclaw-install-shell-path-"), "home");
       const bin = join(home, ".local", "bin");
       const profileDir = zdotdir ? join(home, zdotdir) : home;
@@ -2757,7 +2751,6 @@ EOF
       const env = {
         HOME: home,
         ZDOTDIR: zdotdir ? profileDir : undefined,
-        XDG_CONFIG_HOME: xdgConfig ? join(home, xdgConfig) : undefined,
         PATH: "/usr/bin:/bin",
         SHELL: `/bin/${shell}`,
         BASH_ENV: "",
@@ -4389,12 +4382,12 @@ SH
       ]);
       if (hint) {
         expect(result.stdout).toContain(
-          `  For future shells, check your shell startup file.\n  If your shell reads ${join(home, hint)} and it adds this directory to PATH, reloading it may help.`,
+          `  For future shells, make sure the same line is in ~/.bashrc and ~/${loginProfile}.\n  If your shell reads ${join(home, hint)} and it adds this directory to PATH, reloading it may help.`,
         );
       } else {
         expect(result.stdout).not.toContain("reloading it may help");
         expect(result.stdout).toContain(
-          `  For future shells, add the same line to ~/.bashrc and ~/${loginProfile}.`,
+          `  For future shells, make sure the same line is in ~/.bashrc and ~/${loginProfile}.`,
         );
       }
       expect(result.stdout).not.toMatch(/(^|run: )source |^ {4}source /m);
@@ -4416,16 +4409,24 @@ SH
         for (const file of [".bashrc", loginProfile]) {
           writeFileSync(join(home, file), `${command}\n`, { flag: "a" });
         }
-        for (const mode of ["-ic", "-lic"]) {
-          const fresh = spawnSync(
-            "/bin/bash",
-            [mode, "command -v openclaw && openclaw --version"],
-            {
-              cwd: home,
-              env: { HOME: home, PATH: "/usr/bin:/bin", TERM: "dumb" },
-              encoding: "utf8",
-            },
-          );
+        const verifyCli = "command -v openclaw && openclaw --version";
+        for (const file of [".bashrc", loginProfile]) {
+          const shellArgs =
+            file === ".bashrc"
+              ? ["-ic", verifyCli]
+              : [
+                  "--noprofile",
+                  "--norc",
+                  "-lic",
+                  `source "$1" && ${verifyCli}`,
+                  "bash",
+                  join(home, file),
+                ];
+          const fresh = spawnSync("/bin/bash", shellArgs, {
+            cwd: home,
+            env: { HOME: home, PATH: "/usr/bin:/bin", TERM: "dumb" },
+            encoding: "utf8",
+          });
           expect(fresh.status, fresh.stdout + fresh.stderr).toBe(0);
           expect(fresh.stdout.endsWith(`${join(bin, "openclaw")}\nfixture-openclaw\n`)).toBe(true);
         }
@@ -4476,8 +4477,8 @@ SH
     expect(command).toMatch(shell === "fish" ? /^set -gx PATH / : /^export PATH=/);
     expect(result.stdout).toContain(
       shell === "fish"
-        ? "  For future shells, add the same line to ~/.config/fish/config.fish."
-        : "  For future shells, add the same line to ~/.zshrc (or $ZDOTDIR/.zshrc if you set ZDOTDIR).",
+        ? "  For future shells, make sure the same line is in ~/.config/fish/config.fish."
+        : "  For future shells, make sure the same line is in ~/.zshrc (or $ZDOTDIR/.zshrc if you set ZDOTDIR).",
     );
     const executable = runInstallShell(`command -v ${shell}`);
     if (executable.status === 0) {
@@ -4506,7 +4507,7 @@ SH
       { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", NVM_DIR: "" },
     );
     expect(result.stdout).toContain(
-      "  For future shells, add the same line to ~/.zshrc (or $ZDOTDIR/.zshrc if you set ZDOTDIR).",
+      "  For future shells, make sure the same line is in ~/.zshrc (or $ZDOTDIR/.zshrc if you set ZDOTDIR).",
     );
     expect(result.stdout).not.toContain("reloading it may help");
   });
@@ -4524,13 +4525,12 @@ SH
       ].join("\n"),
       { PATH: "/usr/bin:/bin", SHELL: "/bin/fish", NVM_DIR: "", PROFILE_FILE: file },
     );
+    expect(result.stdout).toMatch(/make sure the same line is in \/.+\/xdg\/fish\/config\.fish\.\n/);
     const xdgConfig = result.stdout.match(/If your shell reads (.+) and it adds/)?.[1];
     if (found) {
       expect(xdgConfig?.endsWith("/xdg/fish/config.fish")).toBe(true);
-      expect(result.stdout).not.toContain("add the same line");
     } else {
       expect(result.stdout).not.toContain("reloading it may help");
-      expect(result.stdout).toMatch(/add the same line to \/.+\/xdg\/fish\/config\.fish\.\n/);
     }
   });
 

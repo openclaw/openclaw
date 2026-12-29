@@ -1927,8 +1927,7 @@ persist_shell_path_prepend() {
 
     local zsh_rc_dir="${ZDOTDIR:-$HOME}"
     local targets=()
-    local fish_rc
-    fish_rc="$(fish_config_dir)/conf.d/openclaw.fish"
+    local fish_rc="$HOME/.config/fish/conf.d/openclaw.fish"
     case "$shell_name" in
         bash)
             targets+=("bash:$HOME/.bashrc" "bash:$bash_login_rc")
@@ -2993,36 +2992,34 @@ warn_shell_path_missing_dir() {
         fish) startup_files=("${fish_files[@]}") ;;
         *) startup_files=("$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" "$zsh_rc_dir/.zshrc" "$zsh_rc_dir/.zprofile" "${fish_files[@]}") ;;
     esac
-    local rc
-    for rc in "${startup_files[@]}"; do
-        if [[ -f "$rc" ]] && {
-            grep -Fq "$dir" "$rc" || grep -Fq "$dir_home_form" "$rc" ||
-                { [[ -n "$managed_node_bin" ]] && { grep -Fq "$managed_node_bin" "$rc" || grep -Fq "$managed_node_home_form" "$rc"; }; }
-        }; then
-            echo "  For future shells, check your shell startup file."
-            printf '  If your shell reads %s and it adds this directory to PATH, reloading it may help.\n' "$rc"
-            return 0
-        fi
-    done
-
     case "$shell_name" in
         zsh)
-            echo "  For future shells, add the same line to ~/.zshrc (or \$ZDOTDIR/.zshrc if you set ZDOTDIR)."
+            echo "  For future shells, make sure the same line is in ~/.zshrc (or \$ZDOTDIR/.zshrc if you set ZDOTDIR)."
             ;;
         bash)
-            echo "  For future shells, add the same line to ~/.bashrc and ~/${bash_login_rc##*/}."
+            echo "  For future shells, make sure the same line is in ~/.bashrc and ~/${bash_login_rc##*/}."
             ;;
         fish)
             if [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
-                echo "  For future shells, add the same line to ${fish_root}/config.fish."
+                echo "  For future shells, make sure the same line is in ${fish_root}/config.fish."
             else
-                echo "  For future shells, add the same line to ~/.config/fish/config.fish."
+                echo "  For future shells, make sure the same line is in ~/.config/fish/config.fish."
             fi
             ;;
         *)
             echo "  For future shells, check your shell startup file."
             ;;
     esac
+    local rc
+    for rc in "${startup_files[@]}"; do
+        if [[ -f "$rc" ]] && {
+            grep -Fq "$dir" "$rc" || grep -Fq "$dir_home_form" "$rc" ||
+                { [[ -n "$managed_node_bin" ]] && { grep -Fq "$managed_node_bin" "$rc" || grep -Fq "$managed_node_home_form" "$rc"; }; }
+        }; then
+            printf '  If your shell reads %s and it adds this directory to PATH, reloading it may help.\n' "$rc"
+            return 0
+        fi
+    done
 }
 
 openclaw_command_for_user() {
