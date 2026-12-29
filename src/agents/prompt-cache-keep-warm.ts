@@ -833,12 +833,33 @@ async function prepareWarmFork(
   return prepared && { model, requester, workspaceDir: prepared.workspaceDir };
 }
 
-async function refusesSummary(
+async function readSummarySource(
+  source: NonNullable<Plan["source"]>,
+  compaction: NonNullable<Series["compaction"]>,
   series: Pick<Series, "nextView" | "windowCovers">,
-  messages: AgentMessage[],
+  signal: AbortSignal,
 ) {
-  const view = await series.nextView(messages);
-  return view?.kind === "switch" || !(await series.windowCovers(messages));
+  const manager = await SessionManager.openModelContextAsync(source, {
+    through: source,
+    signal,
+    forkRead: "history",
+  });
+  const limits = resolveEmbeddedSessionContextLimits({
+    contextTokenBudget: compaction.contextWindow,
+  });
+  // The plan reads a bounded suffix; another model's reply before it still makes this route's
+  // requests a switch view, whose turns are not this route's to compact, and older turns before
+  // it can fall outside the window the summary request reads.
+  const sourceMessages = manager.buildSessionContext().messages;
+  const view = await series.nextView(sourceMessages);
+  let refusal: Extract<SlotOutcome, { ok: false }> | undefined;
+  if (manager.getHistoryGuardPressure(limits).shouldCompact) {
+    refusal = { ok: false, error: "history guard requires compaction", cancelled: true };
+  } else if (view?.kind === "switch" || !(await series.windowCovers(sourceMessages))) {
+    const error = "the history uses a switch view or its window leaves out messages";
+    refusal = { ok: false, error, cancelled: true, refusedOnSource: true };
+  }
+  return { manager, view, refusal };
 }
 
 async function summarizeIdleSession(params: {
@@ -859,30 +880,11 @@ async function summarizeIdleSession(params: {
   onUsage?: (usage: HistoryUsage) => void;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
-  const manager = await SessionManager.openModelContextAsync(source, {
-    through: source,
-    signal,
-    forkRead: "history",
-  });
-  const limits = resolveEmbeddedSessionContextLimits({
-    contextTokenBudget: compaction.contextWindow,
-  });
-  if (manager.getHistoryGuardPressure(limits).shouldCompact) {
-    return { ok: false, error: "history guard requires compaction", cancelled: true };
+  const read = await readSummarySource(source, compaction, params.series, signal);
+  if (read.refusal) {
+    return read.refusal;
   }
-  // The plan reads a bounded suffix; another model's reply before it still makes this route's
-  // requests a switch view, whose turns are not this route's to compact, and older turns before
-  // it can fall outside the window the summary request reads.
-  const sourceMessages = manager.buildSessionContext().messages;
-  const view = await params.series.nextView(sourceMessages);
-  if (await refusesSummary(params.series, sourceMessages)) {
-    return {
-      ok: false,
-      error: "the history uses a switch view or its window leaves out messages",
-      cancelled: true,
-      refusedOnSource: true,
-    };
-  }
+  const { manager, view } = read;
   const pin = await readSessionForkPin(manager, source, model, signal);
   const pathEntries = manager.getBranch();
   const entryByMessage = new Map<AgentMessage, { id: string }>();
@@ -1269,12 +1271,11 @@ async function processCandidate(
   }
   // Looks at the chat again instead of queueing, so a summary never starts from a stale plan.
   if (summarize && state.summaries.size > (early ? 1 : 0)) {
-    if (!series.interactive || series.copiedChat) {
-      return now + EARLY_SUMMARY_RECHECK_MS;
-    }
-    const options = { through: source, signal, forkRead: "history" } as const;
-    const manager = await SessionManager.openModelContextAsync(source, options);
-    if (!(await refusesSummary(series, manager.buildSessionContext().messages))) {
+    const read =
+      series.interactive &&
+      !series.copiedChat &&
+      (await readSummarySource(source, summarize, series, signal));
+    if (!read || !read.refusal?.refusedOnSource) {
       return now + EARLY_SUMMARY_RECHECK_MS;
     }
     summarize = undefined;
