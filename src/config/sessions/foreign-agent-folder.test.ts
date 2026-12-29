@@ -337,3 +337,18 @@ it("upgrades a new agent whose folder was once registered to another agent", asy
   const { targets } = await discoverDatabases(stateDir, cfg, env);
   expect(targets.find((target) => target.path === database)?.agentId).toBe("formerext");
 });
+
+it("upgrades a folder restored from a backup under the owner its database names", async () => {
+  const { env, stateDir, database } = await createDatabases({ archive: "archive", ext: "ext" });
+  await closeOpenClawStateDatabaseAsync();
+  addRow(
+    path.join(stateDir, "state", "openclaw.sqlite"),
+    "UPDATE agent_databases SET agent_id = 'ext' WHERE agent_id = 'archive'",
+  );
+  const cfg: OpenClawConfig = { agents: { entries: { main: {}, ext: {}, archive: {} } } };
+  const { registeredAgents, targets } = await discoverDatabases(stateDir, cfg, env);
+  expect(registeredAgents.filter((entry) => entry.path === database)).toEqual([
+    { agentId: "ext", path: database },
+  ]);
+  expect(targets.find((target) => target.path === database)?.agentId).toBe("archive");
+});
