@@ -185,6 +185,11 @@ fn saved_registration(
                 continue;
             }
             if first.as_str() != generated {
+                // If the preferred app is offline, repair an explicit
+                // fallback without promoting it to the default.
+                if gio != first.as_str() && rest.iter().any(|id| id.as_str() == generated) {
+                    return Ok(Registration::Repair);
+                }
                 // The old package launcher drops URLs. Repair a lone generic
                 // user selection only, never a list or a desktop-specific ID.
                 let single_bare = rest.is_empty() && Some(first.as_str()) == bare;

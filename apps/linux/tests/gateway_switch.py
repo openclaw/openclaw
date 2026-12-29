@@ -633,6 +633,21 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_handler(handler.name)
         record("restart preserves the selected handler while its executable is offline")
 
+        # The same outage should still allow a fallback the user selected.
+        fallback = f"[Default Applications]\n{mime}={handler.name};{generated.name};\n".encode()
+        preferences.write_bytes(fallback)
+        router.unlink()
+        expect_handler(launcher.name)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        if preferences.read_bytes() != fallback:
+            raise RuntimeError("Repair promoted the fallback over the user's preferred handler")
+        router.symlink_to("/usr/bin/true")
+        expect_handler(handler.name)
+        record("restart repairs the selected fallback and keeps the returning app first")
+
         # A system-wide router can also use the same ID as Tauri's user
         # entry. Creating that entry would shadow the router on its return.
         generated.unlink()
