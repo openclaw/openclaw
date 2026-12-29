@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { isSharedMainDmSession } from "../../config/sessions/private-session.js";
+import { deleteSessionEntryLifecycle } from "../../config/sessions/session-accessor.js";
+import type { CreatedGatewaySession } from "../../gateway/session-create-service.types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isGenericCurrentConversationBindingRecord } from "../../infra/outbound/current-conversation-bindings.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
@@ -8,6 +11,7 @@ import type {
   ConversationRef,
   SessionBindingRecord,
 } from "../../infra/outbound/session-binding.types.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
 import type {
   CommandHandler,
@@ -15,6 +19,8 @@ import type {
   HandleCommandsParams,
 } from "./commands-types.js";
 import { resolveConversationBindingContextFromMessage } from "./conversation-binding-input.js";
+
+const log = createSubsystemLogger("private-session");
 
 const PRIVATE_ON_REPLY =
   "Started a private session. I can still use what I remember, but OpenClaw won't save anything said here to memory or let other sessions search it. Shell commands can still write files, and a few other paths aren't covered: https://docs.openclaw.ai/concepts/private-sessions";
@@ -30,6 +36,7 @@ const NOT_PRIVATE_REPLY =
   "This session is not private. Send /private on to start a private session.";
 const UNAVAILABLE_REPLY =
   "/private isn't available here: OpenClaw can't move this conversation to a separate session. Your current session is unchanged. Use /private in a DM on a channel that supports it, such as Telegram, Discord or Matrix.";
+const UNKNOWN_ROUTE_REPLY = "Send /private status to see which session this conversation uses.";
 const NOT_DURABLE_REPLY =
   "/private isn't available here: this channel can't keep a private conversation separate after the Gateway restarts. Your current session is unchanged. Use /private in a DM on a channel that supports it, such as Telegram, Discord or Matrix.";
 const SHARED_MAIN_REPLY =
@@ -130,9 +137,42 @@ async function startPrivateSession(
       },
     });
   } catch (error) {
-    return failedSwitch("on", formatErrorMessage(error), "Your current session is unchanged.");
+    let route: SessionBindingRecord | null;
+    try {
+      route = await bindings.resolveByConversationAsync(conversation);
+    } catch {
+      return failedSwitch("on", formatErrorMessage(error), UNKNOWN_ROUTE_REPLY);
+    }
+    if (route?.targetSessionKey !== created.key) {
+      await deleteUnboundPrivateSession(params, created);
+      return failedSwitch("on", formatErrorMessage(error), "Your current session is unchanged.");
+    }
   }
   return commandReply(PRIVATE_ON_REPLY);
+}
+
+async function deleteUnboundPrivateSession(
+  params: HandleCommandsParams,
+  created: Pick<CreatedGatewaySession, "key" | "agentId" | "entry">,
+): Promise<void> {
+  try {
+    const result = await deleteSessionEntryLifecycle({
+      agentId: created.agentId,
+      archiveTranscript: false,
+      deleteTranscriptWithoutArchive: true,
+      expectedSessionId: created.entry.sessionId,
+      expectedLifecycleRevision: created.entry.lifecycleRevision,
+      storePath: resolveSessionStorePathCore(params.cfg.session?.store, {
+        agentId: created.agentId,
+      }),
+      target: { canonicalKey: created.key, storeKeys: [created.key] },
+    });
+    if (!result.deleted) {
+      log.warn(`unbound private session ${created.key} kept: it changed before cleanup`);
+    }
+  } catch (error) {
+    log.warn(`unbound private session ${created.key} kept: ${formatErrorMessage(error)}`);
+  }
 }
 
 async function closePrivateSession(
@@ -156,7 +196,16 @@ async function closePrivateSession(
       throw new Error("the private route could not be removed");
     }
   };
-  if (bound && !returnBinding && typeof returnSessionKey === "string") {
+  if (
+    bound &&
+    !returnBinding &&
+    typeof returnSessionKey === "string" &&
+    !isSharedMainDmSession({
+      cfg: params.cfg,
+      agentId: params.agentId,
+      sessionKey: returnSessionKey,
+    })
+  ) {
     return await resetAndLeave(params, conversation, returnSessionKey, bound, removeRoute);
   }
   try {

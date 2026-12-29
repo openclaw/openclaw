@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
+  listSessionEntriesCore,
   loadSessionEntryReadOnly,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
@@ -51,6 +52,9 @@ const dmKey = "agent:main:telegram:direct:user-1";
 const isolatedDms = { session: { dmScope: "per-channel-peer" } } as OpenClawConfig;
 const records: SessionBindingRecord[] = [];
 let bindFailure: string | undefined;
+let lateBindFailure: string | undefined;
+let resolveFailsAfterBind = false;
+let bindAttempted = false;
 let unbindFailure: string | undefined;
 let unbindRemovesNothing = false;
 let unbindSupported = true;
@@ -61,6 +65,9 @@ beforeEach(() => {
   previousRegistry = captureActivePluginRegistrySnapshot();
   records.length = 0;
   bindFailure = undefined;
+  lateBindFailure = undefined;
+  resolveFailsAfterBind = false;
+  bindAttempted = false;
   unbindFailure = undefined;
   unbindRemovesNothing = false;
   unbindSupported = true;
@@ -102,7 +109,12 @@ beforeEach(() => {
     listBySession: (key) => records.filter((r) => r.targetSessionKey === key),
     listBySessionAsync: async (key) => records.filter((r) => r.targetSessionKey === key),
     resolveByConversation: resolve,
-    resolveByConversationAsync: async (ref) => resolve(ref),
+    resolveByConversationAsync: async (ref) => {
+      if (resolveFailsAfterBind && bindAttempted) {
+        throw new Error("binding store unavailable");
+      }
+      return resolve(ref);
+    },
     inspectByConversationAsync: async (ref) => resolve(ref),
     inspectByConversationsAsync: async (refs) => ({
       bindings: refs.map(resolve),
@@ -111,6 +123,7 @@ beforeEach(() => {
     touchAsync: async () => {},
     bind: async (input) => {
       input.assertCurrent?.();
+      bindAttempted = true;
       if (bindFailure) {
         throw new Error(bindFailure);
       }
@@ -131,6 +144,9 @@ beforeEach(() => {
         metadata: input.metadata,
       };
       records.push(record);
+      if (lateBindFailure) {
+        throw new Error(lateBindFailure);
+      }
       return record;
     },
     unbind: async (input) => {
@@ -173,6 +189,15 @@ function params(body: string, cfg: OpenClawConfig, ctx: Partial<MsgContext> = {}
 
 function configWithWorkspace(workspaceDir: string) {
   return { ...isolatedDms, agents: { defaults: { workspace: workspaceDir } } } as OpenClawConfig;
+}
+
+function privateSessionKeys(cfg: OpenClawConfig) {
+  return listSessionEntriesCore({
+    agentId: "main",
+    storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: "main" }),
+  })
+    .map(({ sessionKey }) => sessionKey)
+    .filter((sessionKey) => sessionKey.includes(":private:"));
 }
 
 it("registers /private as a reserved built-in command", () => {
@@ -224,6 +249,62 @@ it("keeps the current session when the private binding cannot be created", async
     expect(result?.reply?.text).toBe(
       "Could not complete /private on: binding store unavailable. Your current session is unchanged.",
     );
+    expect(records).toEqual([]);
+    expect(privateSessionKeys(cfg)).toEqual([]);
+  });
+});
+
+it("stays private when the bind reports a failure after it took effect", async () => {
+  await withOpenClawTestState({ label: "private-command-late-failure" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    lateBindFailure = "connection lost";
+    const result = await handlePrivateCommand(params("/private on", cfg), true);
+    expect(result?.reply?.text).toContain("Started a private session");
+    expect(privateSessionKeys(cfg)).toEqual(records.map((record) => record.targetSessionKey));
+  });
+});
+
+it("keeps the private session when it cannot tell whether the bind took effect", async () => {
+  await withOpenClawTestState({ label: "private-command-unknown-route" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    lateBindFailure = "connection lost";
+    resolveFailsAfterBind = true;
+    const result = await handlePrivateCommand(params("/private on", cfg), true);
+    expect(result?.reply?.text).toBe(
+      "Could not complete /private on: connection lost. Send /private status to see which session this conversation uses.",
+    );
+    expect(privateSessionKeys(cfg)).toEqual(records.map((record) => record.targetSessionKey));
+  });
+});
+
+it.each([
+  { place: "the global session", scope: "global", key: "global" },
+  { place: "an alias of the main session", scope: "per-sender", key: "main" },
+] as const)("refuses /private on in $place", async ({ scope, key }) => {
+  const cfg = { session: { ...isolatedDms.session, scope } } as OpenClawConfig;
+  const result = await handlePrivateCommand(params("/private on", cfg, { SessionKey: key }), true);
+  expect(result?.reply?.text).toContain("/private needs a separate DM session");
+  expect(records).toEqual([]);
+});
+
+it("leaves a shared session untouched on /private off", async () => {
+  await withOpenClawTestState({ label: "private-command-shared-return" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    await handlePrivateCommand(params("/private on", cfg), true);
+    const route = records[0]!;
+    route.metadata = { ...route.metadata, privateReturnSessionKey: "global" };
+    const off = params("/private off", cfg, { SessionKey: route.targetSessionKey });
+    off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+    expect((await handlePrivateCommand(off, true))?.reply?.text).toBe(
+      "Private session closed and sealed.",
+    );
+    expect(resetMock).not.toHaveBeenCalled();
     expect(records).toEqual([]);
   });
 });

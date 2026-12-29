@@ -1,5 +1,5 @@
-import { resolveAgentMainSessionKey } from "./main-session.js";
-import type { SessionEntry } from "./types.js";
+import { canonicalizeMainSessionAlias, resolveAgentMainSessionKey } from "./main-session.js";
+import type { SessionEntry, SessionScope } from "./types.js";
 
 export type PrivateLineageEntry = Pick<
   SessionEntry,
@@ -93,13 +93,15 @@ export async function isPrivateSessionHiddenFrom(params: {
 }
 
 export function isSharedMainDmSession(params: {
-  cfg: { session?: { dmScope?: string; mainKey?: string } };
+  cfg: { session?: { dmScope?: string; mainKey?: string; scope?: SessionScope } };
   agentId: string;
   sessionKey?: string;
 }): boolean {
+  const { cfg, agentId } = params;
   const sessionKey = params.sessionKey?.trim().toLowerCase();
   if (!sessionKey) {
-    return (params.cfg.session?.dmScope ?? "main") === "main";
+    return cfg.session?.scope === "global" || (cfg.session?.dmScope ?? "main") === "main";
   }
-  return sessionKey === resolveAgentMainSessionKey({ cfg: params.cfg, agentId: params.agentId });
+  const canonicalKey = canonicalizeMainSessionAlias({ cfg, agentId, sessionKey });
+  return canonicalKey === "global" || canonicalKey === resolveAgentMainSessionKey({ cfg, agentId });
 }
