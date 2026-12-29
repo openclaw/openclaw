@@ -1141,6 +1141,109 @@ describe("recoverEmbeddedRunAttempt", () => {
     });
   });
 
+  describe("temporary provider failure after settled tool work", () => {
+    const runId = "run:transport-drop";
+    const overloaded = {
+      errorMessage: "503 server_is_overloaded; Retry-After: 320",
+      diagnostics: [],
+      content: [],
+      fallbackConfigured: true,
+      isFinalFallbackAttempt: false,
+    } satisfies TransportDropScenario;
+    beforeEach(() => registerAgentRunContext(runId, {}));
+    afterEach(() => clearAgentRunContext(runId));
+
+    it.each<[string, TransportDropScenario, string]>([
+      ["an overload with a long stated wait", {}, "overloaded"],
+      [
+        "a server error without retries",
+        { errorMessage: "500 internal server error", retryAvailable: false },
+        "server_error",
+      ],
+      [
+        "a dropped connection without retries",
+        { errorMessage: "WebSocket error", diagnostics: undefined, retryAvailable: false },
+        "timeout",
+      ],
+      ...settledEffectsOwingReply.map(
+        ([name, priorEffects]): [string, TransportDropScenario, string] => [
+          name,
+          { priorEffects },
+          "overloaded",
+        ],
+      ),
+    ])("hands the transcript to the next model after %s", async (_name, scenario, reason) => {
+      const fixture = await recoverAfterTransportDrop({ ...overloaded, ...scenario });
+      expect(fixture.recovery).toEqual({
+        action: "proceed",
+        settledToolContinuation: "model_fallback",
+      });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeDefined();
+      expect(sleepWithAbort).not.toHaveBeenCalled();
+      await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+        name: "FailoverError",
+        reason,
+      });
+    });
+
+    it("hands off a thrown overload", async () => {
+      await expect(
+        recoverAfterTransportDrop({
+          ...overloaded,
+          ...promptError(providerError({ "retry-after": "320" }, "server_is_overloaded", 503)),
+        }),
+      ).rejects.toMatchObject({ reason: "overloaded" });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeDefined();
+    });
+
+    it("waits for a short overload before handing off", async () => {
+      const fixture = await recoverAfterTransportDrop({
+        ...overloaded,
+        errorMessage: "503 server_is_overloaded; Retry-After: 2",
+        providerRetryMaxRetries: 1,
+      });
+      expect(fixture.recovery.action).toBe("retry");
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+      expect(await fixture.recover()).toHaveProperty("settledToolContinuation", "model_fallback");
+    });
+
+    it("moves on instead of using a configured long wait when a backup can continue", async () => {
+      const longWait = { ...overloaded, providerRetryMaxDelayMs: 900_000 };
+      expect((await recoverAfterTransportDrop(longWait)).recovery.action).toBe("proceed");
+      const solo = await recoverAfterTransportDrop({ ...longWait, fallbackConfigured: false });
+      expect(solo.recovery.action).toBe("retry");
+    });
+
+    it("keeps an ordinary replay after read-only tools", async () => {
+      const fixture = await recoverAfterTransportDrop({ ...overloaded, replaySafe: true });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+      await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+        reason: "overloaded",
+      });
+    });
+
+    it("does not hand off while this run's command is running", async () => {
+      backgroundCommand(runId);
+      expectNoContinuation(await recoverAfterTransportDrop(overloaded));
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+    });
+
+    it.each<[string, TransportDropScenario]>([
+      ...unsettledBatches,
+      ...settledEffectsCoveringReply,
+      ["Code Mode work is paused", { codeModeSuspended: true }],
+      ["an answer was already written", { postToolAnswer: "The note was saved." }],
+      ["this is the final fallback candidate", { isFinalFallbackAttempt: true }],
+      ["no model fallback is configured", { fallbackConfigured: false }],
+      ["the user stopped the run", { terminal: { kind: "aborted", source: "external" } }],
+      ["the request is malformed", { errorMessage: "400 invalid request: bad schema" }],
+    ])("keeps the surfaced error when %s", async (_name, scenario) => {
+      const fixture = await recoverAfterTransportDrop({ ...overloaded, ...scenario });
+      expect(fixture.recovery).not.toHaveProperty("settledToolContinuation", "model_fallback");
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+    });
+  });
+
   describe("silent model after settled tool work", () => {
     const runId = "run:transport-drop";
     const silent = {
