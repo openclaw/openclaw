@@ -202,22 +202,21 @@ describe("runGuidedOnboarding", () => {
         latencyMs: 400,
         lines: ["Connected"],
       });
-    const deps = setupDeps({
-      prompter,
-      handoffMode: "chat",
-      detect: vi
-        .fn<NonNullable<GuidedOnboardingDeps["detect"]>>()
-        .mockResolvedValueOnce(
+    const deps = {
+      ...setupDeps({
+        prompter,
+        handoffMode: "chat",
+        detect: async () =>
           detection({
             candidates: [],
             prepareOptions: [
               { id: "acme", brandId: "acme", label: "Acme", actionLabel: "Sign in" },
             ],
           }),
-        )
-        .mockResolvedValue(detection({ candidates: [saved, candidate("codex-cli", "Codex")] })),
-      activate,
-    });
+        activate,
+      }),
+      listSavedCandidates: async () => [saved],
+    };
 
     await runGuidedOnboarding({ acceptRisk: true, workspace: "/tmp/work" }, makeRuntime(), deps);
 

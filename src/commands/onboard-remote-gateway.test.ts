@@ -389,6 +389,28 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
     },
   );
 
+  it("lists only the sign-ins saved on the Gateway for another try", async () => {
+    const saved = {
+      kind: "saved-auth:fixture:setup-new",
+      label: "Fixture sign-in",
+      detail: "Saved",
+      modelRef: "fixture/free",
+      recommended: false,
+      free: true,
+    };
+    const call = vi.fn(async (options: CallGatewayCliOptions) =>
+      options.method === "openclaw.setup.detect"
+        ? { ...detectResult(), candidates: [...detectResult().candidates, saved] }
+        : setupReply(options),
+    );
+    await runWithGatewayMocks({
+      callGateway: asGatewayCall(call),
+      runGuidedOnboarding: async (_options, _runtime, deps) => {
+        await expect(deps?.listSavedCandidates?.()).resolves.toEqual([saved]);
+      },
+    });
+  });
+
   it("ends a browser sign-in when the Gateway stays offline", async () => {
     vi.useFakeTimers();
     try {

@@ -37,6 +37,7 @@ import type { OnboardOptions } from "./onboard-types.js";
 export type GuidedOnboardingDeps = GuidedOnboardingHandoffDeps & {
   detect?: typeof import("../system-agent/setup-inference.js").detectSetupInference;
   activate?: typeof import("../system-agent/setup-inference.js").activateSetupInference;
+  listSavedCandidates?: typeof import("../system-agent/setup-inference-detect.js").listSavedSetupInferenceRetryCandidates;
   persistRiskAcknowledgement?: (config: OpenClawConfig) => Promise<string | void>;
   persistAccessMode?: (mode: GuidedAccessMode) => Promise<void>;
   handoffMode?: "hatch" | "chat";
@@ -368,13 +369,11 @@ async function runGuidedOnboardingFlow(
     ...(wantsDiscovery
       ? {
           refreshSavedCandidates: async () =>
-            deps.detect
-              ? (await deps.detect()).candidates.filter((entry) =>
-                  entry.kind.startsWith("saved-auth:"),
-                )
-              : (
-                  await import("../system-agent/setup-inference-detect.js")
-                ).listSavedSetupInferenceRetryCandidates(setupAgentId),
+            await (
+              deps.listSavedCandidates ??
+              (await import("../system-agent/setup-inference-detect.js"))
+                .listSavedSetupInferenceRetryCandidates
+            )(setupAgentId),
         }
       : {}),
     config: existingConfig,

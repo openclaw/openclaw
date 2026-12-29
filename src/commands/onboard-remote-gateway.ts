@@ -324,6 +324,8 @@ export async function runRemoteGatewayInferenceOnboarding(
   await runGuidedOnboarding({}, runtime, {
     detect,
     activate,
+    listSavedCandidates: async () =>
+      (await detect()).candidates.filter((entry) => entry.kind.startsWith("saved-auth:")),
     handoffMode: "chat",
     runSetupMemoryImportStep: async () => ({ status: "skipped", providers: [] }),
     runSystemAgentChat: async () => {
