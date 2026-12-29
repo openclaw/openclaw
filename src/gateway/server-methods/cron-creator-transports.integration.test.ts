@@ -1240,7 +1240,7 @@ it.each([
   const profileId = ensureProfileForEmail(email).id;
   const sender = { channelId: "telegram", accountId: "default", senderId: "77" };
   linkUserChannelIdentity(profileId, sender);
-  onTestFinished(await prepareUserProfileCatalog());
+  onTestFinished((await prepareUserProfileCatalog()).release);
   const link = await prepareChannelOperatorAuthority(config, sender);
   if (link.state !== "linked") {
     throw new Error("Expected a linked Telegram person");
