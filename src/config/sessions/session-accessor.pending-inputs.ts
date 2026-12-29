@@ -538,40 +538,42 @@ async function stagePreparedPendingInput(
           )))
     ) {
       let sourceHash = sourceTurnMediaRequestHash(message, options.sourceMedia.identities);
-      // Older receipts omitted quote provenance. Only retry verified files and restore the restriction.
+      // Earlier receipts may use exact host paths, omit quote provenance, or both.
+      const { locations, identities, legacyIdentities } = options.sourceMedia;
+      if (!fresh && sourceHash !== existing?.request_hash && legacyIdentities) {
+        const mixed = sourceTurnMediaRequestHash(message, legacyIdentities);
+        if (mixed === existing?.request_hash) {
+          sourceHash = mixed;
+        }
+      }
       if (
         cancelledSourceTurn &&
         sourceHash !== cancelledSourceTurn.request_hash &&
-        options.sourceMedia.locations.some((location) => location?.source === "quote")
+        locations.some((location) => location?.source === "quote")
       ) {
-        const locations = options.sourceMedia.locations;
-        const legacy = options.sourceMedia.identities.map((mediaIdentity, index) => {
-          if (
-            locations[index]?.source !== "quote" ||
-            !mediaIdentity ||
-            typeof mediaIdentity !== "object" ||
-            !("metadata" in mediaIdentity) ||
-            !mediaIdentity.metadata ||
-            typeof mediaIdentity.metadata !== "object"
-          ) {
-            return mediaIdentity;
+        const withoutQuote = (value: unknown, index: number) => {
+          const item = asOptionalRecord(value);
+          if (!item || locations[index]?.source !== "quote") {
+            return value;
           }
-          const metadata = { ...mediaIdentity.metadata };
-          Reflect.deleteProperty(metadata, "source");
-          return { ...mediaIdentity, metadata };
-        });
-        if (sourceTurnMediaRequestHash(message, legacy) === cancelledSourceTurn.request_hash) {
-          sourceHash = cancelledSourceTurn.request_hash;
-        }
-      }
-      // Older mixed-media receipts hashed host-staged entries as exact facts.
-      if (!fresh && sourceHash !== existing?.request_hash && options.sourceMedia.legacyIdentities) {
-        const legacyHash = sourceTurnMediaRequestHash(
-          message,
-          options.sourceMedia.legacyIdentities,
-        );
-        if (legacyHash === existing?.request_hash) {
-          sourceHash = legacyHash;
+          const field = "exact" in item ? "exact" : "metadata";
+          const fact = asOptionalRecord(item[field]);
+          if (fact?.source !== "quote") {
+            return value;
+          }
+          const legacy = { ...fact };
+          delete legacy.source;
+          return { ...item, [field]: legacy };
+        };
+        for (const shape of [identities, legacyIdentities]) {
+          if (
+            shape &&
+            sourceTurnMediaRequestHash(message, shape.map(withoutQuote)) ===
+              cancelledSourceTurn.request_hash
+          ) {
+            sourceHash = cancelledSourceTurn.request_hash;
+            break;
+          }
         }
       }
       if (
