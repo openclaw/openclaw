@@ -95,5 +95,6 @@ it("fails a required announcement whose sandbox file is missing", async () => {
   expect(result.deliveryState.status).toBe("not-delivered");
   expect(result.deliveryError).toContain("clawron-delivery-test.md");
   expect(result.deliveryError).toContain("file-not-found");
+  expect(result.deliveryError).toContain("Check that the automation saved this file");
   expect(sentText).toBe("");
 });

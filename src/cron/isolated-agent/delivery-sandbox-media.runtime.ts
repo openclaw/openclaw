@@ -47,7 +47,10 @@ export async function prepareSandboxAnnouncementMedia(params: {
       : media.find(({ outcome }) => "failure" in outcome)?.outcome;
     if (failure && "failure" in failure) {
       throw new Error(
-        `${failure.failure.label} could not be attached from the sandbox: ${failure.failure.code}`,
+        `${failure.failure.label} could not be attached from the sandbox: ${failure.failure.code}.` +
+          (failure.failure.code === "file-not-found"
+            ? " Check that the automation saved this file in its workspace before announcing it."
+            : ""),
       );
     }
     prepared.push(applyPreparedReplyMedia(payload, media));
