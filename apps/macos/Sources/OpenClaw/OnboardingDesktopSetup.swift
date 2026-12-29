@@ -51,6 +51,7 @@ final class OnboardingDesktopSetup {
     private let gateway: GatewayConnection
     private var lease: GatewayConnection.ServerLease
     private var sessionID: String?
+    private var terminalReceipt: String?
     private var generation = 0
     private var closed = false
     private(set) var desktop: Desktop?
@@ -85,9 +86,14 @@ final class OnboardingDesktopSetup {
         return try JSONDecoder().decode(Status.self, from: data).desktop
     }
 
+    var canTurnOff: Bool {
+        self.outcome != "off" && (self.terminalReceipt == "saved" || self.desktop?.actions.contains("off") == true)
+    }
+
     func start(_ action: String) async {
-        guard !self.closed, !self.busy, self.sessionID == nil,
-              self.desktop?.actions.contains(action) == true else { return }
+        let offered = action == "off" ? self.canTurnOff : self.desktop?.actions.contains(action) == true
+        guard !self.closed, !self.busy, self.sessionID == nil, offered else { return }
+        self.terminalReceipt = nil
         self.outcome = nil
         self.introductoryNote = action == "setup"
         await self.run(
@@ -128,7 +134,8 @@ final class OnboardingDesktopSetup {
                 }
                 if reply.done {
                     self.sessionID = nil
-                    await self.reconcile(reply.desktopOutcome)
+                    self.terminalReceipt = reply.desktopOutcome
+                    await self.reconcile()
                     return
                 }
                 guard let id = self.sessionID ?? reply.sessionId, !id.isEmpty else { throw CancellationError() }
@@ -158,14 +165,13 @@ final class OnboardingDesktopSetup {
         self.step = nil
         if let id = self.sessionID {
             self.sessionID = nil
-            let result = await self.gateway.cancelWizardSession(id, on: self.lease)
-            await self.reconcile(result == .cancelled ? "unchanged" : nil)
-        } else {
-            await self.reconcile(nil)
+            let result = await self.gateway.cancelWizardSessionWithReceipt(id, on: self.lease)
+            self.terminalReceipt = result.desktopOutcome
         }
+        await self.reconcile()
     }
 
-    private func reconcile(_ receipt: String?) async {
+    private func reconcile() async {
         let attempt = self.generation
         if !self.closed, await !(self.gateway.isCurrentServerLease(self.lease)),
            let replacement = try? await self.gateway.acquireServerLease(ifSameRouteAs: self.lease, timeoutMs: 5000)
@@ -177,11 +183,12 @@ final class OnboardingDesktopSetup {
         self.desktop = current
         self.step = nil
         self.busy = false
-        switch current?.selection {
-        case "on" where current?.approval == "valid": self.outcome = "saved"
-        case "off": self.outcome = "off"
-        case "unset" where receipt == "unchanged": self.outcome = "unchanged"
-        default: self.outcome = current == nil ? receipt ?? "unknown" : "unknown"
+        if current?.selection == "off" || self.terminalReceipt == "off" {
+            self.outcome = "off"
+        } else if self.terminalReceipt == "saved" || (current?.selection == "on" && current?.approval == "valid") {
+            self.outcome = "saved"
+        } else {
+            self.outcome = self.terminalReceipt ?? "unknown"
         }
     }
 
@@ -241,7 +248,7 @@ struct OnboardingDesktopSetupView: View {
                     }
                 }
                 .keyboardShortcut(.defaultAction)
-            } else if self.model.desktop != nil {
+            } else if self.model.desktop != nil || self.model.step != nil {
                 Button("Cancel") { Task { await self.model.cancel() } }
                     .keyboardShortcut(.cancelAction)
                     .disabled(self.model.cancelling)
@@ -295,18 +302,18 @@ struct OnboardingDesktopSetupView: View {
         case "unchanged": Text("Computer settings are unchanged.")
         default: Text("Could not confirm computer access. Check Settings → Gateway → Computer Control before trying again.")
         }
-        if let desktop = self.model.desktop {
+        if let desktop = self.model.desktop, outcome != "off" {
             if desktop.actions.contains("test") {
                 Button("Test again") { Task { await self.model.start("test") } }
-            } else if desktop.canOffer {
+            } else if outcome != "saved", desktop.canOffer {
                 Button("Retry") { Task { await self.model.start("setup") } }
             }
             if desktop.actions.contains("repair") {
                 Button("Repair and test") { Task { await self.model.start("repair") } }
             }
-            if desktop.actions.contains("off") {
-                Button("Turn off Gateway computer control") { Task { await self.model.start("off") } }
-            }
+        }
+        if self.model.canTurnOff {
+            Button("Turn off Gateway computer control") { Task { await self.model.start("off") } }
         }
     }
 }

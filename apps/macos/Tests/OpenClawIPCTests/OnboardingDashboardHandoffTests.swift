@@ -21,7 +21,7 @@ private actor OnboardingMethodRecorder {
 private actor DesktopWizardFixture {
     private var selection = "unset"
 
-    func reply(_ method: String, message: URLSessionWebSocketTask.Message) throws -> String {
+    func reply(_ method: String, message: URLSessionWebSocketTask.Message, scenario: String) throws -> String {
         let data: Data? = switch message {
         case let .data(data): data
         case let .string(string): string.data(using: .utf8)
@@ -33,41 +33,85 @@ private actor DesktopWizardFixture {
         case "computer.status":
             #expect(params["probe"] as? Bool == false)
             #expect(params["includeDesktop"] as? Bool == true)
-            let action = self.selection == "on" ? "off" : "setup"
-            let approval = self.selection == "on" ? "valid" : "missing"
+            var visible = self.selection
+            if self.selection == "on" {
+                switch scenario {
+                case "cancel-stale", "continue-stale": visible = "unset"
+                case "cancel-unavailable": return #"{"desktop":{}}"#
+                case "newer-off": visible = "off"
+                default: break
+                }
+            }
+            let actions = visible == "on" ? #"["test","repair","off"]"# : #"["setup"]"#
+            let target = visible == "on" ? "interactive" : "none"
+            let approval = visible == "on" ? "valid" : "missing"
             return """
-            {"desktop":{"hostName":"Fixture Mac","platform":"darwin","target":"interactive",
-            "selection":"\(self.selection)","approval":"\(approval)","actions":["\(action)"],"lastTest":null}}
+            {"desktop":{"hostName":"Fixture Mac","platform":"darwin","target":"\(target)",
+            "selection":"\(visible)","approval":"\(approval)","actions":\(actions),"lastTest":null}}
             """
         case "wizard.start":
             #expect(params["flow"] as? String == "desktop")
             if self.selection == "on" {
                 #expect(params["desktopAction"] as? String == "off")
-                return #"{"sessionId":"disable","done":false,"step":{"id":"off","executor":"client","type":"confirm"}}"#
+                return #"{"sessionId":"disable","done":false,"step":{"id":"review-off","executor":"client","type":"note"}}"#
             }
             #expect(params["desktopAction"] as? String == "setup")
-            return """
-            {"sessionId":"setup","done":false,"step":{"id":"consent","type":"select","executor":"client",
-            "message":"Allow OpenClaw to see and control this computer?","initialValue":"skip",
-            "options":[{"value":"skip","label":"Skip for now"},
-            {"value":"allow","label":"Allow and test on Fixture Mac"}]}}
-            """
+            return #"{"sessionId":"setup","done":false,"step":{"id":"review","type":"note","executor":"client"}}"#
         case "wizard.cancel":
             #expect(params["sessionId"] as? String == "setup")
-            return #"{"status":"cancelled"}"#
+            return self.selection == "on"
+                ? #"{"status":"cancelled","desktopOutcome":"saved"}"#
+                : #"{"status":"cancelled","desktopOutcome":"unchanged"}"#
         default:
+            #expect(method == "wizard.next")
             if self.selection == "testing" {
+                #expect(params["sessionId"] as? String == "setup")
                 #expect(params["answer"] == nil)
                 self.selection = "on"
-                return #"{"done":true,"desktopOutcome":"saved"}"#
+                return """
+                {"done":false,"step":{"id":"saved","executor":"client","type":"select","initialValue":"continue",
+                "message":"Gateway desktop access was saved. Desktop test passed on Fixture Mac.",
+                "options":[{"value":"continue","label":"Continue setup"},
+                {"value":"off","label":"Turn off Gateway desktop control"}]}}
+                """
             }
             let answer = try #require(params["answer"] as? [String: Any])
+            if answer["stepId"] as? String == "review" {
+                #expect(answer["value"] == nil)
+                return """
+                {"done":false,"step":{"id":"consent","type":"select","executor":"client",
+                "message":"Allow OpenClaw to see and control this computer?","initialValue":"skip",
+                "options":[{"value":"skip","label":"Skip for now"},
+                {"value":"allow","label":"Allow and test on Fixture Mac"}]}}
+                """
+            }
+            if answer["stepId"] as? String == "saved" {
+                #expect(params["sessionId"] as? String == "setup")
+                if scenario == "inline-off" {
+                    #expect(answer["value"] as? String == "off")
+                    self.selection = "off"
+                    return #"{"done":false,"step":{"id":"disabled","type":"note","executor":"client"}}"#
+                }
+                #expect(answer["value"] as? String == "continue")
+                return #"{"done":true,"desktopOutcome":"saved"}"#
+            }
+            if answer["stepId"] as? String == "review-off" {
+                #expect(answer["value"] == nil)
+                return """
+                {"done":false,"step":{"id":"off","type":"select","executor":"client",
+                "initialValue":"skip","options":[{"value":"skip","label":"Skip"},{"value":"off","label":"Turn off"}]}}
+                """
+            }
+            if self.selection == "off" {
+                #expect(answer["stepId"] as? String == "disabled")
+                return #"{"done":true,"desktopOutcome":"off"}"#
+            }
             if self.selection == "on" {
                 #expect(params["sessionId"] as? String == "disable")
                 #expect(answer["stepId"] as? String == "off")
-                #expect(answer["value"] as? Bool == true)
+                #expect(answer["value"] as? String == "off")
                 self.selection = "off"
-                return #"{"done":true,"desktopOutcome":"off"}"#
+                return #"{"done":false,"step":{"id":"disabled","type":"note","executor":"client"}}"#
             }
             #expect(params["sessionId"] as? String == "setup")
             #expect(answer["stepId"] as? String == "consent")
@@ -269,7 +313,10 @@ struct OnboardingDashboardHandoffTests {
         try await self.freshActivation(utility: utility, scenario: "legacy")
     }
 
-    @Test(arguments: ["skip", "cancel", "off", "remote", "returning", "close", "read-only"])
+    @Test(arguments: [
+        "skip", "cancel", "off", "remote", "returning", "close", "read-only",
+        "cancel-stale", "cancel-unavailable", "continue-stale", "newer-off", "inline-off",
+    ])
     func `desktop wizard preserves the verified destination`(scenario: String) async throws {
         try await self.freshActivation(utility: scenario == "cancel", scenario: scenario)
     }
@@ -286,6 +333,7 @@ struct OnboardingDashboardHandoffTests {
                 approval: approval, actions: actions, lastTest: nil).canOffer
         }
         #expect(eligible())
+        #expect(eligible(target: "none"))
         #expect(!eligible(target: "managed"))
         #expect(!eligible(target: "manual"))
         #expect(!eligible(selection: "off"))
@@ -355,7 +403,7 @@ struct OnboardingDashboardHandoffTests {
                 case "openclaw.setup.activate":
                     task.emitReceiveSuccess(.data(verifiedInferenceResponse(id: id, utility: utility)))
                 case "computer.status", "wizard.start", "wizard.next", "wizard.cancel":
-                    let payload = try await desktop.reply(method, message: message)
+                    let payload = try await desktop.reply(method, message: message, scenario: scenario)
                     if method == "wizard.cancel" { await cancelled.release() }
                     task.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id, payload: payload)))
                 default:
@@ -394,14 +442,17 @@ struct OnboardingDashboardHandoffTests {
         var expectedMethods = ["openclaw.setup.detect", "openclaw.setup.activate"]
         if !["legacy", "remote", "returning", "read-only"].contains(scenario) {
             try await TestWait.observed("desktop choice follows verification") {
-                view.finishState.desktopSetup?.step?.id == "consent"
+                view.finishState.desktopSetup?.step?.id == "review"
             }
             let setup = try #require(view.finishState.desktopSetup)
+            let review = try #require(setup.step)
+            await setup.answer(review)
             let step = try #require(setup.step)
+            #expect(step.id == "consent")
             #expect(handoffs.isEmpty)
             #expect(!view.finish())
             #expect(setup.desktop?.hostName == "Fixture Mac")
-            expectedMethods += ["computer.status", "wizard.start"]
+            expectedMethods += ["computer.status", "wizard.start", "wizard.next"]
             #expect(await methods.snapshot().filter { $0 != "health" } == expectedMethods)
             if scenario == "close" {
                 view.onboardingDidDisappear()
@@ -417,27 +468,55 @@ struct OnboardingDashboardHandoffTests {
             if scenario == "cancel" {
                 await setup.cancel()
                 #expect(setup.outcome == "unchanged")
+                #expect(!setup.canTurnOff)
                 expectedMethods += ["wizard.cancel", "computer.status"]
             } else if scenario == "skip" {
                 await setup.answer(step, value: AnyCodable("skip"))
                 #expect(setup.finished)
                 expectedMethods += ["wizard.next", "computer.status"]
             } else {
-                try #require(scenario == "off")
-                try self.captureDesktop(setup, name: "onboarding-desktop-consent")
+                if scenario == "off" {
+                    try self.captureDesktop(setup, name: "onboarding-desktop-consent")
+                }
                 await setup.answer(step, value: AnyCodable("allow"))
-                #expect(setup.outcome == "saved")
-                #expect(setup.desktop?.lastTest == nil)
-                try self.captureDesktop(setup, name: "onboarding-desktop-saved")
-                await setup.start("off")
-                let confirmation = try #require(setup.step)
-                await setup.answer(confirmation, value: AnyCodable(true))
+                let saved = try #require(setup.step)
+                #expect(saved.id == "saved")
+                expectedMethods += ["wizard.next", "wizard.next"]
+                if scenario == "inline-off" {
+                    await setup.answer(saved, value: AnyCodable("off"))
+                    let disabled = try #require(setup.step)
+                    await setup.answer(disabled)
+                    expectedMethods += ["wizard.next", "wizard.next", "computer.status"]
+                } else {
+                    if scenario.hasPrefix("cancel-") {
+                        await setup.cancel()
+                        expectedMethods += ["wizard.cancel", "computer.status"]
+                    } else {
+                        await setup.answer(saved, value: AnyCodable("continue"))
+                        expectedMethods += ["wizard.next", "computer.status"]
+                    }
+                    if scenario != "newer-off" {
+                        #expect(setup.outcome == "saved")
+                        #expect(setup.canTurnOff)
+                        #expect(setup.desktop?.lastTest == nil)
+                        if scenario == "off" {
+                            try self.captureDesktop(setup, name: "onboarding-desktop-saved")
+                        }
+                        await setup.start("off")
+                        let reviewOff = try #require(setup.step)
+                        await setup.answer(reviewOff)
+                        let confirmation = try #require(setup.step)
+                        await setup.answer(confirmation, value: AnyCodable("off"))
+                        let disabled = try #require(setup.step)
+                        await setup.answer(disabled)
+                        expectedMethods += ["wizard.start", "wizard.next", "wizard.next", "wizard.next", "computer.status"]
+                    }
+                }
                 #expect(setup.outcome == "off")
-                try self.captureDesktop(setup, name: "onboarding-desktop-off")
-                expectedMethods += [
-                    "wizard.next", "wizard.next", "computer.status",
-                    "wizard.start", "wizard.next", "computer.status",
-                ]
+                #expect(!setup.canTurnOff)
+                if scenario == "off" {
+                    try self.captureDesktop(setup, name: "onboarding-desktop-off")
+                }
             }
             view.completeDesktopSetup(setup)
         }
