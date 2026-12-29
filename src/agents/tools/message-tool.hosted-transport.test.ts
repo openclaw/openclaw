@@ -332,6 +332,17 @@ it.each([
       await expect(execute(tool, origin, { threadId: "88" })).rejects.toThrow(
         "cannot target another thread",
       );
+      expect(tool.parameters).toHaveProperty("properties.dryRun");
+      const preview = await execute(tool, origin, { dryRun: true });
+      expect(preview.details).toMatchObject({
+        ok: true,
+        dryRun: true,
+        channel: "telegram",
+        action: "react",
+      });
+      await expect(execute(tool, origin, { dryRun: true, threadId: "88" })).rejects.toThrow(
+        "cannot target another thread",
+      );
       expect(dispatched).not.toHaveBeenCalled();
       expect(tool.parameters).toHaveProperty("properties.final");
       const result = await execute(tool, origin, { final: true });

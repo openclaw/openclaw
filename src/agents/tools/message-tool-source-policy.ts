@@ -61,6 +61,7 @@ const SOURCE_REACTION_ARG_NAMES = new Set([
   "messageId",
   "emoji",
   "remove",
+  "dryRun",
   "final",
 ]);
 
