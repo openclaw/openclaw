@@ -291,6 +291,7 @@
       "help": "Timeout in seconds for code_execution requests."
     }
   },
+  "providerUsageProfileTypes": { "xai": ["oauth"] },
   "contracts": {
     "webSearchProviders": ["grok"],
     "usageProviders": ["xai"],

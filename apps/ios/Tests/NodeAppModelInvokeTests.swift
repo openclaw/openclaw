@@ -3694,6 +3694,37 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(talkMode.isUsingMainSessionKey(appModel.chatSessionKey))
     }
 
+    @Test @MainActor func `a connection attempt during launch keeps the saved chat route`() async throws {
+        let appModel = NodeAppModel()
+        let barrier = TalkPreparationBarrier()
+        let stableID = "launch-routing-restore-\(UUID().uuidString)"
+        let databases = try OpenClawClientDatabases(
+            directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
+        let identity = try #require(OpenClawChatSessionRoutingIdentity(
+            scope: "per-sender", mainSessionKey: "saved-main", defaultAgentID: "main"))
+        let store = databases.store(gatewayID: stableID)
+        await store.storeSessionRoutingIdentity(identity)
+        await store.retire()
+        appModel.connectedGatewayID = stableID
+        appModel.testChatSessionRoutingRestoreHandler = { await barrier.suspendFirstPreparation() }
+        defer {
+            barrier.release()
+            appModel.testChatSessionRoutingRestoreHandler = nil
+            try? databases.removeGatewayData(gatewayID: stableID)
+            appModel.voiceWake.stop()
+        }
+
+        let restore = Task { @MainActor in await appModel.restoreChatSessionRoutingIdentityIfNeeded() }
+        await barrier.waitUntilEntered()
+        _ = appModel.beginGatewayConnectAttempt()
+        barrier.release()
+        await restore.value
+
+        #expect(appModel.chatSessionRoutingContract == identity.contract)
+        #expect(appModel.hasVerifiedChatOfflineRoutingIdentity)
+        await appModel.purgeChatTranscriptCache(gatewayID: stableID)
+    }
+
     @Test @MainActor func `cancelled routing restore cannot apply after SQLite load`() async throws {
         let appModel = NodeAppModel()
         let barrier = TalkPreparationBarrier()

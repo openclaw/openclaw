@@ -13,6 +13,7 @@ import { formatForLog } from "../ws-log.js";
 import {
   clearProviderUsageRuntimeSnapshot,
   getProviderUsageRuntimeSnapshot,
+  publicUsageError,
 } from "./provider-usage-runtime.js";
 
 const log = createSubsystemLogger("provider-usage-cache");
@@ -20,7 +21,7 @@ const DEFAULT_USAGE_CACHE_TTL_MS = 60_000;
 
 export type ProviderUsageStatus = Pick<
   ProviderUsageSnapshot,
-  "windows" | "summary" | "plan" | "billing" | "accountEmail" | "authProfileId"
+  "windows" | "summary" | "plan" | "billing" | "accountEmail" | "authProfileId" | "usageSource"
 >;
 
 type ProviderUsageCacheIdentity = {
@@ -84,6 +85,7 @@ function mapProviderUsage(usage: UsageSummary, previous?: Map<string, ProviderUs
       usageByProvider.set(snap.provider, retained);
       continue;
     }
+    const usageSource = snap.authProfileId ? "profile" : snap.usageSource;
     usageByProvider.set(snap.provider, {
       windows: snap.windows,
       ...(snap.summary ? { summary: snap.summary } : {}),
@@ -91,6 +93,7 @@ function mapProviderUsage(usage: UsageSummary, previous?: Map<string, ProviderUs
       ...(snap.billing?.length ? { billing: snap.billing } : {}),
       ...(snap.accountEmail ? { accountEmail: snap.accountEmail } : {}),
       ...(snap.authProfileId ? { authProfileId: snap.authProfileId } : {}),
+      ...(usageSource ? { usageSource } : {}),
     });
   }
   return usageByProvider;
@@ -264,9 +267,13 @@ export async function readProviderUsage(
 
 export async function loadUsageStatusStaleWhileRevalidate(options: {
   config: OpenClawConfig;
+  agentId?: string;
   coldRead?: "refresh-marker";
 }): Promise<UsageSummary> {
-  const snapshot = await getProviderUsageRuntimeSnapshot({ config: options.config });
+  const snapshot = await getProviderUsageRuntimeSnapshot({
+    config: options.config,
+    agentId: options.agentId,
+  });
   const params: ProviderUsageCacheParams = {
     agentId: snapshot.agentId,
     agentDir: snapshot.agentDir,
@@ -294,6 +301,20 @@ export async function loadUsageStatusStaleWhileRevalidate(options: {
   if (!summary) {
     return { updatedAt: params.now, providers: [], refreshing: true };
   }
-  const providers = summary.providers.map(({ authProfileId: _authProfileId, ...usage }) => usage);
+  const providers = summary.providers.map(({ authProfileId, ...usage }) => {
+    if (options.agentId) {
+      delete usage.accountEmail;
+      if (usage.error) {
+        usage.error = publicUsageError(usage.error);
+      }
+    }
+    if (authProfileId) {
+      usage.usageSource = "profile";
+      if (options.agentId) {
+        usage.accountUsage = snapshot.accountProviders.get(authProfileId) === usage.provider;
+      }
+    }
+    return usage;
+  });
   return { ...summary, providers };
 }

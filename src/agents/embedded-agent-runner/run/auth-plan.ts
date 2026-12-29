@@ -29,6 +29,7 @@ import type {
 import { resolveModelAsync } from "../model.js";
 import type { PreparedNativeSessionRuntime } from "./model-setup.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
+import type { ProviderRetryState } from "./retry-budget.js";
 
 type ModelResolution = Awaited<ReturnType<typeof resolveModelAsync>>;
 type RuntimeModel = NonNullable<ModelResolution["model"]>;
@@ -149,6 +150,7 @@ export function prepareSharedNativeLoginAuth(params: {
 
 export async function prepareEmbeddedRunAuthPlan(params: {
   assertCurrent: () => void;
+  rateLimitRotation?: ProviderRetryState["rateLimitRotation"];
   runParams: RunEmbeddedAgentParams;
   provider: string;
   modelId: string;
@@ -242,6 +244,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       harnessAuthBootstrap: harness.authBootstrap,
       allowHarnessAuthProfileForwarding: true,
       allowTransientCooldownProbe: runParams.allowTransientCooldownProbe === true,
+      rateLimitRotation: params.rateLimitRotation,
       resolveProviderPreferredProfileId: (context) =>
         resolveProviderAuthProfileId({
           provider: params.provider,
@@ -339,6 +342,8 @@ export async function prepareEmbeddedRunAuthPlan(params: {
     materializeAuthPlan,
     materializeAuthPlanUncached,
     preparedAuthAttempts: resolvedAuthPreparation.attempts,
+    resumedRotation: resolvedAuthPreparation.resumedRotation !== undefined,
+    priorProfileAttempted: resolvedAuthPreparation.resumedRotation?.priorProfileAttempted === true,
     activePreparedAuthPlan: resolvedAuthPreparation.plan,
   };
 }

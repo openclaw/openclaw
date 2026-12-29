@@ -40,9 +40,9 @@ const refusalCauses = {
     nextStep: "Ask the Gateway owner to do it.",
   },
   "session-owner-required": {
-    why: "This request is not from the owner's trusted agent to one of its independent workers.",
+    why: "The trusted agent cannot act for the Gateway owner on this request.",
     nextStep:
-      "Send to a worker this agent started, with mode followup or steer. Omit the user field.",
+      "Ask the Gateway owner to start a non-sandboxed turn with the trusted agent. Omit the user field.",
   },
   "channel-unverified": {
     why: "This channel cannot confirm who you are.",
@@ -158,6 +158,11 @@ const refusalCauses = {
     why: "Its pinned inference account no longer exists.",
     nextStep:
       "Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
+  },
+  "automation-channel-and-gateway": {
+    why: "This automation has no recorded creator channel. Chat access alone can't renew its original Gateway authorization.",
+    nextStep:
+      'To run under the channel account, pause the original on the Automations page. Then recreate it in the original chat with the same tools and toolsAllowMode set to "exact".',
   },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",

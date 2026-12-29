@@ -348,6 +348,7 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 }
 
 .session-glyph--bare .session-glyph__ring {
+  --spinner-art: initial;
   inset: 4px;
 }
 
@@ -374,7 +375,9 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 
 .session-glyph__trace-run {
   stroke: var(--accent);
-  animation: run-breathe 4.8s ease-in-out infinite;
+  stroke-linecap: round;
+  stroke-dasharray: 42 58;
+  animation: session-run-trace 2s linear infinite;
 }
 
 .session-glyph__badge {
@@ -3287,17 +3290,11 @@ openclaw-tooltip:last-child > .refresh-button,
 }
 
 .btn__spinner::before,
+.session-row__spinner::before,
 .session-run-spinner::before,
-.session-glyph__ring::before,
-.activity-pill__spinner::before,
-.chat-details-processes__spinner::before,
-.chat-details-subagents__spinner::before,
-.approval-page__spinner::before,
-.custodian__history-spinner::before,
-.device-pair-setup__spinner::before,
-.desktop-spinner::before,
-.wizard-sign-in__ring::before,
-.wizard-step__spinner::before {
+.chat-processes__spinner::before,
+.subagents-desktop__spinner::before,
+.spinner-art::before {
   content: "";
   display: block;
   width: 100%;
@@ -3307,8 +3304,28 @@ openclaw-tooltip:last-child > .refresh-button,
   mask: var(--spinner-art, var(--spinner-mask));
 }
 
-.session-run-spinner {
+.chat-processes__spinner,
+.subagents-desktop__spinner {
+  position: absolute;
+  color: var(--accent);
+  border-radius: 50%;
+  background: var(--bg);
+  animation: btn-spinner-spin 1.6s linear infinite;
+}
+
+.chat-details-subagents__spinner,
+.chat-details-processes__spinner {
   --spinner-art: var(--spinner-mask-small);
+  display: block;
+  width: 8px;
+  height: 8px;
+  color: var(--accent);
+  border-radius: 50%;
+  corner-shape: round;
+  animation: btn-spinner-spin 1.5s linear infinite;
+}
+
+.session-run-spinner {
   display: inline-block;
   width: 12px;
   height: 12px;
@@ -3319,19 +3336,6 @@ openclaw-tooltip:last-child > .refresh-button,
 
 .session-run-spinner,
 .session-glyph__ring {
-  animation: run-breathe 4.8s ease-in-out infinite;
-}
-
-:where(
-    .agent-chat__goal-icon,
-    .chat-details-goal__pending,
-    .gateway-status__icon,
-    .login-gate__progress,
-    .sidebar-session-pagination__button,
-    .skill-file-hovercard__status
-  )
-  > .session-run-spinner {
-  --spinner-art: var(--spinner-mask);
   animation: btn-spinner-spin 1.6s linear infinite;
 }
 
@@ -3344,20 +3348,11 @@ openclaw-tooltip:last-child > .refresh-button,
 
 @media (forced-colors: active) {
   .session-run-spinner,
-  .session-glyph__ring,
   .btn__spinner,
-  .activity-pill__spinner,
-  .chat-details-processes__spinner,
-  .chat-details-subagents__spinner,
   .chat-processes__spinner::before,
   .subagents-desktop__spinner::before,
-  .approval-page__spinner,
   .config-loading__spinner,
-  .custodian__history-spinner,
-  .device-pair-setup__spinner,
-  .desktop-spinner,
-  .wizard-sign-in__ring,
-  .wizard-step__spinner {
+  .spinner-art {
     forced-color-adjust: none;
     color: CanvasText !important;
   }
@@ -3375,15 +3370,17 @@ openclaw-tooltip:last-child > .refresh-button,
   }
 }
 
-@keyframes run-breathe {
-  50% {
-    opacity: 0.4;
+@keyframes session-run-trace {
+  to {
+    stroke-dashoffset: -100;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .chat-processes__spinner,
+  .subagents-desktop__spinner,
   .session-run-spinner,
-  .session-glyph__ring {
+  .spinner-art.spinner-art {
     animation: none;
   }
 
@@ -3605,18 +3602,24 @@ openclaw-tooltip:last-child > .refresh-button,
 
 @keyframes chatWorkingClawSnip {
   0%,
-  16.6667%,
-  66.6667%,
+  6%,
+  42%,
   100% {
     transform: rotate(-10deg);
   }
 
-  33.3333% {
+  10% {
     transform: rotate(-26deg);
   }
 
-  50% {
+  16%,
+  32% {
     transform: rotate(4deg);
+  }
+
+  22%,
+  26% {
+    transform: rotate(-24deg);
   }
 }
 
@@ -3731,36 +3734,7 @@ openclaw-tooltip:last-child > .refresh-button,
 :where(.input)[aria-expanded="true"]:not(.oc-menu-item) {
   border-color: var(--field-focus-border);
   outline: none;
-}
-@media (forced-colors: active) {
-  :where(.field) :where(input, textarea, select):focus-visible:focus-visible,
-  :where(.settings-input):focus-visible:focus-visible,
-  :where(select.settings-select):focus-visible:focus-visible,
-  :where(.picker-select__trigger):focus-visible:focus-visible,
-  :where(.agent-select__trigger):focus-visible:focus-visible,
-  :where(.multi-select):focus-visible:focus-visible,
-  :where(.usage-date-input):focus-visible:focus-visible,
-  :where(.usage-select):focus-visible:focus-visible,
-  :where(.usage-query-input):focus-visible:focus-visible,
-  :where(.sessions-sort) :where(select):focus-visible:focus-visible,
-  :where(.dashboards-search) :where(input):focus-visible:focus-visible,
-  :where(.data-table-search) :where(input):focus-visible:focus-visible,
-  :where(.cron-search-box) :where(input):focus-visible:focus-visible,
-  :where(.input):focus-visible:focus-visible,
-  :where(.field) :where(input, textarea, select)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.settings-input)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(select.settings-select)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.picker-select__trigger)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.agent-select__trigger)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.multi-select)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.usage-date-input)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.usage-select)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.usage-query-input)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.sessions-sort) :where(select)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.dashboards-search) :where(input)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.data-table-search) :where(input)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.cron-search-box) :where(input)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.input)[aria-expanded="true"]:not(.oc-menu-item) {
+  @media (forced-colors: active) {
     outline-offset: 2px;
     outline: 2px solid selecteditem;
   }

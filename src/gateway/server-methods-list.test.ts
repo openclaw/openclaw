@@ -22,6 +22,7 @@ it.each([
     },
   ],
   ["health.ping", "operator.read", { since: "2026.12" }],
+  ["usage.account", "operator.admin", { since: "2026.12", lifetime: "observation" }],
   ["skills.categories mcp.authStatus", "operator.read", { since: "2026.11" }],
   ["projects.rename", "operator.admin", { since: "2026.11" }],
   ["session.members.setAccess", "operator.write", { since: "2026.11" }],
@@ -136,7 +137,7 @@ it.each([
   expect(coreGatewayHandlers[name]).toBeTypeOf("function");
 });
 
-it.each(["toolUsage.status", "toolUsage.import", "toolUsage.reset"])(
+it.each(["toolUsage.status", "toolUsage.import", "toolUsage.reset", "usage.account"])(
   "requires admin authority for %s, including inspection",
   (method) => {
     expect(authorizeOperatorScopesForMethod(method, ["operator.admin"]).allowed).toBe(true);

@@ -30,6 +30,7 @@ import type {
   PlacementAckCursorInput,
   PlacementTurnClaimCurrentCheck,
   PlacementTurnClaimReceipt,
+  WorkspaceResultCancellationReason,
 } from "./placement-turn-claims.types.js";
 import type { PlacementTurnClaimWorkerOperations } from "./placement-turn-claims.worker-contract.js";
 import { createPlacementWorkerMutation } from "./placement-worker-mutation.js";
@@ -558,7 +559,7 @@ export function createPlacementTurnClaimWorkerOps(runtime: {
     },
     async cancelWorkspaceResultAndReleaseTurn(
       claim: WorkerSessionTurnClaim,
-      options?: { reason: "node-disconnect" },
+      options?: { reason: WorkspaceResultCancellationReason },
       assertCurrent?: () => void,
     ) {
       const receipt = await execute(

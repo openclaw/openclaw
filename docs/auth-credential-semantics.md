@@ -193,6 +193,12 @@ Vertex ADC, which reports an invalid returned token as retryable. A
 transient failure puts the profile in a cooldown that starts at 30 seconds and
 grows to at most five minutes.
 
+During automatic MCP refresh, OpenClaw can keep the sign-in when a local check
+stops the request before it leaves. Even a redirect or a broken response body
+can mean the server used the token. If saving a replacement token fails,
+OpenClaw checks the stored credentials and can retry the save while it still
+owns the refresh. It never resends the old token to recover a failed save.
+
 <a id="recovering-an-interrupted-rotating-refresh" />
 
 Restarting does not clear an interrupted refresh. When a refresh error asks for

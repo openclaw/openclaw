@@ -71,6 +71,7 @@ export type ChatAttachment = {
   recordingRevision?: string;
   fileName?: string;
   sizeBytes?: number;
+  imageSize?: { width: number; height: number };
   browserAnnotation?: BrowserAnnotationAttachment;
   selectionAnnotation?: ChatSelectionAnnotation;
   workContext?: ChatWorkContext;
@@ -78,7 +79,7 @@ export type ChatAttachment = {
 
 export type DurableComposerDraftAttachment = Omit<
   ChatAttachment,
-  "id" | "dataUrl" | "previewUrl"
+  "id" | "dataUrl" | "previewUrl" | "imageSize"
 > & {
   blob: Blob;
 };
@@ -402,6 +403,7 @@ export type MessageGroup = {
   role: string;
   senderLabel?: string | null;
   senderSession?: { sessionKey?: string; agentId?: string; label?: string } | null;
+  recipientSession?: MessageGroup["senderSession"];
   sender?: SenderIdentity;
   suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];

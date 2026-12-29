@@ -57,6 +57,7 @@ function readingPosition(offset: number, presented = () => true) {
     scrollElement: viewport,
     contentElement: content,
     followsEnd: false,
+    canFollowEnd: false,
   };
   const position = new TranscriptReadingPosition(host);
   position.capture();

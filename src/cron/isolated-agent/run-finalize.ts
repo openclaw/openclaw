@@ -91,6 +91,11 @@ export async function finalizeCronRun(params: {
 }): Promise<RunCronAgentTurnResult> {
   const { prepared, execution, recoveryClassification, recoveryError } = params;
   const finalRunResult = execution.runResult;
+  // A denial from another attempt belongs in diagnostics, not ahead of the selected failure.
+  const failureSignal = finalRunResult.meta?.failureSignal ?? execution.carriedExecDenial;
+  const diagnosticResult = execution.carriedExecDenial
+    ? { ...finalRunResult, meta: { ...finalRunResult.meta, failureSignal } }
+    : finalRunResult;
   const replyDisposition = finalRunResult.meta?.terminalReply?.disposition ?? "empty";
   const pendingContinuation = hasPendingAutomationContinuation(finalRunResult.meta);
   const includeReasoning = prepared.agentPayload?.includeReasoning === true;
@@ -235,7 +240,7 @@ export async function finalizeCronRun(params: {
       replyDisposition,
       diagnostics: mergeCronRunDiagnostics(
         prepared.preflightDiagnostics,
-        createCronRunDiagnosticsFromAgentResult(finalRunResult, { finalStatus: "error" }),
+        createCronRunDiagnosticsFromAgentResult(diagnosticResult, { finalStatus: "error" }),
         createCronRunDiagnosticsFromError("cron-setup", params.abortReason()),
       ),
       ...telemetry,
@@ -246,7 +251,10 @@ export async function finalizeCronRun(params: {
     notices,
     terminalReplyDisposition: replyDisposition,
     runLevelError: finalRunResult.meta?.error,
-    failureSignal: finalRunResult.meta?.failureSignal,
+    failureSignal:
+      finalRunResult.meta?.error || finalRunResult.meta?.aborted
+        ? finalRunResult.meta.failureSignal
+        : failureSignal,
     finalAssistantVisibleText:
       replyDisposition === "visible" ? finalRunResult.meta?.finalAssistantVisibleText : undefined,
     preferFinalAssistantVisibleText: (
@@ -270,7 +278,7 @@ export async function finalizeCronRun(params: {
       replyDisposition,
       diagnostics: mergeCronRunDiagnostics(
         prepared.preflightDiagnostics,
-        createCronRunDiagnosticsFromAgentResult(finalRunResult, { finalStatus: "error" }),
+        createCronRunDiagnosticsFromAgentResult(diagnosticResult, { finalStatus: "error" }),
         createCronRunDiagnosticsFromError("agent-run", error),
       ),
       ...telemetry,
@@ -310,7 +318,7 @@ export async function finalizeCronRun(params: {
       deliveryPayloads = [{ text: error }];
     }
   }
-  const agentDiagnostics = createCronRunDiagnosticsFromAgentResult(finalRunResult, {
+  const agentDiagnostics = createCronRunDiagnosticsFromAgentResult(diagnosticResult, {
     finalStatus: hasFatalErrorPayload ? "error" : "ok",
   });
   const runningCommandIds = listChatRunningSessions({

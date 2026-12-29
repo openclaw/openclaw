@@ -88,6 +88,11 @@ function validateMessageNumericOptions(opts: Record<string, unknown>): void {
       }
     }
   }
+  if (opts.pollDurationHours !== undefined && opts.pollDurationSeconds !== undefined) {
+    throwExpectedCliError(
+      "--poll-duration-hours and --poll-duration-seconds are mutually exclusive.",
+    );
+  }
 }
 
 async function runPluginStopHooks(

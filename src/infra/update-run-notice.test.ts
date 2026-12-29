@@ -140,6 +140,23 @@ describe("update conversation notices", () => {
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
   });
 
+  it("shows why an older release was refused and keeps that notice final", () => {
+    const nextAction =
+      "2026.12.23 is older than the running 2026.12.30, so nothing was changed. To go back on purpose, run `openclaw update --tag 2026.12.23` in a terminal on the Gateway host.";
+    const notice = renderUpdateRunNotice(
+      {
+        status: "skipped",
+        phase: "finished",
+        reason: "downgrade-confirmation-required",
+        origin: { nextAction },
+      },
+      "finished",
+      { detailsUrl: "/settings/updates" },
+    );
+    expect(notice).toContain(`OpenClaw wasn’t updated. ${nextAction}`);
+    expect(isUpdateRunTerminalNoticeText(notice ?? "")).toBe(true);
+  });
+
   it("points to Updates when an earlier update is still blocking this request", () => {
     const run = {
       status: "skipped" as const,
