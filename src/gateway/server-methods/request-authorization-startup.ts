@@ -1,4 +1,5 @@
 import { listAgentIds, tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
+import { resolveConfiguredAgentIdSelector } from "../../agents/agent-scope.js";
 import { resolveSessionStoreCompatibilityAgentId } from "../../config/legacy.default-agent-owner.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { prepareSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target.js";
@@ -105,6 +106,13 @@ export function startupReadAgents(method: string, requestParams: unknown, cfg: O
       respond: () => {},
     });
     return resolved ? [resolved.agentId] : [];
+  }
+  if (agentId && (method === "sessions.list" || method === "sessions.resolve")) {
+    // These reads resolve selectors through resolveConfiguredAgentIdSelector. Reject an
+    // unrepresentable selector before preparing store targets so it cannot wait on or
+    // inspect another agent's database.
+    const resolved = resolveConfiguredAgentIdSelector(cfg, agentId);
+    return resolved === undefined ? [] : [resolved];
   }
   return agentId ? [agentId] : listAgentIds(cfg);
 }
