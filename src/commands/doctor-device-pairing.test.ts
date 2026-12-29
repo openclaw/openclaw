@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -92,13 +91,6 @@ describe("collectDevicePairingHealthFindings", () => {
       { prefix: "openclaw-doctor-device-pairing-", env: { OPENCLAW_TEST_FAST: "1" } },
       run,
     );
-
-  const profileOwner = async () => {
-    const stateDir = await fs.realpath(process.env.OPENCLAW_STATE_DIR!);
-    return `local:${createHash("sha256").update(stateDir).digest("hex")}`;
-  };
-  const nativeRole = (gateway: string, role: string) =>
-    `v2.${Buffer.from(gateway).toString("base64url")}.${Buffer.from(role).toString("base64url")}`;
 
   async function withApprovedOperatorPairing(
     run: (context: {
@@ -364,154 +356,35 @@ describe("collectDevicePairingHealthFindings", () => {
     });
   });
 
-  it("matches v2 device auth owned by the selected profile by its decoded role", async () => {
-    await withApprovedOperatorPairing(async ({ identity: { deviceId } }) => {
-      const role = nativeRole(await profileOwner(), "operator");
-      const seed = (scopes: string[]) =>
-        seedDeviceAuthToken({ deviceId, role, token: "local-gateway-token", scopes });
-      await seed(["operator.read"]);
-      expect(await collect("local")).toEqual([]);
+  it.each(["local", "local:0123abcd", "wss://other.example"])(
+    "skips Gateway-scoped device auth owned by %s and still checks plain roles",
+    async (gateway) => {
+      await withApprovedOperatorPairing(async ({ identity: { deviceId } }) => {
+        for (const role of ["operator", "node"]) {
+          await seedDeviceAuthToken({
+            deviceId,
+            role: `v2.${Buffer.from(gateway).toString("base64url")}.${Buffer.from(role).toString("base64url")}`,
+            token: `scoped-${role}-token`,
+            scopes: [],
+          });
+        }
+        expect(await collect("local")).toEqual([]);
 
-      await seed(["operator.write"]);
-      const findings = await collect("local");
-      expect(findings).toHaveLength(1);
-      expect(findings[0]).toMatchObject({
-        requirement: "local-scopes-mismatch",
-        target: `${deviceId}:operator`,
-        fixHint: `Rotate with openclaw devices rotate --device ${deviceId} --role operator, then reconnect the OpenClaw Mac app to this Gateway with shared gateway auth.`,
-      });
-    });
-  });
-
-  it("matches v2 device auth owned by the default profile", async () => {
-    await withState(async () => {
-      await withEnvAsync({ OPENCLAW_STATE_DIR: undefined }, async () => {
-        const { deviceId } = loadOrCreateDeviceIdentity();
         await seedDeviceAuthToken({
           deviceId,
-          role: nativeRole("local", "operator"),
-          token: "local-gateway-token",
+          role: "operator",
+          token: "plain-operator-token",
           scopes: ["operator.write"],
         });
-        callGatewayMock.mockResolvedValue({
-          pending: [],
-          paired: [
-            pairedDevice({
-              deviceId,
-              tokens: [{ role: "operator", scopes: ["operator.read"], createdAtMs: 1 }],
-            }),
-          ],
-        });
-        expect((await collect("local", true)).map(({ requirement }) => requirement)).toEqual([
-          "local-scopes-mismatch",
+        expect(await collect("local")).toEqual([
+          expect.objectContaining({
+            requirement: "local-scopes-mismatch",
+            target: `${deviceId}:operator`,
+          }),
         ]);
-      });
-    });
-  });
-
-  it("tells the Mac app to reconnect when its v2 token predates a rotation", async () => {
-    await withApprovedOperatorPairing(async ({ identity: { deviceId } }) => {
-      const role = nativeRole(await profileOwner(), "operator");
-      const now = vi.spyOn(Date, "now").mockReturnValueOnce(1);
-      const stored = seedDeviceAuthToken({
-        deviceId,
-        role,
-        token: "stale-local-token",
-        scopes: ["operator.read"],
-      });
-      now.mockRestore();
-      await stored;
-      expect((await rotateDeviceToken({ deviceId, role: "operator" })).ok).toBe(true);
-
-      const findings = await collect("local");
-      expect(findings).toHaveLength(1);
-      expect(findings[0]).toMatchObject({
-        requirement: "local-token-stale",
-        fixHint: expect.stringContaining("Reconnect the OpenClaw Mac app"),
-      });
-      expect(findings[0]?.message).not.toContain("devices rotate");
-    });
-  });
-
-  it.each([1, Number.MAX_SAFE_INTEGER])(
-    "keeps only the no-scopes repair for a legacy v2 node token issued at %d",
-    async (createdAtMs) => {
-      await withApprovedOperatorPairing(async ({ identity: { deviceId } }) => {
-        await seedDeviceAuthToken({
-          deviceId,
-          role: nativeRole(await profileOwner(), "node"),
-          token: "legacy-node-token",
-          scopes: [],
-        });
-        callGatewayMock.mockResolvedValue({
-          pending: [],
-          paired: [
-            pairedDevice({
-              deviceId,
-              roles: ["node"],
-              tokens: [{ role: "node", scopes: ["operator.read"], createdAtMs }],
-            }),
-          ],
-        });
-
-        const findings = await collect("local", true);
-        expect(findings.map(({ requirement }) => requirement)).toEqual([
-          "token-outside-approved-scope",
-        ]);
-        expect(findings[0]?.fixHint).toContain("--role node --no-scopes");
       });
     },
   );
-
-  it("reports an unapproved local gateway v2 role by its decoded name", async () => {
-    await withApprovedOperatorPairing(async ({ identity }) => {
-      await seedDeviceAuthToken({
-        deviceId: identity.deviceId,
-        role: nativeRole(await profileOwner(), "node"),
-        token: "stale-node-token",
-        scopes: [],
-      });
-
-      const findings = await collect("local");
-      expect(findings).toHaveLength(1);
-      expect(findings[0]).toMatchObject({
-        requirement: "local-role-no-longer-approved",
-        target: `${identity.deviceId}:node`,
-      });
-      expect(findings[0]?.message).toContain("Local cached node device auth");
-    });
-  });
-
-  it.each([
-    { name: "another Gateway", mode: "local" as const, gateway: "wss://other.example" },
-    { name: "the default profile", mode: "local" as const, gateway: "local" },
-    { name: "a relocated profile", mode: "local" as const, gateway: "local:0123abcd" },
-    { name: "this profile in remote mode", mode: "remote" as const },
-    { name: "this profile with a Gateway URL override", mode: "local" as const, override: true },
-  ])("does not compare v2 device auth owned by $name", async ({ mode, gateway, override }) => {
-    await withApprovedOperatorPairing(async ({ identity: { deviceId } }) => {
-      await seedDeviceAuthToken({
-        deviceId,
-        role: nativeRole(gateway ?? (await profileOwner()), "node"),
-        token: "other-gateway-token",
-        scopes: [],
-      });
-      callGatewayMock.mockResolvedValue({
-        pending: [],
-        paired: [
-          pairedDevice({
-            deviceId,
-            tokens: [{ role: "operator", scopes: ["operator.read"], createdAtMs: 1 }],
-          }),
-        ],
-      });
-
-      await withEnvAsync(
-        { OPENCLAW_GATEWAY_URL: override ? "wss://other.example" : undefined },
-        async () => expect(await collect(mode, true)).toEqual([]),
-      );
-    });
-  });
 
   it.each([
     { cached: ["operator.read"], gateway: ["operator.admin"], findings: ["local-scopes-mismatch"] },

@@ -29,10 +29,7 @@ function encodeClientNativeTokenRole(role: string, gateway: string): string {
   return `v2.${Buffer.from(gateway).toString("base64url")}.${Buffer.from(role.trim()).toString("base64url")}`;
 }
 
-export function decodeClientNativeTokenRole(stored: string): {
-  role: string;
-  gateway: string | null;
-} {
+function decodeRole(stored: string): { role: string; gateway: string | null } {
   const parts = stored.split(".");
   if (parts.length === 3 && parts[0] === "v2" && parts[1] !== undefined && parts[2] !== undefined) {
     try {
@@ -70,7 +67,7 @@ function clearClientNativeTokens(
   );
   const roles = rows.rows
     .filter(({ role }) => {
-      const decoded = decodeClientNativeTokenRole(role);
+      const decoded = decodeRole(role);
       if (selector.kind === "role") {
         return decoded.role === selector.role.trim();
       }
