@@ -397,15 +397,14 @@ export function createTerminalSessionBootOperations(context: TerminalSessionBoot
       if (prepared) {
         void prepared.connection.close(prepared.result.sessionId);
       }
+      const sessions =
+        restore && createdConnection && isTerminalOperationCurrent(operation, restore, createdTab)
+          ? await createdConnection.list().catch(() => null)
+          : null;
       if (createdTab?.cancelled === "close" && createdConnection?.restartFor(sessionId)) {
         void createdConnection.close(sessionId);
         return false;
       }
-      if (!isTerminalOperationCurrent(operation, restore, createdTab)) {
-        return false;
-      }
-      const sessions =
-        restore && createdConnection ? await createdConnection.list().catch(() => null) : null;
       if (!isTerminalOperationCurrent(operation, restore, createdTab)) {
         return false;
       }
