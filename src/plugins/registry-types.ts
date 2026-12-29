@@ -252,6 +252,8 @@ export type PluginRecord = {
 };
 
 export type PluginRegistryGatewayOwner = {
+  /** Only for replies already admitted before shutdown preparation. */
+  readonly currentForDelivery?: () => PluginRegistry | undefined;
   readonly current: () => PluginRegistry | undefined;
 };
 

@@ -22,7 +22,10 @@ import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloa
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { peekSystemEvents } from "../../infra/system-events.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
-import { bindPluginRegistryGatewayOwner } from "../../plugins/registry-lifecycle.js";
+import {
+  bindPluginRegistryGatewayOwner,
+  getPluginRegistryGatewayOwner,
+} from "../../plugins/registry-lifecycle.js";
 import {
   createPluginRegistryOwner,
   getActivePluginRegistry,
@@ -70,6 +73,7 @@ function setConfig(
 }
 
 async function replacementFixture(options?: {
+  shutdown?: AsyncDisposableStack;
   newChannel?: boolean;
   sameGeneration?: boolean;
   missingAdmissionConfig?: boolean;
@@ -111,7 +115,15 @@ async function replacementFixture(options?: {
   }
   setConfig(current, cfg);
   const publication: { current: typeof current | undefined } = { current };
-  const owner = { current: () => publication.current };
+  const gateway = options?.shutdown ? createPluginRegistryOwner(current) : undefined;
+  if (gateway) {
+    options?.shutdown?.defer(async () => {
+      await gateway.close();
+    });
+  }
+  const owner = gateway
+    ? expectDefined(getPluginRegistryGatewayOwner(current), "Gateway owner")
+    : { current: () => publication.current };
   bindPluginRegistryGatewayOwner(old, owner);
   bindPluginRegistryGatewayOwner(current, owner);
   const turn = createTestRegistry([]);
@@ -143,6 +155,7 @@ async function replacementFixture(options?: {
       return deliverStructuredInboundReplyWithMessageSendContextCore({ ...request, plan });
     });
   return {
+    gateway,
     turn,
     current,
     publication,
@@ -161,6 +174,23 @@ describe("final delivery after plugin replacement", () => {
     resetPluginRuntimeStateForTest();
     vi.unstubAllEnvs();
   });
+
+  it.each([false, true])(
+    "checks the admitted account during shutdown (changed=%s)",
+    async (changed) => {
+      await using shutdown = new AsyncDisposableStack();
+      const fixture = await replacementFixture({ shutdown });
+      await expectDefined(fixture.gateway, "Gateway").prepareClose();
+      if (changed) {
+        fixture.setConfig({ channels: { telegram: { enabled: false } } });
+      }
+      await expect(fixture.deliver()).resolves.toMatchObject({
+        status: changed ? "failed" : "handled_visible",
+      });
+      expect(fixture.sendText).toHaveBeenCalledTimes(changed ? 0 : 1);
+      expect(await loadPendingDeliveries(state.tmpDir())).toEqual([]);
+    },
+  );
 
   it.each(["retained", "retired", "lost retirement receipt"])(
     "keeps one replay owner after an uncertain write (%s)",

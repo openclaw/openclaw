@@ -27,7 +27,8 @@ export async function runAdmittingGatewayDelivery<T>(
   if (!owner) {
     return await deliver(input.cfg);
   }
-  const current = owner.current();
+  const currentForDelivery = owner.currentForDelivery ?? owner.current;
+  const current = currentForDelivery();
   const reject = (message: string): never => {
     throw new PlatformMessageNotDispatchedError(message, {
       cause: new Error(message),
@@ -38,7 +39,7 @@ export async function runAdmittingGatewayDelivery<T>(
     return reject("The Gateway that admitted this reply is closing.");
   }
   const assertCurrent = () => {
-    if (owner.current() !== current) {
+    if (currentForDelivery() !== current) {
       reject("The reply delivery runtime changed before sending.");
     }
   };

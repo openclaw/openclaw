@@ -429,6 +429,7 @@ export function createPluginRegistryOwner(registry: PluginRegistry, workspaceDir
   const owner: RegistryOwner = { activeRegistry: registry };
   registryOwner.current = owner;
   const gatewayOwner: PluginRegistryGatewayOwner = {
+    currentForDelivery: () => (registryOwner.current === owner ? owner.activeRegistry : undefined),
     current: () =>
       registryOwner.current === owner && !owner.closing ? owner.activeRegistry : undefined,
   };
