@@ -5,12 +5,11 @@ import { normalizeCatalogRouteBaseUrl } from "../agents/model-compat-catalog.js"
 import { resolveThinkingProfile } from "../auto-reply/thinking.js";
 
 export function selectSessionThinkingCatalogEntry(
-  params: Parameters<typeof selectModelCatalogRuntimeEntry>[0],
-  select = selectModelCatalogRuntimeEntry,
+  logical: ModelCatalogEntry,
+  runtimeId: string,
+  { entry, variants }: ReturnType<typeof selectModelCatalogRuntimeEntry>,
 ): ModelCatalogEntry {
-  const { entry, variants } = select(params);
-  const logical = params.entry;
-  if (params.runtimeId !== "openclaw" || logical.nativeRuntime || entry.nativeRuntime) {
+  if (runtimeId !== "openclaw" || logical.nativeRuntime || entry.nativeRuntime) {
     return entry;
   }
   const endpoint = normalizeCatalogRouteBaseUrl(logical.baseUrl);
@@ -38,11 +37,15 @@ export function resolveSessionPatchThinkingProfile(params: {
     : undefined;
   const selected =
     logical && params.catalog
-      ? selectSessionThinkingCatalogEntry({
-          entry: logical,
-          routeVariants: params.catalog.routeVariants,
-          runtimeId: agentRuntime,
-        })
+      ? selectSessionThinkingCatalogEntry(
+          logical,
+          agentRuntime,
+          selectModelCatalogRuntimeEntry({
+            entry: logical,
+            routeVariants: params.catalog.routeVariants,
+            runtimeId: agentRuntime,
+          }),
+        )
       : undefined;
   return resolveThinkingProfile({
     provider,

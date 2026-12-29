@@ -12,6 +12,54 @@ import {
   mainStoreEntry,
 } from "./sessions-patch.test-support.js";
 
+test("an effort selection keeps the context window offered by its validator", async () => {
+  const variant = (
+    host: string,
+    id: string,
+    contextWindow: number,
+    effort: string,
+  ): ModelCatalogEntry => ({
+    provider: "demo",
+    id: "x",
+    name: "X",
+    api: "openai-completions",
+    baseUrl: `https://${host}.invalid/v1`,
+    reasoning: true,
+    compat: { thinkingLevels: [effort] },
+    contextWindows: [{ id, label: id, contextWindow }],
+    contextWindowDefault: id,
+  });
+  const first = variant("other", "200k", 200_000, "max");
+  const configured = variant("demo", "1m", 1_000_000, "low");
+  const snapshot = { entries: [configured], routeVariants: [first, configured] };
+  const cfg = { agents: { defaults: { model: "demo/x" } } };
+  const patch = (contextWindow: string) =>
+    projectSessionsPatchEntry({
+      cfg,
+      storeKey: MAIN_SESSION_KEY,
+      existingEntry: mainStoreEntry({})[MAIN_SESSION_KEY],
+      isLabelInUse: () => false,
+      preparedAgentRuntime: "openclaw",
+      patch: { key: MAIN_SESSION_KEY, contextWindow, thinkingLevel: "low" },
+      loadGatewayModelCatalogSnapshot: async () => snapshot,
+    });
+  const entry = expectPatchOk(await patch("200k"));
+  expectPatchError(await patch("1m"), 'contextWindow "1m" is not supported');
+  const { resolved } = projectSessionPatchResult({
+    cfg,
+    canonicalKey: MAIN_SESSION_KEY,
+    entry: { ...entry, agentRuntimeOverride: "openclaw" },
+    preparedAcpMeta: null,
+    modelCatalog: snapshot.entries,
+    modelCatalogRouteVariants: snapshot.routeVariants,
+    storePath: "/unused/sessions.json",
+    targetAgentId: "main",
+  });
+  expect(resolved?.thinkingLevel).toBe("low");
+  expect(resolved?.contextWindow).toBe("200k");
+  expect(resolved?.contextWindows?.map((option) => option.id)).toEqual(["200k"]);
+});
+
 test.each([
   { api: "openai-completions", baseUrl: "https://other.invalid/v1" },
   { api: "openai-responses", baseUrl: "https://demo.invalid/v1" },

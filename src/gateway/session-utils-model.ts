@@ -291,16 +291,17 @@ export function resolveGatewaySessionThinkingProjectionInternal(
             sessionKey: params.sessionKey,
             sessionEntry: params.entry,
           }));
-  const catalogEntry =
+  const runtimeSelection =
     logicalEntry && params.modelCatalogRouteVariants
-      ? selectSessionThinkingCatalogEntry(
-          {
-            entry: logicalEntry,
-            routeVariants: params.modelCatalogRouteVariants,
-            runtimeId: thinkingRuntime,
-          },
-          params.rowContext?.selectModelCatalogRuntimeEntry,
-        )
+      ? (params.rowContext?.selectModelCatalogRuntimeEntry ?? selectModelCatalogRuntimeEntry)({
+          entry: logicalEntry,
+          routeVariants: params.modelCatalogRouteVariants,
+          runtimeId: thinkingRuntime,
+        })
+      : undefined;
+  const catalogEntry =
+    logicalEntry && runtimeSelection
+      ? selectSessionThinkingCatalogEntry(logicalEntry, thinkingRuntime, runtimeSelection)
       : logicalEntry;
   const runtimeCatalog =
     catalogEntry && params.modelCatalogRouteVariants ? [catalogEntry] : params.modelCatalog;
@@ -330,7 +331,8 @@ export function resolveGatewaySessionThinkingProjectionInternal(
     : undefined;
   return {
     acpMeta,
-    catalogEntry,
+    // Context windows still use the same runtime route as applySessionContextWindowPatch.
+    catalogEntry: runtimeSelection?.entry ?? logicalEntry,
     capacityCatalogEntry: logicalEntry
       ? (params.rowContext?.selectModelCatalogRuntimeEntry ?? selectModelCatalogRuntimeEntry)({
           entry: logicalEntry,
