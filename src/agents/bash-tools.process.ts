@@ -479,11 +479,7 @@ export function createProcessTool(
         );
         const [match] = matches;
         if (match && matches.length === 1 && isCurrentBootProcessId(match.id)) {
-          const result = await tool.execute(
-            toolCallId,
-            { ...(args as Static<typeof processSchema>), sessionId: match.id },
-            signal,
-          );
+          const result = await tool.execute(toolCallId, { ...args, sessionId: match.id }, signal);
           result.content.push({
             type: "text",
             text: `Session ID ${sessionId} matched ${match.id} (${deriveSessionName(match.command) ?? "unnamed command"}). Use the full ID next time.`,
