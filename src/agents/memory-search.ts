@@ -167,6 +167,21 @@ function resolveConfiguredProviderBaseUrl(
   return baseUrl || undefined;
 }
 
+function resolveEmbeddingRouteDestination(
+  baseUrl: string | undefined,
+  adapterId: string | undefined,
+): string | undefined {
+  const trimmed = normalizeOptionalString(baseUrl);
+  if (!trimmed) {
+    return undefined;
+  }
+  const normalized =
+    adapterId === OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID
+      ? normalizeEmbeddingBaseUrl(trimmed)
+      : trimmed;
+  return resolveEmbeddingDestinationKey(normalized);
+}
+
 function stripProviderScopedMemoryDefaults(cfg: OpenClawConfig): OpenClawConfig {
   const search = cfg.memory?.search;
   if (!search) {
@@ -321,28 +336,41 @@ function produceMemorySearchConfig(
     sameProvider || (overrideRemote?.baseUrl === undefined && defaultRemote?.baseUrl?.trim())
       ? defaultRemote
       : undefined;
+  const selectedRemoteBaseUrl =
+    overrideRemote?.baseUrl !== undefined
+      ? overrideRemote.baseUrl
+      : candidateInheritedRemote?.baseUrl;
   let inheritedRemote = candidateInheritedRemote;
-  if (options?.scopeInheritedCredentialsToDestination && candidateInheritedRemote) {
-    const defaultBaseUrl =
-      normalizeOptionalString(defaultRemote?.baseUrl) ??
-      resolveConfiguredProviderBaseUrl(
-        resolveMemorySearchProviderId(defaults?.provider ?? provider),
-        cfg,
+  if (options?.scopeInheritedCredentialsToDestination) {
+    const selectedRemoteBase = normalizeOptionalString(selectedRemoteBaseUrl);
+    const selectedBaseUrl = selectedRemoteBase ?? resolveConfiguredProviderBaseUrl(provider, cfg);
+    const selectedDestination = resolveEmbeddingRouteDestination(
+      selectedBaseUrl,
+      primaryAdapter?.id,
+    );
+    if (selectedRemoteBase !== undefined && selectedDestination === undefined) {
+      throw new Error(
+        "Invalid memory.search.remote.baseUrl: the saved Memory endpoint is not a valid URL.",
       );
-    const remoteBaseUrl =
-      overrideRemote?.baseUrl !== undefined ? overrideRemote.baseUrl : inheritedRemote?.baseUrl;
-    const selectedBaseUrl =
-      normalizeOptionalString(remoteBaseUrl) ?? resolveConfiguredProviderBaseUrl(provider, cfg);
-    const defaultDestination = resolveEmbeddingDestinationKey(
-      defaultBaseUrl === undefined ? undefined : normalizeEmbeddingBaseUrl(defaultBaseUrl),
-    );
-    const selectedDestination = resolveEmbeddingDestinationKey(
-      selectedBaseUrl === undefined ? undefined : normalizeEmbeddingBaseUrl(selectedBaseUrl),
-    );
-    inheritedRemote =
-      defaultDestination !== undefined && selectedDestination === defaultDestination
-        ? candidateInheritedRemote
-        : undefined;
+    }
+    if (candidateInheritedRemote) {
+      const defaultProviderId = resolveMemorySearchProviderId(defaults?.provider ?? provider);
+      const defaultBaseUrl =
+        normalizeOptionalString(defaultRemote?.baseUrl) ??
+        resolveConfiguredProviderBaseUrl(defaultProviderId, cfg);
+      const defaultDestination = resolveEmbeddingRouteDestination(
+        defaultBaseUrl,
+        getConfiguredMemoryEmbeddingProvider(defaultProviderId, cfg)?.id,
+      );
+      inheritedRemote =
+        defaultDestination !== undefined && selectedDestination === defaultDestination
+          ? candidateInheritedRemote
+          : {
+              ...candidateInheritedRemote,
+              apiKey: undefined,
+              headers: undefined,
+            };
+    }
   }
   const configuredFallback = overrides?.fallback ?? defaults?.fallback ?? "none";
   const fallback = configuredFallback.toLowerCase() === "none" ? "none" : configuredFallback;

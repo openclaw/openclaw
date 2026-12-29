@@ -1324,6 +1324,76 @@ describe("memory search config", () => {
     });
   });
 
+  it("withholds inherited shared-router credentials when native and generic destinations differ", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "openai",
+          model: "shared-model",
+          remote: {
+            baseUrl: "https://router.example/v1?tenant=a/",
+            apiKey: "router-owned-key",
+            headers: { "X-Router": "owner" },
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: { provider: "box", model: "box-owned-model" },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          box: {
+            api: "openai-completions",
+            baseUrl: "https://box.example/v1",
+            apiKey: "box-owned-key",
+            models: [],
+          },
+        },
+      },
+    });
+
+    const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "box");
+    expect(resolved?.remote).toMatchObject({
+      baseUrl: "https://router.example/v1?tenant=a/",
+    });
+    expect(resolved?.remote?.apiKey).toBeUndefined();
+    expect(resolved?.remote?.headers).toBeUndefined();
+  });
+
+  it("rejects a malformed saved Memory endpoint before provider fallback", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "embedding",
+          model: "bge-m3",
+          remote: { baseUrl: "not a valid url", apiKey: "memory-key" },
+        },
+      },
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: "https://provider.example/v1",
+            models: [],
+          },
+        },
+      },
+    });
+
+    expect(() => resolveMemorySearchConfigForProvider(cfg, "main", "embedding")).toThrow(
+      "Invalid memory.search.remote.baseUrl",
+    );
+  });
+
   it("does not inherit a shared router when the agent selects another destination", () => {
     const cfg = asConfig({
       memory: {

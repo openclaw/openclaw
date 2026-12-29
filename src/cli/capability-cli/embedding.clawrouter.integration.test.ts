@@ -722,6 +722,7 @@ it("matches provider-only credentials after normalizing a trailing query slash",
   });
   const runOnce = async (label: string, remoteBaseUrl?: string) => {
     const baseUrl = `http://127.0.0.1:${fixture.claim.port}/v1`;
+    const writesBefore = output.mock.calls.length;
     await withOpenClawTestState({ label }, async (state) => {
       await state.writeConfig({
         agents: {
@@ -765,6 +766,7 @@ it("matches provider-only credentials after normalizing a trailing query slash",
       const program = new Command();
       await registerCapabilityCli(program, ["node", "openclaw", ...argv]);
       await program.parseAsync(argv, { from: "user" });
+      expect(output.mock.calls.length).toBe(writesBefore + 1);
       expect(output).toHaveBeenLastCalledWith(
         expect.objectContaining({
           ok: true,
@@ -782,6 +784,7 @@ it("matches provider-only credentials after normalizing a trailing query slash",
       "embedding-query-slash-distinct-tenant",
       `http://127.0.0.1:${fixture.claim.port}/v1?tenant=b`,
     );
+    expect(output).toHaveBeenCalledTimes(2);
     expect(requests).toEqual([
       {
         url: "/v1/embeddings?tenant=a",
@@ -796,6 +799,85 @@ it("matches provider-only credentials after normalizing a trailing query slash",
         body: { model: "bge-m3", input: ["hello"], dimensions: 4 },
       },
     ]);
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    fixture.listener.closeAllConnections();
+    try {
+      await fixture.releaseListener();
+    } finally {
+      await fixture.claim.release();
+    }
+  }
+});
+
+it("fails before dispatch when the saved Memory endpoint is malformed", async () => {
+  const requests: unknown[] = [];
+  const fixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () =>
+      createServer((request, response) => {
+        void readRequestText(request)
+          .then(() => {
+            requests.push({ url: request.url });
+            respondJson(response, { data: [{ index: 0, embedding: [1, 0, 0, 0] }] });
+          })
+          .catch((error: unknown) =>
+            response.destroy(error instanceof Error ? error : new Error(String(error))),
+          );
+      }),
+  });
+  const errors = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+  vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+    throw new Error(`exit ${code}`);
+  });
+  try {
+    await withOpenClawTestState({ label: "embedding-malformed-memory-url" }, async (state) => {
+      await state.writeConfig({
+        agents: {
+          ownership: "explicit",
+          entries: {
+            main: {
+              memory: {
+                search: {
+                  provider: "embedding",
+                  model: "bge-m3",
+                  outputDimensionality: 4,
+                },
+              },
+            },
+          },
+        },
+        memory: {
+          search: {
+            enabled: true,
+            provider: "embedding",
+            model: "bge-m3",
+            outputDimensionality: 4,
+            remote: { baseUrl: "not a valid url", apiKey: "synthetic-memory-key" },
+          },
+        },
+        models: {
+          providers: {
+            embedding: {
+              api: "openai-completions",
+              baseUrl: `http://127.0.0.1:${fixture.claim.port}/v1`,
+              apiKey: "synthetic-provider-key",
+              models: [],
+            },
+          },
+        },
+        plugins: { enabled: false },
+      });
+      const argv =
+        "infer embedding create --agent main --provider embedding --text hello --json".split(" ");
+      const program = new Command();
+      await registerCapabilityCli(program, ["node", "openclaw", ...argv]);
+      await expect(program.parseAsync(argv, { from: "user" })).rejects.toThrow("exit 1");
+      expect(errors.mock.calls.at(-1)?.[0]).toContain("Invalid memory.search.remote.baseUrl");
+      expect(requests).toEqual([]);
+    });
   } finally {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
