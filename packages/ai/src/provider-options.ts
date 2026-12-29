@@ -114,7 +114,14 @@ export type SnapshotTextProjection = (
 ) => string | undefined;
 type SnapshotTextCarrier = object & { [snapshotTextKey]?: SnapshotTextProjection };
 
+const observedTextStreams = new WeakSet<object>();
 export const providerSnapshotText = {
+  observeStream(stream: object) {
+    observedTextStreams.add(stream);
+  },
+  observesStream(stream: object): boolean {
+    return observedTextStreams.has(stream);
+  },
   get(owner: SnapshotTextCarrier | undefined): SnapshotTextProjection | undefined {
     return owner?.[snapshotTextKey];
   },

@@ -174,6 +174,10 @@ function rewrittenPrefixLength(
     typeof from === "string"
       ? undefined
       : replacementOffsets(context ?? text.slice(0, length), from);
+  const preceding =
+    sourceStart && length < text.length && typeof from !== "string" && to.includes("$")
+      ? replacementOffsets(text.slice(0, sourceStart), from)
+      : undefined;
   let cursor = 0;
   let retained = 0;
   for (const spans of replacementOffsets(text, from)) {
@@ -188,10 +192,24 @@ function rewrittenPrefixLength(
     retained += start - cursor;
     const standalone = initial?.next();
     if (start < sourceStart && end <= sourceStart) {
-      if (length < text.length && spans.length > 1 && /[$][0-9<]/u.test(to)) {
+      const prior = preceding?.next();
+      if (prior && (prior.done || prior.value[0]?.[0] !== start || prior.value[0]?.[1] !== end)) {
         return 0;
       }
-      retained += replacementWidth(spans, spans, text, text.length, to).retained;
+      const width = replacementWidth(
+        spans,
+        prior?.value ?? spans,
+        text,
+        prior ? sourceStart : text.length,
+        to,
+      );
+      if (
+        prior &&
+        (width.partial || (width.retained > 0 && !width.capture && width.copied !== width.retained))
+      ) {
+        return 0;
+      }
+      retained += width.retained;
       cursor = end;
       continue;
     }
@@ -472,6 +490,9 @@ function wrapStreamTextTransforms(
 ): MutableAssistantMessageEventStream {
   if (!replacements || replacements.length === 0) {
     return stream;
+  }
+  if (observeTiming) {
+    providerSnapshotText.observeStream(stream);
   }
   const originalResult = stream.result.bind(stream);
   stream.result = async () =>

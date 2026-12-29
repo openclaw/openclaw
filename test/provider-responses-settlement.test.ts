@@ -3963,7 +3963,7 @@ it.each(
 );
 
 it.each(
-  ["direct", "disabled", "endpoint", "traced"].flatMap((mode) =>
+  ["direct", "omitted", "disabled", "endpoint", "traced"].flatMap((mode) =>
     [false, true].map((stacked) => ({ mode, stacked })),
   ),
 )("queued Completions transformation work: $mode / stacked=$stacked", async ({ mode, stacked }) => {
@@ -3989,7 +3989,9 @@ it.each(
     }
     const terminalAt = await processCompletionsStream(wire(), output, model, source, {
       mode: "managed",
-      trackTextAppends: providerRequestObservation.tracksTextAppends(options),
+      ...(mode === "omitted"
+        ? {}
+        : { trackTextAppends: providerRequestObservation.tracksTextAppends(options) }),
     });
     finalizeTransportStream({ stream: source, output, terminalAt });
     return source;
@@ -4003,7 +4005,7 @@ it.each(
       })
     : transform;
   const invoke =
-    mode === "direct"
+    mode === "direct" || mode === "omitted"
       ? wrapped
       : wrapStreamFnWithDiagnosticModelCallEvents(wrapped, {
           runId: "rewrite",
@@ -4203,6 +4205,84 @@ it.each(
     }
   },
 );
+
+it.each(
+  [false, true].flatMap((tracked) =>
+    ["lookahead", "discarded snapshot", "retained snapshot", "capture", "named capture"].map(
+      (rewrite) => ({ tracked, rewrite }),
+    ),
+  ),
+)("surviving queued origin: $rewrite tracked=$tracked", async ({ tracked, rewrite }) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const model = makeCompletionsModel();
+  const source = createAssistantMessageEventStream();
+  const capture = rewrite.endsWith("capture");
+  const lookahead = rewrite === "lookahead";
+  const retained = rewrite === "retained snapshot";
+  const transform = wrapStreamFnTextTransforms({
+    streamFn: () => source,
+    output: [
+      lookahead
+        ? { from: /^pre(?!fix)/u, to: "" }
+        : capture
+          ? rewrite === "named capture"
+            ? { from: /<meta>(?<body>.*?)<[/]meta>/u, to: "$<body>" }
+            : { from: /<meta>(.*?)<[/]meta>/u, to: "$1" }
+          : { from: /^header/u, to: "" },
+    ],
+  });
+  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(transform, {
+    runId: "survivor",
+    provider: model.provider,
+    model: model.id,
+    api: model.api,
+    trace: createDiagnosticTraceContext(),
+    nextCallId: () => "survivor",
+  });
+  const stream = await invoke(model, { messages: [] });
+  const chunks = lookahead
+    ? ["pre", "fix"]
+    : capture
+      ? ["<meta></meta>", "answer", "!"]
+      : ["header", "answer"];
+  for (const [index, delta] of chunks.entries()) {
+    clock.mockReturnValue(start + 20 + index * 20);
+    const stamp =
+      retained && index === 1
+        ? start + 35
+        : rewrite === "discarded snapshot" && index === 0
+          ? start + 20
+          : undefined;
+    const buffered = !lookahead && (capture ? index === 2 : index === 0);
+    source.push(
+      { type: "text_delta", contentIndex: 0, delta, ...(buffered ? { buffered: true } : {}) },
+      tracked
+        ? { trackTextAppends: true, snapshotAt: stamp }
+        : stamp
+          ? { snapshotAt: stamp }
+          : undefined,
+    );
+  }
+  const expected = lookahead ? "prefix" : capture ? "answer!" : "answer";
+  const message = createAssistantOutput(model);
+  message.content = [{ type: "text", text: chunks.join("") }];
+  clock.mockReturnValue(start + 100);
+  finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
+  const delivered = [];
+  for await (const event of stream) {
+    if (event.type === "text_delta") {
+      delivered.push([event.delta, Boolean(event.buffered)]);
+    }
+  }
+  expect(delivered).toEqual([[expected, false]]);
+  expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+  expect(await exportedTiming()).toEqual(
+    lookahead || retained
+      ? { first: undefined, bound: retained ? 35 : 40, generation: undefined }
+      : { first: 40, bound: undefined, generation: 60 },
+  );
+});
 
 it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as const)(
   "queued transform preserves only surviving evidence: %s",

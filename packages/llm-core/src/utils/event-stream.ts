@@ -81,6 +81,8 @@ type LiveAppend = {
   unverifiedText?: true;
   buffered?: boolean;
   possibleEnd?: number;
+  snapshotAt?: number;
+  provisional?: true;
   snapshotsSeen?: number;
   previous?: LiveAppend;
 };
@@ -122,6 +124,8 @@ function textArrivals(times: AssistantEventTiming, length: number, buffered?: bo
     buffered,
     end,
     unverifiedText: times.unverifiedText,
+    snapshotAt: times.snapshotAt,
+    provisional: times.provisional,
     snapshotsSeen: times.snapshotsSeen,
   };
   return end < length
@@ -131,6 +135,8 @@ function textArrivals(times: AssistantEventTiming, length: number, buffered?: bo
         end: length,
         buffered: times.bufferedTail,
         unverifiedText: times.unverifiedTail,
+        snapshotAt: times.unverifiedTail ? undefined : times.trailingSnapshotAt,
+        provisional: times.provisional,
         previous: first,
       }
     : first;
@@ -298,8 +304,10 @@ export function updateAssistantTextPrefix(
       live = {
         first: unproven ? times.last : part.first,
         order: unproven ? (times.lastOrder ?? times.order) : part.order,
-        buffered: unproven || part.buffered,
-        unverifiedText: part.unverifiedText,
+        buffered: part.buffered,
+        unverifiedText: unproven ? true : part.unverifiedText,
+        snapshotAt: unproven ? undefined : part.snapshotAt,
+        provisional: part.provisional,
         snapshotsSeen: part.snapshotsSeen,
         end,
         possibleEnd: latestEnd,
@@ -324,6 +332,9 @@ export function updateAssistantTextPrefix(
         first: length === 0 && first ? first.first : times.first,
         order: length === 0 && first ? first.order : times.order,
         pendingOutput: length ? times.pendingOutput : undefined,
+        snapshotAt: length ? times.snapshotAt : first?.snapshotAt,
+        provisional: length ? times.provisional : first?.provisional,
+        trailingSnapshotAt: undefined,
         firstTextLength: length,
         unverifiedText: length === 0 ? first?.unverifiedText : times.unverifiedText,
         liveAppend: live,
@@ -667,6 +678,8 @@ export class AssistantMessageEventStream
                   order: end.order,
                   end: end.firstTextLength,
                   unverifiedText: end.unverifiedText,
+                  snapshotAt: end.snapshotAt,
+                  provisional: end.provisional,
                   buffered: event.buffered,
                   snapshotsSeen: end.snapshotsSeen,
                 });
@@ -699,6 +712,8 @@ export class AssistantMessageEventStream
                 order: end.order,
                 buffered: event.buffered,
                 unverifiedText: end.unverifiedText,
+                snapshotAt: end.snapshotAt,
+                provisional: end.provisional,
                 end: combined.delta.length,
                 snapshotsSeen: end.snapshotsSeen,
                 previous: liveAppend,

@@ -19,7 +19,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonEmptyStringPreservingWhitespace } from "@openclaw/normalization-core/string-coerce";
 import type { ChatCompletion, ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { getAiTransportHost } from "../host.js";
-import type { OpenAICompletionsOptions } from "../provider-options.js";
+import { providerSnapshotText, type OpenAICompletionsOptions } from "../provider-options.js";
 import {
   createOpenAICompletionsToolCallDeltaNormalizer,
   createOpenAIEncryptedToolCallReasoningTracker,
@@ -257,7 +257,11 @@ export async function processCompletionsStream(
       recordAssistantEventSnapshot(outgoing, recoveredAt);
     } else if (outgoing.type === "text_delta") {
       const mixed = !bufferedOutput && held > 0 && held < outgoing.delta.length;
-      if (mixed || ((!directMode || held > 0) && options?.trackTextAppends !== false)) {
+      if (
+        mixed ||
+        ((!directMode || held > 0) &&
+          (options?.trackTextAppends ?? providerSnapshotText.observesStream(stream)))
+      ) {
         recordAssistantEventSnapshot(
           outgoing,
           undefined,
