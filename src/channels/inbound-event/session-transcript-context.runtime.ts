@@ -143,6 +143,41 @@ export async function shouldRecoverSessionContextRecord(params: {
   );
 }
 
+function resolveAnsweredBatchBodies(
+  text: string,
+  messageIds: string[],
+  bodies: ReadonlyMap<string, ReadonlySet<string>>,
+): Array<string | undefined> | undefined {
+  let positions = new Map<number, Array<string | undefined>>([[0, []]]);
+  for (const [index, id] of messageIds.entries()) {
+    const next = new Map<number, Array<string | undefined>>();
+    for (const [offset, parts] of positions) {
+      for (const body of bodies.get(id) ?? []) {
+        const joined = index === 0 ? body : `\n${body}`;
+        const fragment = offset === 0 ? joined.trimStart() : joined;
+        const length = Math.min(fragment.length, text.length - offset);
+        if (!text.startsWith(fragment.slice(0, length), offset) || fragment.slice(length).trim()) {
+          continue;
+        }
+        const end = offset + length;
+        const matched = [...parts, body.trim()];
+        const previous = next.get(end);
+        next.set(
+          end,
+          previous
+            ? previous.map((part, partIndex) => (part === matched[partIndex] ? part : undefined))
+            : matched,
+        );
+      }
+    }
+    if (next.size === 0) {
+      return undefined;
+    }
+    positions = next;
+  }
+  return positions.get(text.length);
+}
+
 export async function filterAnsweredChannelHistory(params: {
   agentId: string;
   history: HistoryEntry[];
@@ -154,9 +189,13 @@ export async function filterAnsweredChannelHistory(params: {
   if (candidates.length === 0) {
     return history;
   }
-  const bodies = new Map(
-    candidates.map((entry) => [entry.messageId!, normalizeInboundTextNewlines(entry.body)]),
-  );
+  const bodies = new Map<string, Set<string>>();
+  for (const entry of candidates) {
+    const id = entry.messageId!;
+    const versions = bodies.get(id) ?? new Set<string>();
+    versions.add(normalizeInboundTextNewlines(entry.body));
+    bodies.set(id, versions);
+  }
   const timestamps = candidates.map((entry) => entry.timestamp);
   const turns = await readRecentUserAssistantTurnsForSession({
     agentId: params.agentId,
@@ -189,10 +228,13 @@ export async function filterAnsweredChannelHistory(params: {
       !answered.has(turn.messageId)
     ) {
       if (turn.messageIds) {
-        const parts = turn.messageIds.map((id) => bodies.get(id));
-        if (parts.every((part) => part !== undefined) && parts.join("\n").trim() === turn.text) {
-          for (const id of turn.messageIds) {
-            answered.set(id, bodies.get(id)!.trim());
+        const parts = resolveAnsweredBatchBodies(turn.text, turn.messageIds, bodies);
+        if (parts) {
+          for (const [index, id] of turn.messageIds.entries()) {
+            const body = parts[index];
+            if (body !== undefined) {
+              answered.set(id, body);
+            }
           }
         }
       } else {

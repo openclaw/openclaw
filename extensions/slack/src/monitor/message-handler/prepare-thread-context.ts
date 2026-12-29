@@ -367,28 +367,40 @@ export async function resolveSlackThreadContextData(params: {
         entries: SlackThreadStarter[],
         readBody: (entry: SlackThreadStarter) => string,
         lookupMode?: "cache-only",
+        previousBody?: (entry: SlackThreadStarter) => string,
       ) => {
         const { filterAnsweredChannelHistory } =
           await import("openclaw/plugin-sdk/session-transcript-runtime");
         const history = [];
+        const current = [];
         for (const entry of entries) {
           const body = readBody(entry);
-          const { render } = await resolveSlackUserMentions([body], (id) =>
+          const versions = [...new Set([body, ...(previousBody ? [previousBody(entry)] : [])])];
+          const { render } = await resolveSlackUserMentions(versions, (id) =>
             params.ctx.resolveUserName(id, params.eventScope, lookupMode),
           );
-          history.push({
-            sender: entry.userId ?? entry.botId ?? "",
-            messageId: entry.ts,
-            timestamp: resolveSlackTimestampMs(entry.ts),
-            body: render(body),
-          });
+          for (const version of versions) {
+            const candidate = {
+              sender: entry.userId ?? entry.botId ?? "",
+              messageId: entry.ts,
+              timestamp: resolveSlackTimestampMs(entry.ts),
+              body: render(version),
+            };
+            history.push(candidate);
+            if (version === body) {
+              current.push(candidate);
+            }
+          }
         }
-        return filterAnsweredChannelHistory({
-          agentId: params.agentId,
-          sessionKey: params.sessionKey,
-          storePath: params.storePath,
-          history,
-        });
+        const remaining = new Set(
+          await filterAnsweredChannelHistory({
+            agentId: params.agentId,
+            sessionKey: params.sessionKey,
+            storePath: params.storePath,
+            history,
+          }),
+        );
+        return current.filter((entry) => remaining.has(entry));
       };
       let remainingMessageIds: Set<string | undefined> | undefined;
       let excludedBotRootTs: string | undefined;
@@ -531,20 +543,12 @@ export async function resolveSlackThreadContextData(params: {
             };
             const remaining = await filterAnsweredHistory(
               visibleThreadHistory,
-              historyBody,
+              readBody,
               "cache-only",
+              historyBody,
             ).catch(() => undefined);
             signal.throwIfAborted();
-            const refreshed = visibleThreadHistory.some(
-              (entry) => readBody(entry) !== historyBody(entry),
-            )
-              ? await filterAnsweredHistory(visibleThreadHistory, readBody, "cache-only").catch(
-                  () => undefined,
-                )
-              : remaining;
-            signal.throwIfAborted();
             const remainingIds = remaining && new Set(remaining.map((entry) => entry.messageId));
-            const refreshedIds = refreshed && new Set(refreshed.map((entry) => entry.messageId));
             return (
               historyParts
                 .flatMap((part) => {
@@ -557,9 +561,7 @@ export async function resolveSlackThreadContextData(params: {
                     (excludedBotRootTs !== undefined && part.entry.ts === excludedBotRootTs) ||
                     (isStarter && text === null) ||
                     (!part.retained && !edited) ||
-                    (!part.hasMedia &&
-                      ((!edited && remainingIds?.has(part.entry.ts) === false) ||
-                        refreshedIds?.has(part.entry.ts) === false))
+                    (!part.hasMedia && remainingIds?.has(part.entry.ts) === false)
                   ) {
                     return [];
                   }
