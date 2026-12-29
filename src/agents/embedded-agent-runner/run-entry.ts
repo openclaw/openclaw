@@ -806,10 +806,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       target &&
       params.selection.cyberAccessProgram === undefined &&
       modelPolicy?.allows(target) !== false &&
-      isOperatorAccessProgramAllowed(
-        readRunAccessProgramPolicy(runAdmission),
-        "daybreak_blue",
-      ) &&
+      isOperatorAccessProgramAllowed(readRunAccessProgramPolicy(runAdmission), "daybreak_blue") &&
       !isFallbackCandidateSkipped({
         sessionId: params.identity.sessionId,
         provider: target.provider,

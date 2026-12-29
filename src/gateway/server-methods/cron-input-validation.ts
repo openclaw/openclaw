@@ -458,12 +458,9 @@ export async function captureCronCreatorSession(
           creatorSession.pluginOwnerId ||
           creatorSession.cronRunContinuation
         ) &&
-        ![
-          isIncognitoSessionKey,
-          isCronSessionKey,
-          isAcpSessionKey,
-          isAgentHarnessSessionKey,
-        ].some((special) => special(chat));
+        ![isIncognitoSessionKey, isCronSessionKey, isAcpSessionKey, isAgentHarnessSessionKey].some(
+          (special) => special(chat),
+        );
       const signed =
         operatorAuthority?.recoverySnapshot &&
         operatorScopeSatisfied("operator.cron", operatorAuthority.scopes) &&

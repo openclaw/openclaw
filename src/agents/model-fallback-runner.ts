@@ -2,10 +2,7 @@ import { emitFailoverEvent } from "../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
-import {
-  assertAdmittedRunOperatorAuthority,
-  assertModelPolicy,
-} from "./admitted-run-context.js";
+import { assertAdmittedRunOperatorAuthority, assertModelPolicy } from "./admitted-run-context.js";
 import { externalCliDiscoveryScoped } from "./auth-profiles/external-cli-discovery.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./auth-profiles/source-check.js";
 import {
