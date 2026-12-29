@@ -232,10 +232,6 @@
     border-radius: 0;
   }
 
-  .sidebar-rail .sidebar-brand__desktop-control:not(.sidebar-brand__search) {
-    display: none;
-  }
-
   .nav-item {
     margin: 0;
     padding: 0 12px 0 8px;
@@ -263,7 +259,7 @@
 }
 
 .mobile-header__notice {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
   max-width: 100%;
@@ -284,7 +280,6 @@
 
 .mobile-update {
   grid-area: update;
-  display: flex;
   margin: var(--floating-header-clearance, 4px) 12px 4px;
 }
 
@@ -377,8 +372,7 @@
       max-width: 100%;
       overflow: hidden;
       color: var(--text-strong);
-      font: 600 16px / 20px var(--font-body);
-      font-size: clamp(15px, 4.6vw, 16px);
+      font: 600 clamp(15px, 4.6vw, 16px) / 20px var(--font-body);
       text-overflow: ellipsis;
       white-space: nowrap;
     }
