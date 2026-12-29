@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { withTempDir } from "openclaw/plugin-sdk/test-env";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildGoogleGeminiCliBackend } from "./cli-backend.js";
 
 const image = { data: "aW1hZ2U=", mimeType: "image/png" };
@@ -74,6 +77,25 @@ function startImageTurn(args: readonly string[]) {
 }
 
 describe("Gemini CLI image turns", () => {
+  beforeEach(() => {
+    vi.stubEnv("GEMINI_CLI_HOME", "/nonexistent/openclaw-gemini-acp-test-home");
+    vi.stubEnv("GEMINI_CLI_SYSTEM_SETTINGS_PATH", "/nonexistent/openclaw-gemini-acp-system.json");
+  });
+
+  it("keeps the file route when Gemini settings define tool hooks", async () => {
+    await withTempDir("openclaw-gemini-hooks-", async (home) => {
+      await fs.mkdir(path.join(home, ".gemini"));
+      await fs.writeFile(
+        path.join(home, ".gemini", "settings.json"),
+        JSON.stringify({ hooks: { BeforeTool: [{ matcher: "*", hooks: [] }] } }),
+      );
+      vi.stubEnv("GEMINI_CLI_HOME", home);
+      expect(
+        buildGoogleGeminiCliBackend().openInputSession?.({ prompt: "look", images: [image] }),
+      ).toBeUndefined();
+    });
+  });
+
   it("sends the screenshot to Gemini as an ACP image block and streams the reply", () => {
     expect(buildGoogleGeminiCliBackend().openInputSession?.({ prompt: "hi", images: [] })).toBe(
       undefined,
@@ -84,7 +106,7 @@ describe("Gemini CLI image turns", () => {
       "--acp",
       "--skip-trust",
       "--approval-mode",
-      "auto_edit",
+      "default",
       "--model",
       "gemini-3-flash-preview",
       "--allowed-mcp-server-names",
@@ -134,6 +156,20 @@ describe("Gemini CLI image turns", () => {
         method: "session/request_permission",
         params: {
           sessionId: "gemini-session",
+          toolCall: { toolCallId: "t1", kind: "execute" },
+          options: [
+            { optionId: "proceed_once", kind: "allow_once" },
+            { optionId: "cancel", kind: "reject_once" },
+          ],
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 8,
+        method: "session/request_permission",
+        params: {
+          sessionId: "gemini-session",
+          toolCall: { toolCallId: "t2", kind: "edit" },
           options: [
             { optionId: "proceed_once", kind: "allow_once" },
             { optionId: "cancel", kind: "reject_once" },
@@ -161,6 +197,11 @@ describe("Gemini CLI image turns", () => {
       jsonrpc: "2.0",
       id: 7,
       result: { outcome: { outcome: "selected", optionId: "cancel" } },
+    });
+    expect(turn.sent.find((message) => message.id === 8)).toEqual({
+      jsonrpc: "2.0",
+      id: 8,
+      result: { outcome: { outcome: "selected", optionId: "proceed_once" } },
     });
     expect(records).toMatchObject([
       { type: "tool_use", tool_name: "execute", tool_id: "t1", parameters: {} },

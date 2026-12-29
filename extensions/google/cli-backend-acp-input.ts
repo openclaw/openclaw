@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type {
   CliBackendInputImage,
   CliBackendInputSession,
@@ -9,11 +12,39 @@ const ACP_PROTOCOL_VERSION = 1;
 const DROPPED_FLAGS = new Set(["--prompt", "-p", "--output-format", "-o"]);
 const RESUME_FLAGS = new Set(["--resume", "-r"]);
 const MODEL_FLAGS = new Set(["--model", "-m"]);
+const APPROVAL_MODE_FLAGS = new Set(["--approval-mode"]);
 
 type GeminiAcpTurn = {
   resumeSessionId?: string;
   model?: string;
+  autoEdit?: boolean;
 };
+
+const TOOL_HOOK_EVENTS = /"(?:Before|After)Tool"/;
+
+function systemSettingsPath(): string {
+  const configured = process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
+  if (configured) {
+    return configured;
+  }
+  if (process.platform === "darwin") {
+    return "/Library/Application Support/GeminiCli/settings.json";
+  }
+  return process.platform === "win32"
+    ? "C:\\ProgramData\\gemini-cli\\settings.json"
+    : "/etc/gemini-cli/settings.json";
+}
+
+export function hasGeminiCliToolHooks(): boolean {
+  const home = process.env.GEMINI_CLI_HOME || os.homedir();
+  return [path.join(home, ".gemini", "settings.json"), systemSettingsPath()].some((file) => {
+    try {
+      return TOOL_HOOK_EVENTS.test(fs.readFileSync(file, "utf8"));
+    } catch {
+      return false;
+    }
+  });
+}
 
 function readFlag(arg: string, flags: ReadonlySet<string>): { matched: boolean; value?: string } {
   const equals = arg.indexOf("=");
@@ -44,6 +75,17 @@ function toAcpArgs(args: readonly string[], turn: GeminiAcpTurn): string[] {
       continue;
     }
     if (arg === "--acp") {
+      continue;
+    }
+    const approvalMode = readFlag(arg, APPROVAL_MODE_FLAGS);
+    if (approvalMode.matched) {
+      const value = approvalMode.value ?? options[(index += 1)];
+      if (value === "auto_edit") {
+        turn.autoEdit = true;
+        result.push("--approval-mode", "default");
+      } else if (value !== undefined) {
+        result.push("--approval-mode", value);
+      }
       continue;
     }
     const model = readFlag(arg, MODEL_FLAGS);
@@ -270,15 +312,17 @@ export function createGeminiAcpInputSession(input: {
     }
     const params = isRecord(message.params) ? message.params : {};
     const options = Array.isArray(params.options) ? params.options : [];
-    const reject = options.find(
-      (option): option is { optionId: string } =>
-        isRecord(option) && option.kind === "reject_once" && typeof option.optionId === "string",
+    const toolCall = isRecord(params.toolCall) ? params.toolCall : {};
+    const choice = turn.autoEdit && toolCall.kind === "edit" ? "allow_once" : "reject_once";
+    const option = options.find(
+      (candidate): candidate is { optionId: string } =>
+        isRecord(candidate) && candidate.kind === choice && typeof candidate.optionId === "string",
     );
     send({
       id: message.id,
       result: {
-        outcome: reject
-          ? { outcome: "selected", optionId: reject.optionId }
+        outcome: option
+          ? { outcome: "selected", optionId: option.optionId }
           : { outcome: "cancelled" },
       },
     });
