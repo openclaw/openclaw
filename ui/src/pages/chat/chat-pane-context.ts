@@ -308,6 +308,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     const pairingOwnerChanged =
       this.pairingPresentationOwner !== undefined &&
       this.pairingPresentationOwner !== presentationOwner;
+    if (pairingOwnerChanged && this.sessionSnapshotStore) {
+      return;
+    }
     this.pairingPresentationOwner = presentationOwner;
     const readsAvailable = isGatewayAvailable(snapshot);
     const readsResumed = readsAvailable && !this.gatewayReadsAvailable;

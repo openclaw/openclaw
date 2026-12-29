@@ -36,13 +36,20 @@ enum ChatReplyAttribution {
             }
         }
         var lines: [UUID: ChatReplyLine] = [:]
+        // A message split around its tool calls shows the line over its first visible text or media.
+        func attach(_ line: ChatReplyLine, to message: OpenClawChatMessage) {
+            lines[message.presentationID] = line
+            if let part = message.workPresentationParts.first(where: \.hasWorkReplyContent) {
+                lines[part.presentationID] = line
+            }
+        }
         var prompt: OpenClawChatMessage?
         var answered = true
         for case let .message(message) in rows {
             if let id = message.sourceMetadata?.replyToId,
                let line = self.explicitLine(for: message, original: originals[id].flatMap { rows[$0].workMessage })
             {
-                lines[message.presentationID] = line
+                attach(line, to: message)
                 if shared, message.role.lowercased() == "assistant" {
                     if ChatMessageVisibleText.hasVisibleText(in: message) { answered = true }
                     continue
@@ -58,9 +65,14 @@ enum ChatReplyAttribution {
             guard role == "assistant", !answered, ChatMessageVisibleText.hasVisibleText(in: message) else { continue }
             answered = true
             guard !message.isForwardedTurnBoundary, let prompt, let sender = prompt.chatSender else { continue }
-            lines[message.presentationID] = ChatReplyLine(name: sender.name, targetID: prompt.presentationID)
+            attach(ChatReplyLine(name: sender.name, targetID: prompt.presentationID), to: message)
         }
         return lines
+    }
+
+    /// The first row that now shows a message; one split around its tool calls has several.
+    static func displayedRow(for messageID: UUID, in rows: [ChatTranscriptRow]) -> UUID {
+        rows.lazy.compactMap(\.workMessage).first { $0.id == messageID }?.presentationID ?? messageID
     }
 
     private static func explicitLine(
@@ -130,11 +142,13 @@ struct ChatReplyAttributionLine: View {
 
 extension ChatScrollFollowState {
     /// Stops following the end. True when the reading position already brought the original into view.
-    func revealReplyOriginal(_ messageID: UUID) -> Bool {
+    func revealReplyOriginal(_ messageID: UUID, in session: OpenClawChatSessionTarget) -> Bool {
         self.followTarget = nil
         self.hasNewerContentBelow = true
         #if os(iOS)
-        return self.readingPosition.reveal(messageID)
+        guard !self.readingPosition.reveal(messageID) else { return true }
+        self.fullyListedSession = session
+        return false
         #else
         return false
         #endif

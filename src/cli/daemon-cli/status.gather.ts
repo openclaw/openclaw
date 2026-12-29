@@ -472,14 +472,29 @@ async function gatherDaemonStatusImpl(
   const health =
     opts.probe && serviceTargetsProbe && loaded && rpc?.ok !== true
       ? await import("./restart-health.js")
-          .then(({ inspectGatewayRestart }) =>
-            inspectGatewayRestart({
+          .then(async ({ inspectGatewayRestart }) => {
+            const params = {
               service,
               port: daemonPort,
               env: serviceEnv,
               probeHosts: resolveGatewayRequiredListenHosts(gateway.bindHost),
-            }),
-          )
+            };
+            if (opts.rpc.timeout === undefined) {
+              return inspectGatewayRestart(params);
+            }
+            const { createGatewayRestartDeadline } = await import("./restart-health-deadline.js");
+            const { GATEWAY_RESTART_PROBE_TIMEOUT_MS } = await import("./restart-health-probe.js");
+            const deadline = createGatewayRestartDeadline({ timeoutMs, signal: opts.signal });
+            try {
+              return await inspectGatewayRestart({
+                ...params,
+                deadline,
+                probeTimeoutMs: GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+              });
+            } finally {
+              deadline.dispose();
+            }
+          })
           .catch(() => undefined)
       : undefined;
   if (

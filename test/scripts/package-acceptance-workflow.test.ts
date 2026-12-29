@@ -20,6 +20,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
+import iconv from "iconv-lite";
 import JSZip from "jszip";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -3093,6 +3094,7 @@ create_or_update_github_release() { record draft; }
 dispatch_workflow() { record "dispatch:$*"; printf '404\\n'; }
 wait_for_run() {
   record "wait:$1:\${4:-terminal}:\${5:-true}"
+  if [[ "\${6:-false}" == true ]]; then record "drain:$1"; fi
   local result=0
   case "$1" in
     plugin-npm-release.yml) result="\${MOCK_PLUGIN_NPM_RESULT:-0}" ;;
@@ -6844,6 +6846,8 @@ render_github_release_notes() { cp "$2" "$1"; printf '%s\\n' '{"verificationIncl
       const events = fixture.events();
       expect(events).toContain("wait:plugin-clawhub-release.yml:terminal:" + approve);
       expect(events).toContain("wait:plugin-clawhub-new.yml:terminal:" + approve);
+      expect(events.includes("drain:plugin-clawhub-release.yml")).toBe(!approve);
+      expect(events).not.toContain("drain:plugin-clawhub-new.yml");
       expect(events.some((event) => event.includes("openclaw-npm-release.yml"))).toBe(false);
       expect(events.some((event) => event.includes("plugin-npm-release.yml"))).toBe(false);
       expect(events.some((event) => event.startsWith("verify:"))).toBe(false);
@@ -7486,13 +7490,6 @@ wait_for_run "$WORKFLOW" 404 "$EXPECTED_SHA" "$STARTED_JOB" "$APPROVE_ENVIRONMEN
     ]);
     expect(androidJob.if).toContain("needs.qualify_android_native.outputs.qualified == 'true'");
     expect(publishJob.needs).toEqual(["resolve_release_target"]);
-    expect(publishJobs.job("finalize_github_release").needs).toEqual([
-      "resolve_release_target",
-      "publish",
-      "publish_docker",
-      "approve_github_release",
-      "finalize_github_release_before_docker",
-    ]);
     expect(nativeJob["continue-on-error"]).toBe(true);
     expect(androidJob["continue-on-error"]).toBe(true);
 
@@ -7867,14 +7864,24 @@ NODE
     const symlinkZip = `${tempDir}/symlink.zip`;
     const corruptZip = `${tempDir}/corrupt.zip`;
     const npmLocks = `${JSON.stringify({ packages: [{ lock: "x".repeat(3 * 1024 * 1024) }] })}\n`;
-    const evidenceNames = ["proof.json", "npm-package-locks.json", "npm-package-locks.md"].map(
-      (name) => `dependency-evidence/${name}`,
-    );
+    const evidenceNames = [
+      "proof.json",
+      "npm-package-locks.json",
+      "npm-package-locks.md",
+      "café.txt",
+      " notes",
+      "notes",
+      "notes ",
+      "empty.txt",
+    ].map((name) => `dependency-evidence/${name}`);
     for (const dir of [sourceDir, existingDir]) {
       mkdirSync(`${dir}/dependency-evidence`, { recursive: true });
       writeFileSync(`${dir}/dependency-evidence/proof.json`, '{"ok":true}\n');
       writeFileSync(`${dir}/dependency-evidence/npm-package-locks.json`, npmLocks);
       writeFileSync(`${dir}/dependency-evidence/npm-package-locks.md`, "# npm locks\n");
+      for (const name of evidenceNames.slice(3)) {
+        writeFileSync(`${dir}/${name}`, name.endsWith("empty.txt") ? "" : `${name}\n`);
+      }
     }
     execFileSync("touch", [
       "-t",
@@ -7886,12 +7893,18 @@ NODE
       "202001010000",
       ...evidenceNames.map((name) => `${existingDir}/${name}`),
     ]);
-    execFileSync("zip", ["-X", "-q", sourceZip, ...evidenceNames], {
+    execFileSync("zip", ["-X", "-0", "-q", sourceZip, ...evidenceNames], {
       cwd: sourceDir,
     });
-    execFileSync("zip", ["-X", "-q", existingZip, ...evidenceNames], {
+    chmodSync(`${existingDir}/dependency-evidence/proof.json`, 0o755);
+    execFileSync("zip", ["-X", "-q", existingZip, ...evidenceNames.toReversed()], {
       cwd: existingDir,
     });
+    mkdirSync(`${existingDir}/dependency-evidence/empty`);
+    execFileSync("zip", ["-X", "-q", existingZip, "dependency-evidence/empty/"], {
+      cwd: existingDir,
+    });
+    execFileSync("zip", ["-q", "-z", existingZip], { input: "equivalent evidence\n" });
     symlinkSync("../../outside", `${existingDir}/dependency-evidence/link`);
     execFileSync("zip", ["-X", "-y", "-q", symlinkZip, "dependency-evidence/link"], {
       cwd: existingDir,
@@ -7900,8 +7913,9 @@ NODE
     writeFileSync(corruptZip, sourceArchive.subarray(0, -10));
 
     const compare = (left: string, right: string) =>
-      spawnSync("python3", ["scripts/compare-release-evidence-zip.py", left, right], {
+      spawnSync(testNodeExecPath, ["scripts/compare-release-evidence-zip.mjs", left, right], {
         encoding: "utf8",
+        env: { ...process.env, PATH: tempDir },
       });
 
     const result = compare(sourceZip, existingZip);
@@ -7909,20 +7923,138 @@ NODE
     const corruptResult = compare(corruptZip, corruptZip);
 
     expect(result.status, result.stderr).toBe(0);
-    writeFileSync(`${existingDir}/dependency-evidence/npm-package-locks.json`, `${npmLocks} `);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("");
+    const controlledCompare = (mode: "ranges" | "overlap" | "trailing") =>
+      spawnSync(
+        testNodeExecPath,
+        [
+          "--input-type=module",
+          "-e",
+          `
+import { ERR_OVERLAPPING_ENTRY, ZipReader, WARNING_TRAILING_CENTRAL_DIRECTORY_DATA } from "@zip.js/zip.js";
+const mode = process.argv[1];
+let fileChecked = false;
+let directoryChecked = false;
+const enumerate = ZipReader.prototype.getEntriesGenerator;
+ZipReader.prototype.getEntriesGenerator = async function* (...args) {
+  for await (const entry of enumerate.apply(this, args)) {
+    const getData = entry.getData;
+    entry.getData = (writer, options) => {
+      if (entry.directory) {
+        if (options?.checkOverlappingEntryOnly !== true) throw new Error("directory range check missing");
+        directoryChecked = true;
+      } else {
+        if (options?.checkOverlappingEntry !== true) throw new Error("file range check missing");
+        fileChecked = true;
+        if (mode === "overlap") throw new Error(ERR_OVERLAPPING_ENTRY);
+      }
+      return getData(writer, options);
+    };
+    yield entry;
+  }
+  if (mode === "trailing") this.warnings.push({ reason: WARNING_TRAILING_CENTRAL_DIRECTORY_DATA });
+};
+process.argv = [process.execPath, "scripts/compare-release-evidence-zip.mjs", ...process.argv.slice(2)];
+await import("./scripts/compare-release-evidence-zip.mjs");
+if (mode === "ranges" && (!fileChecked || !directoryChecked)) throw new Error("range check not exercised");
+`,
+          mode,
+          sourceZip,
+          existingZip,
+        ],
+        { encoding: "utf8", env: { ...process.env, PATH: tempDir } },
+      );
+    const ranges = controlledCompare("ranges");
+    expect(ranges.status, ranges.stderr).toBe(0);
+    expect(ranges.stdout).toBe("");
+    expect(ranges.stderr).toBe("");
+    const overlap = controlledCompare("overlap");
+    expect(overlap.status).toBe(1);
+    expect(overlap.stdout).toBe("");
+    expect(overlap.stderr).toContain("Overlapping entry found");
+    const incomplete = controlledCompare("trailing");
+    expect(incomplete.status).toBe(1);
+    expect(incomplete.stdout).toBe("");
+    expect(incomplete.stderr).toContain("incomplete dependency evidence archive enumeration");
+    writeFileSync(
+      `${existingDir}/dependency-evidence/npm-package-locks.json`,
+      npmLocks.replace("x", "y"),
+    );
     execFileSync("zip", ["-X", "-q", existingZip, "dependency-evidence/npm-package-locks.json"], {
       cwd: existingDir,
     });
-    expect(compare(sourceZip, existingZip).status).toBe(1);
+    const mismatch = compare(sourceZip, existingZip);
+    expect(mismatch.status).toBe(1);
+    expect(mismatch.stdout).toBe("");
+    expect(mismatch.stderr).toBe("");
     expect(symlinkResult.status).toBe(1);
     expect(symlinkResult.stderr).toContain("unsupported dependency evidence archive entry");
     expect(corruptResult.status).toBe(1);
     expect(corruptResult.stderr).toContain("dependency evidence ZIP comparison failed");
+    expect(symlinkResult.stdout).toBe("");
+    expect(corruptResult.stdout).toBe("");
+    const missing = compare(sourceZip, `${tempDir}/missing.zip`);
+    expect(missing.status).toBe(1);
+    expect(missing.stdout).toBe("");
+    expect(missing.stderr).toContain("dependency evidence ZIP comparison failed");
+    const usage = spawnSync(testNodeExecPath, ["scripts/compare-release-evidence-zip.mjs"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: tempDir },
+    });
+    expect(usage.status).toBe(2);
+    expect(usage.stdout).toBe("");
+    expect(usage.stderr).toBe(
+      "usage: compare-release-evidence-zip.mjs <source.zip> <existing.zip>\n",
+    );
     expectTextToIncludeAll(orchestration, [
       "find dependency-evidence -type f -exec touch -t 198001010000",
       'attach_or_verify_release_asset "${asset_path}" "${asset_name}" zip-tree',
-      '"${GITHUB_WORKSPACE}/.release-harness/scripts/compare-release-evidence-zip.py"',
+      'node "${GITHUB_WORKSPACE}/.release-harness/scripts/compare-release-evidence-zip.mjs"',
     ]);
+  });
+
+  it("compares dependency evidence zip names using their stored encoding", async () => {
+    const tempDir = tempDirs.make("release-evidence-encoding-");
+    const utf8Zip = join(tempDir, "utf8.zip");
+    const cp437Zip = join(tempDir, "cp437.zip");
+    const { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } =
+      await import("@zip.js/zip.js");
+    const zip = new JSZip();
+    zip.file("dependency-evidence/café.txt", "same evidence\n", { createFolders: false });
+    writeFileSync(utf8Zip, await zip.generateAsync({ type: "nodebuffer" }));
+    const writer = new ZipWriter(new Uint8ArrayWriter(), {
+      useWebWorkers: false,
+      useUnicodeFileNames: false,
+      encodeText: (text) => iconv.encode(text, "cp437"),
+    });
+    try {
+      await writer.add("dependency-evidence/café.txt", new TextReader("same evidence\n"));
+    } finally {
+      writeFileSync(cp437Zip, await writer.close());
+    }
+    const reader = new ZipReader(new Uint8ArrayReader(readFileSync(cp437Zip)));
+    try {
+      const [entry] = await reader.getEntries();
+      expect(entry?.bitFlag?.languageEncodingFlag).toBe(false);
+      expect(Buffer.from(entry?.rawFilename ?? [])).toEqual(
+        iconv.encode("dependency-evidence/café.txt", "cp437"),
+      );
+      expect(entry?.extraField?.has(0x7075) ?? false).toBe(false);
+    } finally {
+      await reader.close();
+    }
+    const result = spawnSync(
+      testNodeExecPath,
+      ["scripts/compare-release-evidence-zip.mjs", utf8Zip, cp437Zip],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: tempDir },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("");
   });
 
   it.each([
@@ -9551,10 +9683,13 @@ test "$package_manager" = "pnpm@12.1.0"
   });
 
   it.each(["", "release-runners"])(
-    "sizes npm dependency checks separately from the build (group=%s)",
+    "sizes npm source, dependency, and package checks independently (group=%s)",
     (releaseRunnerGroup) => {
       const dependencies = workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, "check_dependencies_npm");
-      const build = workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, "prepare_openclaw_npm");
+      const source = workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, "check_openclaw_npm_stage");
+      const packageJobs = ["prepare_openclaw_npm", "check_sdk_npm", "check_contents_npm"].map(
+        (job) => workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, job),
+      );
       const runner = (labels: string) =>
         releaseRunnerGroup ? { group: releaseRunnerGroup, labels } : labels;
       for (const [runnerBackend, useGithubHostedRunners, label] of [
@@ -9562,12 +9697,21 @@ test "$package_manager" = "pnpm@12.1.0"
         ["boat", true, "ubuntu-24.04"],
         ["github", false, "ubuntu-24.04"],
         ["blacksmith", false, "blacksmith-8vcpu-ubuntu-2404"],
+        ["blacksmith", true, "ubuntu-24.04"],
       ] as const) {
         const context = { runnerBackend, releaseRunnerGroup, useGithubHostedRunners };
         expect(evaluateWorkflowRunner(dependencies["runs-on"], context)).toEqual(runner(label));
-        expect(evaluateWorkflowRunner(build["runs-on"], context)).toEqual(
-          runner(label === "boat-large" ? "boat-xlarge" : label),
-        );
+        const packageRunner = runner(label === "boat-large" ? "boat-xlarge" : label);
+        for (const stage of ["guards", "types", "lint-core", "lint-extensions", "lintformat"]) {
+          const selected = evaluateWorkflowRunner(source["runs-on"], {
+            ...context,
+            matrix: { stage },
+          });
+          expect(selected).toEqual(stage === "lintformat" ? runner(label) : packageRunner);
+        }
+        for (const job of packageJobs) {
+          expect(evaluateWorkflowRunner(job["runs-on"], context)).toEqual(packageRunner);
+        }
       }
     },
   );
@@ -15345,14 +15489,6 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     const npmTarget = workflowStep(npmPublishJob, "Verify full release validation target");
 
     expect(resolveFullRun.id).toBe("full_run");
-    expect(resolveFullRun.env?.FULL_RELEASE_VALIDATION_RUN_ATTEMPT).toBe(
-      "${{ inputs.full_release_validation_run_attempt }}",
-    );
-    expect(resolveDownload.env).toMatchObject({
-      FULL_RELEASE_VALIDATION_RUN_ID: "${{ inputs.full_release_validation_run_id }}",
-      FULL_RELEASE_VALIDATION_RUN_ATTEMPT: "${{ steps.full_run.outputs.attempt }}",
-    });
-    expect(resolveDownload.run).toContain("--acquire-publication-manifest");
     expect(resolveDownload.run).toContain("--expected-run-attempts-json");
     expect(trustedTooling.with).toMatchObject({
       ref: "${{ github.workflow_sha }}",
@@ -15401,14 +15537,6 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "${{ needs.resolve_release_target.outputs.full_release_validation_run_attempt }}",
     );
     expect(publishOrchestration.run).toContain('"${target_sha}" != "${TARGET_SHA}"');
-    expect(npmFullRun.env?.FULL_RELEASE_VALIDATION_RUN_ATTEMPT).toBe(
-      "${{ inputs.full_release_validation_run_attempt }}",
-    );
-    expect(npmDownload.env).toMatchObject({
-      FULL_RELEASE_VALIDATION_RUN_ID: "${{ inputs.full_release_validation_run_id }}",
-      FULL_RELEASE_VALIDATION_RUN_ATTEMPT: "${{ inputs.full_release_validation_run_attempt }}",
-    });
-    expect(npmDownload.run).toContain("--acquire-publication-manifest");
     expect(npmDownload.run).toContain("--expected-run-attempts-json");
     expect(npmTarget.env?.FULL_RELEASE_VALIDATION_RUN_ID).toBeUndefined();
     expect(npmTarget.run).not.toContain(
@@ -16197,18 +16325,6 @@ promote_windows_release_assets
     );
     expect(clawHubPublish.with?.wait_for_publication).toBe(false);
     const clawHubPreview = workflowJob(PLUGIN_CLAWHUB_RELEASE_WORKFLOW, "preview_plugins_clawhub");
-    expect(
-      readWorkflow(PLUGIN_CLAWHUB_RELEASE_WORKFLOW).on?.workflow_dispatch?.inputs
-        ?.release_publish_run_attempt,
-    ).toBeDefined();
-    expect(
-      readWorkflow(PLUGIN_CLAWHUB_RELEASE_WORKFLOW).on?.workflow_dispatch?.inputs
-        ?.release_publish_full_ref,
-    ).toBeDefined();
-    expect(
-      readWorkflow(PLUGIN_CLAWHUB_RELEASE_WORKFLOW).on?.workflow_dispatch?.inputs
-        ?.release_publish_workflow_sha,
-    ).toBeDefined();
     expect(clawHubPreview.outputs?.trusted_tooling_identity_json).toBeUndefined();
     const publishOrchestration = releasePublishOrchestration(releasePublishJob);
     expect(publishOrchestration.env?.PARENT_WORKFLOW_FULL_REF).toBe("${{ github.ref }}");

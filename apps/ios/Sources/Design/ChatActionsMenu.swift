@@ -39,6 +39,20 @@ struct ChatActionsMenu: View {
         return sections.filter { !$0.isEmpty }
     }
 
+    /// The side rail shows Side Chat and Share as buttons while they fit, above a menu with everything else.
+    /// New Chat has its own button there.
+    nonisolated static func railLayout(
+        _ sections: [[Item]],
+        foldsActions: Bool) -> (buttons: [Item], menu: [[Item]])
+    {
+        let buttons = foldsActions ? [] : sections.joined().filter { $0 == .sideChat || $0 == .share }
+        let menu = sections.map { $0.filter { $0 != .newChat && !buttons.contains($0) } }
+        return (buttons, menu.filter { !$0.isEmpty })
+    }
+
+    private static let sideChatSymbol = "inset.filled.trailinghalf.rectangle"
+    private static let shareSymbol = "person.badge.plus"
+
     private enum Editor {
         case rename
         case newGroup
@@ -49,10 +63,13 @@ struct ChatActionsMenu: View {
     let isMainChat: Bool
     let hasInfoPage: Bool
     let isDisabled: Bool
+    let canStartNewChat: Bool
     let newChat: () -> Void
     /// Opens the chat's Share sheet; nil where the chat can't be shared.
     var share: (() -> Void)?
     var sideChat: (() -> Void)?
+    /// Set while the actions sit in the side rail.
+    var sideRail: RootSidebarPresentation?
 
     @State private var editor: Editor?
     @State private var draftText = ""
@@ -79,8 +96,67 @@ struct ChatActionsMenu: View {
     }
 
     var body: some View {
+        Group {
+            if let sideRail {
+                self.railGroup(foldsActions: RootSideRail.room(
+                    in: sideRail,
+                    offersShare: self.share != nil).foldsActions)
+            } else {
+                self.menu(self.sections).glassEffect(.regular.interactive(), in: Circle())
+            }
+        }
+        .alert(self.editorTitle, isPresented: self.editorBinding) {
+            TextField(self.editorPlaceholder, text: self.$draftText)
+            Button(self.editor == .rename ? String(localized: "Save") : String(localized: "Create")) {
+                self.commitEditor()
+            }
+            .disabled(self.editor == .newGroup && self.draftText.trimmedNonEmpty == nil)
+            Button(String(localized: "Cancel"), role: .cancel) { self.editor = nil }
+        }
+        .alert(String(localized: "Couldn’t update this chat"), isPresented: self.errorBinding) {
+            Button(String(localized: "OK"), role: .cancel) { self.errorText = nil }
+        } message: {
+            Text(verbatim: self.errorText ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private func railGroup(foldsActions: Bool) -> some View {
+        let layout = Self.railLayout(self.sections, foldsActions: foldsActions)
+        if !layout.buttons.isEmpty || !layout.menu.isEmpty {
+            VStack(spacing: 0) {
+                if layout.buttons.contains(.sideChat) {
+                    self.railButton("Side Chat", systemImage: Self.sideChatSymbol) { self.sideChat?() }
+                }
+                if layout.buttons.contains(.share) {
+                    self.railButton("Share…", systemImage: Self.shareSymbol) { self.share?() }
+                }
+                if !layout.menu.isEmpty { self.menu(layout.menu) }
+            }
+            .glassEffect(.regular.interactive(), in: Capsule())
+            .background(SideRailItemSizeAnchor())
+        }
+    }
+
+    private func railButton(
+        _ label: LocalizedStringKey,
+        systemImage: String,
+        action: @escaping () -> Void) -> some View
+    {
+        Button(action: action) {
+            RootSidebarIcon(systemName: systemImage)
+                .frame(width: RootSideRail.controlWidth, height: RootSideRail.controlWidth)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .disabled(self.isDisabled)
+        .accessibilityLabel(label)
+    }
+
+    private func menu(_ sections: [[Item]]) -> some View {
         Menu {
-            ForEach(Array(self.sections.enumerated()), id: \.offset) { _, section in
+            ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                 Section {
                     ForEach(section, id: \.self) { item in
                         self.view(for: item)
@@ -100,20 +176,6 @@ struct ChatActionsMenu: View {
         .tint(.primary)
         .openClawToolbarHitTarget()
         .accessibilityLabel("Chat actions")
-        .glassEffect(.regular.interactive(), in: Circle())
-        .alert(self.editorTitle, isPresented: self.editorBinding) {
-            TextField(self.editorPlaceholder, text: self.$draftText)
-            Button(self.editor == .rename ? String(localized: "Save") : String(localized: "Create")) {
-                self.commitEditor()
-            }
-            .disabled(self.editor == .newGroup && self.draftText.trimmedNonEmpty == nil)
-            Button(String(localized: "Cancel"), role: .cancel) { self.editor = nil }
-        }
-        .alert(String(localized: "Couldn’t update this chat"), isPresented: self.errorBinding) {
-            Button(String(localized: "OK"), role: .cancel) { self.errorText = nil }
-        } message: {
-            Text(verbatim: self.errorText ?? "")
-        }
     }
 
     @ViewBuilder
@@ -123,15 +185,15 @@ struct ChatActionsMenu: View {
             Button(action: self.newChat) {
                 Label("New Chat", systemImage: "plus.bubble")
             }
-            .disabled(self.isDisabled)
+            .disabled(!self.canStartNewChat)
         case .share:
             Button { self.share?() } label: {
-                Label("Share…", systemImage: "person.badge.plus")
+                Label("Share…", systemImage: Self.shareSymbol)
             }
             .disabled(self.isDisabled)
         case .sideChat:
             Button { self.sideChat?() } label: {
-                Label("Side Chat", systemImage: "bubble.left.and.bubble.right")
+                Label("Side Chat", systemImage: Self.sideChatSymbol)
             }
             .disabled(self.isDisabled)
         case .pin:

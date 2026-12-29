@@ -116,12 +116,17 @@ export function isKnowledgeScribeScope(
 }
 
 export function scheduledKnowledgeScribeBindings(
-  job?: Pick<CronStoredJob, "declarationKey" | "payload">,
+  job?: Pick<CronStoredJob, "declarationKey" | "payload"> & { createdAtMs?: number },
 ) {
   return job?.declarationKey === KNOWLEDGE_CONVERSATION_SCRIBE && job.payload.kind === "agentTurn"
     ? {
         knowledge_scribe: "conversations" as const,
         ...(keepsLearning(job) ? { knowledge_adaptive_read: true } : {}),
+        ...(typeof job.createdAtMs === "number" &&
+        Number.isFinite(job.createdAtMs) &&
+        job.payload.message.includes("from today on (new conversations only)")
+          ? { knowledge_scribe_started_at: job.createdAtMs }
+          : {}),
       }
     : undefined;
 }

@@ -20,6 +20,7 @@ import {
 import { groupMessages } from "./chat-thread-grouping.ts";
 import { buildItems, type CachedChatItemsProps } from "./chat-thread.test-support.ts";
 import { resetChatThreadState } from "./chat-thread.ts";
+import { chatItemStartsDisplayTurn } from "./chat-turn-boundary.ts";
 import { collapseCompletedTurnWork, coalesceActivityRuns } from "./chat-turn-presentation.ts";
 
 const sessionKey = "agent:main:dashboard:answers";
@@ -364,6 +365,47 @@ it("keeps the earlier answer visible when a late exec completion starts the foll
     openAIMessage("should I fix points 1-4?", 4, { __openclaw: { turnBoundary: true } }),
   ];
   expectHistory(messages, [0, 1, 2], []);
+});
+
+const inlineView = {
+  type: "plugin_view",
+  pluginId: "incidents",
+  viewId: "incident",
+  toolCallId: "done",
+  toolName: "read",
+  summary: "Showing the incident",
+  version: 1,
+  payload: {},
+};
+const readCall = (id: string) => ({ type: "toolCall", id, name: "read", arguments: {} });
+const thinking = { type: "thinking", thinking: "Look at the queue first." };
+it.each([
+  ["a note and a tool call", [textBlock("Checking."), readCall("done")], {}, false],
+  ["finished and unfinished calls", [readCall("done"), readCall("running")], {}, false],
+  [
+    "a call that opens a view",
+    [textBlock("Checking."), readCall("done")],
+    { details: { pluginView: inlineView } },
+    false,
+  ],
+  ["hidden reasoning", [thinking, readCall("done")], {}, false],
+  ["visible reasoning", [thinking, readCall("done")], {}, true],
+])("starts one turn when its first message has %s", (_label, content, extra, showReasoning) => {
+  const groups = groupsOf(
+    buildItems({
+      showReasoning,
+      messages: [
+        message("user", "Watch the queue", 1),
+        openAIMessage("Watching", 2, { __openclaw: { id: "earlier", runId: "run-1" } }),
+        openAIMessage(content, 3, {
+          __openclaw: { id: "first", runId: "run-2", turnBoundary: true },
+        }),
+        tool("done", 4, { __openclaw: { id: "result", runId: "run-2" }, ...extra }),
+        openAIMessage("All clear", 5, { __openclaw: { id: "last", runId: "run-2" } }),
+      ],
+    }),
+  );
+  expect(groups.filter(chatItemStartsDisplayTurn)).toEqual([groups[0], groups[2]]);
 });
 
 it("keeps independent-run trailing activity with its owner", () => {

@@ -189,6 +189,7 @@ A worker signs in with a short-lived credential, and its build must match the Ga
 | `session-message-order-v1`       | For the same session and observer ID, cleanup waits for registration, not the reply. Without this entry, do not assume that a timed-out registration ran before cleanup.           |
 | `ios-agent-finished-v1`          | [Agent completion alerts](/platforms/ios#agent-finished-alerts) for the iOS app.                                                                                                   |
 | `control-ui-browser-focus`       | The bundled Control UI can be focused.                                                                                                                                             |
+| `control-ui-dashboard-panels`    | The enabled, bundled Control UI can show plugin panels in a focused session Dashboard.                                                                                             |
 
 To send only when idle, set `requireIdle: true` with matching `sessionId` and `expectedSessionId`, and the active branch's `expectedLeafEntryId`. Omit queue modes and intents. A retryable `UNAVAILABLE` with `details.reason: "chat-session-busy"` means the message was not accepted. Send the same request with the same key later.
 

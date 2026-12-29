@@ -1345,12 +1345,35 @@ public struct OpenClawChatInFlightRun: Codable, Sendable {
     public let runId: String
     public let text: String
     public let events: [OpenClawAgentEventPayload]?
+    private let textFromMessage: AnyCodable?
 
     // periphery:ignore - package tests construct history fixtures; app consumers decode this payload.
     public init(runId: String, text: String, events: [OpenClawAgentEventPayload]? = nil) {
         self.runId = runId
         self.text = text
         self.events = events
+        self.textFromMessage = nil
+    }
+
+    func savedPrefix(in messages: [AnyCodable]?) -> String? {
+        guard let textFromMessage, let messages else { return nil }
+        var parts: [String] = []
+        for reference in textFromMessage.arrayValue ?? [textFromMessage] {
+            guard let index = reference.intValue, messages.indices.contains(index),
+                  let row = messages[index].dictionaryValue, row["role"]?.stringValue == "assistant",
+                  let content = row["text"] ?? row["content"]
+            else { return nil }
+            let text = content.stringValue ?? content.arrayValue?.compactMap { block -> String? in
+                guard let part = block.dictionaryValue,
+                      ChatMessageVisibleText.isVisibleContentType(part["type"]?.stringValue, role: "assistant"),
+                      let value = part["text"]?.stringValue, ChatPayloadDecoding.trimmedNonEmptyString(value) != nil
+                else { return nil }
+                return value
+            }.joined(separator: "\n")
+            guard let text, !text.isEmpty else { return nil }
+            parts.append(text)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 }
 
@@ -1453,9 +1476,9 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
     }
 
     /// The runs replying now, out of the given ones. Inputs still waiting for their turn are left out.
-    func replyingRunIDs(among runIDs: [String]) -> [String] {
+    func replyingRunIDs(among runIDs: [String], includingUnlisted: Bool = false) -> [String] {
         if let run = ChatPayloadDecoding.trimmedNonEmptyString(self.inFlightRun?.runId) {
-            return runIDs.filter { $0 == run }
+            return includingUnlisted || runIDs.contains(run) ? [run] : []
         }
         let held = self.heldInputRunIDs
         return runIDs.filter { !held.contains($0) }
