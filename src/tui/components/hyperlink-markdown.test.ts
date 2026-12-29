@@ -6,6 +6,11 @@ import { normalizeTestText } from "../../../test/helpers/normalize-text.js";
 import { markdownTheme } from "../theme/theme.js";
 import { HyperlinkMarkdown } from "./hyperlink-markdown.js";
 
+const coloredTheme = {
+  ...markdownTheme,
+  code: (text: string) => `\x1b[33m${text}\x1b[39m`,
+  highlightCode: undefined,
+};
 const link = (target: string, text = target) => `[${text}](${target})`;
 
 function osc8Links(lines: string[]) {
@@ -30,7 +35,7 @@ function renderLinks(text: string, width: number, hyperlinks: boolean) {
   const capabilities = getCapabilities();
   setCapabilities({ ...capabilities, hyperlinks });
   try {
-    return osc8Links(new HyperlinkMarkdown(text, 0, 0, markdownTheme).render(width));
+    return osc8Links(new HyperlinkMarkdown(text, 0, 0, coloredTheme).render(width));
   } finally {
     setCapabilities(capabilities);
   }
@@ -88,6 +93,10 @@ describe("HyperlinkMarkdown", () => {
     ["an apostrophe in quotes", 120, `Run \`open '${cube}'\`.`, [link(cube)]],
     ["quotes in the address", 120, fence(`# Don't open ${filter}`), [link(filter)]],
     ["a last apostrophe", 120, `Open \`${song}\`.`, [link(song)]],
+    ["one after quoted words", 120, fence(`open -a 'Web' ${song}`), [link(song)]],
+    ["quotes over two lines", 120, fence(`ssh host 'cd /srv\ncurl ${item}'`), [link(item)]],
+    ["an odd quote before", 120, fence(`quote = "'"\nurl = '${item}'`), [link(item)]],
+    ["a word joiner after it", 120, `\`${list}\`\u2060 next`, [link(list)]],
     ["Markdown source", 120, `Write \`[Inc.](${inc})\`.`, [link(inc)]],
     ["quoted neighbors", 120, `\`['${list}',f'${item}']\``, [link(list), link(item)]],
     ["one that extends another", 120, `\`${list}\` or \`${item}\``, [link(list), link(item)]],
@@ -153,6 +162,24 @@ describe("HyperlinkMarkdown", () => {
     }
   });
 
+  const table = "|A|B|\n|---|---|\n|%s|x|";
+  it.each([
+    ["where the code ends", 22, "%s", list, "/docs"],
+    ["after the code", 24, "%s", `${list}/d`, "ocs"],
+    ["where the code ends in a table", 30, table, list, "/docs"],
+    ["after the code in a table", 32, table, `${list}/d`, "ocs"],
+  ])(
+    "links both rows of it next to a longer address: a wrap %s",
+    (_name, width, place, ...rows) => {
+      const url = `${list}/docs`;
+      const text = `${place.replace("%s", `\`${list}\`/docs`)}\n\n${url}/archive`;
+      for (const hyperlinks of [true, false]) {
+        const links = renderLinks(text, width, hyperlinks);
+        expect(links.slice(0, 2)).toEqual(rows.map((row) => link(url, row)));
+      }
+    },
+  );
+
   it.each([
     ["possessive", `\`${list}\`'s page`, [link(list)]],
     ["punctuation", `(\`${list}\`), \`${list}\`.`, [link(list), link(list)]],
@@ -186,7 +213,11 @@ describe("HyperlinkMarkdown", () => {
       23,
       [link(item, "https://example.test/a/"), link(item, "b"), link("http://localhost")],
     ],
-  ])("links a wrapped plain address next to code: %s", (_name, text, width, links) => {
+    ["after a slash", `\`${list}\`/${path}`, 120, [link(list), link(path)]],
+    ["after a label", `\`${list}\`/[1](${path})`, 120, [link(list), link(path)]],
+    ["after a port", `\`${list}\`:80 or ${path}`, 120, [link(`${list}:80`), link(path)]],
+    ["below a block", `${fence(`"${item}"`)}\n${path}`, 120, [link(item), link(path)]],
+  ])("links a plain address next to code: %s", (_name, text, width, links) => {
     expect(renderLinks(text, width, false)).toEqual(links);
   });
 

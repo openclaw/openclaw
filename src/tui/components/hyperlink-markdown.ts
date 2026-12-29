@@ -1,6 +1,12 @@
 import type { DefaultTextStyle, MarkdownOptions, MarkdownTheme } from "@earendil-works/pi-tui";
 import { Markdown } from "@earendil-works/pi-tui";
-import { addOsc8Hyperlinks, extractUrls, linkCodeUrls, unlinkCode } from "../osc8-hyperlinks.js";
+import {
+  addOsc8Hyperlinks,
+  extractUrls,
+  linkCodeSuffixes,
+  linkCodeUrls,
+  linkLabel,
+} from "../osc8-hyperlinks.js";
 import { isolateRtlRenderedLine, sanitizeTerminalControlsAndBinary } from "../tui-formatters.js";
 
 function sanitizeMarkdownDisplayText(text: string): string {
@@ -30,10 +36,15 @@ export class HyperlinkMarkdown extends Markdown {
       highlightCode: (code, lang) =>
         theme.highlightCode?.(linkCode(code), lang) ??
         linkCode(code).split("\n").map(theme.codeBlock),
-      link: (label) => theme.link(unlinkCode(label)),
+      link: (label) => theme.link(linkLabel(label)),
     };
     super(displayText, paddingX, paddingY, linkedTheme, defaultTextStyle, options);
     this.urls = extractUrls(displayText);
+    // SAFETY: Pi TUI keeps this method private, but calls it on the instance for every paragraph, heading and cell.
+    const renderer = this as unknown as { renderInlineTokens: (...args: unknown[]) => string };
+    const renderInlineTokens = renderer.renderInlineTokens.bind(this);
+    renderer.renderInlineTokens = (...args) =>
+      linkCodeSuffixes(renderInlineTokens(...args), this.urls);
   }
 
   override render(width: number): string[] {

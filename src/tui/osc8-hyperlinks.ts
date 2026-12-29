@@ -33,8 +33,6 @@ function hasUrlContent(url: string): boolean {
   return /[\p{L}\p{N}]/u.test(authority) || /^\[[0-9a-f:.]+\](?::\d+)?$/i.test(authority);
 }
 
-const CODE_DELIMITERS_RE = /(?:\*+|_+|~~)?`+(?:\*+|_+|~~|\\)?/;
-
 export function extractUrls(markdown: string): ReadonlySet<string> {
   const urls = new Set<string>();
 
@@ -53,10 +51,8 @@ export function extractUrls(markdown: string): ReadonlySet<string> {
   const bareRe =
     /https?:\/\/(?:\[[0-9a-f:.]+\](?::\d+)?[^\s\]>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*|[^\s[\]>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+)/gi;
   while ((m = bareRe.exec(stripped)) !== null) {
-    const [source = "", ...suffixes] = m[0].split(CODE_DELIMITERS_RE);
-    const url = trimUrlTrailingPunctuation(source + suffixes.join(""));
-    const endsWithCode = suffixes.length > 0 && url.length <= source.length;
-    if (!endsWithCode && hasUrlContent(url)) {
+    const url = trimUrlTrailingPunctuation(m[0]);
+    if (hasUrlContent(url) && !url.includes("`")) {
       urls.add(url);
     }
   }
@@ -65,43 +61,61 @@ export function extractUrls(markdown: string): ReadonlySet<string> {
 }
 
 const CODE_URL_CHAR = String.raw`[^\s[\]<>"'\x60\\\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]`;
-const CODE_URL_APOSTROPHE = [
-  String.raw`(?<=[(=,]|%[0-9a-f]{2})'[\w/{]${CODE_URL_CHAR}*'?`,
-  String.raw`(?<=\w)'(?=\w)`,
-  String.raw`(?<!'[^]*?)'`,
-].join("|");
-const CODE_URL_RE = new RegExp(
-  String.raw`(["'\x60]?)(https?://(?:\[[0-9a-f:.]+\])?(?:${CODE_URL_CHAR}|${CODE_URL_APOSTROPHE})*)(?=(\\*["'\x60])?)`,
-  "gi",
-);
-const CODE_LINK_END = "\u2060";
-const INLINE_CODE_END = CODE_LINK_END.repeat(2);
-const CODE_LINK_RE = new RegExp(
-  String.raw`\x1b\]8;id=(\d+);([^\x07]+)\x07([^\x1b]*)\x1b\]8;;\x07(${CODE_LINK_END}*)`,
+const codeUrlSource = (apostrophe: string) =>
+  String.raw`(["'\x60]?)(https?://(?:\[[0-9a-f:.]+\])?(?:${CODE_URL_CHAR}|${apostrophe})*)(?=(\\*["'\x60])?)`;
+const WORD_APOSTROPHE = String.raw`(?<=\w)'(?=\w)`;
+const SINGLE_QUOTED_TEXT = String.raw`(?:(?<!\w)|(?<=(?:^|\s)-\w+)|(?='https?://))'(?:[^']|${WORD_APOSTROPHE})*'(?!https?://)`;
+const QUOTED_URL_RE = new RegExp(codeUrlSource(WORD_APOSTROPHE), "gi");
+const CODE_URL_RE = new RegExp(`${SINGLE_QUOTED_TEXT}|${codeUrlSource("'")}`, "gi");
+
+const CODE_LINK_START = "\x1b]8;id=code;";
+const CODE_LINK_CLOSE = "\x1b]8;;\x07";
+const CODE_LINK_END = "\x01";
+const INLINE_CODE_END = "\x02";
+const CODE_LINK_MARKS_RE = new RegExp(`[${CODE_LINK_END}${INLINE_CODE_END}]`, "g");
+const CODE_LINK_RE = new RegExp(String.raw`\x1b\]8;id=code;[^\x07]*\x07(.*?)\x1b\]8;;\x07`, "g");
+const SGR = String.raw`\x1b\[[\d;]*m`;
+const SUFFIX_CHAR = String.raw`[\w.~:/?#@!$&'()*+,;=%-]`;
+const INLINE_CODE_SUFFIX_RE = new RegExp(
+  String.raw`\x1b\]8;id=code;([^\x07]*)\x07((?:[^\x1b]|${SGR})*)\x1b\]8;;\x07\x02(?!(?:${SGR})*'|(?:${SGR}|${SUFFIX_CHAR})*(?:\x1b\]8;|\x01))((?:${SGR}|${SUFFIX_CHAR})+)`,
   "g",
 );
-const SGR = String.raw`\x1b\[[\d;]*m`;
-const CODE_LINK_SUFFIX_CHAR = String.raw`[\w.~:/?#@!$&'()*+,;=%-]`;
-const CODE_LINK_SUFFIX_RE = new RegExp(
-  String.raw`^(?!(?:${SGR})*'|(?:${SGR}|${CODE_LINK_SUFFIX_CHAR})*\x1b\]8;)(?:${SGR}|${CODE_LINK_SUFFIX_CHAR})+`,
-);
 
-let lastCodeLinkId = 0;
+function codeLink(url: string, text: string, end: string): string {
+  return `${CODE_LINK_START}${url}\x07${text}${CODE_LINK_CLOSE}${end}`;
+}
 
 export function linkCodeUrls(code: string, urls: ReadonlySet<string>): string {
-  return code.replace(CODE_URL_RE, (match, before: string, address: string, after?: string) => {
+  const linkUrl = (match: string, before: string, address: string, after?: string) => {
     const isQuoted = before !== "" && after?.endsWith(before);
     const url = isQuoted ? address : trimUrlTrailingPunctuation(address, urls);
     if (!hasUrlContent(url)) {
       return match;
     }
-    const linkEnd = after === "`" ? INLINE_CODE_END : CODE_LINK_END;
-    return `${before}\x1b]8;id=${++lastCodeLinkId};${url}\x07${url}\x1b]8;;\x07${linkEnd}${address.slice(url.length)}`;
+    const end = after === "`" ? INLINE_CODE_END : CODE_LINK_END;
+    return `${before}${codeLink(url, url, end)}${address.slice(url.length)}`;
+  };
+  return code.replace(CODE_URL_RE, (match, before?: string, address?: string, after?: string) =>
+    address === undefined
+      ? match.replace(QUOTED_URL_RE, linkUrl)
+      : linkUrl(match, before ?? "", address, after),
+  );
+}
+
+export function linkCodeSuffixes(inline: string, urls: ReadonlySet<string>): string {
+  return inline.replace(INLINE_CODE_SUFFIX_RE, (match, url: string, text: string, rest: string) => {
+    const target = trimUrlTrailingPunctuation(url + stripAnsi(rest), urls);
+    if (target.length <= url.length) {
+      return match;
+    }
+    const [suffix = ""] =
+      new RegExp(`^(?:(?:${SGR})*.){${target.length - url.length}}`).exec(rest) ?? [];
+    return codeLink(target, text + suffix, INLINE_CODE_END) + rest.slice(suffix.length);
   });
 }
 
-export function unlinkCode(text: string): string {
-  return text.replace(CODE_LINK_RE, "$3");
+export function linkLabel(label: string): string {
+  return CODE_LINK_END + label.replace(CODE_LINK_RE, "$1").replace(CODE_LINK_MARKS_RE, "");
 }
 
 interface UrlRange {
@@ -110,71 +124,22 @@ interface UrlRange {
   url: string;
 }
 
-interface UrlContinuation {
-  url: string;
-  consumed: number;
-}
-
-function findLongestUrl(shownUrl: string, urls: ReadonlySet<string>): string {
-  let longest = shownUrl;
-  if (!urls.has(shownUrl)) {
-    for (const known of urls) {
-      if (known.startsWith(shownUrl) && known.length > longest.length) {
-        longest = known;
-      }
-    }
-  }
-  return longest;
-}
-
-function readCodeLinks(lines: string[], urls: ReadonlySet<string>) {
-  const extendedUrls = new Map<string, string>();
-  const rows = lines.map((line) => {
-    const codeRanges: (UrlRange & { id: string })[] = [];
-    let continuation: UrlContinuation | null = null;
-    let visibleText = "";
-    let unread = 0;
-    for (const match of line.matchAll(CODE_LINK_RE)) {
-      const [source, id = "", url = "", text = "", linkEnd] = match;
-      visibleText += stripAnsi(line.slice(unread, match.index));
-      unread = match.index + source.length;
-      const start = visibleText.length;
-      visibleText += ">".repeat(text.length);
-      let end = visibleText.length;
-      const rest = line.slice(unread);
-      const suffix =
-        linkEnd === INLINE_CODE_END ? stripAnsi(CODE_LINK_SUFFIX_RE.exec(rest)?.[0] ?? "") : "";
-      const shownUrl = trimUrlTrailingPunctuation(url + suffix, urls);
-      if (shownUrl.length > url.length) {
-        const reachesRowEnd = stripAnsi(rest).trimEnd() === suffix;
-        const extendedUrl = reachesRowEnd ? findLongestUrl(shownUrl, urls) : shownUrl;
-        extendedUrls.set(id, extendedUrl);
-        end += shownUrl.length - url.length;
-        continuation = { url: extendedUrl, consumed: shownUrl.length };
-      }
-      codeRanges.push({ id, url, start, end });
-    }
-    visibleText += stripAnsi(line.slice(unread));
-    return { line: unlinkCode(line), visibleText, codeRanges, continuation };
-  });
-  for (const range of rows.flatMap((row) => row.codeRanges)) {
-    range.url = extendedUrls.get(range.id) ?? range.url;
-  }
-  return rows;
-}
-
 export function addOsc8Hyperlinks(lines: string[], urls: ReadonlySet<string>): string[] {
-  if (urls.size === 0 && !lines.some((line) => line.includes(CODE_LINK_END))) {
+  const rows = lines.map((line) => line.replace(CODE_LINK_MARKS_RE, ""));
+  if (urls.size === 0 && rows.every((row, index) => row === lines[index])) {
     return lines;
   }
+  const visibleLines = rows.map((line) =>
+    stripAnsi(line.replace(CODE_LINK_RE, (_match, text) => ">".repeat(stripAnsi(text).length))),
+  );
+  let pending: { url: string; consumed: number } | null = null;
 
-  let pending: UrlContinuation | null = null;
-  const rows = readCodeLinks(lines, urls);
-
-  return rows.map(({ line, visibleText, codeRanges, continuation }, index) => {
-    const nextVisibleText = rows[index + 1]?.visibleText;
-    const ranges: UrlRange[] = codeRanges;
-    let newPending = continuation;
+  return rows.map((row, index) => {
+    const line = row.replaceAll(CODE_LINK_START, "\x1b]8;;");
+    const visibleText = expectDefined(visibleLines[index], "visible lines entry at index");
+    const nextVisibleText = visibleLines[index + 1];
+    const ranges: UrlRange[] = [];
+    let newPending: { url: string; consumed: number } | null = null;
     let searchFrom = 0;
 
     if (pending) {
@@ -269,7 +234,6 @@ export function addOsc8Hyperlinks(lines: string[], urls: ReadonlySet<string>): s
     if (ranges.length === 0) {
       return line;
     }
-    ranges.sort((left, right) => left.start - right.start);
 
     let result = "";
     let visiblePos = 0;
