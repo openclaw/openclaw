@@ -400,3 +400,30 @@ it("skips DOM anchor scans only while following end and anchors on no-movement h
   position.reconcile();
   expect(target.getBoundingClientRect().top).toBe(beforeTop);
 });
+
+it("retargets a smooth quoted-message jump on native scroll after end-follow cleared the anchor", () => {
+  const { host, viewport, rows, position, virtualizer, elements } = readingPosition(800);
+  const bubble = rows[3]!.appendChild(document.createElement("div"));
+  bubble.dataset.messageId = "quoted-target";
+  bubble.style.height = "80px";
+  elements.set("quoted-target", bubble);
+
+  host.followsEnd = true;
+  position.reconcile();
+
+  const scrollToOffset = vi.spyOn(virtualizer, "scrollToOffset");
+  onTestFinished(() => scrollToOffset.mockRestore());
+
+  host.followsEnd = false;
+  host.offsetState.scrollCommand = {
+    behavior: "smooth",
+    target: "message-offset",
+    anchor: { messageKey: "quoted-target", rowKey: "3", top: 120 },
+    offset: 240,
+  };
+  rows[0]!.style.height = "300px";
+  viewport.scrollTop = 500;
+  position.onScroll();
+
+  expect(scrollToOffset).toHaveBeenCalledWith(420, { behavior: "instant" });
+});

@@ -747,30 +747,13 @@ export class TranscriptReadingPosition {
   }
 
   onScroll(): void {
-    const element = this.host.scrollElement;
-    const offset = element?.scrollTop;
+    const offset = this.host.scrollElement?.scrollTop;
     const own =
       offset === this.writtenOffset || offset === this.host.offsetState.maintenanceScrollOffset;
     this.writtenOffset = null;
-    if (this.followingEnd) {
-      if (element?.clientHeight) {
-        this.host.measureMountedRows();
-        stickTranscriptBlock(element, this.host.renderer);
-      }
-      if (!this.anchor?.pinned) {
-        this.anchor = null;
-      }
-      this.settle();
-      return;
-    }
-    if (own || this.anchor) {
-      this.reconcile();
-    } else if (element?.clientHeight) {
-      this.host.measureMountedRows();
-      stickTranscriptBlock(element, this.host.renderer);
-    }
+    this.reconcile();
     this.settle();
-    if (!own) {
+    if (!own && !this.followingEnd) {
       this.capture();
     }
   }
