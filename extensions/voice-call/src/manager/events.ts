@@ -274,6 +274,22 @@ async function processEventInQueue(
 ): Promise<ProcessEventResult> {
   const dedupeKey = event.dedupeKey || event.id;
   if (ctx.processedEventIds.has(dedupeKey)) {
+    const activeCall =
+      findCall({
+        activeCalls: ctx.activeCalls,
+        providerCallIdMap: ctx.providerCallIdMap,
+        callIdOrProviderCallId: event.callId,
+      }) ??
+      (event.providerCallId
+        ? findCall({
+            activeCalls: ctx.activeCalls,
+            providerCallIdMap: ctx.providerCallIdMap,
+            callIdOrProviderCallId: event.providerCallId,
+          })
+        : undefined);
+    if (activeCall) {
+      return { kind: "ignored" };
+    }
     const lookupId = event.callId ?? event.providerCallId;
     if (event.direction === "inbound" && lookupId) {
       const retained = await findRetainedCall(ctx, event.callId, event.providerCallId);

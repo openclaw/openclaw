@@ -93,8 +93,12 @@ function dial<T extends object>(config: T, name = "twilio", providerCallId = "pr
     provider: {
       name,
       initiateCall: initiateProviderCall,
-      isDefinitiveCallPlacementFailure: (error: unknown) =>
-        error instanceof ProviderHttpError && error.status >= 400 && error.status < 500,
+      ...(name === "telnyx"
+        ? {
+            isDefinitiveCallPlacementFailure: (error: unknown) =>
+              error instanceof ProviderHttpError && error.status >= 400 && error.status < 500,
+          }
+        : {}),
     },
   };
   return {
@@ -560,11 +564,15 @@ it("keeps the issued Telnyx stream credential when the carrier response is unrea
   expect(result.success).toBe(false);
   expect(result.error).toContain("malformed JSON response");
   expect(releaseStreamSession).not.toHaveBeenCalled();
-  expect(ctx.activeCalls.size).toBe(0);
+  expect(ctx.activeCalls.get(result.callId)?.state).toBe("initiated");
+  expect(ctx.activeCalls.size).toBe(1);
 });
 
 it("keeps the issued Telnyx stream credential after an inconclusive gateway timeout", async () => {
-  const { ctx, initiateProviderCall } = dial({ realtime: { enabled: true } }, "telnyx");
+  const { ctx, initiateProviderCall } = dial(
+    { realtime: { enabled: true }, ringTimeoutMs: 30_000 },
+    "telnyx",
+  );
   const credentials = {
     token: "token-gateway-timeout",
     streamUrl: "wss://example.test/voice/stream/realtime/token-gateway-timeout",
@@ -583,8 +591,12 @@ it("keeps the issued Telnyx stream credential after an inconclusive gateway time
   );
   expect(result.success).toBe(false);
   expect(result.error).toContain("504 gateway timeout");
+  expect(ctx.activeCalls.get(result.callId)?.state).toBe("initiated");
+  expect(ctx.activeCalls.size).toBe(1);
   expect(releaseStreamSession).not.toHaveBeenCalled();
-  expect(ctx.activeCalls.size).toBe(0);
+  expect(timers.startMaxDurationTimer).toHaveBeenCalledWith(
+    expect.objectContaining({ callId: result.callId, timeoutMs: 35_000 }),
+  );
 });
 
 it("keeps the issued Telnyx stream credential when placement outcome is unresolved", async () => {
@@ -610,6 +622,7 @@ it("keeps the issued Telnyx stream credential when placement outcome is unresolv
   expect(result.success).toBe(false);
   expect(result.error).toContain("call record write failed");
   expect(releaseStreamSession).not.toHaveBeenCalled();
+  expect(ctx.activeCalls.size).toBe(0);
 });
 
 it("keeps Telnyx carrier-played notify calls when stream issuance is unavailable", async () => {

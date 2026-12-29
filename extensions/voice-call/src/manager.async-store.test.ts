@@ -16,6 +16,7 @@ import { CallManager } from "./manager.js";
 import { createTestStorePath, FakeProvider, makePersistedCall } from "./manager.test-harness.js";
 import { findCallInStore } from "./manager/store.js";
 import * as callStore from "./manager/store.js";
+import { ProviderHttpError } from "./providers/base.js";
 import { setVoiceCallStateRuntime } from "./runtime-state.js";
 import type { VoiceCallRuntime } from "./runtime.js";
 import { CallRecordSchema, type CallRecord, type InitiateCallInput } from "./types.js";
@@ -653,6 +654,108 @@ it("retires pending stream sessions when a call finalizes", async () => {
   const call = expectDefined(manager.getActiveCalls()[0], "active inbound call");
   await manager.endCall(call.callId);
   expect(release).toHaveBeenCalledWith(call.callId, call.providerCallId);
+});
+
+it("keeps Telnyx call state and stream credential after an inconclusive placement", async () => {
+  const { manager, config, provider } = await createDelayedStore({
+    provider: new FakeProvider("telnyx"),
+    realtime: true,
+  });
+  Object.assign(provider, {
+    isDefinitiveCallPlacementFailure: (error: unknown) =>
+      error instanceof ProviderHttpError && error.status >= 400 && error.status < 500,
+  });
+  const bridgeCreated = createDeferred<void>();
+  const createBridge = vi.fn<RealtimeVoiceProviderPlugin["createBridge"]>(() => {
+    bridgeCreated.resolve();
+    return makeBridge({ submitToolResult: () => {} });
+  });
+  const streamDisconnectLifecycle = new StreamDisconnectGrace(() => {});
+  const handler = new RealtimeCallHandler(
+    config.realtime,
+    manager,
+    () => ({
+      agentId: "main",
+      instructions: "Synthetic realtime fixture.",
+      provider: {
+        id: "test-realtime",
+        label: "Test realtime",
+        isConfigured: () => true,
+        createBridge,
+      },
+      providerConfig: {},
+    }),
+    config.serve.path,
+    streamDisconnectLifecycle,
+  );
+  manager.streamSessionIssuer = (request) => handler.tryIssueStreamSession(request);
+  manager.releaseStreamSessionsForCall = (callId, providerCallId) =>
+    handler.releaseStreamSessionsForCall(callId, providerCallId);
+  let dialed: InitiateCallInput | undefined;
+  const initiate = vi.spyOn(provider, "initiateCall").mockImplementation(async (input) => {
+    dialed = input;
+    throw new ProviderHttpError(504, "Telnyx API error: 504 gateway timeout");
+  });
+  let server: Awaited<ReturnType<typeof startUpgradeWsServer>> | undefined;
+  let ws: WebSocket | undefined;
+  try {
+    const placement = await manager.initiateCall("+15550000001", undefined, {
+      mode: "conversation",
+    });
+    expect(placement).toMatchObject({ success: false });
+    expect(placement.error).toContain("504 gateway timeout");
+    const call = expectDefined(manager.getCall(placement.callId), "unresolved Telnyx call");
+    expect(call.state).toBe("initiated");
+    expect(call.providerCallId).toBeUndefined();
+    expect(manager.getActiveCalls()).toHaveLength(1);
+    const streamUrl = expectDefined(dialed?.streamUrl, "issued Telnyx stream URL");
+    const providerCallId = "inconclusive-provider-id";
+    await manager.processEvent({
+      id: "evt-inconclusive-carrier-initiated",
+      type: "call.initiated",
+      callId: call.callId,
+      providerCallId,
+      direction: "outbound",
+      from: call.from,
+      to: call.to,
+      timestamp: Date.now(),
+    });
+    expect(manager.getCall(call.callId)?.providerCallId).toBe(providerCallId);
+
+    server = await startUpgradeWsServer({
+      urlPath: new URL(streamUrl).pathname,
+      onUpgrade: (request, socket, head) => handler.handleWebSocketUpgrade(request, socket, head),
+    });
+    ws = await connectWs(server.url);
+    ws.send(
+      JSON.stringify({
+        event: "start",
+        stream_id: "inconclusive-stream",
+        start: { call_control_id: providerCallId },
+      }),
+    );
+    await bridgeCreated.promise;
+    expect(createBridge).toHaveBeenCalledOnce();
+
+    await manager.processEvent({
+      id: "evt-inconclusive-ended",
+      type: "call.ended",
+      callId: call.callId,
+      providerCallId,
+      timestamp: Date.now(),
+      reason: "completed",
+    });
+    expect(manager.getCall(call.callId)).toBeUndefined();
+  } finally {
+    ws?.terminate();
+    try {
+      await handler.close();
+      await server?.close();
+    } finally {
+      streamDisconnectLifecycle.close();
+    }
+    initiate.mockRestore();
+  }
 });
 
 it("keeps a registration-owned reservation when transport cleanup releases it", async () => {

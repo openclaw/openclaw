@@ -196,6 +196,7 @@ export async function initiateCall(
 
   let issuedStreamSession: { token: string; streamUrl: string } | undefined;
   let placementFailed = false;
+  let placementOutcomeUnresolved = false;
   try {
     if (ctx.isStopping()) {
       throw new Error("Voice Call manager is stopping");
@@ -255,7 +256,9 @@ export async function initiateCall(
           : {}),
       });
     } catch (error) {
-      placementFailed = ctx.provider.isDefinitiveCallPlacementFailure?.(error) ?? false;
+      const definitiveFailure = ctx.provider.isDefinitiveCallPlacementFailure?.(error);
+      placementFailed = definitiveFailure === true;
+      placementOutcomeUnresolved = definitiveFailure === false;
       throw error;
     }
 
@@ -278,13 +281,42 @@ export async function initiateCall(
     if (placementFailed && issuedStreamSession) {
       ctx.releaseStreamSession?.(issuedStreamSession.token);
     }
-    await ctx.mutationQueue.enqueue("state", () =>
-      finalizeCall({
-        ctx,
-        call: callRecord,
-        endReason: "failed",
-      }),
-    );
+    if (placementOutcomeUnresolved) {
+      const currentCall = ctx.activeCalls.get(callRecord.callId);
+      if (
+        currentCall === callRecord &&
+        !currentCall.answeredAt &&
+        !TerminalStates.has(currentCall.state)
+      ) {
+        startMaxDurationTimer({
+          ctx,
+          callId: callRecord.callId,
+          timeoutMs: ctx.config.ringTimeoutMs + 5_000,
+          onTimeout: async (timedOutCallId): Promise<CallEndResult> => {
+            const current = ctx.activeCalls.get(timedOutCallId);
+            if (!current || TerminalStates.has(current.state)) {
+              return { success: true };
+            }
+            await ctx.mutationQueue.enqueue("state", async () => {
+              const latest = ctx.activeCalls.get(timedOutCallId);
+              if (!latest || latest !== current || TerminalStates.has(latest.state)) {
+                return;
+              }
+              await finalizeCall({ ctx, call: latest, endReason: "failed" });
+            });
+            return { success: true };
+          },
+        });
+      }
+    } else {
+      await ctx.mutationQueue.enqueue("state", () =>
+        finalizeCall({
+          ctx,
+          call: callRecord,
+          endReason: "failed",
+        }),
+      );
+    }
 
     return {
       callId,

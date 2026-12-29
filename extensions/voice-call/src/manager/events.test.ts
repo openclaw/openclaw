@@ -1078,6 +1078,49 @@ describe("processEvent (functional inbound calls)", () => {
     expect(hangup).not.toHaveBeenCalled();
   });
 
+  it("short-circuits a duplicate active-call event before reading retained history", async () => {
+    const ctx = createContext({
+      config: inboundConfig({ inboundPolicy: "open", maxConcurrentCalls: 1 }),
+      provider: createProvider(),
+    });
+    const call = createCall({
+      callId: "active-realtime-uuid",
+      providerCallId: "CA-active-realtime",
+      direction: "inbound",
+      state: "active",
+      from: "+15554444444",
+      startedAt: Date.now(),
+      processedEventIds: ["realtime-initiated-CA-active-realtime"],
+    });
+    ctx.activeCalls.set(call.callId, call);
+    ctx.providerCallIdMap.set("CA-active-realtime", call.callId);
+    ctx.processedEventIds.add("realtime-initiated-CA-active-realtime");
+    const readByProvider = vi
+      .spyOn(callStore, "findCallByProviderCallIdInStore")
+      .mockImplementation(async () => {
+        throw new Error("unexpected provider retained read");
+      });
+    const readInternal = vi.spyOn(callStore, "findCallInStore").mockImplementation(async () => {
+      throw new Error("unexpected internal retained read");
+    });
+    try {
+      await expect(
+        processEvent(ctx, {
+          id: "realtime-initiated-CA-active-realtime",
+          type: "call.initiated",
+          callId: "CA-active-realtime",
+          providerCallId: "CA-active-realtime",
+          direction: "inbound",
+          from: "+15554444444",
+          timestamp: Date.now(),
+        }),
+      ).resolves.toEqual({ kind: "ignored" });
+    } finally {
+      readByProvider.mockRestore();
+      readInternal.mockRestore();
+    }
+  });
+
   it("preserves a saved capacity refusal when a later callback is rejected by policy", async () => {
     const hangup = vi.fn(async () => {});
     const originalStartedAt = 1_700_000_000_000;
