@@ -569,3 +569,25 @@ describe("native delegation session facade", () => {
     }
   });
 });
+
+it("forwards incomplete replies only to opted-in consumers through close", async () => {
+  const completion = createDeferred<void>();
+  const incomplete = vi.fn();
+  const final = vi.fn();
+  const { session, callbacks } = createSession(
+    { onIncompleteTranscript: incomplete, onTranscript: final },
+    makeBridge({ close: () => completion.promise }),
+  );
+  expect(callbacks.onIncompleteTranscript).toBeTypeOf("function");
+  callbacks.onIncompleteTranscript!("partial");
+  const closing = session.close();
+  callbacks.onIncompleteTranscript!("closing");
+  completion.resolve();
+  await closing;
+  callbacks.onIncompleteTranscript!("late");
+  expect(incomplete.mock.calls).toEqual([["partial"], ["closing"]]);
+  expect(final).not.toHaveBeenCalled();
+  const legacy = createSession({ onTranscript: final });
+  expect(legacy.callbacks.onIncompleteTranscript).toBeUndefined();
+  await legacy.session.close();
+});

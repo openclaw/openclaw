@@ -72,6 +72,48 @@ defineDiscordVoiceTests((harness) => {
     );
   });
 
+  it("uses a fresh speaker recording after Stop without leaving the room", async () => {
+    const { f, batch, provider, rows } = await askWithPendingBatch();
+    provider.onTranscript?.("assistant", "First answer", true);
+    const stopped = stopTranscripts();
+    await stopped;
+    batch.resolve();
+    await f.entry.processingQueue;
+    expect(rows()).toEqual([["Assistant", "First answer"]]);
+    const next = vi.fn();
+    await startTranscripts(f.manager, next, "notes-2");
+    const hold = createDeferred<void>();
+    transcribeAudioFileMock.mockImplementation(async () => {
+      await hold.promise;
+      return { text: "New question" };
+    });
+    const before = f.streams.get(OWNER);
+    const pending = f.begin(OWNER);
+    await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(before));
+    f.streams.get(OWNER)!.end(Buffer.alloc(96000, 2));
+    await pending;
+    try {
+      await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
+      const current = lastRealtimeBridgeParams();
+      expect(current).not.toBe(provider);
+      expect(current.onIncompleteTranscript).toBeTypeOf("function");
+      provider.onTranscript?.("assistant", "Stale answer", true);
+      current.onTranscript?.("assistant", "Second answer", true);
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(next).not.toHaveBeenCalled();
+    } finally {
+      hold.resolve();
+      await f.entry.processingQueue;
+    }
+    await vi.waitFor(() =>
+      expect(next.mock.calls.map(([u]) => u.text)).toEqual(["New question", "Second answer"]),
+    );
+    await stopTranscripts();
+    expect(rows()).toEqual([["Assistant", "First answer"]]);
+  });
+
   it("leaves out an incomplete final and records the next reply once", async () => {
     const { f, batch, provider, rows } = await askWithPendingBatch();
     provider.onTranscript?.("assistant", "Thursday", false);
