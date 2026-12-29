@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelAuthStatusProfile, ModelsProbeResult } from "../../api/types.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { providerUsageAttention } from "../../components/solid/provider-usage.tsx";
@@ -5,6 +6,7 @@ import { DocsLink, SettingsStatus } from "../../components/solid/settings-ui.tsx
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { hasRoutineOAuthExpiry, isOAuthRefreshPending } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import type { AccountUsageScope } from "./account-usage.tsx";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import type { ModelProviderAuthKind, ModelProviderCard } from "./data.ts";
 
@@ -167,11 +169,61 @@ export function hasVerifiedProvider(card: ModelProviderCard): boolean {
   return card.catalogStatus === "ready" && !needsAuthAttention(card);
 }
 
-export function hasSeparateAccountLimits(card: ModelProviderCard): boolean {
+export function accountUsageMethod(
+  provider: string,
+  profile: ModelAuthStatusProfile,
+): AccountUsageScope["method"] | undefined {
+  if (provider === "openai" && profile.type !== "api_key") {
+    return "codex.accountUsage";
+  }
+  return profile.accountUsage ? "usage.account" : undefined;
+}
+
+export function isOrganizationUsage({ profiles, usage }: ModelProviderCard): boolean {
+  if (usage?.usageSource === "profile" || usage?.authProfileId) {
+    return false;
+  }
+  return Boolean(
+    usage?.costHistory ||
+    (usage?.billing?.some((entry) => entry.type === "spend") &&
+      !profiles.some((profile) => profile.type === "api_key" && profile.accountUsage)),
+  );
+}
+
+export function hasIndependentUsage(card: ModelProviderCard): boolean {
+  if (card.usage?.usageSource) {
+    return card.usage.usageSource === "provider";
+  }
+  if (card.usage?.authProfileId) {
+    return false;
+  }
   return (
-    card.id === "openai" &&
-    card.profiles.some((profile) => profile.type !== "api_key") &&
-    (card.profiles.length > 1 || Boolean(card.apiKey) || card.configApiKeys.length > 0)
+    Boolean(card.apiKey) ||
+    card.configApiKeys.some(
+      ({ key }) =>
+        !card.profiles.some(
+          (profile) =>
+            profile.configuredForProvider &&
+            profile.accountUsage &&
+            normalizeProviderId(card.profileProviderIds[profile.profileId] ?? card.id) ===
+              normalizeProviderId(key),
+        ),
+    )
+  );
+}
+
+export function hasSeparateAccountLimits(card: ModelProviderCard): boolean {
+  if (
+    card.profiles.length > 1 &&
+    (card.usage?.usageSource === "profile" || card.usage?.authProfileId)
+  ) {
+    return true;
+  }
+  return (
+    card.profiles.some((profile) =>
+      accountUsageMethod(card.profileProviderIds[profile.profileId] ?? card.id, profile),
+    ) &&
+    (card.profiles.length > 1 || hasIndependentUsage(card))
   );
 }
 

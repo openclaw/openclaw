@@ -104,6 +104,7 @@ describe("Google Interactions compaction replay", () => {
           policy,
         }),
         isOpenAIResponsesApi: false,
+        route: model,
       },
       {
         sanitizeSessionMessagesImages,

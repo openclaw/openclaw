@@ -9,6 +9,16 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createAgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import type { ExecApprovalRecord } from "../exec-approval-manager.js";
+import {
+  guardBrowserChannel,
+  type OpenClawIdTunnelPrincipal,
+} from "../openclaw-id/tunnel-principal.js";
+import { canAccessOperatorApproval } from "../operator-approval-authorization.js";
+import { listRemoteApprovalsOf } from "../operator-approval-requester-access.js";
+import {
+  acceptRemoteApprovalRequester,
+  bindRemoteApprovalRequester,
+} from "../operator-approval-requester.js";
 import { createOperatorApprovalSessionEventRuntime } from "../operator-approval-session-events.js";
 import {
   createPendingRecord,
@@ -161,6 +171,164 @@ describe("approval profile ownership", () => {
         },
       }),
     ).toBe(false);
+  });
+
+  describe("handing an approval over to the same person's other devices", () => {
+    const grant = { v: 2 as const, clawId: "claw", generation: "1", grantId: "grant" };
+    const principalOf = (authority: OpenClawIdTunnelPrincipal["authority"]) => ({
+      kind: "owner" as const,
+      peerKey: `iroh:${"cd".repeat(32)}`,
+      authority,
+    });
+    const raise = (
+      id: string,
+      authority?: OpenClawIdTunnelPrincipal["authority"],
+      { reviewers = ["old-laptop"], accepted = true } = {},
+    ) => {
+      const record: ExecApprovalRecord = {
+        id,
+        request: { command: "ok", sessionKey },
+        createdAtMs: Date.now(),
+        expiresAtMs: Date.now() + 60_000,
+        approvalReviewerDeviceIds: reviewers,
+      };
+      const requester = client("person");
+      requester.connect.device!.id = "old-laptop";
+      requester.internal = {
+        operatorRunAuthority: createTestOperatorAuthority({
+          profileId: "person",
+          scopes: ["operator.approvals"],
+          openclawIdDeviceId: "old-laptop",
+          ...(authority ? { openclawIdPrincipal: principalOf(authority) } : {}),
+        }),
+      };
+      bindApprovalRequesterMetadata({ record, client: requester });
+      if (accepted) {
+        acceptRemoteApprovalRequester(record);
+      }
+      return record;
+    };
+    const phone = (
+      options: {
+        profileId?: string;
+        scopes?: string[];
+        listed?: boolean;
+        authority?: OpenClawIdTunnelPrincipal["authority"] | null;
+        push?: boolean;
+      } = {},
+    ) => {
+      const other = client(options.profileId ?? "person", options.scopes);
+      other.connId = "phone";
+      other.connect.device!.id = "phone";
+      other.connect.role = "operator";
+      if (options.authority === null) {
+        other.internal = { ...other.internal, authenticatedOperator: true };
+        return other;
+      }
+      const principal = principalOf(options.authority ?? grant);
+      guardBrowserChannel(principal, () => options.listed ?? true);
+      other.internal = options.push
+        ? { openclawIdPrincipal: principal, verifiedPushRecipient: true }
+        : { ...other.internal, authenticatedOperator: true, openclawIdPrincipal: principal };
+      return other;
+    };
+    const canAnswer = (record: ExecApprovalRecord, reviewer: GatewayClient) => {
+      const answers = [
+        isApprovalRecordVisibleToClient({ record, client: reviewer }),
+        isApprovalRecordVisibleToClient({ record, client: reviewer, resolving: true }),
+        canAccessOperatorApproval({
+          client: reviewer,
+          binding: { id: record.id, reviewerDeviceIds: record.approvalReviewerDeviceIds },
+        }),
+        listRemoteApprovalsOf(reviewer).includes(record.id),
+      ];
+      if (reviewer.connect.scopes?.includes("operator.approvals")) {
+        expect(new Set(answers).size).toBe(1);
+      }
+      return answers.slice(0, 3).includes(true);
+    };
+
+    it("allows it for work the person started through the same OpenClaw ID grant", () => {
+      const record = raise("remote", grant);
+      expect(canAnswer(record, phone())).toBe(true);
+      expect(canAnswer(record, phone({ push: true }))).toBe(true);
+    });
+
+    it.each<[string, NonNullable<Parameters<typeof phone>[0]>]>([
+      ["another person", { profileId: "someone-else" }],
+      ["no approval rights", { scopes: ["operator.read"] }],
+      ["a removed device", { listed: false }],
+      ["another grant of the same person", { authority: { ...grant, grantId: "other" } }],
+      ["the claw before a reset", { authority: { ...grant, generation: "0" } }],
+      ["a v1 device", { authority: { clawId: "claw", rootPub: "root", listedSeq: 1 } }],
+      ["a browser on the claw's computer", { authority: null }],
+    ])("refuses %s", (_name, options) => {
+      const record = raise("remote", grant);
+      expect(canAnswer(record, phone(options))).toBe(false);
+      if (options.authority !== null) {
+        expect(canAnswer(record, phone({ ...options, push: true }))).toBe(false);
+      }
+    });
+
+    it.each([
+      ["another device", ["studio"]],
+      ["several devices", ["old-laptop", "studio"]],
+      ["no device", []],
+    ])("keeps an approval addressed to %s where it is", (_name, reviewers) => {
+      const record = raise("addressed-elsewhere", grant, { reviewers });
+      expect(listRemoteApprovalsOf(phone())).not.toContain(record.id);
+    });
+
+    it("never matches a missing grant or profile, even when both sides lack it", () => {
+      const withoutGrant = raise("no-grant");
+      expect(canAnswer(withoutGrant, phone({ authority: null }))).toBe(false);
+      const nobody = phone();
+      delete nobody.authenticatedUserProfile;
+      const nobodyByPush = phone({ push: true });
+      delete nobodyByPush.authenticatedUserProfile;
+      const record = raise("no-profile", grant, { accepted: false });
+      bindRemoteApprovalRequester(record, {
+        // @ts-expect-error A run always has a profile; this checks that a missing one can't match.
+        profileId: undefined,
+        openclawIdPrincipal: principalOf(grant),
+        openclawIdDeviceId: "old-laptop",
+      });
+      acceptRemoteApprovalRequester(record);
+      for (const reviewer of [nobody, nobodyByPush, phone()]) {
+        expect(listRemoteApprovalsOf(reviewer)).not.toContain(record.id);
+      }
+    });
+
+    it("lets a request that isn't accepted change nothing", () => {
+      raise("same-id", { ...grant, grantId: "other" }, { accepted: false });
+      expect(listRemoteApprovalsOf(phone())).not.toContain("same-id");
+      const accepted = raise("same-id", grant);
+      raise("same-id", { ...grant, grantId: "other" }, { accepted: false });
+      expect(canAnswer(accepted, phone())).toBe(true);
+    });
+
+    it("keeps an approval from the claw's own computer or v1 on the device it is meant for", () => {
+      for (const record of [
+        raise("local"),
+        raise("v1", { clawId: "claw", rootPub: "root", listedSeq: 1 }),
+      ]) {
+        expect(canAnswer(record, phone())).toBe(false);
+        expect(canAnswer(record, phone({ push: true }))).toBe(false);
+      }
+    });
+
+    it("keeps an approval that a client addressed to one device on that device", () => {
+      const record: ExecApprovalRecord = {
+        ...raise("addressed", grant, { accepted: false }),
+        requestedByProfileId: undefined,
+      };
+      const requester = client("person");
+      requester.internal = { openclawIdPrincipal: principalOf(grant) };
+      bindApprovalRequesterMetadata({ record, client: requester });
+      acceptRemoteApprovalRequester(record);
+      expect(record.requestedByProfileId).toBe("person");
+      expect(canAnswer(record, phone())).toBe(false);
+    });
   });
 
   it("binds the actual authority rather than payload, UI-routing, or synthetic client claims", () => {

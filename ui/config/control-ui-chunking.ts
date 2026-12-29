@@ -178,6 +178,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/shortest-suffix-labels.ts":
     case "ui/src/lib/text-direction.ts":
     case "ui/src/lib/reactive/application-native.ts":
+    case "ui/src/lib/reactive/document-root-attributes.ts":
     case "ui/src/lib/chat/follow-up-mode.ts":
     case "ui/src/lib/sessions/session-archive-reason.ts":
     case "ui/src/lib/sessions/session-message-subscriptions.runtime.ts":

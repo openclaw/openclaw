@@ -884,7 +884,7 @@ it("loads earlier messages with Shift+Space when already at the top", async () =
   await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
 });
 
-it("starts exactly one load per upward reader intent on a short page", () => {
+it("loads another short page only after the reader continues upward", () => {
   const { pane, state } = historyPane();
   state.handleChatScroll = vi.fn();
   const thread = appendChatThread(pane, { scrollHeight: 900, clientHeight: 600, scrollTop: 300 });
@@ -902,6 +902,14 @@ it("starts exactly one load per upward reader intent on a short page", () => {
   scroll(220);
   pane.evaluateHistoryEdge();
   expect(load).toHaveBeenCalledOnce();
+  vi.spyOn(pane.transcript, "continuesReading", "get").mockReturnValue(true);
+  const wheel = () => pane.handleTranscriptHistoryIntent(new WheelEvent("wheel", { deltaY: -40 }));
+  wheel();
+  expect(load).toHaveBeenCalledOnce();
+  thread.scrollTop = 180;
+  wheel();
+  scroll(180);
+  expect(load).toHaveBeenCalledTimes(2);
 });
 
 it("keeps the short-viewport fill one-shot", () => {

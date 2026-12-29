@@ -313,6 +313,7 @@ const coreCommands = new Set([
   "session.reaction.set",
   "session.rowTranscript.backfill",
   "session.turn.commit",
+  "session.turn.commitGroup",
   "session.turn.prepare",
   "trajectory.log.retire",
   "trajectory.events.append",
