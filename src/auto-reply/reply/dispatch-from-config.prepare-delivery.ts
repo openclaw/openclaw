@@ -3,7 +3,6 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { withAcpSessionEntryRead } from "../../acp/runtime/session-meta-read.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
-import { normalizeExplicitSessionKey } from "../../config/sessions/explicit-session-key-normalization.js";
 import { logVerbose } from "../../globals.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
@@ -53,14 +52,8 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
     turnLedger,
   } = state;
   const assertPreparationCurrent = () => state.getPreDispatchAbortSignal()?.throwIfAborted();
-  const hasMatchingBoundAcpSession = Boolean(
-    boundAcpDispatchSessionKey &&
-    sessionStoreEntry.sessionKey &&
-    normalizeExplicitSessionKey(boundAcpDispatchSessionKey, ctx) ===
-      normalizeExplicitSessionKey(sessionStoreEntry.sessionKey, ctx),
-  );
   const suppressAcpChildUserDelivery =
-    !hasMatchingBoundAcpSession && sessionStoreEntry.sessionKey
+    sessionStoreEntry.sessionKey && sessionStoreEntry.sessionKey !== boundAcpDispatchSessionKey
       ? await withAcpSessionEntryRead(
           {
             cfg,

@@ -22,6 +22,7 @@ import {
   globalBeforeAll0,
   setNoAbort,
 } from "./dispatch-from-config.test-support.js";
+import { createReplyDispatcher, type ReplyDispatcherOptions } from "./reply-dispatcher.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 beforeAll(globalBeforeAll0);
@@ -454,72 +455,37 @@ describe("channel-derived ACP route admission", () => {
       expect(runtime.runTurn.mock.calls[0]?.[0].handle.sessionKey).toBe(target);
     },
   );
-});
-
-describe("bound parent-linked ACP child reply delivery", () => {
-  const childSessionKey = "agent:main:acp:bound-child";
-  const binding: SessionBindingRecord = {
-    bindingId: "binding-parent-linked-acp",
-    targetSessionKey: childSessionKey,
-    targetKind: "session",
-    status: "active",
-    boundAt: 1,
-    conversation: { channel: "discord", accountId: "default", conversationId: "C900" },
-  };
-
-  function buildBoundThreadCtx(bound: boolean) {
-    const baseRoute = {
-      agentId: "main",
-      channel: "discord",
-      accountId: "default",
-      sessionKey: bound ? "agent:main:discord:C900" : childSessionKey,
-      mainSessionKey: "agent:main:main",
-      lastRoutePolicy: "session" as const,
-      matchedBy: "default" as const,
-    };
-    const { route } = inspectRuntimeConversationBindingRoute({
-      route: baseRoute,
-      inspection: { status: "available", binding: bound ? binding : null },
-    });
-    return {
-      ...buildChannelInboundEventContext({
-        channel: "discord",
-        accountId: "default",
-        from: "discord:user:U1",
-        sender: { id: "U1" },
-        conversation: { kind: "channel", id: "C900" },
-        route: { ...route, routeSessionKey: route.sessionKey },
-        reply: { to: "discord:C900" },
-        message: { rawBody: "follow up in bound thread" },
-      }),
-    };
-  }
-
-  beforeEach(() => {
-    describe0BeforeEach0();
-    setNoAbort();
-  });
 
   it.each([
     {
       label: "bound parent-linked persistent ACP child delivers replies in-thread",
       bound: true,
       parentLinked: true,
+      threadId: undefined,
+      expectedDelivered: true,
+    },
+    {
+      label: "thread-scoped parent-linked ACP child replies through its prepared dispatcher",
+      bound: true,
+      parentLinked: true,
+      threadId: "1234:42",
       expectedDelivered: true,
     },
     {
       label: "unbound parent-linked background ACP child stays silent",
       bound: false,
       parentLinked: true,
+      threadId: undefined,
       expectedDelivered: false,
     },
     {
       label: "bound standalone persistent ACP session delivers replies in-thread",
       bound: true,
       parentLinked: false,
+      threadId: undefined,
       expectedDelivered: true,
     },
-  ])("$label", async ({ bound, parentLinked, expectedDelivered }) => {
+  ])("$label", async ({ bound, parentLinked, threadId, expectedDelivered }) => {
     acpMocks.readAcpSessionEntry.mockReturnValue({
       entry: {
         sessionId: "acp-child-session",
@@ -545,24 +511,35 @@ describe("bound parent-linked ACP child reply delivery", () => {
     sessionBindingMocks.resolveByConversationAsync.mockImplementation(async (ref) =>
       bound && ref.conversationId === binding.conversation.conversationId ? binding : null,
     );
-    const dispatcher = createDispatcher();
+    const deliver = vi.fn<ReplyDispatcherOptions["deliver"]>(async () => undefined);
+    const dispatcher = createReplyDispatcher({ deliver });
     const replyResolver = vi.fn();
+    try {
+      await dispatchReplyFromConfig({
+        ctx: prepareContext(bound, threadId),
+        cfg: { acp: { enabled: true, dispatch: { enabled: true } } },
+        dispatcher,
+        replyResolver,
+      });
+    } finally {
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+    }
 
-    await dispatchReplyFromConfig({
-      ctx: buildBoundThreadCtx(bound),
-      cfg: { acp: { enabled: true, dispatch: { enabled: true } } },
-      dispatcher,
-      replyResolver,
-    });
-
+    const target = threadId
+      ? `${binding.targetSessionKey}:thread:${threadId}`
+      : binding.targetSessionKey;
     expect(runtime.runTurn).toHaveBeenCalledOnce();
+    expect(runtime.runTurn.mock.calls[0]?.[0].handle.sessionKey).toBe(target);
     expect(replyResolver).not.toHaveBeenCalled();
+    expect(mocks.routeReply).not.toHaveBeenCalled();
     if (expectedDelivered) {
-      expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(
+      expect(deliver).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ text: "Reply from ACP session" }),
+        expect.objectContaining({ kind: "final" }),
       );
     } else {
-      expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+      expect(deliver).not.toHaveBeenCalled();
     }
   });
 });
