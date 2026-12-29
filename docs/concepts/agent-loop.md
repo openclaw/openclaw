@@ -104,6 +104,27 @@ Assistant text streams as `assistant` events. Block streaming can send partial
 replies on `text_end` or `message_end`. Reasoning can stream separately or as
 block replies. See [Streaming](/concepts/streaming).
 
+### Reading agent-core SDK events
+
+When you use `runAgentLoop` or subscribe to `Agent` from
+`openclaw/plugin-sdk/agent-core`, use `message_start` and `message_update` for
+previews. With [tool-loop recovery](/tools/loop-detection#automatic-recovery)
+on, one model response can produce several `message_end` events. Save each
+fragment once, in order. Don't send each fragment as a reply.
+
+- `responseContinues: true` marks a prefix, such as the call before its result.
+- `holdForToolSettlement: true` on an update or fragment means not to publish
+  that text. A later answer can replace it. Don't flush held text on `turn_end`:
+  that event ends one model step, not necessarily the run.
+- Wait for `agent_end` for the run's message list. Check the outcome before
+  publishing: a pause, error, cancellation, or deliberate `NO_REPLY` is not a
+  visible answer. A draft with `endTurn: false` stays unfinished even if
+  `openclawToolTurnEnded: true` means a terminal tool prevents resuming it.
+
+For example, a lookup can save “Checking” and later return “Counter B is open.”
+Show only the latter as the answer. For Gateway runs, use `agent.wait`'s
+`terminalReply` for the reply and `terminalReceipt` for delivery confirmation.
+
 ## Tool execution
 
 - Tool start, update, and end events go to the `tool` stream.

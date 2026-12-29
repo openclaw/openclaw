@@ -1308,6 +1308,50 @@ it("keeps a signed chunk released before Stop interrupts text_delta", async () =
   expect(last?.content[0]).toMatchObject({ type: "text", text: expect.stringContaining(answer) });
 });
 
+it.each([
+  { body: "[[reply_to_current]]", recover: true, delivered: [answer] },
+  { body: "[[reply_to:42]] [[audio_as_voice]]", recover: true, delivered: [answer] },
+  { body: "", recover: true, delivered: [answer] },
+  { body: "NO_REPLY", recover: false, delivered: [] },
+  { body: "[[reply_to_current]] Counter B.", recover: false, delivered: ["Counter B."] },
+  { body: "`[[reply_to_current]]`", recover: false, delivered: ["`[[reply_to_current]]`"] },
+])("settles a tagged reply after the blocked call: $body", async ({ body, recover, delivered }) => {
+  const sent: string[] = [];
+  const { emit, subscription } = createSubscribedSessionHarness({
+    runId: "tagged-recovery",
+    enforceFinalTag: true,
+    blockReplyBreak: "message_end",
+    onBlockReply: async ({ text }) => {
+      if (text) {
+        sent.push(text);
+      }
+    },
+  });
+  onTestFinished(() => subscription.unsubscribe());
+  const reads: string[] = [];
+  const lookup = (id: number) => ({
+    type: "toolCall" as const,
+    name: "read",
+    id: String(id),
+    arguments: {},
+  });
+  const tagged = (text: string) => ({ type: "text" as const, text: "<final>" + text + "</final>" });
+  const { agent, requests } = captureAgent([makeTool("read", reads)], {}, [
+    Array.from({ length: 19 }, (_, i) => lookup(i)),
+    [lookup(19), tagged(body)],
+    [tagged(answer)],
+  ]);
+  setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+  agent.subscribe(async (event) => {
+    emit(event);
+    await subscription.waitForPendingEvents();
+  });
+  await agent.prompt("Where is the counter?");
+  expect(reads).toHaveLength(19);
+  expect(requests).toHaveLength(recover ? 3 : 2);
+  expect(sent).toEqual(delivered);
+});
+
 it("keeps a length-limited async draft out of channel replies", async () => {
   const sent: string[] = [];
   const { emit, subscription } = createSubscribedSessionHarness({
