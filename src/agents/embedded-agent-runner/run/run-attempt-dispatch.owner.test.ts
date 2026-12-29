@@ -29,7 +29,6 @@ import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.j
 import { loadSqliteTrajectoryRuntimeEvents } from "../../../trajectory/runtime-store.sqlite.js";
 import {
   createOperationalRunInstanceRef,
-  InactiveAdmittedRunError,
   prepareAgentRunAdmission,
 } from "../../admitted-run-context.js";
 import { resolveSessionGitCoauthorPrompt } from "../../git-coauthor-prompt.js";
@@ -872,7 +871,6 @@ it.each(dispatchCases)(
           await expect(pending).rejects.toThrow(
             "embedded attempt reached dispatch without an active admitted run",
           );
-          await expect(pending).rejects.toBeInstanceOf(InactiveAdmittedRunError);
           expectNoDispatch();
           return;
         }

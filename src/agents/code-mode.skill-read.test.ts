@@ -10,10 +10,12 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { loadSkillRootRecords } from "../skills/loading/skill-root-loader.js";
 import {
   buildSkillSnapshot,
   resolveSkillsPrompt,
 } from "../skills/loading/workspace-skill-prompt.js";
+import { recordSkillFileHost } from "../skills/skill-file-host.js";
 import {
   createCanonicalFixtureSkill,
   createFixtureSkillEntry,
@@ -325,9 +327,34 @@ it("keeps restricted placements instruction-only for companion requests", async 
       assertCurrent() {},
     })(),
   ];
+  const flatPath = path.join(dir, "reviewer.md");
+  const content = "---\nname: reviewer\ndescription: Review\n---\nRetained node instructions.\n";
+  await fs.writeFile(flatPath, content);
+  const entries = loadSkillRootRecords({
+    dir: flatPath,
+    source: "openclaw-extra",
+    markdown: true,
+  }).map((entry) =>
+    Object.assign({}, entry, {
+      skill: recordSkillFileHost(Object.assign({}, entry.skill), "workspace"),
+    }),
+  );
+  const retained = await buildSkillSnapshot(dir, { entries });
+  const before = structuredClone(retained);
+  const readInstructions = vi.fn((instructionPath: string) => fs.readFile(instructionPath, "utf8"));
+  const readSkillFiles = vi.fn(async () => {
+    throw new Error(
+      "Standalone Skill instructions are not supported on nodes. Use a directory skill.",
+    );
+  });
   onTestFinished(
     registerAgentWorkspaceAccess(dir, {
       loadSkills: vi.fn(),
+      skillResources: {
+        readInstructions,
+        resolveExplicitSkill: async () => null,
+        readSkillFiles,
+      },
       bridge: {
         readFile: vi.fn(),
         readFileWithSource: vi.fn(),
@@ -355,6 +382,37 @@ it("keeps restricted placements instruction-only for companion requests", async 
       read.execute("restricted", { name: "guide", relativePath: "companion.md" }),
     ).rejects.toThrow("instruction-only");
   }
+  const installed = prepareInstalledSkillCatalog({ snapshot: retained, workspaceDir: dir });
+  await expect(readInstructions(flatPath)).resolves.toBe(content);
+  readInstructions.mockClear();
+  const read = createInstalledSkillTools(installed).find((tool) => tool.name === "skills_read")!;
+  await expect(read.execute("retained-file", { name: "reviewer" })).rejects.toThrow(
+    "Standalone Skill instructions are not supported on nodes",
+  );
+  expect(readInstructions).not.toHaveBeenCalled();
+  expect(readSkillFiles).toHaveBeenCalledWith(retained.discoverySkills![0], {
+    allowMissingRoot: false,
+  });
+  const fileRead = createOpenClawCodingTools({
+    workspaceDir: dir,
+    skillsSnapshot: retained,
+    config: { plugins: { enabled: false } },
+    wrapBeforeToolCallHook: false,
+    toolConstructionPlan: {
+      includeBaseCodingTools: true,
+      includeShellTools: false,
+      includeChannelTools: false,
+      includeOpenClawTools: false,
+      includePluginTools: false,
+    },
+  }).find((tool) => tool.name === "read")!;
+  await expect(
+    fileRead.execute("retained-skill-uri", {
+      path: "workspace-skill://workspace/reviewer/SKILL.md",
+    }),
+  ).rejects.toThrow("Standalone Skill instructions are not supported on nodes");
+  expect(readInstructions).not.toHaveBeenCalled();
+  expect(retained).toEqual(before);
 });
 
 it("reports bounded, redacted installed-skill failures returned by a Gateway", async () => {

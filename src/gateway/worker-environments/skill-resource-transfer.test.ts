@@ -19,7 +19,10 @@ import { createAgentToolsSandboxContext } from "../../agents/test-helpers/agent-
 import { createInstalledSkillTools } from "../../agents/tools/installed-skill-tools.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
-import { skillCommandsToExplicitSelections } from "../../skills/discovery/chat-command-invocation.js";
+import {
+  expandExplicitSkillReferences,
+  skillCommandsToExplicitSelections,
+} from "../../skills/discovery/chat-command-invocation.js";
 import { buildWorkspaceSkillCommandSpecs } from "../../skills/discovery/command-specs.js";
 import { recordExplicitSkillSelectionFileHost } from "../../skills/discovery/skill-command-provenance.js";
 import {
@@ -575,9 +578,32 @@ it("transfers host bytes rather than stale Gateway bytes", async () => {
     source: "openclaw-extra",
     markdown: true,
   });
+  const manualFile = path.join(source.workspace, "skills/manual-review/SKILL.md");
+  const manualInstructions =
+    "---\nname: manual-review\ndescription: Manual review\ndisable-model-invocation: true\n---\nHost manual instructions.\n";
+  await writeFile(
+    path.dirname(manualFile),
+    "SKILL.md",
+    manualInstructions.replace("Host", "Gateway"),
+  );
+  await writeFile(path.dirname(hostPath(manualFile)), "SKILL.md", manualInstructions);
+  await writeFile(path.dirname(hostPath(manualFile)), "reference.txt", "Host manual companion");
+  const manualSource = loadWorkspaceSkills(hostRoot, { workspaceOnly: true }).find(
+    (entry) => entry.skill.name === "manual-review",
+  )!;
+  const manualEntry = {
+    ...manualSource,
+    skill: recordSkillFileHost(
+      { ...manualSource.skill, filePath: manualFile, baseDir: path.dirname(manualFile) },
+      "workspace",
+    ),
+  };
   const snapshot = await buildSkillSnapshot(source.workspace, {
     entries: [
-      ...loadWorkspaceSkills(source.workspace, { workspaceOnly: true }),
+      ...loadWorkspaceSkills(source.workspace, { workspaceOnly: true }).filter(
+        (entry) => entry.skill.name !== "manual-review",
+      ),
+      manualEntry,
       ...gatewayEntries.map((entry) =>
         Object.assign({}, entry, {
           skill: recordSkillFileHost(Object.assign({}, entry.skill), "gateway"),
@@ -594,10 +620,28 @@ it("transfers host bytes rather than stale Gateway bytes", async () => {
     ],
   });
   const workspaceSkill = snapshot.resolvedSkills!.find((skill) => skill.name === "host-reviewer")!;
+  const manualCatalog = snapshot.skills.find((skill) => skill.name === "manual-review")!;
+  delete manualCatalog.source;
+  delete manualCatalog.gatewayFilePath;
+  expect(snapshot.resolvedSkills?.some((skill) => skill.name === "manual-review")).toBe(false);
+  expect(snapshot.discoverySkills?.some((skill) => skill.name === "manual-review")).toBe(false);
+  const manualCommands = buildWorkspaceSkillCommandSpecs(source.workspace, {
+    entries: [manualEntry],
+  });
+  const manualSelections = skillCommandsToExplicitSelections(manualCommands);
+  expect(manualSelections).toEqual([{ name: "manual_review", path: manualFile }]);
+  const manualReference = expandExplicitSkillReferences({
+    text: "$manual_review",
+    skillCommands: manualCommands,
+  }).body;
+  expect(manualReference).toContain("workspace-skill://workspace/manual-review/SKILL.md");
   const selections = [
     recordExplicitSkillSelectionFileHost({ name: "gateway-reviewer", path: agentFile }, "gateway"),
     recordExplicitSkillSelectionFileHost({ name: "host-reviewer", path: agentFile }, "workspace"),
+    ...manualSelections,
   ];
+  const beforeSelections = structuredClone(selections);
+  const beforeSnapshot = structuredClone(snapshot);
   const unexpected = async () => {
     throw new Error("Unexpected document bridge access");
   };
@@ -611,7 +655,15 @@ it("transfers host bytes rather than stale Gateway bytes", async () => {
     skillResources: {
       readInstructions: (filePath, options) =>
         fs.readFile(hostPath(filePath), { ...options, encoding: "utf8" }),
-      resolveExplicitSkill: resolveExplicitSkillResource,
+      resolveExplicitSkill: async (selection) => {
+        const loaded = await resolveExplicitSkillResource({
+          ...selection,
+          path: hostPath(selection.path),
+        });
+        return loaded
+          ? { ...loaded, filePath: selection.path, baseDir: path.dirname(selection.path) }
+          : null;
+      },
       readSkillFiles: (skill, options) =>
         readSkillResourceFiles({ ...skill, baseDir: hostPath(skill.baseDir) }, options),
     },
@@ -644,13 +696,32 @@ it("transfers host bytes rather than stale Gateway bytes", async () => {
           const locations = [...prompt.matchAll(/"([^"]+)"/g)].map((match) => match[1]!);
           expect(locations[0]).not.toBe(locations[1]);
           expect(locations[2]).toBe(agentFile + ".bak");
-          for (const [index, selection] of selections.entries()) {
+          const manualTarget = remapExplicitSkillSelectionPath(
+            manualSelections[0]!,
+            prepared.skillReferencePaths,
+          );
+          expect(manualTarget).not.toBe(manualFile);
+          const remappedManual = remapSkillReferencePaths(
+            manualReference,
+            prepared.skillReferencePaths,
+          );
+          expect(remappedManual).toContain(`SKILL.md: ${manualTarget}`);
+          expect(remappedManual).not.toContain(
+            "workspace-skill://workspace/manual-review/SKILL.md",
+          );
+          expect(await fs.readFile(manualTarget, "utf8")).toBe(manualInstructions);
+          expect(await readText(path.dirname(manualTarget), "reference.txt")).toBe(
+            "Host manual companion",
+          );
+          for (const [index, selection] of selections.slice(0, 2).entries()) {
             const target = remapExplicitSkillSelectionPath(selection, prepared.skillReferencePaths);
             expect(target).toBe(locations[index]);
             expect(await fs.readFile(target, "utf8")).toBe(
               index === 0 ? gatewayInstructions : hostInstructions,
             );
           }
+          expect(selections).toEqual(beforeSelections);
+          expect(snapshot).toEqual(beforeSnapshot);
           expect(prepared.skillsSnapshot?.prompt).not.toContain(
             resolveSkillReadPath(workspaceSkill),
           );

@@ -347,6 +347,100 @@ it.for([false, true])(
   },
 );
 
+it.for(["wait", "command"])(
+  "lets a child sending as the owner end its parent's wait but not its command (%s)",
+  async (kind, { signal }) => {
+    const marker = `PROVENANCE_SOURCE_owner_child_${kind}`;
+    const parent = `agent:research:dashboard:owner-child-${kind}`;
+    const question = `${marker}_QUESTION`;
+    const dir = resolveAgentWorkspaceDir(gatewayContext.getRuntimeConfig(), "research");
+    await mkdir(dir, { recursive: true });
+    const release = path.join(dir, `${kind}.release`);
+    const command = `while [ ! -f '${release}' ]; do sleep 0.05; done; echo COMMAND_$((40 + 2))`;
+    const working = Promise.withResolvers<void>();
+    const answered = Promise.withResolvers<void>();
+    let childKey: unknown;
+    let sent: Record<string, unknown> | undefined;
+    let parentStep = 0;
+    let received: { input: string; output: string } | undefined;
+    registerProofModelScript(marker, ({ prompt, tools, result, output, modelInput }) => {
+      if (!tools.length || prompt.includes(`${marker}_IDLE`)) {
+        return { text: "Ready" };
+      }
+      if (prompt.includes(`${marker}_SPAWN`)) {
+        childKey = result?.childSessionKey;
+        return childKey
+          ? { text: "Spawned" }
+          : {
+              tool: {
+                name: "sessions_spawn",
+                args: { task: `${marker}_IDLE`, visible: true, expectsCompletionMessage: false },
+              },
+            };
+      }
+      if (prompt.includes(`${marker}_ASK`)) {
+        sent = result;
+        return sent ? { text: "Asked" } : proofSend(parent, question, "steer");
+      }
+      parentStep += 1;
+      if (prompt.includes(question)) {
+        received ??= { input: modelInput, output: JSON.stringify(output) };
+        answered.resolve();
+        return { text: "Answered" };
+      }
+      if (parentStep === 1) {
+        if (kind === "command") {
+          working.resolve();
+        }
+        return {
+          tool: {
+            name: "exec",
+            args: { command, ...(kind === "wait" ? { background: true } : { yieldMs: 60_000 }) },
+          },
+        };
+      }
+      if (parentStep === 2 && kind === "wait") {
+        working.resolve();
+        const sessionId = /\(session ([^,)]+)/u.exec(JSON.stringify(output))?.[1];
+        return {
+          tool: { name: "process", args: { action: "poll", sessionId, timeout: 20_000 } },
+        };
+      }
+      return { text: "Done" };
+    });
+    try {
+      await gateway.client.request("sessions.create", { key: parent, agentId: "research" });
+      await start(parent, `${marker}_SPAWN`, signal);
+      assert(typeof childKey === "string");
+      await expectProofIdle();
+      const busy = start(parent, `${marker}_RUN`, signal);
+      await waitForProofGate(working.promise, busy, signal, "The parent ended early");
+      const asking = await gateway.client.request<{ runId: string }>("chat.send", {
+        sessionKey: childKey,
+        message: `${marker}_ASK`,
+        idempotencyKey: `${marker}_ASK`,
+      });
+      expect(await waitForProofRun(asking.runId, signal)).toMatchObject({ status: "ok" });
+      expect(sent).toMatchObject({ status: "accepted", targetDisposition: "steered" });
+      if (kind === "command") {
+        await writeFile(release, "");
+      }
+      await waitForProofGate(answered.promise, busy, signal, "The parent missed the question");
+      // The background command must end before the Gateway can go idle.
+      await writeFile(release, "");
+      await busy;
+      expect(received?.input).toContain(question);
+      expect(received?.input).not.toContain("[Inter-session message]");
+      expect(received?.output).toContain(
+        kind === "command" ? "COMMAND_42" : "Poll ended early for a new message.",
+      );
+    } finally {
+      await writeFile(release, "");
+    }
+    await expectProofIdle();
+  },
+);
+
 it("lets the trusted agent create and message workers as the owner however its turn starts", async ({
   signal,
 }) => {

@@ -150,7 +150,7 @@ export async function withReadFixture(
         },
       });
     }
-    await captureRuntimeConfigAsyncReader()();
+    await captureRuntimeConfigAsyncReader({ observe: false })();
     const profile = options.personal
       ? ensureProfileForEmail("publication-reader@example.test")
       : undefined;

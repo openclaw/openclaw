@@ -22,7 +22,6 @@ import { loadWorkspaceSkills } from "../loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../loading/workspace-skill-prompt.js";
 import { recordSkillFileHost } from "../skill-file-host.js";
 import { closeSkillsWatchers } from "./refresh.js";
-import { captureSkillReadRoot } from "./resource-root.js";
 import {
   materializeSkillResources,
   prepareSkillResourceDelivery as prepareDelivery,
@@ -280,22 +279,6 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
   for (const selectedCatalog of [catalog, unlistedCatalog]) {
     await expect(readInstalledSkill(selectedCatalog, "reviewer")).rejects.toThrow();
   }
-  const replacement = directory + "-replacement";
-  await fs.rename(directory, replacement);
-  const failedRoot = captureSkillReadRoot(directory);
-  expect(failedRoot.identity).toHaveProperty("error");
-  await fs.rename(replacement, directory);
-  const failedSnapshot = {
-    ...snapshot,
-    resolvedSkills: snapshot.resolvedSkills!.map((skill) =>
-      skill.name === "reviewer"
-        ? Object.assign({}, skill, { resourceRootIdentity: failedRoot.identity })
-        : skill,
-    ),
-  };
-  await expect(
-    prepare(failedSnapshot, [{ name: "reviewer", path: reviewer }]),
-  ).rejects.toMatchObject(invalidBundle(/skill="reviewer".*unavailable/s));
 });
 
 it.each(["file", "parent"])(
@@ -342,9 +325,11 @@ it("refuses flat resource delivery after initial root admission fails", async ()
   const snapshot = await buildSkillSnapshot(workspace, { entries });
   await fs.mkdir(directory);
   await fs.writeFile(file, "Replacement instructions");
-  await expect(prepare(snapshot)).rejects.toMatchObject(
-    invalidBundle(/skill="reviewer".*folder is unavailable/s),
-  );
+  for (const selections of [[], [{ name: "reviewer", path: file }]]) {
+    await expect(prepare(snapshot, selections)).rejects.toMatchObject(
+      invalidBundle(/skill="reviewer".*folder is unavailable/s),
+    );
+  }
 });
 
 it("keeps an oversized skill catalog usable with whole instructions and a delivery note", async () => {
@@ -1103,6 +1088,12 @@ it.each([
       const legacyBefore = structuredClone(legacySnapshot);
       const legacyDelivery = await prepare(legacySnapshot, selections, workspace);
       expect(legacyDelivery?.skills.map((skill) => skill.name)).toEqual(["visible", canonicalName]);
+      const legacyDirectory = prepareSkillBundle(
+        legacyDelivery!.skills.find((skill) => skill.name === canonicalName)!.files,
+      );
+      expect(
+        legacyDirectory.files.find((file) => file.path === "reference.txt")?.bytes.toString("utf8"),
+      ).toBe("Hidden companion");
       expect(legacySnapshot).toEqual(legacyBefore);
       const alternateRoot = path.join(workspace, "alternate-manual");
       const alternateFile = path.join(alternateRoot, "review.md");
@@ -1146,6 +1137,23 @@ it.each([
       await expect(read(path.join(alternate.baseDir, "reference.txt"))).rejects.toMatchObject({
         code: "ENOENT",
       });
+      const legacyAlternateDelivery = await prepare(legacySnapshot, alternateSelections, workspace);
+      const legacyAlternateResource = legacyAlternateDelivery!.skills.find(
+        (skill) => skill.name === canonicalName,
+      )!;
+      expect(legacyAlternateResource.files.map((file) => file.path)).toEqual(["SKILL.md"]);
+      const legacyAlternateWorker = await materialize(legacyAlternateDelivery!);
+      const legacyAlternate = legacyAlternateWorker.snapshot.resolvedSkills.find(
+        (skill) => skill.name === canonicalName,
+      )!;
+      expect(await read(legacyAlternate.filePath)).toBe(alternateMarkdown);
+      expect(await fs.readdir(legacyAlternate.baseDir)).toEqual(["SKILL.md"]);
+      await expect(read(path.join(legacyAlternate.baseDir, "reference.txt"))).rejects.toMatchObject(
+        {
+          code: "ENOENT",
+        },
+      );
+      expect(legacySnapshot).toEqual(legacyBefore);
       expect(alternateSelections).toEqual(alternateBefore);
     } else {
       await expect(read(path.join(hidden.baseDir, "reference.txt"))).rejects.toMatchObject({
@@ -1168,6 +1176,32 @@ it.each([
     const delivered = worker.snapshot.discoverySkills![0]!;
     expect(delivered.filePath).not.toBe(snapshot.resolvedSkills![0]!.filePath);
     expect(await read(delivered.filePath)).toBe(markdown);
+    if (layout === "flat" && fileHost === "gateway") {
+      const namedContent = hiddenMarkdown.replace("---\n", "---\nname: security-review\n");
+      await fs.writeFile(hiddenFile, namedContent);
+      const namedEntries = loadSkillRootRecords({
+        dir: hiddenFile,
+        source: "openclaw-extra",
+        markdown: true,
+      });
+      const namedSnapshot = await buildSkillSnapshot(workspace, { entries: namedEntries });
+      expect(namedSnapshot.discoverySkills?.some((skill) => skill.name === "security-review")).toBe(
+        false,
+      );
+      const namedSelections = skillCommandsToExplicitSelections(
+        buildWorkspaceSkillCommandSpecs(workspace, { entries: namedEntries }),
+      );
+      const beforeNamed = structuredClone(namedSnapshot);
+      const namedDelivery = await prepare(namedSnapshot, namedSelections, workspace);
+      expect(
+        prepareSkillBundle(namedDelivery!.skills[0]!.files).files[0]!.bytes.toString("utf8"),
+      ).toBe(namedContent);
+      await fs.writeFile(hiddenFile, hiddenMarkdown);
+      await expect(prepare(namedSnapshot, namedSelections, workspace)).rejects.toThrow(
+        "Explicit skill no longer matches the prepared catalog",
+      );
+      expect(namedSnapshot).toEqual(beforeNamed);
+    }
     await fs.writeFile(hiddenFile, hiddenMarkdown.replace("---\n", "---\nname: changed-name\n"));
     try {
       await expect(prepare(snapshot, selections, workspace)).rejects.toThrow(

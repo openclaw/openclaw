@@ -121,11 +121,13 @@ export async function transferSkillResources(params: {
     params.assertRunCurrent?.();
     params.assertCurrent();
   };
+  const preparedSources = new Map<string, Skill>();
   const delivery = await prepareSkillResourceDelivery(
     params.snapshot,
     check,
     params.explicitSelections,
     params.workspaceDir,
+    (skill) => preparedSources.set(skill.name, skill),
   );
   const execute = async (operation: ResourceOperation) => {
     const cleanup = operation.op === "cleanup";
@@ -260,7 +262,8 @@ export async function transferSkillResources(params: {
         params.snapshot.discoverySkills?.find((candidate) => candidate.name === skill.name);
       const source =
         sourceSkill ??
-        params.snapshot.skills.find((candidate) => candidate.name === skill.name)?.source;
+        params.snapshot.skills.find((candidate) => candidate.name === skill.name)?.source ??
+        preparedSources.get(skill.name);
       const sourceFile = source?.filePath ?? skill.sourcePath;
       const sourceBase =
         sourceSkill?.baseDir ?? (sourceFile ? path.dirname(sourceFile) : undefined);

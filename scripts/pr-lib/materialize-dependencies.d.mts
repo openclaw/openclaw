@@ -1,5 +1,8 @@
 export type DependencyInputAudit = {
   auditSha256?: string;
+  manifestMetadata?: Readonly<
+    Record<string, { blob: string; field: "testCommands" | "staticAssets" }>
+  >;
   files: readonly string[];
   directories: readonly string[];
   validatorDirectories?: readonly string[];
@@ -12,4 +15,5 @@ export function assertDependencyInstallSpace(directory: string): void;
 export function projectDependencyInputs(
   rows: readonly string[],
   audit: DependencyInputAudit,
-): { inputs: string[]; presence: boolean[]; hasDist: boolean };
+  readBlob?: (oid: string, maxBuffer: number) => Buffer,
+): { inputs: string[]; audited: boolean; presence: boolean[]; hasDist: boolean };

@@ -321,6 +321,10 @@ export function createCliLiveSessionCapability(params: {
           ? sha256Hex(context.cliHistoryAdmission.accountFingerprint)
           : undefined,
       skillsFingerprint,
+      nativeSkillCommands: Array.from(
+        context.claudeSkillsPlugin.skillCommands ?? [],
+        ([command, skill]) => [command, skill.name, skill.filePath, skill.contentHash],
+      ),
       env: Object.keys(params.env)
         .toSorted()
         .filter((key) => key !== "OPENCLAW_MCP_CLI_CAPTURE_KEY")

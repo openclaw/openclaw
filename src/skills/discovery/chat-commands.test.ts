@@ -295,9 +295,10 @@ describe("skill commands", () => {
   it("keeps a named skill distinct from a numbered command with the same folded spelling", () => {
     const dashboard = makeCommand("dashboard_2", "dashboard");
     const numbered = makeCommand("dashboard_2_2", "dashboard-2");
+    const colliding = makeCommand("dashboard_2_3", "dashboard_2");
     for (const skillCommands of [
-      [dashboard, numbered],
-      [numbered, dashboard],
+      [dashboard, numbered, colliding],
+      [colliding, numbered, dashboard],
     ]) {
       expect(
         resolveSkillCommandInvocation({
@@ -312,6 +313,19 @@ describe("skill commands", () => {
           skillCommands,
         })?.command,
       ).toBe(dashboard);
+      expect(expand("use $dashboard_2", skillCommands).skills).toEqual([dashboard]);
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill dashboard__2",
+          skillCommands,
+        })?.command,
+      ).toBe(dashboard);
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill dashboard_2_3",
+          skillCommands,
+        })?.command,
+      ).toBe(colliding);
     }
   });
 

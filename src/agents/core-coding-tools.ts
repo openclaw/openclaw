@@ -145,7 +145,7 @@ function wrapWorkspaceSkillRead(
           access: async () => active.throwIfAborted(),
           readFile: async () => {
             active.throwIfAborted();
-            if (sourcePath === skill.filePath) {
+            if (sourcePath === skill.filePath && !isStandaloneSkill(skill)) {
               return Buffer.from(await reader.readInstructions(skill.filePath, { signal: active }));
             }
             const { prepareSkillBundle } = await import("../skills/library/bundle.js");

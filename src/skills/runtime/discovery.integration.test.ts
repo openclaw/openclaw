@@ -882,6 +882,7 @@ it.each(["agent", "claude"] as const)(
   "rediscovers a restored skills folder in a linked %s bundle before the safety rescan",
   async (bundleFormat) => {
     const open = new Map<string, (event: string, filename?: string) => void>();
+    const admissions: Promise<unknown>[] = [];
     vi.spyOn(directoryWatch, "watchDirectory").mockImplementation((dir, listener) => {
       const missing = fs.access(dir).then(
         () => false,
@@ -890,8 +891,10 @@ it.each(["agent", "claude"] as const)(
       return {
         close: () => open.delete(dir),
         on(_event, onError) {
-          void missing.then((unavailable) =>
-            unavailable ? onError(new Error(`ENOENT: ${dir}`), true) : open.set(dir, listener),
+          admissions.push(
+            missing.then((unavailable) =>
+              unavailable ? onError(new Error(`ENOENT: ${dir}`), true) : open.set(dir, listener),
+            ),
           );
         },
       };
@@ -920,10 +923,14 @@ it.each(["agent", "claude"] as const)(
         ],
       },
     };
-    const names = async () =>
-      (await prepareLocalSkillSources(request(), { plan })).entries.map(
-        (entry) => entry.skill.name,
-      );
+    const names = async () => {
+      const { entries } = await prepareLocalSkillSources(request(), { plan });
+      for (const admission of admissions) {
+        await admission;
+      }
+      admissions.length = 0;
+      return entries.map((entry) => entry.skill.name);
+    };
     const moveSkillRoot = async (from: string, to: string) => {
       await fs.rename(from, to);
       for (const [dir, notify] of open) {

@@ -157,6 +157,8 @@ export function createRequestBoundaryCompaction(params: {
    */
   projectedHistory?: boolean;
   shortenedHistory?: boolean;
+  /** No later turn reads this history, so a summary is worth its wait only when the request needs it. */
+  discardsHistory?: boolean;
   timeoutMs: number;
   authProfileId?: string;
   assertActive: () => void;
@@ -227,9 +229,16 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     }
     const requestOptions = { ...options, authProfileId: params.authProfileId };
-    const historyGuard = params.session.sessionManager.getHistoryGuardPressure(
-      resolveEmbeddedSessionContextLimits({ contextTokenBudget: params.contextTokenBudget }),
-    );
+    const historyLimits = resolveEmbeddedSessionContextLimits({
+      contextTokenBudget: params.contextTokenBudget,
+    });
+    const storedPressure = params.session.sessionManager.getHistoryGuardPressure(historyLimits);
+    const historyGuard = {
+      ...storedPressure,
+      shouldCompact:
+        storedPressure.shouldCompact &&
+        !params.session.sessionManager.isHistoryGuardFilledByUnreadImages(historyLimits),
+    };
     liveHistoryDropped ||= historyGuard.historyDropped;
     const assertActive = () => {
       requestOptions.signal?.throwIfAborted();
@@ -365,11 +374,8 @@ export function createRequestBoundaryCompaction(params: {
         ...(historyGuard.shouldCompact && !idle
           ? {
               reason: "history_guard" as const,
-              historyGuardLimits: params.session.sessionManager.getHistoryGuardLimits(
-                resolveEmbeddedSessionContextLimits({
-                  contextTokenBudget: params.contextTokenBudget,
-                }),
-              ),
+              historyGuardLimits:
+                params.session.sessionManager.getHistoryGuardLimits(historyLimits),
             }
           : {}),
         onError: (error) => {
@@ -680,6 +686,14 @@ export function createRequestBoundaryCompaction(params: {
       : transport.outputClamp
         ? (requiredReplyTokens(window, transport) ?? maxOutputTokens)
         : Math.max(maxOutputTokens, transportOutputTokens ?? 0);
+    if (
+      params.discardsHistory &&
+      !historyGuard.shouldCompact &&
+      retryInputTokens < outgoing.promptBudgetBeforeReserve &&
+      retryInputTokens + unmeasuredInput + summaryOutputTokens <= window
+    ) {
+      return undefined;
+    }
     const resolveSmallerSummaryReply = async (room: number): Promise<number | undefined> => {
       if (mutable || options?.thinkingBudgets) {
         return undefined;

@@ -257,23 +257,65 @@ describe("workspace service", () => {
     );
   });
 
-  it.each(["file", "symlink"])("authorizes explicit Skill instructions (%s)", async (kind) => {
-    const { directory: skillDir, file: actual } = await privateSkill(kind);
-    const output = captureOutput();
-    const reader = (await f.start()).skillResources!;
-    const selection = { name: "private-tool", path: path.join(skillDir, "public.txt") };
-    if (kind === "file") {
-      expect(await reader.resolveExplicitSkill(selection)).toMatchObject({
+  it.each(["file", "symlink", "flat"])(
+    "authorizes explicit Skill instructions (%s)",
+    async (kind) => {
+      const { directory: skillDir, file: actual } = await privateSkill(kind);
+      const output = captureOutput();
+      const reader = (await f.start()).skillResources!;
+      const selection = {
         name: "private-tool",
-      });
-    }
-    f.nodePolicy.denyPaths = [actual];
-    await expectDenied(
-      output,
-      () => reader.resolveExplicitSkill(selection),
-      kind === "file" ? /file grant/ : /resolved location/,
-    );
-  });
+        path: path.join(skillDir, kind === "flat" ? "SKILL.md" : "public.txt"),
+      };
+      if (kind !== "symlink") {
+        expect(await reader.resolveExplicitSkill(selection)).toMatchObject({
+          name: "private-tool",
+        });
+      }
+      if (kind === "flat") {
+        const flatPath = path.join(skillDir, "reviewer.md");
+        const flatContent = "---\nname: reviewer\ndescription: Review\n---\nFlat-only bytes.\n";
+        await fs.writeFile(flatPath, flatContent);
+        const originalReadPaths = f.nodePolicy.allowReadPaths;
+        f.nodePolicy.allowReadPaths = [flatPath];
+        try {
+          await expect(reader.readInstructions(flatPath, {})).resolves.toBe(flatContent);
+        } finally {
+          f.nodePolicy.allowReadPaths = originalReadPaths;
+        }
+        await expectDenied(
+          output,
+          () => reader.resolveExplicitSkill({ name: "reviewer", path: flatPath }),
+          "Standalone Skill instructions are not supported on nodes",
+        );
+        const directory = await reader.resolveExplicitSkill(selection);
+        assert(directory);
+        for (const filePath of [flatPath, actual]) {
+          const opened = vi.spyOn(fs, "open");
+          try {
+            await expectDenied(
+              output,
+              () =>
+                reader.readSkillFiles(
+                  { ...directory, filePath, resourceScope: "file" },
+                  { allowMissingRoot: false },
+                ),
+              "Standalone Skill instructions are not supported on nodes",
+            );
+            expect(opened).not.toHaveBeenCalled();
+          } finally {
+            opened.mockRestore();
+          }
+        }
+      }
+      f.nodePolicy.denyPaths = [actual];
+      await expectDenied(
+        output,
+        () => reader.resolveExplicitSkill(selection),
+        kind === "symlink" ? /resolved location/ : /file grant/,
+      );
+    },
+  );
 
   it("reads overlapping-root Skills and denies aliased private resources", async () => {
     f.local = path.dirname(f.remote);
@@ -295,6 +337,45 @@ describe("workspace service", () => {
     );
     const readFiles = () => reader.readSkillFiles(explicit!, { allowMissingRoot: false });
     expect((await readFiles())?.some((file) => file.path === "private.txt")).toBe(true);
+    const bodies = new Map([
+      ["first", "---\nname: first\ndescription: First directory\n---\nFirst directory bytes.\n"],
+      [
+        "second",
+        "---\nname: second\ndescription: Second directory\n---\nSecond directory bytes.\n",
+      ],
+    ]);
+    for (const [name, body] of bodies) {
+      await put(remote("agents", name, "SKILL.md"), body);
+    }
+    const flatPath = remote("agents/reviewer.md");
+    await put(flatPath, "---\nname: reviewer\ndescription: Flat\n---\nUnselected flat bytes.\n");
+    f.nodePolicy.denyPaths = [flatPath];
+    const request = skillRequest();
+    request.sourcePlan.roots = [
+      Object.assign({}, request.sourcePlan.roots[0], {
+        dir: local("agents"),
+        source: "openclaw-extra",
+        tier: "extra" as const,
+        markdown: true as const,
+      }),
+    ];
+    const beforeRequest = structuredClone(request);
+    for (const limit of [1, 3]) {
+      const discovered = await access.loadSkills!({
+        ...request,
+        limits: { ...request.limits, maxSkillsLoadedPerSource: limit },
+      });
+      expect(discovered.entries.map((entry) => entry.skill.name)).toEqual(
+        limit === 1 ? ["first"] : ["first", "second"],
+      );
+      for (const entry of discovered.entries) {
+        expect(entry.skill.resourceScope).toBeUndefined();
+        await expect(reader.readInstructions(entry.skill.filePath, {})).resolves.toBe(
+          bodies.get(entry.skill.name),
+        );
+      }
+    }
+    expect(request).toEqual(beforeRequest);
     f.nodePolicy.denyPaths = [privatePath];
     await expectDenied(output, readFiles, "denied by the node file read policy");
   });

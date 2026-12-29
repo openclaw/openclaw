@@ -208,6 +208,7 @@ export async function prepareSkillResourceDelivery(
   assertCurrent: () => void,
   inputExplicitSelections: readonly ExplicitSkillSelection[] = [],
   workspaceDir?: string,
+  onDeliveredSkill?: (skill: Skill) => void,
 ): Promise<SkillResourceDelivery | undefined> {
   if (!inputSnapshot) {
     return undefined;
@@ -280,15 +281,29 @@ export async function prepareSkillResourceDelivery(
         : path.posix;
     const skillDir = pathSyntax.dirname(selected.path);
     const selectedFileHost = resolveExplicitSkillSelectionFileHost(selected);
-    const gatewayOwned = snapshot.skills.some(
-      (entry) =>
-        entry.gatewayFilePath !== undefined &&
-        entry.source?.fileHost !== "workspace" &&
-        (entry.gatewayFilePath === selected.path ||
-          (selectedFileHost === undefined &&
-            canonicalizePath(entry.gatewayFilePath) === selected.path)),
-    );
-    let fileHost = selectedFileHost ?? (gatewayOwned ? "gateway" : undefined);
+    const catalogSources = snapshot.skills.flatMap((entry) => {
+      const sourcePath = entry.gatewayFilePath ?? entry.source?.filePath;
+      return sourcePath !== undefined &&
+        (entry.source === undefined ||
+          entry.source.fileHost === selectedFileHost ||
+          (entry.source.fileHost === "gateway" &&
+            selectedFileHost === undefined &&
+            entry.gatewayFilePath !== undefined)) &&
+        (selectedFileHost === "workspace"
+          ? entry.gatewayFilePath === undefined
+          : selectedFileHost !== "gateway" || entry.gatewayFilePath !== undefined)
+        ? [{ entry, sourcePath }]
+        : [];
+    });
+    const preparedCatalog = (
+      catalogSources.find((source) => source.sourcePath === selected.path) ??
+      (selectedFileHost !== "workspace"
+        ? catalogSources.find((source) => canonicalizePath(source.sourcePath) === selected.path)
+        : undefined)
+    )?.entry;
+    let fileHost =
+      selectedFileHost ??
+      (preparedCatalog ? (preparedCatalog.source?.fileHost ?? "gateway") : undefined);
     if (!fileHost) {
       const sourceWorkspace = snapshot.skillRoots?.agentWorkspaceDir ?? workspaceDir;
       const hasRemoteWorkspace = sourceWorkspace
@@ -296,22 +311,6 @@ export async function prepareSkillResourceDelivery(
         : false;
       fileHost = hasRemoteWorkspace ? "workspace" : "gateway";
     }
-    const catalogSources = snapshot.skills.flatMap((entry) => {
-      const sourcePath = entry.gatewayFilePath ?? entry.source?.filePath;
-      return sourcePath !== undefined &&
-        (entry.source?.fileHost === undefined || entry.source.fileHost === fileHost) &&
-        (fileHost === "gateway"
-          ? entry.gatewayFilePath !== undefined || selectedFileHost === undefined
-          : entry.gatewayFilePath === undefined)
-        ? [{ entry, sourcePath }]
-        : [];
-    });
-    const preparedCatalog = (
-      catalogSources.find((source) => source.sourcePath === selected.path) ??
-      (fileHost === "gateway"
-        ? catalogSources.find((source) => canonicalizePath(source.sourcePath) === selected.path)
-        : undefined)
-    )?.entry;
     const catalogCandidates = preparedCatalog
       ? [preparedCatalog]
       : snapshot.skills.filter(
@@ -322,15 +321,18 @@ export async function prepareSkillResourceDelivery(
                 (selectedFileHost === undefined && skill.gatewayFilePath === undefined)
               : skill.gatewayFilePath === undefined),
         );
+    const namingPath =
+      preparedCatalog?.source?.filePath ?? preparedCatalog?.gatewayFilePath ?? selected.path;
+    const fileName = pathSyntax.basename(namingPath);
+    const directoryMarker = CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some(
+      (marker) => marker === fileName,
+    );
     const readSelection = copyExplicitSkillSelectionFileHost(selected, {
       ...selected,
       name:
-        preparedCatalog?.name ??
-        (CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some(
-          (marker) => marker === pathSyntax.basename(selected.path),
-        )
-          ? pathSyntax.basename(skillDir).trim()
-          : selected.name),
+        preparedCatalog?.source?.resourceScope !== "file" && directoryMarker
+          ? pathSyntax.basename(pathSyntax.dirname(namingPath)).trim()
+          : pathSyntax.basename(fileName, pathSyntax.extname(fileName)),
     });
     let loaded: Skill | null = null;
     try {
@@ -362,7 +364,8 @@ export async function prepareSkillResourceDelivery(
         ? contextualizeSkillResourceError({ name: selected.name, baseDir: skillDir }, error)
         : error;
     }
-    loaded.resourceScope = admitted.source?.resourceScope;
+    loaded.resourceScope =
+      admitted.source === undefined && !directoryMarker ? "file" : admitted.source?.resourceScope;
     candidates.push(loaded);
   }
   const pins = [
@@ -503,7 +506,9 @@ export async function prepareSkillResourceDelivery(
           false) ||
         explicitlySelected,
       ...(skill.displayName ? { displayName: skill.displayName } : {}),
-      description: truncateUtf16WithEllipsis(skill.description, 1024),
+      description: isStandaloneSkill(skill)
+        ? truncateUtf16WithEllipsis(skill.description, 1024)
+        : skill.description,
       revision: bundle.revision,
       files: bundle.files.map(({ path: filePath, bytes, executable }) => {
         const text = isUtf8(bytes) && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
@@ -519,6 +524,7 @@ export async function prepareSkillResourceDelivery(
         return file;
       }),
     });
+    onDeliveredSkill?.(skill);
   }
   const delivery = {
     version: 1 as const,

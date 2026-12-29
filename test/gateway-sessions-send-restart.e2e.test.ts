@@ -1,4 +1,6 @@
+import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { readTranscriptExportSnapshotReadOnlySync } from "../src/config/sessions/session-accessor.sqlite-export-read.js";
@@ -185,6 +187,15 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
     };
     const connect = () => connectGatewayStatusClient(instance, 60_000);
     let client: Awaited<ReturnType<typeof connect>> | undefined;
+    const stopForRestart = async () => {
+      await client?.stopAndWait({ timeoutMs: 5_000 }).catch(() => {});
+      const child = instance.child;
+      assert(child);
+      const exited = once(child, "exit");
+      expect(child.kill("SIGTERM")).toBe(true);
+      await expect(exited).resolves.toEqual([0, null]);
+      await instance.stopGateway();
+    };
     const isNotice = (text: string) => text.includes("did not deliver a message this chat sent");
     const undeliveredNotices = async () => {
       const history = await client!.request<{ messages?: unknown[] }>("chat.history", {
@@ -238,11 +249,7 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
         ]);
       }
 
-      await client.stopAndWait({ timeoutMs: 5_000 }).catch(() => {});
-      const stopped = instance.child;
-      await instance.stopGateway();
-      expect(stopped?.exitCode).toBe(0);
-      expect(stopped?.signalCode).toBeNull();
+      await stopForRestart();
       const before = requests.length;
       holding = false;
       release.resolve();
@@ -272,8 +279,7 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
       expect(step).toBe(3);
       expect((await undeliveredNotices()).join("")).not.toContain(WAITING);
 
-      await client.stopAndWait({ timeoutMs: 5_000 }).catch(() => {});
-      await instance.stopGateway();
+      await stopForRestart();
       if (mode === "followup") {
         // A crash between the notice and the cancel leaves the notice written and the row queued.
         const database = openNodeSqliteDatabase(

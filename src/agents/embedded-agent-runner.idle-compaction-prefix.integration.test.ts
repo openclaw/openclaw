@@ -156,7 +156,7 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm", "code-mode", "re
           }
         };
         try {
-          warm.recovered = true;
+          warm.recoverAtMs = Infinity;
           warm.candidates = new Map();
           warm.notedSkips = new Map();
           warm.providerBackoffUntil = new Map();

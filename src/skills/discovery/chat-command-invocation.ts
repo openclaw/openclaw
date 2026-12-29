@@ -55,19 +55,15 @@ function findSkillCommand(
     return undefined;
   }
   const literal = normalizeLowercaseStringOrEmpty(rawName);
-  const exact = skillCommands.find(
-    (entry) =>
-      normalizeLowercaseStringOrEmpty(entry.name) === literal ||
-      normalizeLowercaseStringOrEmpty(entry.skillName) === literal,
-  );
+  const exact =
+    skillCommands.find((entry) => normalizeLowercaseStringOrEmpty(entry.name) === literal) ??
+    skillCommands.find((entry) => normalizeLowercaseStringOrEmpty(entry.skillName) === literal);
   if (exact) {
     return exact;
   }
-  const folded = skillCommands.find(
-    (entry) =>
-      normalizeSkillCommandLookup(entry.name) === normalized ||
-      normalizeSkillCommandLookup(entry.skillName) === normalized,
-  );
+  const folded =
+    skillCommands.find((entry) => normalizeSkillCommandLookup(entry.name) === normalized) ??
+    skillCommands.find((entry) => normalizeSkillCommandLookup(entry.skillName) === normalized);
   if (folded) {
     return folded;
   }

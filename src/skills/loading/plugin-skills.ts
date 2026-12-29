@@ -351,7 +351,6 @@ function resolveConfiguredPluginSkillRecords(
 function resolvePluginSkillRecords(
   record: PluginSkillManifest,
   config?: OpenClawConfig,
-  requestedName?: string,
   metadataSnapshot?: PluginSkillMetadata,
 ) {
   const records = new Map<string, ReturnType<typeof loadSkillRootRecords>[number]>();
@@ -392,13 +391,6 @@ function resolvePluginSkillRecords(
       }
       directoryNames.add(skill.name);
     }
-  }
-  if (requestedName !== undefined) {
-    if (!flatNames.has(requestedName)) {
-      return candidates;
-    }
-    flatNames.clear();
-    flatNames.add(requestedName);
   }
   if (!flatNames.size) {
     return candidates;
@@ -468,7 +460,7 @@ export function resolvePluginSkillDetails(
 ): Array<{ name: string; description?: string }> {
   return [
     ...new Map(
-      resolvePluginSkillRecords(record, config, undefined, metadataSnapshot).map(({ skill }) => [
+      resolvePluginSkillRecords(record, config, metadataSnapshot).map(({ skill }) => [
         skill.name,
         {
           name: skill.name,
@@ -495,7 +487,6 @@ export async function readPluginSkill(
   const matches = resolvePluginSkillRecords(
     record,
     selection?.config,
-    name,
     selection?.metadataSnapshot,
   ).filter(({ skill }) => skill.name === name);
   if (matches.length !== 1) {

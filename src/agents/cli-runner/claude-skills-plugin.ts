@@ -30,10 +30,10 @@ function sanitizeSkillDirName(name: string, used: Set<string>): string {
       .slice(0, 80) || "skill";
   const safeBase = base.startsWith(".") ? `skill-${base.replace(/^\.+/, "") || "skill"}` : base;
   let candidate = safeBase;
-  for (let index = 2; used.has(candidate); index += 1) {
+  for (let index = 2; used.has(candidate.toLowerCase()); index += 1) {
     candidate = `${safeBase}-${index}`;
   }
-  used.add(candidate);
+  used.add(candidate.toLowerCase());
   return candidate;
 }
 
@@ -104,7 +104,7 @@ async function deliverPluginSkill(params: {
       })
     ).buffer;
   }
-  await fs.mkdir(targetDir, { recursive: true, mode: 0o700 });
+  await fs.mkdir(targetDir, { mode: 0o700 });
   await fs.writeFile(path.join(targetDir, SKILL_FILE_NAME), instructions, {
     encoding: "utf-8",
     mode: 0o600,

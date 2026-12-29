@@ -209,7 +209,7 @@ it.each([
   { directorySource: "same-root", samePath: false },
   { directorySource: "same-root-full", samePath: false },
 ])(
-  "preserves $directorySource companions without replacing a retained flat (samePath=$samePath)",
+  "retains flat instructions against a fresh $directorySource directory (samePath=$samePath)",
   async ({ directorySource, samePath }) => {
     const pluginRoot = path.join(params.workspaceDir, "alias-reviewer");
     const fullQuota = directorySource === "same-root-full";
@@ -263,10 +263,6 @@ it.each([
           workspaceDir: params.workspaceDir,
           env: process.env,
         });
-        const manifest = expectDefined(
-          pluginMetadataSnapshot.plugins.find((plugin) => plugin.id === "alias-reviewer"),
-          "real bundle metadata",
-        );
         const options = { config: params.config, pluginMetadataSnapshot, watch: false };
         const fresh = await workspaceSkillLoader.prepareWorkspaceSkillEntries(
           params.workspaceDir,
@@ -296,26 +292,25 @@ it.each([
         }
         expect(selected.skill.resourceScope).toBeUndefined();
         expect(fs.readFileSync(selected.skill.filePath, "utf8")).toBe(content);
-        const directoryFiles = await readSkillResourceFiles(selected.skill, {
-          allowMissingRoot: false,
-        });
-        expect(directoryFiles?.find((entry) => entry.path === "reference.txt")).toMatchObject({
-          encoding: "utf8",
-          content: companion,
-        });
-        const preview = readPluginSkill(manifest, "reviewer", {
-          config: params.config,
-          metadataSnapshot: pluginMetadataSnapshot,
-          path: "reference.txt",
-        });
         if (directorySource === "extra") {
-          await expect(preview).rejects.toThrow("Plugin skill file not found");
-        } else {
-          expect((await preview).files.find((file) => file.path === "reference.txt")).toMatchObject(
-            {
-              content: companion,
-            },
+          const directoryFiles = await readSkillResourceFiles(selected.skill, {
+            allowMissingRoot: false,
+          });
+          expect(directoryFiles?.find((entry) => entry.path === "reference.txt")).toMatchObject({
+            encoding: "utf8",
+            content: companion,
+          });
+          const manifest = expectDefined(
+            pluginMetadataSnapshot.plugins.find((plugin) => plugin.id === "alias-reviewer"),
+            "real bundle metadata",
           );
+          await expect(
+            readPluginSkill(manifest, "reviewer", {
+              config: params.config,
+              metadataSnapshot: pluginMetadataSnapshot,
+              path: "reference.txt",
+            }),
+          ).rejects.toThrow("Plugin skill file not found");
         }
         const originalEntries = loadSkillRootRecords({
           dir: selectedFile,

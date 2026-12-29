@@ -5,6 +5,7 @@ import {
   resolvePromptCachePrewarmRefusal,
 } from "@openclaw/ai/transports";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
+import { raceWithTimeout } from "@openclaw/retry";
 import type { CompactionSettings } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import { compactionSummaryMaxTokens } from "../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
@@ -19,8 +20,6 @@ import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import { readPromptCacheRecoveryKeysInWorker } from "../config/sessions/session-prompt-cache-recovery.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
-import { transcriptEventContextEligibility } from "../config/sessions/session-transcript-projection-append.js";
-import { isSessionTranscriptReplayMetadataType } from "../config/sessions/session-transcript-replay.types.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
@@ -37,12 +36,15 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
-import type { AssistantHistoryMessage } from "../llm/types.js";
+import type { AssistantHistoryMessage, HistoryUsage } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { getMemoryProviderRuntime } from "../plugins/memory-state.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
-import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import {
+  isGatewayRestartDraining,
+  runWithGatewayIndependentRootWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import {
   isCompletionReportInputProvenance,
   isHostGeneratedInputProvenance,
@@ -54,7 +56,6 @@ import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
-import { InactiveAdmittedRunError } from "./admitted-run-context.js";
 import { buildCoreCompactionInstructions } from "./agent-hooks/compaction-instructions.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-settings.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
@@ -84,9 +85,12 @@ import { resolveFastModeState } from "./fast-mode.js";
 import { nextRequestView, resolveHandoffMaxBytes } from "./harness/context-handoff.js";
 import { AgentHarnessModelRequestPolicyError } from "./harness/errors.js";
 import {
+  canStartKeptHistory,
+  coversCompactionTrigger,
   IDLE_COMPACTION_MIN_PROMPT_TOKENS,
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
+  readsForeignIdleSummary,
   resolveCompactionTrigger,
   resolveEarlySummaryLead,
 } from "./prompt-cache-idle-compaction.js";
@@ -142,6 +146,7 @@ const MAX_SERIES_MS = 12 * 60 * 60_000;
 const MAX_PINGS = 24;
 const UNPRICED_PINGS = 3;
 const PROVIDER_BACKOFF_MS = 15 * 60_000;
+const RECOVERY_RETRY_MS = 10_000;
 const EGRESS_MARGIN_MS = 10_000;
 const PING_TIMEOUT_MS = 60_000;
 const PREWARM_PROMPT = ".";
@@ -163,8 +168,20 @@ const NOTED_SKIPS = new Set([
   "not interactive",
 ]);
 const MAX_NOTED_SKIPS = 256;
+const STOPPED_SUMMARY_SETTLE_MS = 5_000;
 
 type Route = { provider: string; model: string };
+
+type CompactingRequest = {
+  route: Route;
+  /** The profile that must pay for the summary. Only the chat's own profile has a warm cache. */
+  authProfileId: string | undefined;
+  /** Receives the usage of each reply to a summary request that this compaction started. */
+  onUsage: (usage: HistoryUsage) => void;
+};
+
+const sameRoute = (left: Route, right: Route) =>
+  left.provider === right.provider && left.model === right.model;
 
 type Series = {
   anchorEntryId: string;
@@ -211,20 +228,35 @@ export function resolvePromptCacheKeepWarmMaxPings(
 }
 
 async function recoverCandidates(cfg: OpenClawConfig, now: number): Promise<void> {
-  const targets = await resolveAllAgentSessionStoreTargetsAsync(cfg);
+  if (now >= state.recoverUntilMs) {
+    return;
+  }
+  const errors: unknown[] = [];
+  const unread = state.unreadStores;
+  const targets = unread.size ? [...unread] : await resolveAllAgentSessionStoreTargetsAsync(cfg);
   for (const target of targets) {
-    const keys = await readPromptCacheRecoveryKeysInWorker(target, now - MAX_WARM_TTL_MS);
-    for (const sessionKey of keys) {
-      const key = candidateKey(target.agentId, sessionKey);
-      if (!state.candidates.has(key)) {
-        state.candidates.set(key, {
-          agentId: target.agentId,
-          sessionKey,
-          storePath: target.storePath,
-          dueAtMs: now,
-        });
+    try {
+      const since = state.recoverUntilMs - 2 * MAX_WARM_TTL_MS;
+      const keys = await readPromptCacheRecoveryKeysInWorker(target, since);
+      for (const sessionKey of keys) {
+        const key = candidateKey(target.agentId, sessionKey);
+        if (!state.candidates.has(key)) {
+          state.candidates.set(key, {
+            agentId: target.agentId,
+            sessionKey,
+            storePath: target.storePath,
+            dueAtMs: now,
+          });
+        }
       }
+      unread.delete(target);
+    } catch (error) {
+      errors.push(error);
+      unread.add(target);
     }
+  }
+  if (errors.length > 0) {
+    throw new Error(errors.map(formatErrorMessage).join("; "));
   }
 }
 
@@ -740,12 +772,10 @@ function guardWarmRequest(
   kind: "keep-warm" | "idle summary",
   onRequest?: () => void,
 ) {
-  let entered = false;
   let started = false;
   let expired = false;
   return {
     onExecutionPhase: ({ phase, firstModelCallStarted }: EmbeddedAgentExecutionPhaseInfo) => {
-      entered ||= phase === "runner_entered";
       if (phase === "model_call_started" || firstModelCallStarted === true) {
         started = true;
         onRequest?.();
@@ -770,11 +800,8 @@ function guardWarmRequest(
       }
     },
     failure(outcome: Extract<SlotOutcome, { ok: false }>) {
-      // A provider can return the same text. Require the local admission error
-      // and positive evidence that the runner entered before the first call.
-      const retired = entered && !started && outcome.error instanceof InactiveAdmittedRunError;
       const sent = started && !(outcome.error instanceof AgentHarnessModelRequestPolicyError);
-      return { ...outcome, cancelled: outcome.cancelled || expired || retired, sent };
+      return { ...outcome, cancelled: outcome.cancelled || expired, sent };
     },
   };
 }
@@ -820,6 +847,8 @@ async function summarizeIdleSession(params: {
   owner?: string;
   /** Runs when an attempt is queued, and again once its model call starts. */
   onAttempt?: (sent: boolean) => void;
+  onProgress?: () => void;
+  onUsage?: (usage: HistoryUsage) => void;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const manager = await SessionManager.openModelContextAsync(source, {
@@ -920,6 +949,7 @@ async function summarizeIdleSession(params: {
       const stall = new AbortController();
       let stallTimer: NodeJS.Timeout | undefined;
       const noteProgress = () => {
+        params.onProgress?.();
         deadlineAt ??= compactionDeadlineAt(stallMs);
         clearTimeout(stallTimer);
         stallTimer = setTimeout(
@@ -951,6 +981,7 @@ async function summarizeIdleSession(params: {
           assertCallerCurrent: guard.assertCallerCurrent,
           onExecutionPhase: guard.onExecutionPhase,
           onModelProgress: noteProgress,
+          onReplyUsage: params.onUsage,
         },
         async (settled) => settled,
       ).finally(() => clearTimeout(stallTimer));
@@ -988,24 +1019,13 @@ async function summarizeIdleSession(params: {
     return { ok: false, error: "no summary request was sent", cancelled: true };
   }
   const cut = pathEntries.findIndex((entry) => entry.id === result?.firstKeptEntryId);
-  const firstKept =
-    cut < 0
-      ? undefined
-      : pathEntries
-          .slice(cut)
-          .find(
-            (entry) =>
-              transcriptEventContextEligibility(entry) === 1 &&
-              (entry.type !== "custom" ||
-                !isSessionTranscriptReplayMetadataType(entry.type, entry.customType)),
-          );
+  const firstKept = cut < 0 ? undefined : pathEntries.slice(cut).find(canStartKeptHistory);
   return {
     ok: true,
     usage,
     ...(result
       ? {
           summary: {
-            // Ordinary history reads omit metadata and excluded entries, so a summary must not start there.
             result: firstKept ? { ...result, firstKeptEntryId: firstKept.id } : result,
             endedAt,
             expiresAt,
@@ -1303,6 +1323,7 @@ async function processCandidate(
         expiresAt,
         signal: writing ? AbortSignal.any([signal, writing.signal]) : signal,
         onAttempt: (sent) => writing?.onAttempt(sent ? source.entryId : undefined),
+        onProgress: writing?.onProgress,
       })
     : await ping();
   if (
@@ -1316,6 +1337,9 @@ async function processCandidate(
     outcome = await ping();
   }
   if (!outcome.ok) {
+    if (signal.aborted || isGatewayRestartDraining()) {
+      return candidate.dueAtMs;
+    }
     // Refused before sending (the request's own thinking or output settings): no provider was
     // contacted, so other sessions on the provider keep their prewarms.
     if (isPromptCachePrewarmRefusal(outcome.error)) {
@@ -1323,17 +1347,14 @@ async function processCandidate(
       return undefined;
     }
     if (!outcome.cancelled) {
-      if (outcome.stalled) {
-        state.earlyPausedUntil.set(earlyPauseKey(session), Date.now() + PROVIDER_BACKOFF_MS);
-      } else {
-        state.providerBackoffUntil.set(series.route.provider, Date.now() + PROVIDER_BACKOFF_MS);
-      }
+      pauseAfterFailure(outcome, session, series.route.provider);
       log.warn(
         `Prompt cache keep-warm failed for ${candidate.sessionKey}: ${formatErrorMessage(outcome.error)}`,
       );
     }
     return undefined;
   }
+  candidate.dueAtMs = Infinity;
   notedSkips.delete(noted);
   const { usage } = outcome;
   const read = usage?.cacheRead ?? 0;
@@ -1408,7 +1429,7 @@ async function processCandidate(
     !readWarmPrefix(usage, series.promptTokens) ||
     (!summarize && exceedsPingOutput(usage)) ||
     current !== candidate ||
-    signal.aborted
+    (summarize && signal.aborted)
   ) {
     return undefined;
   }
@@ -1465,6 +1486,22 @@ async function recordCacheTouch(
 const earlyPauseKey = (session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>) =>
   `${session.key}\0${session.entry.lifecycleRevision ?? ""}`;
 
+function pauseAfterFailure(
+  outcome: Extract<SlotOutcome, { ok: false }>,
+  session: Parameters<typeof earlyPauseKey>[0],
+  provider: string,
+) {
+  const retryAt = Date.now() + PROVIDER_BACKOFF_MS;
+  if (
+    outcome.stalled ||
+    (outcome.sent && isLikelyContextOverflowError(formatErrorMessage(outcome.error)))
+  ) {
+    state.earlyPausedUntil.set(earlyPauseKey(session), retryAt);
+  } else if (outcome.sent) {
+    state.providerBackoffUntil.set(provider, retryAt);
+  }
+}
+
 function trackIdleSummary(key: string) {
   const { promise: done, resolve } = Promise.withResolvers<void>();
   const cancelled = new AbortController();
@@ -1482,6 +1519,11 @@ function trackIdleSummary(key: string) {
         trackSummaryRequest(summary.early, throughEntryId);
       }
     },
+    onProgress: () => {
+      if (summary.early) {
+        summary.early.progressedAt = Date.now();
+      }
+    },
     [Symbol.dispose]: () => {
       state.idleSummaries.delete(key);
       resolve();
@@ -1495,6 +1537,8 @@ async function writeEarlySummary(
   session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>,
   signal: AbortSignal,
   onAttempt: (throughEntryId: string, sent: boolean) => void,
+  onProgress: () => void,
+  onUsage?: (usage: HistoryUsage) => void,
 ): Promise<boolean> {
   const { key, entry, target } = session;
   const held = restoreCandidateSummary(cfg, candidate, session);
@@ -1546,18 +1590,12 @@ async function writeEarlySummary(
     signal,
     owner: EARLY_SUMMARY_OWNER,
     onAttempt: (sent) => onAttempt(source.entryId, sent),
+    onProgress,
+    onUsage,
   });
   if (!outcome.ok) {
     if (!outcome.cancelled) {
-      const retryAt = Date.now() + PROVIDER_BACKOFF_MS;
-      if (
-        outcome.stalled ||
-        (outcome.sent && isLikelyContextOverflowError(formatErrorMessage(outcome.error)))
-      ) {
-        state.earlyPausedUntil.set(earlyPauseKey(session), retryAt);
-      } else if (outcome.sent) {
-        state.providerBackoffUntil.set(series.route.provider, retryAt);
-      }
+      pauseAfterFailure(outcome, session, series.route.provider);
       log.warn(
         `Early compaction summary failed for ${redactIdentifier(candidate.sessionKey)}: ${formatErrorMessage(outcome.error)}`,
       );
@@ -1610,7 +1648,8 @@ async function writeEarlySummary(
     if (readWarmPrefix(outcome.usage, series.promptTokens)) {
       await recordCacheTouch(candidate, series, idle.expiresAt - series.ttlMs, series.pings);
     } else {
-      state.candidates.delete(key);
+      const forgetAtMs = Date.now() + MAX_WARM_TTL_MS;
+      state.candidates.set(key, { ...candidate, dueAtMs: Infinity, forgetAtMs });
     }
   }
   return true;
@@ -1624,6 +1663,8 @@ async function writeEarlySummary(
 export async function startEarlySummary(
   candidate: Omit<Candidate, "dueAtMs">,
   signal: AbortSignal,
+  /** The compaction that is about to run, which wants a summary at any fill level. */
+  compacting?: CompactingRequest,
 ): Promise<number | undefined> {
   const cfg = getRuntimeConfig();
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
@@ -1649,8 +1690,10 @@ export async function startEarlySummary(
     contextWindow,
   );
   if (
+    !compacting &&
     promptTokens <
-    resolveCompactionTrigger(contextWindow, reserveTokens) - resolveEarlySummaryLead(contextWindow)
+      resolveCompactionTrigger(contextWindow, reserveTokens) -
+        resolveEarlySummaryLead(contextWindow)
   ) {
     return undefined;
   }
@@ -1659,7 +1702,11 @@ export async function startEarlySummary(
     agentId: candidate.agentId,
     entry: session.entry,
   });
-  if (!model) {
+  if (
+    !model ||
+    (compacting &&
+      (!sameRoute(model, compacting.route) || model.authProfileId !== compacting.authProfileId))
+  ) {
     return undefined;
   }
   if (
@@ -1685,10 +1732,20 @@ export async function startEarlySummary(
           : await readCandidateSession(source, work);
       }
       return latest
-        ? await writeEarlySummary(cfg, source, latest, work, (entryId, sent) => {
-            throughEntryId = entryId;
-            trackSummaryRequest(early, sent ? entryId : undefined);
-          })
+        ? await writeEarlySummary(
+            cfg,
+            source,
+            latest,
+            work,
+            (entryId, sent) => {
+              throughEntryId = entryId;
+              trackSummaryRequest(early, sent ? entryId : undefined);
+            },
+            () => {
+              early.progressedAt = Date.now();
+            },
+            compacting?.onUsage,
+          )
         : false;
     },
     "early-compaction-summary",
@@ -1742,6 +1799,101 @@ export async function startEarlySummary(
   return (await done) && !isIdleSummaryDisabled(getRuntimeConfig()) ? compactionCount : undefined;
 }
 
+/**
+ * A summary that a compaction of this chat can commit without sending its history again: one that
+ * is held, one being written, or with `write` a new one read from the prompt cache.
+ */
+export async function takeCompactionSummary(params: {
+  candidate: Omit<Candidate, "dueAtMs">;
+  route: Route;
+  write?: Omit<CompactingRequest, "route">;
+  signal: AbortSignal;
+  /** The caller gives up after this long without `onProgress`. */
+  timeoutMs: number;
+  onProgress: () => void;
+}): Promise<PromptCacheIdleCompaction | undefined> {
+  const { route, signal } = params;
+  const cfg = getRuntimeConfig();
+  const candidate = { ...params.candidate, dueAtMs: 0 };
+  const key = candidateKey(candidate.agentId, candidate.sessionKey);
+  if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
+    return undefined;
+  }
+  const readHeld = async () => {
+    const session = await readCandidateSession(candidate, signal);
+    const idle = session && restoreCandidateSummary(cfg, candidate, session);
+    if (
+      !idle ||
+      idle.applicationAttempted ||
+      !sameRoute(idle.route, route) ||
+      !coversCompactionTrigger(idle, resolveFreshSessionTotalTokens(session.entry) ?? 0)
+    ) {
+      return undefined;
+    }
+    const manager = await SessionManager.openModelContextAsync(session.target, {
+      signal,
+      limits: TRANSCRIPT_LIMITS,
+    });
+    return (await readsForeignIdleSummary(idle, manager, signal, session.target))
+      ? idle
+      : undefined;
+  };
+  const held = await readHeld();
+  if (held) {
+    return held;
+  }
+  const early = state.early.get(key);
+  if (early && !sameRoute(early.route, route)) {
+    early.cancel();
+    return undefined;
+  }
+  if (!early && !params.write) {
+    return undefined;
+  }
+  // The caller's own timeout keeps running, so the wait ends in time for an ordinary compaction:
+  // at the first check when the summary is still queued behind another chat's, and after half the
+  // timeout without progress from the provider.
+  const stop = new AbortController();
+  const waiting = AbortSignal.any([signal, stop.signal]);
+  let progressedAt = 0;
+  let quietSince = Date.now();
+  const watch = setInterval(
+    () => {
+      const running = state.early.get(key);
+      if (running && (running.progressedAt ?? 0) > progressedAt) {
+        progressedAt = running.progressedAt!;
+        quietSince = Date.now();
+        params.onProgress();
+      } else if ((running && !running.sent) || Date.now() - quietSince >= params.timeoutMs / 2) {
+        running?.cancel();
+        stop.abort();
+      }
+    },
+    Math.min(EARLY_SUMMARY_RECHECK_MS, params.timeoutMs / 3),
+  );
+  const started = early
+    ? undefined
+    : startEarlySummary(params.candidate, waiting, params.write && { route, ...params.write });
+  try {
+    await racePromiseWithAbortSignal<unknown>(early?.done ?? started!, waiting);
+  } catch (error) {
+    if (signal.aborted || !stop.signal.aborted) {
+      throw error;
+    }
+  } finally {
+    clearInterval(watch);
+    // A stopped request is still billed, and reports its usage as it settles.
+    if (started) {
+      await raceWithTimeout(
+        started.catch(() => undefined),
+        STOPPED_SUMMARY_SETTLE_MS,
+        () => undefined,
+      );
+    }
+  }
+  return await readHeld();
+}
+
 export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<number> {
   const cfg = getRuntimeConfig();
   if (cfg.agents?.defaults?.promptCacheKeepWarm === false) {
@@ -1751,24 +1903,20 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
   if (isMemoryPressureHigh()) {
     return Date.now() + 60_000;
   }
-  if (!state.recovered) {
-    state.recovered = true;
-    await runWithGatewayIndependentRootWorkAdmission(
-      () => recoverCandidates(cfg, Date.now()),
-      "prompt-cache-keep-warm",
-      signal,
-    ).catch((error: unknown) => {
-      log.warn(`Prompt cache keep-warm recovery failed: ${formatErrorMessage(error)}`);
-    });
-  }
+  const first = state.recoverAtMs === 0;
   for (const [key, candidate] of state.candidates) {
-    if (signal.aborted) {
-      break;
+    if (signal.aborted || isGatewayRestartDraining()) {
+      return Date.now() + RECOVERY_RETRY_MS;
+    }
+    if (Date.now() >= (candidate.forgetAtMs ?? Infinity)) {
+      state.candidates.delete(key);
+      continue;
     }
     if (candidate.dueAtMs > Date.now()) {
       continue;
     }
     let next: number | undefined;
+    let retryAtMs = Infinity;
     try {
       next = await runWithGatewayIndependentRootWorkAdmission(
         () => processCandidate(cfg, candidate, signal),
@@ -1776,20 +1924,42 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
         signal,
       );
     } catch (error) {
-      if (!signal.aborted) {
-        log.debug(
-          `Prompt cache keep-warm skipped ${candidate.sessionKey}: ${formatErrorMessage(error)}`,
-        );
+      if (signal.aborted || isGatewayRestartDraining()) {
+        return Date.now() + RECOVERY_RETRY_MS;
+      }
+      log.debug(
+        `Prompt cache keep-warm skipped ${candidate.sessionKey}: ${formatErrorMessage(error)}`,
+      );
+      if (candidate.dueAtMs !== Infinity) {
+        retryAtMs = Date.now() + RECOVERY_RETRY_MS;
       }
     }
     if (state.candidates.get(key) !== candidate) {
       continue;
     }
-    if (next === undefined) {
-      state.candidates.delete(key);
-    } else {
-      candidate.dueAtMs = next;
+    candidate.forgetAtMs =
+      next === undefined ? (candidate.forgetAtMs ?? Date.now() + MAX_WARM_TTL_MS) : undefined;
+    candidate.dueAtMs = next ?? retryAtMs;
+  }
+  if (state.recoverAtMs <= Date.now()) {
+    if (state.recoverAtMs === 0) {
+      state.recoverUntilMs = Date.now() + MAX_WARM_TTL_MS;
+      state.unreadStores.clear();
+    }
+    state.recoverAtMs = await runWithGatewayIndependentRootWorkAdmission(
+      () => recoverCandidates(cfg, Date.now()),
+      "prompt-cache-keep-warm",
+      signal,
+    ).then(
+      () => Infinity,
+      (error: unknown) => {
+        log[first ? "warn" : "debug"](`Keep-warm recovery failed: ${formatErrorMessage(error)}`);
+        return Date.now() + RECOVERY_RETRY_MS;
+      },
+    );
+    if (first) {
+      return runPromptCacheKeepWarm(signal);
     }
   }
-  return nextDueAtMs();
+  return Math.min(nextDueAtMs(), state.recoverAtMs);
 }

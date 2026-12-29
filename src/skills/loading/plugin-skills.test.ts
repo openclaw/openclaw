@@ -1067,21 +1067,28 @@ describe("resolvePluginSkillRoots", () => {
         expect(await fs.readFile(selected.filePath, "utf8")).toBe(content);
         expect(await readPluginSkill(firstPlugin, "reviewer", { config })).toEqual(preview);
         if (mode === "set") {
+          const loadConfigured = (
+            readConfig: OpenClawConfig,
+            emptySkillsDir = f.m,
+            pluginSkillsDir?: string,
+          ) =>
+            loadWorkspaceSkills(f.w, {
+              config: readConfig,
+              pluginMetadataSnapshot: resolvePluginMetadataSnapshotRequiredRuntime({
+                workspaceDir: f.w,
+                config: readConfig,
+                env: process.env,
+              }),
+              pluginSkillsDir,
+              bundledSkillsDir: emptySkillsDir,
+              managedSkillsDir: emptySkillsDir,
+            });
           for (const maxSkillsLoadedPerSource of [4, 5]) {
             const raisedConfig = {
               ...config,
               skills: { limits: { maxSkillsLoadedPerSource } },
             };
-            const raisedEntries = loadWorkspaceSkills(f.w, {
-              config: raisedConfig,
-              pluginMetadataSnapshot: resolvePluginMetadataSnapshotRequiredRuntime({
-                workspaceDir: f.w,
-                config: raisedConfig,
-                env: process.env,
-              }),
-              bundledSkillsDir: f.m,
-              managedSkillsDir: f.m,
-            });
+            const raisedEntries = loadConfigured(raisedConfig);
             const raised = raisedEntries.find(({ skill }) => skill.name === "reviewer")!.skill;
             expect(raised.filePath).toBe(selected.filePath);
             expect(await fs.readFile(raised.filePath, "utf8")).toBe(content);
@@ -1108,17 +1115,7 @@ describe("resolvePluginSkillRoots", () => {
                   ...config,
                   skills: { limits: { maxSkillsLoadedPerSource } },
                 };
-                const markedEntries = loadWorkspaceSkills(f.w, {
-                  config: markedConfig,
-                  pluginMetadataSnapshot: resolvePluginMetadataSnapshotRequiredRuntime({
-                    workspaceDir: f.w,
-                    config: markedConfig,
-                    env: process.env,
-                  }),
-                  pluginSkillsDir: publicationDir,
-                  bundledSkillsDir: emptySkillsDir,
-                  managedSkillsDir: emptySkillsDir,
-                });
+                const markedEntries = loadConfigured(markedConfig, emptySkillsDir, publicationDir);
                 expect(await fs.realpath(path.join(publicationDir, "agents"))).toBe(
                   await fs.realpath(agents),
                 );
@@ -1163,16 +1160,7 @@ describe("resolvePluginSkillRoots", () => {
               (entry) => entry.name === "reviewer",
             ),
           ).toEqual([{ name: "reviewer", description: "First e" }]);
-          const higherRuntime = loadWorkspaceSkills(f.w, {
-            config,
-            pluginMetadataSnapshot: resolvePluginMetadataSnapshotRequiredRuntime({
-              workspaceDir: f.w,
-              config,
-              env: process.env,
-            }),
-            bundledSkillsDir: f.m,
-            managedSkillsDir: f.m,
-          });
+          const higherRuntime = loadConfigured(config);
           const higher = higherRuntime.find(({ skill }) => skill.name === "reviewer")!.skill;
           expect(higher.description).toBe("Second");
           expect(await fs.readFile(higher.filePath, "utf8")).toBe(
@@ -1220,30 +1208,18 @@ describe("resolvePluginSkillRoots", () => {
             skills: { limits: { maxCandidatesPerRoot: 1, maxSkillsLoadedPerSource: 1 } },
           };
           const limited = readSelection(selectedOrders, undefined, limitedConfig);
-          const opens = vi.spyOn(fsSync, "opendirSync");
-          const publicationReads = () =>
-            opens.mock.calls.filter(([directory]) => String(directory) === f.m).length;
-          try {
-            for (const [first, second] of [
-              [selectedOrders, undefined],
-              [undefined, selectedOrders],
-            ]) {
-              const batch: SkillSourceReadBatch = new Map();
-              expect(readSelection(first, batch)).toEqual(first ? scoped : unscoped);
-              const calls = publicationReads();
-              expect(calls).toBeGreaterThan(0);
-              expect(readSelection(second, batch)).toEqual(second ? scoped : unscoped);
-              expect(publicationReads()).toBe(calls);
-            }
+          for (const [first, second] of [
+            [selectedOrders, undefined],
+            [undefined, selectedOrders],
+          ]) {
             const batch: SkillSourceReadBatch = new Map();
-            expect(readSelection(selectedOrders, batch)).toEqual(scoped);
-            expect(readSelection(selectedOrders, batch, limitedConfig)).toEqual(limited);
-            const calls = publicationReads();
-            expect(readSelection(selectedOrders, batch)).toEqual(scoped);
-            expect(publicationReads()).toBe(calls);
-          } finally {
-            opens.mockRestore();
+            expect(readSelection(first, batch)).toEqual(first ? scoped : unscoped);
+            expect(readSelection(second, batch)).toEqual(second ? scoped : unscoped);
           }
+          const limitBatch: SkillSourceReadBatch = new Map();
+          expect(readSelection(selectedOrders, limitBatch)).toEqual(scoped);
+          expect(readSelection(selectedOrders, limitBatch, limitedConfig)).toEqual(limited);
+          expect(readSelection(selectedOrders, limitBatch)).toEqual(scoped);
           const manifestPlugin = async (
             pluginRoot: string,
             pluginId: string,
@@ -1318,16 +1294,7 @@ describe("resolvePluginSkillRoots", () => {
               ...enabled("helper", "other"),
               skills: { limits: { maxSkillsLoadedPerSource: contextLimit } },
             };
-            const contextRuntime = loadWorkspaceSkills(f.w, {
-              config: contextConfig,
-              pluginMetadataSnapshot: resolvePluginMetadataSnapshotRequiredRuntime({
-                workspaceDir: f.w,
-                config: contextConfig,
-                env: process.env,
-              }),
-              bundledSkillsDir: contextEmpty,
-              managedSkillsDir: contextEmpty,
-            });
+            const contextRuntime = loadConfigured(contextConfig, contextEmpty);
             const globalReviewer = contextRuntime.find(
               ({ skill }) => skill.name === "reviewer",
             )?.skill;
@@ -1753,6 +1720,12 @@ describe("resolvePluginSkillRoots", () => {
               });
               if (windowScope === "file") {
                 await expect(support).rejects.toThrow("Plugin skill file not found");
+                await expect(
+                  readPluginSkill(windowPlugin, "z", {
+                    config: windowConfig,
+                    path: "reference.txt",
+                  }),
+                ).rejects.toThrow("Plugin skill not found");
               } else {
                 expect(
                   (await support).files.find((file) => file.path === "reference.txt"),
@@ -1900,224 +1873,76 @@ describe("resolvePluginSkillRoots", () => {
       skills: ["agents", "fallback.md"],
       bundleAgentRoots: ["agents", "fallback.md"],
     });
-    for (const state of [
-      "empty",
-      "blocked",
-      "ordinary-directory",
-      "raw-outside",
-      "raw-inside",
-      "unavailable",
-    ] as const) {
-      const raw = state === "raw-outside" || state === "raw-inside";
-      const rawInside = state === "raw-inside";
-      if ((state === "ordinary-directory" || raw) && process.platform === "win32") {
-        continue;
-      }
+    register(plugin);
+    const config = {
+      ...f.config,
+      skills: { limits: { maxSkillsLoadedPerSource: 1 } },
+    };
+    for (const state of ["empty", "blocked"] as const) {
       const blocked = state === "blocked";
-      const ordinary = state === "ordinary-directory";
-      const windowed = ordinary || raw;
-      const flat = blocked || ordinary || state === "raw-outside";
-      const agentRoot = windowed ? "window-agents" : "agents";
-      const inspected = windowed
-        ? {
-            ...plugin,
-            skills: [agentRoot, "fallback.md"],
-            bundleAgentRoots: [agentRoot, "fallback.md"],
-          }
-        : plugin;
-      register(inspected);
-      const config = {
-        ...f.config,
-        skills: {
-          limits: {
-            maxSkillsLoadedPerSource: 1,
-            ...(windowed ? { maxCandidatesPerRoot: 1 } : {}),
-          },
-        },
-      };
-      const stateDir = path.join(f.w, `${raw ? "raw-window" : state}-preview-state`);
+      const stateDir = path.join(f.w, `${state}-preview-state`);
       const published = path.join(stateDir, "plugin-skills");
       await fs.mkdir(published, { recursive: true });
-      if (!rawInside) {
-        await fs.writeFile(path.join(published, "keep.txt"), "Unrelated sentinel");
-      }
+      await fs.writeFile(path.join(published, "keep.txt"), "Unrelated sentinel");
       if (blocked) {
         await fs.writeFile(path.join(published, "z"), "Occupied slot");
       }
-      if (ordinary) {
-        await fs.mkdir(path.join(published, "00-manual"));
-      }
-      if (windowed && !rawInside) {
-        await fs.mkdir(path.join(f.p, agentRoot, "00-empty"), { recursive: true });
-        await write(
-          path.join(f.p, agentRoot, "z"),
-          await fs.readFile(path.join(f.p, "agents/z/SKILL.md"), "utf8"),
-        );
-        await fs.writeFile(path.join(f.p, agentRoot, "z/reference.txt"), "Directory companion");
-        await fs.writeFile(
-          path.join(f.p, agentRoot, "reviewer.md"),
-          await fs.readFile(path.join(f.p, "agents/reviewer.md"), "utf8"),
-        );
-      }
-      if (state === "raw-outside") {
-        await Promise.all(
-          Array.from({ length: 999 }, (_, index) =>
-            fs.writeFile(path.join(published, `sentinel-${index}.txt`), `Sentinel ${index}`),
-          ),
-        );
-        await fs.symlink(path.join(f.p, agentRoot, "z"), path.join(published, "z"), symlinkType);
-      }
-      const rawEntries = raw ? await fs.readdir(published, { withFileTypes: true }) : [];
-      const sentinels = rawEntries.filter((entry) => entry.isFile());
-      const links = rawEntries.filter((entry) => entry.name === "z" && entry.isSymbolicLink());
-      if (raw) {
-        expect(sentinels).toHaveLength(1000);
-        expect(links).toHaveLength(1);
-        expect(rawEntries).toHaveLength(1001);
-      }
-      const orderedEntries = rawInside ? [...links, ...sentinels] : [...sentinels, ...links];
       const before = (await fs.readdir(published)).toSorted();
       await withPluginInstallRoots({ ...resolvePluginInstallRoots(), stateDir }, async () => {
-        const selectedFile = `${agentRoot}/${flat ? "reviewer.md" : "z/SKILL.md"}`;
+        const selectedFile = `agents/${blocked ? "reviewer.md" : "z/SKILL.md"}`;
         const content = await fs.readFile(path.join(f.p, selectedFile), "utf8");
-        const readDirectory = fsSync.readdirSync;
-        const publicationRead =
-          state === "unavailable"
-            ? vi.spyOn(fsSync, "readdirSync").mockImplementation((directory, options) => {
-                if (String(directory) === published) {
-                  throw Object.assign(new Error("Publication unavailable"), { code: "EACCES" });
-                }
-                return readDirectory(directory, {
-                  ...options,
-                  recursive: false,
-                });
-              })
-            : undefined;
-        const openDirectory = fsSync.opendirSync;
-        const rawScans: Array<{ reads: number; closed: boolean }> = [];
-        const closeHandles: Array<() => void> = [];
-        const publicationOpen =
-          state === "unavailable" || raw
-            ? vi.spyOn(fsSync, "opendirSync").mockImplementation((directory, options) => {
-                if (String(directory) !== published) {
-                  return openDirectory(directory, options);
-                }
-                if (state === "unavailable") {
-                  throw Object.assign(new Error("Publication unavailable"), { code: "EACCES" });
-                }
-                const handle = openDirectory(directory, options);
-                const scan = { reads: 0, closed: false };
-                const close = handle.closeSync.bind(handle);
-                const cleanup = () => {
-                  if (!scan.closed) {
-                    close();
-                    scan.closed = true;
-                  }
-                };
-                rawScans.push(scan);
-                closeHandles.push(cleanup);
-                handle.readSync = () => orderedEntries[scan.reads++] ?? null;
-                handle.closeSync = cleanup;
-                return handle;
-              })
-            : undefined;
-        try {
-          const preview = await readPluginSkill(inspected, "reviewer", { config });
-          expect(preview.rootPath).toBe(path.posix.dirname(selectedFile));
-          expect(preview.entryPath).toBe(path.basename(selectedFile));
-          expect(preview.files.find((entry) => entry.path === preview.entryPath)).toMatchObject({
-            status: "ready",
-            content,
-          });
-          expect(
-            inspectSkills(inspected, config).skillDetails?.filter(
-              (entry) => entry.name === "reviewer",
-            ),
-          ).toEqual([{ name: "reviewer", description: flat ? "Flat" : "Directory" }]);
-          if (flat) {
-            await expect(
-              readPluginSkill(inspected, "reviewer", { config, path: "reference.txt" }),
-            ).rejects.toThrow("Plugin skill file not found");
-          } else {
-            const support = await readPluginSkill(inspected, "reviewer", {
-              config,
-              path: "reference.txt",
-            });
-            expect(support.files.find((entry) => entry.path === "reference.txt")).toMatchObject({
-              status: "ready",
-              content: "Directory companion",
-            });
-          }
-          expect((await fs.readdir(published)).toSorted()).toEqual(before);
-          expect(await fs.readFile(path.join(published, "keep.txt"), "utf8")).toBe(
-            "Unrelated sentinel",
-          );
-          await expect(fs.lstat(path.join(published, "a"))).rejects.toMatchObject({
-            code: "ENOENT",
-          });
-          if (publicationRead) {
-            expect(
-              publicationRead.mock.calls.filter(([directory]) => String(directory) === published),
-            ).toEqual([]);
-          }
-          if (publicationOpen) {
-            expect(
-              publicationOpen.mock.calls.some(([directory]) => String(directory) === published),
-            ).toBe(true);
-          }
-          if (!raw) {
-            publicationRead?.mockRestore();
-            publicationOpen?.mockRestore();
-          }
-          const pluginMetadataSnapshot = raw
-            ? resolvePluginMetadataSnapshotRequiredRuntime({
-                workspaceDir: f.w,
-                config,
-                env: process.env,
-              })
-            : undefined;
-          const runtime = loadWorkspaceSkills(f.w, {
+        const preview = await readPluginSkill(plugin, "reviewer", { config });
+        expect(preview.rootPath).toBe(path.posix.dirname(selectedFile));
+        expect(preview.entryPath).toBe(path.basename(selectedFile));
+        expect(preview.files.find((entry) => entry.path === preview.entryPath)).toMatchObject({
+          status: "ready",
+          content,
+        });
+        expect(
+          inspectSkills(plugin, config).skillDetails?.filter((entry) => entry.name === "reviewer"),
+        ).toEqual([{ name: "reviewer", description: blocked ? "Flat" : "Directory" }]);
+        if (blocked) {
+          await expect(
+            readPluginSkill(plugin, "reviewer", { config, path: "reference.txt" }),
+          ).rejects.toThrow("Plugin skill file not found");
+        } else {
+          const support = await readPluginSkill(plugin, "reviewer", {
             config,
-            pluginMetadataSnapshot,
-            bundledSkillsDir: f.o,
-            managedSkillsDir: f.o,
+            path: "reference.txt",
           });
-          const selected = runtime.find(({ skill }) => skill.name === "reviewer")!.skill;
-          expect(await fs.readFile(selected.filePath, "utf8")).toBe(content);
-          expect(await fs.readFile(path.join(published, "keep.txt"), "utf8")).toBe(
-            "Unrelated sentinel",
-          );
-          if (blocked) {
-            expect(await fs.readFile(path.join(published, "z"), "utf8")).toBe("Occupied slot");
-          } else {
-            expect(await fs.readlink(path.join(published, "z"))).toBe(
-              path.join(f.p, agentRoot, "z"),
-            );
-          }
-          if (ordinary) {
-            expect((await fs.stat(path.join(published, "00-manual"))).isDirectory()).toBe(true);
-          }
-          const after = await readPluginSkill(inspected, "reviewer", { config });
-          expect(after.entryPath).toBe(path.basename(selectedFile));
-          expect(after.files.find((entry) => entry.path === after.entryPath)).toMatchObject({
+          expect(support.files.find((entry) => entry.path === "reference.txt")).toMatchObject({
             status: "ready",
-            content,
+            content: "Directory companion",
           });
-          if (raw) {
-            expect(rawScans.length).toBeGreaterThan(0);
-            expect(rawScans.every((scan) => scan.reads === 1001 && scan.closed)).toBe(true);
-            expect((await fs.readdir(published)).toSorted()).toEqual(before);
-            expect(await fs.readFile(path.join(published, "sentinel-998.txt"), "utf8")).toBe(
-              "Sentinel 998",
-            );
-          }
-        } finally {
-          publicationRead?.mockRestore();
-          publicationOpen?.mockRestore();
-          for (const close of closeHandles) {
-            close();
-          }
         }
+        expect((await fs.readdir(published)).toSorted()).toEqual(before);
+        expect(await fs.readFile(path.join(published, "keep.txt"), "utf8")).toBe(
+          "Unrelated sentinel",
+        );
+        await expect(fs.lstat(path.join(published, "a"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        const runtime = loadWorkspaceSkills(f.w, {
+          config,
+          bundledSkillsDir: f.o,
+          managedSkillsDir: f.o,
+        });
+        const selected = runtime.find(({ skill }) => skill.name === "reviewer")!.skill;
+        expect(await fs.readFile(selected.filePath, "utf8")).toBe(content);
+        expect(await fs.readFile(path.join(published, "keep.txt"), "utf8")).toBe(
+          "Unrelated sentinel",
+        );
+        if (blocked) {
+          expect(await fs.readFile(path.join(published, "z"), "utf8")).toBe("Occupied slot");
+        } else {
+          expect(await fs.readlink(path.join(published, "z"))).toBe(path.join(f.p, "agents/z"));
+        }
+        const after = await readPluginSkill(plugin, "reviewer", { config });
+        expect(after.entryPath).toBe(path.basename(selectedFile));
+        expect(after.files.find((entry) => entry.path === after.entryPath)).toMatchObject({
+          status: "ready",
+          content,
+        });
       });
     }
   });

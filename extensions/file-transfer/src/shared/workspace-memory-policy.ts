@@ -10,6 +10,7 @@ export async function handleWorkspaceWorkerPolicy(
   kind: "memory" | "skills",
   ctx: Parameters<OpenClawPluginNodeInvokePolicy["handle"]>[0],
 ): Promise<Awaited<ReturnType<OpenClawPluginNodeInvokePolicy["handle"]>>> {
+  let workerRequest: string;
   let maxReplyBytes: number | undefined;
   let resourceReadPolicy: ReturnType<typeof snapshotNodeFileReadPolicy> | undefined;
   try {
@@ -17,6 +18,7 @@ export async function handleWorkspaceWorkerPolicy(
       kind === "memory"
         ? readWorkspaceMemoryRequest(ctx.params)
         : readWorkspaceSkillsRequest(ctx.params);
+    workerRequest = request.request;
     const workspaces = asOptionalRecord(ctx.pluginConfig?.workspaces) ?? {};
     const configured = Object.values(workspaces).some((value) => {
       const binding = asOptionalRecord(value);
@@ -73,6 +75,11 @@ export async function handleWorkspaceWorkerPolicy(
     return { ok: false, code: "POLICY_DENIED", message: String(error) };
   }
   return await ctx.invokeNode({
-    params: { ...asOptionalRecord(ctx.params), maxReplyBytes, resourceReadPolicy },
+    params: {
+      ...asOptionalRecord(ctx.params),
+      request: workerRequest,
+      maxReplyBytes,
+      resourceReadPolicy,
+    },
   });
 }

@@ -47,9 +47,81 @@ export function assertDependencyInstallSpace(directory) {
   }
 }
 
-// Cache admission and recovery equivalence must select the same immutable inputs.
-// This projection grants no cache reuse: the caller still owns audit/runtime checks.
-export function projectDependencyInputs(rows, audit) {
+function installManifest(readBlob, oid, field) {
+  const limit = 1024 * 1024;
+  const bytes = readBlob(oid, limit);
+  if (
+    bytes.length > limit ||
+    createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") !== oid
+  ) {
+    return undefined;
+  }
+  const manifest = JSON.parse(bytes.toString("utf8"));
+  if (!bytes.equals(Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`))) {
+    return undefined;
+  }
+  if (field === "testCommands") {
+    for (const [name, command] of Object.entries(manifest.scripts)) {
+      if (/^test(?::|$)/u.test(name)) {
+        if (typeof command !== "string") {
+          return undefined;
+        }
+        manifest.scripts[name] = "";
+      }
+    }
+  } else if (field === "staticAssets") {
+    const assets = manifest.openclaw.build.staticAssets;
+    if (
+      !Array.isArray(assets) ||
+      !assets.every(
+        (entry) =>
+          typeof entry.source === "string" &&
+          typeof entry.output === "string" &&
+          Object.keys(entry).length === 2,
+      )
+    ) {
+      return undefined;
+    }
+    manifest.openclaw.build.staticAssets = [];
+  } else {
+    return undefined;
+  }
+  return JSON.stringify(manifest);
+}
+
+function matchesInstallAudit(inputs, audit, readBlob) {
+  const matches = (rows) =>
+    createHash("sha256").update(rows.join("\0")).digest("hex") === audit.auditSha256;
+  if (matches(inputs)) {
+    return true;
+  }
+  if (!audit.manifestMetadata || !readBlob) {
+    return false;
+  }
+  const changed = [];
+  const original = inputs.map((row) => {
+    const match = /^100644 blob ([a-f0-9]{40})\t((?:.*\/)?package\.json)$/u.exec(row);
+    const pin = match && audit.manifestMetadata[match[2]];
+    if (!pin || pin.blob === match[1] || !/^[a-f0-9]{40}$/u.test(pin.blob)) {
+      return row;
+    }
+    changed.push([match[1], pin]);
+    return `100644 blob ${pin.blob}\t${match[2]}`;
+  });
+  if (!changed.length || !matches(original)) {
+    return false;
+  }
+  try {
+    return changed.every(([oid, pin]) => {
+      const before = installManifest(readBlob, pin.blob, pin.field);
+      return before !== undefined && before === installManifest(readBlob, oid, pin.field);
+    });
+  } catch {
+    return false;
+  }
+}
+
+export function projectDependencyInputs(rows, audit, readBlob) {
   const names = rows.map((row) => row.slice(row.indexOf("\t") + 1));
   const directory = (path) => `${path.toLowerCase()}/`;
   const files = new Set();
@@ -93,6 +165,7 @@ export function projectDependencyInputs(rows, audit) {
         !/\.test\.[^./]+$/.test(path))
     );
   });
+  let audited = false;
   if (audit.auditSha256 && !inputs.some((row) => row.startsWith("120000 "))) {
     const candidate = inputs.filter((row) => {
       const path = row.slice(row.indexOf("\t") + 1);
@@ -106,11 +179,11 @@ export function projectDependencyInputs(rows, audit) {
         inputs.some((other) => other !== row && other.toLowerCase().endsWith("\t" + name))
       );
     });
-    if (
-      candidate.length !== inputs.length &&
-      createHash("sha256").update(candidate.join("\0")).digest("hex") === audit.auditSha256
-    ) {
+    if (matchesInstallAudit(candidate, audit, readBlob)) {
       inputs = candidate;
+      audited = true;
+    } else if (candidate.length !== inputs.length) {
+      audited = matchesInstallAudit(inputs, audit, readBlob);
     }
   }
   const present = (path) => {
@@ -119,6 +192,7 @@ export function projectDependencyInputs(rows, audit) {
   };
   return {
     inputs,
+    audited,
     presence: audit.presence.map(present),
     hasDist: names.some((name) => /^dist(?:\/|$)/iu.test(name)),
   };

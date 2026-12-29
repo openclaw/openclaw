@@ -94,26 +94,25 @@ Manifest-declared agent paths are additive. Existing `<name>/SKILL.md` layouts
 continue to work and can include supporting files; flat agents load only their
 Markdown instruction file.
 
+For skills stored on a paired node, use `<name>/SKILL.md`; flat agent files are
+not supported there. Directory bundles delivered to nodes and ordinary node file
+access continue to work.
+
+Installed previews do not create runtime links. When discovery reaches its
+candidate limit, a preview can select a different same-named instruction from
+the runtime.
+
 ##### v1 worker reference limit
 
-Workers receiving v1 skill bundles preserve directory-reference rewriting, even
-for folders containing only `SKILL.md`. Absolute paths ending in `agents/<name>.md`
-get exact instruction-file rewrites instead, except `skill.md` and `skills.md`
-spellings in any case, which retain legacy directory handling. Directory-style
-prefix rewrites can still affect other references beneath that prefix; exact
-instruction references are handled first.
+Directory skills keep directory-relative references, even when `SKILL.md` is their
+only file. Custom, nested or ambiguous instruction locations can receive
+directory-style reference rewrites; directory instructions in flat-agent layouts
+can instead receive exact-file rewrites. Prefer direct instruction-file references
+for flat agents and `<name>/SKILL.md` layouts when companions are needed.
 
-The v1 bundle does not identify file-only admission. An explicitly selected
-`SKILL.md`, a custom or nested agent path, or a logical workspace location without
-its original path can therefore get directory-style reference rewrites. Conversely,
-a custom directory instruction stored as `agents/<name>.md` can receive exact-file
-rewrites. Prefer direct instruction-file references for standalone agents and
-`<name>/SKILL.md` layouts when directory-relative references are needed.
-
-This is a text-reference limitation: flat agents still load and copy only their
-selected instruction. Rewriting a sibling path does not copy that sibling or
-authorize reading its source. Local and attached-workspace paths that retain
-file-scope metadata keep their exact mapping.
+These limits affect text references only. Flat agents still load and copy only
+the selected instruction. Rewriting a sibling path does not copy that sibling
+or authorize reading its source.
 
 Markdown files in a bundle's command directory appear as slash commands. For
 example, an enabled Cursor bundle's `commands/triage.md` adds `/triage`

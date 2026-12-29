@@ -20,6 +20,7 @@ export function readWorkspaceSkillsRequest(input: unknown) {
     throw new Error("Skills request must be an object");
   }
   const paths: { path: string; kind: "read" | "write" }[] = [];
+  let workerRequest = params.request;
   const readPath = (value: unknown) => {
     if (typeof value !== "string" || !path.posix.isAbsolute(value) || value.includes("\0")) {
       throw new Error("Skill operation requires an absolute path");
@@ -74,8 +75,13 @@ export function readWorkspaceSkillsRequest(input: unknown) {
         }
       }
       for (const root of [...plan.roots, ...plan.pluginSkillRoots]) {
-        add(asOptionalRecord(root)?.dir);
+        const skillRoot = asOptionalRecord(root);
+        add(skillRoot?.dir);
+        if (skillRoot) {
+          delete skillRoot.markdown;
+        }
       }
+      workerRequest = JSON.stringify(request);
       if (plan.allowSymlinkTargets !== undefined) {
         if (!Array.isArray(plan.allowSymlinkTargets)) {
           throw new Error("Invalid Skill roots");
@@ -94,12 +100,31 @@ export function readWorkspaceSkillsRequest(input: unknown) {
       break;
     case "resolveResource": {
       const selectionPath = readPath(request.path);
-      add(path.posix.join(path.posix.dirname(selectionPath), "SKILL.md"));
+      const skillDir = path.posix.dirname(selectionPath);
+      const fileName = ["SKILL.md", "skill.md", "skills.md", "SKILL.MD"].find(
+        (marker) => marker === path.posix.basename(selectionPath),
+      );
+      if (!fileName && path.posix.extname(selectionPath).toLowerCase() === ".md") {
+        throw new Error(
+          "Standalone Skill instructions are not supported on nodes. Use a directory skill.",
+        );
+      }
+      request.path = path.posix.join(skillDir, fileName ?? "SKILL.md");
+      request.name = path.posix.basename(skillDir).trim();
+      workerRequest = JSON.stringify(request);
+      add(path.posix.join(skillDir, "SKILL.md"));
       break;
     }
-    case "readResources":
-      add(asOptionalRecord(request.skill)?.baseDir);
+    case "readResources": {
+      const skill = asOptionalRecord(request.skill);
+      if (skill?.resourceScope === "file") {
+        throw new Error(
+          "Standalone Skill instructions are not supported on nodes. Use a directory skill.",
+        );
+      }
+      add(skill?.baseDir);
       break;
+    }
     case "applyRoot":
       add(skillSourceArchive(workspaceDir, request.sourceArchive), "write");
       if (typeof request.slug !== "string" || !/^[a-z0-9][a-z0-9-]*$/i.test(request.slug)) {
@@ -171,7 +196,7 @@ export function readWorkspaceSkillsRequest(input: unknown) {
   }
   return {
     workspaceDir,
-    request: params.request,
+    request: workerRequest,
     operation: params.operation,
     watch: params.operation === "watch",
     paths,

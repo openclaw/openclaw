@@ -101,6 +101,21 @@ export function prepareInstalledSkillCatalog(params: {
               "Remote workspace skill reads are unavailable",
             );
           }
+          signal?.throwIfAborted();
+          if (isStandaloneSkill(skill)) {
+            const files = await workspace.skillResources.readSkillFiles(skill, {
+              allowMissingRoot: false,
+            });
+            const instructions = files?.find((file) => file.path === path.basename(skill.filePath));
+            signal?.throwIfAborted();
+            params.assertCurrent?.();
+            if (!instructions) {
+              throw new Error(SKILL_READ_UNAVAILABLE_MESSAGE);
+            }
+            return Buffer.from(instructions.content, instructions.encoding ?? "utf8").toString(
+              "utf8",
+            );
+          }
           const content = await workspace.skillResources.readInstructions(skill.filePath, {
             signal,
           });

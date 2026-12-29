@@ -9,6 +9,7 @@ import {
 } from "../discovery/chat-command-invocation.js";
 import { buildWorkspaceSkillCommandSpecs } from "../discovery/command-specs.js";
 import type { Skill } from "../loading/skill-contract.js";
+import { loadSkillRootRecords } from "../loading/skill-root-loader.js";
 import { loadWorkspaceSkills } from "../loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../loading/workspace-skill-prompt.js";
 import { recordSkillFileHost } from "../skill-file-host.js";
@@ -233,6 +234,29 @@ it("delivers the selected host's hidden Skill when both hosts use the same path"
     path.join(hidden.baseDir, "resource.txt"),
   );
   expect(f.skillResources.resolveExplicitSkill).toHaveBeenCalledWith(selected);
+  const localEntries = loadSkillRootRecords({
+    dir: path.dirname(selectedPath),
+    source: "openclaw-workspace",
+  });
+  const localSnapshot = await buildSkillSnapshot(f.gateway, { entries: localEntries });
+  const localBefore = structuredClone(localSnapshot);
+  expect(localSnapshot.skills[0]?.source?.fileHost).toBeUndefined();
+  expect(localSnapshot.skills[0]?.source?.filePath).toBe(selectedPath);
+  f.skillResources.resolveExplicitSkill.mockClear();
+  await expect(f.deliver([selected!], localSnapshot)).rejects.toThrow(
+    "Explicit skill no longer matches the prepared catalog",
+  );
+  expect(f.skillResources.resolveExplicitSkill).not.toHaveBeenCalled();
+  const localSelections = skillCommandsToExplicitSelections(
+    buildWorkspaceSkillCommandSpecs(f.gateway, { entries: localEntries }),
+  );
+  const localDelivery = await f.deliver(localSelections, localSnapshot);
+  const localResources = await materializeSkillResources(localDelivery!);
+  expect(await read(localResources.skill("hidden").baseDir, "resource.txt")).toBe(
+    "Gateway hidden resource",
+  );
+  expect(f.skillResources.resolveExplicitSkill).not.toHaveBeenCalled();
+  expect(localSnapshot).toEqual(localBefore);
 });
 
 it("skips a vanished discovered host root but still rejects its explicit selection", async () => {
