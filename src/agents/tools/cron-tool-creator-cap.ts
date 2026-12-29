@@ -264,6 +264,24 @@ function classifyExplicitToolsAllow(
     : "finite";
 }
 
+function createCronCreatorToolSelector(tools: NormalizedCronCreatorTool[]) {
+  const pluginGroups = buildPluginToolGroups({
+    tools,
+    toolMeta: (tool) =>
+      tool.pluginId
+        ? { pluginId: tool.pluginId, ownerUnverified: tool.ownerUnverified }
+        : undefined,
+  });
+  return (entry: string) => {
+    const matches = createToolPolicyMatcher(
+      expandPolicyWithPluginGroups({ allow: [entry] }, pluginGroups),
+    );
+    return tools.filter(
+      (tool) => matches(tool.name) || (tool.aliasName !== undefined && matches(tool.aliasName)),
+    );
+  };
+}
+
 function explicitFiniteToolsNeedResolution(
   payload: Record<string, unknown> | undefined,
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined,
@@ -282,16 +300,18 @@ function explicitFiniteToolsNeedResolution(
   const creatorNames = new Set(
     creatorTools.flatMap((tool) => (tool.aliasName ? [tool.name, tool.aliasName] : [tool.name])),
   );
+  let select: ReturnType<typeof createCronCreatorToolSelector> | undefined;
   return expandToolGroups(
     toolsAllow.filter((entry): entry is string => typeof entry === "string"),
   ).some((name) => {
     if (creatorNames.has(name)) {
       return false;
     }
-    return (
-      !NATIVE_CRON_CREATOR_CAPABILITIES.has(name) ||
-      creatorTools.some((tool) => tool.pluginId === name)
-    );
+    if (!NATIVE_CRON_CREATOR_CAPABILITIES.has(name)) {
+      return true;
+    }
+    select ??= createCronCreatorToolSelector(creatorTools);
+    return select(name).length > 0;
   });
 }
 
@@ -382,21 +402,10 @@ function capCronJobToolsAllow(params: {
     }
     return;
   }
-  const pluginGroups = buildPluginToolGroups({
-    tools: creatorToolsAllow,
-    toolMeta: (tool) =>
-      tool.pluginId
-        ? { pluginId: tool.pluginId, ownerUnverified: tool.ownerUnverified }
-        : undefined,
-  });
+  const select = createCronCreatorToolSelector(creatorToolsAllow);
   const selected = new Set(
     requestedToolsAllow.flatMap((entry) => {
-      const matches = createToolPolicyMatcher(
-        expandPolicyWithPluginGroups({ allow: [entry] }, pluginGroups),
-      );
-      const tools = creatorToolsAllow.filter(
-        (tool) => matches(tool.name) || (tool.aliasName !== undefined && matches(tool.aliasName)),
-      );
+      const tools = select(entry);
       if (tools.length === 0) {
         throw new Error(
           `Requested automation tool ${JSON.stringify(entry)} cannot be carried from this creator turn. No automation changes were saved. Use a supported tool name and creator runtime, or explicitly remove it from toolsAllow.`,

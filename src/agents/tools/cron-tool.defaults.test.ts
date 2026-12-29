@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   callGatewayMock,
@@ -138,27 +138,27 @@ it.each(["add", "update"] as const)(
   },
 );
 
-it.each(["add", "update"] as const)(
-  "requires creator authority on %s when a missing native name selects a plugin",
-  async (action) => {
+describe.each([
+  { name: "process", tools: [{ name: "notes_lookup", pluginId: "process" }] },
+  { name: "write", tools: ["apply_patch"] },
+  { name: "read", tools: ["skills_read"] },
+])("indirect creator match for $name", ({ name, tools }) => {
+  it.each(["add", "update"] as const)("requires creator authority on %s", async (action) => {
     if (action === "update") {
       callGatewayMock.mockResolvedValueOnce(job(["read"]));
     }
     await expect(
       executeCron(
-        { action, id: "routine", job: job(["process"]) },
-        {
-          creatorToolAllowlist: [{ name: "notes_lookup", pluginId: "process" }],
-          creatorToolAllowlistCaptureRef: {},
-        },
+        { action, id: "routine", job: job([name]) },
+        { creatorToolAllowlist: tools, creatorToolAllowlistCaptureRef: {} },
       ),
     ).rejects.toThrow("Configured MCP authority is unavailable");
     expect(callGatewayMock).not.toHaveBeenCalledWith(
       expect.objectContaining({ method: `cron.${action}` }),
       expect.anything(),
     );
-  },
-);
+  });
+});
 
 it.each([
   { tools: undefined, requested: ["process"] },
