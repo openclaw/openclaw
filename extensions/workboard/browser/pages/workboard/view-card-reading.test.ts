@@ -1,74 +1,19 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import type { WorkboardUiState } from "../../lib/workboard/types.ts";
 import { cardReadingPosition, settleWorkboardBookmark } from "./view-card-reading.ts";
 
-it("saves a tab changed while offline when the connection returns, then clears it on close", () => {
-  let connectionGeneration = 1;
+function recoveryStorage() {
   const saved = new Map<string, string>();
-  const handle = (): NonNullable<ControlUiHost["recoveryStorage"]> => {
-    const issued = connectionGeneration;
-    const assertCurrent = () => {
-      if (connectionGeneration !== issued) {
-        throw new Error("The plugin recovery account has changed. Reopen this view.");
-      }
-    };
-    return {
-      version: 1,
-      assertCurrent,
-      getItem: (key) => {
-        assertCurrent();
-        return saved.get(key) ?? null;
-      },
-      setItem: (key, value) => {
-        assertCurrent();
-        saved.set(key, value);
-      },
-      removeItem: (key) => {
-        assertCurrent();
-        saved.delete(key);
-      },
-    };
-  };
   let connected = true;
-  const getStorage = () => (connected ? handle() : null);
-  const state = { detailTab: "overview" } as WorkboardUiState;
-  const workboard = {};
-  const reading = cardReadingPosition(getStorage, "card-1", state, workboard);
-  const body = document.createElement("div");
-  document.body.append(body);
-  Object.defineProperty(body, "clientHeight", { value: 400 });
-  const savedTab = () => JSON.parse(saved.get("card-reading-position") ?? "{}").tab;
-
-  reading.update(body, undefined, "overview", "todo");
-  expect(savedTab()).toBe("overview");
-
-  connected = false;
-  connectionGeneration += 1;
-  reading.update(body, undefined, "activity", "todo");
-  expect(savedTab()).toBe("overview");
-
-  connected = true;
-  settleWorkboardBookmark(workboard, getStorage());
-  expect(savedTab()).toBe("activity");
-
-  connectionGeneration += 1;
-  reading.clear();
-  expect(saved.has("card-reading-position")).toBe(false);
-  body.remove();
-});
-
-it("saves the last tab chosen offline, including a return to the saved one", () => {
-  let connectionGeneration = 1;
-  let connected = true;
-  const saved = new Map<string, string>();
+  let generation = 1;
   const getStorage = (): ControlUiHost["recoveryStorage"] => {
     if (!connected) {
       return null;
     }
-    const issued = connectionGeneration;
+    const issued = generation;
     const assertCurrent = () => {
-      if (!connected || connectionGeneration !== issued) {
+      if (!connected || generation !== issued) {
         throw new Error("The plugin recovery account has changed. Reopen this view.");
       }
     };
@@ -92,193 +37,107 @@ it("saves the last tab chosen offline, including a return to the saved one", () 
   const body = document.createElement("div");
   document.body.append(body);
   Object.defineProperty(body, "clientHeight", { value: 400 });
-  const workboard = {};
-  const reading = cardReadingPosition(
+  onTestFinished(() => body.remove());
+  return {
+    saved,
     getStorage,
-    "card-1",
-    { detailTab: "overview" } as WorkboardUiState,
-    workboard,
-  );
-  const savedTab = () => JSON.parse(saved.get("card-reading-position") ?? "{}").tab;
-  reading.update(body, undefined, "overview", "todo");
-  connected = false;
-  connectionGeneration += 1;
-  reading.update(body, undefined, "activity", "todo");
-  reading.update(body, undefined, "overview", "todo");
-  connected = true;
-  settleWorkboardBookmark(workboard, getStorage());
-  expect(savedTab()).toBe("overview");
+    body,
+    disconnect() {
+      connected = false;
+      generation += 1;
+    },
+    connect() {
+      connected = true;
+    },
+    reconnect() {
+      generation += 1;
+    },
+    tab: () => JSON.parse(saved.get("card-reading-position") ?? "{}").tab,
+    open: (owner: object) =>
+      cardReadingPosition(
+        getStorage,
+        "card-1",
+        { detailTab: "overview" } as WorkboardUiState,
+        owner,
+      ),
+  };
+}
 
-  connected = false;
-  connectionGeneration += 1;
-  reading.update(body, undefined, "activity", "todo");
-  connected = true;
-  settleWorkboardBookmark(workboard, getStorage());
-  expect(savedTab()).toBe("activity");
-  reading.update(body, undefined, "overview", "todo");
-  expect(savedTab()).toBe("overview");
-  body.remove();
+it("saves a tab changed while offline when the connection returns, then clears it on close", () => {
+  const storage = recoveryStorage();
+  const workboard = {};
+  const reading = storage.open(workboard);
+
+  reading.update(storage.body, undefined, "overview", "todo");
+  expect(storage.tab()).toBe("overview");
+
+  storage.disconnect();
+  reading.update(storage.body, undefined, "activity", "todo");
+  expect(storage.tab()).toBe("overview");
+
+  storage.connect();
+  settleWorkboardBookmark(workboard, storage.getStorage());
+  expect(storage.tab()).toBe("activity");
+
+  storage.reconnect();
+  reading.clear();
+  expect(storage.saved.has("card-reading-position")).toBe(false);
+});
+
+it("saves the last tab chosen offline, including a return to the saved one", () => {
+  const storage = recoveryStorage();
+  const workboard = {};
+  const reading = storage.open(workboard);
+  reading.update(storage.body, undefined, "overview", "todo");
+  storage.disconnect();
+  reading.update(storage.body, undefined, "activity", "todo");
+  reading.update(storage.body, undefined, "overview", "todo");
+  storage.connect();
+  settleWorkboardBookmark(workboard, storage.getStorage());
+  expect(storage.tab()).toBe("overview");
+
+  storage.disconnect();
+  reading.update(storage.body, undefined, "activity", "todo");
+  storage.connect();
+  settleWorkboardBookmark(workboard, storage.getStorage());
+  expect(storage.tab()).toBe("activity");
+  reading.update(storage.body, undefined, "overview", "todo");
+  expect(storage.tab()).toBe("overview");
 });
 
 it("clears a reading position dismissed while offline before the next card opens", () => {
-  let connected = true;
-  const saved = new Map<string, string>();
-  const assertCurrent = () => {
-    if (!connected) {
-      throw new Error("The plugin recovery account has changed. Reopen this view.");
-    }
-  };
-  const getStorage = (): ControlUiHost["recoveryStorage"] =>
-    connected
-      ? {
-          version: 1,
-          assertCurrent,
-          getItem: (key) => {
-            assertCurrent();
-            return saved.get(key) ?? null;
-          },
-          setItem: (key, value) => {
-            assertCurrent();
-            saved.set(key, value);
-          },
-          removeItem: (key) => {
-            assertCurrent();
-            saved.delete(key);
-          },
-        }
-      : null;
-  const body = document.createElement("div");
-  document.body.append(body);
-  Object.defineProperty(body, "clientHeight", { value: 400 });
+  const storage = recoveryStorage();
   const workboard = {};
-  const first = { detailTab: "overview" } as WorkboardUiState;
-  const reading = cardReadingPosition(getStorage, "card-1", first, workboard);
-  reading.update(body, undefined, "activity", "todo");
-  connected = false;
+  const reading = storage.open(workboard);
+  reading.update(storage.body, undefined, "activity", "todo");
+  storage.disconnect();
   reading.clear();
-  expect(saved.has("card-reading-position")).toBe(true);
+  expect(storage.saved.has("card-reading-position")).toBe(true);
 
-  connected = true;
+  storage.connect();
   const next = { detailTab: "overview" } as WorkboardUiState;
-  cardReadingPosition(getStorage, "card-1", next, workboard);
-  expect(saved.has("card-reading-position")).toBe(false);
+  cardReadingPosition(storage.getStorage, "card-1", next, workboard);
+  expect(storage.saved.has("card-reading-position")).toBe(false);
   expect(next.detailTab).toBe("overview");
-  body.remove();
-});
-
-it("keeps an offline dismissal across Workboard page mounts of the same activation", () => {
-  let connected = true;
-  const saved = new Map<string, string>();
-  const assertCurrent = () => {
-    if (!connected) {
-      throw new Error("The plugin recovery account has changed. Reopen this view.");
-    }
-  };
-  const host = {
-    get recoveryStorage(): ControlUiHost["recoveryStorage"] {
-      return connected
-        ? {
-            version: 1,
-            assertCurrent,
-            getItem: (key) => {
-              assertCurrent();
-              return saved.get(key) ?? null;
-            },
-            setItem: (key, value) => {
-              assertCurrent();
-              saved.set(key, value);
-            },
-            removeItem: (key) => {
-              assertCurrent();
-              saved.delete(key);
-            },
-          }
-        : null;
-    },
-  } as ControlUiHost;
-  const body = document.createElement("div");
-  document.body.append(body);
-  Object.defineProperty(body, "clientHeight", { value: 400 });
-  const workboard = {};
-  const reading = cardReadingPosition(
-    () => host.recoveryStorage,
-    "card-1",
-    { detailTab: "overview" } as WorkboardUiState,
-    workboard,
-  );
-  reading.update(body, undefined, "activity", "todo");
-  connected = false;
-  reading.clear();
-
-  connected = true;
-  const remounted = { detailTab: "overview" } as WorkboardUiState;
-  cardReadingPosition(() => host.recoveryStorage, "card-1", remounted, workboard);
-  expect(saved.has("card-reading-position")).toBe(false);
-  expect(remounted.detailTab).toBe("overview");
-  body.remove();
 });
 
 it("settles an offline dismissal on reconnect and lets a newer position win over it", () => {
-  let connected = true;
-  const saved = new Map<string, string>();
-  const assertCurrent = () => {
-    if (!connected) {
-      throw new Error("The plugin recovery account has changed. Reopen this view.");
-    }
-  };
-  const getStorage = (): ControlUiHost["recoveryStorage"] =>
-    connected
-      ? {
-          version: 1,
-          assertCurrent,
-          getItem: (key) => {
-            assertCurrent();
-            return saved.get(key) ?? null;
-          },
-          setItem: (key, value) => {
-            assertCurrent();
-            saved.set(key, value);
-          },
-          removeItem: (key) => {
-            assertCurrent();
-            saved.delete(key);
-          },
-        }
-      : null;
-  const body = document.createElement("div");
-  document.body.append(body);
-  Object.defineProperty(body, "clientHeight", { value: 400 });
+  const storage = recoveryStorage();
   const workboard = {};
-  const first = cardReadingPosition(
-    getStorage,
-    "card-1",
-    { detailTab: "overview" } as WorkboardUiState,
-    workboard,
-  );
-  first.update(body, undefined, "activity", "todo");
-  connected = false;
+  const first = storage.open(workboard);
+  first.update(storage.body, undefined, "activity", "todo");
+  storage.disconnect();
   first.clear();
-  connected = true;
-  settleWorkboardBookmark(workboard, getStorage());
-  expect(saved.has("card-reading-position")).toBe(false);
+  storage.connect();
+  settleWorkboardBookmark(workboard, storage.getStorage());
+  expect(storage.saved.has("card-reading-position")).toBe(false);
 
-  first.update(body, undefined, "activity", "todo");
-  connected = false;
-  const reopened = cardReadingPosition(
-    getStorage,
-    "card-1",
-    { detailTab: "overview" } as WorkboardUiState,
-    workboard,
-  );
+  first.update(storage.body, undefined, "activity", "todo");
+  storage.disconnect();
+  const reopened = storage.open(workboard);
   first.clear();
-  connected = true;
-  reopened.update(body, undefined, "details", "todo");
-  cardReadingPosition(
-    getStorage,
-    "card-1",
-    { detailTab: "overview" } as WorkboardUiState,
-    workboard,
-  );
-  expect(JSON.parse(saved.get("card-reading-position") ?? "{}").tab).toBe("details");
-  body.remove();
+  storage.connect();
+  reopened.update(storage.body, undefined, "details", "todo");
+  storage.open(workboard);
+  expect(storage.tab()).toBe("details");
 });

@@ -1157,17 +1157,12 @@ it("rebuilds a plugin that does not follow connection changes once the connectio
   expect(aborts[1]?.signal.aborted).toBe(false);
 });
 
-it("rebuilds a plugin without a listener when a catalog change arrives before the reconnect reply", async () => {
+it("retires a plugin without a listener as soon as the connection returns while a reply is pending", async () => {
   const request = vi.fn(async (method: string) =>
     method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
   );
   const context = connectedContext(clientFor(request));
   const onConnection = notifyGatewayListeners(context);
-  let onEvent: Parameters<ApplicationContext["gateway"]["subscribeEvents"]>[0] = () => {};
-  context.gateway.subscribeEvents = (listener) => {
-    onEvent = listener;
-    return () => {};
-  };
   const aborts: AbortController[] = [];
   initializeWith((host, owner) => {
     aborts.push(owner.abort);
@@ -1184,14 +1179,14 @@ it("rebuilds a plugin without a listener when a catalog change arrives before th
   const { snapshot } = context.gateway;
   Object.assign(snapshot, { phase: "reconnecting" });
   onConnection(snapshot);
+  expect(runtime.registrations("navigation")).toHaveLength(1);
   Object.assign(snapshot, { phase: "connected" });
   onConnection(snapshot);
-  expect(aborts[0]?.signal.aborted).toBe(false);
-  onEvent(createGatewayEvent("plugins.controlUi.changed", {}));
-  await vi.waitFor(() => expect(aborts).toHaveLength(2));
   expect(aborts[0]?.signal.aborted).toBe(true);
+  expect(runtime.registrations("navigation")).toEqual([]);
   reply.resolve(true);
   await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  expect(aborts).toHaveLength(2);
   expect(aborts[1]?.signal.aborted).toBe(false);
 });
 
