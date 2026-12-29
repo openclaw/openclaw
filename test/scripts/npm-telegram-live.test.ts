@@ -286,6 +286,7 @@ it.each([
   { skipHotpath: false, consentSupported: true },
   { skipHotpath: true, consentSupported: true },
   { skipHotpath: false, consentSupported: false },
+  { skipHotpath: false, consentSupported: true, candidateVersion: "2026.11.10-beta.3" },
 ])("rejects the wrong release before onboarding with %o", (options) => {
   expect(() =>
     runHotpathCandidate({ ...options, packageSpec: "openclaw@2026.11.10-beta.3" }),
@@ -308,14 +309,14 @@ it.each(["packed-tarball", "prepared-package-set"])(
 );
 
 it.each(["packed-tarball", "npm-package"])(
-  "uses the sealed Codex companion ahead of the npm spec for %s",
+  "uses the sealed Codex companion for %s",
   (sourceKind) => {
     expect(
       runHotpathCandidate({
         candidateVersion: "2026.11.10",
         sourceKind,
         packageSpec: "openclaw@2026.11.9",
-        installedVersion: "2026.11.10",
+        installedVersion: "2026.11.9",
       }),
     ).toEqual([
       ["plugins", "install", "npm:@openclaw/codex@2026.11.10", "--pin", "--accept-capabilities"],

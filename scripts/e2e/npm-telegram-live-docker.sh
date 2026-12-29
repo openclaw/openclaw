@@ -512,7 +512,7 @@ export PATH="$NPM_CONFIG_PREFIX/bin:$PATH"
 export OPENCLAW_NPM_TELEGRAM_REPO_ROOT="/app"
 export OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION="$(node -e 'const pkg = require("/npm-global/lib/node_modules/openclaw/package.json"); process.stdout.write(pkg.version)')"
 codex_version=""
-if [[ -z "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR:-}" && "$OPENCLAW_QA_PACKAGE_SOURCE_KIND" == "npm-package" && "$OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC" == openclaw@[0-9]* ]]; then
+if [[ "$OPENCLAW_QA_PACKAGE_SOURCE_KIND" == "npm-package" && "$OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC" == openclaw@[0-9]* ]]; then
   codex_version="$(node --input-type=module -e '
     import { parseReleaseVersion } from "./scripts/lib/release-version.mjs";
     const { OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION: installed, OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC: requested } = process.env;
