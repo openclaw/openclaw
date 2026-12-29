@@ -409,8 +409,12 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   const thread = expectDefined(pane.transcript.scrollElement, "native transcript scrollport");
   // Cancelling a smooth follow can publish an offset during wheel dispatch.
   // Wait for native motion, then idle, so row corrections have left the temporary margin.
-  let scrolling: boolean | undefined;
+  let scrolling = false;
+  let readerStart: number | undefined;
   const onScroll = () => {
+    if (readerStart !== undefined && thread.scrollTop < readerStart) {
+      readerStart = undefined;
+    }
     scrolling = true;
   };
   thread.addEventListener("scroll", onScroll);
@@ -422,24 +426,29 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
       }
     }),
   );
-  thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -1000, bubbles: true }));
-  thread.scrollTop = thread.scrollHeight / 2;
+  const moveReaderUp = (deltaY: number, target?: number) => {
+    thread.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true }));
+    readerStart = thread.scrollTop;
+    thread.scrollTop = target ?? readerStart + deltaY;
+    expect(thread.scrollTop).toBeLessThan(readerStart);
+  };
+  moveReaderUp(-1000, thread.scrollHeight / 2);
   await expect.poll(() => state.chatFollowLocked).toBe(true);
+  const intersectsReader = (row: HTMLElement) => {
+    const rect = row.getBoundingClientRect();
+    const viewport = thread.getBoundingClientRect();
+    return Math.min(rect.bottom, viewport.bottom) > Math.max(rect.top, viewport.top);
+  };
   const visibleHistoryRow = () =>
-    Array.from(pane.querySelectorAll<HTMLElement>(".chat-virtual-row")).find((historyRow) => {
-      const rect = historyRow.getBoundingClientRect();
-      const viewport = thread.getBoundingClientRect();
-      return (
-        historyRow.textContent?.includes("Earlier message ") &&
-        rect.bottom > viewport.top &&
-        rect.top < viewport.bottom
-      );
-    });
+    Array.from(pane.querySelectorAll<HTMLElement>(".chat-virtual-row")).find(
+      (row) => row.textContent?.includes("Earlier message ") && intersectsReader(row),
+    );
   await expect.poll(() => visibleHistoryRow()?.textContent).toContain("Earlier message ");
   // Folding the held margin into scrollTop can start a second scroll cycle
   // in the frame after idle. Keep the output assertions outside this wait.
   const readerIsIdle = () =>
-    scrolling === false &&
+    readerStart === undefined &&
+    !scrolling &&
     !pane.transcript.isProgrammaticScroll &&
     thread.querySelector<HTMLElement>(".chat-virtual-sizer")?.style.marginTop === "";
   const settleReader = () =>
@@ -468,6 +477,9 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
     .toContain("Reader second stdout.");
   await pane.updateComplete;
   await new Promise(requestAnimationFrame);
+  expect(thread.scrollTop).toBe(historicalTop);
+  await settleReader();
+  expect(intersectsReader(historicalRow)).toBe(true);
   expect(pane.querySelector(`[data-virtual-row-key="${CSS.escape(historicalKey)}"]`)).toBe(
     historicalRow,
   );
@@ -516,30 +528,32 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   expect(latest.getAttribute("aria-hidden")).toBe("true");
   assertComposer();
 
-  await settleViewport();
+  await settleReader();
   renders.mockClear();
   output("Adjacent reader stdout.");
-  scrolling = undefined;
-  thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
-  thread.scrollTop -= 120;
+  moveReaderUp(-120);
   await expect.poll(() => state.chatFollowLocked).toBe(true);
   await pane.updateComplete;
   expect.soft(renders.mock.calls.length, "output-adjacent reader pane renders").toBe(0);
-  // Scrolling can recycle a virtual row. Only the output update below must
-  // keep the mounted preview, even when it is in the overscan row.
-  await settleReader();
   await expect
     .poll(() => pane.querySelector(".chat-command-trail__preview pre")?.textContent)
     .toBe("Adjacent reader stdout.");
+  // Scrolling can recycle a virtual row. Only the output update below must
+  // keep the mounted preview, even when it is in the overscan row.
+  await settleReader();
   const readerPreview = expectDefined(
     pane.querySelector(".chat-command-trail__preview pre"),
     "reader command output",
   );
+  expect(readerPreview.textContent).toBe("Adjacent reader stdout.");
   const readerTop = thread.scrollTop;
   const outputHeight = readerPreview.getBoundingClientRect().height;
   expect(outputHeight).toBeGreaterThan(0);
   output("Later stdout line.");
   await expect.poll(() => readerPreview.textContent).toBe("Later stdout line.");
+  expect(thread.scrollTop).toBe(readerTop);
+  await settleReader();
+  expect(readerPreview.textContent).toBe("Later stdout line.");
   expect(pane.querySelector(".chat-command-trail__preview pre")).toBe(readerPreview);
   expect(readerPreview.getBoundingClientRect().height).toBe(outputHeight);
   await expect
