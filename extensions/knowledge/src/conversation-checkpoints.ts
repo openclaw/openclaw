@@ -62,11 +62,14 @@ function legacyKeys(line: string) {
     .flatMap((token) => (/[:.]$/u.test(token) ? [token, token.slice(0, -1)] : [token]));
 }
 
-function exactLegacySkipKey(line: string) {
+function legacySkipKey(line: string) {
   const [, key, status] = /^\s*[-*+]\s+(agent:\S+)\s+[—–-]\s+(.+)$/u.exec(line) ?? [];
-  return key && status && tokens(key)[0] !== key && skipStatus.test(status.trim())
-    ? key
-    : undefined;
+  return key && status && skipStatus.test(status.trim()) ? key : undefined;
+}
+
+function exactLegacySkipKey(line: string) {
+  const key = legacySkipKey(line);
+  return key && tokens(key)[0] !== key ? key : undefined;
 }
 
 function integer(value: string | undefined) {
@@ -164,11 +167,19 @@ function tabCursor(line: string, receipts: Receipts) {
         meta.length === Number(Boolean(scope)) + Number(Boolean(truncation))
       : !next) &&
     !remarks.some(Boolean);
-  const suffixAlias = legacyKey && !structured && /[:.]$/u.test(key) ? key.slice(0, -1) : undefined;
+  // Keep the source of suffix-stripped matches, including decorated legacy rows.
+  const suffixAliases =
+    owned !== undefined
+      ? []
+      : direct
+        ? legacyKey && !structured && /[:.]$/u.test(key)
+          ? [key.slice(0, -1)]
+          : []
+        : names.flatMap(legacyKeys).filter((name) => !names.includes(name));
   return {
-    names: owned !== undefined || direct ? names : names.flatMap(legacyKeys),
+    names,
     owner: owned ?? (direct ? key : undefined),
-    suffixAlias: owned === undefined ? suffixAlias : undefined,
+    suffixAliases,
     competing: provenAliases.length > 1 || new Set(names).size > 1,
     skip:
       skipStatus.test(activity?.trim() ?? "") ||
@@ -190,7 +201,7 @@ function tabCursor(line: string, receipts: Receipts) {
   };
 }
 
-function skipEvidence(lines: string[], index: number, remaining: string) {
+function skipEvidence(lines: string[], index: number, remaining: string, explicit: boolean) {
   const dates = times(remaining);
   let annotated = /\d/u.test(remaining) || progressLabel.test(remaining);
   let separated = false;
@@ -201,8 +212,10 @@ function skipEvidence(lines: string[], index: number, remaining: string) {
       continue;
     }
     const reason = /^(?:[-*+] )?reason\s*[:=]/iu.test(next.trimStart());
+    const progress = progressLine(next);
     const explicitContinuation =
-      /^(?:[-*+] )?(?:through|cursor|timestamp|saved up to)\s*[:=]/iu.test(next);
+      /^(?:[-*+] )?(?:through|cursor|timestamp|saved up to)\s*[:=]/iu.test(next) ||
+      (explicit && progress && /\p{L}[\s`"'_*]*[:=]/u.test(next));
     if (
       !reason &&
       ((separated && !/^\s/u.test(next) && !explicitContinuation) ||
@@ -211,7 +224,7 @@ function skipEvidence(lines: string[], index: number, remaining: string) {
       break;
     }
     separated = false;
-    if (progressLine(next)) {
+    if (progress) {
       dates.push(...times(next));
     } else if (
       !reason &&
@@ -262,9 +275,10 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
       continue;
     }
     const remaining = line.replaceAll(key, "");
+    const explicitSkip = !tab && legacySkipKey(line) === key;
     if (
       !tab &&
-      !exactLegacySkipKey(line) &&
+      !explicitSkip &&
       tokens(line).some(
         (t) => t.startsWith("agent:") && t !== key && t !== key + ":" && t !== key + ".",
       )
@@ -273,7 +287,12 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
       continue;
     }
     if (tab?.skip || skipped.test(remaining)) {
-      const { dates, annotated } = skipEvidence(lines, index, remaining);
+      const { dates, annotated } = skipEvidence(
+        lines,
+        index,
+        remaining,
+        tab?.skip === true || explicitSkip,
+      );
       for (const date of dates) {
         if (Number.isFinite(date)) {
           skippedAt = Math.max(skippedAt, date);
@@ -442,13 +461,14 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
       if (tab?.owner !== undefined) {
         owned.add(tab.owner);
       }
-      if (tab?.suffixAlias !== undefined) {
-        keys.add(tab.suffixAlias);
+      const aliases = new Set(tab?.suffixAliases);
+      for (const alias of aliases) {
+        keys.add(alias);
       }
       for (const key of keys) {
         const pages = index.get(key) ?? new Map<Page, { line: number; alias: boolean }[]>();
         const positions = pages.get(page) ?? [];
-        positions.push({ line: n, alias: key === tab?.suffixAlias });
+        positions.push({ line: n, alias: aliases.has(key) });
         pages.set(page, positions);
         index.set(key, pages);
       }

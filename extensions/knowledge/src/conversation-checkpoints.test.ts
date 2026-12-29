@@ -366,6 +366,21 @@ it.each([
   expect(resolve(other).cursor).toBeUndefined();
 });
 
+it.each(["Last learned", "Last read at", "Last message time"])(
+  "retains %s after a blank line in an explicit skip",
+  (label) => {
+    const row = `- ${key} — skipped\n\n${label}: ${iso}\n`;
+    const resolve = conversationCheckpoints(new Map([[1, note(1, row)]]), receipts);
+    expect(() => resolve(key)).toThrow("is ambiguous");
+  },
+);
+
+it("does not use a detached date as progress for an explicit skip", () => {
+  const row = `- ${key} — skipped\n\n${iso}\n`;
+  const resolve = conversationCheckpoints(new Map([[1, note(1, row)]]), receipts);
+  expect(resolve(key).cursor).toBeUndefined();
+});
+
 it("does not credit a skipped activity just because the next column is a UUID", () => {
   const page = note(1, [key, iso, "skipped", unrelated].join("\t"));
   expect(() => conversationCheckpoints(new Map([[1, page]]), receipts)(key)).toThrow(
@@ -509,6 +524,36 @@ it("keeps distinct exact tab keys even when one ends with punctuation", () => {
   const resolve = conversationCheckpoints(new Map([[1, note(1, body)]]), receipts);
   expect(resolve(key).cursor?.through).toBe(through);
   expect(resolve(punctuated).cursor?.through).toBe(later);
+});
+
+it.each([1, 2])("keeps a Markdown-wrapped punctuation neighbor separate in part %s", (part) => {
+  const punctuated = key + ".";
+  const later = through + 10_000;
+  const row = `\`${punctuated}\`\t${new Date(later).toISOString()}`;
+  const base = `${key}\t${iso}\n`;
+  const pages = new Map(
+    part === 1
+      ? [[1, note(1, base + row + "\n")]]
+      : [
+          [1, note(1, base)],
+          [2, note(2, row + "\n")],
+        ],
+  );
+  const resolve = conversationCheckpoints(pages, receipts);
+  expect(resolve(key).cursor?.through).toBe(through);
+  expect(resolve(punctuated).cursor?.through).toBe(later);
+  const updated = resolve(key).write(through + 1, through + 5, nextReceipt);
+  pages.set(updated.part, note(updated.part, updated.body));
+  const reopened = conversationCheckpoints(pages, receipts);
+  expect(reopened(key).cursor?.through).toBe(through + 1);
+  expect(reopened(punctuated).cursor?.through).toBe(later);
+});
+
+it("retains a decorated suffix alias when it has no exact owner", () => {
+  const row = `\`${key}.\`\t${iso}`;
+  expect(conversationCheckpoints(new Map([[1, note(1, row)]]), receipts)(key).cursor?.through).toBe(
+    through,
+  );
 });
 
 it("owns a receiptless main tab row independently of its annotation", () => {
