@@ -1249,7 +1249,12 @@ class ChatComposerLayoutTest {
           }
           checkNotePosition()
           if (afterTool == ToolRecovery.Reconnect) {
-            composeRule.runOnIdle { controller.onGatewayConnected() }
+            composeRule.runOnIdle { controller.onGatewayScopeChanging() }
+            checkNotePosition()
+            composeRule.runOnIdle {
+              controller.prepareMainSessionKey(session)
+              controller.onGatewayConnected()
+            }
             checkNotePosition()
           }
           releaseHistory.complete(Unit)

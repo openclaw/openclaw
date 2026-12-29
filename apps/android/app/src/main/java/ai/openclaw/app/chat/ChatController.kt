@@ -1116,22 +1116,27 @@ class ChatController internal constructor(
     retireChatMetadataRefresh()
     retireMainSessionReadiness()
     clearOutboxBranchReconciliation()
-    synchronized(gatewayScopeApplyLock) {
-      clearSessionWindowWake()
-      // A reconnect can reach a restarted Gateway with another clock; the next roster page samples it again.
-      gatewayClockSample = null
-      historyLoadGeneration.incrementAndGet()
-      clearHistoryWindow()
-      _messages.value = _messages.value.map { it.retiringPrivateCommandDisplay() }
-      restoreRunStateOnReconnect = true
-      progressCardNeedsRetry = true
-      pendingHealthRefresh = null
-      _healthOk.value = false
-      _defaultModelRef.value = null
-    }
-    updateErrorText(null)
+    synchronized(gatewayScopeApplyLock) { interruptHistoryForReconnect() }
     clearChatMetadata()
     disableSwarmProgress()
+    // Failed connect attempts pass through onGatewayScopeChanging, which empties the published
+    // outbox rows; repopulate for the still-selected gateway so queued sends stay visible offline.
+    scope.launch { publishOutbox() }
+  }
+
+  private fun interruptHistoryForReconnect() {
+    clearSessionWindowWake()
+    // A reconnect can reach a restarted Gateway with another clock; the next roster page samples it again.
+    gatewayClockSample = null
+    historyLoadGeneration.incrementAndGet()
+    clearHistoryWindow()
+    _messages.value = _messages.value.map { it.retiringPrivateCommandDisplay() }
+    restoreRunStateOnReconnect = true
+    progressCardNeedsRetry = true
+    pendingHealthRefresh = null
+    _healthOk.value = false
+    _defaultModelRef.value = null
+    updateErrorText(null)
     liveHistoryMarker = null
     synchronized(pendingRuns) {
       disconnectedPendingRunIds.addAll(pendingRuns)
@@ -1145,9 +1150,6 @@ class ChatController internal constructor(
     clearLiveRunUi(keepSealedText = true)
     _historyLoading.value = false
     _sessionId.value = null
-    // Failed connect attempts pass through onGatewayScopeChanging, which empties the published
-    // outbox rows; repopulate for the still-selected gateway so queued sends stay visible offline.
-    scope.launch { publishOutbox() }
   }
 
   /** Refreshes the connected gateway while preserving recovery ownership after a disconnect. */
@@ -1237,19 +1239,23 @@ class ChatController internal constructor(
     retireMainSessionReadiness()
     disableSwarmProgress()
     synchronized(gatewayScopeApplyLock) {
-      if (retireRunState) {
+      if (!retireRunState && canResumeSealedText()) {
+        clearSideAnswers()
+        clearSessionReactions()
+        _selectedModelRef.value = null
+        lastHandledTerminalRunId = null
+        interruptHistoryForReconnect()
+      } else {
         refreshingRepliesState.value = emptyList()
-        restoreRunStateOnReconnect = false
-        clearPendingRuns()
-        clearLiveRunUi()
+        if (retireRunState) restoreRunStateOnReconnect = false
+        appliedMainSessionKey = "main"
+        beginHistoryLoad(
+          key = "main",
+          ownerAgentId = null,
+          markLoading = false,
+          refreshHealth = false,
+        )
       }
-      appliedMainSessionKey = "main"
-      beginHistoryLoad(
-        key = "main",
-        ownerAgentId = null,
-        markLoading = false,
-        refreshHealth = false,
-      )
       clearProgressCard()
       liveHistoryMarker = null
       publishSessions(emptyList())
@@ -3387,7 +3393,8 @@ class ChatController internal constructor(
     val history = window.history
     val updatePaging = historyWindow?.history !== history
     val incoming = window.mergedMessages()
-    val saved = if (notes.isEmpty()) incoming else withStreamingNotes(incoming, notes, includePending = false)
+    val canonical = reconcileMessageIds(optimisticMessagesByRunId.values.toList(), incoming)
+    val saved = if (notes.isEmpty()) canonical else withStreamingNotes(canonical, notes, includePending = false)
     historyWindow = if (saved == incoming) window else window.withMessageIds(saved)
     if (updatePaging) {
       historyPagingMutable.value = ChatHistoryPaging(history.olderCursor != null, history.newerCursor != null, loading = window.paging, olderComplete = history.olderComplete)
@@ -7898,6 +7905,14 @@ class ChatController internal constructor(
     }
   }
 
+  private fun canResumeSealedText(): Boolean {
+    val owner = currentChatComposerRoutingOwner() ?: return false
+    if (owner.gatewayStableId == null) return false
+    return cliStreams.any { (run, stream) ->
+      run.owner == owner && stream.sealedPrefix.isNotEmpty() && (stream.interruptedTranscriptId ?: _sessionId.value) != null
+    } || refreshingRepliesState.value.any { it.run.owner == owner && it.notes.isNotEmpty() && it.transcriptId != null }
+  }
+
   private fun recoverInterruptedStreams(history: ChatHistory) {
     val interrupted = cliStreams.filterValues { it.interruptedTranscriptId != null }
     if (interrupted.isEmpty()) return
@@ -7930,7 +7945,7 @@ class ChatController internal constructor(
         turnToolCallsById.keys.removeAll { it.first == retiringOwner }
       } else {
         if (keepSealedText) {
-          cliStreams.values.removeAll { it.sealedPrefix.isEmpty() }
+          cliStreams.entries.removeAll { (run, stream) -> run.owner != owner || stream.sealedPrefix.isEmpty() }
           cliStreams.replaceAll { _, stream -> stream.copy(text = "", interruptedTranscriptId = stream.interruptedTranscriptId ?: _sessionId.value) }
         } else {
           cliStreams.clear()

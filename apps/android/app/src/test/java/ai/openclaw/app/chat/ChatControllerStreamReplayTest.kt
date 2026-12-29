@@ -184,6 +184,7 @@ class ChatControllerStreamReplayTest {
   private suspend fun TestScope.withPendingRunReplay(
     provider: String? = null,
     runtime: String? = null,
+    cacheScope: () -> ChatCacheScope? = { ChatCacheScope("gateway-test", 1L) },
     block: suspend PendingRunReplay.() -> Unit,
   ) {
     val gateway = ScriptedGateway(json)
@@ -191,7 +192,7 @@ class ChatControllerStreamReplayTest {
     gateway.respondWith("chat.history", if (provider == null) initial else """{"sessionId":"session-concurrent","defaults":{"modelProvider":"$provider","model":"test","agentRuntime":{"id":${JsonPrimitive(runtime)}}},"messages":[]}""")
     gateway.respondWith("chat.abort", "{}")
     gateway.respondChatSend("started")
-    val controller = backgroundScope.createChatController(requestGateway = gateway::request)
+    val controller = backgroundScope.createChatController(cacheScope = cacheScope, requestGateway = gateway::request)
     val owner = ChatComposerOwner("gateway-test", "main", "agent:main:node-test")
     controller.prepareMainSessionKey(owner.sessionKey)
     controller.load(owner.sessionKey)
@@ -489,6 +490,100 @@ class ChatControllerStreamReplayTest {
             delta.complete("""{"kind":"delta","sessionId":"session-concurrent","deltaCursor":"next","messages":[$event]}""")
             runCurrent()
             checkOrder()
+          }
+        }
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun livePromptKeepsItsEchoIdAndTheTextAboveTheFollowupAsHistoryCatchesUp() =
+    runTest {
+      withPendingRunReplay("claude-cli") {
+        gateway.respondWith("chat.history", """{"sessionId":"session-concurrent","deltaCursor":"page","defaults":{"modelProvider":"claude-cli","model":"test"},"messages":[]}""")
+        controller.refresh()
+        runCurrent()
+        assertTrue(send("a"))
+        emit("a", "Starting.")
+        tool("a", "one")
+        assertTrue(send("b"))
+        val original = visibleRows().map { it.id }
+        val delta = CompletableDeferred<String>()
+        gateway.respond("chat.history") { delta.await() }
+        val events =
+          listOf(
+            """{"role":"user","content":"a","idempotencyKey":"a:user","timestamp":1000}""",
+            """{"role":"user","content":"b","idempotencyKey":"b:user","timestamp":1002}""",
+            """{"role":"assistant","content":"Starting.","runId":"a","timestamp":1003}""",
+          ).mapIndexed { index, row -> """{"sessionKey":"${owner.sessionKey}","agentId":"main","messageId":"entry-$index","message":$row}""" }
+        controller.handleGatewayEvent("session.message", events.first())
+        runCurrent()
+        val savedPrompt = controller.messages.value.single { it.entryId == "entry-0" }
+        assertEquals(original, visibleRows().map { it.id })
+        terminal("a", "lifecycle-end")
+        terminal("b", "lifecycle-end")
+        runCurrent()
+        delta.complete("""{"kind":"delta","sessionId":"session-concurrent","deltaCursor":"next","messages":[${events.joinToString()}]}""")
+        runCurrent()
+        advanceTimeBy(120_001)
+        runCurrent()
+        val rows = visibleRows()
+        assertEquals(listOf("a", "Starting.", "b"), rows.map { it.content.first().text })
+        assertEquals(original.first(), savedPrompt.id)
+        assertEquals(original, rows.map { it.id })
+        assertEquals(listOf("entry-0", "entry-2", "entry-1"), rows.map { it.entryId })
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun startingAnotherConnectionKeepsNotesOnlyForTheSameGatewayAndChat() =
+    runTest {
+      for (change in listOf("same", "finished", "gateway", "agent", "chat", "retired", "transcript")) {
+        val sameChat = change == "same" || change == "finished"
+        var connection = ChatCacheScope("gateway-test", 1L)
+        withPendingRunReplay("claude-cli", cacheScope = { connection }) {
+          assertTrue(send("a"))
+          emit("a", "Starting.")
+          tool("a", "one")
+          assertTrue(send("b"))
+          val original = visibleRows().map { it.id }
+          val id = noteId
+          val history = CompletableDeferred<String>()
+          gateway.respond("chat.history") { history.await() }
+          if (change == "finished") {
+            terminal("a", "lifecycle-end")
+            runCurrent()
+            assertEquals(id, pendingNotes.single().message.id)
+          }
+          controller.onDisconnected("offline")
+          connection = ChatCacheScope(if (change == "gateway") "other" else "gateway-test", 2L)
+          controller.onGatewayScopeChanging(retireRunState = change == "retired")
+          controller.restoreSelectedGatewayOfflineState()
+          if (sameChat) assertEquals(change, original, visibleRows().map { it.id })
+          controller.prepareMainSessionKey(if (change == "agent") "agent:other:node-test" else owner.sessionKey)
+          if (change == "chat") controller.switchSession("agent:main:another")
+          controller.onGatewayConnected()
+          runCurrent()
+          if (sameChat || change == "transcript") {
+            assertEquals(change, original, visibleRows().map { it.id })
+          } else {
+            assertFalse(change, visibleRows().any { it.id == id })
+          }
+          val transcript = if (change == "transcript") "replacement" else "session-concurrent"
+          val users = """{"role":"user","content":"a","idempotencyKey":"a:user"},{"role":"user","content":"b","idempotencyKey":"b:user"}"""
+          history.complete("""{"sessionId":"$transcript","messages":[$users]}""")
+          runCurrent()
+          if (!sameChat) {
+            assertFalse(change, visibleRows().any { it.id == id })
+          } else {
+            assertEquals(original, visibleRows().map { it.id })
+            gateway.respondWith("chat.history", """{"sessionId":"$transcript","messages":[$users,{"role":"assistant","content":"Starting.","runId":"a"}]}""")
+            controller.refresh()
+            runCurrent()
+            assertTrue(controller.refreshingReplies.value.isEmpty())
+            assertEquals(id, savedId)
+            assertEquals(original, visibleRows().map { it.id })
           }
         }
       }
