@@ -7,6 +7,8 @@ import {
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
+import { wrapSqliteWorkerError } from "../../infra/sqlite-worker-error.js";
+import * as workerStore from "../../state/openclaw-state-worker-store.js";
 import { requestActiveCronJobCancellation } from "../active-jobs.js";
 import {
   readCronRunHistoryPageForTests,
@@ -489,6 +491,51 @@ it.each([false, true])("preserves settlement before the cap (effects: %s)", asyn
       ),
     ).toBe(false);
   } finally {
+    await f.cleanup();
+    await timer;
+  }
+});
+
+it("releases the receipt after the storage worker runs out of memory once during release", async () => {
+  const f = await fixture();
+  const execute = workerStore.executeOpenClawStateWorker;
+  let receiptReleases = 0;
+  const mutation = vi
+    .spyOn(workerStore, "executeOpenClawStateWorker")
+    .mockImplementation((context, command) => {
+      if (
+        command.type === "cron.finalizeRuns" &&
+        command.input.snapshot.receiptOnly &&
+        ++receiptReleases === 1
+      ) {
+        return Promise.reject(
+          wrapSqliteWorkerError(
+            "SQLite worker stopped before its result was received",
+            "outcome-unknown",
+            Object.assign(new Error("Worker terminated due to reaching memory limit"), {
+              code: "ERR_WORKER_OUT_OF_MEMORY",
+            }),
+          ),
+        );
+      }
+      return execute(context, command);
+    });
+  const timer = onTimer(f.state);
+  try {
+    await f.started.promise;
+    f.runner.mock.calls[0]![0].onPotentialSideEffects?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await timer;
+    expect(f.receipt()).toBeDefined();
+    f.execution.resolve({ ...done, hadPotentialSideEffects: true });
+    await vi.waitFor(() => expect(f.receipt()).toBeUndefined());
+    expect(receiptReleases).toBe(2);
+    expect(f.current().state.nextRunAtMs).toBe(SCHEDULED_AT + 300_000);
+    await vi.advanceTimersByTimeAsync(SCHEDULED_AT + 300_000 - Date.now());
+    await onTimer(f.state);
+    expect(f.runner).toHaveBeenCalledTimes(2);
+  } finally {
+    mutation.mockRestore();
     await f.cleanup();
     await timer;
   }

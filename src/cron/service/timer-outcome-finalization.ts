@@ -44,17 +44,13 @@ type CompletedCronRunOutcomeFinalizationOptions = {
 
 async function retryContendedFinalization<T>(
   write: () => Promise<T>,
-  canRetry: () => boolean,
+  canRetry: (error: unknown) => boolean,
 ): Promise<T> {
   for (;;) {
     try {
       return await write();
     } catch (error) {
-      if (
-        classifyGatewayStorageFailure(error) === undefined ||
-        !canRetry() ||
-        (hasSqliteWorkerOutcomeUnknown(error) && hasStorageWorkerMemoryFailure(error))
-      ) {
+      if (classifyGatewayStorageFailure(error) === undefined || !canRetry(error)) {
         throw error;
       }
       await delay(250);
@@ -451,9 +447,13 @@ export async function finalizeCompletedCronRunOutcomes(
     };
     const committed = await retryContendedFinalization(
       () => locked(state, commit),
-      () => {
+      (error) => {
         noteCronJobsStoreCommit(storeKey);
-        return !committedSuccessfully && canRetry();
+        return (
+          !committedSuccessfully &&
+          canRetry() &&
+          !(hasSqliteWorkerOutcomeUnknown(error) && hasStorageWorkerMemoryFailure(error))
+        );
       },
     );
     void runPostPersistCronNotifications(state, committed.notifications).catch((error: unknown) => {
