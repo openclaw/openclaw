@@ -280,12 +280,16 @@ it.each(["participant", "owner"] as const)(
     const { database, storePath } = createStore(24);
     writeMetadata(storePath, kind, 0);
     const factReads = vi.spyOn(ageFacts, "recordSessionEntryMaintenanceAgeFact");
+    let cutoffQuery = "";
     const queries = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(database.db),
-      ["after", "dashboards", "pending", "unexpected"],
+      ["after", "crons", "dashboards", "pending", "unexpected"],
       (sql) => {
         if (!sql.includes('"session_started_at"') || !sql.includes('from "session_nodes"')) {
           return null;
+        }
+        if (sql.includes('"cron_rows"')) {
+          return "crons";
         }
         if (sql.includes('"age_namespaces"')) {
           return "dashboards";
@@ -293,11 +297,15 @@ it.each(["participant", "owner"] as const)(
         if (sql.includes('"session_canonical_validation_pending"')) {
           return "pending";
         }
-        return sql.includes('"updated_at" > ?') ? "after" : "unexpected";
+        if (sql.includes('"updated_at" > ?')) {
+          cutoffQuery = sql;
+          return "after";
+        }
+        return "unexpected";
       },
     );
-    const expectedProbes = { after: 1, dashboards: 1, pending: 0, unexpected: 0 };
-    const expectedRows = { after: 1, dashboards: 0, pending: 0, unexpected: 0 };
+    const expectedProbes = { after: 1, crons: 1, dashboards: 1, pending: 0, unexpected: 0 };
+    const expectedRows = { after: 1, crons: 0, dashboards: 0, pending: 0, unexpected: 0 };
     try {
       await renameEntry(storePath, 0, "warm age facts");
       expect(factReads).toHaveBeenCalledTimes(1);
@@ -334,6 +342,14 @@ it.each(["participant", "owner"] as const)(
     } finally {
       queries.restore();
     }
+    const plan = requireNativeSqliteDatabase(database.db)
+      .prepare(`EXPLAIN QUERY PLAN ${cutoffQuery}`)
+      .all(0);
+    expect(plan).toContainEqual(
+      expect.objectContaining({
+        detail: expect.stringContaining("idx_agent_session_nodes_updated_at (updated_at>?)"),
+      }),
+    );
   },
 );
 
@@ -592,6 +608,7 @@ it("reconsiders a session unarchived without changing its timestamp", async () =
 it.each([
   "shared dashboards",
   "pending dashboard alias",
+  "pending cron alias with wide stored start times",
   "pending namespace prefixes",
   "recent activity",
   "expired recent activity",
@@ -628,6 +645,24 @@ it.each([
         database,
         "AGENT:MAIN:DASHBOARD:ALIAS",
         { sessionId: "pending-dashboard", updatedAt: now - 8 * DAY_MS, lastActivityAt: now },
+        { allowStoredAliases: true, canonicalPreviousEntry: null },
+      );
+    } else if (scenario === "pending cron alias with wide stored start times") {
+      for (const sessionKey of [key(0), "agent:main:cron:wide"]) {
+        writeSessionEntry(database, sessionKey, {
+          sessionId: sessionKey,
+          updatedAt: now - 29 * DAY_MS,
+          sessionStartedAt: Number.MAX_SAFE_INTEGER + 1,
+        });
+      }
+      writeSessionEntry(
+        database,
+        "AGENT:MAIN:CRON:ALIAS",
+        {
+          sessionId: "pending-cron",
+          updatedAt: now - 31 * DAY_MS,
+          lastInteractionAt: now - 30 * DAY_MS,
+        },
         { allowStoredAliases: true, canonicalPreviousEntry: null },
       );
     } else if (scenario === "pending namespace prefixes") {
@@ -681,6 +716,7 @@ it.each([
   const expected = {
     "shared dashboards": now + 6 * DAY_MS + 1,
     "pending dashboard alias": now + 7 * DAY_MS + 1,
+    "pending cron alias with wide stored start times": now + 1,
     "pending namespace prefixes": now + 7 * DAY_MS + 1,
     "recent activity": now + 4 * DAY_MS + 1,
     "expired recent activity": now + 22 * DAY_MS + 1,

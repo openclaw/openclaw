@@ -204,13 +204,8 @@ export function shouldRunModelRunPrune(params: {
   });
 }
 
-export function getSessionPruneActivityAt(
-  key: string,
-  entry: Parameters<typeof getSessionMaintenanceActivityAt>[0],
-): number {
-  return isCronSessionKey(key) && !isCronRunSessionKey(key)
-    ? getSessionMaintenanceActivityAt(entry)
-    : (entry?.updatedAt ?? 0);
+export function isCronBaseSessionKey(key: string): boolean {
+  return isCronSessionKey(key) && !isCronRunSessionKey(key);
 }
 
 export function pruneStaleEntries(
@@ -234,10 +229,13 @@ export function pruneStaleEntries(
   const cutoffMs = now - maxAgeMs;
   let pruned = 0;
   for (const [key, entry] of Object.entries(store)) {
-    if (shouldPreserveMaintenanceEntry({ key, entry, ...opts })) {
+    if (entry?.updatedAt == null || shouldPreserveMaintenanceEntry({ key, entry, ...opts })) {
       continue;
     }
-    if (entry?.updatedAt != null && getSessionPruneActivityAt(key, entry) < cutoffMs) {
+    const activityAt = isCronBaseSessionKey(key)
+      ? getSessionMaintenanceActivityAt(entry)
+      : entry.updatedAt;
+    if (activityAt < cutoffMs) {
       if (isSyntheticSessionMaintenanceKey(key)) {
         opts.onPruned?.({ key, entry });
         delete store[key];

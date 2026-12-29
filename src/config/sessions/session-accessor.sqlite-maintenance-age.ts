@@ -12,7 +12,7 @@ import { readSessionMaintenanceAgeQueries } from "./session-accessor.sqlite-main
 import { hasCanonicalSessionValidationProjection } from "./session-canonical-key.js";
 import { getSessionMaintenanceActivityAt } from "./store-maintenance-activity.js";
 import {
-  getSessionPruneActivityAt,
+  isCronBaseSessionKey,
   shouldPreserveMaintenanceEntry,
   shouldRunSessionEntryMaintenance,
   type ResolvedSessionMaintenanceConfig,
@@ -309,7 +309,7 @@ function nextEntryAgeAt(
   const activityAt = getSessionMaintenanceActivityAt(entry);
   let next = Infinity;
   for (const [timestamp, age] of [
-    [getSessionPruneActivityAt(key, entry), maintenance.pruneAfterMs],
+    [isCronBaseSessionKey(key) ? activityAt : (entry?.updatedAt ?? 0), maintenance.pruneAfterMs],
     [activityAt, isDashboardKey(key) ? maintenance.archiveDashboardAfterMs : null],
     [activityAt, maintenance.preserveRecentMs],
   ]) {
@@ -336,18 +336,18 @@ function activityUpdatedAtBefore(
   return Number.isSafeInteger(maximum) ? maximum : undefined;
 }
 
-function activityFromRow(row: {
+function readActivityAt(row: {
   updated_at: number;
   last_activity_at: number | null;
   last_interaction_at: number | null;
   session_started_at: number | null;
-}): Activity {
-  return {
+}): number {
+  return getSessionMaintenanceActivityAt({
     updatedAt: row.updated_at,
     lastActivityAt: row.last_activity_at ?? undefined,
     lastInteractionAt: row.last_interaction_at ?? undefined,
     sessionStartedAt: row.session_started_at ?? undefined,
-  };
+  });
 }
 
 export function recordSessionEntryMaintenanceAgeFact(
@@ -367,12 +367,17 @@ export function recordSessionEntryMaintenanceAgeFact(
   const pruneAge = maintenance.pruneAfterMs;
   if (pruneAge > 0) {
     for (const row of queries.after(plannedAt - pruneAge - 1)) {
-      if (!shouldPreserveMaintenanceEntry({ key: row.session_key, entry: undefined })) {
-        const timestamp = getSessionPruneActivityAt(row.session_key, activityFromRow(row));
-        next.at = Math.min(next.at, nextAgeAt(timestamp, pruneAge, plannedAt));
-      }
-      if (row.updated_at + pruneAge + 1 >= next.at) {
+      if (
+        !isCronBaseSessionKey(row.session_key) &&
+        !shouldPreserveMaintenanceEntry({ key: row.session_key, entry: undefined })
+      ) {
+        next.at = row.updated_at + pruneAge + 1;
         break;
+      }
+    }
+    for (const row of queries.crons(hasCanonicalSessionValidationProjection(database))) {
+      if (isCronBaseSessionKey(row.session_key)) {
+        next.at = Math.min(next.at, nextAgeAt(readActivityAt(row), pruneAge, plannedAt));
       }
     }
   }
@@ -393,8 +398,7 @@ export function recordSessionEntryMaintenanceAgeFact(
       ) {
         continue;
       }
-      const activityAt = getSessionMaintenanceActivityAt(activityFromRow(row));
-      next.at = Math.min(next.at, nextAgeAt(activityAt, dashboardAge, plannedAt));
+      next.at = Math.min(next.at, nextAgeAt(readActivityAt(row), dashboardAge, plannedAt));
     }
   }
   const recentAge = maintenance.preserveRecentMs;
@@ -409,8 +413,7 @@ export function recordSessionEntryMaintenanceAgeFact(
         break;
       }
       if (!shouldPreserveMaintenanceEntry({ key: row.session_key, entry: undefined })) {
-        const activityAt = getSessionMaintenanceActivityAt(activityFromRow(row));
-        next.at = Math.min(next.at, nextAgeAt(activityAt, recentAge, plannedAt));
+        next.at = Math.min(next.at, nextAgeAt(readActivityAt(row), recentAge, plannedAt));
       }
     }
   }

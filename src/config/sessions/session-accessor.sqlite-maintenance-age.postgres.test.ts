@@ -85,15 +85,19 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
             updatedAt: minimum,
             lastActivityAt: plannedAt,
           });
-          write(`agent:${options.agentId}:next`, minimum + 2);
+          writeSessionEntry(writer, `agent:${options.agentId}:next`, {
+            sessionId: "next",
+            updatedAt: minimum + 2,
+            sessionStartedAt: Number.MAX_SAFE_INTEGER + 1,
+          });
           for (let index = 0; index < 64; index++) {
             writeSessionEntry(writer, `agent:${options.agentId}:cron:started-${index}`, {
               sessionId: `started-${index}`,
               updatedAt: minimum - 2,
-              sessionStartedAt: plannedAt,
+              sessionStartedAt: index === 0 ? Number.MAX_SAFE_INTEGER + 1 : plannedAt,
             });
           }
-          writeSessionEntry(writer, `agent:${options.agentId}:cron:active`, {
+          writeSessionEntry(writer, `agent:${options.agentId}:cron:zzz-active`, {
             sessionId: "active",
             updatedAt: minimum - 1,
             lastInteractionAt: minimum + 1,
@@ -105,16 +109,21 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
         const database = writer.db;
         const query = database.query.bind(database);
         const pages: string[][] = [];
+        const cronPages: string[][] = [];
         const queried = vi.spyOn(database, "query").mockImplementation((sql, parameters) => {
           const result = query(sql, parameters);
-          expect(result.columns.map((column) => column.name)).toEqual([
-            "session_key",
-            "updated_at",
-            "last_activity_at",
-            "last_interaction_at",
-            "session_started_at",
-          ]);
-          pages.push(result.rows.map((row) => String(row.session_key)));
+          const isCron = sql.includes('"cron_rows"');
+          const columns = ["session_key", "updated_at"];
+          if (isCron) {
+            columns.push(
+              "archived_at",
+              "last_activity_at",
+              "last_interaction_at",
+              "session_started_at",
+            );
+          }
+          expect(result.columns.map((column) => column.name)).toEqual(columns);
+          (isCron ? cronPages : pages).push(result.rows.map((row) => String(row.session_key)));
           return result;
         });
         try {
@@ -134,8 +143,10 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
         } finally {
           queried.mockRestore();
         }
+        expect(cronPages.map((page) => page.length)).toEqual(name === "cutoff" ? [64, 1] : [0]);
+        expect(new Set(cronPages.flat()).size).toBe(name === "cutoff" ? 65 : 0);
         const returned = pages.flat();
-        const candidates = protectedCount + (eligible ? 130 : name === "cutoff" ? 66 : 0);
+        const candidates = protectedCount + (eligible ? 130 : name === "cutoff" ? 1 : 0);
         expect(pages.length).toBeGreaterThan(0);
         expect(pages.length).toBeLessThanOrEqual(Math.ceil(candidates / 64) + 1);
         expect(pages.every((page) => page.length <= 64)).toBe(true);
@@ -150,7 +161,12 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
           expect(readExactSessionEntryRow(writer, key)?.entry.updatedAt).toBe(tiedAt);
         }
         console.log(
-          "PG_AGE_PAGE_BUDGET " + JSON.stringify({ name, rows: pages.map((page) => page.length) }),
+          "PG_AGE_PAGE_BUDGET " +
+            JSON.stringify({
+              name,
+              rows: pages.map((page) => page.length),
+              cronRows: cronPages.map((page) => page.length),
+            }),
         );
       }, options),
     );
