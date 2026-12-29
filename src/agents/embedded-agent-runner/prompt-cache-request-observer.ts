@@ -127,12 +127,12 @@ export function createPromptCacheRequestObserver(
         ? undefined
         : cacheBreak.changes?.some(({ code }) => code === "compaction")
           ? "compaction"
-          : cacheBreak.changes?.length
-            ? "tracked-input-change"
-            : !providerPrefix || providerPrefix === "unavailable"
-              ? "unattributed:provider-prompt-unavailable"
-              : providerPrefix === "prefix-match"
-                ? "provider-cache-reuse-lost:unchanged-prefix"
+          : providerPrefix === "prefix-match"
+            ? "provider-cache-reuse-lost:unchanged-prefix"
+            : cacheBreak.changes?.length
+              ? "tracked-input-change"
+              : !providerPrefix || providerPrefix === "unavailable"
+                ? "unattributed:provider-prompt-unavailable"
                 : providerPrefix.startsWith("continuation:")
                   ? "unattributed:continuation-wire-input"
                   : providerPrefix.startsWith("unverified-after:")
