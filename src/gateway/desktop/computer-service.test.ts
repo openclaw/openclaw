@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPairedComputerUseAvailabilityForSurface } from "../../agents/computer-use-node-capabilities.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import * as memory from "../../infra/host-memory.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -517,6 +518,50 @@ describe("Gateway computer service", () => {
       await Promise.all([one, two]);
       expect(read).toHaveBeenCalledTimes(2);
       expect(child.mock.calls.map(([request]) => request.params.x)).toEqual([1, 2]);
+    },
+  );
+
+  it.each(["cancel", "timeout"])(
+    "releases pending consent on %s before the next click",
+    async (mode) => {
+      selectInteractive();
+      const read = vi.fn(async (_signal?: AbortSignal) => true);
+      using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
+      await f.service.status();
+      const gate = createDeferredCore<boolean>();
+      const controller = new AbortController();
+      read
+        .mockClear()
+        .mockImplementationOnce((signal) =>
+          racePromiseWithAbortSignal(gate.promise, signal, (s) => s.reason),
+        );
+      using child = vi.spyOn(f.children[0]!, "invoke");
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      try {
+        const first = f.service.invoke({
+          ...f.click("first"),
+          signal: controller.signal,
+          timeoutMs: 20,
+        });
+        const live = f.service.invoke({ ...f.click("next"), timeoutMs: 100 });
+        const results = Promise.allSettled([first, live]);
+        await vi.advanceTimersByTimeAsync(5);
+        expect(read).toHaveBeenCalledOnce();
+        expect(child).not.toHaveBeenCalled();
+        if (mode === "cancel") {
+          controller.abort(new Error("cancelled"));
+        }
+        await vi.advanceTimersByTimeAsync(mode === "cancel" ? 0 : 15);
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(capture).toHaveBeenCalledOnce();
+        expect(child.mock.calls.map(([request]) => request.timeoutMs)).toEqual([
+          mode === "cancel" ? 95 : 80,
+        ]);
+        expect(await results).toMatchObject([{ status: "rejected" }, { status: "fulfilled" }]);
+      } finally {
+        gate.resolve(true);
+        vi.useRealTimers();
+      }
     },
   );
 

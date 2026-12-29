@@ -50,7 +50,7 @@ export type GatewayComputerService = ReturnType<typeof createGatewayComputerServ
 type HostRuntime = {
   provider: PluginNodeHostCommandRegistration;
   desktopTarget: ReturnType<typeof resolveGatewayComputerTarget>;
-  consentCurrent?: () => Promise<boolean>;
+  consentCurrent?: (signal?: AbortSignal) => Promise<boolean>;
   assertLogin?: (signal?: AbortSignal) => Promise<void>;
   prepared: Promise<ComputerUseCapabilityDescriptor>;
   computerUse?: ComputerUseCapabilityDescriptor;
@@ -131,8 +131,11 @@ export function createGatewayComputerService(options: {
     (recoveryCommand ??= import("../../daemon/durable-service-entrypoint.js").then(
       ({ formatUserCliCommand }) => formatUserCliCommand("configure --section desktop"),
     ));
-  const requireConsent = async (consentCurrent?: () => Promise<boolean>) => {
-    if (!(await consentCurrent?.())) {
+  const requireConsent = async (
+    consentCurrent?: HostRuntime["consentCurrent"],
+    signal?: AbortSignal,
+  ) => {
+    if (!(await consentCurrent?.(signal))) {
       throw new Error(
         `Run ${await desktopSetupCommand()} on this Gateway computer to confirm access.`,
       );
@@ -205,7 +208,7 @@ export function createGatewayComputerService(options: {
   };
   const checkRuntimeAccess = async (runtime: HostRuntime, probe: boolean, signal?: AbortSignal) => {
     try {
-      await requireConsent(runtime.consentCurrent);
+      await requireConsent(runtime.consentCurrent, signal);
       if (probe && runtime.assertLogin) {
         signal?.throwIfAborted();
         await runtime.assertLogin(signal);

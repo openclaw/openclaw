@@ -65,11 +65,11 @@ export async function captureComputerConsent(selection: string, configPath = res
   const expected = sha256Hex(binding + selection);
   const context = captureOpenClawStateReadWorkerContext();
   const options = { path: context.admission.databasePath, env: context.environment };
-  return async () => {
+  return async (signal?: AbortSignal) => {
     const result = await executeExistingOpenClawStateRead(
       options,
       { type: "machineState.read", input: { key } },
-      { context, live: true },
+      { context, live: true, signal },
     );
     return result?.row !== undefined && JSON.parse(result.row.value_json) === expected;
   };
