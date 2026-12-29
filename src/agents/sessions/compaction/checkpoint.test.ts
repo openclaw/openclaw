@@ -1581,6 +1581,28 @@ describe("checkpoint compaction", () => {
     expect((await run({ cold })).details).toMatchObject({ qualityDegraded: true });
   });
 
+  it("keeps an open tool call when its reasoning outweighs the rest of the history", async () => {
+    const { cold, sent } = rejectingCold(0, {
+      messages: [
+        { role: "user", content: "Read the log.", timestamp: 1 },
+        makeAgentAssistantMessage({
+          content: [
+            { type: "thinking", thinking: "why ".repeat(12_000), thinkingSignature: "sealed" },
+            { type: "toolCall", id: "call_1", name: "read", arguments: {} },
+          ],
+          stopReason: "toolUse",
+          timestamp: 2,
+        }),
+        toolOutput("read", "row ".repeat(6_000), 3),
+      ],
+    });
+
+    await expect(run({ cold })).rejects.toThrow(CheckpointSummaryError);
+
+    expect(sent.length).toBeGreaterThan(1);
+    expect(sent[1]!.map(({ role }) => role)).toEqual(["user", "assistant", "toolResult", "user"]);
+  });
+
   it("never sends the same refused request twice", async () => {
     const { cold, billed, sent } = rejectingCold(0, {
       messages: [{ role: "user", content: "x".repeat(32_000), timestamp: 1 }],

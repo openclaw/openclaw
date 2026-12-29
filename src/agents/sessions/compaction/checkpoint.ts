@@ -54,7 +54,11 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import { isImageMediaFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
+import {
+  isImageMediaFact,
+  readPersistedMediaFacts,
+  readRuntimePromptMediaFacts,
+} from "../../../media/media-facts.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
 import {
   extractObservedOverflowInputLimit,
@@ -526,6 +530,16 @@ function withoutReasoning(message: AgentMessage): AgentMessage {
   return stripThinkingBlocksFromMessage(dropOpenAIReasoning([message])[0] ?? message);
 }
 
+// Anthropic needs the reasoning of a tool call whose results are still being answered.
+function findOpenToolCall(messages: readonly AgentMessage[]): number {
+  const lastReply = messages.findLastIndex(
+    (message) =>
+      message.role !== "toolResult" &&
+      !(message.role === "user" && (message.operatorMessage || hasRuntimeContextMarker(message))),
+  );
+  return messages.slice(lastReply + 1).some(({ role }) => role === "toolResult") ? lastReply : -1;
+}
+
 export function fitColdHistory(
   history: readonly { id?: string; message: AgentMessage }[],
   maxTokens: number,
@@ -554,15 +568,7 @@ export function fitColdHistory(
     }
   };
   if (tokens > maxTokens) {
-    // Anthropic needs the reasoning of a tool call whose results are still being answered.
-    const lastReply = messages.findLastIndex(
-      (message) =>
-        message.role !== "toolResult" &&
-        !(message.role === "user" && (message.operatorMessage || hasRuntimeContextMarker(message))),
-    );
-    const openToolCall = messages.slice(lastReply + 1).some(({ role }) => role === "toolResult")
-      ? lastReply
-      : -1;
+    const openToolCall = findOpenToolCall(messages);
     for (const [index, message] of messages.entries()) {
       if (
         index !== openToolCall &&
@@ -685,11 +691,14 @@ function withoutImages(message: AgentMessage, id?: string): AgentMessage {
     return message;
   }
   const metadata = asOptionalRecord(Reflect.get(message, "__openclaw"));
-  const media = readPersistedMediaFacts(message);
+  const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message);
+  const suppressedFactIndexes = media?.flatMap((fact, index) =>
+    isImageMediaFact(fact) ? [index] : [],
+  );
   return {
     ...message,
-    ...(media
-      ? { __openclaw: { ...metadata, media: media.filter((fact) => !isImageMediaFact(fact)) } }
+    ...(suppressedFactIndexes
+      ? { __openclaw: { ...metadata, mediaImageLayout: { slots: [], suppressedFactIndexes } } }
       : {}),
     content: message.content.map((block) =>
       block.type === "image"
@@ -891,6 +900,11 @@ export function createColdCheckpointRequest(params: {
     // Some transports never send old reasoning, so only visible history proves a smaller request.
     const visibleTokens = estimateVisibleHistory(sent);
     firstRejectedTokens ||= visibleTokens;
+    const openToolCall = sent[findOpenToolCall(sent)];
+    const keptReasoning = openToolCall
+      ? estimateMessageTokenPressure(openToolCall) -
+        estimateMessageTokenPressure(withoutReasoning(openToolCall))
+      : 0;
     lastRejection = { tokens: visibleTokens, errorMessage };
     const observed = extractObservedOverflowTokenCount(errorMessage);
     const fixedTokens = (params.fixedTokens ?? 0) + requestTokens;
@@ -907,8 +921,8 @@ export function createColdCheckpointRequest(params: {
         : 0;
     retryHistoryLimit = Math.min(
       retryHistoryLimit,
-      Math.floor(firstRejectedTokens * step),
-      Math.floor(visibleTokens * SHRINK_STEPS[0]!),
+      keptReasoning + Math.floor(firstRejectedTokens * step),
+      keptReasoning + Math.floor(visibleTokens * SHRINK_STEPS[0]!),
       measured > 0 ? measured : Number.POSITIVE_INFINITY,
     );
     return "retry";

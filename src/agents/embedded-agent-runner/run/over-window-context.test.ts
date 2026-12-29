@@ -1,7 +1,9 @@
 import type { Context, Message } from "@openclaw/llm-core";
 import { describe, expect, it } from "vitest";
+import { attachRuntimePromptMediaFacts } from "../../../media/media-facts.js";
 import { estimateMessageTokenPressure } from "../../sessions/context-token-pressure.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { materializeProviderContext } from "./images.js";
 import { fitOverWindowContext } from "./over-window-context.js";
 
 const user = (content: string): Message => ({ role: "user", content, timestamp: 1 });
@@ -130,6 +132,46 @@ describe("fitOverWindowContext", () => {
     expect(fit([...failed, current], 4_000)?.messages).toContain(current);
   });
 
+  it.each(["saved", "runtime"])(
+    "does not load a removed image again or ask for it (%s media record)",
+    async (source) => {
+      const facts = [
+        { kind: "image" as const, path: "/missing/old.png", contentType: "image/png" },
+        { kind: "audio" as const, path: "/missing/old.ogg", contentType: "audio/ogg" },
+      ];
+      const image = { type: "image" as const, data: "aW1n", mimeType: "image/png" };
+      const old = {
+        role: "user",
+        content: [
+          { type: "text", text: "use the blue one" },
+          ...Array.from({ length: 30 }, () => image),
+        ],
+        timestamp: 1,
+        __openclaw: {
+          media: facts,
+          mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+        },
+      } as unknown as Message;
+      const answered = makeAgentAssistantMessage({
+        content: [{ type: "text", text: "Answered." }],
+        timestamp: 1,
+      }) as Message;
+      const first = source === "runtime" ? attachRuntimePromptMediaFacts(old, facts) : old;
+      const fitted = fit([first, answered, user("next")], 6_000);
+
+      const sent = await materializeProviderContext({
+        context: fitted!,
+        workspaceDir: "/missing",
+      });
+
+      expect(JSON.stringify(fitted?.messages[0])).toContain("old.ogg");
+      expect(sent.messages[0]?.content).toEqual([
+        { type: "text", text: "use the blue one" },
+        ...Array.from({ length: 30 }, () => ({ type: "text", text: "[image omitted]" })),
+      ]);
+    },
+  );
+
   it("drops an old message's images before its words and keeps current images", () => {
     const image = { type: "image" as const, data: "aW1n", mimeType: "image/png" };
     const withImages = (text: string, count: number) =>
@@ -154,8 +196,6 @@ describe("fitOverWindowContext", () => {
 
     expect(JSON.stringify(fitted?.messages[0])).toContain("use the blue one");
     expect(JSON.stringify(fitted?.messages[0])).not.toContain('"type":"image"');
-    expect(JSON.stringify(fitted?.messages[0])).not.toContain("old.png");
-    expect(JSON.stringify(fitted?.messages[0])).toContain("old.ogg");
     expect(fitted?.messages).toContain(current);
   });
 
