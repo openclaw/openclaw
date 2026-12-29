@@ -1,5 +1,24 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { expect, it } from "vitest";
+
+it.each([
+  { debug: undefined, enabled: true },
+  { debug: "", enabled: false },
+])("honors the native conformance debug setting ($debug)", ({ debug, enabled }) => {
+  const env: NodeJS.ProcessEnv = { ...process.env, BCT: "1" };
+  if (debug === undefined) {
+    delete env.DEBUG;
+  } else {
+    env.DEBUG = debug;
+  }
+  const child = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", 'await import("@homebridge/ciao/native.js");'],
+    { env, encoding: "utf8", timeout: 10_000 },
+  );
+  expect(child.status, child.stderr).toBe(0);
+  expect(child.stderr.includes("Loading ciao v")).toBe(enabled);
+});
 
 it("loads Ciao without process patches and isolates responder diagnostics", () => {
   const output = execFileSync(
@@ -46,6 +65,16 @@ const logger = (messages) => {
 const loopback = { interface: "127.0.0.1", advertiseIpv4: false, advertiseIpv6: false };
 const shared = ciao.getResponder(loopback);
 const options = { ...loopback, interface: [loopback.interface, "192.0.2.1"] };
+const { NetworkManager } = await import("@homebridge/ciao/lib/NetworkManager.js");
+const networkMessages = [];
+const network = new NetworkManager({ interface: options.interface, logger: logger(networkMessages) });
+try {
+  await network.waitForInit();
+  assert.equal(networkMessages.length, 1);
+  assert.match(networkMessages[0][0], /couldn't find a matching interface/);
+} finally {
+  network.shutdown();
+}
 const alpha = ciao.getResponder({ ...options, logger: logger(alphaMessages) });
 const beta = ciao.getResponder({ ...options, logger: logger(betaMessages) });
 assert.notEqual(alpha, beta);

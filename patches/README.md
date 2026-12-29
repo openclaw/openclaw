@@ -366,7 +366,8 @@ passes with the published dependency.
 and writes diagnostics to the process console. The `@homebridge/ciao/native.js`
 entry skips registration. Bonjour passes its plugin logger to `getResponder`
 so each advertiser owns its diagnostics. Callers without a logger still share
-responders. The package root retains its debug setup and stack trace handling.
+responders. Both entries share Ciao’s debug setup, including the empty
+`DEBUG=` opt-out. The package root and conformance CLI keep stack trace handling.
 
 [Ciao 1.4.0](https://github.com/homebridge/ciao/releases/tag/v1.4.0) closes
 sockets when shutdown overlaps binding and no longer loads the root entry
@@ -378,7 +379,7 @@ The JavaScript, declarations, and source maps were regenerated from
 [the published source](https://github.com/homebridge/ciao/tree/d55359c92c1529d505a7d449257fa3de2889d24b)
 with its locked TypeScript 6.0.3. Check the unmodified build against npm first.
 The patch SHA-256 is
-`3065a77bd7f204896efb63326f37867493567eb94f0adeb5afd27edc43f5ead2`.
+`ca5d689c03e242b5a44b27fd75a0b6bf0ec75825fedaaeb759a5aaee046f06be`.
 
 Track [upstream support for a native entry and per-responder logging](https://github.com/homebridge/ciao/issues/87).
 Remove the patch and its registration once a release supports both and passes
