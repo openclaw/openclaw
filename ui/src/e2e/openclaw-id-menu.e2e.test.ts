@@ -271,21 +271,19 @@ suite.define(() => {
                 const target = page.evaluate(
                   () =>
                     new Promise((resolve) => {
-                      const animate = Element.prototype.animate;
-                      Element.prototype.animate = function (...args) {
-                        if (this.matches(".sidebar-identity-menu")) {
-                          Element.prototype.animate = animate;
-                          queueMicrotask(() => {
-                            const profile = this.querySelector('[data-value="command:profile"]')!;
-                            const edge = profile.getBoundingClientRect();
-                            const hit = document.elementFromPoint(
-                              edge.x + edge.width / 2,
-                              edge.bottom - 2,
-                            );
-                            resolve(hit?.closest("[data-value]")?.getAttribute("data-value"));
-                          });
-                        }
-                        return animate.apply(this, args);
+                      const surface = document.querySelector(".sidebar-identity-menu")!;
+                      surface.animate = (...args) => {
+                        Reflect.deleteProperty(surface, "animate");
+                        queueMicrotask(() => {
+                          const profile = surface.querySelector('[data-value="command:profile"]')!;
+                          const edge = profile.getBoundingClientRect();
+                          const hit = document.elementFromPoint(
+                            edge.x + edge.width / 2,
+                            edge.bottom - 2,
+                          );
+                          resolve(hit?.closest("[data-value]")?.getAttribute("data-value"));
+                        });
+                        return surface.animate(...args);
                       };
                     }),
                 );
@@ -471,9 +469,13 @@ suite.define(() => {
                           surface!.getAnimations({ subtree: true }).forEach((animation) => {
                             animation.currentTime = 0;
                           });
-                          const linkTop = surface
-                            ?.querySelector('[data-value="openclaw-id:copy-link"]')
-                            ?.getBoundingClientRect().top;
+                          const linkBox = surface!
+                            .querySelector('[data-value="openclaw-id:copy-link"]')!
+                            .getBoundingClientRect();
+                          const linkTarget = document
+                            .elementFromPoint(linkBox.x + linkBox.width / 2, linkBox.bottom - 2)
+                            ?.closest("[data-value]")
+                            ?.getAttribute("data-value");
                           const settingsTop = surface
                             ?.querySelector('[data-value="command:settings"]')
                             ?.getBoundingClientRect().top;
@@ -494,7 +496,8 @@ suite.define(() => {
                             }));
                           return {
                             animations,
-                            linkTop,
+                            linkTarget,
+                            linkTop: linkBox.top,
                             settingsTop,
                             timing: height.effect?.getTiming(),
                           };
@@ -511,6 +514,7 @@ suite.define(() => {
                     .waitFor();
                   if (motion) {
                     const growth = (await (await motion).jsonValue())!;
+                    expect(growth.linkTarget).toBe("openclaw-id:copy-link");
                     expect(growth.linkTop).toBeCloseTo(restingLinkTop, 0);
                     expect(growth.settingsTop).toBeCloseTo(restingTop, 0);
                     expect(growth.timing).toMatchObject({
