@@ -448,6 +448,10 @@ function projectSlices(
         readEnd = Math.max(readEnd, span[1]);
       }
     }
+    if (from instanceof RegExp && readStart > 0) {
+      const prefix = input[0];
+      requiredInput = prefix?.requiredFrom ?? prefix?.owner;
+    }
     for (let index = sliceAt(readStart); index < input.length; index++) {
       const matched = input[index]!;
       const first = matched.requiredFrom ?? matched.owner;

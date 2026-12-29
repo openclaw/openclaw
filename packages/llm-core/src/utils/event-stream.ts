@@ -210,6 +210,7 @@ function combineTextTiming(
       }
     } else {
       const snapshotOnly =
+        !start.replayGroup &&
         start.textAppends &&
         !start.trackTextAppends &&
         !end.trackTextAppends &&
@@ -607,6 +608,7 @@ export function updateAssistantTextPrefix(
         offset: number,
       ) =>
         later.copiedEnd !== undefined &&
+        (earlier.end > offset || later.copiedEnd < later.text.length) &&
         later.copiedEnd > offset &&
         earlier.text.startsWith(later.text.slice(offset, later.copiedEnd), offset);
       const complete = (offset: number, origin: TextArrival): TextProjection | undefined => {
