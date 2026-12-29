@@ -1020,16 +1020,18 @@ class WearRealtimeChannelTimeoutTest {
         expectedMs: Long,
       ) {
         val attemptId = "retire-$expectedMs"
+        val pending = FakeChannel("watch", "pending", attemptId)
         val channel = FakeChannel("watch", "channel", attemptId)
         val stoppedOwner = CompletableDeferred<WearRealtimeAttemptOwner>()
         val releaseStop = CompletableDeferred<Unit>()
         val releaseClose = transport.holdClose(channel)
         try {
+          target.accept(pending, appendAudio = { _, _ -> }, stopTalk = {})
           target.accept(channel, appendAudio = { _, _ -> }) { owner ->
             stoppedOwner.complete(owner)
             releaseStop.await()
           }
-          transport.awaitOpened(channel)
+          withTimeout(1_000L) { transport.awaitClosed(pending) }
           val owner = checkNotNull(target.claim("watch", attemptId)).owner
           runTest {
             val closing = async { target.close(owner) }

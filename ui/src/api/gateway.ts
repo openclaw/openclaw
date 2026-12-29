@@ -176,6 +176,10 @@ function watchTime() {
 }
 
 type WatchTime = ReturnType<typeof watchTime>;
+type PendingReply = WatchTime & {
+  timer?: ReturnType<typeof setTimeout>;
+  historyDeadline?: number;
+};
 
 function elapsedMs(start: WatchTime, now = watchTime()) {
   return Math.max(now.wall - start.wall, now.monotonic - start.monotonic);
@@ -205,11 +209,7 @@ export class GatewayBrowserClient {
   #silenceCheckedAt = this.#lastInboundActivityAt;
   #silentSendAt: WatchTime | null = null;
   readonly #unrepeatable = new Set<Promise<unknown>>();
-  readonly #awaitingReply = new Map<
-    string,
-    WatchTime & { timer?: ReturnType<typeof setTimeout> }
-  >();
-  readonly #historyChecks = new Map<string, WatchTime>();
+  readonly #awaitingReply = new Map<string, PendingReply>();
   #lastProbeRoundTripMs = 0;
   #maxInboundSilenceMs: number | null = null;
   #inboundSilenceTimer?: ReturnType<typeof setInterval>;
@@ -743,7 +743,6 @@ export class GatewayBrowserClient {
   }
 
   #retireReplyDeadline(id: string): void {
-    this.#historyChecks.delete(id);
     clearTimeout(this.#awaitingReply.get(id)?.timer);
     this.#awaitingReply.delete(id);
   }
@@ -763,34 +762,34 @@ export class GatewayBrowserClient {
       }
       return;
     }
-    for (const pending of this.#awaitingReply.values()) {
+    let history: string[] | undefined;
+    let timeoutMs = HISTORY_PROBE_WINDOW_MS;
+    for (const [id, pending] of this.#awaitingReply) {
       if (pending.timer === undefined) {
         this.forceReconnect("gateway first reply timeout");
         return;
       }
-    }
-    const history: string[] = [];
-    for (const [id, sent] of this.#historyChecks) {
-      if (elapsedMs(sent, now) < FIRST_REPLY_TIMEOUT_MS - HISTORY_PROBE_WINDOW_MS) {
-        break;
+      if (pending.historyDeadline !== undefined) {
+        const remaining = pending.historyDeadline - now.monotonic;
+        if (remaining > 0 && remaining <= HISTORY_PROBE_WINDOW_MS) {
+          pending.historyDeadline = undefined;
+          timeoutMs = Math.min(timeoutMs, remaining);
+          (history ??= []).push(id);
+        }
       }
-      this.#historyChecks.delete(id);
-      history.push(id);
     }
-    if (history.length) {
+    if (history) {
       const hello = this.#connectionHello;
-      void this.#client
-        .request("health.ping", undefined, { timeoutMs: HISTORY_PROBE_WINDOW_MS })
-        .then(
-          () => {
-            if (hello === this.#connectionHello) {
-              for (const id of history) {
-                this.#retireReplyDeadline(id);
-              }
+      void this.#client.request("health.ping", undefined, { timeoutMs }).then(
+        () => {
+          if (hello === this.#connectionHello) {
+            for (const id of history) {
+              this.#retireReplyDeadline(id);
             }
-          },
-          (error: unknown) => this.#handlePingError(hello, error),
-        );
+          }
+        },
+        (error: unknown) => this.#handlePingError(hello, error),
+      );
     }
     let probe = this.#inboundSilenceProbe;
     if (probe && elapsedMs(probe.started, now) >= probe.expiresAfterMs) {
@@ -945,7 +944,6 @@ export class GatewayBrowserClient {
     for (const pending of this.#awaitingReply.values()) {
       clearTimeout(pending.timer);
     }
-    this.#historyChecks.clear();
     this.#awaitingReply.clear();
     this.#lastProbeRoundTripMs = 0;
     this.#maxInboundSilenceMs = null;
@@ -1137,7 +1135,7 @@ export class GatewayBrowserClient {
           ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts)
         ) {
           clearTimeout(this.#awaitingReply.get(requestId)?.timer);
-          const pending: WatchTime & { timer?: ReturnType<typeof setTimeout> } = now;
+          const pending: PendingReply = now;
           pending.timer = setTimeout(() => {
             pending.timer = undefined;
             this.checkInboundSilence();
@@ -1145,7 +1143,10 @@ export class GatewayBrowserClient {
           this.#awaitingReply.set(requestId, pending);
           const limit = requestOptions.timeoutMs;
           if (browserHistory && typeof limit === "number" && limit >= 0 && limit <= firstReplyMs) {
-            this.#historyChecks.set(requestId, now);
+            pending.historyDeadline = now.monotonic + watchMs;
+            if (watchMs <= HISTORY_PROBE_WINDOW_MS) {
+              queueMicrotask(() => this.checkInboundSilence());
+            }
           }
         }
         options?.onSent?.(requestId);

@@ -920,6 +920,64 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     await vi.advanceTimersByTimeAsync(ms % 4_000);
   }
 
+  it.each([
+    { watchdog: 40_000, rpc: 30_000, responsive: true },
+    { watchdog: 40_000, rpc: 30_000, responsive: false },
+    { watchdog: 90_000, rpc: 30_000, responsive: true },
+    { watchdog: 10_000, rpc: 5_000, responsive: true },
+    { watchdog: 500, rpc: 250, responsive: true },
+  ])(
+    "checks history within its $watchdog ms first-reply window (responsive=$responsive)",
+    async ({ watchdog, rpc, responsive }) => {
+      onTestFinished(
+        bindUiTimeouts((key) => (key === "ui.gateway.first-reply" ? watchdog : undefined)),
+      );
+      const onEvent = vi.fn();
+      const client = createClient({ clientName: "openclaw-control-ui", onEvent });
+      const ws = await connect(client);
+      const sessionKey = "main";
+      const runId = "answer";
+      const send = client.request("chat.send", { sessionKey, idempotencyKey: runId });
+      ws.emitMessage(
+        gatewaySuccessFrame(JSON.parse(ws.sent.at(-1)!).id, { runId, status: "started" }),
+      );
+      await send;
+      const history = client
+        .request("chat.history", { sessionKey }, { timeoutMs: rpc })
+        .catch((error: unknown) => error);
+      const beforeProbe = Math.max(0, watchdog - 15_000);
+      if (beforeProbe > 0) {
+        await advanceWithTicks(ws, beforeProbe - 1);
+        expect(probes(ws)).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(probes(ws).map((p) => p.method)).toEqual(["health.ping"]);
+      await advanceWithTicks(ws, watchdog - beforeProbe - 1);
+      expect(await history).toMatchObject({ code: "CLIENT_TIMEOUT" });
+      expect(ws.lastClose).toBeNull();
+      if (responsive) {
+        ws.emitMessage(gatewaySuccessFrame(probes(ws)[0]!.id, {}));
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      if (!responsive) {
+        expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
+        return;
+      }
+      expect(ws.lastClose).toBeNull();
+      const payload = {
+        sessionKey,
+        runId,
+        seq: 1,
+        state: "delta",
+        message: { role: "assistant", content: "still here" },
+      };
+      ws.emitMessage({ type: "event", event: "chat", payload });
+      expect(onEvent).toHaveBeenLastCalledWith(expect.objectContaining({ payload }));
+    },
+  );
+
   it.each(["responsive", "one-way", "hidden", "retry stalls"])(
     "checks a stalled history read without dropping live chat (%s)",
     async (connection) => {

@@ -29,6 +29,7 @@ import type { DraftGatewayState } from "./draft-gateway-state.ts";
 import { NewSessionDraftPersistence, type NewSessionDraftHandoff } from "./draft-persistence.ts";
 import type { DraftPlaceState } from "./draft-place-state.ts";
 import {
+  completeDraftSessionPlacement,
   projectDraftSessionPlacementRecovery,
   resolveDraftSessionPlacement,
 } from "./draft-session-placement.ts";
@@ -59,11 +60,6 @@ import {
 import { submitDraftInTerminal } from "./terminal-start.ts";
 
 registerNewSessionSetupEnglish();
-
-async function loadPlacementCompletion() {
-  const { completeDraftSessionPlacement } = await import("./draft-session-placement-completion.ts");
-  return completeDraftSessionPlacement;
-}
 
 export class DraftSubmissionFlow {
   private visibilityValue: NewSessionVisibility = "normal";
@@ -487,10 +483,6 @@ export class DraftSubmissionFlow {
         this.creationComposer.incognito = true;
       }
       const placementTarget = startup ? null : resolveDraftSessionPlacement(pending, this.place);
-      const completePlacement = placementTarget ? await loadPlacementCompletion() : undefined;
-      if (requestSignal.aborted || this.gateway.client !== input.client) {
-        return;
-      }
       const remoteProject =
         !this.place.hostedEnvironment &&
         !startup &&
@@ -607,8 +599,8 @@ export class DraftSubmissionFlow {
         }
         return;
       }
-      if (completePlacement && submissionPlacementRecovery) {
-        await completePlacement({
+      if (placementTarget && submissionPlacementRecovery) {
+        await completeDraftSessionPlacement({
           context,
           client: input.client,
           agentId: input.agentId,
