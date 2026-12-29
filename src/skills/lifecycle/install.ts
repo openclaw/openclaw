@@ -418,7 +418,7 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
       params.timeoutMs ?? resolveTimeoutMs("skills.install.skill", 300_000, params.config),
       1_000,
     ),
-    resolveTimeoutMs("skills.install.maximum", 900_000),
+    resolveTimeoutMs("skills.install.maximum", 900_000, params.config),
   );
   const workspaceDir = resolveUserPath(params.workspaceDir);
   const entries = await prepareWorkspaceSkills(workspaceDir, {
@@ -544,11 +544,7 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
 export async function installSkillDependencies(
   params: Parameters<WorkspaceSkillLifecycle["installSkillDependencies"]>[0],
 ): Promise<SkillInstallResult> {
-  const { skillKey, spec, preferences: prefs } = params;
-  const timeoutMs = Math.min(
-    Math.max(params.timeoutMs, 1_000),
-    resolveTimeoutMs("skills.install.maximum", 900_000),
-  );
+  const { skillKey, spec, preferences: prefs, timeoutMs } = params;
   if (spec.kind === "download") {
     return installDownloadSpec({ skillKey, spec, timeoutMs });
   }

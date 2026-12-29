@@ -71,7 +71,7 @@ export function reserveChatVideo(
   const ticket = randomBytes(32).toString("base64url");
   const dispose = () => {
     clearTimeout(expiry);
-    connection.removeEventListener("abort", dispose);
+    connection.removeEventListener("abort", expire);
     slots.delete(id);
     tickets.delete(ticket);
     if (slot.saved) {
@@ -88,13 +88,11 @@ export function reserveChatVideo(
     busy: false,
     dispose,
   };
-  const expiry = setTimeout(
-    () => (slot.rejectBody ?? dispose)(),
-    CHAT_VIDEO_RESERVATION_TTL_MS,
-  ).unref();
+  const expire = () => (slot.rejectBody ?? dispose)();
+  const expiry = setTimeout(expire, CHAT_VIDEO_RESERVATION_TTL_MS).unref();
   slots.set(id, slot);
   tickets.set(ticket, slot);
-  connection.addEventListener("abort", dispose, { once: true });
+  connection.addEventListener("abort", expire, { once: true });
   return { id, ticket };
 }
 
@@ -138,6 +136,7 @@ export async function receiveChatVideo(
     if (!tickets.has(ticket)) {
       return;
     }
+    clearTimeout(bodyTimer);
     slot.dispose();
     void sendHttpRequestRejection(
       req,

@@ -198,6 +198,37 @@ it.for([
   },
 );
 
+it("bounds default readiness even when CLI startup never reaches the RPC", async (mac) => {
+  const script = readFileSync(scriptPath, "utf8");
+  const marker = path.join(mac.createTempDir("ready-default-"), "call");
+  const result = await mac.run(
+    "/bin/bash",
+    [
+      "-c",
+      [
+        "set -euo pipefail",
+        script.slice(script.indexOf("timeout_ms() {"), script.indexOf("ELEVATION_LABEL=")),
+        script.slice(
+          script.indexOf("verify_gateway_node_readiness() {"),
+          script.indexOf("print_migration_plan() {"),
+        ),
+        "monotonic_ms() { echo 1000; }",
+        'run_openclaw_cli() { echo "$*" >> "$MARKER"; return 1; }',
+        "sleep_for_poll() { exit 1; }",
+        "EXPECTED_NODE_ID=node-test BEFORE_NODE_CONNECTED_AT=0",
+        "verify_gateway_node_readiness 1",
+      ].join("\n"),
+    ],
+    { env: { PATH: process.env.PATH, MARKER: marker } },
+  );
+  expectExit(result, 1);
+  const args = readFileSync(marker, "utf8").trim().split(" ");
+  expect(args[0]).toBe("--readiness-deadline");
+  expect(Number(args[1])).toBeGreaterThan(4_000);
+  expect(Number.isFinite(Number(args[1]))).toBe(true);
+  expect(args.slice(2)).toEqual(["nodes", "status", "--connected", "--json", "--timeout", "3000"]);
+});
+
 function cliScript(nodeStatus: string[], prefix: string[] = []) {
   return shellScript(
     ...prefix,

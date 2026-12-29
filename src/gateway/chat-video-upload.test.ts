@@ -60,6 +60,7 @@ it.each([undefined, 400, 600_000])(
 
 it.each([
   { body: "stalled", admitted: 300, budget: 400, limit: 400 },
+  { body: "revoked", admitted: 300, budget: 400, limit: 400 },
   { body: "received", admitted: 300, budget: 400, limit: 400 },
   { body: "received", admitted: 240_000, budget: 600_000, limit: 60_000 },
   { body: "stalled", admitted: 299_500, budget: 600_000, limit: 500 },
@@ -82,13 +83,16 @@ it.each([
       expect(media.save).toHaveBeenCalledOnce();
       vi.advanceTimersByTime(limit - 1);
       expect(res.headersSent).toBe(false);
-      if (body !== "stalled") {
+      if (body === "revoked") {
+        owner.abort();
+        expect(res.headersSent).toBe(true);
+      } else if (body !== "stalled") {
         req.emit("end");
       }
       if (body !== "received" || budget === limit) {
         vi.advanceTimersByTime(1);
       }
-      expect(res.statusCode).toBe(body === "stalled" ? 408 : 200);
+      expect(res.statusCode).toBe(body === "stalled" || body === "revoked" ? 408 : 200);
       write.resolve(saved);
       await receipt;
       if (body === "received") {

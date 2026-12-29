@@ -53,17 +53,26 @@ function closeGateway(
   );
 }
 
-it.each([undefined, 500, 12_000])(
-  "passes the total session drain setting %s during shutdown",
-  async (totalMs) => {
+it.each([
+  [undefined, undefined, 2_000],
+  [500, undefined, 500],
+  [12_000, undefined, 12_000],
+  [undefined, 8_000, 8_000],
+  [500, 8_000, 500],
+] as const)(
+  "passes the total session drain setting %s during shutdown (legacy %s)",
+  async (totalMs, legacyMs, expected) => {
     vi.stubEnv(
       "OPENCLAW_TIMEOUTS",
-      JSON.stringify({ "gateway.active-sessions-shutdown-drain.total": totalMs }),
+      JSON.stringify({
+        "gateway.active-sessions-shutdown-drain.total": totalMs,
+        "gateway.active-sessions-shutdown-drain": legacyMs,
+      }),
     );
     try {
       const drain = vi.fn(async () => ({ timedOut: false, emittedSessionIds: [] }));
       await closeGateway(createGatewayCloseTestDeps({ drainActiveSessionsForShutdown: drain }));
-      expect(drain).toHaveBeenCalledWith({ reason: "shutdown", totalTimeoutMs: totalMs ?? 2_000 });
+      expect(drain).toHaveBeenCalledWith({ reason: "shutdown", totalTimeoutMs: expected });
     } finally {
       vi.unstubAllEnvs();
     }

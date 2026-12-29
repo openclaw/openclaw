@@ -415,14 +415,16 @@ describe("skills-install fallback edge cases", () => {
   });
 
   it.each([
-    [undefined, undefined, 300_000],
-    [0, undefined, 300_000],
-    [12_000, undefined, 12_000],
-    [600_000, undefined, 600_000],
-    [600_000, 10_000, 10_000],
+    [undefined, undefined, 300_000, undefined],
+    [0, undefined, 300_000, undefined],
+    [12_000, undefined, 12_000, undefined],
+    [600_000, undefined, 600_000, undefined],
+    [600_000, 10_000, 10_000, undefined],
+    [600_000, undefined, 120_000, 120_000],
+    [1_000_000, undefined, 1_000_000, 1_200_000],
   ] as const)(
-    "preserves the selected install budget and uv environment (config=%s, caller=%s)",
-    async (setting, timeoutMs, expected) => {
+    "preserves the selected install budget and uv environment (config=%s, caller=%s, expected=%s)",
+    async (setting, timeoutMs, expected, maximum) => {
       mockAvailableBinaries(["uv"]);
       runCommand.mockResolvedValueOnce(completed("ok"));
 
@@ -437,7 +439,15 @@ describe("skills-install fallback edge cases", () => {
         },
         async () => {
           const result = await install("py-tool", {
-            config: setting === undefined ? {} : { timeouts: { "skills.install.skill": setting } },
+            config:
+              setting === undefined
+                ? {}
+                : {
+                    timeouts: {
+                      "skills.install.skill": setting,
+                      ...(maximum ? { "skills.install.maximum": maximum } : {}),
+                    },
+                  },
             timeoutMs,
           });
 

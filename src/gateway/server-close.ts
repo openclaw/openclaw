@@ -407,7 +407,7 @@ async function closeGatewayResources(
         const drainReason: "shutdown" | "restart" = restart ? "restart" : "shutdown";
         const totalTimeoutMs = resolveTimeoutMs(
           "gateway.active-sessions-shutdown-drain.total",
-          2_000,
+          resolveTimeoutMs("gateway.active-sessions-shutdown-drain", 2_000),
         );
         const result = await params.drainActiveSessionsForShutdown!({
           reason: drainReason,
