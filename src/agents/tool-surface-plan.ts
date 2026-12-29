@@ -102,6 +102,13 @@ export function selectAlwaysLoadedPluginToolNames(
   const charge = (request: { name: string; bytes: number }, available: number) => {
     let next = 0;
     if (project && publishedNames) {
+      const minimum = (publishedNames.get(request.name) ?? [request.name]).reduce(
+        (n, name) => n - Buffer.byteLength(name),
+        request.bytes,
+      );
+      if (minimum > available) {
+        return undefined;
+      }
       const names = [...loaded, request.name];
       const projected = project(names);
       for (const name of [...(alreadyDirect ?? []), ...names]) {

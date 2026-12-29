@@ -383,7 +383,8 @@ function finalizeCatalogAvailability(
     const requiresExactId =
       directNames.has(entry.name) ||
       pinnedMcpAliases?.has(entry.name) === true ||
-      (entry.source !== "client" && clientNames?.has(normalizeToolPolicyName(entry.name)) === true);
+      (getPluginToolMeta(entry.tool)?.alwaysLoadedRank !== undefined &&
+        clientNames?.has(normalizeToolPolicyName(entry.name)) === true);
     if (
       entry.parameters !== entry.tool.parameters ||
       entry.description !== entry.tool.description ||
@@ -722,9 +723,11 @@ export function applyToolCatalogCompaction(
     return (
       (source === "mcp" && aliases?.has(tool.name)) ||
       (params.selectPluginTools !== undefined &&
-        getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined &&
-        (catalogRef.directClientToolNames?.has(normalizeToolPolicyName(tool.name)) === true ||
-          (catalogRef.hasSessionToolListing === true &&
+        ((getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined &&
+          catalogRef.directClientToolNames?.has(normalizeToolPolicyName(tool.name)) === true) ||
+          ((getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined ||
+            (source === "openclaw" && getPluginToolMeta(tool) !== undefined)) &&
+            catalogRef.hasSessionToolListing === true &&
             !catalogRef.sessionPinnedToolNames?.has(tool.name)))) ||
       selected({ source, name: tool.name })
     );

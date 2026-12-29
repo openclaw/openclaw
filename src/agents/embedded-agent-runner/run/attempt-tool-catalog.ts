@@ -148,7 +148,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         new Map(
           tools
             .filter((t) => clients.has(normalizeToolPolicyName(t.name)))
-            .map((t) => [normalizeToolPolicyName(t.name), getPluginToolMeta(t)]),
+            .map((t) => [normalizeToolPolicyName(t.name), t]),
         );
       const listed = new Map(definitions.map((tool) => [tool.name, tool.mcpIdentity]));
       const identities = new Map(listed);
@@ -166,13 +166,16 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           if (mcpNames.has(name)) {
             (aliases ??= new Set()).add(name);
           } else {
-            const meta = clientOwners?.get(normalizeToolPolicyName(name));
+            const displaced = clientOwners?.get(normalizeToolPolicyName(name));
+            const meta = displaced && getPluginToolMeta(displaced);
             if (
               !meta ||
               (meta.alwaysLoadedRank === undefined &&
                 !deferredBySelector?.({ source: "openclaw", name }))
             ) {
               names.add(name);
+            } else if (displaced) {
+              (aliases ??= new Set()).add(displaced.name);
             }
           }
         } else {
@@ -584,9 +587,14 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         }
         catalogRef.sessionPinnedToolNames = next;
         if (!catalogChanged && additive && next && catalogRef.hasSessionToolListing) {
-          catalogChanged = current.effectiveTools.some(
-            (t) => !next.has(t.name) && getPluginToolMeta(t)?.alwaysLoadedRank !== undefined,
-          );
+          catalogChanged = current.effectiveTools.some((t) => {
+            const meta = getPluginToolMeta(t);
+            return (
+              !next.has(t.name) &&
+              meta !== undefined &&
+              (!meta.mcp || meta.alwaysLoadedRank !== undefined)
+            );
+          });
         }
         if (!catalogChanged && next && additive && !previous && !catalogRef.hasSessionToolListing) {
           catalogChanged = entries.some((entry) => next.has(entry.name) && !entry.directVisible);
