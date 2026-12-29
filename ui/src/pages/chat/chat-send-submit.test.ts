@@ -925,7 +925,7 @@ describe("handleSendChat immediate local commands", () => {
     async ({ command, created }) => {
       const attachment = createStagedAttachment("new-session-att");
       let attachmentsAtCreation: ChatAttachment[] | undefined;
-      const replyTarget = { messageId: "quoted-before-new", text: "Keep this quote" };
+      const replyTarget = { messageId: "quoted", sourceMessageId: "old", text: "Keep this quote" };
       const host = createImmediateCommandHost(command, attachment, {
         chatReplyTarget: replyTarget,
       });
@@ -945,7 +945,8 @@ describe("handleSendChat immediate local commands", () => {
         if (command === "/new") {
           expect([text, sentFiles]).toStrictEqual([undefined, undefined]);
         } else {
-          expect(text).toBe("Describe this file");
+          expect(text).toBe("> **User:** Keep this quote\n\nDescribe this file");
+          expect(host.chatReplyTarget).toBeNull();
           expect(sentFiles).toHaveLength(1);
           expect(sentFiles?.[0]).toMatchObject(attachment);
           expect(getChatAttachmentDataUrl(sentFiles![0]!)).toBe(attachmentDataUrl);
