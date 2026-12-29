@@ -77,8 +77,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
     const status = desktop();
     return (
       status?.selection === "on" &&
-      status.approval === "valid" &&
-      (status.pendingApplication || status.target === "none")
+      (status.pendingApplication || (status.target === "none" && status.approval === "valid"))
     );
   };
   const savedNext = () => {
@@ -146,29 +145,32 @@ export function ComputerControl(props: { onContinue?: () => void }) {
                 }
               >
                 <div class="muted">
-                  <Show when={pendingApplication() && status().target === "interactive"}>
-                    {t("connection.computer.pendingAccess")}{" "}
+                  <Show when={status().selection === "on" && status().approval !== "valid"}>
+                    {t(
+                      status().approval === "missing"
+                        ? "connection.computer.approvalMissing"
+                        : "connection.computer.approvalUnknown",
+                    )}{" "}
                   </Show>
-                  {pendingApplication()
-                    ? t("connection.computer.savedPending")
-                    : status().selection === "unset" && status().target !== "none"
-                      ? t(`connection.computer.availability.${status().availability}`)
-                      : status().selection === "on" && status().approval !== "valid"
-                        ? t(
-                            status().approval === "missing"
-                              ? "connection.computer.approvalMissing"
-                              : "connection.computer.approvalUnknown",
-                          )
-                        : t(`connection.computer.selection.${status().selection}`)}
+                  <Show when={pendingApplication()}>
+                    <Show when={status().target === "interactive"}>
+                      {t("connection.computer.pendingAccess")}{" "}
+                    </Show>
+                    {t("connection.computer.savedPending")}
+                  </Show>
                   <Show
                     when={
                       !pendingApplication() &&
-                      status().selection === "on" &&
-                      status().approval === "valid"
+                      (status().selection !== "on" || status().approval === "valid")
                     }
                   >
-                    {" · "}
-                    {t(`connection.computer.availability.${status().availability}`)}
+                    {status().selection === "unset" && status().target !== "none"
+                      ? t(`connection.computer.availability.${status().availability}`)
+                      : t(`connection.computer.selection.${status().selection}`)}
+                    <Show when={status().selection === "on"}>
+                      {" · "}
+                      {t(`connection.computer.availability.${status().availability}`)}
+                    </Show>
                   </Show>
                 </div>
               </Show>

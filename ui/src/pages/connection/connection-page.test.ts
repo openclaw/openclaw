@@ -218,6 +218,42 @@ it("keeps pending desktop guidance on reopening Settings until runtime catches u
   expect(status).toHaveBeenCalledTimes(2);
 });
 
+it.each(["unknown", "missing"])(
+  "shows pending Mac changes with %s approval on reopening",
+  async (approval) => {
+    const missing = approval === "missing";
+    const status = vi
+      .fn()
+      .mockResolvedValueOnce({
+        desktop: {
+          ...pendingDesktop,
+          platform: "darwin",
+          approval,
+          actions: [missing ? "setup" : "test", "off"],
+        },
+      })
+      .mockResolvedValue({
+        desktop: { ...pendingDesktop, platform: "darwin", pendingApplication: undefined },
+      });
+    const current = source(
+      createTestGatewayClient(async (method: string) =>
+        method === "computer.status" ? status() : deviceSystemInfo,
+      ),
+    );
+    publish(current, { hello: desktopHello("operator.admin") });
+    const { page } = await mount(current.gateway);
+    await waitForPage(() => expect(findButton(page, "Turn off")?.disabled).toBe(false));
+    expect(findButton(page, missing ? "Enable" : "Test again")?.disabled).toBe(false);
+    expect(page.textContent).toContain(missing ? "needs approval" : "Approval not verified");
+    expect(page.textContent).toContain("may still be active");
+    expect(page.textContent).toContain("restart the Gateway");
+    expect(page.textContent).not.toContain("Ask an agent");
+    findButton(page, "Refresh Computer Control")!.click();
+    await waitForPage(() => expect(page.textContent).toContain("On · Availability unknown"));
+    expect(page.textContent).not.toContain("restart the Gateway");
+  },
+);
+
 it("warns about effective access while a provider disablement is pending", async () => {
   const current = source(
     createTestGatewayClient(async (method: string) =>
@@ -253,6 +289,7 @@ const receiptStates = [
   "interrupted",
   "remote-off",
   "pending-replacement",
+  "pending-windows",
   "untested",
   "refused",
   "idle",
@@ -294,6 +331,11 @@ it.each(receiptStates)(
           lastTest: state === "untested" ? null : { outcome: "failed", step: "policy", atMs: 1000 },
           actions: state === "untested" ? ["test", "off"] : ["off"],
         },
+      });
+    }
+    if (state === "pending-windows") {
+      readStatus.mockResolvedValueOnce({
+        desktop: { ...pendingDesktop, platform: "win32", approval: "unknown" },
       });
     }
     if (state === "pending-replacement") {
@@ -398,6 +440,13 @@ it.each(receiptStates)(
       );
       expect(page.textContent).not.toContain("Ask an agent");
       expect(page.textContent).not.toContain("restart the Gateway");
+    }
+    if (state === "pending-windows") {
+      await waitForPage(() => expect(page.textContent).toContain("Approval not verified"));
+      expect(page.textContent).toContain("may still be active");
+      expect(page.textContent).toContain("restart the Gateway");
+      expect(page.textContent).not.toContain("Ask an agent");
+      expect(button("Refresh Computer Control")?.disabled).toBe(false);
     }
     if (state === "pending-replacement") {
       await waitForPage(() => expect(page.textContent).toContain("Passed"));
