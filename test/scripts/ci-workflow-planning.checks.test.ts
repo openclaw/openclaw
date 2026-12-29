@@ -471,18 +471,19 @@ describe("ci workflow guards", () => {
       );
       expect(saveIndex).toBeGreaterThan(lintIndex);
     }
+    const mainCacheOutputs = () => ({
+      candidate_trust: "main",
+      cache_write_allowed: "true",
+      cache_mode: "restore",
+      frozen_target: "false",
+      compatibility_target: "false",
+    });
     const sdkContext: Parameters<typeof evaluateWorkflowExpression>[1] = {
       ...planningContext("schedule"),
       ref: "refs/heads/main",
       runnerEnvironment: "github-hosted",
       matrix: { stripe: 1 },
-      preflightOutputs: {
-        candidate_trust: "main",
-        cache_write_allowed: "true",
-        cache_mode: "restore",
-        frozen_target: "false",
-        compatibility_target: "false",
-      },
+      preflightOutputs: mainCacheOutputs(),
       steps: {
         "extension-boundary-inputs": { outputs: { enabled: "true", fingerprint: "a".repeat(40) } },
         "sdk-boundary-cache": { outputs: { "cache-hit": "false" } },
@@ -534,13 +535,7 @@ describe("ci workflow guards", () => {
       ...planningContext("schedule"),
       ref: "refs/heads/main",
       matrix: { group: "extension-package-boundary" },
-      preflightOutputs: {
-        candidate_trust: "main",
-        cache_write_allowed: "true",
-        cache_mode: "restore",
-        frozen_target: "false",
-        compatibility_target: "false",
-      },
+      preflightOutputs: mainCacheOutputs(),
       steps: {
         "extension-boundary-inputs": { outputs: { enabled: "true" } },
         "extension-package-boundary-cache": { outputs: { "cache-hit": "false" } },
@@ -1778,6 +1773,18 @@ describe("ci workflow guards", () => {
     },
   );
 
+  function shouldRunStartupCorpus(preflightOutputs: Record<string, string>) {
+    const step = requiredWorkflowStep(
+      readCiWorkflow().jobs["checks-fast-core"].steps,
+      "Check startup corpus",
+    );
+    return evaluateWorkflowCondition(step.if, {
+      ...planningContext("pull_request"),
+      matrix: { task: "startup-corpus" },
+      preflightOutputs,
+    });
+  }
+
   it("runs the selected startup corpus once when a canonical PR admits every selected Node file", () => {
     const revision = "a".repeat(40);
     const shards = createNodeTestShardBundles({
@@ -1800,17 +1807,9 @@ describe("ci workflow guards", () => {
     expect(readJsonOutput(manifest.outputs, "checks_fast_core_matrix").include).not.toContainEqual(
       expect.objectContaining({ task: "startup-corpus" }),
     );
-    const step = requiredWorkflowStep(
-      readCiWorkflow().jobs["checks-fast-core"].steps,
-      "Check startup corpus",
+    expect(shouldRunStartupCorpus({ ...manifest.outputs, checkout_revision: revision })).toBe(
+      false,
     );
-    expect(
-      evaluateWorkflowCondition(step.if, {
-        ...planningContext("pull_request"),
-        matrix: { task: "startup-corpus" },
-        preflightOutputs: { ...manifest.outputs, checkout_revision: revision },
-      }),
-    ).toBe(false);
     for (const result of ["failure", "skipped"]) {
       expect(
         runCiGateFixture(
@@ -1820,6 +1819,27 @@ describe("ci workflow guards", () => {
     }
   });
 
+  function startupCorpusShards(name: string, includePatterns: string[]) {
+    return [
+      {
+        checkName: name,
+        shardName: name,
+        requiresDist: false,
+        configs: [],
+        runner: "ubuntu-24.04",
+        groups: [
+          {
+            shard_name: "core-runtime-config",
+            requiresDist: false,
+            runner: "ubuntu-24.04",
+            configs: ["test/vitest/vitest.runtime-config.config.ts"],
+            includePatterns,
+          },
+        ],
+      },
+    ];
+  }
+
   it.each<
     { label: string; startupRow?: boolean } & Partial<Parameters<typeof runCiManifestFixture>[0]>
   >([
@@ -1827,24 +1847,9 @@ describe("ci workflow guards", () => {
     {
       label: "directly edited state wrapper missing from Node coverage",
       changedPaths: ["src/config/state-startup-corpus.part-2.test.ts"],
-      nodeTestShards: [
-        {
-          checkName: "config-corpus-only",
-          shardName: "config-corpus-only",
-          requiresDist: false,
-          runner: "ubuntu-24.04",
-          configs: [],
-          groups: [
-            {
-              shard_name: "core-runtime-config",
-              requiresDist: false,
-              runner: "ubuntu-24.04",
-              configs: ["test/vitest/vitest.runtime-config.config.ts"],
-              includePatterns: ["src/config/config-startup-corpus.test.ts"],
-            },
-          ],
-        },
-      ],
+      nodeTestShards: startupCorpusShards("config-corpus-only", [
+        "src/config/config-startup-corpus.test.ts",
+      ]),
     },
     { label: "different source tree", scopeEnv: { OPENCLAW_CI_WORKFLOW_REVISION: "b".repeat(40) } },
     {
@@ -1863,30 +1868,14 @@ describe("ci workflow guards", () => {
     },
   ])(
     "retains the startup corpus without a coverage receipt: $label",
-    ({ label: _label, startupRow = true, ...options }) => {
+    ({ label: _label, startupRow = true, nodeTestShards, ...options }) => {
       const manifest = runBundledManifest({
         startupCorpusCoverage: true,
         eventName: "pull_request",
         changedPaths: ["scripts/lib/ci-node-test-plan.mts"],
         scopeEnv: { OPENCLAW_CI_WORKFLOW_REVISION: "a".repeat(40) },
-        nodeTestShards: [
-          {
-            checkName: "complete-corpus",
-            shardName: "complete-corpus",
-            requiresDist: false,
-            configs: [],
-            runner: "ubuntu-24.04",
-            groups: [
-              {
-                shard_name: "core-runtime-config",
-                requiresDist: false,
-                runner: "ubuntu-24.04",
-                configs: ["test/vitest/vitest.runtime-config.config.ts"],
-                includePatterns: startupCorpusTestFiles,
-              },
-            ],
-          },
-        ],
+        nodeTestShards:
+          nodeTestShards ?? startupCorpusShards("complete-corpus", startupCorpusTestFiles),
         ...options,
       });
       expect(manifest.outputs.startup_corpus_node_revision).toBe("");
@@ -1901,18 +1890,10 @@ describe("ci workflow guards", () => {
   it.each(["", "b".repeat(40)])(
     "retains the startup corpus for an unbound receipt %j",
     (revision) => {
-      const step = requiredWorkflowStep(
-        readCiWorkflow().jobs["checks-fast-core"].steps,
-        "Check startup corpus",
-      );
       expect(
-        evaluateWorkflowCondition(step.if, {
-          ...planningContext("pull_request"),
-          matrix: { task: "startup-corpus" },
-          preflightOutputs: {
-            startup_corpus_node_revision: revision,
-            checkout_revision: "a".repeat(40),
-          },
+        shouldRunStartupCorpus({
+          startup_corpus_node_revision: revision,
+          checkout_revision: "a".repeat(40),
         }),
       ).toBe(true);
     },
