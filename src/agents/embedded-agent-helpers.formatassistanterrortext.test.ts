@@ -723,6 +723,15 @@ describe("formatAssistantErrorText", () => {
         [{ error: { code: "server_error", message: "Dependency incident." } }, "server_error"],
         [{ error: { code: "upstream_error", message: "Dependency incident." } }, "server_error"],
         [{ error: { message: "Dependency incident." } }, "format"],
+        ['HTTP 422: {"error":{"code":"server_error","message":"Dependency incident."}}', "format"],
+        [
+          'HTTP 400: {"error":{"type":"upstream_error","message":"Dependency incident."}}',
+          "format",
+        ],
+        [
+          'HTTP 503: {"error":{"code":"server_error","message":"Dependency incident."}}',
+          "server_error",
+        ],
         [
           "HTTP 422 " +
             JSON.stringify({

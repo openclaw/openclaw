@@ -8,6 +8,7 @@ import { matchesContextOverflowMessage } from "../../../packages/ai/src/utils/ov
 import { readTransportDiagnosticLabel } from "../../../packages/ai/src/utils/provider-error.js";
 import {
   apiErrorInfo,
+  isNonValidationStatus,
   namesRejectedField,
   readDiagnostic,
   readProviderFailure,
@@ -297,7 +298,7 @@ function proxyDiagnosticReason(raw: string | ProxyDiagnostic, provider: string |
   const match = prose ? classifyFailoverClassificationFromMessage(prose, provider) : null;
   const reason = failoverReasonFromClassification(match);
   if (
-    (!status && typeof raw === "string") ||
+    (typeof raw === "string" && !isNonValidationStatus(status?.code)) ||
     info?.proxy ||
     (typeof raw !== "string" && (hasUnreadableLabel(raw.code) || hasUnreadableLabel(raw.type)))
   ) {
