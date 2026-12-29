@@ -48,7 +48,10 @@ describe("restoreGroupHistory", () => {
 describe("groupHistoryScope readNewerCaption", () => {
   const jid = "15550002222@s.whatsapp.net";
 
-  function newerCaption(parts: GroupHistoryEntry["batchedMessages"], forwarded: boolean) {
+  async function captionAfterWithdrawal(
+    parts: GroupHistoryEntry["batchedMessages"],
+    forwarded: boolean,
+  ) {
     const row: GroupHistoryEntry = {
       sender: "Alice (+15550002222)",
       senderJid: jid,
@@ -57,21 +60,27 @@ describe("groupHistoryScope readNewerCaption", () => {
       batchedMessages: parts,
       ...(forwarded ? { forwarded: true as const } : {}),
     };
+    const histories = new Map([["group", [row]]]);
     const history = { sender: row.sender, body: "" };
     const scope = groupHistoryScope(
-      new Map(),
+      histories,
       "group",
       undefined,
       [history],
       [{ entry: row, senderIds: [jid] }],
-      { id: "B", body: "second", sender: { jid } } as never,
+      { id: "B", rawBody: "second", body: "second", sender: { jid } },
     );
-    row.batchedMessages = row.batchedMessages!.filter((part) => part.id !== "B");
-    return scope.replyTarget!.readNewerCaption()!;
+    const { retainedEntry, readNewerCaption } = scope.replyTarget!;
+    expect(readNewerCaption()).toBeUndefined();
+    const window = new AbortController();
+    scope.retainQueuedRows(() => [history, retainedEntry], window.signal);
+    await editGroupHistory(histories, "group", { messageId: "B", sender: { jid } }, null);
+    window.abort();
+    return readNewerCaption();
   }
 
-  it("keeps the forwarded marker on the surviving forwarded texts after the quoted one is withdrawn", () => {
-    const edit = newerCaption(
+  it("keeps the forwarded marker on the surviving forwarded texts after the quoted one is withdrawn", async () => {
+    const edit = await captionAfterWithdrawal(
       [
         { id: "A", body: "first", forwarded: true },
         { id: "B", body: "second", forwarded: true },
@@ -79,11 +88,14 @@ describe("groupHistoryScope readNewerCaption", () => {
       true,
     );
 
-    expect(edit.historyWithoutCaption).toBe("[Forwarded message, original sender unknown]\nfirst");
+    expect(edit).toEqual({
+      body: "",
+      historyWithoutCaption: "[Forwarded message, original sender unknown]\nfirst",
+    });
   });
 
-  it("leaves an ordinary surviving text unmarked", () => {
-    const edit = newerCaption(
+  it("leaves an ordinary surviving text unmarked", async () => {
+    const edit = await captionAfterWithdrawal(
       [
         { id: "A", body: "first" },
         { id: "B", body: "second", forwarded: true },
@@ -91,7 +103,7 @@ describe("groupHistoryScope readNewerCaption", () => {
       false,
     );
 
-    expect(edit.historyWithoutCaption).toBe("first");
+    expect(edit).toEqual({ body: "", historyWithoutCaption: "first" });
   });
 });
 
