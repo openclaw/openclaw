@@ -385,6 +385,7 @@ it.each(
     (
       [
         { lookup: "none", outcome: "unfinished" },
+        { lookup: "none", outcome: "tools-removed" },
         ...(["sync", "async"] as const).flatMap((lookup) =>
           (["unfinished", "followup", "lead-only", "terminal", "silent"] as const).map(
             (outcome) => ({
@@ -430,7 +431,11 @@ it.each(
       ],
       {
         initialState: { model },
-        streamFn: () => {
+        prepareNextTurnWithContext: ({ context, toolResults }) =>
+          outcome === "tools-removed" && toolResults.some((result) => result.isError)
+            ? { context: { ...context, tools: [] } }
+            : undefined,
+        streamFn: (_model, context) => {
           if (requests.length === 1) {
             return responsesStream(
               "resp_prior",
@@ -441,6 +446,13 @@ it.each(
             return responsesStream("resp_denied", [syncLookup(19)]);
           }
           if (requests.length === 3) {
+            if (outcome === "tools-removed") {
+              expect(context.tools ?? []).toHaveLength(0);
+              return responsesStream("resp_progress", {
+                items: [finalAnswer("msg_progress", "Still checking.")],
+                endTurn: false,
+              });
+            }
             if (outcome === "followup") {
               return responsesStream("resp_lookup", [
                 { ...lookupCall, async: lookup === "async" },
@@ -511,6 +523,36 @@ it.each(
       });
       return;
     }
+    const saved = agent.state.messages.find(
+      (m) =>
+        m.role === "assistant" &&
+        m.content.some((b) => b.type === "text" && b.text === "Still checking."),
+    );
+    expect(saved).toBeDefined();
+    const savedRow = { ...saved, __openclaw: { id: "pending", runId: "lookup" } };
+    const snapshot = structuredClone(savedRow);
+    const { projectChatDisplayMessages } = await import("../gateway/chat-display-projection.js");
+    const withProgress = projectChatDisplayMessages([savedRow], {
+      includeCommentaryFallbacks: true,
+    });
+    const withoutProgress = projectChatDisplayMessages([savedRow]);
+    expect(JSON.stringify(withoutProgress)).not.toContain("Still checking.");
+    expect(withProgress).toContainEqual(
+      expect.objectContaining({
+        openclawStreamFallback: expect.objectContaining({
+          source: "segment",
+          replacementText: "Still checking.",
+        }),
+      }),
+    );
+    if (outcome === "unfinished" && lookup === "sync") {
+      for (const rows of [withProgress, withoutProgress]) {
+        expect(rows.flatMap((row) => row.content)).toContainEqual(
+          expect.objectContaining({ type: "toolCall", name: "lookup" }),
+        );
+      }
+    }
+    expect(savedRow).toEqual(snapshot);
     expect(requests[3]).toContainEqual(
       expect.objectContaining({
         role: "assistant",

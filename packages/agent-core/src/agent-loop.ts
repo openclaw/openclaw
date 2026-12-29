@@ -1,5 +1,4 @@
 import type { AssistantMessage, ToolResultMessage } from "@openclaw/llm-core";
-import { isPendingSplitAnswer } from "@openclaw/llm-core/types";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { completeToolRepeatStopBatch, guardToolRepeatBatch } from "./agent-loop-repeat-batch.js";
 import {
@@ -71,6 +70,7 @@ import {
 } from "./tool-repeat-guard.js";
 import {
   appendInterruptedTurnMessage,
+  canResumeSplitAnswer,
   createFailureMessage,
   isTurnHandoffAbort,
 } from "./turn-interruption.js";
@@ -139,7 +139,7 @@ export async function runAgentLoopContinue(
   if (!lastMessage) {
     throw new Error("Cannot continue: no messages in context");
   }
-  if (lastMessage.role === "assistant" && !isPendingSplitAnswer(lastMessage)) {
+  if (lastMessage.role === "assistant" && !canResumeSplitAnswer(lastMessage)) {
     throw new TranscriptNotContinuableError(lastMessage.role);
   }
   return runAgentLoop([], context, config, emit, signal, streamFn, runtime);

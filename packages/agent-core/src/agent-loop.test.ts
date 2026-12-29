@@ -195,6 +195,11 @@ describe("Agent lifecycle and continuation", () => {
         () => reply(final),
       );
     await expect(resume(message)).resolves.toEqual([final]);
+    await expect(
+      resume({ ...message, stopReason: "toolUse", content: [makeCall("read")] }),
+    ).rejects.toMatchObject({
+      code: TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE,
+    });
     await expect(resume({ ...message, endTurn: true })).rejects.toMatchObject({
       code: TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE,
     });

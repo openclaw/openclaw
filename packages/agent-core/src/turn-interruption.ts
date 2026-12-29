@@ -1,7 +1,14 @@
 import type { AssistantMessage, Model } from "@openclaw/llm-core";
+import { isPendingSplitAnswer } from "@openclaw/llm-core/types";
 import { coerceErrorMessage, extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { temporaryAuthorizationFailureKind } from "./errors.js";
 import type { AgentEvent, AgentMessage } from "./types.js";
+
+export function canResumeSplitAnswer(
+  message: Pick<AssistantMessage, "stopReason" | "endTurn" | "openclawSplitAnswer">,
+): boolean {
+  return message.stopReason === "stop" && isPendingSplitAnswer(message);
+}
 
 export function createFailureMessage(
   model: Model,

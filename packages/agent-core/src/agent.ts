@@ -9,7 +9,6 @@ import type {
   ThinkingBudgets,
   Transport,
 } from "@openclaw/llm-core";
-import { isPendingSplitAnswer } from "@openclaw/llm-core/types";
 import { runAgentLoop } from "./agent-loop.js";
 import { TranscriptNotContinuableError } from "./errors.js";
 import {
@@ -27,6 +26,7 @@ import { ToolInterruptions, type ToolInterruptionResult } from "./tool-interrupt
 import { createToolRepeatState, type ToolRepeatState } from "./tool-repeat-guard.js";
 import {
   appendInterruptedTurnMessage,
+  canResumeSplitAnswer,
   createFailureMessage,
   isTurnHandoffAbort,
 } from "./turn-interruption.js";
@@ -363,7 +363,7 @@ export class Agent {
       lastMessage.role === "assistant" &&
       lastMessage.stopReason !== "error" &&
       lastMessage.stopReason !== "aborted" &&
-      !isPendingSplitAnswer(lastMessage)
+      !canResumeSplitAnswer(lastMessage)
     ) {
       throw new TranscriptNotContinuableError(lastMessage.role);
     }

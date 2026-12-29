@@ -302,9 +302,10 @@ export async function streamAgentResponse(
   };
   const recoveryEnabled =
     Boolean(config.toolRepeatRecoveryAttempts) && config.toolRepeatGuard !== false;
-  const canRecoverToolCalls =
-    recoveryEnabled && Boolean(llmContext.tools?.length || config.resolveDeferredTool);
   const recovering = recoveryEnabled && Boolean(config.toolRepeatState?.recovery);
+  const canRecoverToolCalls =
+    recovering ||
+    (recoveryEnabled && Boolean(llmContext.tools?.length || config.resolveDeferredTool));
   const hasHeldLead = (content: AssistantMessage["content"]) => {
     if (!canRecoverToolCalls) {
       return false;
@@ -853,7 +854,8 @@ export async function streamAgentResponse(
               commitAnswer = commitFragment;
             } else {
               if (
-                (unfinished && finalMessage.stopReason === "stop") ||
+                (unfinished &&
+                  (finalMessage.stopReason === "stop" || finalMessage.stopReason === "toolUse")) ||
                 (canRecoverToolCalls && hasUnphasedAnswerBesideCommentary(finalMessage))
               ) {
                 finalMessage = { ...finalMessage, openclawSplitAnswer: true };

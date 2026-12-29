@@ -260,15 +260,14 @@ export async function buildAnthropicRequest(
     );
   }
   const cacheBreakpointOptOutMessageIndexes = new Set<number>();
-  const replayMessages = restoreSplitResponses(context.messages);
   const transformed = managed
     ? getAiTransportHost().transformTransportMessages(
-        replayMessages,
+        restoreSplitResponses(context.messages),
         model,
         normalizeAnthropicToolCallId,
         { preserveUnframedToolResults: preparedRequestSuffix.has(context) },
       )
-    : transformProviderMessages(replayMessages, model, normalizeAnthropicToolCallId);
+    : transformProviderMessages(context.messages, model, normalizeAnthropicToolCallId);
   const allowReasoningContentReplay =
     managed && resolveProviderEndpoint(model).endpointClass === "xiaomi-native";
   const allowEmptySignature = model.compat?.allowEmptySignature;
