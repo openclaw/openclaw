@@ -2848,6 +2848,7 @@ EOF
       const env = {
         HOME: home,
         ZDOTDIR: zdotdir ? profileDir : undefined,
+        XDG_CONFIG_HOME: undefined,
         PATH: "/usr/bin:/bin",
         SHELL: `/bin/${shell}`,
         BASH_ENV: "",
@@ -4622,7 +4623,9 @@ SH
       ].join("\n"),
       { PATH: "/usr/bin:/bin", SHELL: "/bin/fish", NVM_DIR: "", PROFILE_FILE: file },
     );
-    expect(result.stdout).toMatch(/make sure the same line is in \/.+\/xdg\/fish\/config\.fish\.\n/);
+    expect(result.stdout).toMatch(
+      /make sure the same line is in \/.+\/xdg\/fish\/config\.fish\.\n/,
+    );
     const xdgConfig = result.stdout.match(/If your shell reads (.+) and it adds/)?.[1];
     if (found) {
       expect(xdgConfig?.endsWith("/xdg/fish/config.fish")).toBe(true);
