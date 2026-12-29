@@ -906,6 +906,9 @@ it("rejects an exact plugin name combined with search fields", async () => {
   await expect(search({ plugin: "@openclaw/whatsapp", query: "whatsapp" })).rejects.toThrow(
     "either query",
   );
+  await expect(search({ query: "x", kind: "plugin", plugin: "x" }, "Report ready")).rejects.toThrow(
+    "Omit clawhub to send an ordinary message.",
+  );
   await expect(search({ plugin: "@openclaw/whatsapp", kind: "plugin" })).rejects.toThrow();
   expect(registry.detail).not.toHaveBeenCalled();
   expect(registry.plugins).not.toHaveBeenCalled();
