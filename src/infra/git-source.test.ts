@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
@@ -90,3 +90,52 @@ it("preserves each caller's ref selection against a local repository", async () 
     expect(await fs.readFile(path.join(sourceDir, "payload.txt"), "utf8")).toBe("main");
   });
 });
+
+it.each(["remote URL", "template"])(
+  "reports the source fetched through a %s rewrite",
+  async (kind) => {
+    await withTestDir({ prefix: "openclaw-git-remote-" }, async (root) => {
+      const source = path.join(root, "source");
+      await git(root, "init", "--initial-branch=main", source);
+      await git(source, "commit", "--allow-empty", "-m", "selected");
+      const commit = await git(source, "rev-parse", "HEAD");
+      const url = pathToFileURL(path.join(root, "requested")).href;
+      const template = path.join(root, "template");
+      await fs.mkdir(template);
+      const config = path.join(root, "global");
+      const rules = path.join(template, "config");
+      if (kind === "remote URL") {
+        await git(
+          root,
+          "config",
+          "--file",
+          config,
+          `includeIf.hasconfig:remote.*.url:${url}.path`,
+          path.join(root, "rules"),
+        );
+      }
+      await git(
+        root,
+        "config",
+        "--file",
+        kind === "template" ? rules : path.join(root, "rules"),
+        `url.${pathToFileURL(source).href}.insteadOf`,
+        url,
+      );
+      const result = await acquireGitSource({
+        url,
+        label: "fixture",
+        repoDir: path.join(root, "checkout"),
+        refMode: "resolve-remote",
+        commandEnv: () => ({ env: { GIT_CONFIG_GLOBAL: config, GIT_TEMPLATE_DIR: template } }),
+        resolveOriginPath: (value) => fileURLToPath(value.toString()),
+      });
+      expect(result).toEqual({
+        ok: true,
+        commit,
+        originPath: source,
+        originGitDir: path.join(source, ".git"),
+      });
+    });
+  },
+);
