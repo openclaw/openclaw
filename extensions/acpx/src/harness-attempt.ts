@@ -600,6 +600,42 @@ export async function runAcpHarnessAttempt(params: {
     signal.throwIfAborted();
     input.hostCapabilities.assertActive();
   };
+  const onPartialReply = input.onPartialReply;
+  let pendingPartialText: string | undefined;
+  let partialDelivery: Promise<void> | undefined;
+  let partialDeliveryFailure: { error: unknown } | undefined;
+  const queuePartialReply = (text: string) => {
+    if (!onPartialReply) {
+      return;
+    }
+    if (partialDeliveryFailure) {
+      throw partialDeliveryFailure.error;
+    }
+    pendingPartialText = text;
+    partialDelivery ??= Promise.resolve().then(async () => {
+      try {
+        while (pendingPartialText !== undefined) {
+          signal.throwIfAborted();
+          const next = pendingPartialText;
+          pendingPartialText = undefined;
+          await onPartialReply({ text: next });
+        }
+      } catch (error) {
+        pendingPartialText = undefined;
+        partialDeliveryFailure = { error };
+      } finally {
+        partialDelivery = undefined;
+      }
+    });
+  };
+  const drainPartialReply = async () => {
+    if (partialDelivery) {
+      await racePromiseWithAbortSignal(partialDelivery, signal);
+    }
+    if (partialDeliveryFailure) {
+      throw partialDeliveryFailure.error;
+    }
+  };
   const transcript = {
     agentId,
     sessionKey,
@@ -1679,6 +1715,7 @@ export async function runAcpHarnessAttempt(params: {
         if (!next) {
           return;
         }
+        await drainPartialReply();
         pendingNewAssistantStream = false;
         assistantMessageIndex += 1;
         publishedLength = 0;
@@ -1727,7 +1764,7 @@ export async function runAcpHarnessAttempt(params: {
         },
       });
       assertActive();
-      await input.onPartialReply?.({ text: next });
+      queuePartialReply(next);
     };
     const toolCalls = createAcpToolCallProjection({
       label: params.label,
@@ -1904,6 +1941,7 @@ export async function runAcpHarnessAttempt(params: {
             }
           }
         } else {
+          await drainPartialReply();
           fallbackBoundary = true;
           if (event.tag !== "tool_call_update") {
             toolStarts += 1;
@@ -2020,6 +2058,7 @@ export async function runAcpHarnessAttempt(params: {
       outcome.terminalStatus !== "cancelled" &&
       !promptStop.signal.aborted
     ) {
+      await drainPartialReply();
       tools.retireCommands();
       await sleepWithAbort(AGY_RETRY_BACKOFF_MS, signal);
       assertActive();
@@ -2062,6 +2101,7 @@ export async function runAcpHarnessAttempt(params: {
     } else {
       await publishText(text);
     }
+    await drainPartialReply();
     if (approvalFailure) {
       throw approvalFailure;
     }
@@ -2245,6 +2285,13 @@ export async function runAcpHarnessAttempt(params: {
   } catch (error) {
     failure = error;
     finishSegment();
+    try {
+      await drainPartialReply();
+    } catch (deliveryError) {
+      if (!signal.aborted) {
+        failure = deliveryError;
+      }
+    }
   } finally {
     settled = true;
     decideSteerGate("closed");
