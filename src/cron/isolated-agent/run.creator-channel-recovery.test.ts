@@ -252,7 +252,7 @@ it.each([
 
     expect(notifyOwner).toHaveBeenCalledOnce();
     expect(notifyOwner).toHaveBeenCalledWith(
-      expect.stringContaining("creator's conversation"),
+      expect.stringContaining("In the chat where you created it"),
       expect.objectContaining({ sessionKey, noticeMode: "owner-post" }),
     );
 
