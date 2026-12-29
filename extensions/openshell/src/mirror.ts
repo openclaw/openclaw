@@ -338,7 +338,6 @@ export async function statMirrorWorkspaceRoot(root: string): Promise<Stats | und
 }
 
 export async function isMirrorPublishedPath(params: {
-  applyPublicationExclusions?: boolean;
   hostRoot: string;
   hostPath: string;
   shadowPaths?: readonly string[];
@@ -365,15 +364,7 @@ export async function isMirrorPublishedPath(params: {
     if (!entry) {
       return false;
     }
-    const parentRelative = actualParts.join("/");
-    const excludeDirs =
-      index === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS;
-    const isExcluded = createExcludeMatcher(
-      params.hostRoot,
-      parentRelative,
-      params.applyPublicationExclusions === false ? [] : excludeDirs,
-    );
-    if (await isExcluded(entry.name)) {
+    if (await matchesMirrorExcludedComponent(currentPath, entry.name, index)) {
       return false;
     }
     actualParts.push(entry.name);
@@ -414,7 +405,8 @@ export function mirrorExcludedNames(relativeDir: string) {
 }
 
 export function mirrorPublicationExcludes(hostRoot: string, relativeDir: string) {
-  return createExcludeMatcher(hostRoot, relativeDir, mirrorExcludedNames(relativeDir));
+  const parent = path.resolve(hostRoot, relativeDir);
+  return (name: string) => matchesMirrorExcludedComponent(parent, name, relativeDir ? 1 : 0);
 }
 
 export async function listMirrorAdmittedDirectory(params: {
@@ -427,15 +419,12 @@ export async function listMirrorAdmittedDirectory(params: {
   publishedRoots: readonly string[];
   shadowPaths?: readonly string[];
   hostDirectoryMissing?: boolean;
-  applyPublicationExclusions?: boolean;
+  mirrorDepthOffset?: number;
 }): Promise<MirrorAdmittedDirectoryEntry[]> {
   const entries: MirrorAdmittedDirectoryEntry[] = [];
-  const applyPublicationExclusions = params.applyPublicationExclusions !== false;
   if (!params.hostDirectoryMissing) {
     const relativeDirPosix = await mirrorStoredRelativeDir(params.hostRoot, params.relativeDir);
-    const isExcluded = applyPublicationExclusions
-      ? mirrorPublicationExcludes(params.hostRoot, relativeDirPosix)
-      : createExcludeMatcher(params.hostRoot, relativeDirPosix, []);
+    const depth = (params.mirrorDepthOffset ?? 0) + (relativeDirPosix ? 1 : 0);
     const removedShadowPrefixes = params.shadowPaths
       ? await mirrorRemovedShadowPrefixes(params.hostRoot, params.shadowPaths)
       : [];
@@ -446,7 +435,7 @@ export async function listMirrorAdmittedDirectory(params: {
         params.publishedNames,
       )
     ).toSorted()) {
-      if (await isExcluded(name)) {
+      if (await matchesMirrorExcludedComponent(params.directoryPath, name, depth)) {
         continue;
       }
       const childRelativePosix = relativeDirPosix ? `${relativeDirPosix}/${name}` : name;

@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createSandboxTestContext } from "openclaw/plugin-sdk/test-fixtures";
@@ -1790,3 +1791,50 @@ it.skipIf(process.platform === "win32").each(["rename", "remove"])(
     await expectPathMissing(local("moved"));
   },
 );
+
+it.skipIf(process.platform === "win32")(
+  "keeps equal-root Unicode hardlink admission read-only",
+  async () => {
+    backend.remoteAgentWorkspaceDir = "/sandbox";
+    bridge = createBridge({
+      agentWorkspaceDir: agentDir(),
+      containerWorkdir: "/sandbox",
+      workspaceAccess: "rw",
+    });
+    await seedLocal("hooks", "shared");
+    await fs.link(local("hooks"), local("résumé.txt"));
+    using mkdir = vi.spyOn(fsSync, "mkdirSync");
+    const entries = await bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox",
+      expectedPolicyPath: "/sandbox",
+    });
+    expect(entries.map((entry) => entry.name)).toEqual(["résumé.txt"]);
+    await expect(bridge.statCopySource({ filePath: "/sandbox/résumé.txt" })).resolves.toMatchObject(
+      { type: "file" },
+    );
+    expect(mkdir).not.toHaveBeenCalled();
+  },
+);
+
+it("confines direct copy stat and filters direct inventories at mount depth", async () => {
+  const skills = path.join(agentDir(), "skills");
+  await fs.mkdir(path.join(skills, ".git"), { recursive: true });
+  await fs.mkdir(path.join(skills, "hooks"), { recursive: true });
+  await fs.writeFile(path.join(skills, ".git", "config"), "private");
+  await fs.writeFile(path.join(skills, "hooks", "allowed.txt"), "ok");
+  bridge = createBridge({ agentWorkspaceDir: agentDir(), workspaceAccess: "rw" });
+  const filePath = "/sandbox/skills";
+  const entries = await bridge.copySourceAdmission.readDirectory({
+    filePath,
+    expectedPolicyPath: filePath,
+  });
+  expect(entries.map((entry) => entry.name)).toEqual(["hooks"]);
+  await expect(bridge.statCopySource({ filePath: filePath + "/.git/config" })).resolves.toBeNull();
+  await expect(
+    bridge.statCopySource({ filePath: filePath + "/hooks/allowed.txt" }),
+  ).resolves.toMatchObject({ type: "file" });
+  await fs.symlink(path.join(skills, "hooks"), path.join(skills, "linked"), "dir");
+  await expect(
+    bridge.statCopySource({ filePath: filePath + "/linked/allowed.txt" }),
+  ).rejects.toThrow(/symlink|boundary/i);
+});
