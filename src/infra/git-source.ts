@@ -159,7 +159,8 @@ export async function acquireGitSource(params: {
       ["", ".git", ".bundle"].some((suffix) => fs.existsSync(`${params.url}${suffix}`))
     ) {
       // Clone makes existing relative repository names absolute before rewriting.
-      inputs.add(path.resolve(params.url));
+      // Keep dot segments: insteadOf matches the literal spelling, not a normalized path.
+      inputs.add(absoluteGitStoragePath(params.url, "utf8"));
     }
     const urls = new Map<string, Buffer>();
     await fs.promises.mkdir(params.repoDir, { recursive: true });
@@ -209,7 +210,7 @@ export async function acquireGitSource(params: {
     }
   };
 
-  const origins: GitSourceLocation[] = [];
+  let origins: GitSourceLocation[] = [];
   if (params.resolveOriginPath) {
     const probe = await resolveCloneUrls();
     if (!("urls" in probe)) {
@@ -253,6 +254,16 @@ export async function acquireGitSource(params: {
               (await run(["git", "rev-parse", "--resolve-git-dir", candidate])).code === 0,
           ),
         );
+      }
+    }
+    // An unused relative rewrite may name a retired mirror. Only discard
+    // absent alternatives if another selected local candidate actually exists.
+    if (origins.length > 1) {
+      const existing = origins.filter(({ originPath }) =>
+        fs.statSync(originPath, { throwIfNoEntry: false }),
+      );
+      if (existing.length > 0) {
+        origins = existing;
       }
     }
   }

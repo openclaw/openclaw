@@ -230,18 +230,38 @@ it.skipIf(process.platform === "win32")(
         await git(dir, "commit", "--allow-empty", "-m", path.basename(dir));
       }
       const config = path.join(root, "global");
-      await git(root, "config", "--file", config, `url.${mirror}.insteadOf`, source);
-      const result = await acquireGitSource({
-        url: path.relative(process.cwd(), source),
-        label: "fixture",
-        repoDir: path.join(root, "checkout"),
-        refMode: "resolve-remote",
-        commandEnv: () => ({ env: { GIT_CONFIG_GLOBAL: config } }),
-        resolveOriginPath: (value) => path.resolve(value.toString()),
-      });
-      expect(result).toMatchObject({
+      await fs.mkdir(path.join(root, "checkouts"));
+      const url = `${path.relative(process.cwd(), root)}/checkouts/../source.git`;
+      const absolute = `${process.cwd()}/${url}`;
+      const acquire = (repoDir: string) =>
+        acquireGitSource({
+          url,
+          label: "fixture",
+          repoDir,
+          refMode: "resolve-remote",
+          commandEnv: () => ({ env: { GIT_CONFIG_GLOBAL: config } }),
+          resolveOriginPath: (value) => path.resolve(value.toString()),
+        });
+      await git(
+        root,
+        "config",
+        "--file",
+        config,
+        `url.${path.join(root, "retired")}.insteadOf`,
+        url,
+      );
+      const original = await acquire(path.join(root, "original"));
+      expect(original).toMatchObject({
         ok: true,
-        origins: [{ originPath: source }, { originPath: mirror }],
+        commit: await git(source, "rev-parse", "HEAD"),
+        origins: [{ originPath: source }],
+      });
+      await git(root, "config", "--file", config, `url.${mirror}.insteadOf`, absolute);
+      const rewritten = await acquire(path.join(root, "rewritten"));
+      expect(rewritten).toMatchObject({
+        ok: true,
+        commit: await git(mirror, "rev-parse", "HEAD"),
+        origins: [{ originPath: mirror }],
       });
     });
   },
