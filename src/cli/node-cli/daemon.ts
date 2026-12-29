@@ -205,7 +205,8 @@ function formatNodeStateSelectors(
     ...(env.OPENCLAW_HOME ? [`OPENCLAW_HOME=${quoteCliArg(env.OPENCLAW_HOME)}`] : []),
     ...(env.OPENCLAW_STATE_DIR ? [`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)}`] : []),
     ...(configPath &&
-    normalizePathForComparison(configPath) !== normalizePathForComparison(defaultConfigPath)
+    (process.env.OPENCLAW_CONFIG_PATH?.trim() ||
+      normalizePathForComparison(configPath) !== normalizePathForComparison(defaultConfigPath))
       ? [`OPENCLAW_CONFIG_PATH=${quoteCliArg(configPath)}`]
       : []),
   ];

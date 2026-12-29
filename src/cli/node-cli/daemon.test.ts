@@ -523,9 +523,7 @@ describe("runNodeDaemonInstall", () => {
     });
     await runNodeDaemonInstall({ force: true });
     expect(mocks.service.install).not.toHaveBeenCalled();
-    const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join(
-      "\n",
-    );
+    const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join("\n");
     expect(output).toContain(
       `OPENCLAW_CONFIG_PATH=${quoteCliArg(path.join(realpathSync(workingDirectory), "~node.json"))} set`,
     );
@@ -585,9 +583,32 @@ describe("runNodeDaemonInstall", () => {
     });
     await runNodeDaemonInstall({ force: true });
     expect(mocks.service.install).not.toHaveBeenCalled();
-    const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join(
-      "\n",
-    );
+    const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join("\n");
+    expect(output).toContain(`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)} set`);
+    expect(output).toContain(`OPENCLAW_CONFIG_PATH=${quoteCliArg(serviceConfig)} set`);
+  });
+
+  it("names the config in the pairing tip when this process loaded it from the shell state .env", async () => {
+    const stateDir = launcherDirs.make("openclaw-node-state-");
+    const serviceConfig = path.join(realpathSync(stateDir), "svc", "node.json");
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", serviceConfig);
+    const definition = {
+      programArguments: directLaunch,
+      environment: {
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_CONFIG_PATH: serviceConfig,
+        OPENCLAW_WRAPPER: path.join(realpathSync(stateDir), "wrapper"),
+      },
+    };
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      ...definition,
+      managedDefinition: definition,
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(mocks.service.install).not.toHaveBeenCalled();
+    const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join("\n");
     expect(output).toContain(`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)} set`);
     expect(output).toContain(`OPENCLAW_CONFIG_PATH=${quoteCliArg(serviceConfig)} set`);
   });
@@ -697,9 +718,7 @@ describe("runNodeDaemonInstall", () => {
     });
     await runNodeDaemonInstall({ force: true });
     expect(mocks.service.install).not.toHaveBeenCalled();
-    const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join(
-      "\n",
-    );
+    const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join("\n");
     expect(output).toContain(
       `OPENCLAW_CONFIG_PATH=${quoteCliArg(path.join(realpathSync(releases), "node.json"))} set`,
     );
@@ -726,12 +745,8 @@ describe("runNodeDaemonInstall", () => {
     });
     await runNodeDaemonInstall({ force: true });
     expect(mocks.service.install).not.toHaveBeenCalled();
-    const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join(
-      "\n",
-    );
-    expect(output).toContain(
-      `its working directory ${workingDirectory} could not be confirmed`,
-    );
+    const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join("\n");
+    expect(output).toContain(`its working directory ${workingDirectory} could not be confirmed`);
     expect(output).toContain("The service was not changed.");
     expect(output).toContain("set to that verified absolute path");
     expect(output).toContain(
