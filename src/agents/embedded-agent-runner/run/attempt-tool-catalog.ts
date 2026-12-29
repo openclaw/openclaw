@@ -143,7 +143,8 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     if (definitions) {
       names = new Set();
       let mcpNames: Set<string> | undefined;
-      const clients = catalogRef?.directClientToolNames;
+      const rawClients = catalogRef?.directClientToolNames;
+      const clients = rawClients && new Set(Array.from(rawClients, normalizeToolPolicyName));
       const clientOwners =
         clients &&
         new Map(
@@ -171,8 +172,8 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
             const meta = displaced && getPluginToolMeta(displaced);
             if (
               !meta ||
-              (meta.alwaysLoadedRank === undefined &&
-                !deferredBySelector?.({ source: "openclaw", name }))
+              (!deferredBySelector?.({ source: "openclaw", name }) &&
+                (meta.alwaysLoadedRank === undefined || !rawClients?.has(name)))
             ) {
               names.add(name);
             } else if (displaced) {
@@ -233,8 +234,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
               .filter(
                 (name) =>
                   search.mode === "directory" || !deferredBySelector?.({ source: "client", name }),
-              )
-              .map(normalizeToolPolicyName),
+              ),
           )
         : undefined;
     }

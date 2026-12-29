@@ -729,7 +729,7 @@ export function applyToolCatalogCompaction(
       (source === "mcp" && aliases?.has(tool.name)) ||
       (params.selectPluginTools !== undefined &&
         ((getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined &&
-          catalogRef.directClientToolNames?.has(normalizeToolPolicyName(tool.name)) === true) ||
+          catalogRef.directClientToolNames?.has(tool.name) === true) ||
           ((getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined ||
             (source === "openclaw" && getPluginToolMeta(tool) !== undefined)) &&
             catalogRef.hasSessionToolListing === true &&
@@ -756,6 +756,9 @@ export function applyToolCatalogCompaction(
         ? createToolExecutionMatcher(params.toolExecutionAllow)
         : undefined;
       const direct = new Set<string>();
+      const clients =
+        catalogRef.directClientToolNames &&
+        new Set(Array.from(catalogRef.directClientToolNames, normalizeToolPolicyName));
       const required = (tool: AnyAgentTool) =>
         !catalogsTool(tool) || directPlacement(tool, isDirectVisible(tool));
       const project = catalogRef.resolvePluginNames?.(tools, required);
@@ -770,7 +773,7 @@ export function applyToolCatalogCompaction(
         }
         return (
           unique.has(tool.name) &&
-          !catalogRef.directClientToolNames?.has(normalizeToolPolicyName(tool.name)) &&
+          !clients?.has(normalizeToolPolicyName(tool.name)) &&
           (isAgentToolExecutionAvailable(tool) || isAgentToolRunPolicyDenied(tool)) &&
           (!allowed || toolPolicyNames(tool).some(allowed))
         );

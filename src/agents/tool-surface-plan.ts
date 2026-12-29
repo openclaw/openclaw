@@ -102,10 +102,12 @@ export function selectAlwaysLoadedPluginToolNames(
   const charge = (request: { name: string; bytes: number }, available: number) => {
     let next = 0;
     if (project && publishedNames) {
-      const minimum = (publishedNames.get(request.name) ?? [request.name]).reduce(
-        (n, name) => n - Buffer.byteLength(name),
-        request.bytes,
-      );
+      const aliases = publishedNames.get(request.name);
+      const onlyName = aliases?.length === 1 ? aliases[0] : undefined;
+      const minimum =
+        onlyName && onlyName !== request.name
+          ? request.bytes - Buffer.byteLength(onlyName)
+          : request.bytes;
       if (minimum > available) {
         return undefined;
       }
