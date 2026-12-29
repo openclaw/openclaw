@@ -4,8 +4,20 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { resolveDefaultAgentDir } from "../../agents/agent-scope-config.js";
+import { loadAuthProfileStoreForRuntimeAsync } from "../../agents/auth-profiles/store-runtime.js";
+import { assertProviderAuthReady } from "../../agents/model-auth-provider-admission.js";
+import {
+  assertInlineProviderApiKeyUsable,
+  resolveProviderEntryApiKeyProfileReference,
+  resolveUsableCustomProviderApiKey,
+  shouldPreferExplicitConfigApiKeyAuth,
+} from "../../agents/model-auth-provider-config.js";
+import { resolveProviderEntryApiKeyAuth } from "../../agents/model-auth-provider.js";
+import { resolveManagedSecretRefRuntimeProviderAuth } from "../../agents/model-auth-runtime-config.js";
 import { resolveApiKeyForProviderCore } from "../../agents/model-auth.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
+import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { callGateway } from "../../gateway/call.js";
 import { buildGatewayConnectionDetailsWithResolvers } from "../../gateway/connection-details.js";
@@ -109,12 +121,50 @@ export async function runTtsConvert(params: {
         signal,
       },
       persistTtsAudioToMediaStore,
-      ({ provider, cfg: requestConfig }) =>
-        resolveProviderAuthProfileApiKey({
-          provider,
-          cfg: requestConfig,
-          profileTypes: ["api_key"],
-        }).catch(() => undefined),
+      async ({ provider, cfg: requestConfig, providerConfig }) => {
+        const providerParams = { provider, cfg: requestConfig };
+        const modelConfig = resolveMergedModelProviderConfig(requestConfig, provider);
+        const speechBaseUrl = URL.parse(
+          normalizeOptionalString(providerConfig.baseUrl) ?? "",
+        )?.href.replace(/\/+$/u, "");
+        const modelBaseUrl = URL.parse(
+          normalizeOptionalString(modelConfig?.baseUrl) ?? "",
+        )?.href.replace(/\/+$/u, "");
+        if (speechBaseUrl && speechBaseUrl === modelBaseUrl && modelConfig?.apiKey !== undefined) {
+          const agentDir = resolveDefaultAgentDir(requestConfig);
+          const store = await loadAuthProfileStoreForRuntimeAsync(agentDir, {
+            config: requestConfig,
+            readOnly: true,
+            allowKeychainPrompt: false,
+            externalCli: { mode: "none" },
+          });
+          const reference = resolveProviderEntryApiKeyProfileReference({
+            ...providerParams,
+            store,
+          });
+          if (reference.kind === "profile" || reference.kind === "profile-incompatible") {
+            if (store.profiles[reference.profileId]?.type !== "api_key") {
+              throw new Error(
+                `Speech fallback for "${provider}" requires an API-key profile. Select a compatible API-key profile or configure tts.providers.${provider}.apiKey.`,
+              );
+            }
+            return (
+              await resolveProviderEntryApiKeyAuth({ ...providerParams, store, agentDir, signal })
+            )?.apiKey;
+          }
+          if (shouldPreferExplicitConfigApiKeyAuth(requestConfig, provider)) {
+            await assertProviderAuthReady({ ...providerParams, agentDir });
+            const configured =
+              resolveManagedSecretRefRuntimeProviderAuth(providerParams) ??
+              resolveUsableCustomProviderApiKey(providerParams);
+            if (configured?.apiKey) {
+              assertInlineProviderApiKeyUsable({ store, provider });
+              return configured.apiKey;
+            }
+          }
+        }
+        return resolveProviderAuthProfileApiKey({ ...providerParams, profileTypes: ["api_key"] });
+      },
     );
     if (!localResult.success || !localResult.audioPath) {
       throw new Error(localResult.error ?? "TTS conversion failed");

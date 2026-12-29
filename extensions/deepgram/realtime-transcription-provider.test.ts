@@ -1,5 +1,10 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  isProviderAuthProfileConfiguredAsync,
+  resolveProviderAuthProfileApiKey,
+} from "openclaw/plugin-sdk/provider-auth";
 import { createRealtimeTranscriptionWebSocketSession } from "openclaw/plugin-sdk/realtime-transcription-session";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { afterEach, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
@@ -150,6 +155,50 @@ it.each([
     authorization === "Token saved-key" ? [[savedKeyLookup], [savedKeyLookup]] : [],
   );
 });
+
+it.each(["synthetic-model-route-key", "deepgram:model", "other:model"])(
+  "keeps the saved streaming profile separate from model credential %s",
+  async (apiKey) =>
+    withOpenClawTestState({ env: { DEEPGRAM_API_KEY: undefined } }, async (state) => {
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          "deepgram:voice": { type: "api_key", provider: "deepgram", key: "synthetic-stream-key" },
+          "deepgram:model": { type: "api_key", provider: "deepgram", key: "synthetic-bound-key" },
+          "other:model": { type: "api_key", provider: "other", key: "synthetic-other-key" },
+        },
+      });
+      const cfg: OpenClawConfig = {
+        auth: { order: { deepgram: ["deepgram:voice", "deepgram:model"] } },
+        models: {
+          providers: {
+            deepgram: {
+              baseUrl: "https://model.example.test/v1",
+              apiKey,
+              auth: "api-key",
+              models: [],
+            },
+          },
+        },
+      };
+      await state.writeConfig(cfg);
+      const { baseUrl, requests } = await createSocketServer(() => {}, "/stream");
+      const actual = buildDeepgramRealtimeTranscriptionProvider({
+        createRealtimeTranscriptionWebSocketSession,
+        isProviderAuthProfileConfiguredAsync,
+        resolveProviderAuthProfileApiKey,
+      });
+      const session = actual.createSession({ cfg, providerConfig: { baseUrl } });
+      try {
+        await session.connect();
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.url.pathname).toBe("/stream/listen");
+        expect(requests[0]?.headers.authorization).toBe("Token synthetic-stream-key");
+      } finally {
+        session.close();
+      }
+    }),
+);
 
 it("reports a missing key when connecting", async () => {
   vi.stubEnv("DEEPGRAM_API_KEY", "");

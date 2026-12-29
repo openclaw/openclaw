@@ -242,23 +242,41 @@ it("uses saved keys for voice listing and fallback speech while preserving expli
             },
             tts: { provider: "openai", providers: { elevenlabs: { baseUrl } } },
           };
-          await state.writeConfig(bindingConfig);
-          setRuntimeConfigSnapshot(bindingConfig, bindingConfig);
-          await expect(
-            ttsRuntime.isTtsProviderConfiguredAsync(
-              ttsRuntime.resolveTtsConfig(bindingConfig),
-              "elevenlabs",
-              bindingConfig,
-            ),
-          ).resolves.toBe(false);
           const previousExpectedKey = expectedKey;
-          expectedKey = "synthetic-bound-profile-key";
-          const boundResult = await runTtsConvert({
-            text: "Use my bound fallback account",
-            transport: "local",
-          }).catch((error: unknown) => error);
-          expect(synthesisKeys.at(-1)).toBe("synthetic-bound-profile-key");
-          expect(boundResult).toMatchObject({ provider: "elevenlabs" });
+          for (const [apiKey, modelBaseUrl, selectedKey] of [
+            ["elevenlabs:bound", baseUrl, "synthetic-bound-profile-key"],
+            ["elevenlabs:bound", `${baseUrl}/model-route`, "synthetic-first-profile-key"],
+            ["synthetic-model-key", baseUrl, "synthetic-model-key"],
+            ["synthetic-model-key", `${baseUrl}/model-route`, "synthetic-first-profile-key"],
+          ] as const) {
+            const cfg: OpenClawConfig = {
+              ...bindingConfig,
+              models: {
+                providers: {
+                  elevenlabs: { baseUrl: modelBaseUrl, apiKey, auth: "api-key", models: [] },
+                },
+              },
+            };
+            await state.writeConfig(cfg);
+            setRuntimeConfigSnapshot(cfg, cfg);
+            await expect(
+              ttsRuntime.isTtsProviderConfiguredAsync(
+                ttsRuntime.resolveTtsConfig(cfg),
+                "elevenlabs",
+                cfg,
+              ),
+            ).resolves.toBe(false);
+            expectedKey = selectedKey;
+            const before = synthesisKeys.length;
+            const result = await runTtsConvert({
+              text: "Use the account for this speech destination",
+              transport: "local",
+            });
+            expect(synthesisKeys.slice(before)).toEqual([selectedKey]);
+            expect(result).toMatchObject({ provider: "elevenlabs" });
+            expect(await fs.readFile(result.outputs[0]?.path ?? "")).toEqual(audio);
+            expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual(cfg);
+          }
           expectedKey = previousExpectedKey;
           await state.writeAuthProfiles({
             version: 1,
@@ -289,6 +307,89 @@ it("uses saved keys for voice listing and fallback speech while preserving expli
             expect(profileLookup).not.toHaveBeenCalled();
           } finally {
             profileLookup.mockRestore();
+          }
+        },
+      );
+    },
+  ));
+
+it("reports rejected fallback bindings without hiding the next attempt or exposing keys", async () =>
+  withOpenClawTestState(
+    {
+      env: {
+        ELEVENLABS_API_KEY: undefined,
+        XI_API_KEY: undefined,
+        OPENAI_API_KEY: undefined,
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+      },
+    },
+    async (state) => {
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          "other:voice": { type: "api_key", provider: "other", key: "synthetic-private-key" },
+        },
+      });
+      let requests = 0;
+      await withServer(
+        (_request, response) => {
+          requests++;
+          response.writeHead(401);
+          response.end("Unexpected request");
+        },
+        async (baseUrl) => {
+          const cfg: OpenClawConfig = {
+            models: {
+              providers: { elevenlabs: { baseUrl, apiKey: "other:voice", models: [] } },
+            },
+            agents: {
+              defaults: { voiceModel: { fallbacks: ["elevenlabs/eleven_multilingual_v2"] } },
+            },
+            tts: {
+              provider: "openai",
+              providers: { elevenlabs: { baseUrl }, microsoft: { enabled: false } },
+            },
+          };
+          await state.writeConfig(cfg);
+          setRuntimeConfigSnapshot(cfg, cfg);
+          const result = await runTtsConvert({
+            text: "Explain the rejected key",
+            transport: "local",
+          }).catch((error: unknown) => error);
+          expect(result).toBeInstanceOf(Error);
+          expect(String(result)).toContain("Per-entry apiKey");
+          expect(String(result)).toContain("not compatible");
+          expect(String(result)).toContain("Use a compatible provider auth alias");
+          expect(String(result)).toContain("microsoft: not configured");
+          expect(String(result)).not.toContain("synthetic-private-key");
+          expect(requests).toBe(0);
+          expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual(cfg);
+          for (const credential of [
+            { type: "token" as const, provider: "other", token: "synthetic-private-key" },
+            {
+              type: "oauth" as const,
+              provider: "other",
+              access: "synthetic-private-key",
+              refresh: "synthetic-unused-refresh",
+              expires: 1,
+            },
+          ]) {
+            await state.writeAuthProfiles({ version: 1, profiles: { "other:voice": credential } });
+            const lookup = vi
+              .spyOn(authProfiles, "resolveApiKeyForProfile")
+              .mockRejectedValue(new Error("Unexpected non-API credential resolution"));
+            try {
+              await expect(
+                runTtsConvert({
+                  text: "Do not refresh another credential class",
+                  transport: "local",
+                }),
+              ).rejects.toThrow("requires an API-key profile");
+              expect(lookup).not.toHaveBeenCalled();
+              expect(requests).toBe(0);
+            } finally {
+              lookup.mockRestore();
+            }
           }
         },
       );

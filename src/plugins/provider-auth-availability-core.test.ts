@@ -3,10 +3,7 @@ import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { createProviderAuthAvailability } from "./provider-auth-availability-core.js";
 
 const { resolveApiKeyForProfile } = vi.hoisted(() => ({ resolveApiKeyForProfile: vi.fn() }));
-vi.mock("../agents/auth-profiles/oauth.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../agents/auth-profiles/oauth.js")>()),
-  resolveApiKeyForProfile,
-}));
+vi.mock("../agents/auth-profiles/oauth.js", () => ({ resolveApiKeyForProfile }));
 const keyCredential = (key: string) => ({ type: "api_key" as const, provider: "openai", key });
 const authProfiles = (profiles: AuthProfileStore["profiles"]) => ({ version: 1, profiles });
 
@@ -22,9 +19,6 @@ describe("capability-aware provider auth", () => {
     "openai:siwc": { ...oauth, authFlow: "chatgpt-token-sharing" },
     "openai:codex": oauth,
     "openai:key": keyCredential("synthetic-key"),
-    "openai:bound": keyCredential("synthetic-bound-key"),
-    "other:key": { ...keyCredential("synthetic-other-key"), provider: "other" },
-    "openai:token": { type: "token" as const, provider: "openai", token: "synthetic-token" },
   });
   const cfg = { auth: { order: { openai: ["openai:siwc", "openai:codex", "openai:key"] } } };
   const authStore = {
@@ -68,103 +62,6 @@ describe("capability-aware provider auth", () => {
     expect(resolveApiKeyForProfile.mock.calls.map(([params]) => params.profileId)).toEqual([
       "openai:codex",
     ]);
-  });
-
-  it.each([
-    ["oauth", "openai:bound", "openai:codex"],
-    ["oauth", "synthetic-config-key", "openai:codex"],
-    ["token", "openai:bound", "openai:token"],
-    ["token", "synthetic-config-key", "openai:token"],
-    [undefined, "openai:bound", "openai:codex"],
-    [undefined, "synthetic-config-key", "openai:codex"],
-  ] as const)(
-    "preserves %s profile lookup with model key %s",
-    async (profileType, apiKey, expectedProfile) => {
-      const selected = configured(apiKey);
-      await expect(
-        auth.resolveProviderAuthProfileApiKey({
-          ...selected,
-          cfg: {
-            auth: { order: { openai: ["openai:codex", "openai:token", "openai:key"] } },
-            models: {
-              providers: {
-                openai: { ...selected.cfg.models.providers.openai, auth: "api-key" },
-              },
-            },
-          },
-          profileTypes: profileType ? [profileType] : undefined,
-          capability: profileType ? "realtime-voice" : undefined,
-        }),
-      ).resolves.toBe(expectedProfile);
-      expect(resolveApiKeyForProfile.mock.calls.map(([params]) => params.profileId)).toEqual([
-        expectedProfile,
-      ]);
-    },
-  );
-
-  it("resolves a compatible binding before auth order without resolving OAuth profiles", async () => {
-    const selected = configured("openai:bound");
-    await expect(
-      auth.resolveProviderAuthProfileApiKey({
-        ...selected,
-        cfg: { ...selected.cfg, auth: cfg.auth },
-        profileTypes: ["api_key"],
-      }),
-    ).resolves.toBe("openai:bound");
-    expect(resolveApiKeyForProfile.mock.calls.map(([params]) => params.profileId)).toEqual([
-      "openai:bound",
-    ]);
-  });
-
-  it.each([undefined, "api-key"] as const)(
-    "preserves configured key precedence with auth mode %s without resolving OAuth",
-    async (authMode) => {
-      const selected = configured("synthetic-config-key");
-      await expect(
-        auth.resolveProviderAuthProfileApiKey({
-          ...selected,
-          cfg: {
-            ...selected.cfg,
-            auth: cfg.auth,
-            models: {
-              providers: {
-                openai: {
-                  ...selected.cfg.models.providers.openai,
-                  ...(authMode ? { auth: authMode } : {}),
-                },
-              },
-            },
-          },
-          profileTypes: ["api_key"],
-        }),
-      ).resolves.toBe(authMode ? "synthetic-config-key" : "openai:key");
-      expect(resolveApiKeyForProfile.mock.calls.map(([params]) => params.profileId)).toEqual(
-        authMode ? [] : ["openai:key"],
-      );
-    },
-  );
-
-  it.each(["openai:codex", "other:key"])(
-    "rejects incompatible binding %s without using ordinary auth order",
-    async (profileId) => {
-      await expect(
-        auth.resolveProviderAuthProfileApiKey({
-          ...configured(profileId),
-          profileTypes: ["api_key"],
-        }),
-      ).rejects.toThrow("Per-entry apiKey");
-      expect(resolveApiKeyForProfile).not.toHaveBeenCalled();
-    },
-  );
-
-  it("does not resolve a token binding during an API-key-only lookup", async () => {
-    await expect(
-      auth.resolveProviderAuthProfileApiKey({
-        ...configured("openai:token"),
-        profileTypes: ["api_key"],
-      }),
-    ).resolves.toBeUndefined();
-    expect(resolveApiKeyForProfile).not.toHaveBeenCalled();
   });
 
   it("rechecks the resolved credential before using an eligible profile's bearer", async () => {

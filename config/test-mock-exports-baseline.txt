@@ -5051,6 +5051,7 @@
 ["src/plugins/plugin-command-runtime.test.ts","./conversation-binding.js","871b60a0d384308d3a1d71197b4274b2171a57b4274b08d35d1d987106fb2c5b",1]
 ["src/plugins/plugin-version-drift.test.ts","../infra/clawhub-packages.js","9155f95a4e1873928b541316bfbf8ff49e0b46bc820604df40512de1a2b0ad73",1]
 ["src/plugins/plugin-version-drift.test.ts","../infra/update-check-package-target.js","7a93fb81cb3c1efde0d3e1b5fa73dfffd81b59d9926068af4e0962452c7a15b7",1]
+["src/plugins/provider-auth-availability-core.test.ts","../agents/auth-profiles/oauth.js","2db7fedf05537d2c153bf6089258b3ae08af742ae79cf080bd6a6dde813c01d2",1]
 ["src/plugins/provider-auth-choice.install-discovery.test.ts","../commands/onboarding-plugin-install.js","117adb796fe3575d98cdc9a7f58218a26dd5d0241e3ef586c7818c62ffc24843",1]
 ["src/plugins/provider-auth-choice.install-discovery.test.ts","../commands/runtime-plugin-install.js","5edaf3b225ab0f7e440de99421580c8120be578fbd5aa2ae563a78718c7545a4",1]
 ["src/plugins/provider-auth-choice.install-discovery.test.ts","./provider-install-catalog.js","d96fe297a5acc262bcb9e4734e585f91e145d5fc4c791f8ece90495140677566",1]

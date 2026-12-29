@@ -100,6 +100,7 @@ type TtsProviderReadyResolution =
 export type TtsFallbackApiKeyResolver = (params: {
   provider: string;
   cfg: OpenClawConfig;
+  providerConfig: SpeechProviderConfig;
 }) => Promise<string | undefined>;
 
 type TtsRequestSetupParams = {
@@ -407,6 +408,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
             const apiKey = await params.resolveFallbackApiKey({
               provider: candidateProvider.id,
               cfg,
+              providerConfig: context.providerConfig,
             });
             params.signal?.throwIfAborted();
             if (apiKey) {
