@@ -373,6 +373,8 @@ export async function preparePublishedModelRuntimeChoice(params: {
   model: string;
   runtimeId?: string;
   preferredRuntimeId?: string;
+  requiredAuthProfileId?: string;
+  catalogResources?: AsyncDisposableStack;
   useConfiguredRuntime?: true;
   prepareNativeCatalog?: <T>(operation: () => Promise<T>) => Promise<T>;
   sessionEntry?: Pick<
@@ -406,7 +408,10 @@ export async function preparePublishedModelRuntimeChoice(params: {
   const acquireOwner = async (allowReplacementRetry = true) => {
     const published = params.prepareNativeCatalog
       ? await params.prepareNativeCatalog(() =>
-          catalog.loadPublishedPreparedModelCatalogOwnerSnapshot(catalogParams),
+          catalog.loadPublishedPreparedModelCatalogOwnerSnapshot(
+            catalogParams,
+            params.catalogResources,
+          ),
         )
       : getPublishedPreparedModelCatalogOwnerSnapshot(catalogParams);
     if (!published) {
@@ -485,6 +490,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
   };
   const unavailableSubject = `${params.runtimeId ? `Runtime "${params.runtimeId}"` : "A runtime"} is not available for ${params.provider}/${params.model}`;
   const unavailable = `${unavailableSubject}. Refresh the model catalog and choose again.`;
+  const incompatibleAccount = `The selected account cannot use ${params.provider}/${params.model}. Choose another account or model.`;
   let acquired = await acquireOwner();
   if (acquired?.nativeLoadAttempted && !acquired.published.isCurrent()) {
     acquired = await acquireOwner(false);
@@ -589,6 +595,12 @@ export async function preparePublishedModelRuntimeChoice(params: {
         ? params.preferredRuntimeId
         : undefined);
     const selectedAuth = decisions.evaluateEntry(requestedEntry, undefined, materializationRuntime);
+    if (
+      params.requiredAuthProfileId &&
+      selectedAuth.selectedProfileId !== params.requiredAuthProfileId
+    ) {
+      return { kind: "unavailable", message: incompatibleAccount };
+    }
     const authProfileMode = resolveProviderModelMaterializationAuthMode(
       selectedAuth.selectedAuthMode,
     );
@@ -724,11 +736,16 @@ export async function preparePublishedModelRuntimeChoice(params: {
   const host = decisions.evaluateEntry(entry, entryVariants, runtimeId);
   const validate = () => {
     if (decisions.isCurrent()) {
-      return decisions.evaluateNative(entry, host, runtimeId).availability === true
-        ? undefined
-        : unavailable;
+      const evaluation = decisions.evaluateNative(entry, host, runtimeId);
+      if (
+        params.requiredAuthProfileId &&
+        evaluation.selectedProfileId !== params.requiredAuthProfileId
+      ) {
+        return incompatibleAccount;
+      }
+      return evaluation.availability === true ? undefined : unavailable;
     }
-    if (!params.runtimeId || !decisions.isAuthCurrent()) {
+    if (params.requiredAuthProfileId || !params.runtimeId || !decisions.isAuthCurrent()) {
       return unavailable;
     }
     const successor = getPublishedPreparedModelCatalogOwnerSnapshot(catalogParams);

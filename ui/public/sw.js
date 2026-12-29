@@ -595,7 +595,11 @@ self.addEventListener("fetch", (event) => {
 
   respondToControlUiRequest(event, async () => {
     const cacheable = permitsCache && (hashedAsset || isVersionedPublicAsset(url, pathname));
-    const cached = permitsCache ? await matchControlUiAsset(event.request, cacheable) : undefined;
+    // A reload asks for the file from the network, which also replaces the browser's own copy.
+    const cached =
+      permitsCache && event.request.cache !== "reload"
+        ? await matchControlUiAsset(event.request, cacheable)
+        : undefined;
     return cached || fetchControlUiRequest(event, cacheable);
   });
 });

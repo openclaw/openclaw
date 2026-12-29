@@ -1161,6 +1161,17 @@ type EmitDiagnosticEventOptions = {
   otelListenersOnly?: true;
 };
 
+const subagentDiagnosticRun = new AsyncContext<(runId: string) => boolean>(
+  Symbol.for("openclaw.diagnostics.subagentRun"),
+);
+
+export function runWithSubagentDiagnostics<T>(
+  ownsRun: (runId: string) => boolean,
+  run: () => T,
+): T {
+  return subagentDiagnosticRun.run(ownsRun, run);
+}
+
 function emitDiagnosticEventWithTrust(
   event: DiagnosticDispatchInput,
   trusted: boolean,
@@ -1190,6 +1201,19 @@ function emitDiagnosticEventWithTrust(
     return;
   }
   let enriched = enrichDiagnosticEvent(state, capturedToolEvent ?? event, !options.queuedPhase);
+  if (
+    trusted &&
+    (enriched.type === "run.started" ||
+      enriched.type === "run.completed" ||
+      enriched.type === "harness.run.started" ||
+      enriched.type === "harness.run.completed" ||
+      enriched.type === "harness.run.error") &&
+    (!enriched.trigger || enriched.trigger === "user") &&
+    enriched.runId &&
+    subagentDiagnosticRun.getStore()?.(enriched.runId)
+  ) {
+    enriched.trigger = "subagent";
+  }
   if (trusted && enriched.type === "diagnostic.gc") {
     switch (enriched.kind) {
       case "scavenge":

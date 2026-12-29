@@ -1,3 +1,4 @@
+import { isAgentRunResetAbortReason } from "../../../agents/run-termination.js";
 import { IngressDispatchStoppedError } from "../../../channels/message/ingress-drain-state.js";
 import { noteActiveCronJobOperator } from "../../../cron/active-jobs.js";
 import {
@@ -318,7 +319,10 @@ export async function admitFollowupRunLifecycle(
   try {
     await admission;
   } catch (error) {
-    state.failure = error;
+    const signal = run.controllerInput?.claim?.operation?.abortSignal;
+    if (!signal?.aborted || error !== signal.reason || !isAgentRunResetAbortReason(error)) {
+      state.failure = error;
+    }
     // An interrupted first write returns the source to ingress for replay.
     // Cancel every waiting dispatch even when the batch signal is detached.
     if (error instanceof IngressDispatchStoppedError) {
