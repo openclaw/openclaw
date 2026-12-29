@@ -382,7 +382,18 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
   if (uncertain && through === undefined && !partial) {
     throw ambiguous(key);
   }
-  const current = [...entries, ...candidates].filter((entry) => entry.through === through);
+  const scoped = entries.some(
+    (entry) => entry.through === through && entry.coveredFrom !== undefined,
+  );
+  // A legacy copy of a scoped row can omit its lower bound without widening the saved range.
+  const current = [...entries, ...candidates].filter(
+    (entry) =>
+      entry.through === through &&
+      (!scoped ||
+        entry.exactRow ||
+        entry.coveredFrom !== undefined ||
+        (entry.requestId && entry.requestId === receipts.windowId(key, entry.through))),
+  );
   const widest = current.reduce(
     (min, entry) => Math.min(min, entry.coveredFrom ?? -Infinity),
     Infinity,
@@ -423,10 +434,15 @@ function resolveCursor(
   const markers = entries.filter(
     (entry) => !entry.refreshId && (!entry.requestId || entry.requestId === requestId),
   );
+  // An unverified legacy row can still supply a marker when there is no proven owner.
+  const metadataFallback =
+    fallback && requestId && !fallback.exactRow && !markers.includes(fallback)
+      ? undefined
+      : fallback;
   const listedAt =
-    fallback?.listedAt ?? markers.find((entry) => entry.listedAt !== undefined)?.listedAt;
+    metadataFallback?.listedAt ?? markers.find((entry) => entry.listedAt !== undefined)?.listedAt;
   const truncatedCount =
-    fallback?.truncatedCount ??
+    metadataFallback?.truncatedCount ??
     markers.find((entry) => entry.requestId === requestId && entry.truncatedCount !== undefined)
       ?.truncatedCount;
   if (requestId) {

@@ -855,3 +855,41 @@ it("uses the cutoff but never returns an unrelated receipt from a decorated row"
   expect(saved.cursor?.through).toBe(through);
   expect(saved.coveredRequestId).toBeUndefined();
 });
+
+it.each([false, true])(
+  "retains date scope unless an equal-cutoff decorated copy proves wider coverage: %s",
+  (proved) => {
+    const coveredFrom = through - 30 * 86_400_000;
+    const saved = [key, iso, through + 20, original, "since:" + coveredFrom].join("\t");
+    const copy = [`\`${key}\``, iso, "", proved ? different : ""].join("\t");
+    const notes = new Map([[1, note(1, saved + "\n" + copy)]]);
+    const checkpoint = conversationCheckpoints(notes, {
+      ...receipts,
+      windowId: (name, _boundary, lower) =>
+        name !== key ? unrelated : lower === coveredFrom ? original : different,
+    })(key);
+    expect(checkpoint.cursor).toEqual({
+      through,
+      ...(proved ? {} : { coveredFrom }),
+      requestId: proved ? different : original,
+      listedAt: proved ? undefined : through + 20,
+      truncatedCount: undefined,
+    });
+  },
+);
+
+it("does not use a foreign decorated receipt's marker beside the owning checkpoint", () => {
+  const saved = [key, iso, through + 20, original].join("\t");
+  const copy = [`\`${key}\``, iso, through, different].join("\t");
+  const notes = new Map([[1, note(1, saved + "\n" + copy)]]);
+  const checkpoint = conversationCheckpoints(notes, {
+    ...receipts,
+    windowId: (name) =>
+      name === key ? original : name === "agent:main:another-chat" ? different : unrelated,
+  })(key);
+  expect(checkpoint.cursor).toMatchObject({
+    through,
+    requestId: original,
+    listedAt: through + 20,
+  });
+});
