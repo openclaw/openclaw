@@ -324,7 +324,10 @@ describe("recursive spawn production boundary", () => {
     bound: Awaited<ReturnType<typeof createSpawnBoundaryParent>>,
     sessionKey: string,
     input: string,
-    source?: Parameters<typeof runEmbeddedAgent>[0],
+    source?: Pick<
+      Parameters<typeof runEmbeddedAgent>[0],
+      "runId" | "sessionKey" | "sessionId" | "admittedRunContext" | "preparedRunAdmission"
+    >,
   ) {
     const { createSessionsSendTool } = await import("../../tools/sessions-send-tool.js");
     const requester = source
@@ -580,9 +583,14 @@ describe("recursive spawn production boundary", () => {
     },
   );
 
-  it.each([false, true])(
-    "keeps only the resumed task restricted when an older child relays after overflow (full child=%s)",
-    async (fullChild) => {
+  it.each([
+    ["live", false],
+    ["live", true],
+    ["idle return", false],
+    ["host resume", true],
+  ] as const)(
+    "keeps only the resumed task restricted when an older child relays after overflow (%s, full child=%s)",
+    async (path, fullChild) => {
       const { DEDUPE_MAX } = await import("../../../gateway/server-constants.js");
       const { createSessionRowProjection } =
         await import("../../../gateway/session-row-projection.js");
@@ -670,7 +678,10 @@ describe("recursive spawn production boundary", () => {
           },
         );
         await waitForEmbeddedRun(bound, "relay", relay.started);
-        const source = expectDefined(runEmbeddedAgent.mock.calls[0]?.[0], "older child input");
+        let source: NonNullable<Parameters<typeof sendFollowup>[3]> = expectDefined(
+          runEmbeddedAgent.mock.calls[0]?.[0],
+          "older child input",
+        );
         expect(source).toMatchObject({ sessionKey: child.target.sessionKey, runId: "relay" });
         const denied = { error: expect.stringContaining("cannot safely track this continuation") };
         expect(await reserve(child.target, "relay", "helper")).toEqual(denied);
@@ -678,6 +689,84 @@ describe("recursive spawn production boundary", () => {
           const entry = readSession(bound, child.target.sessionKey);
           expect(entry?.subagentLaunchHistoryPruned).toBe("untracked-turn");
           expect(entry?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
+        }
+        const idleRelay = async () => {
+          const live = expectDefined(getRpcSource("relay"), "active relay");
+          relay.finish();
+          await live.input.settlement.promise;
+          expect(getRpcSource("relay")).toBeUndefined();
+        };
+        if (path === "host resume") {
+          const { emitAgentEvent } = await import("../../../infra/agent-events.js");
+          const { prepareSystemAgentRunAdmission } = await import("../../admitted-run-context.js");
+          const { createMinimalRunAgentTurnParams } =
+            await import("../../../auto-reply/reply/agent-runner-execution.test-support.js");
+          const { prepareReplySubagentContinuation } =
+            await import("../../../auto-reply/reply/agent-runner-subagent.js");
+          const { bindGatewayContextResolver } =
+            await import("../../../plugins/runtime/gateway-request-scope.js");
+          const resumed = "relay-resumed";
+          expect(subagentRuns.get("relay")).toMatchObject({
+            childSessionKey: child.target.sessionKey,
+            requesterTurnRunId: parentRunId,
+          });
+          emitAgentEvent({
+            runId: "relay",
+            sessionKey: child.target.sessionKey,
+            stream: "lifecycle",
+            data: { phase: "end", yielded: true, endedAt: Date.now() },
+          });
+          await vi.waitFor(() =>
+            expect(subagentRuns.get("relay")?.pauseReason).toBe("sessions_yield"),
+          );
+          await idleRelay();
+          const turn = createMinimalRunAgentTurnParams();
+          turn.sessionKey = child.target.sessionKey;
+          turn.storePath = bound.storePath;
+          turn.getActiveSessionEntry = () => readSession(bound, child.target.sessionKey);
+          const run = turn.followupRun.run;
+          run.agentId = child.target.agentId;
+          run.sessionId = child.target.sessionId;
+          run.inputProvenance = { kind: "internal_system", sourceTool: "exec" };
+          run.internalEventExecution = {
+            resumesRunId: "relay",
+            onStarted: vi.fn(),
+            onTerminal: vi.fn(),
+          };
+          const admission = prepareSystemAgentRunAdmission(bound.cfg, resumed, run.agentId, "exec");
+          const resumedClaim = expectDefined(
+            claimAgentRunContext(
+              resumed,
+              { ...child.target, resumesRunId: "relay" },
+              { trackOwner: true },
+            ),
+            "exec wake",
+          );
+          onTestFinished(() => {
+            admission.close();
+            releaseAgentRunContext(resumed, resumedClaim);
+          });
+          await withPluginRuntimeGatewayRequestScope(
+            {
+              context,
+              resolveGatewayContext: bound.resolveGatewayContext,
+              isWebchatConnect: () => false,
+            },
+            () => prepareReplySubagentContinuation(turn, resumed, bound.cfg, admission),
+          );
+          expect(subagentRuns.has("relay")).toBe(false);
+          expect(subagentRuns.get(resumed)).toMatchObject({
+            taskRunId: "relay",
+            childSessionKey: child.target.sessionKey,
+            requesterTurnRunId: parentRunId,
+          });
+          const admittedRunContext = await admission.admit("embedded");
+          bindGatewayContextResolver(admittedRunContext, bound.resolveGatewayContext);
+          source = { ...child.target, runId: resumed, admittedRunContext };
+          expect(await reserve(child.target, resumed, "after-resume")).toEqual(denied);
+          expect(readSession(bound, child.target.sessionKey)?.subagentLaunchTurns).toHaveLength(
+            DEDUPE_MAX,
+          );
         }
         for (const [recipient, id, held, calls] of [
           [peer, "to-current", related, 2],
@@ -692,6 +781,51 @@ describe("recursive spawn production boundary", () => {
           await reserve(other.target, "to-older", "helper"),
         ]).toMatchObject([denied, { origin: { ...other.target, taskId: "to-older" } }]);
         expect(readSession(bound, peer.target.sessionKey)?.subagentTaskLaunches).toBeUndefined();
+        if (path === "host resume") {
+          const { prepareLaunchContinuation } = await import("./subagent-launch-budget.js");
+          const entry = expectDefined(readSession(bound, child.target.sessionKey), "resumed child");
+          const match = (sessionId: string) =>
+            prepareLaunchContinuation({
+              ...peer.target,
+              runId: "to-current",
+              sharedWith: { ...child.target, entry: { ...entry, sessionId } },
+            });
+          expect(await match(entry.sessionId)).toEqual({
+            origin: null,
+            restrictedOrigin: peer.origin,
+          });
+          expect(await match("replacement")).toBeUndefined();
+          expect(subagentRuns.get("relay-resumed")?.launchOrigin).toBeUndefined();
+        }
+        if (path === "idle return") {
+          await idleRelay();
+          const turns = readSession(bound, child.target.sessionKey)?.subagentLaunchTurns;
+          expect(
+            turns?.map(({ runId, origin, restrictedOrigin }) => [runId, origin, restrictedOrigin]),
+          ).toEqual([
+            ["child", child.origin, undefined],
+            ["relay", null, peer.origin],
+          ]);
+          const back = holdModelRun(bound, "returned");
+          try {
+            const peerRun = expectDefined(runEmbeddedAgent.mock.calls[1]?.[0], "T peer");
+            expect(peerRun.runId).toBe("to-current");
+            const returned = await sendFollowup(
+              bound,
+              child.target.sessionKey,
+              "back-to-child",
+              peerRun,
+            );
+            expect(returned.details).toMatchObject({ status: "accepted", runId: "back-to-child" });
+            await waitForEmbeddedRun(bound, "back-to-child", back.started, 4);
+            expect(await reserve(child.target, "back-to-child", "helper")).toEqual(denied);
+            expect(
+              readSession(bound, child.target.sessionKey)?.subagentTaskLaunches,
+            ).toBeUndefined();
+          } finally {
+            back.finish();
+          }
+        }
         expect(readSession(bound, parent.sessionKey)?.subagentTaskLaunches).toEqual(charges);
       } catch (error) {
         failures.push(error);

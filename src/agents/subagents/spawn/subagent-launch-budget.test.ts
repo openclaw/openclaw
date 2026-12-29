@@ -17,7 +17,12 @@ import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-d
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
-import { bindLaunchTurn, prepareLaunchTurn, reserveTaskLaunch } from "./subagent-launch-budget.js";
+import {
+  bindLaunchTurn,
+  prepareLaunchContinuation,
+  prepareLaunchTurn,
+  reserveTaskLaunch,
+} from "./subagent-launch-budget.js";
 
 const dirs = createTempDirTracker();
 const parent = { agentId: "main", sessionKey: "agent:main:fixture", sessionId: "root" };
@@ -629,6 +634,39 @@ it.each([
     expect(binding).toBeUndefined();
   }
   expect((await read(parent)).subagentTaskLaunches).toEqual(before);
+});
+
+it("uses retained restrictions for matching in either direction, never as a grant", async () => {
+  const child = { ...parent, sessionKey: "agent:main:dashboard:older", sessionId: "older" };
+  await replaceSessionEntry(parent, { sessionId: parent.sessionId, updatedAt: 1 });
+  const slot = await launch(parent, "task", "first");
+  assert("origin" in slot);
+  slot.dispatch();
+  await replaceSessionEntry(parent, {
+    ...(await read(parent)),
+    subagentLaunchHistoryPruned: "untracked-turn",
+  });
+  await replaceSessionEntry(child, {
+    sessionId: child.sessionId,
+    updatedAt: 1,
+    subagentLaunchHistoryPruned: "untracked-turn",
+    subagentLaunchTurns: [
+      { runId: "old", origin: null, restrictedOrigin: slot.origin, updatedAt: Date.now() },
+    ],
+  });
+  const match = async (sender: typeof parent, peer: typeof parent, runId: string) =>
+    prepareLaunchContinuation({
+      ...sender,
+      runId,
+      sharedWith: { ...peer, entry: await read(peer) },
+    });
+  expect([
+    (await match(parent, child, "missing"))?.origin,
+    (await match(child, parent, "missing"))?.origin,
+    (await match(parent, child, "task"))?.origin,
+  ]).toEqual([null, null, null]);
+  expect(await launch(parent, "task", "spare")).toMatchObject({ origin: slot.origin });
+  expect((await read(child)).subagentTaskLaunches).toBeUndefined();
 });
 
 const senderHistoryCases = [

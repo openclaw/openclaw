@@ -295,6 +295,7 @@ export async function dispatchSessionsSendFollowup(
               requesterAgentId: options.requesterAgentId,
               requesterTurnRunId: registryTurn,
               ...(launchOrigin ? { launchOrigin } : {}),
+              ...(restriction ? { restrictedLaunchOrigin: restriction.origin } : {}),
               requesterOrigin: replyContext.requesterOrigin,
               task: options.message,
               label: options.targetSession?.label,
