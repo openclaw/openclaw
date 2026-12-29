@@ -178,6 +178,7 @@ final class ChatLiveListRowsTests: XCTestCase {
             }
             let host = UIHostingController(rootView: OpenClawChatView(
                 viewModel: model, loadsOnAppear: false, showsComposer: false)
+                .environment(\.scenePhase, .active)
                 .transaction { $0.disablesAnimations = true })
             let window = UIWindow(windowScene: scene)
             window.frame = scene.screen.bounds
