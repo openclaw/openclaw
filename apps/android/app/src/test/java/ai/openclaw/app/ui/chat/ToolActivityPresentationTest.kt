@@ -77,6 +77,13 @@ class ToolActivityPresentationTest {
     val lookup = wrapper.copy(activity = ChatAgentActivity("lookup", "tool", "end", "Find tools", name = "ToolSearch", status = "completed"), activityPrepared = true)
     assertEquals("Ran commands", summary(listOf(resolved, lookup)))
     assertEquals("Find tools", summary(listOf(lookup)))
+    assertEquals("", summary(listOf(lookup.copy(activity = lookup.activity?.copy(hideFromChannelProgress = true)))))
+    for ((name, caption) in listOf("ToolSearch" to "ToolSearch", "tool_search" to "Tool Search")) {
+      val restored = tool(name, result = "Available tool: read")
+      assertEquals(caption, summary(listOf(restored)))
+      assertEquals("Commands", summary(listOf(restored, cached)))
+      assertEquals("Commands", summary(listOf(cached, restored)))
+    }
     assertEquals("", summary(listOf(wrapper)))
     val terminalActivity = json.decodeFromString(ChatAgentActivity.serializer(), """{"itemId":"tool:terminal-read","toolCallId":"terminal-read","name":"terminal","kind":"tool","phase":"end","title":"Terminal","status":"completed","meta":"action read, session id example-terminal","commandBearing":false}""")
     val terminal = tool("terminal", json.parseToJsonElement("""{"action":"read","sessionId":"example-terminal"}""") as JsonObject, result = "Retained terminal buffer.").copy(activity = terminalActivity, activityPrepared = true)
@@ -124,6 +131,10 @@ class ToolActivityPresentationTest {
   fun `progress note uses web receipt wording`() {
     val note = tool("progress_card", buildJsonObject { put("markdown", "Still working") })
     assertEquals("Progress note updated", progressReceiptLabel(note))
+    val wrapper = ChatTimelineTool("wrapper", tool("exec", result = "Only openable output").copy(activityPrepared = true))
+    val receipt = ChatTimelineTool("receipt", note.copy(result = "Progress card updated"))
+    val receiptGroup = ChatTimelineItem.ToolActivity("receipt", listOf(wrapper, receipt), settledToolKeys = setOf(wrapper.identity, receipt.identity))
+    assertEquals(receiptGroup.tools, primaryToolActivityDetails(receiptGroup, toolActivityDetails(receiptGroup.tools)))
     val clear = note.copy(arguments = JsonObject(emptyMap()), result = "Progress card cleared")
     val provisional = clear.copy(result = null, activity = ChatAgentActivity("provisional", "tool", "end", "Progress Card", name = "progress_card", unpairedCall = true), activityPrepared = true)
     val provisionalGroup = ChatTimelineItem.ToolActivity("provisional", listOf(ChatTimelineTool("provisional", provisional)))
@@ -293,6 +304,10 @@ class ToolActivityPresentationTest {
         assertEquals(command, completedCommandText(call, singleLine = false))
         assertEquals(null, presentation.output)
         assertEquals(null, presentation.outcome)
+        val wrapper = ChatTimelineTool("wrapper", tool("exec", result = "Only retained output").copy(activityPrepared = true))
+        val child = ChatTimelineTool("child", call.copy(detail = "command: $command", activity = ChatAgentActivity("child", "tool", "end", "Exec", status = "completed"), activityPrepared = true))
+        val group = ChatTimelineItem.ToolActivity("output", listOf(wrapper, child), settledToolKeys = setOf(wrapper.identity, child.identity))
+        assertEquals(group.tools, primaryToolActivityDetails(group, toolActivityDetails(group.tools)))
       }
     }
   }

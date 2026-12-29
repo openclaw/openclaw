@@ -163,7 +163,13 @@ internal fun primaryToolActivityDetails(
       if (primary == null) primary = ArrayList<ChatTimelineTool>(details.size).apply { for (keptIndex in 0 until index) add(details[keptIndex]) }
     } else {
       primary?.add(entry)
-      hasPrimary = hasPrimary || tool.activity?.isVisible == true || !tool.result.isNullOrBlank() || !tool.detail.isNullOrBlank()
+      hasPrimary = hasPrimary || (
+        !tool.result.isNullOrBlank() &&
+          (
+            completedToolKind(tool.name) != CompletedToolKind.Progress || tool.arguments == null ||
+              (tool.activity?.let { it.status != "completed" && it.status != "running" && !(it.status == null && it.unpairedCall) } ?: tool.hasFailedOutcome)
+          )
+      )
     }
   }
   return if (hasPrimary) primary ?: details else details
@@ -214,16 +220,16 @@ internal fun completedToolGroupSummary(
     if (!(tool.activity?.isVisible ?: !tool.activityPrepared)) continue
     val name = summaryToolName(tool)
     val kind = summaryToolKind(tool, name)
-    val visible =
-      when (kind) {
-        CompletedToolKind.Progress -> tool.activity?.let { it.status != "completed" && it.status != "running" && !(it.status == null && it.unpairedCall) } ?: tool.isError
-        CompletedToolKind.Other -> tool.activity != null || tool.isError
-        else -> true
-      }
-    if (!visible) continue
     val lookup =
       (name == "toolsearch" || name == "tool_search") &&
         (tool.activity?.status == "completed" || (tool.activity == null && !tool.isError))
+    val visible =
+      when (kind) {
+        CompletedToolKind.Progress -> tool.activity?.let { it.status != "completed" && it.status != "running" && !(it.status == null && it.unpairedCall) } ?: tool.isError
+        CompletedToolKind.Other -> lookup || tool.activity != null || tool.isError
+        else -> true
+      }
+    if (!visible) continue
     if (lookup) {
       if (!hasPrimary) (lookups ?: mutableListOf<ChatTimelineTool>().also { lookups = it }).add(entry)
     } else {
