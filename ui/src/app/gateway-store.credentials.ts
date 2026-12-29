@@ -119,6 +119,9 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       }
       outboxOwner = recoveryScope ? { gatewayScope, recoveryScope } : undefined;
     },
+    releaseOutbox(): void {
+      outboxOwner = undefined;
+    },
     retire(clearCaches: boolean): void {
       const gatewayScope = scope;
       const owners = capturedOwner ? [capturedOwner] : [];
@@ -127,9 +130,6 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       }
       capturedOwner = undefined;
       liveOwner = undefined;
-      if (!clearCaches) {
-        outboxOwner = undefined;
-      }
       if (!gatewayScope) {
         return;
       }

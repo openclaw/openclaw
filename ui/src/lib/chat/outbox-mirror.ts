@@ -81,7 +81,7 @@ export function retireMirroredSession(targetKey: string, sessionKey: string, bef
 export function clearOutboxMirrors(gatewayScope: string, recoveryScope?: string): void {
   const storage = getSafeLocalStorage();
   for (const key of storage ? listMirrorKeys(storage) : []) {
-    const [, , , gatewayUrl = "", , account] = key.split(":");
+    const [gatewayUrl = "", , account] = key.split(":").slice(3);
     if (
       gatewayCredentialScope(decodeURIComponent(gatewayUrl)) === gatewayScope &&
       (recoveryScope === undefined || account === encodeURIComponent(recoveryScope))
