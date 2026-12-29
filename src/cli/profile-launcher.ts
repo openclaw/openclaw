@@ -4,7 +4,7 @@ import { resolveNewStateDir } from "../config/state-dir.js";
 import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
 import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import { rewriteUpdateFlagArgv } from "./argv.js";
-import { normalizeProfileName } from "./profile-name.js";
+import { isValidProfileName, normalizeProfileName } from "./profile-name.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 
 export async function resolveProfileLauncher(marker: string | null) {
@@ -27,7 +27,9 @@ export async function resolveProfileLauncher(marker: string | null) {
   const custom = prefix !== resolveGitReleasePrefix({ ...env, OPENCLAW_STATE_DIR: undefined });
   if (custom) {
     const base = resolveNewStateDir();
-    if (state === base || state.startsWith(`${base}-`)) {
+    const sibling =
+      state.startsWith(`${base}-`) && isValidProfileName(state.slice(base.length + 1));
+    if (state === base || sibling) {
       return null;
     }
   }
