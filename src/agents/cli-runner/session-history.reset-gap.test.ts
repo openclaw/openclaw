@@ -603,3 +603,53 @@ it("gives a CLI reply the summary and the kept messages of a long chat after a c
   expect(text).toContain("AFTER");
   expect(text).not.toContain("REPLACED");
 });
+
+it("quotes the turns a resumed Claude session missed when its last reply is older than a compaction in a long chat", async ({
+  onTestFinished,
+}) => {
+  const { target, manager } = await createSession();
+  const assistant = (provider: string, model: string, text: string) =>
+    buildAssistantMessage({
+      model: { api: "cli", provider, id: model },
+      content: [{ type: "text", text }],
+      stopReason: "stop",
+      usage: buildUsageWithNoCost({}),
+    });
+  for (let turn = 0; turn < 6; turn++) {
+    await manager.appendMessageAsync(
+      makeUserMessage(`REPLACED ${turn} ${"x".repeat(1024 * 1024)}`, 2_000 + turn),
+    );
+    await manager.appendMessageAsync(assistant("openai", "gpt", `Old answer ${turn}`));
+    if (turn === 2) {
+      await manager.appendMessageAsync(makeUserMessage("First question", 1_000));
+      await manager.appendMessageAsync({
+        ...assistant("claude-cli", "test-model", "Claude answer."),
+        __openclaw: {
+          runId: "run-0",
+          importedFrom: "claude-cli",
+          cliSessionId: "native-session",
+          externalId: "run-0",
+        },
+      });
+    }
+  }
+  const kept = await manager.appendMessageAsync(makeUserMessage("KEPT question", 3_000));
+  await manager.appendMessageAsync(assistant("openai", "gpt", "KEPT answer"));
+  assert(kept);
+  await manager.appendCompactionAsync("Earlier work summarized.", kept, 100);
+  await manager.appendMessageAsync(makeUserMessage("MISSED question", 4_000));
+  await manager.appendMessageAsync(assistant("openai", "gpt", "MISSED answer"));
+  const admission = prepareSystemAgentRunAdmission({}, "edge", "main", "history-test");
+  onTestFinished(() => admission.close());
+  // The long read stays after a compaction: the place where Claude last stood is before it.
+  const context = await loadCliSessionPromptContext({
+    ...target,
+    admittedRunContext: await admission.admit("embedded"),
+    runId: "edge",
+    sessionTarget: target,
+    provider: "claude-cli",
+    nativeSessionId: "native-session",
+  });
+  expect(context.resumeContext).toContain("KEPT question");
+  expect(context.resumeContext).toContain("MISSED answer");
+});

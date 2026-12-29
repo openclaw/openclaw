@@ -96,7 +96,11 @@ export function readSessionActorBoundedHistory(
     boundary && {
       serialized_bytes: boundary.serialized_bytes,
       matches: (row) => row === boundary,
-      replaces: (row) => hasTranscriptMessage(row.event) && row.activePosition < contextStart,
+      replaces: (row) =>
+        hasTranscriptMessage(row.event) &&
+        row.activePosition < contextStart &&
+        (boundedLimits?.omitReplacedMessages !== "reset" ||
+          (isRecord(boundaryEvent) && boundaryEvent.type === "reset")),
     },
   );
   const { selectedRows, skippedRows, boundaryReserved } = selection;

@@ -48,7 +48,8 @@ export type SessionTranscriptContextLimits =
   | { compaction: true; forkFrom?: "current" | "last-completed" };
 
 export type SessionTranscriptContextSelection = SessionTranscriptContextLimits & {
-  omitReplacedMessages?: true;
+  /** "reset": only when the newest boundary is a reset. */
+  omitReplacedMessages?: true | "reset";
 };
 
 export type SessionTranscriptModelContext = {

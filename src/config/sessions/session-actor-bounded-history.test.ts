@@ -425,7 +425,7 @@ it.each(["reset", "compaction"])("omits only messages that a %s replaced", (type
     },
     message("next", "boundary"),
   ].map((event, rawSeq) => ({ rawSeq, event, serializedBytes: 100 }));
-  const read = (maxEvents: number, omitReplacedMessages?: true) =>
+  const read = (maxEvents: number, omitReplacedMessages?: true | "reset") =>
     readSessionActorBoundedHistory(
       { hot: hotState(5), events },
       { maxBytes: 4096, maxEvents, omitReplacedMessages },
@@ -434,6 +434,7 @@ it.each(["reset", "compaction"])("omits only messages that a %s replaced", (type
   expect(read(5)).toEqual(stored.slice(1));
   expect(read(5, true)).toEqual([stored[1], ...stored.slice(3)]);
   expect(read(6, true)).toEqual(stored);
+  expect(read(5, "reset")).toEqual(type === "reset" ? read(5, true) : read(5));
 });
 
 it("keeps a summary-only checkpoint restored at the event limit", () => {

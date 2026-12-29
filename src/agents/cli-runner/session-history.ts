@@ -376,12 +376,13 @@ async function loadCliSessionBranch({
   }
   await waitForSessionTranscriptProjection(sessionTarget, abortSignal);
   try {
-    // A chat too long for the limits is read without the messages its newest reset or compaction replaced.
+    // A chat too long for the limits is read without the messages before its newest reset. A
+    // compaction leaves them in: a resumed CLI session can still stand before it.
     const options = {
       signal: abortSignal,
       maxBytes: MAX_CLI_SESSION_HISTORY_BYTES,
       maxEvents: MAX_CLI_SESSION_HISTORY_EVENTS,
-      omitReplacedMessages: true as const,
+      omitReplacedMessages: "reset" as const,
       onTruncated: () =>
         cliBackendLog.warn(
           `cli session history truncated to bounded active context: ${sessionTarget.sessionId}`,

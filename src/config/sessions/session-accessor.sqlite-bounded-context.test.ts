@@ -806,6 +806,34 @@ it("reports lost kept history by chat order when replies are stored before quest
   }
 });
 
+it.for(["reset", "compaction"] as const)(
+  "leaves replaced messages out of a reset-only read only after a reset (%s)",
+  async (type, { scope }) => {
+    await persist(scope, [
+      user("beyond", null),
+      assistant("replaced", "beyond"),
+      user("kept", "replaced"),
+    ]);
+    await appendTranscriptEvent(
+      scope,
+      type === "reset"
+        ? reset("boundary", "kept", "kept")
+        : compaction("boundary", "kept", "kept", "earlier work"),
+    );
+    await persist(scope, [user("next", "boundary")]);
+
+    const read = (omitReplacedMessages?: "reset") =>
+      eventIds(
+        boundedContext(scope, { maxBytes: 65_536, maxEvents: 4, omitReplacedMessages }).events,
+      );
+
+    expect(read()).toEqual([scope.sessionId, "replaced", "kept", "boundary", "next"]);
+    expect(read("reset")).toEqual(
+      type === "reset" ? [scope.sessionId, "kept", "boundary", "next"] : read(),
+    );
+  },
+);
+
 it("keeps a summary-only checkpoint restored at the event limit", async ({ scope }) => {
   await persist(scope, [user("old", null)]);
   await appendTranscriptEvent(scope, compaction("summary", "old", "summary", "earlier work"));

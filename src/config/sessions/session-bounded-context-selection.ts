@@ -34,7 +34,7 @@ export function selectBoundedContextRows<
 >(
   rows: Iterable<T>,
   headerBytes: number,
-  limits?: { maxBytes: number; maxEvents: number; omitReplacedMessages?: true },
+  limits?: { maxBytes: number; maxEvents: number; omitReplacedMessages?: true | "reset" },
   boundary?: {
     serialized_bytes: number;
     matches: (row: T) => boolean;

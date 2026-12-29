@@ -445,7 +445,10 @@ export function createSessionTranscriptActiveContextReader(
       boundary && {
         serialized_bytes: boundary.serialized_bytes,
         matches: (row) => row.event_seq === boundarySeq,
-        replaces: (row) => row.message_position !== null && row.active_position < contextStart,
+        replaces: (row) =>
+          row.message_position !== null &&
+          row.active_position < contextStart &&
+          (limits?.omitReplacedMessages !== "reset" || window?.boundaryType === "reset"),
       },
     );
     const { selectedRows, skippedRows, boundaryReserved } = selection;
