@@ -166,6 +166,9 @@ export async function retainBlockedMediaCompletion(params: {
     expectedLifecycleRevision: target.lifecycleRevision,
     idempotencyKey: `media-completion-retained:${handle.runId}`,
     assertCurrent,
+    beforeMessageWrite: params.silent
+      ? ({ message }) => ({ ...message, display: false })
+      : undefined,
     ...(params.silent
       ? { content: [{ type: "text" as const, text: SILENT_REPLY_TOKEN }] }
       : {
