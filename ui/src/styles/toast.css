@@ -265,11 +265,14 @@
     --update-connection-space: 44px;
   }
 
-  .sidebar-region > .chat[data-region="main"] > .chat-main__conversation-frame {
+  &.shell--merged-chat-chrome
+    .sidebar-region
+    > .chat[data-region="main"]
+    > .chat-main__conversation-frame {
     margin-top: calc(var(--update-strip-space) + var(--update-connection-space, 0px));
   }
 
-  .chat-pane-primary-column {
+  &.shell--merged-chat-chrome .chat-pane-primary-column {
     padding-top: calc(var(--update-strip-space) + var(--update-connection-space, 0px));
   }
 
@@ -324,6 +327,21 @@ openclaw-app:has(.shell--mobile-nav[data-update-strip]) openclaw-toast-host {
       translate: none;
       width: auto;
       max-width: none;
+    }
+  }
+
+  .app-toast-lane:not([data-open]) > .app-toast--update[data-active="true"] {
+    position: relative;
+    inset: auto;
+    z-index: 3;
+    opacity: 1;
+    visibility: visible;
+    translate: none;
+    scale: 1;
+    overflow: visible;
+
+    > * {
+      opacity: 1;
     }
   }
 

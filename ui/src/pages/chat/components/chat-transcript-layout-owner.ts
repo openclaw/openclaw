@@ -192,7 +192,7 @@ export class TranscriptLayoutOwner {
   }
 
   private previousTop = 0;
-  private hadStrip = false;
+  private previousStrip = "";
   private viewport: HTMLDivElement | null = null;
   private observers: ResizeObserver[] = [];
   private composerFloat: HTMLElement | null = null;
@@ -328,12 +328,13 @@ export class TranscriptLayoutOwner {
       return;
     }
     const before = viewport.style.height === "" ? null : viewport.scrollTop;
-    const hasStrip = Boolean(style.getPropertyValue("--update-strip-space"));
+    const space = style.getPropertyValue("--update-strip-space");
+    const strip = space && space + style.getPropertyValue("--update-connection-space");
     const top = geometry?.viewport.top ?? slot.getBoundingClientRect().top;
     const shift =
-      (hasStrip || this.hadStrip) && viewport.style.width === width ? top - this.previousTop : 0;
+      strip !== this.previousStrip && viewport.style.width === width ? top - this.previousTop : 0;
     this.previousTop = top;
-    this.hadStrip = hasStrip;
+    this.previousStrip = strip;
     viewport.style.width = width;
     viewport.style.height = height;
     viewport.style.paddingTop = paddingTop;
