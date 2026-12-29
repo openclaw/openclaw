@@ -19,6 +19,8 @@ import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import { readPromptCacheRecoveryKeysInWorker } from "../config/sessions/session-prompt-cache-recovery.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
+import { transcriptEventContextEligibility } from "../config/sessions/session-transcript-projection-append.js";
+import { isSessionTranscriptReplayMetadataType } from "../config/sessions/session-transcript-replay.types.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
@@ -82,7 +84,6 @@ import { resolveFastModeState } from "./fast-mode.js";
 import { nextRequestView, resolveHandoffMaxBytes } from "./harness/context-handoff.js";
 import { AgentHarnessModelRequestPolicyError } from "./harness/errors.js";
 import {
-  canStartKeptHistory,
   coversCompactionTrigger,
   IDLE_COMPACTION_MIN_PROMPT_TOKENS,
   isIdleSummaryDisabled,
@@ -994,13 +995,24 @@ async function summarizeIdleSession(params: {
     return { ok: false, error: "no summary request was sent", cancelled: true };
   }
   const cut = pathEntries.findIndex((entry) => entry.id === result?.firstKeptEntryId);
-  const firstKept = cut < 0 ? undefined : pathEntries.slice(cut).find(canStartKeptHistory);
+  const firstKept =
+    cut < 0
+      ? undefined
+      : pathEntries
+          .slice(cut)
+          .find(
+            (entry) =>
+              transcriptEventContextEligibility(entry) === 1 &&
+              (entry.type !== "custom" ||
+                !isSessionTranscriptReplayMetadataType(entry.type, entry.customType)),
+          );
   return {
     ok: true,
     usage,
     ...(result
       ? {
           summary: {
+            // Ordinary history reads omit metadata and excluded entries, so a summary must not start there.
             result: firstKept ? { ...result, firstKeptEntryId: firstKept.id } : result,
             endedAt,
             expiresAt,
