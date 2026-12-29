@@ -340,6 +340,7 @@ export async function prepareSessionPatchRuntimeSelection(params: {
   validateInheritedRuntime?: boolean;
   expectedEntry?: SessionEntry;
   hydrateThinkingCatalog?: boolean;
+  waitForRuntimeChoice?: <T>(operation: () => Promise<T>) => Promise<T>;
   prepareNativeCatalog?: <T>(operation: () => Promise<T>) => Promise<T>;
   validateModelSelection?: () => ErrorShape | undefined;
 }): Promise<
@@ -412,23 +413,29 @@ export async function prepareSessionPatchRuntimeSelection(params: {
           }),
         )?.harness;
     } else {
-      const choice = await prepareModelSelectionRuntime({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        workspaceDir: params.entry.spawnedWorkspaceDir,
-        ...model,
-        previousProvider: previousModel?.provider,
-        previousModel: previousModel?.model,
-        catalog: params.catalog ?? [],
-        hydrateThinkingCatalog: params.hydrateThinkingCatalog,
-        prepareNativeCatalog: params.prepareNativeCatalog,
-        rawRuntime:
-          typeof params.patch.agentRuntime === "string" ? params.patch.agentRuntime : undefined,
-        sessionEntry: {
-          ...params.entry,
-          authProfileOverrideSource: resolveCollapsedSessionAuthPinSource(params.entry),
-        },
-      });
+      const chooseRuntime = () =>
+        prepareModelSelectionRuntime({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          workspaceDir: params.entry.spawnedWorkspaceDir,
+          ...model,
+          previousProvider: previousModel?.provider,
+          previousModel: previousModel?.model,
+          catalog: params.catalog ?? [],
+          hydrateThinkingCatalog: params.hydrateThinkingCatalog,
+          prepareNativeCatalog: params.prepareNativeCatalog,
+          rawRuntime:
+            typeof params.patch.agentRuntime === "string" ? params.patch.agentRuntime : undefined,
+          sessionEntry: {
+            ...params.entry,
+            authProfileOverrideSource: resolveCollapsedSessionAuthPinSource(params.entry),
+          },
+        });
+      // Bound discovery before taking any environment or placement leases. A late
+      // choice cannot continue into validation or change the projected session.
+      const choice = await (params.waitForRuntimeChoice
+        ? params.waitForRuntimeChoice(chooseRuntime)
+        : chooseRuntime());
       if (choice.status === "rejected") {
         return choice.retryable
           ? {

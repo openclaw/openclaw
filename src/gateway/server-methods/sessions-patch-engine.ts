@@ -492,6 +492,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           callerCanConsent: callerIsAdmin && !isSyntheticGatewayCaller(client),
                           operatorAuthority,
                           catalog: (await catalogs.available(target.targetAgentId))?.entries,
+                          waitForRuntimeChoice: catalogWait.run,
                           validateModelSelection: projected.validateModelSelection,
                           placement: { context: params.context, sessionKey: primaryKey },
                         });
