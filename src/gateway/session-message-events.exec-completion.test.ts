@@ -85,7 +85,10 @@ async function commitExecReply(
   const invited = path.join(dir, "invited");
   await fs.mkdir(invited);
   await fs.writeFile(path.join(dir, "chart.png"), chart);
-  await fs.writeFile(path.join(invited, "shared.png"), chart);
+  await fs.writeFile(
+    path.join(invited, "shared.png"),
+    createSolidPngBuffer(2, 2, { r: 128, g: 64, b: 24 }),
+  );
   reply = participant
     ? `${marker}\nMEDIA:${path.join(dir, "chart.png")}\nMEDIA:./shared.png`
     : `${marker}\nMEDIA:./chart.png`;
@@ -201,9 +204,11 @@ async function commitExecReply(
       content: [{ type: "text", text: reply }],
     },
   });
-  expect(
-    JSON.stringify(completions[0]).match(/"openUrl":"\/api\/chat\/media\/outgoing\//g) ?? [],
-  ).toHaveLength(images);
+  const stored = JSON.stringify(completions[0]);
+  expect(stored.match(/"openUrl":"\/api\/chat\/media\/outgoing\//g) ?? []).toHaveLength(images);
+  if (participant) {
+    expect(stored).toContain('"alt":"shared.png"');
+  }
 }
 
 test("commits an exec completion once, with its image, without a connected WebChat reader", ({
