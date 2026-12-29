@@ -1,5 +1,9 @@
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  ensureSqliteLibrarySelected,
+  mockBunSqliteNativeBoundary,
+} from "../../infra/bun-sqlite-library.test-support.js";
 import * as processSupervisor from "../../process/supervisor/index.js";
 import type {
   ManagedRun,
@@ -335,6 +339,39 @@ describe("Gateway computer process", () => {
       platform.mockRestore();
     }
   });
+  it.each(["setup", "native", "unselected"])(
+    "uses only the selected Mac SQLite library (%s)",
+    async (mode) => {
+      const library = "/fixture/runtime/lib/libsqlite3.dylib";
+      const env = { OPENCLAW_PROFILE: "example", OPENCLAW_CUA_DRIVER_ENDPOINT: "fixture" };
+      mockBunSqliteNativeBoundary({ env: { OPENCLAW_SQLITE_LIBRARY: library } });
+      if (mode !== "unselected") {
+        ensureSqliteLibrarySelected();
+      }
+      vi.stubEnv(
+        "OPENCLAW_SQLITE_LIBRARY",
+        mode === "native" ? undefined : "/fixture/unselected.dylib",
+      );
+      vi.stubEnv("FIXTURE_MISSING_DATABASE", "database-sentinel");
+      using acquire = vi.spyOn(mac, "acquireMacGatewayDesktop").mockResolvedValue({
+        env: { ...env },
+        isCurrent: () => true,
+        release: async () => {},
+      });
+      const f = createChildFixture(mode === "setup" ? { check: "verified" } : { native: true });
+      await f.child.ready;
+      expect(acquire).toHaveBeenCalledOnce();
+      const closing = f.child.close();
+      await f.stopReceived.promise;
+      f.exit();
+      f.extinction.resolve();
+      await closing;
+      expect(f.inputs[0]).toMatchObject({ mode: "child", exactEnv: true });
+      expect(f.inputs[0]?.env).toStrictEqual(
+        mode === "unselected" ? env : { ...env, OPENCLAW_SQLITE_LIBRARY: library },
+      );
+    },
+  );
   it.each([true, false])("joins Mac release before settling setup (clean=%s)", async (clean) => {
     const gate = createDeferredCore();
     const entered = createDeferredCore();

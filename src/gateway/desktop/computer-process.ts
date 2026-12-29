@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DesktopPermissionId } from "../../../packages/gateway-protocol/src/schema/computer.js";
+import { withSelectedSqliteLibraryEnv } from "../../infra/bun-sqlite-library.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import {
   resolveRuntimeWorkerArgv,
@@ -319,7 +320,7 @@ export function startComputerHostProcess(params: {
                 params.check?.update(message, step === "console" ? undefined : step),
               onStop: () => close(),
             });
-            command.env = desktop.env;
+            command.env = withSelectedSqliteLibraryEnv(desktop.env);
           }
         } else {
           const { prepareNativeComputerLaunch } = await import("./native-computer-launch.js");
