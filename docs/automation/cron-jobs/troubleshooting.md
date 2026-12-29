@@ -45,7 +45,7 @@ openclaw doctor
   <Accordion title="Reminder creation rejected">
     - Empty delivery targets are rejected. Supply a valid target, or omit the optional object (for example, `delivery.failureDestination`) instead of filling its fields with empty strings.
     - A one-time `schedule.kind: "at"` cannot have a `trigger`. Remove `trigger` for an ordinary reminder, or use a recurring `every` or `cron` schedule for a condition.
-    - `The original authenticated authority could not be retained for this automation.`: creation, enabling, or an execution edit failed. Nothing was saved; stopped jobs stay off. Creating in **Automations** or the CLI uses your sign-in instead of an invitation’s tool and workspace limits. Use this only if intended. Enabling won’t replace invitation-bound authority. For existing jobs, retry as the saved requester. If already in **Automations**, reconnect with a supported sign-in. If it persists, ask the administrator to check your access.
+    - `The original authenticated authority could not be retained for this automation.`: creation, enabling, or an execution edit failed. Nothing was saved; stopped jobs stay off. Creating in **Automations** or the CLI uses your sign-in instead of an invitation’s tool and workspace limits. Use this only if intended. Enabling won’t replace invitation-bound authority. For existing jobs, open the job in **Automations** and sign in as the saved requester before retrying the save; a chat edit can lack the reusable Gateway sign-in, so retrying the same chat request repeats the refusal. If already in **Automations**, reconnect with a supported sign-in. If it persists, ask the administrator to check your access.
 
   </Accordion>
   <Accordion title="Automations not firing">
