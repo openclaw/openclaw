@@ -163,8 +163,8 @@ type SessionForkRunParams = SessionForkTurnInput & {
   onExecutionPhase?: (info: EmbeddedAgentExecutionPhaseInfo) => void;
   /** Runs whenever the model sends output. */
   onModelProgress?: () => void;
-  /** Receives the reported usage of every reply once the run settles, also of a stopped or failed one. */
-  onModelUsage?: (usage: HistoryUsage) => void;
+  /** Receives the reported usage of every reply as it ends, also of a stopped or failed one. */
+  onReplyUsage?: (usage: HistoryUsage) => void;
   onSourceAdmitted?: (entry: {
     sessionId: string;
     lifecycleRevision?: string | null;
@@ -948,7 +948,6 @@ async function runSessionForkInner(
     ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
   });
   let registered = false;
-  const openedAt = Date.now();
   try {
     await waitForSessionParticipantRecording(source);
     const entry = await readSessionEntryReadOnlyInWorker({
@@ -1112,6 +1111,7 @@ async function runSessionForkInner(
       verboseLevel: "off",
       ...(params.onExecutionPhase ? { onExecutionPhase: params.onExecutionPhase } : {}),
       ...(params.onModelProgress ? { onMemoryFlushModelProgress: params.onModelProgress } : {}),
+      ...(params.onReplyUsage ? { onReplyUsage: params.onReplyUsage } : {}),
     }).catch((error: unknown) => {
       abortSignal.throwIfAborted();
       throw contextLimit ?? error;
@@ -1132,18 +1132,6 @@ async function runSessionForkInner(
     return result;
   } finally {
     preparedRunAdmission.close();
-    if (params.onModelUsage) {
-      // A failed attempt leaves the active branch, so every entry of this run counts.
-      for (const entry of sessionManager.getEntries()) {
-        if (
-          entry.type === "message" &&
-          entry.message.role === "assistant" &&
-          Date.parse(entry.timestamp) >= openedAt
-        ) {
-          params.onModelUsage(entry.message.usage);
-        }
-      }
-    }
     if (registered) {
       clearAgentRunContext(runId);
       cleanupSessionResources(forkSession.sessionId);

@@ -981,7 +981,7 @@ async function summarizeIdleSession(params: {
           assertCallerCurrent: guard.assertCallerCurrent,
           onExecutionPhase: guard.onExecutionPhase,
           onModelProgress: noteProgress,
-          onModelUsage: params.onUsage,
+          onReplyUsage: params.onUsage,
         },
         async (settled) => settled,
       ).finally(() => clearTimeout(stallTimer));
