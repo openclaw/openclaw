@@ -104,6 +104,7 @@ type QueuedRow = {
   speaker: { id: string; label: string };
   reply: boolean;
   ready: boolean;
+  waitThrough?: number;
   saved: ReturnType<typeof createDeferred<boolean>>;
   replayOf?: Promise<boolean>;
   input?: DiscordRealtimeRecordingInput;
@@ -118,7 +119,8 @@ export class DiscordRealtimeRecording {
   private unavailable = false;
   private stopped = false;
   private publishing: QueuedRow | undefined;
-  private readonly unsettled = new Set<Promise<void>>();
+  private readonly unsettled = new Set<number>();
+  private inputSequence = 0;
   private draining = false;
   private readonly registeredWith = new Set<RecordingDrains>();
   private drained: ReturnType<typeof createDeferred<void>> | undefined;
@@ -136,9 +138,18 @@ export class DiscordRealtimeRecording {
   ) {}
 
   attach(input: DiscordRealtimeRecordingInput, speaker: { id: string; label: string }): void {
-    const settled = input.settled.promise;
-    this.unsettled.add(settled);
-    void settled.then(() => this.unsettled.delete(settled));
+    const sequence = ++this.inputSequence;
+    this.unsettled.add(sequence);
+    void input.settled.promise.then(() => {
+      this.unsettled.delete(sequence);
+      const first = this.unsettled.values().next().value ?? Infinity;
+      for (const row of this.rows) {
+        if (row.waitThrough !== undefined && row.waitThrough < first) {
+          row.ready = true;
+        }
+      }
+      void this.publish();
+    });
     this.latestInputs = [
       input,
       ...this.latestInputs.filter((latest) => latest.hasAudio).slice(0, 1),
@@ -246,14 +257,11 @@ export class DiscordRealtimeRecording {
       speaker: { id: "assistant", label: "Assistant" },
       reply: true,
       ready: this.unsettled.size === 0,
+      waitThrough: this.inputSequence,
       saved: createDeferred(),
       replayOf: speech?.saved,
       input,
     };
-    void Promise.all(this.unsettled).then(() => {
-      row.ready = true;
-      void this.publish();
-    });
     if (speech) {
       speech.saved = row.saved.promise;
     }
@@ -329,7 +337,7 @@ export class DiscordRealtimeRecording {
 
   resetContinuity(): void {
     // Publication waits for ordering, but reset only invalidates unfinished source speech.
-    this.keep((row) => row.ready || (row.reply && row.input?.complete === true));
+    this.keep((row) => row.ready || (row.reply && (row.input?.complete ?? true)));
     this.close();
     this.endReply();
     this.latestInputs = [];

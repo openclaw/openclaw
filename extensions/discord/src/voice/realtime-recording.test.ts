@@ -303,3 +303,13 @@ it("keeps a settled answer across a reset of later speech", async () => {
   await stop();
   expect(saved).toEqual(["Earlier answer."]);
 });
+it("keeps a carried reply across a reset of later speech", async () => {
+  const { saved, capture, session, speak, stop } = meeting();
+  const r = session();
+  const end = speak(r, false);
+  r.reply("Carried.", { text: "Carried.", recordable: true, capture });
+  r.resetContinuity();
+  end();
+  await stop();
+  expect(saved).toEqual(["Carried."]);
+});

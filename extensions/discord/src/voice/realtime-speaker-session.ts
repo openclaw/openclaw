@@ -253,7 +253,6 @@ export class DiscordRealtimeSpeakerSession {
         isOpen: () => !this.isStopped() && this.outputEnabled,
         sendAudio: (audio, metadata) => {
           if (this.outputEnabled) {
-            this.recording.beginReply(this.playback.activeExactSpeech());
             this.playback.sendOutputAudio(audio, metadata);
           }
         },

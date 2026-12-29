@@ -221,6 +221,31 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls.map(([row]) => row.text)).toContain("Earlier answer.");
   });
 
+  it("does not bind a later reply to the previous final audio tail", async () => {
+    const f = await fixture();
+    transcribeAudioFileMock.mockResolvedValue(unavailable);
+    await startTranscripts(f.manager, f.sink);
+    await f.audio(OWNER, 1);
+    const provider = lastRealtimeBridgeParams();
+    provider.onTranscript?.("assistant", "First answer.", true);
+    provider.audioSink.sendAudio(Buffer.alloc(480, 1));
+    const previous = f.streams.get(OWNER);
+    const receiving = f.begin(OWNER);
+    await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+    const stream = f.streams.get(OWNER)!;
+    stream.write(Buffer.alloc(96_000, 2));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    provider.onTranscript?.("assistant", "Later answer.", true);
+    provider.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+    stream.end();
+    await receiving;
+    await f.entry.processingQueue;
+    await stopTranscripts();
+    expect(f.sink.mock.calls.map(([row]) => row.text)).not.toContain("Later answer.");
+  });
+
   async function askThenChangeVoice(
     beforeChange: (setup: {
       f: Awaited<ReturnType<typeof fixture>>;
