@@ -1329,14 +1329,16 @@ const handoff = process.argv[2] === "handoff";
 const standalone = process.argv[2] === "collect";
 const control = handoff || standalone;
 const { bindGitInvocation } = control ? {} : await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "git-invocation.mjs")));
-const { assertDependencyInstallSpace = checkLegacyInstallSpace, projectDependencyInputs } = control ? {} : await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
+const bootstrapMaterializer = join(dirname(process.argv[6]), "materialize-dependencies.mjs");
+const { assertDependencyInstallSpace = checkLegacyInstallSpace, projectDependencyInputs, findPublishedTooling, publishedToolingOption } = control ? {} : await import((await import("node:url")).pathToFileURL(bootstrapMaterializer));
 const canCollectAndHold = typeof collectAndHoldDependencyCache === "function";
 const deferred = process.env.OPENCLAW_PR_DEFER_CACHE_COLLECTION === "1";
 const alreadyCollected = process.env.OPENCLAW_PR_CACHE_COLLECTION_PID === String(process.ppid);
-const collectionPending = canCollectAndHold && !deferred && !alreadyCollected;
+let collectionPending = canCollectAndHold && !deferred && !alreadyCollected;
 
 function collect() {
   if (!collectionPending) return;
+  collectionPending = false;
   try { sweepDependencyCaches(); }
   catch (error) { console.error(`Warning: retaining PR dependency cache entries: ${error.message}`); }
 }
@@ -1401,14 +1403,16 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   const canonical = realpathSync(canonicalPath);
   destination = resolve(destination);
   const gitBinary = process.env.OPENCLAW_PR_GIT;
-  const git = (root, args) => execFileSync(gitBinary, ["-C", root, ...args], {
-    encoding: "utf8", timeout: 300_000, maxBuffer: 32 * 1024 * 1024,
+  const git = (root, args, timeout = 300_000, killSignal) => execFileSync(gitBinary, ["-C", root, ...args], {
+    encoding: "utf8", timeout, killSignal, maxBuffer: 32 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   }).trimEnd();
+  let configured = false;
   const config = (root, key, type = "--path") => {
     const result = spawnSync(gitBinary, ["-C", root, "config", type, "--get", key], {
       encoding: "utf8", timeout: 300_000,
     });
+    if (key === "openclaw.pr.toolingRoot") configured = result.status === 0;
     if (result.status === 1) return "";
     if (result.status !== 0) throw new Error(`Cannot read Git setting ${key} in ${root}.`);
     return result.stdout.trim();
@@ -1425,14 +1429,21 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
     }
     console.error(`scripts/pr tooling root: ${root}`);
   }
-  const materialize = (installed, target) => {
-    const result = spawnSync(process.execPath, [owner, join(installed, "node_modules"), target], {
+  let automaticDeadline;
+  const remaining = () => Math.max(0, Number((automaticDeadline - process.hrtime.bigint()) / 1_000_000n));
+  const materialize = (installed, target, automatic = false) => {
+    const budget = automatic ? Math.min(10_000, remaining()) : 0;
+    if (automatic && budget < 1_000) return false;
+    const childDeadline = automatic ? process.hrtime.bigint() + BigInt(budget - Math.min(1_000, Math.floor(budget / 4))) * 1_000_000n : undefined;
+    const result = spawnSync(process.execPath, [owner, join(installed, "node_modules"), target, ...(automatic ? [publishedToolingOption, String(childDeadline)] : [])], {
       encoding: "utf8", stdio: ["ignore", "inherit", "pipe"],
+      ...(automatic ? { timeout: budget, killSignal: "SIGKILL" } : {}),
     });
     if (result.stderr) process.stderr.write(result.stderr);
     if (result.error) throw result.error;
+    if (automatic && result.signal) throw new Error(`Dependency materialization failed in ${target}.`);
     // Historical anchors returned 1 instead of 78 for the same refusal.
-    const drift = result.status === 78 || (result.status === 1 &&
+    const drift = result.status === 78 || (!automatic && result.status === 1 &&
       /^Installed scripts\/pr dependency '[^\r\n]+' has version [^\r\n]+; the trust anchor requires [^\r\n]+\.$/m.test(result.stderr));
     if (result.status !== 0 && !drift) throw new Error(`Dependency materialization failed in ${target}.`);
     return result.status === 0;
@@ -1445,7 +1456,8 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   };
   // Supervised reentry inherits pins, not the creator's FD9. Let the selected
   // helper validate those pins before considering any external private donor.
-  if (existsSync(destination)) {
+  const inherited = Boolean(lstatSync(destination, { throwIfNoEntry: false }));
+  if (inherited) {
     preflight(dirname(destination));
     if (materialize(dirname(destination), destination)) { collect(); return; }
   }
@@ -1459,12 +1471,15 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   // inventory. Recheck ancestry and manifest identity before executing install hooks.
   if (!/^[a-f0-9]{40}$/.test(revision ?? "")) throw new Error("Missing verified dependency anchor.");
   git(canonical, ["merge-base", "--is-ancestor", revision, "refs/remotes/origin/main"]);
+  const verifiedManifests = [];
   for (const name of ["package.json", "packages/markdown-core/package.json"]) {
     const path = join(dirname(destination), name);
     if (name !== "package.json" && !existsSync(path)) continue;
-    if (readFileSync(path, "utf8").trimEnd() !== git(canonical, ["show", `${revision}:${name}`])) {
+    const source = git(canonical, ["show", `${revision}:${name}`]);
+    if (readFileSync(path, "utf8").trimEnd() !== source) {
       throw new Error(`Dependency manifest differs from verified anchor: ${name}`);
     }
+    verifiedManifests.push(source);
   }
   const tree = git(canonical, ["rev-parse", `${revision}^{tree}`]);
   const sourceRows = git(canonical, ["ls-tree", "-r", "-z", revision]).split("\0").filter(Boolean);
@@ -1478,9 +1493,82 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   const { key } = identity;
   const cache = dependencyCacheRoot();
   const entry = join(cache, key);
-  const anchor = claimCreatedAnchor(dirname(destination), process.ppid);
+  let anchor;
+  const useHeld = () => {
+    if (!materialize(entry, destination)) throw new Error("Cached dependencies do not match the trust anchor.");
+    console.error(`Using frozen scripts/pr dependency installation: ${entry}`);
+  };
+  const namespace = lstatSync(cache, { throwIfNoEntry: false });
+  if (namespace) {
+    const rebind = () => {
+      const current = lstatSync(cache);
+      if (current.dev !== namespace.dev || current.ino !== namespace.ino) throw new Error("PR dependency cache namespace changed during lookup.");
+    };
+    anchor = claimCreatedAnchor(dirname(destination), process.ppid);
+    let ready;
+    if (collectionPending) {
+      rebind();
+      collectionPending = false;
+      ready = collectAndHoldDependencyCache(cache, entry, anchor);
+      rebind();
+    } else {
+      ready = withDependencyCacheLock(cache, (lock) => {
+        rebind();
+        return holdDependencyCache(lock, entry, anchor);
+      });
+    }
+    if (ready) { collect(); useHeld(); return; }
+  }
+  if (!inherited && !privateDonor && !requested && !configured &&
+      !Object.hasOwn(process.env, "OPENCLAW_PR_TOOLING_ROOT") && typeof findPublishedTooling === "function" &&
+      publishedToolingOption === "--published-tooling") {
+    automaticDeadline = process.hrtime.bigint() + 30_000_000_000n;
+    const capability = spawnSync(gitBinary, ["--no-lazy-fetch", "--version"], {
+      encoding: "utf8", timeout: Math.max(1, Math.min(10_000, remaining())), killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"],
+    });
+    if (capability.error) throw capability.error;
+    if (capability.signal) throw new Error("Tooling Git capability check was terminated.");
+    const compatible = capability.status === 0 &&
+      readFileSync(owner).equals(readFileSync(bootstrapMaterializer));
+    // Older frozen sources may omit a lock; discovery must not replace their private path.
+    const lockEntry = compatible && remaining() > 0
+      ? git(canonical, ["--no-lazy-fetch", "ls-tree", "-z", revision, "--", "pnpm-lock.yaml"], Math.max(1, remaining()), "SIGKILL") : "";
+    if (/^(100644|100755) blob [a-f0-9]{40}\tpnpm-lock\.yaml\0$/.test(lockEntry)) {
+      const workspaces = verifiedManifests.flatMap((source) => {
+        const manifest = JSON.parse(source);
+        return [manifest.name, ...Object.entries({ ...manifest.dependencies, ...manifest.devDependencies })
+          .filter(([, specifier]) => typeof specifier === "string" && specifier.startsWith("workspace:"))
+          .map(([name]) => name)].filter((name) => typeof name === "string");
+      });
+      const sourceLock = execFileSync(gitBinary, ["--no-lazy-fetch", "-C", canonical, "show", `${revision}:pnpm-lock.yaml`], {
+        timeout: Math.max(1, remaining()), killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+      });
+      const assertFresh = () => {
+        if (lstatSync(destination, { throwIfNoEntry: false })) throw new Error("Dependency destination changed during discovery.");
+      };
+      assertFresh();
+      const published = findPublishedTooling({ canonical, sourceLock, workspaces, deadline: automaticDeadline, git: (cwd, args) =>
+        spawnSync(gitBinary, ["-C", cwd, ...args], {
+          encoding: "utf8", timeout: Math.max(1, Math.min(10_000, remaining())), killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+        }), matches: (candidate) => {
+          assertFresh();
+          if (preflight(candidate)) throw new Error("Published tooling acquired a private dependency donor.");
+          const matched = materialize(candidate, destination, true);
+          if (!matched) assertFresh();
+          return matched;
+        },
+      });
+      if (published) {
+        collect();
+        return;
+      }
+      assertFresh();
+    }
+  }
+  anchor ??= claimCreatedAnchor(dirname(destination), process.ppid);
   const held = collectionPending &&
     collectAndHoldDependencyCache(cache, entry, anchor);
+  collectionPending = false;
   const holdOrCheckSpace = (lock, directory) => {
     if (holdDependencyCache(lock, entry, anchor)) return true;
     assertDependencyInstallSpace(directory);
@@ -1545,8 +1633,7 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   }
   // The durable hold protects the installation while projection runs; a child
   // helper must never keep the global metadata mutex across process execution.
-  if (!materialize(entry, destination)) throw new Error("Cached dependencies do not match the trust anchor.");
-  console.error(`Using frozen scripts/pr dependency installation: ${entry}`);
+  useHeld();
 }
 
 try {
