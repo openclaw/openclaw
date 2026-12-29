@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { DiscordAccountConfig, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
@@ -299,9 +298,9 @@ export class DiscordVoiceManager {
     );
   }
 
-  readonly startTranscriptsCapture = AsyncLocalStorage.bind(
-    (target: { guildId: string; channelId: string }) => this.join(target, { captureOnly: true }),
-  );
+  startTranscriptsCapture(target: { guildId: string; channelId: string }) {
+    return this.join(target, { captureOnly: true });
+  }
 
   async stopTranscriptsCapture(target: { guildId: string; channelId: string }): Promise<void> {
     const lifecycle = this.guildLifecycles.get(target.guildId);

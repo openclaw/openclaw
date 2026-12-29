@@ -39,20 +39,24 @@ defineDiscordVoiceTests(
   }) => {
     type Manager = ReturnType<typeof createManager>;
 
-    it("joins a transcript capture in the voice manager's context, not the caller's", async () => {
-      const scope = new AsyncLocalStorage<string>();
-      const manager = scope.run("discord", () => createAgentProxyManager());
-      let joinScope: string | undefined;
+    it("records speech outside the Discord runtime with the current recognizer", async () => {
+      const recognizer = new AsyncLocalStorage<string>();
+      const manager = recognizer.run("old", () => createAgentProxyManager());
+      const onUtterance = vi.fn();
+      const media = await import("openclaw/plugin-sdk/media-understanding-runtime");
+      const transcribe = vi.spyOn(media, "transcribeAudioFile");
       joinVoiceChannelMock.mockImplementationOnce(() => {
-        joinScope = scope.getStore();
+        transcribe.mockImplementationOnce(
+          AsyncLocalStorage.bind(async () => ({ text: recognizer.getStore() ?? "missing" })),
+        );
         return createConnectionMock();
       });
-      expect(await scope.run("auto-start", () => startTranscripts(manager, vi.fn()))).toMatchObject(
-        {
-          ok: true,
-        },
-      );
-      expect(joinScope).toBe("discord");
+      await recognizer.run("current", () => startTranscripts(manager, onUtterance));
+      const { getOptionalDiscordRuntime } = await import("../runtime.js");
+      vi.mocked(getOptionalDiscordRuntime).mockReturnValueOnce(null);
+      await receiveRecordedSpeech(manager);
+      expect(transcribe).toHaveBeenCalledOnce();
+      expect(onUtterance).toHaveBeenCalledWith(expect.objectContaining({ text: "current" }));
     });
 
     function pauseVoiceJoin() {
