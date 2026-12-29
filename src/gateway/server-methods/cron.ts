@@ -294,11 +294,11 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
       patch.ownerProfileId = human.profileId;
     }
-    const keepsOwnerSource = othersJob && !adminRewrite && !ownerChange;
-    if (keepsOwnerSource && cronUpdateRequiresStreamExecAuthority(patch, currentJob)) {
-      respondUpdateError(new AutomationEditError("ownerProcess"));
-      return;
-    }
+    const keepsOwnerSource =
+      othersJob &&
+      !adminRewrite &&
+      !ownerChange &&
+      !cronUpdateRequiresStreamExecAuthority(patch, currentJob);
     if (
       keepsOwnerSource &&
       patch.enabled === true &&
