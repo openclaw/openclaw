@@ -581,6 +581,13 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         expected: 75000,
       },
       {
+        body: { attempts: [{ status: 503, details: { error: { status: "unknown_parameter" } } }] },
+        status: 503,
+        header: "2",
+        expected: 2000,
+        rejected: true,
+      },
+      {
         body: rawRejection,
         status: 503,
         header: "2",

@@ -599,7 +599,10 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
           ));
     const code = normalizeOptionalString(active?.code) ?? normalizeOptionalString(active?.status);
     const type = normalizeOptionalString(active?.type);
-    const parameterRejected = explicitRejection || nested.some((entry) => entry?.parameterRejected);
+    const parameterRejected =
+      explicitRejection ||
+      normalizeLowercaseStringOrEmpty(code) === "unknown_parameter" ||
+      nested.some((entry) => entry?.parameterRejected);
     return {
       parameterRejected,
       ...(selectedAttempt && { attemptLabels: { code, type } }),
