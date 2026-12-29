@@ -1,4 +1,4 @@
-import { accessSync, constants, lstatSync, statSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import path from "node:path";
 import { normalizePathForComparison } from "../config/paths.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
@@ -38,7 +38,6 @@ export async function resolveProfileLauncher(root: string, marker: string | null
   if (marker === launcher || !statSync(entry, { throwIfNoEntry: false })?.isFile()) {
     return null;
   }
-  accessSync(entry, constants.R_OK);
   const cli = resolveExecutablePath("openclaw");
   if (
     !cli ||
