@@ -36,12 +36,28 @@ struct ChatMarkdownRendererTests {
                 }
             }
 
-            let above = ChatMarkdownProse(
-                markdown: "[Guide][1]\n\n\(line)\n[1]: https://example.com",
+            for label in ["docs", "\ndocs\n"] where transcript != "Hello world" {
+                let snapshot = ChatMarkdownRenderSnapshot(
+                    text: "[docs]\n\n\(line)\n[\(label)]: https://example.com",
+                    isComplete: true,
+                    preparesReveal: false)
+                guard case let .prose(above) = try #require(snapshot.blocks.first) else {
+                    Issue.record("Expected prose")
+                    return
+                }
+                #expect(String(above.attributed.characters) == "docs\n\n\(line)")
+                #expect(above.attributed.runs.first?.link == URL(string: "https://example.com"))
+            }
+
+            let caption = ChatMarkdownRenderSnapshot(
+                text: "Caption\n\(line)\n[Status]: ready",
                 isComplete: true,
                 preparesReveal: false)
-            #expect(String(above.attributed.characters) == "Guide\n\n\(line)")
-            #expect(above.attributed.runs.first?.link == URL(string: "https://example.com"))
+            guard case let .prose(status) = try #require(caption.blocks.first) else {
+                Issue.record("Expected prose")
+                return
+            }
+            #expect(String(status.attributed.characters) == "Caption\n\(line)\n[Status]: ready")
 
             let snapshot = ChatMarkdownRenderSnapshot(
                 text: "\(line)\n\n\(line)\n\nUse `\(line)`\n\n`a\n\u{00A0}\n\(line)\nb`\n\n```text\n\(line)\n```",

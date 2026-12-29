@@ -1468,42 +1468,39 @@ enum ChatMarkdownDisplayPreprocessor {
         let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n")
         let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         let codeLines = self.codeLineIndices(in: normalized)
-        let transcriptLines = self.shownTranscriptLines(in: lines)
+        let hiddenTranscriptLines = self.hiddenTranscriptLines(in: lines)
 
         return lines.indices.map { index in
-            let line = transcriptLines.contains(index) ? "\\" + lines[index] : lines[index]
+            if hiddenTranscriptLines.contains(index) { return "\\" + lines[index] + "\n" }
             guard index < lines.index(before: lines.endIndex),
                   !codeLines.contains(index),
-                  !codeLines.contains(index + 1)
-            else { return line }
-            if transcriptLines.contains(index), !transcriptLines.contains(index + 1),
-               lines[index + 1].prefixMatch(of: /\ {0,3}\[[^\[\]]+\]:/) != nil
-            {
-                return line + "\n"
-            }
-            guard self.shouldPreserveSoftBreak(after: lines[index], before: lines[index + 1]) else { return line }
-            return line + "  "
+                  !codeLines.contains(index + 1),
+                  self.shouldPreserveSoftBreak(after: lines[index], before: lines[index + 1])
+            else { return lines[index] }
+            return lines[index] + "  "
         }.joined(separator: "\n")
     }
 
-    private static func shownTranscriptLines(in lines: [String]) -> Set<Int> {
-        var shown = Set(lines.indices.filter { index in
-            self.audioTranscriptLabels.contains { lines[index].hasPrefix($0) }
-        })
-        guard !shown.isEmpty else { return [] }
+    private static func hiddenTranscriptLines(in lines: [String]) -> Set<Int> {
+        let labels = lines.map { line in self.audioTranscriptLabels.first(where: line.hasPrefix) }
+        var hidden = Set(lines.indices.filter { labels[$0] != nil })
+        guard !hidden.isEmpty else { return [] }
 
         func mark(_ index: Int) -> String {
             "\u{E000}\(index)\u{E000}"
         }
-        func hideLiterals(in markup: any Markup) {
-            let literal = (markup as? InlineCode)?.code ?? (markup as? Markdown.CodeBlock)?.code
+        func removeDisplayed(in markup: any Markup) {
+            let text = (markup as? Markdown.Text)?.string
+                ?? (markup as? InlineCode)?.code ?? (markup as? Markdown.CodeBlock)?.code
                 ?? (markup as? InlineHTML)?.rawHTML ?? (markup as? HTMLBlock)?.rawHTML
-            if let literal { shown = shown.filter { !literal.contains(mark($0)) } }
-            markup.children.forEach(hideLiterals)
+            if let text { hidden = hidden.filter { !text.contains(mark($0)) } }
+            markup.children.forEach(removeDisplayed)
         }
-        let marked = lines.indices.map { shown.contains($0) ? mark($0) + lines[$0] : lines[$0] }
-        hideLiterals(in: Document(parsing: marked.joined(separator: "\n")))
-        return shown
+        let marked = lines.indices.map { index in
+            labels[index].map { $0 + mark(index) + lines[index].dropFirst($0.count) } ?? lines[index]
+        }
+        removeDisplayed(in: Document(parsing: marked.joined(separator: "\n")))
+        return hidden
     }
 
     private static func codeLineIndices(in markdown: String) -> Set<Int> {
