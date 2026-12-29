@@ -57,11 +57,16 @@ describe("configured model proxy routing", () => {
       codeMode: "preferred",
       supportsTemperature: false,
     } as const;
-    const resolve = (baseUrl: string, override?: { cachesInstructions: boolean }) =>
+    const resolve = (
+      baseUrl: string,
+      override?: { cachesInstructions: boolean },
+      registeredUrl = baseUrl,
+    ) =>
       applyConfiguredProviderOverrides({
         provider: "openai",
         modelId: id,
         discoveredModel: { ...model, ...route, baseUrl, maxTokensSource: "configured", compat },
+        modelRegistry: { find: () => ({ ...model, ...route, baseUrl: registeredUrl, compat }) },
         providerConfig: {
           ...route,
           baseUrl,
@@ -91,7 +96,11 @@ describe("configured model proxy routing", () => {
       ...compat,
       cachesInstructions: true,
     });
-    expect(resolve("https://relay.example.test/backend-api/codex")?.compat).toBeUndefined();
+    const relay = "https://relay.example.test/backend-api/codex";
+    expect(resolve(relay)?.compat).toBeUndefined();
+    expect(resolve(route.baseUrl, { cachesInstructions: true }, relay)?.compat).toEqual({
+      cachesInstructions: true,
+    });
   });
 
   it.each([
