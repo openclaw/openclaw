@@ -1,4 +1,4 @@
-import { symlink } from "node:fs/promises";
+import { rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -6,19 +6,24 @@ import { makeMissingToolResult } from "../../packages/agent-core/src/harness/ses
 import * as runtimeConfig from "../config/config.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
-import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import * as sessionEntryRead from "../config/sessions/session-entry-read-runtime.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
 import { captureSessionModelContextView } from "../config/sessions/session-model-context-view.js";
+import * as promptCacheRecovery from "../config/sessions/session-prompt-cache-recovery.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import * as sessionTargets from "../config/sessions/targets-runtime.js";
 import { captureSessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import * as hostMemory from "../infra/host-memory.js";
 import * as memoryState from "../plugins/memory-state.js";
 import * as providerRuntime from "../plugins/provider-runtime.js";
-import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import {
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { InactiveAdmittedRunError } from "./admitted-run-context.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
@@ -41,6 +46,19 @@ import * as sessionForkRun from "./session-fork-run.js";
 import * as sessionMaintenance from "./session-maintenance/run.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "./sessions/compaction/checkpoint.js";
 import { checkpointText } from "./sessions/compaction/checkpoint.test-support.js";
+
+/** Runs a pass and waits for the summary that it started. */
+const runPass = async (signal: AbortSignal) => {
+  const next = await runPromptCacheKeepWarm(signal);
+  const summaries = [...promptCacheKeepWarmState.summaries.values()].flatMap(
+    ({ idle }) => idle ?? [],
+  );
+  if (summaries.length > 0) {
+    await Promise.all(summaries);
+    await new Promise(setImmediate);
+  }
+  return next;
+};
 
 const keepWarmInfo = vi.hoisted(() => vi.fn());
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
@@ -219,8 +237,8 @@ describe("readStoredPromptCacheKeepWarm", () => {
 });
 
 it("recovers an empty prompt cache without loading the model resolver", async () => {
-  const recovered = promptCacheKeepWarmState.recovered;
-  promptCacheKeepWarmState.recovered = false;
+  const { recoverAtMs } = promptCacheKeepWarmState;
+  promptCacheKeepWarmState.recoverAtMs = 0;
   resetGatewayWorkAdmission();
   const targets = vi
     .spyOn(sessionTargets, "resolveAllAgentSessionStoreTargetsAsync")
@@ -228,19 +246,19 @@ it("recovers an empty prompt cache without loading the model resolver", async ()
   vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({});
   vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
   try {
-    await expect(runPromptCacheKeepWarm(new AbortController().signal)).resolves.toBe(Infinity);
+    await expect(runPass(new AbortController().signal)).resolves.toBe(Infinity);
     expect(targets).toHaveBeenCalledOnce();
     expect(modelRuntime.loaded).toBe(false);
   } finally {
-    promptCacheKeepWarmState.recovered = recovered;
+    promptCacheKeepWarmState.recoverAtMs = recoverAtMs;
     vi.restoreAllMocks();
     resetGatewayWorkAdmission();
   }
 });
 
 it("defers keep-warm session recovery until host memory returns", async () => {
-  const recovered = promptCacheKeepWarmState.recovered;
-  promptCacheKeepWarmState.recovered = false;
+  const { recoverAtMs } = promptCacheKeepWarmState;
+  promptCacheKeepWarmState.recoverAtMs = 0;
   resetGatewayWorkAdmission();
   vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({});
   const targets = vi
@@ -250,15 +268,15 @@ it("defers keep-warm session recovery until host memory returns", async () => {
   vi.spyOn(Date, "now").mockReturnValue(10_000);
   try {
     const signal = new AbortController().signal;
-    await expect(runPromptCacheKeepWarm(signal)).resolves.toBe(70_000);
+    await expect(runPass(signal)).resolves.toBe(70_000);
     expect(targets).not.toHaveBeenCalled();
-    expect(promptCacheKeepWarmState.recovered).toBe(false);
+    expect(promptCacheKeepWarmState.recoverAtMs).toBe(0);
 
     pressure.mockReturnValue(false);
-    await expect(runPromptCacheKeepWarm(signal)).resolves.toBe(Infinity);
+    await expect(runPass(signal)).resolves.toBe(Infinity);
     expect(targets).toHaveBeenCalledOnce();
   } finally {
-    promptCacheKeepWarmState.recovered = recovered;
+    promptCacheKeepWarmState.recoverAtMs = recoverAtMs;
     vi.restoreAllMocks();
     resetGatewayWorkAdmission();
   }
@@ -771,8 +789,8 @@ describe("keep-warm eligibility", () => {
     opts: { fresh?: boolean } = {},
   ) {
     return withState(label, opts, async ({ scope: { storePath }, state: { workspaceDir } }) => {
-      const recovered = promptCacheKeepWarmState.recovered;
-      promptCacheKeepWarmState.recovered = true;
+      const { recoverAtMs } = promptCacheKeepWarmState;
+      promptCacheKeepWarmState.recoverAtMs = Infinity;
       promptCacheKeepWarmState.candidates.clear();
       promptCacheKeepWarmState.providerBackoffUntil.clear();
       try {
@@ -792,7 +810,7 @@ describe("keep-warm eligibility", () => {
       } finally {
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.providerBackoffUntil.clear();
-        promptCacheKeepWarmState.recovered = recovered;
+        promptCacheKeepWarmState.recoverAtMs = recoverAtMs;
         vi.restoreAllMocks();
       }
     });
@@ -1090,7 +1108,7 @@ describe("keep-warm eligibility", () => {
           await mockWorker(workspaceDir);
           const forkSpy = mockPing();
 
-          await runPromptCacheKeepWarm(new AbortController().signal);
+          await runPass(new AbortController().signal);
           const sent = forkSpy.mock.calls.map(([params]) => ({
             slot: params.cachePrewarm ? "ping" : "summary",
             through: params.source.entryId,
@@ -1146,7 +1164,7 @@ describe("keep-warm eligibility", () => {
               ),
             );
 
-          await runPromptCacheKeepWarm(new AbortController().signal);
+          await runPass(new AbortController().signal);
           expect(forkSpy.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
             "agent:main:dashboard:standard",
           ]);
@@ -1159,10 +1177,10 @@ describe("keep-warm eligibility", () => {
             storePath,
             dueAtMs: replyTs + 28 * 60_000,
           });
-          await runPromptCacheKeepWarm(new AbortController().signal);
+          await runPass(new AbortController().signal);
           expect(skipReasons()).toHaveLength(1);
           await seed("ultrafast", { sessionId: `ultrafast-${row}-sid-2`, fastMode: "ultrafast" });
-          await runPromptCacheKeepWarm(new AbortController().signal);
+          await runPass(new AbortController().signal);
           expect(skipReasons()).toEqual([
             "prewarm unsupported on the ultrafast tier",
             "prewarm unsupported on the ultrafast tier",
@@ -1182,7 +1200,7 @@ describe("keep-warm eligibility", () => {
       });
       const forkSpy = mockPing();
 
-      await runPromptCacheKeepWarm(new AbortController().signal);
+      await runPass(new AbortController().signal);
       expect(forkSpy.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
         "agent:main:dashboard:untiered",
       ]);
@@ -1202,10 +1220,11 @@ describe("keep-warm eligibility", () => {
       await mockWorker(workspaceDir);
       mockPing(output);
 
-      await runPromptCacheKeepWarm(new AbortController().signal);
-      expect((await readSessionEntryReadOnlyInWorker(target))?.promptCacheKeepWarm?.pings).toBe(
-        pings,
-      );
+      await runPass(new AbortController().signal);
+      expect(
+        (await sessionEntryRead.readSessionEntryReadOnlyInWorker(target))?.promptCacheKeepWarm
+          ?.pings,
+      ).toBe(pings);
     });
   });
 
@@ -1225,7 +1244,7 @@ describe("keep-warm eligibility", () => {
         const sent = vi
           .spyOn(sessionForkRun, "runSessionFork")
           .mockImplementation(async (_params, settle) => settle(forkSuccess({ cacheRead: 0 })));
-        const pass = () => runPromptCacheKeepWarm(new AbortController().signal);
+        const pass = () => runPass(new AbortController().signal);
 
         await pass();
         now.mockReturnValue(dueNow + 10_000);
@@ -1233,7 +1252,7 @@ describe("keep-warm eligibility", () => {
         expect(sent).toHaveBeenCalledTimes(1);
 
         promptCacheKeepWarmState.candidates.clear();
-        promptCacheKeepWarmState.recovered = false;
+        promptCacheKeepWarmState.recoverAtMs = 0;
         await pass();
         await pass();
         expect(sent).toHaveBeenCalledTimes(2);
@@ -1243,15 +1262,14 @@ describe("keep-warm eligibility", () => {
   });
 
   // A prewarm refused before sending contacted no provider, so it pauses nobody else.
-  const inactiveRun = new InactiveAdmittedRunError();
+  const inactiveRun = "This agent run is no longer active. Start a new turn to retry.";
   it.each([
     ["refused before sending", "Cache prewarm is not available with budget thinking.", false, []],
     ["retargeted locally", "Cache prewarm is not available with a changed model route.", false, []],
-    ["failed at the provider", "429 rate limited", true, []],
-    ["rate limited during preparation", "429 rate limited", true, ["runner_entered"]],
-    ["retired locally", inactiveRun, false, ["runner_entered", "attempt_dispatch"]],
-    ["matching provider text", inactiveRun.message, true, ["runner_entered", "attempt_dispatch"]],
-    ["without progress information", inactiveRun, true, []],
+    ["failed at the provider", "429 rate limited", true, ["model_call_started"]],
+    ["rate limited during preparation", "429 rate limited", false, ["runner_entered"]],
+    ["failed before a model call", inactiveRun, false, ["runner_entered", "attempt_dispatch"]],
+    ["failed before the runner started", inactiveRun, false, []],
     [
       "after a model call",
       inactiveRun,
@@ -1268,15 +1286,510 @@ describe("keep-warm eligibility", () => {
           for (const phase of phases) {
             params.onExecutionPhase?.({ phase });
           }
-          const error = typeof failure === "string" ? new Error(failure) : failure;
-          return settle({ ok: false, error, cancelled: false });
+          return settle({ ok: false, error: new Error(failure), cancelled: false });
         });
 
-        await runPromptCacheKeepWarm(new AbortController().signal);
+        await runPass(new AbortController().signal);
         expect(promptCacheKeepWarmState.providerBackoffUntil.has("openai")).toBe(backsOff);
       });
     },
   );
+
+  it.each(["without a pinned prompt", "reset while its ping is prepared"] as const)(
+    "keeps pinging other chats after a chat %s fails before sending",
+    async (label) => {
+      await withWarmSession(
+        "keep-warm-local-failure",
+        async ({ seed, storePath, workspaceDir }) => {
+          const failing = `failing-${++sharedCase}`;
+          const healthy = `healthy-${sharedCase}`;
+          const failingKey = `agent:main:dashboard:${failing}`;
+          await seed(failing);
+          await seed(healthy);
+          await mockWorker(workspaceDir);
+          const real = sessionForkRun.runSessionFork;
+          const failures: string[] = [];
+          const pinged: string[] = [];
+          const phases: string[] = [];
+          vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (params, settle) => {
+            if (params.source.sessionKey !== failingKey) {
+              pinged.push(params.source.sessionKey);
+              return settle(forkSuccess());
+            }
+            if (label.startsWith("reset")) {
+              await upsertSessionEntryCore(
+                { agentId: "main", sessionKey: failingKey, storePath },
+                { sessionId: `${failing}-after-reset` },
+              );
+            }
+            return real(
+              {
+                ...params,
+                onExecutionPhase: (info) => {
+                  phases.push(info.phase);
+                  params.onExecutionPhase?.(info);
+                },
+              },
+              async (outcome) => {
+                if (!outcome.ok) {
+                  failures.push(String(outcome.error));
+                }
+                return settle(outcome);
+              },
+            );
+          });
+
+          await runPass(new AbortController().signal);
+          expect(phases).toEqual([]);
+          expect(failures).toEqual([
+            expect.stringMatching(
+              label.startsWith("reset") ? /deleted or replaced/u : /pinned prompt/u,
+            ),
+          ]);
+          expect(promptCacheKeepWarmState.providerBackoffUntil.has("openai")).toBe(false);
+          expect(pinged).toEqual([`agent:main:dashboard:${healthy}`]);
+        },
+      );
+    },
+  );
+
+  describe("recovery of idle chats", () => {
+    const keyOf = (name: string) => `agent:main:dashboard:${name}`;
+    const pass = (signal = new AbortController().signal) => runPass(signal);
+
+    function withRecoverableChat(
+      name: string,
+      run: (fixture: {
+        now: Awaited<ReturnType<typeof mockWorker>>;
+        targets: ReturnType<typeof mockTargets>;
+        storePath: string;
+      }) => Promise<void>,
+    ) {
+      return withWarmSession(
+        `keep-warm-${name}`,
+        async ({ seed, storePath, workspaceDir }) => {
+          await seed(name);
+          await upsertSessionEntryCore(
+            { agentId: "main", sessionKey: keyOf(name), storePath },
+            { lastActivityAt: replyTs },
+          );
+          const now = await mockWorker(workspaceDir);
+          await run({ now, storePath, targets: mockTargets(storePath) });
+        },
+        { fresh: true },
+      );
+    }
+
+    function mockTargets(storePath: string) {
+      return vi
+        .spyOn(sessionTargets, "resolveAllAgentSessionStoreTargetsAsync")
+        .mockResolvedValue([{ agentId: "main", storePath }]);
+    }
+
+    it("pings an idle chat after keep-warm is turned off and on again", async () => {
+      await withRecoverableChat("toggled", async () => {
+        const sent = mockPing();
+        const enabled = runtimeConfig.getRuntimeConfig();
+        vi.mocked(runtimeConfig.getRuntimeConfig).mockReturnValue({
+          agents: { defaults: { ...enabled.agents?.defaults, promptCacheKeepWarm: false } },
+        });
+        await expect(pass()).resolves.toBe(Infinity);
+        vi.mocked(runtimeConfig.getRuntimeConfig).mockReturnValue(enabled);
+        await pass();
+        expect(sent).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("does not repeat a missed ping after keep-warm is turned off and on again", async () => {
+      await withRecoverableChat("missed-toggled", async () => {
+        const sent = vi
+          .spyOn(sessionForkRun, "runSessionFork")
+          .mockImplementation(async (_params, settle) => settle(forkSuccess({ cacheRead: 0 })));
+        await expect(pass()).resolves.toBe(Infinity);
+        const enabled = runtimeConfig.getRuntimeConfig();
+        vi.mocked(runtimeConfig.getRuntimeConfig).mockReturnValue({
+          agents: { defaults: { ...enabled.agents?.defaults, promptCacheKeepWarm: false } },
+        });
+        await pass();
+        vi.mocked(runtimeConfig.getRuntimeConfig).mockReturnValue(enabled);
+        await pass();
+        expect(sent).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it.each(["the scheduler stops", "the restart drain starts", "the restart refuses the ping"])(
+      "repeats only the interrupted ping after a restart when %s",
+      async (label) => {
+        await withWarmSession("keep-warm-interrupted", async ({ seed, workspaceDir }) => {
+          const missed = `missed-${++sharedCase}`;
+          const interrupted = `interrupted-${sharedCase}`;
+          await seed(missed);
+          await seed(interrupted);
+          await mockWorker(workspaceDir);
+          const stop = new AbortController();
+          const sent: string[] = [];
+          vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (params, settle) => {
+            sent.push(params.source.sessionKey);
+            if (sent.length === 1) {
+              return settle(forkSuccess({ cacheRead: 0 }));
+            }
+            if (sent.length === 2) {
+              if (label === "the scheduler stops") {
+                stop.abort();
+              } else {
+                markGatewayRestartDraining("restart");
+              }
+              if (label === "the restart refuses the ping") {
+                throw new Error("restarting");
+              }
+              return settle({ ok: false, error: new Error("restarting"), cancelled: true });
+            }
+            return settle(forkSuccess());
+          });
+          try {
+            await pass(stop.signal);
+            resetGatewayWorkAdmission();
+            await pass();
+            expect(sent).toEqual([missed, interrupted, interrupted].map(keyOf));
+          } finally {
+            resetGatewayWorkAdmission();
+          }
+        });
+      },
+    );
+
+    it("counts a ping that succeeds while the scheduler stops", async () => {
+      await withWarmSession("keep-warm-late-stop", async ({ seed, workspaceDir }) => {
+        await seed(`late-${++sharedCase}`);
+        await mockWorker(workspaceDir);
+        const stop = new AbortController();
+        const sent = vi
+          .spyOn(sessionForkRun, "runSessionFork")
+          .mockImplementation(async (_params, settle) => {
+            stop.abort();
+            return settle(forkSuccess());
+          });
+        const next = await pass(stop.signal);
+        expect(next).toBeGreaterThan(dueNow);
+        await expect(pass()).resolves.toBe(next);
+        expect(sent).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("keeps chats that are due when a restart refuses new work", async () => {
+      await withWarmSession("keep-warm-draining", async ({ seed, workspaceDir }) => {
+        await seed("before-restart");
+        await seed("after-restart");
+        await mockWorker(workspaceDir);
+        const sent: string[] = [];
+        vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (params, settle) => {
+          sent.push(params.source.sessionKey);
+          if (sent.length === 1) {
+            markGatewayRestartDraining("restart");
+          }
+          return settle(forkSuccess());
+        });
+        try {
+          await expect(pass()).resolves.toBe(dueNow + 10_000);
+          expect(sent).toEqual([keyOf("before-restart")]);
+          resetGatewayWorkAdmission();
+          await pass();
+          expect(sent).toEqual([keyOf("before-restart"), keyOf("after-restart")]);
+        } finally {
+          resetGatewayWorkAdmission();
+        }
+      });
+    });
+
+    it("retries 10 seconds after the session databases could not be listed", async () => {
+      await withRecoverableChat("unlisted", async ({ now, targets }) => {
+        targets.mockRejectedValueOnce(new Error("database is locked"));
+        const sent = mockPing();
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.recoverAtMs = 0;
+
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
+        expect(targets).toHaveBeenCalledTimes(1);
+        expect(sent).not.toHaveBeenCalled();
+
+        now.mockReturnValue(dueNow + 10_000);
+        await pass();
+        await pass();
+        expect(targets).toHaveBeenCalledTimes(2);
+        expect(sent).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("pings the chats of healthy agents while another agent's database is corrupt", async () => {
+      await withRecoverableChat("healthy", async ({ targets }) => {
+        targets.mockRestore();
+        const database = resolveOpenClawAgentSqlitePath({ agentId: "broken" });
+        await upsertSessionEntryCore(
+          { agentId: "broken", sessionKey: "agent:broken:main", storePath: database },
+          { sessionId: "broken-sid" },
+        );
+        await closeOpenClawAgentDatabasesAsync();
+        await Promise.all(["-wal", "-shm"].map((suffix) => rm(database + suffix, { force: true })));
+        await writeFile(database, "not a database".repeat(1_000));
+        const sent = mockPing();
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.recoverAtMs = 0;
+
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
+        expect(sent.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
+          keyOf("healthy"),
+        ]);
+      });
+    });
+
+    it.each(["fails", "succeeds"])("retries an unreadable chat when recovery %s", async (label) => {
+      await withRecoverableChat("unread", async ({ now, targets, storePath }) => {
+        if (label === "fails") {
+          targets.mockRejectedValueOnce(new Error("database is locked"));
+        }
+        const read = vi
+          .spyOn(sessionEntryRead, "withSessionEntryReadOnlyInWorker")
+          .mockRejectedValueOnce(new Error("database is locked"));
+        const sent = mockPing();
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.recoverAtMs = 0;
+        promptCacheKeepWarmState.candidates.set(`main\u0000${keyOf("unread")}`, {
+          agentId: "main",
+          sessionKey: keyOf("unread"),
+          storePath,
+          dueAtMs: dueNow,
+        });
+
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
+        expect(read).toHaveBeenCalled();
+        expect(sent).not.toHaveBeenCalled();
+        now.mockReturnValue(dueNow + 10_000);
+        await pass();
+        expect(sent).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("stops reading a chat that stays unreadable for an hour", async () => {
+      await withWarmSession("keep-warm-unreadable", async ({ seed, workspaceDir }) => {
+        await seed(`unreadable-${++sharedCase}`);
+        const now = await mockWorker(workspaceDir);
+        const read = vi
+          .spyOn(sessionEntryRead, "withSessionEntryReadOnlyInWorker")
+          .mockRejectedValue(new Error("database disk image is malformed"));
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
+        now.mockReturnValue(dueNow + 10_000);
+        await expect(pass()).resolves.toBe(dueNow + 20_000);
+        expect(read).toHaveBeenCalledTimes(2);
+        now.mockReturnValue(dueNow + 3_600_000);
+        await expect(pass()).resolves.toBe(Infinity);
+        expect(read).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it("recovers idle chats after a restart refused the first recovery", async () => {
+      await withRecoverableChat("refused", async ({ now }) => {
+        const sent = mockPing();
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.recoverAtMs = 0;
+        try {
+          markGatewayRestartDraining("restart");
+          await pass();
+          expect(sent).not.toHaveBeenCalled();
+          resetGatewayWorkAdmission();
+          now.mockReturnValue(dueNow + 10_000);
+          await expect(pass()).resolves.toBeLessThanOrEqual(dueNow + 10_000);
+          await pass();
+          expect(sent).toHaveBeenCalledTimes(1);
+        } finally {
+          resetGatewayWorkAdmission();
+        }
+      });
+    });
+
+    it("pings a due chat before it retries an unreadable database", async () => {
+      await withRecoverableChat("ordered", async ({ now, targets, storePath }) => {
+        const steps: string[] = [];
+        targets.mockResolvedValue([{ agentId: "broken", storePath: `${storePath}.broken` }]);
+        vi.spyOn(promptCacheRecovery, "readPromptCacheRecoveryKeysInWorker").mockImplementation(
+          async () => {
+            steps.push("read");
+            throw new Error("database disk image is malformed");
+          },
+        );
+        vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (_params, settle) => {
+          steps.push("ping");
+          return settle(forkSuccess());
+        });
+        for (const candidate of promptCacheKeepWarmState.candidates.values()) {
+          candidate.dueAtMs = dueNow + 10_000;
+        }
+        promptCacheKeepWarmState.recoverAtMs = 0;
+
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
+        expect(steps).toEqual(["read"]);
+        now.mockReturnValue(dueNow + 10_000);
+        await expect(pass()).resolves.toBe(dueNow + 20_000);
+        expect(steps).toEqual(["read", "ping", "read"]);
+      });
+    });
+
+    it("retries an overdue database while slow chats keep coming due", async () => {
+      await withRecoverableChat("overdue", async ({ now, targets, storePath }) => {
+        targets.mockResolvedValue([{ agentId: "broken", storePath: `${storePath}.broken` }]);
+        const read = vi
+          .spyOn(promptCacheRecovery, "readPromptCacheRecoveryKeysInWorker")
+          .mockRejectedValueOnce(new Error("database is locked"))
+          .mockResolvedValue([]);
+        vi.spyOn(sessionEntryRead, "withSessionEntryReadOnlyInWorker").mockImplementation(
+          async () => {
+            now.mockReturnValue(Date.now() + 6_000);
+            throw new Error("database is locked");
+          },
+        );
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.recoverAtMs = 0;
+
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
+        expect(read).toHaveBeenCalledTimes(1);
+        for (const name of ["first", "second", "third"]) {
+          promptCacheKeepWarmState.candidates.set(`main\u0000${keyOf(name)}`, {
+            agentId: "main",
+            sessionKey: keyOf(name),
+            storePath,
+            dueAtMs: dueNow + 10_000,
+          });
+        }
+        now.mockReturnValue(dueNow + 10_000);
+        await pass();
+        await pass();
+        expect(read).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it("recovers and pings an idle chat in one pass", async () => {
+      await withRecoverableChat("one-pass", async () => {
+        const sent = mockPing();
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.recoverAtMs = 0;
+        await expect(pass()).resolves.toBeGreaterThan(dueNow);
+        expect(sent).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("ends a pass after one repeat while a database stays unreadable and chats are slow", async () => {
+      await withRecoverableChat("bounded", async ({ now, targets, storePath }) => {
+        targets.mockResolvedValue([{ agentId: "broken", storePath: `${storePath}.broken` }]);
+        const recovery = vi
+          .spyOn(promptCacheRecovery, "readPromptCacheRecoveryKeysInWorker")
+          .mockRejectedValue(new Error("database disk image is malformed"));
+        const read = vi
+          .spyOn(sessionEntryRead, "withSessionEntryReadOnlyInWorker")
+          .mockImplementation(async () => {
+            now.mockReturnValue(Date.now() + 6_000);
+            throw new Error("database is locked");
+          });
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.recoverAtMs = 0;
+        for (const name of ["first", "second", "third"]) {
+          promptCacheKeepWarmState.candidates.set(`main\u0000${keyOf(name)}`, {
+            agentId: "main",
+            sessionKey: keyOf(name),
+            storePath,
+            dueAtMs: dueNow,
+          });
+        }
+
+        await expect(pass()).resolves.toBeLessThanOrEqual(dueNow + 36_000);
+        expect(read).toHaveBeenCalledTimes(6);
+        expect(recovery).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it("stops reading a database that stays unreadable for an hour", async () => {
+      await withRecoverableChat("forgotten", async ({ now, targets, storePath }) => {
+        targets.mockResolvedValue([
+          { agentId: "broken", storePath: `${storePath}.broken` },
+          { agentId: "main", storePath },
+        ]);
+        const read = promptCacheRecovery.readPromptCacheRecoveryKeysInWorker;
+        const reads: string[] = [];
+        vi.spyOn(promptCacheRecovery, "readPromptCacheRecoveryKeysInWorker").mockImplementation(
+          async (target, since) => {
+            reads.push(target.agentId ?? "");
+            if (target.agentId === "broken") {
+              throw new Error("database disk image is malformed");
+            }
+            return read(target, since);
+          },
+        );
+        const sent = vi
+          .spyOn(sessionForkRun, "runSessionFork")
+          .mockImplementation(async (_params, settle) => settle(forkSuccess({ cacheRead: 0 })));
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.recoverAtMs = 0;
+
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
+        now.mockReturnValue(dueNow + 10_000);
+        await expect(pass()).resolves.toBe(dueNow + 20_000);
+        expect(promptCacheKeepWarmState.candidates.size).toBe(1);
+        now.mockReturnValue(dueNow + 3_600_000);
+        await expect(pass()).resolves.toBe(Infinity);
+        expect(promptCacheKeepWarmState.candidates.size).toBe(0);
+        expect(reads).toEqual(["broken", "main", "broken"]);
+        expect(sent).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("retries an unreadable database without repeating newer or finished chats", async () => {
+      await withRecoverableChat("readable", async ({ now, targets, storePath }) => {
+        const broken = { agentId: "broken", storePath: `${storePath}.broken` };
+        const brokenKey = "agent:broken:dashboard:newer";
+        targets.mockResolvedValue([broken, { agentId: "main", storePath }]);
+        const read = promptCacheRecovery.readPromptCacheRecoveryKeysInWorker;
+        let unreadable = true;
+        const reads: string[] = [];
+        vi.spyOn(promptCacheRecovery, "readPromptCacheRecoveryKeysInWorker").mockImplementation(
+          async (target, since) => {
+            reads.push(target.agentId ?? "");
+            if (target.agentId !== "broken") {
+              return read(target, since);
+            }
+            if (unreadable) {
+              throw new Error("database disk image is malformed");
+            }
+            return [brokenKey];
+          },
+        );
+        const sent = vi
+          .spyOn(sessionForkRun, "runSessionFork")
+          .mockImplementation(async (_params, settle) => settle(forkSuccess({ cacheRead: 0 })));
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.recoverAtMs = 0;
+
+        await pass();
+        now.mockReturnValue(dueNow + 5_000);
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
+        expect(sent.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
+          keyOf("readable"),
+        ]);
+
+        const newer = {
+          agentId: "broken",
+          sessionKey: brokenKey,
+          storePath: broken.storePath,
+          dueAtMs: dueNow + 600_000,
+        };
+        promptCacheKeepWarmState.candidates.set(`broken\u0000${brokenKey}`, newer);
+        unreadable = false;
+        now.mockReturnValue(dueNow + 10_000);
+        await expect(pass()).resolves.toBe(newer.dueAtMs);
+        expect(reads).toEqual(["broken", "main", "broken"]);
+        expect(promptCacheKeepWarmState.candidates.get(`broken\u0000${brokenKey}`)).toBe(newer);
+        expect(sent).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
 
   const anthropic = {
     api: "anthropic-messages" as const,
@@ -1400,12 +1913,12 @@ describe("keep-warm eligibility", () => {
         if (longRetention) {
           const dueAt = replyTs + (isAnthropic ? 4 : 28) * 60_000;
           now.mockReturnValue(dueAt - 1);
-          expect(await runPromptCacheKeepWarm(new AbortController().signal)).toBe(dueAt);
+          expect(await runPass(new AbortController().signal)).toBe(dueAt);
           expect(forkSpy).not.toHaveBeenCalled();
           now.mockReturnValue(dueAt);
         }
 
-        await runPromptCacheKeepWarm(new AbortController().signal);
+        await runPass(new AbortController().signal);
         expect(forkSpy).toHaveBeenCalledTimes(renews ? 1 : 0);
         if (longRetention) {
           expect(forkSpy.mock.calls[0]?.[0].cachePrewarm).toBe(true);
@@ -1441,7 +1954,7 @@ describe("keep-warm eligibility", () => {
       await mockWorker(workspaceDir, { resolved: resolvedTestModel(200_000) });
       const forkSpy = vi.spyOn(sessionForkRun, "runSessionFork");
 
-      await runPromptCacheKeepWarm(new AbortController().signal);
+      await runPass(new AbortController().signal);
       expect(forkSpy).not.toHaveBeenCalled();
       expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
     });
@@ -1467,7 +1980,7 @@ describe("keep-warm eligibility", () => {
         return settle(forkSuccess({ durationMs: 35_000, cacheRead: 79_990, output: 5, text: "" }));
       });
 
-      await runPromptCacheKeepWarm(new AbortController().signal);
+      await runPass(new AbortController().signal);
       expect(sentAt).toEqual({
         "agent:main:dashboard:one": dueNow,
         "agent:main:dashboard:two": dueNow + 35_000,
@@ -1476,7 +1989,7 @@ describe("keep-warm eligibility", () => {
       });
       expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
       for (const [index, name] of names.entries()) {
-        const entry = await readSessionEntryReadOnlyInWorker({
+        const entry = await sessionEntryRead.readSessionEntryReadOnlyInWorker({
           agentId: "main",
           sessionKey: `agent:main:dashboard:${name}`,
           storePath,
@@ -1512,7 +2025,7 @@ describe("keep-warm eligibility", () => {
         return settle(forkSuccess({ cacheRead: 79_990, output: 5, text: "" }));
       });
 
-      await runPromptCacheKeepWarm(new AbortController().signal);
+      await runPass(new AbortController().signal);
       expect(sent).toEqual(["agent:main:dashboard:next"]);
       expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
     });
@@ -1542,9 +2055,60 @@ describe("keep-warm eligibility", () => {
           );
         });
 
-        await runPromptCacheKeepWarm(new AbortController().signal);
+        await runPass(new AbortController().signal);
         expect(sent).toEqual(["agent:main:dashboard:ping"]);
         expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+      } finally {
+        promptCacheKeepWarmState.held.clear();
+      }
+    });
+  });
+
+  it("still summarizes a five-minute cache after one failed read", async () => {
+    await withWarmSession("keep-warm-short-retry", async ({ seed, workspaceDir }) => {
+      promptCacheKeepWarmState.held.clear();
+      try {
+        await seed("short", { promptTokens: 160_000, agentHarnessId: "openclaw", pings: 2 });
+        const dueAt = replyTs + 4 * 60_000;
+        for (const candidate of promptCacheKeepWarmState.candidates.values()) {
+          candidate.dueAtMs = dueAt;
+        }
+        const resolved = resolvedTestModel(400_000);
+        const now = await mockWorker(workspaceDir, { at: dueAt + 5_000, keepRecentTokens: 100 });
+        const modelResolver = await import("./embedded-agent-runner/model.js");
+        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue({
+          ...resolved,
+          model: {
+            ...resolved.model,
+            api: "openai-completions",
+            baseUrl: "https://api.moonshot.ai/v1",
+          },
+        });
+        vi.spyOn(providerRuntime, "resolveProviderPromptCacheLifetimeMs").mockReturnValue(
+          5 * 60_000,
+        );
+        mockForkPin();
+        vi.spyOn(sessionEntryRead, "withSessionEntryReadOnlyInWorker").mockRejectedValueOnce(
+          new Error("database is locked"),
+        );
+        const summaries: boolean[] = [];
+        vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (params, settle) => {
+          params.assertCallerCurrent?.();
+          summaries.push(Boolean(params.cachedReply));
+          return settle(
+            forkSuccess({
+              cacheRead: 159_990,
+              output: 5,
+              text: checkpointText({ Goal: "Answer the greeting." }),
+            }),
+          );
+        });
+
+        const retryAt = await runPass(new AbortController().signal);
+        expect(summaries).toEqual([]);
+        now.mockReturnValue(retryAt);
+        await runPass(new AbortController().signal);
+        expect(summaries).toEqual([true]);
       } finally {
         promptCacheKeepWarmState.held.clear();
       }
@@ -1728,6 +2292,24 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "ping",
     },
+    {
+      name: "a refused summary while another chat's summary is written",
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      busy: true,
+      slot: "ping",
+    },
+    {
+      name: "a session above the history guard while another chat's summary is written",
+      firstAnswer: { provider: "anthropic", bytes: 14_000_000 },
+      busy: true,
+      slot: "none",
+    },
+    {
+      name: "a last look to a waiting summary",
+      busy: true,
+      afterDueMs: 50_000,
+      slot: "none",
+    },
     // The full source refuses the summary, and the copied chat still gets no ping.
     {
       name: "a copied chat another model answered before the planning window",
@@ -1762,12 +2344,12 @@ describe("keep-warm eligibility", () => {
     const fresh = "pending" in row || "receipt" in row || "rotate" in row || "firstSlot" in row;
     await withState("keep-warm-slot", { fresh }, async ({ scope, state: fixtureState }) => {
       const reads = vi.spyOn(SessionManager, "openModelContextAsync");
-      const recovered = promptCacheKeepWarmState.recovered;
-      promptCacheKeepWarmState.recovered = true;
+      const { recoverAtMs } = promptCacheKeepWarmState;
+      promptCacheKeepWarmState.recoverAtMs = Infinity;
       promptCacheKeepWarmState.candidates.clear();
       promptCacheKeepWarmState.providerBackoffUntil.clear();
       promptCacheKeepWarmState.held.clear();
-      promptCacheKeepWarmState.early.clear();
+      promptCacheKeepWarmState.summaries.clear();
       const sessionKey =
         "historyLimit" in row
           ? `agent:main:telegram:group:${scope.sessionId}`
@@ -1818,15 +2400,27 @@ describe("keep-warm eligibility", () => {
           );
         }
         const cancelEarly = vi.fn();
-        if ("early" in row) {
-          promptCacheKeepWarmState.early.set(key, {
+        if ("early" in row || "busy" in row) {
+          promptCacheKeepWarmState.summaries.set("busy" in row ? "main\u0000other" : key, {
             route: { provider: "openai", model: "gpt-5.6" },
-            ...(row.early === "sent"
-              ? { sent: { throughEntryId: anchorEntryId, ended: Promise.resolve(), end: () => {} } }
+            ...("busy" in row ? { idle: Promise.resolve() } : {}),
+            ...("early" in row && row.early === "sent"
+              ? {
+                  sent: {
+                    throughEntryId: anchorEntryId,
+                    tokensBefore: 0,
+                    ended: Promise.resolve(),
+                    end: () => {},
+                  },
+                }
               : {}),
             cancel: cancelEarly,
             cancelIfReplaced: () => {},
-            done: Promise.resolve(false),
+            signal: new AbortController().signal,
+            onAttempt: () => {},
+            onProgress: () => {},
+            end: () => {},
+            done: Promise.resolve(),
           });
         }
         if ("heldBefore" in row || "heldOther" in row) {
@@ -1965,7 +2559,11 @@ describe("keep-warm eligibility", () => {
           ).mockResolvedValue({ routeContext: { peerId: routePeer } } as never);
         }
         vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
-        const now = vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
+        const now = vi
+          .spyOn(Date, "now")
+          .mockReturnValue(
+            replyTs + 28 * 60_000 + ("afterDueMs" in row ? (row.afterDueMs ?? 0) : 1_000),
+          );
         const lateAt = replyTs + 3 * 3_600_000;
         const modelResolver = await import("./embedded-agent-runner/model.js");
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
@@ -2097,7 +2695,7 @@ describe("keep-warm eligibility", () => {
             });
           });
 
-        await runPromptCacheKeepWarm(controller.signal);
+        await runPass(controller.signal);
         const sent = forkSpy.mock.calls.map(([params]) =>
           params.cachedReply && params.prompt.includes(CHECKPOINT_INSTRUCTION_MARKER)
             ? "summary"
@@ -2108,6 +2706,16 @@ describe("keep-warm eligibility", () => {
         expect(sent).toEqual(
           row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
         );
+        if ("afterDueMs" in row) {
+          const next = promptCacheKeepWarmState.candidates.get(key)?.dueAtMs;
+          expect(next).toBeGreaterThan(Date.now());
+          expect(next).toBeLessThan(replyTs + 29 * 60_000);
+          const fullReads = () => reads.mock.calls.filter(([, options]) => options?.through).length;
+          expect(fullReads()).toBe(1);
+          promptCacheKeepWarmState.candidates.get(key)!.dueAtMs = 0;
+          await runPass(controller.signal);
+          expect(fullReads()).toBe(1);
+        }
         if ("late" in row) {
           expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
         }
@@ -2152,9 +2760,9 @@ describe("keep-warm eligibility", () => {
           });
         }
         if (row.slot === "ping" && !("pending" in row)) {
-          expect((await readSessionEntryReadOnlyInWorker(target))?.promptCacheExpiresAt).toBe(
-            replyTs + 28 * 60_000 + 1_000 + 30 * 60_000,
-          );
+          expect(
+            (await sessionEntryRead.readSessionEntryReadOnlyInWorker(target))?.promptCacheExpiresAt,
+          ).toBe(replyTs + 28 * 60_000 + 1_000 + 30 * 60_000);
         }
         if (foregroundPath) {
           const other = { ...target, storePath: fixtureState.statePath("alternate.sqlite") };
@@ -2268,7 +2876,7 @@ describe("keep-warm eligibility", () => {
           if ("append" in row) {
             expect(secondAppend).toBeTruthy();
             now.mockReturnValue(replyTs + 35 * 60_000);
-            await runPromptCacheKeepWarm(new AbortController().signal);
+            await runPass(new AbortController().signal);
             expect(forkSpy).toHaveBeenCalledTimes(1);
             expect(promptCacheKeepWarmState.held.get(key, target)).toBe(held);
           }
@@ -2321,7 +2929,7 @@ describe("keep-warm eligibility", () => {
               promptTokens: row.promptTokens,
               pings: row.pings,
             });
-            await runPromptCacheKeepWarm(controller.signal);
+            await runPass(controller.signal);
             expect(promptCacheKeepWarmState.held.get(key, binding)?.source.entryId).toBe(entryId);
             expect(promptCacheKeepWarmState.held.get(key, target)).toBe(held);
             expect(promptCacheKeepWarmState.held.get(key, other)?.source.sessionId).toBe(
@@ -2363,7 +2971,7 @@ describe("keep-warm eligibility", () => {
             promptTokens: row.promptTokens,
             pings: row.pings,
           });
-          await runPromptCacheKeepWarm(controller.signal);
+          await runPass(controller.signal);
           expect(forkSpy).toHaveBeenCalledTimes(2);
           const second = promptCacheKeepWarmState.held.get(key, secondTarget);
           expect(second?.source.entryId).toBe(secondAnchor);
@@ -2372,7 +2980,7 @@ describe("keep-warm eligibility", () => {
             [target, anchorEntryId],
             [secondTarget, secondAnchor],
           ] as const) {
-            const stored = await readSessionEntryReadOnlyInWorker(binding);
+            const stored = await sessionEntryRead.readSessionEntryReadOnlyInWorker(binding);
             expect(stored?.promptCacheKeepWarm).toMatchObject({ pings: 3, anchorEntryId: anchor });
           }
           expect(held.pendingAppend).toBe(operation);
@@ -2395,7 +3003,7 @@ describe("keep-warm eligibility", () => {
           vi.mocked(runtimeConfig.getRuntimeConfig).mockReturnValue({
             agents: { defaults: { promptCacheKeepWarm: false } },
           });
-          await runPromptCacheKeepWarm(new AbortController().signal);
+          await runPass(new AbortController().signal);
           expect(promptCacheKeepWarmState.held.get(key, originalManager.getSessionTarget())).toBe(
             pending,
           );
@@ -2409,10 +3017,12 @@ describe("keep-warm eligibility", () => {
         ).toEqual([]);
         if ("persists" in row) {
           // Notes that could not be prepared stay due; the summary is stored once they settle.
-          expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined();
+          expect(
+            (await sessionEntryRead.readSessionEntryReadOnlyInWorker(target))?.idleSummary,
+          ).toBeUndefined();
           await settleIdleSummaryNotes(key, target);
           const stillHeld = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
-          const stored = await readSessionEntryReadOnlyInWorker(target);
+          const stored = await sessionEntryRead.readSessionEntryReadOnlyInWorker(target);
           expect(stored?.idleSummary?.source.entryId).toBe(stillHeld.source.entryId);
           expect(stored?.idleSummary?.result.summary).toBe(stillHeld.result.summary);
           // A restart forgets what memory held; the row keeps it.
@@ -2467,11 +3077,15 @@ describe("keep-warm eligibility", () => {
           ).toBeUndefined();
           expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
           await vi.waitFor(async () =>
-            expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
+            expect(
+              (await sessionEntryRead.readSessionEntryReadOnlyInWorker(target))?.idleSummary,
+            ).toBeUndefined(),
           );
           // With idle summaries turned off, a request retires a stored one instead of holding it.
           await persistIdleSummary(restored);
-          expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeDefined();
+          expect(
+            (await sessionEntryRead.readSessionEntryReadOnlyInWorker(target))?.idleSummary,
+          ).toBeDefined();
           expect(
             restoreHeldIdleSummary({
               key,
@@ -2483,7 +3097,9 @@ describe("keep-warm eligibility", () => {
           ).toBeUndefined();
           expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
           await vi.waitFor(async () =>
-            expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
+            expect(
+              (await sessionEntryRead.readSessionEntryReadOnlyInWorker(target))?.idleSummary,
+            ).toBeUndefined(),
           );
         }
       } finally {
@@ -2492,8 +3108,8 @@ describe("keep-warm eligibility", () => {
         }
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.held.clear();
-        promptCacheKeepWarmState.early.clear();
-        promptCacheKeepWarmState.recovered = recovered;
+        promptCacheKeepWarmState.summaries.clear();
+        promptCacheKeepWarmState.recoverAtMs = recoverAtMs;
         vi.restoreAllMocks();
       }
     });

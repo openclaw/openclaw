@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import {
@@ -8,6 +9,7 @@ import type { Model, ProviderReplayState, StreamFn } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isPendingBackgroundResultMessage } from "../../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { configureAiTransportHost, getAiTransportHost } from "../../../../packages/ai/src/host.js";
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
 import { makeCompletionsChunk } from "../../../../packages/ai/src/transports/openai-completions.test-support.js";
@@ -24,6 +26,8 @@ import {
   resetGlobalHookRunner,
 } from "../../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
+import { commitBackgroundResultToSession } from "../../../sessions/background-session-result.js";
+import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
@@ -156,6 +160,7 @@ let requestUrls: string[];
 let replies: Reply[];
 let slowGapMs: number;
 let slowDeltas: number;
+let beforeSummaryReply: (() => Promise<void>) | undefined;
 
 const anthropicEvents = (
   reply: Exclude<
@@ -257,6 +262,7 @@ beforeEach(() => {
   replies = [];
   slowGapMs = 300;
   slowDeltas = 6;
+  beforeSummaryReply = undefined;
   const captureFetch: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     requestUrls.push(request.url);
@@ -268,6 +274,9 @@ beforeEach(() => {
       ).toString(),
     ) as Payload;
     requests.push(payload);
+    if (isSummaryRequest(payload)) {
+      await beforeSummaryReply?.();
+    }
     const next = replies.shift() ?? "done";
     if (next === "too-long") {
       const message = "Your input exceeds the context window of this model.";
@@ -670,6 +679,47 @@ describe("history guard compaction at the request boundary", () => {
     expect(reply).toBeLessThan(10_000);
     expect(JSON.stringify(sent.messages)).toContain("continue");
     expect(f.session.getLastAssistantText()).toBe("done");
+  });
+
+  it("keeps a background result that lands while the summary is being written", async () => {
+    const { scope, writer } = await stored();
+    await writer.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
+    await writer.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "Old detail. ".repeat(3_500) }], "stop", 7_000),
+    );
+    const text = "Sub-agent finding: the lid is brass.";
+    const outsideCompaction = AsyncLocalStorage.snapshot();
+    beforeSummaryReply = () =>
+      outsideCompaction(async () => {
+        expect(
+          await commitBackgroundResultToSession({
+            agentId: scope.agentId,
+            sessionKey: scope.sessionKey,
+            text,
+            idempotencyKey: "late-sub-agent-result",
+            provenance: { kind: "subagent-completion" },
+            config: { session: { store: scope.storePath } },
+          }),
+        ).toEqual({ ok: true });
+      });
+    const f = await fixture({ history: await SessionManager.openAsync(scope) });
+    replies = ["summary"];
+    await withSessionTurn(scope, () => f.submit());
+    expect(completedCompactions(f.events)).toHaveLength(1);
+
+    const reopened = await SessionManager.openAsync(scope);
+    const branch = reopened.getBranch();
+    const resultAt = branch.findIndex(
+      (entry) => entry.type === "message" && isPendingBackgroundResultMessage(entry.message),
+    );
+    expect(resultAt).toBeGreaterThan(-1);
+    expect(branch.findIndex((entry) => entry.type === "compaction")).toBeGreaterThan(resultAt);
+    requests.length = 0;
+    const next = await fixture({ history: reopened });
+    await next.submit("What happened?");
+    const sent = JSON.stringify(requests.at(-1)?.messages);
+    expect(sent).toContain("What happened?");
+    expect(sent.split(text)).toHaveLength(2);
   });
 
   it.each(["agent:main:main", "agent:main:telegram:group:-100123:topic:7"])(
@@ -3120,22 +3170,31 @@ describe("idle summary held by keep-warm", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it("compacts at once when background summaries are turned off during one", async () => {
+  it.each([
+    { name: "background summaries are turned off during one", idle: false, tokensBefore: 7_000 },
+    { name: "the running summary covers too little", idle: true, tokensBefore: 100 },
+  ])("compacts at once when $name", async ({ idle, tokensBefore }) => {
     const f = await idleSession({
       endedAt: Date.now(),
-      config: { agents: { defaults: { compaction: { idle: false } } } },
+      tokensBefore,
+      config: { agents: { defaults: { compaction: { idle } } } },
     });
     const cancel = vi.fn();
-    promptCacheKeepWarmState.early.set(idleKey, {
+    promptCacheKeepWarmState.summaries.set(idleKey, {
       route: { provider: model.provider, model: model.id },
       sent: {
         throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        tokensBefore,
         ended: new Promise<void>(() => {}),
         end: () => {},
       },
       cancel,
       cancelIfReplaced: () => {},
-      done: new Promise<boolean>(() => {}),
+      signal: new AbortController().signal,
+      onAttempt: () => {},
+      onProgress: () => {},
+      end: () => {},
+      done: new Promise<void>(() => {}),
     });
     try {
       replies = ["summary"];
@@ -3144,7 +3203,7 @@ describe("idle summary held by keep-warm", () => {
       expect(requests.map(isSummaryRequest)).toEqual([true]);
       expect(compactionEntries(f.manager)).toHaveLength(1);
     } finally {
-      promptCacheKeepWarmState.early.delete(idleKey);
+      promptCacheKeepWarmState.summaries.delete(idleKey);
     }
   });
 
@@ -3171,16 +3230,21 @@ describe("idle summary held by keep-warm", () => {
       content: [{ type: "text", text: evidence }],
       details: {},
     });
-    promptCacheKeepWarmState.early.set(idleKey, {
+    promptCacheKeepWarmState.summaries.set(idleKey, {
       route: { provider: model.provider, model: model.id },
       sent: {
         throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        tokensBefore: 7_000,
         ended: new Promise<void>(() => {}),
         end: () => {},
       },
       cancel: vi.fn(),
       cancelIfReplaced: () => {},
-      done: new Promise<boolean>(() => {}),
+      signal: new AbortController().signal,
+      onAttempt: () => {},
+      onProgress: () => {},
+      end: () => {},
+      done: new Promise<void>(() => {}),
     });
     try {
       replies = ["tool", "done"];
@@ -3190,7 +3254,7 @@ describe("idle summary held by keep-warm", () => {
       expect(compactionEntries(f.manager)).toHaveLength(0);
       expect(heldFor(f.manager)).toBeDefined();
     } finally {
-      promptCacheKeepWarmState.early.delete(idleKey);
+      promptCacheKeepWarmState.summaries.delete(idleKey);
     }
   });
 

@@ -17,6 +17,8 @@ import {
   compareProcessSessionStartOrder,
   getSession,
   hasDeliveredExit,
+  isExitResultAwaited,
+  listAwaitedExitsInDelivery,
   listExecSessionsForCancellation,
   listFinishedSessions,
   listPrunedTaskExits,
@@ -31,7 +33,11 @@ import { deriveSessionName, formatProcessListLabel } from "./bash-tools.shared.j
 
 const MAX_ENDED_TASK_COMMANDS = 5;
 
-export type ProcessObservationScope = { scopeKeys: readonly string[]; agentId: string };
+export type ProcessObservationScope = {
+  scopeKeys: readonly string[];
+  agentId: string;
+  chatAnswered?: boolean;
+};
 
 function inScope(session: ProcessSession, scope: ProcessObservationScope): boolean {
   return Boolean(
@@ -44,25 +50,35 @@ function inScope(session: ProcessSession, scope: ProcessObservationScope): boole
 
 type BackgroundProcessActivity = { count: number; waiting: boolean };
 
-function isAwaited(session: ProcessSession): boolean {
-  return session.resumesYieldedRun === true;
-}
-
 export function readBackgroundProcessActivity(
   scope: ProcessObservationScope,
 ): BackgroundProcessActivity {
   const sessions = listRunningSessions().filter(
     (session) => !session.exited && inScope(session, scope),
   );
-  return { count: sessions.length, waiting: sessions.some(isAwaited) };
+  return {
+    count: sessions.length,
+    waiting:
+      sessions.some((session) => isExitResultAwaited(session, scope.chatAnswered)) ||
+      listAwaitedExitsInDelivery().some(
+        (session) => inScope(session, scope) && isExitResultAwaited(session, scope.chatAnswered),
+      ),
+  };
 }
 
 export function prepareBackgroundProcessActivity() {
-  const activity = new Map<string, Map<string | undefined, BackgroundProcessActivity>>();
+  type ScopeActivity = BackgroundProcessActivity & { promised: boolean };
+  const activity = new Map<string, Map<string | undefined, ScopeActivity>>();
   const waitingScopes = new Set<string>();
-  for (const session of listRunningSessions()) {
+  const undelivered = new Set(listAwaitedExitsInDelivery());
+  for (const session of [...listRunningSessions(), ...undelivered]) {
     const { scopeKey, agentId } = session;
-    if (session.exited || !scopeKey || (scopeKey === "global" && agentId === undefined)) {
+    const ended = undelivered.has(session);
+    if (
+      (session.exited && !ended) ||
+      !scopeKey ||
+      (scopeKey === "global" && agentId === undefined)
+    ) {
       continue;
     }
     let agents = activity.get(scopeKey);
@@ -70,16 +86,22 @@ export function prepareBackgroundProcessActivity() {
       activity.set(scopeKey, (agents = new Map()));
     }
     const current = agents.get(agentId);
-    const waiting = isAwaited(session);
+    const waiting = isExitResultAwaited(session);
     agents.set(agentId, {
-      count: (current?.count ?? 0) + 1,
+      count: (current?.count ?? 0) + (ended ? 0 : 1),
       waiting: current?.waiting === true || waiting,
+      promised: current?.promised === true || isExitResultAwaited(session, true),
     });
     if (waiting) {
       waitingScopes.add(scopeKey);
     }
   }
-  const read = ({ scopeKeys, agentId }: ProcessObservationScope): BackgroundProcessActivity => {
+  const read = ({
+    scopeKeys,
+    agentId,
+    chatAnswered,
+  }: ProcessObservationScope): BackgroundProcessActivity => {
+    const kind = chatAnswered ? "promised" : "waiting";
     let count = 0;
     let waiting = false;
     for (let i = 0; i < scopeKeys.length; i++) {
@@ -91,7 +113,7 @@ export function prepareBackgroundProcessActivity() {
       const owned = agents?.get(agentId);
       const legacy = agents?.get(undefined);
       count += (owned?.count ?? 0) + (legacy?.count ?? 0);
-      waiting ||= owned?.waiting === true || legacy?.waiting === true;
+      waiting ||= owned?.[kind] === true || legacy?.[kind] === true;
     }
     return { count, waiting };
   };

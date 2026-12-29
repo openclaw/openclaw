@@ -165,6 +165,9 @@ function splitInputMedia(state: {
       toolAudioAsVoice: media?.audioAsVoice,
       toolVoiceMediaUrls: media && getReplyPayloadMetadata(media)?.toolVoiceMediaUrls,
       toolTrustedLocalMedia: media?.trustedLocalMedia,
+      toolCreatedMediaUrls: media?.mediaUrls?.filter(
+        (_, index) => media.attachments?.[index]?.trustedLocalMedia,
+      ),
     };
   };
 }
