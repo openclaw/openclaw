@@ -281,6 +281,43 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
     });
   });
 
+  it("excludes the earlier transcripts of a private session from memory", async () => {
+    await withCorpusState(async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      for (const [sessionKey, name, privateSession] of [
+        ["agent:main:private:sealed", "private", true],
+        ["agent:main:telegram:direct:444", "normal", false],
+      ] as const) {
+        for (const window of ["earlier", "current"]) {
+          const sessionId = `${name}-${window}`;
+          await replaceSessionEntry(
+            { sessionKey, storePath },
+            { sessionId, updatedAt: 1, ...(privateSession ? { privateSession } : {}) },
+          );
+          replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, [
+            { type: "session", id: sessionId },
+          ]);
+        }
+      }
+
+      const entries = await listCorpus("main", {
+        includeContentRevision: false,
+        includeRetainedSqlite: true,
+      });
+
+      expect(
+        entries
+          .map((entry) => [entry.artifactKind, entry.sessionId, entry.memoryExcluded === true])
+          .toSorted((left, right) => String(left).localeCompare(String(right))),
+      ).toEqual([
+        ["active-session", "normal-current", false],
+        ["active-session", "private-current", true],
+        ["retained-session", "normal-earlier", false],
+        ["retained-session", "private-earlier", true],
+      ]);
+    });
+  });
+
   it("leaves nothing indexable after a private session is deleted with ordinary deletion", async () => {
     await withCorpusState(async (state) => {
       const storePath = path.join(state.sessionsDir(), "sessions.json");

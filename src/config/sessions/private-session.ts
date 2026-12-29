@@ -3,7 +3,7 @@ import type { SessionEntry } from "./types.js";
 
 export type PrivateLineageEntry = Pick<
   SessionEntry,
-  "privateSession" | "spawnedBy" | "parentSessionKey"
+  "privateSession" | "spawnedBy" | "parentSessionKey" | "$creatorSession"
 >;
 
 const MAX_LINEAGE_HOPS = 16;
@@ -15,7 +15,7 @@ export function isPrivateOrIncognitoEntry(
 }
 
 function lineageParent(entry: PrivateLineageEntry | undefined): string | undefined {
-  return entry?.parentSessionKey ?? entry?.spawnedBy;
+  return entry?.parentSessionKey ?? entry?.spawnedBy ?? entry?.$creatorSession?.sessionKey;
 }
 
 function* lineageSteps(startKey: string, ancestorKey: string) {

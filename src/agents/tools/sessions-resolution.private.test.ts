@@ -99,3 +99,41 @@ it("keeps a private session and its own spawned child reachable from each other"
     });
   });
 });
+
+it("keeps a private session and an independent session it created reachable from each other", async () => {
+  await withOpenClawTestState({ label: "private-creator" }, async () => {
+    const creator = "agent:main:private:sealed";
+    const created = "agent:main:dashboard:independent";
+    await seed(creator, true);
+    await upsertSessionEntryCore(
+      {
+        agentId: "main",
+        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+        sessionKey: created,
+      },
+      {
+        sessionId: "independent",
+        updatedAt: 1,
+        privateSession: true,
+        $creatorSession: {
+          sessionKey: creator,
+          sessionId: creator.replaceAll(":", "-"),
+          requesterSenderIsOwner: true,
+          spawnDepth: 1,
+        },
+      },
+    );
+    await expect(resolveFrom(creator, created, "send")).resolves.toMatchObject({
+      ok: true,
+      key: created,
+    });
+    await expect(resolveFrom(created, creator, "history")).resolves.toMatchObject({
+      ok: true,
+      key: creator,
+    });
+    await expect(resolveFrom("agent:main:private:other", created, "send")).resolves.toMatchObject({
+      ok: false,
+      status: "forbidden",
+    });
+  });
+});
