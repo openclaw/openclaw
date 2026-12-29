@@ -92,7 +92,7 @@ openclaw channels remove --channel telegram --delete
 
 Without credential flags, `channels add` starts guided setup. It needs an interactive terminal. It asks for account IDs, optional names, and whether to route the accounts to agents. You can [change routing](/cli/agents#routing-bindings) later.
 
-Guided setup for some channels, including Telegram, saves credentials without testing them. When setup finishes, run `openclaw channels status --probe` to confirm each account connects. A rejected token shows up there.
+Some channels check credentials as you enter them. Telegram, for example, asks for a new bot token when Telegram rejects it, but still saves the token when the check can't run. When setup finishes, it prints an `openclaw channels status --probe` command. Run it to check each saved account through the running Gateway.
 
 ### Setup with flags
 
