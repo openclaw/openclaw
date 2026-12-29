@@ -115,7 +115,10 @@ export function parseApiErrorInfo(raw?: string, purpose: ErrorDetailPurpose = "d
     return null;
   }
 
-  const httpPrefix = extractErrorHttpStatus(trimmed, purpose);
+  const httpPrefix =
+    purpose === "rejection"
+      ? extractErrorHttpStatus(trimmed, purpose)
+      : extractLeadingHttpStatus(trimmed);
   const body = stripRetryTiming(httpPrefix?.rest ?? trimmed);
   // An SDK can print the inner object without the usual error envelope.
   // Never interpret a trace or superseded attempt in JSON as plain prose.

@@ -341,7 +341,9 @@ export function formatRawAssistantErrorForUi(raw?: string, code?: unknown, body?
   if (info?.message) {
     const prefix = info.httpCode ? `HTTP ${info.httpCode}` : "LLM error";
     const type = info.type ? ` ${info.type}` : "";
-    return `${prefix}${type}: ${info.message}`;
+    const retrySuffix =
+      trimmed.match(/; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i)?.[0] ?? "";
+    return `${prefix}${type}: ${info.message}${retrySuffix}`;
   }
 
   return trimmed.length > 600 ? `${truncateUtf16Safe(trimmed, 600)}…` : trimmed;

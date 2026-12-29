@@ -269,8 +269,13 @@ it("unwraps provider-prefixed JSON and Retry-After tails in fallback notices", (
     `HTTP 429: ${message}`,
   );
   expect(formatError('429 {"error":{"message":"Slow down"}}; Retry-After: 30 seconds')).toBe(
-    "HTTP 429: Slow down",
+    "HTTP 429: Slow down; Retry-After: 30 seconds",
   );
+  expect(
+    parseError(
+      'HTTP 503: Provider API error (400): {"error":{"code":"unknown_parameter","message":"Request failed."}}',
+    ),
+  ).toBeNull();
 });
 
 it("does not attach invalid status prefixes to API payloads", () => {
