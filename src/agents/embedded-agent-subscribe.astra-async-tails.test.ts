@@ -366,9 +366,13 @@ it.each(
   },
 );
 
-it.each(["text_end", "message_end"] as const)(
-  "withholds a text-only recovery response when the provider keeps the turn open (%s)",
-  async (blockReplyBreak) => {
+it.each(
+  (["text_end", "message_end"] as const).flatMap((blockReplyBreak) =>
+    [false, true].map((lookup) => ({ blockReplyBreak, lookup })),
+  ),
+)(
+  "withholds an unfinished recovery response ($blockReplyBreak, signed after lookup=$lookup)",
+  async ({ blockReplyBreak, lookup }) => {
     const sent: string[] = [];
     const { emit, subscription } = createSubscribedSessionHarness({
       runId: "open-recovery-" + blockReplyBreak,
@@ -381,8 +385,12 @@ it.each(["text_end", "message_end"] as const)(
     });
     onTestFinished(() => subscription.unsubscribe());
     const reads: string[] = [];
+    const lookups: string[] = [];
     const { agent, requests } = captureAgent(
-      [{ ...makeTool("read", reads), parameters: Type.Object({ path: Type.String() }) }],
+      [
+        { ...makeTool("read", reads), parameters: Type.Object({ path: Type.String() }) },
+        makeTool("lookup", lookups),
+      ],
       {
         initialState: { model },
         streamFn: () => {
@@ -397,7 +405,9 @@ it.each(["text_end", "message_end"] as const)(
           }
           if (requests.length === 3) {
             return responsesStream("resp_progress", {
-              items: [finalAnswer("msg_progress", "Still checking.", null)],
+              items: lookup
+                ? [lookupCall, finalAnswer("msg_progress", "Still checking.")]
+                : [finalAnswer("msg_progress", "Still checking.", null)],
               endTurn: false,
             });
           }
@@ -414,6 +424,16 @@ it.each(["text_end", "message_end"] as const)(
     expect(sent).toEqual([answer]);
     expect(requests).toHaveLength(4);
     expect(reads).toHaveLength(19);
+    expect(lookups).toEqual(lookup ? ["lookup"] : []);
+    if (lookup) {
+      expect(requests[3]).toContainEqual(
+        expect.objectContaining({
+          role: "toolResult",
+          toolName: "lookup",
+          content: [{ type: "text", text: "lookup result" }],
+        }),
+      );
+    }
     expect(requests[3]).toContainEqual(
       expect.objectContaining({
         role: "assistant",

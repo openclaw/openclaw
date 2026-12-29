@@ -641,14 +641,14 @@ export function sanitizeChatHistoryMessage(
       changed = true;
     }
     if (entry.role === "assistant" && Array.isArray(entry.content)) {
-      const mixedToolContent = projectAssistantMixedToolContent(
-        entry.content,
-        maxChars,
-        isPendingSplitAnswer(entry),
-      );
+      const pending = isPendingSplitAnswer(entry);
+      const mixedToolContent = projectAssistantMixedToolContent(entry.content, maxChars, pending);
       if (mixedToolContent) {
         entry.content = mixedToolContent;
-        if (entry.phase === "commentary") {
+        if (pending) {
+          entry.stopReason = "toolUse";
+        }
+        if (pending || entry.phase === "commentary") {
           delete entry.phase;
         }
         changed = true;

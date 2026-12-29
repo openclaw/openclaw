@@ -148,7 +148,7 @@ export async function runAgentLoopContinue(
 async function runLoop(
   state: { context: AgentContext },
   newMessages: AgentMessage[],
-  initialConfig: AgentLoopConfig,
+  initialConfig: AgentLoopConfig & { toolRepeatState: ToolRepeatState },
   signal: AbortSignal | undefined,
   emit: AgentEventSink,
   streamFn?: StreamFn,
@@ -162,7 +162,7 @@ async function runLoop(
   let prepareContinuation: AgentLoopTurnUpdate["prepareContinuation"];
   let turnOpen = true;
   const turnTaint = createLoopTurnTaint(state.context.messages);
-  const toolRepeatState = initialConfig.toolRepeatState ?? createToolRepeatState();
+  const { toolRepeatState } = initialConfig;
   let pendingMessages: AgentMessage[] = [];
   let pendingRepeatStop: ToolRepeatVerdict | undefined;
   const stopIfAborted = async (): Promise<boolean> => {

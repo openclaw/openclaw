@@ -69,6 +69,45 @@ function captureTools(
 }
 
 describe("Agent lifecycle and continuation", () => {
+  it.each([0, 1] as const)(
+    "applies %i recovery attempts in the direct loop without caller state",
+    async (attempts) => {
+      const executed: string[] = [];
+      const requests: Message[][] = [];
+      const answer = [{ type: "text" as const, text: "Use counter B." }];
+      const messages = await runAgentLoop(
+        [user()],
+        { systemPrompt: "", messages: [], tools: [makeTool("read", executed)] },
+        { ...config, toolRepeatRecoveryAttempts: attempts },
+        () => {},
+        undefined,
+        createTurnSequenceStream(
+          [
+            Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+            [makeCall("read", "blocked")],
+            answer,
+          ],
+          requests,
+        ),
+      );
+      expect(executed).toHaveLength(19);
+      expect(requests).toHaveLength(2 + attempts);
+      expect(messages.filter((m) => m.role === "toolResult" && m.isError)).toMatchObject([
+        { toolCallId: "blocked", details: { deniedReason: "tool_repeat_limit" } },
+      ]);
+      expect(messages.at(-1)).toMatchObject(
+        attempts
+          ? { role: "assistant", stopReason: "stop", content: answer }
+          : { role: "assistant", errorCode: "tool_repeat_limit" },
+      );
+      if (attempts) {
+        expect(requests[2]?.filter((m) => m.role === "user" && m.operatorMessage)).toMatchObject([
+          { content: expect.stringContaining("different approach") },
+        ]);
+      }
+    },
+  );
+
   it("persists and replays interruption guidance after Agent aborts a rejected run", async () => {
     const started = createDeferred();
     const agent = new Agent({

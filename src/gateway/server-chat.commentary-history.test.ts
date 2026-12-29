@@ -4,6 +4,7 @@ import { ChatEventSchema } from "../../packages/gateway-protocol/src/schema/logs
 import { extractText } from "../../ui/src/lib/chat/message-extract.ts";
 import {
   assistantMessageCanOwnTurnActions,
+  hasTerminalRunOutcome,
   isCompletedAssistantReply,
   resolveAssistantReplyPhase,
 } from "../../ui/src/pages/chat/chat-assistant-reply.ts";
@@ -94,6 +95,7 @@ it("keeps a pending lookup in history when extracting its progress text", () => 
       expect.objectContaining({ type: "toolCall", id: "lookup-1" }),
     ]);
     expect(rows.filter((row) => isCompletedAssistantReply(row, "current"))).toEqual([]);
+    expect(rows.some((row) => hasTerminalRunOutcome(row, "current"))).toBe(false);
   }
 });
 

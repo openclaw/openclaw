@@ -417,6 +417,8 @@ export async function streamAgentResponse(
         let partialMessage: AssistantMessage | null = null;
         let partialIndex: number | undefined;
         let committedContentCount = 0;
+        const recovering = recoveryEnabled && Boolean(config.toolRepeatState?.recovery);
+        let pendingTextEnd: Extract<AgentEvent, { type: "message_update" }> | undefined;
         let lastHeldIndex = -1;
         let releasedText: Map<number, TextContent> | undefined;
         let streamedTurnId: string | undefined;
@@ -526,6 +528,10 @@ export async function streamAgentResponse(
         }
 
         for await (const event of response) {
+          if (pendingTextEnd && event.type !== "done") {
+            await emit(pendingTextEnd);
+            pendingTextEnd = undefined;
+          }
           switch (event.type) {
             case "start": {
               if (signal?.aborted) {
@@ -639,7 +645,12 @@ export async function streamAgentResponse(
                     shouldHoldForSettlement(message.content, unfinishedCalls) ||
                     hasUnmarkedLead(fragment.content)) ||
                     (canRecoverToolCalls && isUnphasedText(message.content[event.contentIndex])));
-                if (holdForToolSettlement) {
+                const deferTextEnd =
+                  recovering && event.type === "text_end" && !holdForToolSettlement;
+                const held =
+                  holdForToolSettlement ||
+                  (recovering && (event.type === "text_delta" || event.type === "text_end"));
+                if (held) {
                   lastHeldIndex = Math.max(lastHeldIndex, event.contentIndex);
                 } else if (
                   canRecoverToolCalls &&
@@ -654,15 +665,20 @@ export async function streamAgentResponse(
                     (releasedText ??= new Map()).set(event.contentIndex, { ...block, text });
                   }
                 }
-                await emit({
+                const update: Extract<AgentEvent, { type: "message_update" }> = {
                   type: "message_update",
-                  ...(holdForToolSettlement ? { holdForToolSettlement: true as const } : {}),
+                  ...(held ? { holdForToolSettlement: true as const } : {}),
                   assistantMessageEvent: fragmentEvent,
                   message:
                     event.type === "text_delta" && !event.partial
                       ? Object.freeze(fragment)
                       : { ...fragment },
-                });
+                };
+                if (deferTextEnd) {
+                  pendingTextEnd = update;
+                } else {
+                  await emit(update);
+                }
                 if (
                   completedToolCall &&
                   event.toolCall.async &&
@@ -747,6 +763,20 @@ export async function streamAgentResponse(
           const heldLead = hasUnmarkedLead(finalMessage.content);
           const hold = heldLead || shouldHoldForSettlement(result.content);
           const canFinish = hold && hasFinalAnswerAfterToolCalls(finalMessage);
+          if (pendingTextEnd) {
+            if (!hold && !signal?.aborted && hasFinalAnswerAfterToolCalls(finalMessage)) {
+              delete pendingTextEnd.holdForToolSettlement;
+              const event = pendingTextEnd.assistantMessageEvent;
+              if (event.type === "text_end") {
+                const index = event.contentIndex;
+                const block = finalMessage.content[index];
+                if (block?.type === "text") {
+                  (releasedText ??= new Map()).set(committedContentCount + index, block);
+                }
+              }
+            }
+            await emit(pendingTextEnd);
+          }
           const pendingTools =
             recoveryEnabled &&
             finalMessage.content.some(
