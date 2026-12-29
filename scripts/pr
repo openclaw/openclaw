@@ -1198,7 +1198,7 @@ pr_retire_created_anchor() {
 # Keep dependency sourcing independent of wrapper selection. In particular, an
 # older anchor still supplies its own package/version policy to this bootstrap.
 pr_start_dependency_lifetime() {
-  [ "$pr_existing_review_only" = 0 ] || return 0
+  [ "${pr_existing_review_only:-0}" != 1 ] || return 0
   case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-hold-release) return 0 ;; esac
   if [ -n "${OPENCLAW_PR_LIFETIME_FILE:-}" ]; then return; fi
   local cleanup=""
@@ -1217,7 +1217,7 @@ pr_start_dependency_lifetime() {
 }
 
 pr_collect_dependencies() {
-  [ "$pr_existing_review_only" = 0 ] || return 0
+  [ "${pr_existing_review_only:-0}" != 1 ] || return 0
   local mode="${2:-collect}" policy status=0
   if [ "${OPENCLAW_PR_DEFER_CACHE_COLLECTION+x}" = x ]; then
     case "$OPENCLAW_PR_DEFER_CACHE_COLLECTION" in
@@ -1292,7 +1292,7 @@ pr_prepare_dependency_handoff() {
 }
 
 pr_materialize_dependencies() {
-  [ "$pr_existing_review_only" = 0 ] || return 0
+  [ "${pr_existing_review_only:-0}" != 1 ] || return 0
   # Discovery and cache recovery use built-ins only. Recovery still authenticates
   # the complete official-main source closure before it can open the ledger.
   case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-hold-release) return 0 ;; esac
