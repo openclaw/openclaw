@@ -94,7 +94,7 @@ export function createSubagentRegistrationRecord(
     requiresCompletionAuthority: registerParams.requiresCompletionAuthority,
     ...(requesterTurnRunId ? { requesterTurnRunId } : {}),
     ...(registerParams.launchOrigin ? { launchOrigin: registerParams.launchOrigin } : {}),
-    ...(registerParams.restrictedLaunchOrigin
+    ...(registerParams.restrictedLaunchOrigin !== undefined
       ? { restrictedLaunchOrigin: registerParams.restrictedLaunchOrigin }
       : {}),
     ...(registerParams.nativePluginOwner

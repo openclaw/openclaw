@@ -3,8 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { prepareModelPromptProjection } from "../../sessions/user-turn-transcript.message.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
-import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../../state/openclaw-agent-db.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import {
   appendTranscriptEvent,
@@ -24,11 +28,13 @@ import {
   readCurrentProjectionSnapshot,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
+import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
 import { resolveVisibleMessagePositions } from "./session-accessor.sqlite-reset-window.js";
 import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import { rewriteSqliteTranscriptEventRowsInTransaction } from "./session-accessor.sqlite-transcript-rewrite.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { transcriptMessage } from "./transcript-message.test-support.js";
 
@@ -287,6 +293,32 @@ it("stamps each committed append with the seq the visible history projection ass
   }
 });
 
+function stampTail(target: typeof scope): number | undefined {
+  const resolved = resolveSqliteTranscriptScope(target);
+  const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
+  const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
+    const position = projection.state.activeMessageCount - 1;
+    const active = projection.database.db
+      .prepare(
+        "SELECT active.event_seq AS raw_seq, identity.event_id FROM session_transcript_active_events AS active JOIN transcript_event_identities AS identity ON identity.session_id = active.session_id AND identity.seq = active.event_seq WHERE active.session_id = ? AND active.message_position = ?",
+      )
+      .get(target.sessionId, position) as { raw_seq: number; event_id: string };
+    return {
+      projected: projectedSequence(projection, position),
+      stamped: resolveVisibleHistoryMessageSequenceAt(projection, {
+        rawSeq: active.raw_seq,
+        entryId: active.event_id,
+        messagePosition: position,
+      }),
+    };
+  });
+  if (result.kind !== "value") {
+    throw new Error("projection unavailable");
+  }
+  expect(result.value.stamped).toBe(result.value.projected);
+  return result.value.stamped;
+}
+
 it("stamps plain appends after boundaries with the projected history seq", async () => {
   const target = { ...scope, sessionId: "seq-work", sessionKey: "agent:main:seq-work" };
   let parentId: string | null = null;
@@ -311,31 +343,7 @@ it("stamps plain appends after boundaries with the projected history seq", async
     parentId = id;
   }
   await waitForSessionTranscriptProjection(target);
-  const resolved = resolveSqliteTranscriptScope(target);
-  const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
-  const stamp = () => {
-    const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
-      const position = projection.state.activeMessageCount - 1;
-      const active = projection.database.db
-        .prepare(
-          "SELECT active.event_seq AS raw_seq, identity.event_id FROM session_transcript_active_events AS active JOIN transcript_event_identities AS identity ON identity.session_id = active.session_id AND identity.seq = active.event_seq WHERE active.session_id = ? AND active.message_position = ?",
-        )
-        .get(target.sessionId, position) as { raw_seq: number; event_id: string };
-      return {
-        projected: projectedSequence(projection, position),
-        stamped: resolveVisibleHistoryMessageSequenceAt(projection, {
-          rawSeq: active.raw_seq,
-          entryId: active.event_id,
-          messagePosition: position,
-        }),
-      };
-    });
-    if (result.kind !== "value") {
-      throw new Error("projection unavailable");
-    }
-    expect(result.value.stamped).toBe(result.value.projected);
-    return result.value.stamped;
-  };
+  const stamp = () => stampTail(target);
   const cold = stamp();
   expect(cold).toBeTypeOf("number");
   const seqs: Array<number | undefined> = [];
@@ -352,4 +360,87 @@ it("stamps plain appends after boundaries with the projected history seq", async
   }
   expect(seqs[0]).toBe((cold ?? 0) + 2);
   expect(seqs).toEqual(seqs.map((_, index) => (seqs[0] ?? 0) + index));
+});
+
+it("recounts visible boundaries only after a rewrite that can change them", async () => {
+  const target = { ...scope, sessionId: "seq-rewrite", sessionKey: "agent:main:seq-rewrite" };
+  let parentId: string | null = null;
+  for (let index = 0; index < 21; index += 1) {
+    const id = `r${index}`;
+    await (index % 4 === 3
+      ? appendTranscriptEvent(target, {
+          type: "custom_message",
+          id,
+          parentId,
+          customType: "note",
+          content: `note ${index}`,
+          display: true,
+        })
+      : appendTranscriptMessage(target, {
+          eventId: id,
+          parentId,
+          message: { role: "user", content: `m ${index}` },
+        }));
+    parentId = id;
+  }
+  await waitForSessionTranscriptProjection(target);
+  const resolved = resolveSqliteTranscriptScope(target);
+  const rewrite = (id: string, change: (json: string) => string, fail = false) =>
+    runOpenClawAgentWriteTransaction((owner) => {
+      const row = readTranscriptEventRows(owner, target.sessionId).find(
+        ({ eventJson }) => JSON.parse(eventJson).id === id,
+      )!;
+      const generation = rewriteSqliteTranscriptEventRowsInTransaction(owner, resolved, [
+        {
+          seq: row.seq,
+          expectedEventJson: row.eventJson,
+          event: JSON.parse(change(row.eventJson)),
+        },
+      ]);
+      expect(generation).toEqual(expect.any(String));
+      if (fail) {
+        throw new Error("rolled back");
+      }
+    }, toDatabaseOptions(resolved));
+  const recordPrompt = (json: string) => {
+    const event = JSON.parse(json);
+    event.message = prepareModelPromptProjection(event.message, `prompt for ${event.id}`);
+    return JSON.stringify(event);
+  };
+  const stampAndCount = () => {
+    const probe = new DatabaseSync(":memory:");
+    const prototype: StatementSync = Object.getPrototypeOf(probe.prepare("SELECT 1"));
+    probe.close();
+    let counts = 0;
+    const spies = (["all", "get", "iterate"] as const).map((method) => {
+      const original = prototype[method];
+      return vi.spyOn(prototype, method).mockImplementation(
+        new Proxy(original, {
+          apply(invoke, statement: StatementSync, args) {
+            const result = Reflect.apply(invoke, statement, args);
+            const names = statement.columns().map(({ name }) => name);
+            if (names.join(",") === "event_count,navigation_valid") {
+              counts += 1;
+            }
+            return result;
+          },
+        }),
+      );
+    });
+    try {
+      return { seq: stampTail(target), counts };
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+    }
+  };
+
+  const { seq } = stampAndCount();
+  expect(seq).toBe(21);
+  rewrite("r20", recordPrompt);
+  expect(stampAndCount()).toEqual({ seq, counts: 0 });
+  expect(() => rewrite("r18", recordPrompt, true)).toThrow("rolled back");
+  expect(stampAndCount()).toEqual({ seq, counts: 1 });
+  rewrite("r3", (json) => json.replace('"display":true', '"display":false'));
+  await waitForSessionTranscriptProjection(target);
+  expect(stampAndCount()).toEqual({ seq: 20, counts: 1 });
 });

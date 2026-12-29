@@ -524,8 +524,10 @@ async function runSubagentAnnounceFlowBound(
           formatAgentInternalEventsForPrompt(internalEvents) ||
           "A background task finished. Process the completion update now.";
         const directIdempotencyKey = buildAnnounceIdempotencyKey(announceId);
+        const childRun = subagentRuns.get(params.childRunId);
         const announcement: Parameters<typeof deliverSubagentAnnouncement>[0] = {
-          launchOrigin: subagentRuns.get(params.childRunId)?.launchOrigin,
+          launchOrigin: childRun?.launchOrigin,
+          restrictedLaunchOrigin: childRun?.restrictedLaunchOrigin,
           requesterSessionKey: targetRequesterSessionKey,
           requesterAgentId: targetRequesterAgentId,
           triggerMessage,

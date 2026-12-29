@@ -689,10 +689,19 @@ describe("recursive spawn production boundary", () => {
         expect(source).toMatchObject({ sessionKey: child.target.sessionKey, runId: "relay" });
         const denied = { error: expect.stringContaining("cannot safely track this continuation") };
         expect(await reserve(child.target, "relay", "helper")).toEqual(denied);
+        const relayEntry = readSession(bound, child.target.sessionKey);
         if (fullChild) {
-          const entry = readSession(bound, child.target.sessionKey);
-          expect(entry?.subagentLaunchHistoryPruned).toBe("untracked-turn");
-          expect(entry?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
+          expect(relayEntry?.subagentLaunchHistoryPruned).toBe("untracked-turn");
+          expect(relayEntry?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
+        } else {
+          expect(relayEntry?.subagentLaunchHistoryPruned).toBeUndefined();
+          expect(relayEntry?.subagentLaunchTurns).toContainEqual(
+            expect.objectContaining({
+              runId: "relay",
+              origin: null,
+              restrictedOrigin: peer.origin,
+            }),
+          );
         }
         const idleRelay = async () => {
           const live = expectDefined(getRpcSource("relay"), "active relay");
@@ -1225,18 +1234,152 @@ describe("recursive spawn production boundary", () => {
     }
   });
 
+  it.each([
+    { yielded: true, known: true },
+    { yielded: false, known: true },
+    { yielded: true, known: false },
+  ])(
+    "preserves a restricted follow-up on its supervised child's completion (yielded=$yielded, known=$known)",
+    async ({ yielded, known }) => {
+      const { bindContinuationTurn, prepareLaunchTurn, reserveTaskLaunch } =
+        await import("./subagent-launch-budget.js");
+      const { mergeAcceptedSessionSpawnsForRun } = await import("../../accepted-session-spawn.js");
+      const { materializeSessionProjection } =
+        await import("./subagent-spawn.boundary-run.test-support.js");
+      const registry = await import("../registry/subagent-registry.js");
+      const announce = await import("../announce/subagent-announce.js");
+      const actual = await vi.importActual<typeof announce>("../announce/subagent-announce.js");
+      vi.mocked(announce.runSubagentAnnounceFlow).mockImplementation(
+        actual.runSubagentAnnounceFlow,
+      );
+      const delivery = await import("../announce/subagent-announce-delivery.js");
+      using delivered = vi.spyOn(delivery, "deliverSubagentAnnouncement");
+      const bound = await createFollowupParent(1);
+      const { context, runtime } = await createBoundGateway(bound);
+      vi.mocked(runtime.lifecycle.waitForAgent).mockRestore();
+      const requester = {
+        agentId: "main",
+        sessionKey: bound.parentSessionKey,
+        sessionId: "parent-session",
+        storePath: bound.storePath,
+      };
+      const related = known
+        ? {
+            agentId: "main",
+            sessionKey: "agent:main:dashboard:root",
+            sessionId: "root",
+            taskId: "task",
+          }
+        : undefined;
+      const childKey = "agent:main:dashboard:idle-child";
+      const followup = "supervised-followup";
+      const child = holdModelRun(bound, "Supervised result");
+      const returned = holdModelRun(bound, "Handled result");
+      const read = () => readSession(bound, requester.sessionKey);
+      const launch = (turnId: string) =>
+        reserveTaskLaunch({ ...requester, entry: read(), limit: 1, turnId, requestId: "helper" });
+      const failures: unknown[] = [];
+      try {
+        await bindContinuationTurn(null, {
+          ...requester,
+          runId: parentRunId,
+          restrictedOrigin: related,
+        });
+        expect(read()?.subagentLaunchHistoryPruned).toBeUndefined();
+        const denial = { error: expect.stringContaining("cannot safely track this continuation") };
+        expect(await launch(parentRunId)).toEqual(denial);
+        await upsertSessionEntryCore(
+          { ...requester, sessionKey: childKey },
+          {
+            sessionId: "idle-child",
+            updatedAt: Date.now(),
+            parentSessionKey: requester.sessionKey,
+            parentSessionId: requester.sessionId,
+            spawnedBy: requester.sessionKey,
+            spawnDepth: 1,
+          },
+        );
+        await materializeSessionProjection(bound, context);
+        const sent = await sendFollowup(bound, childKey, followup);
+        expect(sent.details).toMatchObject({ status: "accepted", runId: followup });
+        await waitForEmbeddedRun(bound, followup, child.started);
+        const binding = readSession(bound, childKey)?.subagentLaunchTurns?.find(
+          (row) => row.runId === followup,
+        );
+        expect(binding?.origin).toBeNull();
+        expect(binding?.restrictedOrigin).toEqual(related);
+        const registered = subagentRuns.get(followup);
+        expect(registered).toMatchObject({
+          requesterTurnRunId: parentRunId,
+          expectsCompletionMessage: true,
+          restrictedLaunchOrigin: related ?? null,
+        });
+        expect(registered).not.toHaveProperty("launchOrigin");
+        const turn = {
+          requesterSessionKey: requester.sessionKey,
+          requesterAgentId: "main",
+          requesterTurnRunId: parentRunId,
+        };
+        if (yielded) {
+          expect(await registry.markRequesterTurnYielded(turn)).toBe(1);
+        }
+        expect(
+          await registry.settleRequesterAfterSessionSpawns({
+            ...turn,
+            requesterYielded: yielded,
+            acceptedSessionSpawns: mergeAcceptedSessionSpawnsForRun(
+              bound.admission.operationalRunInstance,
+            ),
+          }),
+        ).toBe(true);
+        bound.admission.close();
+        bound.parent.cleanup();
+        child.finish();
+        await waitForEmbeddedRun(bound, followup, returned.started, 2);
+        const wake = expectDefined(runEmbeddedAgent.mock.calls[1]?.[0], "requester completion");
+        expect(wake.sessionKey).toBe(requester.sessionKey);
+        expect(wake.runId).not.toBe(parentRunId);
+        expect(
+          delivered.mock.calls.find(([call]) => call.directIdempotencyKey === wake.runId)?.[0]
+            .sourceTool,
+        ).toBe(yielded ? "subagent_settle" : "subagent_announce");
+        expect(await launch(wake.runId)).toEqual(denial);
+        const continuation = read()?.subagentLaunchTurns?.find((row) => row.runId === wake.runId);
+        expect(continuation?.origin).toBeNull();
+        expect(continuation?.restrictedOrigin).toEqual(related);
+        expect(read()?.subagentTaskLaunches).toBeUndefined();
+        await prepareLaunchTurn({ ...requester, runId: "independent", userTurn: true });
+        expect(await launch("independent")).toMatchObject({ origin: { taskId: "independent" } });
+      } catch (error) {
+        failures.push(error);
+      } finally {
+        child.finish();
+        returned.finish();
+        failures.push(...(await closeBoundGateway(bound, runtime, followup)));
+        throwBoundFailures(failures);
+      }
+    },
+  );
+
   it("retains a pinned worker follow-up only while its accepted child is live", () =>
-    pinnedFollowup(false));
+    pinnedFollowup("live"));
+  it("retains an unspent root while a pinned child owes its exec wake", () =>
+    pinnedFollowup("wait"));
   it("keeps a full pinned worker child on its task across an exec wake and replay", () =>
-    pinnedFollowup(true));
+    pinnedFollowup("overflow"));
 
   const prunablePaths = ["native", "visible", "omitted", "logical"] as const;
   it.each(prunablePaths)(
     "keeps pinned task membership when a denied spawn can save a pruned binding (%s)",
-    (store) => pinnedFollowup(true, store),
+    (store) => pinnedFollowup("overflow", store),
   );
 
-  async function pinnedFollowup(overflow: boolean, store?: (typeof prunablePaths)[number]) {
+  async function pinnedFollowup(
+    mode: "live" | "wait" | "overflow",
+    store?: (typeof prunablePaths)[number],
+  ) {
+    const overflow = mode === "overflow";
+    const limit = mode === "wait" ? 1 : 2;
     const { DEDUPE_TTL_MS } = await import("../../../gateway/server-constants.js");
     const { executeWorkerSessionSend } =
       await import("../../../gateway/worker-environments/worker-session-tool-send.js");
@@ -1257,7 +1400,7 @@ describe("recursive spawn production boundary", () => {
         ...cfg.agents,
         defaults: {
           ...cfg.agents?.defaults,
-          subagents: { maxLaunchesPerTask: 2, maxSpawnDepth: 5 },
+          subagents: { maxLaunchesPerTask: limit, maxSpawnDepth: 5 },
         },
       },
     }));
@@ -1282,24 +1425,29 @@ describe("recursive spawn production boundary", () => {
     const readParent = () => readSession(bound, parentKey);
     const task = () =>
       readParent()?.subagentTaskLaunches?.find((row) => row.taskId === parentRunId);
-    const pressure = async (batch: number) => {
+    const pressure = async (batch: number, owner = parent) => {
       for (let i = 0; i < 32; i++) {
-        await prepareLaunchTurn({ ...parent, runId: `new-${batch}-${i}`, userTurn: true });
+        await prepareLaunchTurn({ ...owner, runId: `new-${batch}-${i}`, userTurn: true });
       }
     };
-    const nested = (requestId: string) =>
+    const nested = (requestId: string, turnId = followup) =>
       reserveTaskLaunch({
         ...child,
         entry: readSession(bound, childKey),
-        limit: 2,
-        turnId: followup,
+        limit,
+        turnId,
         requestId,
       });
-    try {
+    const startTask = async () => {
+      if (mode === "wait") {
+        await prepareLaunchTurn({ ...parent, runId: "unrelated", userTurn: true });
+        const origin = await prepareLaunchTurn({ ...parent, runId: parentRunId, userTurn: true });
+        return { origin: expectDefined(origin, "unspent task") };
+      }
       const first = await reserveTaskLaunch({
         ...parent,
         entry: readParent(),
-        limit: 2,
+        limit,
         turnId: parentRunId,
         requestId: "initial",
       });
@@ -1307,6 +1455,10 @@ describe("recursive spawn production boundary", () => {
         throw new Error(first.error);
       }
       first.dispatch();
+      return first;
+    };
+    try {
+      const first = await startTask();
       await upsertSessionEntryCore(child, {
         sessionId: child.sessionId,
         updatedAt: Date.now(),
@@ -1448,11 +1600,18 @@ describe("recursive spawn production boundary", () => {
       expect(hasLiveAgentRunContext(parentRunId)).toBe(false);
       const live = expectDefined(getRpcSource(followup), "admitted worker follow-up");
       expect(subagentRuns.has(followup)).toBe(false);
-      if (overflow) {
+      if (mode !== "live") {
         const { DEDUPE_MAX } = await import("../../../gateway/server-constants.js");
         const current = () => readSession(bound, childKey);
-        expect(current()?.subagentLaunchHistoryPruned).toBe("untracked-turn");
-        expect(current()?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
+        if (overflow) {
+          expect(current()?.subagentLaunchHistoryPruned).toBe("untracked-turn");
+          expect(current()?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
+        } else {
+          expect(current()?.subagentLaunchTurns).toContainEqual(
+            expect.objectContaining({ runId: followup, origin: first.origin }),
+          );
+          expect(task()?.requests).toEqual([]);
+        }
         expect(live.adapter.subagentLaunchOrigin).toEqual(first.origin);
         const params = expectDefined(runEmbeddedAgent.mock.calls[0]?.[0], "pinned child");
         const admitted = await resolvePreparedRunAdmission({
@@ -1465,6 +1624,73 @@ describe("recursive spawn production boundary", () => {
         held.finish();
         await live.input.settlement.promise;
         expect(getRpcSource(followup)).toBeUndefined();
+        if (mode === "wait") {
+          expect(hasLiveAgentRunContext(followup)).toBe(false);
+          expect(subagentRuns.has(followup)).toBe(false);
+          const { join } = await import("node:path");
+          const foreign = {
+            ...parent,
+            storePath: join(
+              boundSpawnFixture.stateDir(),
+              "other",
+              "agents",
+              "main",
+              "agent",
+              "openclaw-agent.sqlite",
+            ),
+          };
+          await upsertSessionEntryCore(foreign, {
+            sessionId: parent.sessionId,
+            updatedAt: Date.now(),
+          });
+          const foreignOrigin = await prepareLaunchTurn({
+            ...foreign,
+            runId: parentRunId,
+            userTurn: true,
+          });
+          expect(expectDefined(foreignOrigin, "foreign task").storeId).not.toBe(
+            first.origin.storeId,
+          );
+          const now = Date.now();
+          using clock = vi.spyOn(Date, "now").mockReturnValue(now + DEDUPE_TTL_MS + 1);
+          await pressure(1, foreign);
+          expect(
+            loadSessionEntry(foreign)?.subagentTaskLaunches?.some(
+              (row) => row.taskId === parentRunId,
+            ),
+          ).toBe(false);
+          await pressure(1);
+          expect(
+            readParent()?.subagentTaskLaunches?.some((row) => row.taskId === "unrelated"),
+          ).toBe(false);
+          expect.soft(task()?.requests).toEqual([]);
+          const resumed = await resumeCommand(bound, child, await cmd.exit(), "first-wake");
+          cmd = await nextCommand(bound, child, resumed, cmd);
+          clock.mockReturnValue(now + 2 * (DEDUPE_TTL_MS + 1));
+          await pressure(2);
+          const predecessor = await cmd.exit();
+          await prepareLaunchTurn({ ...parent, runId: "handoff", userTurn: true });
+          expect.soft(task()?.requests).toEqual([]);
+          const wake = await resumeCommand(bound, child, predecessor, "final-wake");
+          expect(subagentRuns.has(wake.runId)).toBe(false);
+          const launch = await nested("grandchild", wake.runId);
+          expect(launch).toMatchObject({ origin: first.origin });
+          if ("error" in launch) {
+            throw new Error(launch.error);
+          }
+          launch.dispatch();
+          expect(await nested("over", wake.runId)).toEqual({
+            error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+          });
+          expect(task()?.requests).toHaveLength(1);
+          wake.close();
+          await cmd.settle();
+          clock.mockReturnValue(now + 3 * (DEDUPE_TTL_MS + 1));
+          await pressure(3);
+          expect(task()).toBeUndefined();
+          expect(readParent()?.subagentTaskLaunches).toHaveLength(32);
+          return;
+        }
         let source = await resumeCommand(bound, child, await cmd.exit(), "pinned-exec-resume");
         for (const id of ["second-exec-resume", "third-exec-resume"]) {
           expect(subagentRuns.has(source.runId)).toBe(false);

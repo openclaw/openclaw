@@ -1,5 +1,5 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import type { InternalSessionEntry, SubagentLaunchOrigin } from "../../config/sessions/types.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import {
   withSessionSendLaunchRestriction,
   type SessionSendLaunchRestriction,
@@ -14,6 +14,7 @@ import { withFollowupRequest } from "../subagents/completion/session-followup-co
 import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
+import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   getInProcessGatewayToolContext,
@@ -145,7 +146,7 @@ export async function dispatchSessionsSendFollowup(
       options.targetSession?.subagentTaskLaunches?.length)
       ? options.targetSession
       : undefined;
-  let launchOrigin: SubagentLaunchOrigin | undefined;
+  let launch: Pick<SubagentRunRecord, "launchOrigin" | "restrictedLaunchOrigin"> | undefined;
   let restriction: SessionSendLaunchRestriction | undefined;
   if (
     !("ok" in active) &&
@@ -183,7 +184,6 @@ export async function dispatchSessionsSendFollowup(
     if (prepared === undefined && options.ownChild) {
       throw new Error("Child followup requires its original task session.");
     }
-    launchOrigin = prepared?.origin ?? undefined;
     if (prepared !== undefined) {
       params.assertSendCurrent?.();
       const target = { agentId, sessionKey, sessionId: options.targetSession.sessionId };
@@ -201,6 +201,9 @@ export async function dispatchSessionsSendFollowup(
       if (!bound && related) {
         restriction = { runId: params.runId, target, origin: related };
       }
+      launch = prepared.origin
+        ? { launchOrigin: prepared.origin, restrictedLaunchOrigin: restriction?.origin }
+        : { restrictedLaunchOrigin: prepared.restrictedOrigin ?? null };
     }
   }
   const completionTurn = isCronRequester ? undefined : registryTurn;
@@ -287,8 +290,7 @@ export async function dispatchSessionsSendFollowup(
               requesterDisplayKey: options.requesterSessionKey,
               requesterAgentId: options.requesterAgentId,
               requesterTurnRunId: registryTurn,
-              ...(launchOrigin ? { launchOrigin } : {}),
-              ...(restriction ? { restrictedLaunchOrigin: restriction.origin } : {}),
+              ...launch,
               requesterOrigin: replyContext.requesterOrigin,
               task: options.message,
               label: options.targetSession?.label,

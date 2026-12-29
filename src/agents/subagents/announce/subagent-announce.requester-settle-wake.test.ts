@@ -198,6 +198,44 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
     },
   );
 
+  it("keeps restricted requester results separate from other tasks and unbound results", async () => {
+    enableLaunchLimit();
+    const origin = {
+      agentId: "main",
+      sessionKey: "agent:main:root",
+      sessionId: "root",
+      taskId: "first",
+    };
+    const entries = setChildren([
+      makeSettledChild({ runId: "first", restrictedLaunchOrigin: origin }),
+      makeSettledChild({ runId: "funded", launchOrigin: origin }),
+      makeSettledChild({
+        runId: "other",
+        restrictedLaunchOrigin: { ...origin, taskId: "other" },
+      }),
+      makeSettledChild({
+        runId: "untracked-a",
+        restrictedLaunchOrigin: null,
+        requesterTurnRunId: "a",
+      }),
+      makeSettledChild({
+        runId: "untracked-b",
+        restrictedLaunchOrigin: null,
+        requesterTurnRunId: "b",
+      }),
+      makeSettledChild({ runId: "ordinary" }),
+    ]);
+    for (const [index, settledEntry] of entries.entries()) {
+      expect(await wake({ settledEntry })).toBe(true);
+      expect(deliverSpy.mock.calls[index]?.[0]).toMatchObject({
+        settleWakeSourceSessionKeys: [settledEntry.childSessionKey],
+        launchOrigin: settledEntry.launchOrigin,
+        restrictedLaunchOrigin: settledEntry.restrictedLaunchOrigin,
+      });
+    }
+    expect(deliverSpy).toHaveBeenCalledTimes(entries.length);
+  });
+
   it("carries the original launch budget into the requester wake", async () => {
     enableLaunchLimit();
     const launchOrigin = {

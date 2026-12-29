@@ -13,7 +13,11 @@ import {
 } from "../../../routing/session-key.js";
 import { forEachRpcSource } from "../../../sessions/session-controller.rpc-sources.js";
 import type { SessionTarget } from "../../../sessions/session-controller.target.js";
-import { getOwnedExecYieldWait, hasOwnedExecYieldWait } from "../../bash-process-registry.js";
+import {
+  forEachOwnedExecYieldOrigin,
+  getOwnedExecYieldWait,
+  hasOwnedExecYieldWait,
+} from "../../bash-process-registry.js";
 import { resolveTaskLaunchAdmission, type TaskLaunchEffects } from "../../child-admission.js";
 import { hasOutstandingSubagentCompletion } from "../registry/subagent-delivery-state.js";
 import {
@@ -170,6 +174,9 @@ function inheritedBinding(
     run.childSessionIdentity?.sessionId === entry.sessionId
       ? run
       : undefined;
+  if (registered?.restrictedLaunchOrigin !== undefined && !registered.launchOrigin) {
+    return restrictedBinding(registered.restrictedLaunchOrigin ?? undefined);
+  }
   if (entry.subagentLaunchHistoryPruned === "untracked-turn") {
     const restriction =
       registered?.restrictedLaunchOrigin ?? getOwnedExecYieldWait(runId, target)?.restrictedOrigin;
@@ -196,12 +203,13 @@ function activeTaskIds(
       active.add(turn.origin.taskId);
     }
   }
-  forEachRpcSource(({ adapter }) => {
-    const origin = adapter.subagentLaunchOrigin;
+  const retain = (origin?: SubagentLaunchOrigin) => {
     if (origin && belongs(origin)) {
       active.add(origin.taskId);
     }
-  });
+  };
+  forEachRpcSource(({ adapter }) => retain(adapter.subagentLaunchOrigin));
+  forEachOwnedExecYieldOrigin(retain);
   for (const child of subagentRuns.values()) {
     const origin = child.launchOrigin;
     if (

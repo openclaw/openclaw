@@ -1,4 +1,4 @@
-import type { SessionEntry } from "../../../config/sessions/types.js";
+import type { SessionEntry, SubagentLaunchOrigin } from "../../../config/sessions/types.js";
 import type { PreparedSessionRun } from "../../../gateway/in-process-session-run.js";
 import type { AgentRunRequest } from "../../../gateway/server-methods/agent-request-types.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
@@ -53,7 +53,8 @@ export type PreparedAnnounceRequester = {
 };
 
 export type SubagentAnnounceDirectParams = {
-  launchOrigin?: import("../../../config/sessions/types.js").SubagentLaunchOrigin;
+  launchOrigin?: SubagentLaunchOrigin;
+  restrictedLaunchOrigin?: SubagentLaunchOrigin | null;
   preparedRequester?: PreparedAnnounceRequester;
   requesterSessionKey: string;
   requesterAgentId?: string;

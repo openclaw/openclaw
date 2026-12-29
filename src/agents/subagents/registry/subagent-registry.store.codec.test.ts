@@ -33,6 +33,22 @@ it("persists child ownership independently of a redirected transcript", () => {
   expect(rowToSubagentRunRecord(bindSubagentRunRecord(entry))).toMatchObject(expected);
 });
 
+it("retains explicit launch denial and its matching-only identity", () => {
+  const restrictedLaunchOrigin = {
+    agentId: "main",
+    sessionKey: "agent:main:fixture",
+    sessionId: "parent",
+    taskId: "task",
+    storeId: "parent-store",
+  };
+  for (const restriction of [restrictedLaunchOrigin, null]) {
+    const entry = createRun({ restrictedLaunchOrigin: restriction });
+    const restored = rowToSubagentRunRecord(bindSubagentRunRecord(entry));
+    expect(restored).toMatchObject({ restrictedLaunchOrigin: restriction });
+    expect(restored).not.toHaveProperty("launchOrigin");
+  }
+});
+
 it("encodes restart-safe cleanup without changing the live lease or shared reply", () => {
   const completion = completionReply(timestamp);
   const entry = createRun({ cleanupHandled: true, completion });

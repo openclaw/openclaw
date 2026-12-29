@@ -413,13 +413,14 @@ async function sendSubagentAnnounceDirectlyBound(
         throw new SourceOwnerChangedError();
       }
       if (
-        params.launchOrigin &&
+        (params.launchOrigin || params.restrictedLaunchOrigin !== undefined) &&
         requesterRun &&
         cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined
       ) {
         const { bindContinuationTurn } = await import("../spawn/subagent-launch-budget.js");
-        await bindContinuationTurn(params.launchOrigin, {
+        await bindContinuationTurn(params.launchOrigin ?? null, {
           ...requesterRun,
+          restrictedOrigin: params.restrictedLaunchOrigin ?? undefined,
           agentId: requesterAgentId,
           storePath: requester.physicalStorePath ?? requester.storePath,
         });

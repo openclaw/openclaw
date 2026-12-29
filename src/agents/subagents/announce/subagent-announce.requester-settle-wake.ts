@@ -183,8 +183,19 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     return false;
   }
   const trackLaunchTasks = cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined;
-  const sameLaunchTask = (row: SubagentRunRecord) =>
-    !trackLaunchTasks || isDeepStrictEqual(row.launchOrigin, currentSettledEntry.launchOrigin);
+  const sameLaunchTask = (row: SubagentRunRecord) => {
+    if (!trackLaunchTasks) {
+      return true;
+    }
+    if (row.launchOrigin || currentSettledEntry.launchOrigin) {
+      return isDeepStrictEqual(row.launchOrigin, currentSettledEntry.launchOrigin);
+    }
+    return (
+      isDeepStrictEqual(row.restrictedLaunchOrigin, currentSettledEntry.restrictedLaunchOrigin) &&
+      (row.restrictedLaunchOrigin !== null ||
+        row.requesterTurnRunId === currentSettledEntry.requesterTurnRunId)
+    );
+  };
   const frozenBatchRunIds = currentState.batchRunIds;
   const frozen = Boolean(frozenBatchRunIds?.length);
   const currentRearmGeneration = currentState.rearmGeneration;
@@ -674,6 +685,9 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
         const deliver = (requesterCwd?: string) =>
           deliverSubagentAnnouncement({
             launchOrigin: trackLaunchTasks ? currentSettledEntry.launchOrigin : undefined,
+            restrictedLaunchOrigin: trackLaunchTasks
+              ? currentSettledEntry.restrictedLaunchOrigin
+              : undefined,
             requesterSessionKey,
             requesterAgentId,
             ...(requesterCwd ? { requesterCwd } : {}),

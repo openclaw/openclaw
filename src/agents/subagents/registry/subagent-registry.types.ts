@@ -149,7 +149,7 @@ export type SubagentRunRecord = Omit<
   childSessionIdentity?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
   taskCreatedAt?: number;
   launchOrigin?: import("../../../config/sessions/types.js").SubagentLaunchOrigin;
-  restrictedLaunchOrigin?: import("../../../config/sessions/types.js").SubagentLaunchOrigin;
+  restrictedLaunchOrigin?: import("../../../config/sessions/types.js").SubagentLaunchOrigin | null;
   requesterTurnRunId?: string;
   requesterTurnYielded?: true;
   waitForMessage?: true;
