@@ -465,10 +465,11 @@ independent staging writer to finish and record its closure receipt. It returns
 as soon as the writer closes. A timeout or receipt failure leaves the source
 protected. If the receipt arrives later, use the per-ID recovery command below.
 
-After a failed Linux command, or one ended by a signal, the writer first asks
-processes the command left behind to stop, and ends the remaining ones five
-seconds later. The wrapper then preserves artifacts and removes the source as
-usual, instead of retaining it for manual recovery.
+After a failed Linux command, or one ended by a signal, the writer asks processes
+the command left behind to stop, then ends any that remain within a short limit.
+Once the closure receipt is recorded, the wrapper preserves artifacts and cleans
+up the source as after a successful command. Unconfirmed closure still leaves the
+source protected.
 
 When that writer runs a provider with SSH transport to a non-Windows target, the
 wrapper first starts the selected Crabbox binary's SSH transport owner outside
