@@ -159,7 +159,7 @@ describe("whatsapp plugin logout", () => {
         remaining: ["default", "work", "gongzuo"],
       });
       expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
-        `No WhatsApp account ${JSON.stringify(accountId)} is configured, so no saved auth was cleared. Run \`openclaw channels status --channel whatsapp --json\` to list account IDs.`,
+        `No WhatsApp account ${JSON.stringify(accountId)} is configured, so no saved auth was cleared. Run \`openclaw channels list\` to see configured account IDs.`,
       );
     },
   );

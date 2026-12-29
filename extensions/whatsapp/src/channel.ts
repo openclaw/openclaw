@@ -438,7 +438,7 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
             !normalizeOptionalAccountId(accountId)
           ) {
             runtime.error(
-              `No WhatsApp account ${JSON.stringify(accountId)} is configured, so no saved auth was cleared. Run \`${formatCliCommand("openclaw channels status --channel whatsapp --json")}\` to list account IDs.`,
+              `No WhatsApp account ${JSON.stringify(accountId)} is configured, so no saved auth was cleared. Run \`${formatCliCommand("openclaw channels list")}\` to see configured account IDs.`,
             );
             return { cleared: false };
           }
