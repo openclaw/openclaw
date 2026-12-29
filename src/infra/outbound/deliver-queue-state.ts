@@ -249,6 +249,12 @@ export async function rejectQueuedDelivery(
       if (!release) {
         throw error;
       }
+      await cleanupRejectedQueuedDelivery({
+        entry: pending,
+        cfg: params.cfg,
+        warn: (message) => log.warn(message),
+        assertCurrent: () => owner.signal?.throwIfAborted(),
+      });
       await release();
       return true;
     }

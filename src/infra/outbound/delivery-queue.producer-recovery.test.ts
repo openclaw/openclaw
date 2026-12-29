@@ -13,8 +13,10 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { updateDeliveryQueueEntryInDatabase } from "../delivery-queue-sqlite.kernel.js";
 import { resolveDeliveryQueueStateEnv } from "../delivery-queue-state-context.js";
+import { createQueuedDeliveryOwner, rejectQueuedDelivery } from "./deliver-queue-state.js";
 import { PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import * as settlement from "./delivery-completion.js";
+import * as queueAck from "./delivery-queue-ack.js";
 import * as mediaSpool from "./delivery-queue-media-spool.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "./delivery-queue-media-staging.js";
 import { renewDeliveryPlatformSendLease } from "./delivery-queue-platform-lease.js";
@@ -183,6 +185,72 @@ describe("exhausted delivery producer recovery", () => {
     return completion;
   }
   const loadSession = () => sessions.loadSessionEntry(sessionScope());
+
+  it.each([false, true])(
+    "cleans rejected artifacts only after fallback retirement (retirement fails: %s)",
+    async (retirementFails) => {
+      const id = "rejection-retirement";
+      const artifact = path.join(tmpDir(), "provider-plan");
+      await fs.writeFile(artifact, "saved provider state");
+      const media = await createQueueMedia(tmpDir(), "000000000099", "spooled media");
+      await enqueue(id, {
+        requiresProducerClaim: true,
+        completionRetention: "permanent",
+        payloads: [{ text: "pre-dispatch refusal", mediaUrl: media }],
+      });
+      const claimId = await queue.claimDeliveryPlatformSendAttempt(id, tmpDir());
+      assert(claimId);
+      await queue.reserveDeliveryAttempt(id, 1, tmpDir(), claimId);
+      const owner = createQueuedDeliveryOwner({
+        queueId: id,
+        stateDir: tmpDir(),
+        expectedPlatformSendAttemptId: claimId,
+      });
+      const afterUnknownSendTerminal = vi.fn();
+      const afterCommit = vi.fn();
+      const afterRejectedDelivery = vi.fn(async (ctx: { queueId: string }) => {
+        expect(ctx.queueId).toBe(id);
+        expect(queueStatus(id)).toBe("failed");
+        expect(await queue.loadPendingDelivery(id, tmpDir())).toBeNull();
+        await expect(fs.readFile(media, "utf8")).resolves.toBe("spooled media");
+        await fs.unlink(artifact);
+      });
+      resolveAdapter.mockReturnValue({
+        durableFinal: { afterRejectedDelivery, afterUnknownSendTerminal },
+        send: { lifecycle: { afterCommit } },
+      });
+      vi.spyOn(queue, "stageDeliveryFailureSettlement").mockRejectedValueOnce(
+        new Error("stage write failed"),
+      );
+      if (retirementFails) {
+        vi.spyOn(queueAck, "retireUnsentDelivery").mockRejectedValueOnce(
+          new Error("retirement write failed"),
+        );
+      }
+      const result = await rejectQueuedDelivery(
+        owner,
+        new PlatformMessageNotDispatchedError("provider refused before dispatch", {
+          cause: undefined,
+          retryable: false,
+        }),
+        { cfg: {} },
+        [],
+      );
+      expect(result).toBe(!retirementFails);
+      expect(afterUnknownSendTerminal).not.toHaveBeenCalled();
+      expect(afterCommit).not.toHaveBeenCalled();
+      if (retirementFails) {
+        expect(afterRejectedDelivery).not.toHaveBeenCalled();
+        expect(queueStatus(id)).toBe("pending");
+        await expect(fs.readFile(artifact, "utf8")).resolves.toBe("saved provider state");
+        await expect(fs.readFile(media, "utf8")).resolves.toBe("spooled media");
+      } else {
+        expect(afterRejectedDelivery).toHaveBeenCalledOnce();
+        await expect(fs.stat(artifact)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(fs.stat(media)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    },
+  );
 
   it("settles a producer-claimed entry whose durable completion has gone stale", async () => {
     const id = "stale-producer-claimed";
