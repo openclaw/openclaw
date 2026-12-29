@@ -213,7 +213,7 @@ function pinExecToolArgs(
     );
   }
   const nodeArgs = Object.fromEntries(
-    Object.entries(rest).filter(([name]) => NODE_EXEC_PARAMETER_NAMES.has(name)),
+    Object.entries(rest).filter(([name]) => NODE_EXEC_PARAMETER_NAMES.has(name) || name === "cwd"),
   );
   const node = pinnedNode ?? (typeof requestedNode === "string" ? requestedNode.trim() : "");
   return {

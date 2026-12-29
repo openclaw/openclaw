@@ -93,6 +93,24 @@ export function assertDurableExecAvailable(
   }
 }
 
+// Only preparation accepts an unambiguous folder alias. Direct calls and hook
+// rewrites still pass through the strict canonical-parameter check.
+function convertExecParameterNames(args: unknown): unknown {
+  if (!isRecord(args) || !Object.hasOwn(args, "cwd")) {
+    return args;
+  }
+  const { cwd, ...converted } = args;
+  if (
+    typeof cwd !== "string" ||
+    !cwd.trim() ||
+    cwd.includes("\0") ||
+    (Object.hasOwn(converted, "workdir") && converted.workdir !== cwd)
+  ) {
+    return args;
+  }
+  return { ...converted, workdir: cwd };
+}
+
 export function assertSupportedExecParams(args: unknown): void {
   if (!isRecord(args)) {
     return;
@@ -338,8 +356,9 @@ export function createExecRequestPreparation(params: {
     args: unknown,
     context: { hookContext?: unknown },
   ): Promise<ExecToolArgs> => {
-    assertSupportedExecParams(args);
-    const execParams = await prepareParamsWithResolvedExecWorkdir(args);
+    const converted = convertExecParameterNames(args);
+    assertSupportedExecParams(converted);
+    const execParams = await prepareParamsWithResolvedExecWorkdir(converted);
     if (!isExecToolArgsObject(execParams)) {
       return execParams;
     }
