@@ -96,8 +96,8 @@ function mergeRequiredDenyTools(
   const changes: string[] = [];
   const warnings: string[] = [];
   for (const finding of findings) {
-    const tool = missingRequiredTool(finding);
-    if (tool === undefined || finding.ocPath === undefined) {
+    const tool = finding.details?.tool;
+    if (typeof tool !== "string" || tool === "" || finding.ocPath === undefined) {
       continue;
     }
     if (
@@ -305,10 +305,6 @@ function configPathLabel(ocPath: string): string {
     }
   }
   return label;
-}
-
-function missingRequiredTool(finding: HealthFinding): string | undefined {
-  return finding.message.match(/required tool '([^']+)'/)?.[1]?.trim();
 }
 
 function setValueAtOcPath(cfg: ConfigRecord, ocPath: string, value: unknown): boolean {

@@ -351,6 +351,7 @@ async function evaluatePolicyUncached(ctx: HealthCheckContext): Promise<PolicyEv
           .map((entry) =>
             policyEvidenceFinding(entry, {
               checkId: CHECK_IDS.policyAgentsToolNotDenied,
+              details: { tool: entry.tool },
               message: `${workspaceLabel(entry)} does not deny required tool '${entry.tool ?? ""}'.`,
               requirement: `oc://${policyFile.ocDocName}/${target.requirementBase}/denyTools`,
               fixHint:

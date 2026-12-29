@@ -8,6 +8,7 @@ export function policyEvidenceFinding(
     readonly message: string;
     readonly requirement: string;
     readonly fixHint: string;
+    readonly details?: HealthFinding["details"];
   },
   location: { readonly path: string; readonly line?: number } = { path: "openclaw config" },
 ): HealthFinding {
@@ -21,6 +22,7 @@ export function policyEvidenceFinding(
     target: entry.source,
     requirement: params.requirement,
     fixHint: params.fixHint,
+    ...(params.details === undefined ? {} : { details: params.details }),
   };
 }
 

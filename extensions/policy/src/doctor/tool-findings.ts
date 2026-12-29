@@ -152,6 +152,7 @@ export function toolPostureFindings(
           findings.push(
             policyEvidenceFinding(entry, {
               checkId: CHECK_IDS.policyToolsRequiredDenyMissing,
+              details: { tool },
               message: `${toolPostureLabel(entry)} does not deny required tool '${tool}'.`,
               requirement: `oc://${policyDocName}/${target.requirementBase}/denyTools`,
               fixHint:

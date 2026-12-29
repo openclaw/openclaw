@@ -1443,4 +1443,48 @@ describe("registerPolicyDoctorChecks", () => {
     expect(result.config.tools?.deny).toEqual(["read", "exec", "write"]);
     expect(cfg.tools?.deny).toEqual(["read"]);
   });
+  it.each([
+    {
+      checkId: "policy/tools-required-deny-missing",
+      policy: { tools: { denyTools: ["exec", "write"] } },
+      expected: [
+        "Added exec to tools.deny for policy conformance.",
+        "Added write to tools.deny for policy conformance.",
+      ],
+    },
+    {
+      checkId: "policy/agents-tool-not-denied",
+      policy: { agents: { workspace: { denyTools: ["exec"] } } },
+      expected: ["Added exec to tools.deny for policy conformance."],
+    },
+    {
+      checkId: "policy/gateway-node-command-denied",
+      policy: { gateway: { nodes: { denyCommands: ["system.run"] } } },
+      expected: [
+        "Review required: add system.run to gateway.nodes.commands.deny for policy conformance.",
+      ],
+    },
+  ])(
+    "repairs $checkId from detected subjects, not diagnostic wording",
+    async ({ checkId, policy, expected }) => {
+      const cfg = cfgWithWorkspaceRepairs({ tools: { deny: ["read"] } });
+      const configPath = await writePolicyFixture(policy);
+      const context = { ...repairCtx(configPath, cfg), dryRun: true };
+      registerPolicyDoctorChecks();
+      const check = listHealthChecks().find((entry) => entry.id === checkId)!;
+      const findings = await check.detect(context);
+      expect(findings.length).toBeGreaterThan(0);
+      const result = await check.repair!(
+        context,
+        findings.map((finding) =>
+          Object.assign({}, finding, {
+            message:
+              "Diagnostic wording changed; required tool 'wrong-tool'; Gateway node command 'wrong-command'.",
+          }),
+        ),
+      );
+      expect(result.changes).toEqual(expected);
+      expect(cfg.tools?.deny).toEqual(["read"]);
+    },
+  );
 });
