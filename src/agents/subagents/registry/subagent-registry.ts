@@ -456,6 +456,8 @@ const subagentSweeper = createSubagentRegistrySweeper({
 
 const subagentListener = createSubagentRegistryListener({
   runs: subagentRuns,
+  newerGenerationOwnsSession: (entry) =>
+    subagentLifecycleController.newerGenerationOwnsSession(entry),
   pendingLifecycle,
   resumeRequesterSettleWake,
   adoptPausedSubagentRunIntoSuccessor: (entry) =>
