@@ -711,11 +711,13 @@ describe("formatAssistantErrorText", () => {
     const seen: string[] = [];
     const result = classifyFailoverSignalCore(signal, ({ errorMessage }) => {
       seen.push(errorMessage);
-      return { reason: "rate_limit", retryDelaysMs: [75_000] };
+      return errorMessage.includes(quoted)
+        ? { reason: "rate_limit", retryDelaysMs: [75_000] }
+        : null;
     });
-    expect(seen).toEqual([projected.errorMessage]);
+    expect(seen[0]).toBe(projected.errorMessage);
     expect(seen[0]).toContain(quoted);
-    expect(seen[0]).not.toContain(credential);
+    expect(seen.every((message) => !message.includes(credential))).toBe(true);
     expect(signal.retryAfterMs).toBe(2000);
     expect(result).toEqual({ kind: "reason", reason: "rate_limit" });
     const genuine = "Provider-defined quota response.";
@@ -731,6 +733,45 @@ describe("formatAssistantErrorText", () => {
         ),
       ).toEqual({ kind: "reason", reason: "rate_limit", retryDelaysMs: [15_000] });
     }
+  });
+
+  it("checks an independent provider detail after a quoted retry match", () => {
+    const echo = 'Invalid value for mode: "too many requests"';
+    const genuine = "Too many requests from the service.";
+    const seen: string[] = [];
+    const result = classifyFailoverSignalCore(
+      { status: 429, message: "Provider failure.", details: [echo, genuine] },
+      ({ errorMessage }) => {
+        seen.push(errorMessage);
+        if (errorMessage === echo) {
+          return { reason: "rate_limit", retryDelaysMs: [75_000] };
+        }
+        return errorMessage === genuine ? { reason: "rate_limit", retryDelaysMs: [15_000] } : null;
+      },
+    );
+    expect(seen).toEqual(["Provider failure.", echo, genuine]);
+    expect(result).toEqual({ kind: "reason", reason: "rate_limit", retryDelaysMs: [15_000] });
+  });
+
+  it("checks an echoed retry match at the response-code dispatch", () => {
+    const message =
+      "400 " +
+      JSON.stringify({
+        error: { code: "invalid_value", message: 'Invalid value for mode: "too many requests"' },
+      });
+    const seen: string[] = [];
+    const result = classifyFailoverSignalCore(
+      { status: 400, provider: "fixture-provider", message },
+      ({ errorMessage, responseErrorCode }) => {
+        if (responseErrorCode === "invalid_value") {
+          seen.push(errorMessage);
+          return { reason: "rate_limit", retryDelaysMs: [75_000] };
+        }
+        return null;
+      },
+    );
+    expect(seen).toEqual([message]);
+    expect(result).toMatchObject({ reason: "format" });
   });
 
   it("matches a clipped preview to the selected proxy detail under a generic headline", () => {

@@ -532,44 +532,56 @@ export function classifyFailoverSignalCore(
     code: signal.code,
     errorType: signal.errorType,
   };
+  let corroboratedHookReason: FailoverReason | null = null;
+  const classifyHookCandidate = (
+    candidate: Parameters<ProviderErrorClassifier>[0],
+    filtered: boolean,
+  ): ProviderFailoverReason | null => {
+    const result = classifyProviderError?.(candidate) ?? null;
+    if (!result || !filtered) {
+      return result;
+    }
+    const reason = typeof result === "string" ? result : result.reason;
+    if (
+      reason !== "rate_limit" &&
+      reason !== "context_overflow" &&
+      !isTemporaryProviderFailure(reason)
+    ) {
+      return result;
+    }
+    // A match from rejected input cannot supply a retry schedule or stop the
+    // search for an independent diagnostic. Keep a corroborated reason alone.
+    if (
+      failoverReasonFromClassification(messageOrDetailClassification) === reason ||
+      hasIndependentTransientMessage(signal.message, reason, signal.provider) ||
+      signal.details?.some((detail) =>
+        hasIndependentTransientMessage(detail, reason, signal.provider),
+      )
+    ) {
+      corroboratedHookReason ??= reason;
+    }
+    return null;
+  };
+  const filteredMessage = input.message !== signal.message;
   let providerPluginReason =
     responseErrorCode === undefined
       ? null
-      : (classifyProviderError?.({ ...context, responseErrorCode }) ?? null);
-  let filteredHookInput = false;
+      : classifyHookCandidate({ ...context, responseErrorCode }, filteredMessage);
   if (!providerPluginReason && shouldConsultProviderPlugin) {
-    providerPluginReason = classifyProviderError?.(context) ?? null;
-    filteredHookInput = input.message !== signal.message;
+    providerPluginReason = classifyHookCandidate(context, filteredMessage);
     if (!providerPluginReason) {
       for (const detail of input.details ?? []) {
-        providerPluginReason =
-          classifyProviderError?.({ ...context, errorMessage: detail }) ?? null;
+        providerPluginReason = classifyHookCandidate(
+          { ...context, errorMessage: detail },
+          !signal.details?.includes(detail),
+        );
         if (providerPluginReason) {
-          filteredHookInput = !signal.details?.includes(detail);
           break;
         }
       }
     }
   }
-  if (filteredHookInput && providerPluginReason) {
-    const reason =
-      typeof providerPluginReason === "string" ? providerPluginReason : providerPluginReason.reason;
-    if (
-      reason === "rate_limit" ||
-      reason === "context_overflow" ||
-      isTemporaryProviderFailure(reason)
-    ) {
-      // Hooks retain the original diagnostic. Corroborate recovery with
-      // filtered evidence, and take pacing from the selected retry signal.
-      const corroborated =
-        failoverReasonFromClassification(messageOrDetailClassification) === reason ||
-        hasIndependentTransientMessage(signal.message, reason, signal.provider) ||
-        signal.details?.some((detail) =>
-          hasIndependentTransientMessage(detail, reason, signal.provider),
-        );
-      providerPluginReason = corroborated ? reason : null;
-    }
-  }
+  providerPluginReason ??= corroboratedHookReason;
   if (
     isRefusedProviderRoute(
       typeof providerPluginReason === "object" && providerPluginReason
