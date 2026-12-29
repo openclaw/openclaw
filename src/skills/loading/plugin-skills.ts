@@ -212,6 +212,21 @@ function isPluginSkillPathInside(rootDir: string, candidate: string): boolean {
   );
 }
 
+function isMissingPluginSkillPathInside(rootDir: string, candidate: string): boolean {
+  if (!isPathInside(rootDir, candidate)) {
+    return false;
+  }
+  let ancestor = path.dirname(candidate);
+  while (!pluginCacheExistsSync(ancestor)) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) {
+      return false;
+    }
+    ancestor = parent;
+  }
+  return isPluginSkillPathInside(rootDir, ancestor);
+}
+
 function* resolveDeclaredPluginSkillRoots(
   record: Pick<PluginSkillContribution, "id" | "origin" | "rootDir">,
   roots: readonly string[],
@@ -226,8 +241,8 @@ function* resolveDeclaredPluginSkillRoots(
     const candidate = path.resolve(record.rootDir, trimmed);
     if (!pluginCacheExistsSync(candidate)) {
       log.warn(`plugin skill path not found (${record.id}): ${candidate}`);
-      if (isPathInside(record.rootDir, candidate)) {
-        watchedRoots?.add(candidate);
+      if (watchedRoots && isMissingPluginSkillPathInside(record.rootDir, candidate)) {
+        watchedRoots.add(candidate);
       }
       continue;
     }

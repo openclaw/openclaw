@@ -881,9 +881,21 @@ it("discovers new agent-plugin children before the safety rescan", async () => {
 it.each(["agent", "claude"] as const)(
   "rediscovers a restored skills folder in a linked %s bundle before the safety rescan",
   async (bundleFormat) => {
-    const watches = vi
-      .spyOn(directoryWatch, "watchDirectory")
-      .mockReturnValue({ close() {}, on() {} });
+    const open = new Map<string, (event: string, filename?: string) => void>();
+    vi.spyOn(directoryWatch, "watchDirectory").mockImplementation((dir, listener) => {
+      const missing = fs.access(dir).then(
+        () => false,
+        () => true,
+      );
+      return {
+        close: () => open.delete(dir),
+        on(_event, onError) {
+          void missing.then((unavailable) =>
+            unavailable ? onError(new Error(`ENOENT: ${dir}`), true) : open.set(dir, listener),
+          );
+        },
+      };
+    });
     const pluginRoot = temporary.make("external-plugin-");
     const skillRoot = path.join(pluginRoot, "skills");
     const parked = path.join(temporary.make("parked-skills-"), "skills");
@@ -914,7 +926,7 @@ it.each(["agent", "claude"] as const)(
       );
     const moveSkillRoot = async (from: string, to: string) => {
       await fs.rename(from, to);
-      for (const [dir, notify] of watches.mock.calls.slice()) {
+      for (const [dir, notify] of open) {
         if (dir === skillRoot || skillRoot.startsWith(dir + path.sep)) {
           notify("rename", path.relative(dir, skillRoot));
         }
@@ -924,6 +936,7 @@ it.each(["agent", "claude"] as const)(
     expect(await names()).toContain("first");
     await moveSkillRoot(skillRoot, parked);
     expect(await names()).not.toContain("first");
+    expect([...open.keys()]).toContain(pluginRoot);
     await moveSkillRoot(parked, skillRoot);
     expect(await names()).toContain("first");
   },
