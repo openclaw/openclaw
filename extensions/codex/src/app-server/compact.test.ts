@@ -908,10 +908,9 @@ describe("maybeCompactCodexAppServerSession", () => {
       const outcome = await retirementOutcome.promise;
       expect(bindingStore.read(current)).toEqual(binding);
       expect(outcome).toBe("retained");
-      expect(nextMutation).not.toHaveBeenCalled();
+      await expect(pending).resolves.toMatchObject({ ok: false, compacted: false });
     } finally {
       closeGate.resolve();
-      emitTurn(fake, "compact-turn-retired", "interrupted", binding.threadId);
       await pending;
       await queued;
       errorSpy.mockRestore();
