@@ -41,6 +41,7 @@ function outstanding(window: ConversationWindow) {
 export class ConversationScribeWork {
   private readonly created = new Map<string, number>();
   private readonly listed = new Map<string, number | undefined>();
+  private readonly carryover = new Set<string>();
   private readonly windows = new Map<string, ConversationWindow>();
   private published = 0;
   private learned = 0;
@@ -71,6 +72,7 @@ export class ConversationScribeWork {
     readonly batch: number,
     private readonly activeOnly: boolean,
     private readonly eligible: (row: Record<string, unknown>) => boolean,
+    private readonly isCarryover?: (row: Record<string, unknown>) => boolean,
   ) {}
 
   static fromPrompt(
@@ -78,6 +80,7 @@ export class ConversationScribeWork {
     prompt: string,
     timezone?: string,
     now = Date.now(),
+    startedAtMs?: number,
   ): ConversationScribeWork | undefined {
     if (!prompt.includes("knowledge_plan_conversations")) {
       return undefined;
@@ -101,7 +104,25 @@ export class ConversationScribeWork {
       : undefined;
     const today = day?.format(now);
     const scheduled = /^Scheduled run of the Knowledge scribe /m.test(prompt);
-    const earliestDay = today ? (scheduled ? previousIsoDate(today) : today) : undefined;
+    const yesterday = today ? previousIsoDate(today) : undefined;
+    const startedDay =
+      day && typeof startedAtMs === "number" && Number.isFinite(startedAtMs)
+        ? day.format(startedAtMs)
+        : undefined;
+    const floorDay = startedDay && today && startedDay <= today ? startedDay : undefined;
+    const earliestDay = today
+      ? scheduled
+        ? floorDay && floorDay > yesterday!
+          ? floorDay
+          : yesterday!
+        : today
+      : undefined;
+    const carryoverAllowed =
+      scheduled &&
+      day !== undefined &&
+      today !== undefined &&
+      earliestDay !== undefined &&
+      earliestDay < today;
     return new ConversationScribeWork(
       sessionKey,
       Number(/^- Each run: learn up to (\d+) pending conversations\.$/m.exec(prompt)?.[1] ?? 0),
@@ -116,10 +137,18 @@ export class ConversationScribeWork {
         if (typeof row.updatedAt !== "number" || !Number.isFinite(row.updatedAt)) {
           return false;
         }
-        return earliest !== undefined
-          ? row.updatedAt >= earliest
-          : earliestDay !== undefined && day!.format(row.updatedAt) >= earliestDay;
+        if (earliest !== undefined) {
+          return row.updatedAt >= earliest;
+        }
+        const rowDay = day!.format(row.updatedAt);
+        return scheduled ? earliestDay !== undefined && rowDay >= earliestDay : rowDay === today;
       },
+      carryoverAllowed
+        ? (row) =>
+            typeof row.updatedAt === "number" &&
+            Number.isFinite(row.updatedAt) &&
+            day.format(row.updatedAt) < today
+        : undefined,
     );
   }
 
@@ -190,6 +219,11 @@ export class ConversationScribeWork {
           if (inventoryPage) {
             this.seen.set(row.key, true);
           }
+          if (this.isCarryover?.(row)) {
+            this.carryover.add(row.key);
+          } else {
+            this.carryover.delete(row.key);
+          }
           this.listed.set(row.key, activity);
         }
       }
@@ -206,6 +240,7 @@ export class ConversationScribeWork {
           if (!this.seen.get(key)) {
             this.invalidatePlan();
             this.listed.delete(key);
+            this.carryover.delete(key);
             this.created.delete(key);
           }
         }
@@ -526,6 +561,22 @@ export class ConversationScribeWork {
     };
   }
 
+  carryoverSources(): { sessionKey: string; updatedAt: number }[] {
+    const sources: { sessionKey: string; updatedAt: number }[] = [];
+    for (const sessionKey of this.carryover) {
+      const updatedAt = this.listed.get(sessionKey);
+      if (!validActivity(updatedAt)) {
+        continue;
+      }
+      const window = this.windows.get(sessionKey);
+      if (window && window.updatedAt === updatedAt) {
+        continue;
+      }
+      sources.push({ sessionKey, updatedAt });
+    }
+    return sources;
+  }
+
   isListedAt(key: string, updatedAt: number): boolean {
     return (
       this.listed.has(key) &&
@@ -749,6 +800,7 @@ export function createConversationScribeToolBindings(
       work.observe("sessions_list", { details }, false);
       return true;
     },
+    knowledge_conversation_carryover: () => getWork()?.carryoverSources() ?? [],
     knowledge_plan_conversations: (key: string, updatedAt: number) =>
       getWork()?.isListedAt(key, updatedAt) ?? true,
     knowledge_finish_conversation: (key: string, through: number) =>

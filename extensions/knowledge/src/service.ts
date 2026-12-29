@@ -420,10 +420,31 @@ export function createKnowledgeService(
           });
         }
         const listed = context.tool.toolBindings?.knowledge_plan_conversations;
-        const sources =
+        const submitted =
           typeof listed === "function"
             ? input.sources.filter((row) => listed(row.sessionKey, row.updatedAt) === true)
             : input.sources;
+        const carryover = context.tool.toolBindings?.knowledge_conversation_carryover;
+        const rawCarryover: unknown = typeof carryover === "function" ? carryover() : undefined;
+        const seen = new Set(submitted.map((row) => row.sessionKey));
+        const extra: { sessionKey: string; updatedAt: number }[] = [];
+        if (Array.isArray(rawCarryover)) {
+          for (const row of rawCarryover) {
+            if (
+              typeof row === "object" &&
+              row !== null &&
+              "sessionKey" in row &&
+              "updatedAt" in row &&
+              typeof row.sessionKey === "string" &&
+              typeof row.updatedAt === "number" &&
+              !seen.has(row.sessionKey)
+            ) {
+              seen.add(row.sessionKey);
+              extra.push({ sessionKey: row.sessionKey, updatedAt: row.updatedAt });
+            }
+          }
+        }
+        const sources = extra.length ? [...submitted, ...extra] : submitted;
         return call("planConversations")({ sources }, context);
       },
       finish_conversation: async (input, context) => {

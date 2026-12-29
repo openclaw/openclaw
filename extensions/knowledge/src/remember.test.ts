@@ -936,3 +936,44 @@ it("records truncation metadata in conversation checkpoints while marking the so
     covered: [{ sessionKey, updatedAt: refreshedAt, through, requestId: saved.requestId }],
   });
 });
+
+it("merges host carryover sources into non-batch plan_conversations for unfinished yesterday chats", async () => {
+  const f = await fixture();
+  const coveredKey = "agent:main:yesterday-done";
+  const unfinishedKey = "agent:main:yesterday-open";
+  const todayKey = "agent:main:today-open";
+  const yesterdayCoveredAt = Date.parse("2026-12-28T23:40:00-05:00");
+  const yesterdayOpenAt = Date.parse("2026-12-28T23:50:00-05:00");
+  const todayOpenAt = Date.parse("2026-12-29T00:01:00-05:00");
+
+  f.owner.tool.toolBindings = {
+    knowledge_finish_conversation: () => yesterdayCoveredAt,
+  };
+  const saved = await f.service.finish_conversation(
+    { sessionKey: coveredKey, through: yesterdayCoveredAt - 1000, lessons: [] },
+    f.owner,
+  );
+
+  f.owner.tool.toolBindings = {
+    knowledge_plan_conversations: () => true,
+    knowledge_conversation_carryover: () => [
+      { sessionKey: coveredKey, updatedAt: yesterdayCoveredAt },
+      { sessionKey: unfinishedKey, updatedAt: yesterdayOpenAt },
+    ],
+  };
+  const plan = await f.service.plan_conversations(
+    { sources: [{ sessionKey: todayKey, updatedAt: todayOpenAt }] },
+    f.owner,
+  );
+  expect(plan).toEqual({
+    pending: [todayKey, unfinishedKey],
+    covered: [
+      {
+        sessionKey: coveredKey,
+        updatedAt: yesterdayCoveredAt,
+        through: yesterdayCoveredAt - 1000,
+        requestId: saved.requestId,
+      },
+    ],
+  });
+});
