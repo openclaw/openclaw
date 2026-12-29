@@ -420,10 +420,7 @@ export async function captureSessionEventTargetForHost(
       );
     assertCaptureCurrent();
     const inheritCallerRequester =
-      callerAgentMatches &&
-      !interaction &&
-      !options.scheduledRequester &&
-      !options.scheduledGuest;
+      callerAgentMatches && !interaction && !options.scheduledRequester && !options.scheduledGuest;
     const requesterAuthority =
       inheritCallerRequester && !operatorAuthority && !options.operatorSource
         ? resolveGatewayToolOperatorSelection().operatorAuthority

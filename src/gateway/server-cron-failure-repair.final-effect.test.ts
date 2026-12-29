@@ -9,8 +9,8 @@ import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/ru
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
-import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
 import { createGatewayCronFailureRepair } from "./server-cron-notifications.js";
