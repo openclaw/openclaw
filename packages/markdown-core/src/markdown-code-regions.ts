@@ -12,14 +12,16 @@ export function findMarkdownCodeRegions(
   text: string,
   options?: {
     includeFenceBounds?: boolean;
+    includeHtmlFlow?: boolean;
     ignoreInlineCode?: (start: number, end: number) => boolean;
   },
 ): MarkdownCodeRegion[] {
   if (!/[`\t]|~~~| {4}/u.test(text)) {
     return [];
   }
+  const disabled = options?.includeHtmlFlow ? ["htmlText"] : ["htmlFlow", "htmlText"];
   const parser = parse({
-    extensions: [{ disable: { null: ["htmlFlow", "htmlText"] } }, gfmTable()],
+    extensions: [{ disable: { null: disabled } }, gfmTable()],
   });
   const ignoreInlineCode = options?.ignoreInlineCode;
   if (ignoreInlineCode) {

@@ -1,3 +1,4 @@
+import MarkdownIt from "markdown-it";
 import { expect, it, vi } from "vitest";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { buildChatMarkdown, exportChatMarkdown } from "./export.ts";
@@ -147,4 +148,77 @@ it("preserves imported content and attribution", () => {
 
   expect(transcript([message])).toBe(`${header}## Imported assistant\n\n${body}\n`);
   expect(message).toEqual(original);
+});
+
+it("closes unclosed fenced code blocks at turn boundaries without swallowing later headings", () => {
+  const md = new MarkdownIt({ html: true });
+  const cases = [
+    {
+      input: "Intro\n```ts\nconst answer = 42;",
+      expected: "Intro\n```ts\nconst answer = 42;\n```",
+    },
+    { input: "````md\n```js\nconst inner = 1;", expected: "````md\n```js\nconst inner = 1;\n````" },
+    { input: "~~~\nline\n", expected: "~~~\nline\n~~~" },
+    { input: "~~~~md\n~~~\n# inside\n", expected: "~~~~md\n~~~\n# inside\n~~~~" },
+    { input: "  ```py\nx = 1", expected: "  ```py\nx = 1\n  ```" },
+    { input: "```ts\rconst cr = 1;\r", expected: "```ts\rconst cr = 1;\r```" },
+    {
+      input: "```js\nconst ok = true;\n```\nAfter code.",
+      expected: "```js\nconst ok = true;\n```\nAfter code.",
+    },
+    {
+      input: "~~~js\nconst ok = true;\n~~~\nAfter tilde.",
+      expected: "~~~js\nconst ok = true;\n~~~\nAfter tilde.",
+    },
+    {
+      input: "1. item\n\n   ```js\n   x = 1\n\nNot indented",
+      expected: "1. item\n\n   ```js\n   x = 1\n\nNot indented",
+    },
+    { input: "> ```js\n> quoted", expected: "> ```js\n> quoted" },
+    { input: "```foo`bar\nplain", expected: "```foo`bar\nplain" },
+    { input: "<!--\n```js\n-->\nVisible text.", expected: "<!--\n```js\n-->\nVisible text." },
+    {
+      input: "<!-- comment -->\n```js\nconst afterComment = 1;",
+      expected: "<!-- comment -->\n```js\nconst afterComment = 1;\n```",
+    },
+  ];
+
+  for (const { input, expected } of cases) {
+    const markdown = transcript([
+      msg("assistant", input),
+      msg("user", "Next turn", { senderLabel: "Kai" }),
+    ]);
+    expect(markdown).toBe(`${header}## OpenClaw\n\n${expected}\n\n## Kai\n\nNext turn\n`);
+    const headings = md
+      .parse(markdown ?? "", {})
+      .filter((token) => token.type === "heading_open" && token.tag === "h2" && token.level === 0);
+    expect(headings).toHaveLength(2);
+  }
+
+  const withSummary = transcript([
+    {
+      role: "assistant",
+      content: [
+        { type: "text", text: "```ts\nconst cut = 1;" },
+        {
+          type: "toolResult",
+          details: {
+            pluginView: {
+              type: "plugin_view",
+              pluginId: "incidents",
+              viewId: "incident",
+              version: 7,
+              payload: {},
+              summary: "Incident summary.",
+              toolCallId: "call",
+              toolName: "show_incident",
+            },
+          },
+        },
+      ],
+    },
+  ]);
+  expect(withSummary).toBe(
+    `${header}## OpenClaw\n\n\`\`\`ts\nconst cut = 1;\n\`\`\`\n\nIncident summary.\n`,
+  );
 });

@@ -1,5 +1,6 @@
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { findMarkdownCodeRegions } from "../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { t } from "../../i18n/index.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import {
@@ -35,6 +36,36 @@ export function exportChatMarkdown(messages: unknown[], assistantName: string): 
   return "downloaded";
 }
 
+function closeOpenFence(value: string): string {
+  const last = findMarkdownCodeRegions(value, {
+    includeFenceBounds: true,
+    includeHtmlFlow: true,
+  }).at(-1);
+  if (
+    !last?.block ||
+    !last.fence ||
+    last.fence.closeStart !== undefined ||
+    last.end !== value.length
+  ) {
+    return value;
+  }
+  const lineStart =
+    last.start === 0
+      ? 0
+      : Math.max(value.lastIndexOf("\n", last.start - 1), value.lastIndexOf("\r", last.start - 1)) +
+        1;
+  const indent = value.slice(lineStart, last.start);
+  if (!/^ {0,3}$/u.test(indent)) {
+    return value;
+  }
+  const marker = /^(`{3,}|~{3,})/u.exec(value.slice(last.start, last.fence.openEnd))?.[1];
+  if (!marker) {
+    return value;
+  }
+  const separator = value.endsWith("\n") || value.endsWith("\r") ? "" : "\n";
+  return `${value}${separator}${indent}${marker}`;
+}
+
 export function buildChatMarkdown(messages: unknown[], assistantName: string): string | null {
   const history = visibleChatHistoryMessages(messages.map(removePrivateChatDisplay));
   const lines: string[] = [];
@@ -44,18 +75,19 @@ export function buildChatMarkdown(messages: unknown[], assistantName: string): s
     if (!role) {
       continue;
     }
-    const text = extractTextCached(msg) ?? "";
+    const rawText = extractTextCached(msg) ?? "";
     const views = pluginInlineViewItems(
       { kind: "message", key: "export:" + index, message: msg },
       seen,
     );
     const summaries = views
       .map((view) => extractTextCached(view.message) ?? "")
-      .filter((summary) => summary !== text.trim());
-    const content = summaries.length ? [text, ...summaries].filter(Boolean).join("\n\n") : text;
-    if (!content.trim()) {
+      .filter((summary) => summary !== rawText.trim());
+    const parts = summaries.length ? [rawText, ...summaries].filter(Boolean) : [rawText];
+    if (!parts.some((part) => part.trim())) {
       continue;
     }
+    const content = parts.map(closeOpenFence).join("\n\n");
     const speaker =
       role === "user"
         ? (resolveMessageSenderLabel(msg) ?? t("chat.messages.unattributedSender"))
