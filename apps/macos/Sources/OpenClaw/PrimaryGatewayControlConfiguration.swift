@@ -107,7 +107,7 @@ enum PrimaryGatewayControlConfiguration: Sendable {
                 GatewayRemoteConfig.resolveTransport(root: current) == .ssh
             let tunnelPort: Int = if localPort == nil, !hadSSHTunnel {
                 // A new tunnel must not displace this Mac's running Gateway.
-                Self.port(preferred: effectiveLocalPort, avoiding: reservedLocalPorts)
+                RemotePortTunnel.port(preferred: effectiveLocalPort, avoiding: reservedLocalPorts)
             } else {
                 localPort ?? effectiveLocalPort
             }
@@ -180,19 +180,10 @@ enum PrimaryGatewayControlConfiguration: Sendable {
         if GatewayRemoteConfig.resolveRemotePort(root: root) == nil { remote["remotePort"] = ports.remote }
         gateway["remote"] = remote
         if (OpenClawConfigFile.gatewayPort(root: root) ?? legacyPort) == ports.local {
-            gateway["port"] = Self.port(preferred: preferredLocalPort, avoiding: [ports.local])
+            gateway["port"] = RemotePortTunnel.port(preferred: preferredLocalPort, avoiding: [ports.local])
         }
         root["gateway"] = gateway
         return Replacement(root: root, mode: .remote, clearsTargetDefaults: false, removesGatewayMode: false)
-    }
-
-    private static func port(preferred: Int, avoiding reserved: Set<Int>) -> Int {
-        var candidate = preferred
-        let step = preferred <= 65535 - reserved.count ? 1 : -1
-        while reserved.contains(candidate) {
-            candidate += step
-        }
-        return candidate
     }
 
     private static func replacingRemoteRoute(_ previous: [String: Any]) -> [String: Any] {

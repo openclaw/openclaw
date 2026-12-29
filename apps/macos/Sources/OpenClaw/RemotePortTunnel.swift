@@ -93,6 +93,15 @@ final class RemotePortTunnel: @unchecked Sendable {
             self.resolveRemotePortOverride(defaultRemotePort: legacyPort, for: sshHost, root: root) ?? legacyPort)
     }
 
+    static func port(preferred: Int, avoiding reserved: Set<Int>) -> Int {
+        var candidate = preferred
+        let step = preferred <= 65535 - reserved.count ? 1 : -1
+        while reserved.contains(candidate) {
+            candidate += step
+        }
+        return candidate
+    }
+
     static func configuration() throws -> Configuration {
         let root = OpenClawConfigFile.loadDict()
         let settings = CommandResolver.connectionSettings(configRoot: root)
@@ -106,22 +115,19 @@ final class RemotePortTunnel: @unchecked Sendable {
                 userInfo: [NSLocalizedDescriptionKey: "Remote mode is not configured"])
         }
         let ports = Self.ports(root: root, sshHost: target.host)
+        let reserved = Self.reservedLocalPorts(
+            root: root,
+            hostsLocalGateway: AppDefaults.standard.bool(forKey: hostsLocalGatewayWithRemotePrimaryKey),
+            localGatewayPort: GatewayEnvironment.gatewayPort(root: root))
         return Configuration(
             target: target,
             identity: settings.identity.trimmingCharacters(in: .whitespacesAndNewlines),
             remotePort: ports.remote,
             hostKeyPolicy: settings.sshHostKeyPolicy,
-            preferredLocalPort: UInt16(ports.local),
-            reservedLocalPorts: Self.reservedLocalPorts(
-                root: root,
-                hostsLocalGateway: AppDefaults.standard.bool(forKey: hostsLocalGatewayWithRemotePrimaryKey),
-                localGatewayPort: GatewayEnvironment.gatewayPort(root: root)))
+            preferredLocalPort: UInt16(Self.port(preferred: ports.local, avoiding: reserved)),
+            reservedLocalPorts: reserved)
     }
 
-    /// While hosting beside the remote primary is on, this Mac's Gateway owns its port and its widget
-    /// sandbox port, even while stopped or before its sandbox listener starts lazily. Turning hosting
-    /// off keeps the separated port settings, so the preference, not the port split, decides. The
-    /// preference is part of Configuration, so toggling it replaces the tunnel.
     static func reservedLocalPorts(root: [String: Any], hostsLocalGateway: Bool, localGatewayPort: Int) -> Set<Int> {
         let gateway = root["gateway"] as? [String: Any]
         guard hostsLocalGateway || ConnectionModeResolver.fileMode(gateway) == "local" else { return [] }

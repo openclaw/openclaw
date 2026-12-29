@@ -51,8 +51,8 @@ enum ConnectionModeResolver {
         let gateway = root["gateway"] as? [String: Any]
         switch self.fileMode(gateway) {
         case "local":
-            if let selected = defaults.data(forKey: remotePrimaryFingerprintKey),
-               selected == self.remoteFingerprint(gateway)
+            if let selected = defaults.string(forKey: remotePrimaryFingerprintKey),
+               selected == self.remoteFingerprint(root)
             {
                 return EffectiveConnectionMode(mode: .remote, source: .userDefaults)
             }
@@ -67,13 +67,19 @@ enum ConnectionModeResolver {
     static func recordPrimary(_ mode: AppState.ConnectionMode, root: [String: Any]) {
         let gateway = root["gateway"] as? [String: Any]
         let selection = mode == .remote && self.fileMode(gateway) == "local"
-            ? self.remoteFingerprint(gateway) : nil
+            ? self.remoteFingerprint(root) : nil
         AppDefaults.standard.set(selection, forKey: remotePrimaryFingerprintKey)
     }
 
-    private static func remoteFingerprint(_ gateway: [String: Any]?) -> Data? {
+    private static func remoteFingerprint(_ root: [String: Any]) -> String? {
+        let gateway = root["gateway"] as? [String: Any]
         guard let remote = gateway?["remote"] as? [String: Any] else { return nil }
-        return self.fingerprint(["remote": remote])
+        return GatewayDiscoveryPreferences.routeBinding(
+            connectionMode: .remote,
+            remoteTransport: GatewayRemoteConfig.resolveTransport(root: root),
+            remoteURL: GatewayRemoteConfig.resolveUrlString(root: root) ?? "",
+            remoteTarget: remote["sshTarget"] as? String ?? "",
+            root: root)
     }
 
     /// "Set up later" is recorded in the app's own defaults, never in `openclaw.json`: the file's
@@ -91,10 +97,7 @@ enum ConnectionModeResolver {
     /// SHA-256 of the canonical `gateway` section. A digest, never the JSON: the section carries
     /// Gateway credentials and the deferral record lands in the app's defaults.
     static func gatewayRoutingFingerprint(_ root: [String: Any]) -> Data? {
-        self.fingerprint(["gateway": root["gateway"] ?? [:]])
-    }
-
-    private static func fingerprint(_ comparable: [String: Any]) -> Data? {
+        let comparable: [String: Any] = ["gateway": root["gateway"] ?? [:]]
         guard JSONSerialization.isValidJSONObject(comparable),
               let json = try? JSONSerialization.data(withJSONObject: comparable, options: [.sortedKeys])
         else { return nil }
