@@ -2072,7 +2072,7 @@ private fun ChatMessageList(
                     is ChatTimelineItem.WorkedSummary -> {
                       ChatWorkedSummary(item) {
                         readerScroll.navigation.pause()
-                        if (previousWork.isNotEmpty()) previousWork -= item.identity.previousWorkKeys()
+                        if (previousWork.isNotEmpty()) previousWork -= migrated.keysFor(item)
                         savedWorkKeys = item.toggleWorkKeys(savedWorkKeys)
                       }
                     }

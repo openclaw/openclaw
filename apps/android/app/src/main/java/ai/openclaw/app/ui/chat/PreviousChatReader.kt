@@ -89,18 +89,22 @@ internal class PreviousChatReader private constructor(
   }
 }
 
-internal data class PreviousWorkMatch(
-  val expanded: Set<String>,
+internal class PreviousWorkMatch(
+  private val matches: Map<String, String?>,
   val remaining: Set<String>,
-)
+) {
+  val expanded = matches.values.filterNotNull().toSet()
 
-internal fun ChatMessage.previousWorkKeys(): Set<String> = setOfNotNull(entryId, idempotencyKey, id)
+  fun keysFor(summary: ChatTimelineItem.WorkedSummary): Set<String> = summary.identity.previousWorkKeys().filterTo(mutableSetOf()) { matches[it] == summary.disclosureKey }
+}
+
+private fun ChatMessage.previousWorkKeys(): Set<String> = setOfNotNull(entryId, idempotencyKey, id)
 
 internal fun PreparedChatHistory.matchPreviousWork(
   previousKeys: Set<String>,
   historySettled: Boolean = true,
 ): PreviousWorkMatch {
-  if (previousKeys.isEmpty() || workSpans.isEmpty()) return PreviousWorkMatch(emptySet(), previousKeys)
+  if (previousKeys.isEmpty() || workSpans.isEmpty()) return PreviousWorkMatch(emptyMap(), previousKeys)
   val matches = mutableMapOf<String, String?>()
   for (span in workSpans) {
     for (key in span.identity.previousWorkKeys()) {
@@ -108,7 +112,7 @@ internal fun PreparedChatHistory.matchPreviousWork(
     }
   }
   return PreviousWorkMatch(
-    expanded = matches.values.filterNotNull().toSet(),
+    matches = matches,
     remaining = if (historySettled) previousKeys - matches.keys else previousKeys,
   )
 }

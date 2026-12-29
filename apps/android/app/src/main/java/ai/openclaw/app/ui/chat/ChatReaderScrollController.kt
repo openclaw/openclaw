@@ -419,14 +419,44 @@ internal fun rememberChatReaderScrollController(
   val toolIndex = if (pendingTarget == null) readingIndex else remember(timeline, pendingTarget, olderComplete) { timeline.readingIndex(pendingTarget, olderComplete) }
   val reopenTools =
     (timeline.items.getOrNull(toolIndex) as? ChatTimelineItem.ToolActivity)?.let { group ->
-      if (!restoring || expandedTools[group] != null) return@let null
+      if (expandedTools[group] != null) return@let null
       val target = pendingTarget ?: readerState
       val limit = group.restoredToolLimit(target.readingToolLimit, target.readingToolBoundary)
       if (limit > 0) group to limit else null
     }
   LaunchedEffect(ownerKey, timeline, restoring, historyLoading, historyFromCache, olderPagesLoaded, windowRevision, canLoadOlder, olderComplete, olderRestoreFailed, reopenTools, session.pendingResults) {
+    fun requestOlderFor(target: ChatReaderState): Boolean {
+      if (onRestoreOlderHistory == null) return false
+      val savedWindow = target.readingWindowSize
+      val newerMessages = target.latestUserMessageVersion?.let(timeline::messagesAfterUserVersion)
+      val advanced = lastRestoreMessageCount < timeline.historyMessageCount
+      val cursorAdvanced = olderPagesLoaded > lastRestorePage
+      val reopened = lastRestoreMessageCount >= 0 && windowRevision != lastRestoreWindow
+      val withinWindow = !reopened && advanced && lastRestoreMessageCount - (newerMessages ?: 0) < savedWindow
+      val unpositioned = savedWindow == 0 || newerMessages == null || !advanced
+      val canProbe = (reopened || (cursorAdvanced && unpositioned)) && unpositionedProbes < MAX_UNPOSITIONED_RESTORE_PAGES
+      if (!withinWindow && !canProbe) return false
+      lastRestoreMessageCount = timeline.historyMessageCount
+      lastRestorePage = olderPagesLoaded
+      lastRestoreWindow = windowRevision
+      if (!withinWindow) unpositionedProbes++
+      onRestoreOlderHistory()
+      return true
+    }
+
     expandedTools.reconcile()
+    if (historyFromCache) {
+      lastRestoreMessageCount = -1
+      lastRestorePage = olderPagesLoaded
+      lastRestoreWindow = windowRevision
+      unpositionedProbes = 0
+    }
     val pending = session.pendingResults
+    if (reopenTools != null && (restoring || pending != null)) {
+      val (group, limit) = reopenTools
+      expandedTools[group] = limit
+      return@LaunchedEffect
+    }
     if (pending != null) {
       val group = timeline.items.getOrNull(toolIndex) as? ChatTimelineItem.ToolActivity
       val disclosure = group?.let { expandedTools[it] }
@@ -441,15 +471,10 @@ internal fun rememberChatReaderScrollController(
           }
           return@LaunchedEffect
         }
-      } else if (!restoring && settled) {
+      } else if (!restoring && settled && !olderRestoreFailed) {
+        if (toolIndex < 0 && (onRevealReadingItem(pending) || requestOlderFor(pending))) return@LaunchedEffect
         session.pendingResults = null
       }
-    }
-    if (historyFromCache) {
-      lastRestoreMessageCount = -1
-      lastRestorePage = olderPagesLoaded
-      lastRestoreWindow = windowRevision
-      unpositionedProbes = 0
     }
     if (!restoring) {
       val manual = manualCachePosition ?: return@LaunchedEffect
@@ -462,11 +487,6 @@ internal fun rememberChatReaderScrollController(
       return@LaunchedEffect
     }
     if (timeline.items.isEmpty() && onRestoreOlderHistory == null) return@LaunchedEffect
-    if (reopenTools != null) {
-      val (group, limit) = reopenTools
-      expandedTools[group] = limit
-      return@LaunchedEffect
-    }
     if (readingIndex < 0 && onRevealReadingItem(readerState)) return@LaunchedEffect
     val provisional = if (readingIndex < 0 && currentItemIndexOffset == 0) readerState.provisionalMessageIndex(timeline) else null
     if (provisional != null) {
@@ -507,23 +527,7 @@ internal fun rememberChatReaderScrollController(
     if (olderRestoreFailed && !historyFromCache && onRestoreOlderHistory != null) {
       navigation.launch(this, automatic = true) { listState.scrollToItem(timeline.items.size + currentItemIndexOffset) }.join()
     } else if (shouldAbandonReadingRestore(historyLoading, historyFromCache)) {
-      val savedWindow = readerState.readingWindowSize
-      val newerMessages = readerState.latestUserMessageVersion?.let(timeline::messagesAfterUserVersion)
-      val advanced = lastRestoreMessageCount < timeline.historyMessageCount
-      val cursorAdvanced = olderPagesLoaded > lastRestorePage
-      val reopened = lastRestoreMessageCount >= 0 && windowRevision != lastRestoreWindow
-      val withinWindow = !reopened && advanced && lastRestoreMessageCount - (newerMessages ?: 0) < savedWindow
-      val unpositioned = savedWindow == 0 || newerMessages == null || !advanced
-      val canProbe = (reopened || (cursorAdvanced && unpositioned)) && unpositionedProbes < MAX_UNPOSITIONED_RESTORE_PAGES
-      if (onRestoreOlderHistory != null && (withinWindow || canProbe)) {
-        lastRestoreMessageCount = timeline.historyMessageCount
-        lastRestorePage = olderPagesLoaded
-        lastRestoreWindow = windowRevision
-        if (!withinWindow) unpositionedProbes++
-        onRestoreOlderHistory()
-        return@LaunchedEffect
-      }
-      if (provisional != null) return@LaunchedEffect
+      if (requestOlderFor(readerState) || provisional != null) return@LaunchedEffect
       if (readingIndex < 0) applyTransition(readerState.onMissingReadingItem(timeline))
       restoring = false
     }
@@ -639,7 +643,7 @@ internal fun rememberChatReaderScrollController(
         applyTransition(readerState.jumpToLatest(currentTimeline))
       }
     },
-    retryReadingRestore = onRestoreOlderHistory.takeIf { restoring },
+    retryReadingRestore = onRestoreOlderHistory.takeIf { restoring || (pendingTarget != null && toolIndex < 0) },
     expandedTools = expandedTools,
     navigation = navigation,
     nestedScrollConnection = nestedScroll,

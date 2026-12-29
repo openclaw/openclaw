@@ -180,6 +180,66 @@ class LegacyChatReaderActivityTest {
   @Test
   fun rotationPreservesTheVisibleRowAsPendingToolsGrow() = checkPreviousResults(recreate = true, delayed = true, tall = true, growing = true)
 
+  @Test
+  fun rotationKeepsThePendingResultOnAnOlderPage() {
+    val owner = ChatComposerOwner("gateway", "scout", "agent:scout:reading")
+    val full = reportHistory("first", "second", reply = 1)
+    val partial = reportHistory("first", reply = 1)
+    val reply = (full.items.first() as ChatTimelineItem.Message).message
+    val newest = prepareChatHistory(listOf(reply), owner.sessionKey, "main").buildTimeline(0, emptyList(), null)
+    val previous = checkNotNull(oldToolGroup(true, true, offset = 173, history = full).forOwner(owner))
+    var loads by mutableStateOf(0)
+
+    fun ComponentActivity.showPage(initial: PreviousChatReader?) {
+      setContent {
+        val paged = initial == null && loads == 0
+        val timeline =
+          when {
+            initial != null -> partial
+            paged -> newest
+            else -> full
+          }
+        reader =
+          rememberChatReaderScrollController(
+            session,
+            timeline,
+            historyLoading = false,
+            olderPagesLoaded = loads,
+            onRestoreOlderHistory = if (paged) ({ loads++ }) else null,
+            ownerKey = checkNotNull(previous.state.ownerSessionKey),
+            previousReader = initial,
+          )
+        LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(if (initial == null) 140.dp else 300.dp)) {
+          items(timeline.items, key = ::chatTimelineItemKey) { item ->
+            val expanded = item is ChatTimelineItem.ToolActivity && !reader.expandedTools[item]?.openResults.isNullOrEmpty()
+            val answer = item is ChatTimelineItem.Message && item.message.id == reply.id
+            BasicText(chatTimelineItemKey(item), modifier = Modifier.height(if (expanded || answer) 450.dp else 60.dp))
+          }
+        }
+      }
+      advanceFrames()
+    }
+
+    var activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    try {
+      activity.get().showPage(previous)
+      assertEquals(0, reader.listState.firstVisibleItemIndex)
+      assertEquals(270, reader.listState.firstVisibleItemScrollOffset)
+      val saved = Bundle()
+      activity.pause().stop().saveInstanceState(saved)
+      activity.destroy()
+      activity = Robolectric.buildActivity(ComponentActivity::class.java).setup(saved)
+      activity.get().showPage(null)
+      assertEquals(1, loads)
+      val group = full.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+      assertEquals(setOf("first" to "first", "second" to "second"), checkNotNull(reader.expandedTools[group]).openResults)
+      assertEquals(full.items.indexOf(group), reader.listState.firstVisibleItemIndex)
+      assertEquals(previous.state.readingOffset, reader.listState.firstVisibleItemScrollOffset)
+    } finally {
+      activity.pause().stop().destroy()
+    }
+  }
+
   private fun checkPreviousResults(
     recreate: Boolean,
     replaced: Boolean = false,
@@ -590,10 +650,16 @@ class LegacyChatReaderActivityTest {
 
     val provisional = history.matchPreviousWork(previous, historySettled = false)
     assertEquals(previous, provisional.remaining)
-    assertEquals(setOf("entry-1-2"), opened(history.buildTimeline(0, emptyList(), null, expandedWorkKeys = provisional.expanded)))
+    val visible = history.buildTimeline(0, emptyList(), null, expandedWorkKeys = provisional.expanded)
+    assertEquals(setOf("entry-1-2"), opened(visible))
+    val summaries = visible.items.filterIsInstance<ChatTimelineItem.WorkedSummary>()
     val resolved = prepareChatHistory(messages.take(6), "main", "main")
     val later = resolved.matchPreviousWork(provisional.remaining)
     assertEquals(setOf("entry-1-2", "entry-2-2"), opened(resolved.buildTimeline(0, emptyList(), null, expandedWorkKeys = later.expanded)))
+    val tappedOther = provisional.keysFor(summaries.single { it.key == "entry-3-2" })
+    val closed = provisional.keysFor(summaries.single { it.key == "entry-1-2" })
+    val afterTaps = resolved.matchPreviousWork(provisional.remaining - tappedOther - closed)
+    assertEquals(setOf("entry-2-2"), opened(resolved.buildTimeline(0, emptyList(), null, expandedWorkKeys = afterTaps.expanded)))
     val uniqueCache = resolved.matchPreviousWork(previous, historySettled = false)
     assertEquals(later.expanded, uniqueCache.expanded)
     assertEquals(previous, uniqueCache.remaining)
