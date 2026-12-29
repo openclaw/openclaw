@@ -328,10 +328,43 @@ class ChatCompletedWorkLayoutTest {
   fun liveToolActivityStartsCollapsed() {
     val script = toolCall("confirmed-script", "exec", """{"input":"1 + 1"}""")
     val unpaired = """[{"itemId":"tool:confirmed-script","toolCallId":"confirmed-script","name":"exec","kind":"tool","phase":"end","title":"Exec","unpairedCall":true}]"""
-    showToolResults(listOf(script), preparedActivity("confirmed-script-start" to unpaired))
+    showToolResults(listOf(script), preparedActivity("confirmed-script-start" to unpaired), cursor = "script-before")
     val confirmed = toolGroup().assert(hasText("Commands"))
     confirmed.performClick()
-    composeRule.onNodeWithText(nativeString("Execution details")).assertIsDisplayed()
+    capture("history-script-input")
+    assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("Script execution")).assertIsDisplayed() }
+    val missing = JsonObject(toolResult("confirmed-script-missing", "exec", "aborted", true, toolCallId = "confirmed-script") + ("details" to Json.parseToJsonElement("""{"openclawSyntheticMissingToolResult":true,"reason":"missing_tool_result"}""")))
+    historyResponse = """{"kind":"delta","messages":[{"sessionKey":"$SESSION","agentId":"main","message":$missing}],"deltaCursor":"script-after","sessionInfo":{"sessionId":"completed-work-proof"},"activity":[{"messageId":"confirmed-script-start","items":$unpaired},{"messageId":"confirmed-script-missing","items":$unpaired}]}"""
+    composeRule.runOnIdle { model.refreshChat() }
+    composeRule.waitUntil { composeRule.runOnIdle { !model.chatHistoryLoading.value && model.chatMessages.value.map { it.entryId } == listOf("confirmed-script-start", "confirmed-script-missing") } }
+    val stored = model.chatMessages.value.toList()
+    assertEquals(
+      true,
+      stored
+        .last()
+        .activity
+        ?.single()
+        ?.unpairedCall,
+    )
+    assertEquals(
+      true,
+      stored
+        .last()
+        .content
+        .single()
+        .toolActivity
+        ?.isError,
+    )
+    assertEquals(
+      "aborted",
+      stored
+        .last()
+        .content
+        .single()
+        .toolActivity
+        ?.result,
+    )
+    confirmed.assert(hasText("Commands"))
     composeRule.runOnIdle {
       controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"confirmed-script","args":{"input":"1 + 1"}}}""")
       controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:confirmed-script","kind":"tool","phase":"end","title":"Exec","toolCallId":"confirmed-script","name":"exec","status":"completed"}}""")
@@ -340,6 +373,7 @@ class ChatCompletedWorkLayoutTest {
     capture("explicit-live-completion")
     assertions.checkSucceeds { confirmed.assert(hasText("Ran commands")) }
     assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("Ran a script")).assertIsDisplayed() }
+    assertEquals(stored, model.chatMessages.value)
     resetLiveTools()
     showToolResults(emptyList())
     composeRule.runOnIdle {

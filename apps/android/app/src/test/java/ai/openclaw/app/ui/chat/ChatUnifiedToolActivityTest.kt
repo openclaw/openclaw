@@ -321,6 +321,37 @@ class ChatUnifiedToolActivityTest {
         .activity.activity
         ?.status,
     )
+    val placeholder = result("exec", output = "aborted").let { it.copy(content = it.content.map { part -> part.copy(toolActivity = part.toolActivity?.copy(isError = true)) }, activity = listOf(unpaired)) }
+    val provisional = timeline(listOf(user, pendingScript, placeholder), listOf(explicit)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertTrue(provisional.tools.single().identity in provisional.settledToolKeys)
+    assertEquals("Ran commands", toolActivitySummary(provisional))
+    assertEquals(confirmed.tools.single().identity, provisional.tools.single().identity)
+    assertEquals(
+      "aborted",
+      provisional.tools
+        .single()
+        .activity.result,
+    )
+    assertTrue(
+      provisional.tools
+        .single()
+        .activity.isError,
+    )
+    assertEquals(listOf(unpaired), placeholder.activity)
+    val success = result("exec").copy(activity = listOf(unpaired.copy(status = "completed", unpairedCall = false)))
+    val definitive = timeline(listOf(user, pendingScript, success), listOf(explicit)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals(
+      success.activity?.single(),
+      definitive.tools
+        .single()
+        .activity.activity,
+    )
+    assertEquals(
+      "output",
+      definitive.tools
+        .single()
+        .activity.result,
+    )
     val durable = result("exec").copy(activity = listOf(unpaired.copy(status = "failed", unpairedCall = false)))
     val authoritative = timeline(listOf(user, pendingScript, durable), listOf(explicit)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
     assertEquals(
