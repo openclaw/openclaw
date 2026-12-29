@@ -116,11 +116,6 @@
   background: var(--surface-hover);
 }
 
-.settings-row--nav:disabled {
-  opacity: 0.5;
-  pointer-events: none;
-}
-
 .settings-row[tabindex="-1"]:focus-visible {
   outline-offset: -2px;
 }
@@ -292,6 +287,11 @@ select.settings-select:not([multiple]) {
   outline: none;
   color: var(--text);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.settings-row--nav:disabled {
+  opacity: 0.5;
+  pointer-events: none;
 }
 
 :where(.settings-segmented) > .settings-segmented__btn:is(:disabled, [aria-disabled="true"]),

@@ -154,6 +154,13 @@
   font-size: var(--control-ui-text-xs);
 }
 
+/* A question reads as a sentence, not as a section label. */
+.model-providers__start h2 {
+  font-size: var(--control-ui-text-lg);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
 .model-providers__profile-grip {
   cursor: grab;
   touch-action: none;
@@ -781,11 +788,4 @@ button.provider-row__summary:hover {
   .provider-row__summary > .provider-row__footer {
     grid-column: 1 / -1;
   }
-}
-
-/* A question reads as a sentence, not as a section label. */
-.model-providers__start h2 {
-  font-size: var(--control-ui-text-lg);
-  letter-spacing: 0;
-  text-transform: none;
 }
