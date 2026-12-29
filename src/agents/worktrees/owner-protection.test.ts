@@ -278,7 +278,7 @@ it("keeps worktrees of missing chats only while an agent database is unavailable
       const archived = await create("archived");
       const incognito = await create("private", "agent:main:dashboard:incognito-missing");
       await replaceSessionEntry(
-        { agentId: "main", sessionKey: "agent:main:archived", sessionId: "archived" },
+        { agentId: "main", sessionKey: "agent:main:archived" },
         { sessionId: "archived", updatedAt: 1, archivedAt: 1 },
       );
       recordAgentDatabaseAdmissions([refused]);
