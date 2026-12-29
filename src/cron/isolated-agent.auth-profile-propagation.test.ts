@@ -323,9 +323,10 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
   };
 
   it.each([undefined, `${claudeRef}@${claudeProfile}`])(
-    "runs the stored account a Claude CLI runtime forwards (model=%s)",
+    "upgrade account choice for Claude CLI forwarding (model=%s)",
     async (model) => {
       const cfg = await claudeCliConfig();
+      await saveProfiles({ "claude-cli:metered": { ...apiKey(), provider: "claude-cli" } });
       const { resolveSessionAuthSelection } = await vi.importActual<
         typeof import("../agents/auth-profiles/session-override.js")
       >("../agents/auth-profiles/session-override.js");
@@ -334,7 +335,17 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
 
       const result = await runWithConfig(
         cfg,
-        makeAuthJob({ payload: { kind: "agentTurn", message: "check status", model } }),
+        makeAuthJob({
+          payload: { kind: "agentTurn", message: "check status", model },
+          inferenceBinding: model
+            ? undefined
+            : {
+                source: "auto",
+                provider: "anthropic",
+                profileId: claudeProfile,
+                authRequirement: "subscription",
+              },
+        }),
       );
 
       expect(result.status, result.error).toBe("ok");

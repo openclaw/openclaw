@@ -4,8 +4,10 @@ import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot
 import { resolveAuthProfileOrderWithMetadata } from "./auth-profiles/order.js";
 import type { loadAuthProfileStoreForRuntimeAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
+import { isProfileInCooldown } from "./auth-profiles/usage-state.js";
 import { resolveCliBackendConfig, resolveCliRuntimeCanonicalProvider } from "./cli-backends.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
+import type { SavedSubscription } from "./provider-model-route-auth.js";
 
 const GOOGLE_GEMINI_CLI_PROVIDER_ID = "google-gemini-cli";
 const GOOGLE_PROVIDER_ID = "google";
@@ -34,6 +36,7 @@ export function selectCliExecutionAuthProfile(params: {
   selected?: {
     authProfileId?: string;
     authProfileIdSource?: "auto" | "user";
+    savedSubscription?: SavedSubscription;
   };
   sessionBinding?: CliSessionBinding;
   readinessMode?: "execution" | "read-only";
@@ -101,6 +104,8 @@ export function selectCliExecutionAuthProfile(params: {
   ) {
     providers.push(canonicalProvider);
   }
+  const saved = params.selected?.savedSubscription;
+  let key: { kind: "stored"; profileId: string; provider: string } | undefined;
   for (const provider of providers) {
     const order = resolveAuthProfileOrderWithMetadata({
       cfg: params.config,
@@ -117,14 +122,25 @@ export function selectCliExecutionAuthProfile(params: {
         acceptsCredential(credential, false) &&
         !nativeAuthProfileIds?.includes(profileId)
       ) {
-        return { kind: "stored", profileId, provider: credential.provider };
+        const candidate = { kind: "stored" as const, profileId, provider: credential.provider };
+        if (!key && (saved?.authRequirement !== "subscription" || credential.type !== "api_key")) {
+          return candidate;
+        }
+        if (
+          profileId === saved?.profileId &&
+          credential.type !== "api_key" &&
+          !isProfileInCooldown(store, profileId)
+        ) {
+          return candidate;
+        }
+        key ??= candidate;
       }
     }
     if (order.hasExplicitOrder) {
-      return undefined;
+      break;
     }
   }
-  return undefined;
+  return key;
 }
 
 export async function readCliExecutionAuthSelection(

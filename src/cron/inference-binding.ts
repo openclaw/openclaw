@@ -1,6 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { FailoverError } from "../agents/failover/error.js";
-import type { SavedSubscription } from "../agents/runtime-plan/prepare-auth.types.js";
+import type { SavedSubscription } from "../agents/provider-model-route-auth.js";
 import type { CronStoredJob } from "./types.js";
 
 export type CronInferenceBinding = Readonly<Record<string, unknown>>;

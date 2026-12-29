@@ -147,7 +147,35 @@ function selectReadyProfile(
   return profiles.find((profile) => profile.readiness === "ready") ?? first;
 }
 
+export type SavedSubscription = {
+  profileId: string;
+  authRequirement: ProviderModelRouteAuthRequirement;
+};
+
+function preferSavedSubscription<T extends { source: ProviderModelAuthProfileSource }>(
+  attempts: T[],
+  saved: SavedSubscription | undefined,
+): ProviderModelAuthProfileSource | undefined {
+  if (!saved || attempts[0]?.source.mode !== "api_key") {
+    return undefined;
+  }
+  const index = attempts.findIndex(
+    ({ source }) =>
+      source.profileId === saved.profileId &&
+      (source.mode === "oauth" || source.mode === "token") &&
+      source.cooldown === "clear" &&
+      resolveProviderModelRouteAuthRequirement(source.mode, source.authRequirement) ===
+        saved.authRequirement,
+  );
+  if (index < 0) {
+    return undefined;
+  }
+  attempts.unshift(...attempts.splice(index, 1));
+  return attempts[0]?.source;
+}
+
 export function selectProviderModelAuthSources(params: {
+  savedSubscription?: SavedSubscription;
   provider: string;
   plan: ProviderModelAuthSourcePlan;
 }): ProviderModelAuthSourceDecision {
@@ -186,14 +214,14 @@ export function selectProviderModelAuthSources(params: {
       ? undefined
       : fallback;
   if (profiles.kind === "usable") {
-    const winner = selectReadyProfile(profiles.profiles);
+    const attempts = profiles.profiles.map((source) => ({ kind: "profile" as const, source }));
+    const winner =
+      preferSavedSubscription(attempts, params.savedSubscription) ??
+      selectReadyProfile(profiles.profiles);
     return {
       kind: "selected",
       selection: winner ? { kind: "selected", source: winner } : { kind: "none" },
-      attempts: [
-        ...profiles.profiles.map((source) => ({ kind: "profile" as const, source })),
-        ...(authorizedFallback ? [directAttempt(authorizedFallback)] : []),
-      ],
+      attempts: [...attempts, ...(authorizedFallback ? [directAttempt(authorizedFallback)] : [])],
     };
   }
   if (authorizedFallback) {
@@ -284,6 +312,7 @@ function resolveDeferredRouteSupport(
 }
 
 export function selectProviderModelRouteAuth(params: {
+  savedSubscription?: SavedSubscription;
   provider: string;
   resolution: Extract<ProviderModelRouteResolution, { kind: "routes" }>;
   sourcePlan: ProviderModelAuthSourcePlan;
@@ -437,6 +466,9 @@ export function selectProviderModelRouteAuth(params: {
       ...routeProfileAttempts.filter(({ route }) => route.authRequirement === preference),
       ...routeProfileAttempts.filter(({ route }) => route.authRequirement !== preference),
     ];
+  }
+  if (sourceDecision.kind === "selected") {
+    preferSavedSubscription(routeProfileAttempts, params.savedSubscription);
   }
   const winner = routeProfileAttempts[0];
   const orderedProfileAttempts = [

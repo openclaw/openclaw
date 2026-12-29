@@ -2,13 +2,19 @@ import {
   providersShareAuthScope,
   type ProviderAuthAliasLookupParams,
 } from "../../agents/provider-auth-aliases.js";
+import type { SavedSubscription } from "../../agents/provider-model-route-auth.js";
+import { resolveCronSavedSubscription } from "../../cron/inference-binding.js";
 import type { FollowupRun } from "./queue.js";
 
 export function resolveRunAuthProfile(
   run: FollowupRun["run"],
   provider: string,
   params?: { config?: ProviderAuthAliasLookupParams["config"] },
-): { authProfileId?: string; authProfileIdSource?: "auto" | "user" } {
+): {
+  authProfileId?: string;
+  authProfileIdSource?: "auto" | "user";
+  savedSubscription?: SavedSubscription;
+} {
   const authProfileId = providersShareAuthScope(provider, run.provider, {
     config: params?.config ?? run.config,
     workspaceDir: run.workspaceDir,
@@ -18,6 +24,9 @@ export function resolveRunAuthProfile(
   return {
     authProfileId,
     authProfileIdSource: authProfileId ? run.authProfileIdSource : undefined,
+    ...(run.scheduledAutomation && provider === run.provider
+      ? { savedSubscription: resolveCronSavedSubscription(run.scheduledAutomation.job, provider) }
+      : {}),
   };
 }
 

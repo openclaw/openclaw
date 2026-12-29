@@ -788,29 +788,29 @@ it("resumes a declared direct fallback after overlapping cooldowns only for the 
   }).toThrow("no longer available");
 });
 
-it.each(["runtime", "renewable", "token sharing", "expired grant"] as const)(
+it.each(["runtime", "live subscription", "renewable", "token sharing", "expired grant"] as const)(
   "upgrade account choice (%s)",
   (scenario) => {
     const profileId = "openai:chatgpt";
     const key = "openai:platform";
     const shared = scenario === "token sharing";
-    const runtime = scenario === "runtime";
+    const other = scenario === "live subscription";
     const plan = preparePlan({
       profiles: {
         [key]: apiKey(),
-        ...(runtime ? { "openai:other": oauth() } : {}),
+        ...(other || scenario === "runtime" ? { "openai:other": oauth() } : {}),
         [profileId]: oauth({
           expires: shared ? Date.now() + 3_600_000 : 1,
           ...(shared ? { authFlow: "chatgpt-token-sharing" } : {}),
           ...(scenario === "expired grant" ? { refreshExpiresAt: 1 } : {}),
         }),
       },
-      ...(runtime
+      ...(scenario === "runtime"
         ? { routeIntent: { runtimeId: "openclaw", source: "explicit" as const } }
-        : { order: { openai: [key, profileId] } }),
+        : { order: { openai: other ? ["openai:other", key, profileId] : [key, profileId] } }),
       savedSubscription: { profileId, authRequirement: shared ? "api-key" : "subscription" },
     });
-    const expected = scenario === "expired grant" ? key : runtime ? "openai:other" : profileId;
+    const expected = scenario === "expired grant" ? key : other ? "openai:other" : profileId;
     expect(plan.forwardedAuthProfileId).toBe(expected);
     expect(plan.forwardedAuthProfileSource).toBe("auto");
   },

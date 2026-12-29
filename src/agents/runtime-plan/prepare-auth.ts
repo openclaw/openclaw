@@ -579,30 +579,14 @@ function prepareAuthCandidates(
         : undefined;
   const resolveCandidate = (profileId: string) =>
     resolveProfile(params, profileId, { ignoreCooldown: profileId === attemptedProfile });
-  const profiles = resolvedOrderedProfileIds.map(resolveCandidate);
-  const saved = params.savedSubscription;
-  const subscription =
-    saved && !ownership && !lockedProfileId && !params.rateLimitRotation
-      ? profiles.find(
-          (profile) =>
-            profile.profileId === saved.profileId &&
-            (profile.mode === "oauth" || profile.mode === "token") &&
-            profile.readiness !== "unavailable" &&
-            profile.cooldown === "clear" &&
-            resolveProviderModelRouteAuthRequirement(profile.mode, profile.authRequirement) ===
-              saved.authRequirement,
-        )
-      : undefined;
-  const preferredProfileId =
-    subscription && profiles[0]?.mode === "api_key"
-      ? subscription.profileId
-      : (lockedProfileId ?? providerPreferredProfileId);
   let sourcePlan = buildProviderModelAuthSourcePlan({
     ...(ownership ? { ownership } : {}),
-    profiles,
-    preferredProfileId,
+    profiles: resolvedOrderedProfileIds.map(resolveCandidate),
+    ...(lockedProfileId || providerPreferredProfileId
+      ? { preferredProfileId: lockedProfileId ?? providerPreferredProfileId }
+      : {}),
     explicitOrder: automaticOrderResolution.hasExplicitOrder,
-    preserveProfilePriority: Boolean(lockedProfileId || subscription),
+    preserveProfilePriority: Boolean(lockedProfileId),
     ...(fallbackDirectSource ? { fallback: fallbackDirectSource } : {}),
     allowCooldown: params.allowTransientCooldownProbe,
   });
@@ -654,6 +638,10 @@ function prepareAuthCandidates(
     authAliasLookupParams: params,
     resolveProfile: resolveCandidate,
   });
+  const savedSubscription =
+    !ownership && !lockedProfileId && !params.rateLimitRotation
+      ? params.savedSubscription
+      : undefined;
   const authPlanParams = {
     provider: params.provider,
     modelId: params.modelId,
@@ -745,6 +733,7 @@ function prepareAuthCandidates(
     const sourceDecision = selectProviderModelAuthSources({
       provider: authProfileSelectionProvider,
       plan: sourcePlan,
+      savedSubscription,
     });
     if (sourceDecision.kind === "rejected") {
       throw rejectionError(sourceDecision);
@@ -778,6 +767,7 @@ function prepareAuthCandidates(
     provider: params.provider,
     resolution,
     sourcePlan,
+    savedSubscription,
     configuredAuthMode: automaticRouteAuthMode,
     ...(runtimeAuthOwner ? { runtimeAuthOwner } : {}),
     ...(runtimeAuthOwner && configuredProvider === undefined
