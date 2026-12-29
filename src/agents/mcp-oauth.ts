@@ -126,6 +126,29 @@ type ResolveMcpOAuthAccessTokenParams = {
   signal?: AbortSignal;
 };
 
+function observeMcpOAuthChallengeRefusal(
+  params: Parameters<typeof assertMcpOAuthScopeChallengeAllowed>[0],
+  context: OpenClawStateWorkerContext,
+  authorizationId: string | undefined,
+): McpOAuthScopeLimitError | undefined {
+  try {
+    assertMcpOAuthScopeChallengeAllowed(params);
+    return undefined;
+  } catch (error) {
+    if (!(error instanceof McpOAuthScopeLimitError)) {
+      throw error;
+    }
+    observeMcpOAuthStartupAuthorization(
+      params.identity,
+      context.admission,
+      error,
+      "scopeRefused",
+      authorizationId,
+    );
+    return error;
+  }
+}
+
 export function resolveMcpOAuthAccessToken(
   params: ResolveMcpOAuthAccessTokenParams & { allowMissingToken: true },
 ): Promise<string | undefined>;
@@ -159,46 +182,55 @@ export async function resolveMcpOAuthAccessToken(
     storeKey,
     async (lease, context) => {
       admitted = true;
-      const store = applyMcpOAuthScopeLimit(await readMcpOAuthStore(storeKey, context), scopeLimit);
+      const saved = await readMcpOAuthStore(storeKey, context);
       await lease.assertOwned();
+      const store = applyMcpOAuthScopeLimit(saved, scopeLimit);
+      const canDiscoverWithoutGrant =
+        scopeLimit !== undefined &&
+        saved.tokens !== undefined &&
+        normalizeOptionalString(saved.tokens.scope) === undefined &&
+        saved.pendingAuthorizationChallenge?.requiresAuthorization !== true &&
+        saved.refreshClaim === undefined;
       // Unstamped tokens are treated as missing: they require a new sign-in.
       const tokens = hasMcpOAuthIssuer(store.tokens) ? store.tokens : undefined;
       const rejectedCurrentToken = params.rejectedAccessToken === tokens?.access_token;
       const challengeAppliesToCurrentState = !tokens?.access_token || rejectedCurrentToken;
-      if (params.interactiveAuthorizationRequired === true) {
-        try {
-          assertMcpOAuthScopeChallengeAllowed({
-            identity: params.identity,
-            limit: scopeLimit,
-            requested: params.scope,
-            granted: rejectedCurrentToken ? tokens?.scope : undefined,
-          });
-        } catch (error) {
-          if (
-            error instanceof McpOAuthScopeLimitError &&
-            params.authorizationChallenge === true &&
-            tokens === undefined
-          ) {
-            if (params.resourceMetadataUrl && !store.codeVerifier && !store.lastAuthorizationUrl) {
-              await mutateMcpOAuthStore(
-                { storeKey, lease, context },
-                {
-                  kind: "authorizationChallenge",
-                  resourceMetadataUrl: params.resourceMetadataUrl.toString(),
-                },
-              );
-            }
-            observeMcpOAuthStartupAuthorization(
-              params.identity,
-              context.admission,
-              error,
-              "scopeRefused",
-            );
-          }
-          throw error;
-        }
+      const scopeRefusal =
+        params.interactiveAuthorizationRequired === true
+          ? observeMcpOAuthChallengeRefusal(
+              {
+                identity: params.identity,
+                limit: scopeLimit,
+                requested: params.scope,
+                granted: rejectedCurrentToken ? tokens?.scope : undefined,
+              },
+              context,
+              store.authorizationId,
+            )
+          : undefined;
+      if (
+        params.authorizationChallenge === true &&
+        params.resourceMetadataUrl &&
+        (canDiscoverWithoutGrant || (scopeRefusal && tokens === undefined)) &&
+        !store.codeVerifier &&
+        !store.lastAuthorizationUrl
+      ) {
+        await mutateMcpOAuthStore(
+          { storeKey, lease, context },
+          {
+            kind: "authorizationChallenge",
+            resourceMetadataUrl: params.resourceMetadataUrl.toString(),
+          },
+        );
       }
-      if (params.authorizationChallenge === true && challengeAppliesToCurrentState) {
+      if (scopeRefusal) {
+        throw scopeRefusal;
+      }
+      if (
+        params.authorizationChallenge === true &&
+        !canDiscoverWithoutGrant &&
+        challengeAppliesToCurrentState
+      ) {
         const resourceMetadataUrl = params.resourceMetadataUrl?.toString();
         const scope = normalizeOptionalString(params.scope);
         if (resourceMetadataUrl || scope || params.interactiveAuthorizationRequired === true) {
@@ -214,15 +246,22 @@ export async function resolveMcpOAuthAccessToken(
             },
           );
         }
-      }
-      if (
-        params.authorizationChallenge === true &&
-        params.interactiveAuthorizationRequired === true &&
-        challengeAppliesToCurrentState
-      ) {
-        throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, "additional");
+        if (params.interactiveAuthorizationRequired === true) {
+          throw mcpOAuthAuthorizationRequiredError(
+            params.identity,
+            context.admission,
+            "additional",
+          );
+        }
       }
       if (store.pendingAuthorizationChallenge?.requiresAuthorization === true) {
+        if (
+          canDiscoverWithoutGrant &&
+          params.authorizationChallenge !== true &&
+          params.allowMissingToken === true
+        ) {
+          return undefined;
+        }
         throw mcpOAuthAuthorizationRequiredError(
           params.identity,
           context.admission,
@@ -338,12 +377,19 @@ export async function recordMcpOAuthAuthorizationRequired(params: {
       await lease.assertOwned();
       const rejectedCurrentToken = store.tokens?.access_token === params.rejectedAccessToken;
       if (params.insufficientScope === true) {
-        assertMcpOAuthScopeChallengeAllowed({
-          identity: params.identity,
-          limit: scopeLimit,
-          requested: params.scope,
-          granted: rejectedCurrentToken ? store.tokens?.scope : undefined,
-        });
+        const scopeRefusal = observeMcpOAuthChallengeRefusal(
+          {
+            identity: params.identity,
+            limit: scopeLimit,
+            requested: params.scope,
+            granted: rejectedCurrentToken ? store.tokens?.scope : undefined,
+          },
+          context,
+          store.authorizationId,
+        );
+        if (scopeRefusal) {
+          throw scopeRefusal;
+        }
       }
       if (!rejectedCurrentToken) {
         return false;
@@ -634,7 +680,7 @@ function readMcpOAuthAuthorizationState(authorizationUrl: string | undefined): s
 async function completeMcpOAuthAuthorizationUnderLease(
   identity: McpOAuthIdentity,
   config: ResolvedHttpMcpTransportConfig,
-  input: { code: string; iss?: string },
+  input: { code: string; iss?: string; consumedState?: string },
   lease: OpenClawStateAsyncLeaseContext,
   context: OpenClawStateWorkerContext,
   login?: McpOAuthLoginLifecycle,
@@ -672,15 +718,39 @@ async function completeMcpOAuthAuthorizationUnderLease(
     },
     lease,
     context,
-  );
+  ).catch((error: unknown) => {
+    if (error instanceof McpOAuthScopeLimitError) {
+      return error;
+    }
+    throw error;
+  });
   login?.assertCurrent();
-  if (result !== "authorized") {
+  if (result instanceof McpOAuthScopeLimitError) {
+    const current = await readMcpOAuthStore(storeKey, context);
+    await lease.assertOwned();
+    login?.assertCurrent();
+    if (
+      current.lastAuthorizationUrl !== store.lastAuthorizationUrl ||
+      current.codeVerifier !== store.codeVerifier ||
+      current.redirectUrl !== store.redirectUrl
+    ) {
+      throw result;
+    }
+  } else if (result !== "authorized") {
     throw new Error("MCP OAuth authorization did not complete. Run the login flow again.");
   }
   const options = { storeKey, lease, context };
   const authority = login ? { assertCurrent: login.assertCurrent } : undefined;
   await mutateMcpOAuthStore(options, { kind: "completeAuthorization" }, authority);
   login?.assertCurrent();
+  if (result instanceof McpOAuthScopeLimitError) {
+    const state = readMcpOAuthAuthorizationState(store.lastAuthorizationUrl);
+    if (state && state !== input.consumedState) {
+      await consumeOAuthState(options, state, authority);
+      login?.assertCurrent();
+    }
+    throw result;
+  }
   await deleteMcpOAuthPendingAuthorization(options, authority);
   login?.assertCurrent();
   return "authorized";
@@ -714,32 +784,16 @@ export async function completeOAuthCallback(
       if (!authorizationUrl || readMcpOAuthAuthorizationState(authorizationUrl) !== input.state) {
         return "expired";
       }
-      try {
-        const result = await completeMcpOAuthAuthorizationUnderLease(
-          identity,
-          config,
-          input,
-          lease,
-          context,
-          login,
-        );
-        login?.assertCurrent();
-        return result;
-      } catch (error) {
-        if (error instanceof McpOAuthScopeLimitError) {
-          login?.assertCurrent();
-          const current = await readMcpOAuthStore(identity.storeKey, context);
-          await lease.assertOwned();
-          if (current.lastAuthorizationUrl === authorizationUrl) {
-            await mutateMcpOAuthStore(
-              { storeKey: identity.storeKey, lease, context },
-              { kind: "completeAuthorization" },
-              login ? { assertCurrent: login.assertCurrent } : undefined,
-            );
-          }
-        }
-        throw error;
-      }
+      const result = await completeMcpOAuthAuthorizationUnderLease(
+        identity,
+        config,
+        { code: input.code, iss: input.iss, consumedState: input.state },
+        lease,
+        context,
+        login,
+      );
+      login?.assertCurrent();
+      return result;
     },
     login?.signal,
     context,

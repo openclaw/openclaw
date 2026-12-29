@@ -1,9 +1,11 @@
 import type { OAuthClientProvider } from "@modelcontextprotocol/client";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawStateAsyncLeaseContext } from "../state/openclaw-state-lease-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
-import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
+import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
+import { operatorMcpOAuthIdentity, requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
+import { retainMcpOAuthAuthorizationState } from "./mcp-oauth-store.authorization.js";
 import { applyMcpOAuthMutation } from "./mcp-oauth-store.mutations.js";
 import type { McpOAuthMutation, McpOAuthStore } from "./mcp-oauth-store.types.js";
 import {
@@ -12,6 +14,7 @@ import {
   readMcpOAuthCredentialsStatus,
   resolveMcpOAuthAccessToken,
 } from "./mcp-oauth.js";
+import { createMcpStartupBackoff } from "./mcp-startup-backoff.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 
 const mocks = vi.hoisted(() => ({
@@ -90,6 +93,7 @@ const callback = { code: "synthetic-code", state: "synthetic-state" };
 let store: McpOAuthStore;
 let leaseHeld = false;
 let pendingOwner: string | undefined;
+let pendingState: string;
 const lease: OpenClawStateAsyncLeaseContext = {
   signal: new AbortController().signal,
   assertCurrent: () => expect(leaseHeld).toBe(true),
@@ -106,6 +110,7 @@ beforeEach(() => {
   mocks.auth.mockReset();
   store = {};
   pendingOwner = identity.storeKey;
+  pendingState = callback.state;
   mocks.withLease.mockImplementation(
     async (
       options: { key: string },
@@ -133,7 +138,7 @@ beforeEach(() => {
   };
   mocks.consume.mockImplementation(async (options, state: string) => {
     assertWriteTarget(options);
-    if (pendingOwner !== options.storeKey || state !== callback.state) {
+    if (pendingOwner !== options.storeKey || state !== pendingState) {
       return false;
     }
     pendingOwner = undefined;
@@ -151,7 +156,16 @@ beforeEach(() => {
   });
 });
 
-describe("consumed MCP OAuth callback settlement", () => {
+describe.each([
+  {
+    caller: "Gateway callback",
+    complete: () => completeOAuthCallback(identity, config, callback),
+  },
+  {
+    caller: "local code completion",
+    complete: () => completeMcpOAuthAuthorization(identity, config, { code: callback.code }),
+  },
+])("MCP OAuth settlement through $caller", ({ complete, caller }) => {
   const mockIssuedGrant = (scope?: string) =>
     mocks.auth.mockImplementation(async (provider: OAuthClientProvider) => {
       await provider.saveTokens({
@@ -163,25 +177,40 @@ describe("consumed MCP OAuth callback settlement", () => {
       return "AUTHORIZED";
     });
 
-  it.each([{}, grant])("settles a definitive refusal under the credential lease", async (prior) => {
-    store = { ...prior, ...pending };
-    mockIssuedGrant();
+  it.each([
+    { prior: {}, scope: undefined, state: "unauthenticated", detail: undefined },
+    {
+      prior: grant,
+      scope: "docs.write?key=synthetic-private",
+      state: "authorized",
+      detail: '"docs.write?***"',
+    },
+  ])("settles a definitive refusal and leaves $state status", async (entry) => {
+    store = { ...entry.prior, ...pending };
+    mockIssuedGrant(entry.scope);
 
-    await expect(completeOAuthCallback(identity, config, callback)).rejects.toBeInstanceOf(
-      McpOAuthScopeLimitError,
-    );
+    await expect(complete()).rejects.toMatchObject({
+      name: "McpOAuthScopeLimitError",
+      message: expect.stringContaining("`oauth.strictScope`"),
+      operatorDetail: entry.detail,
+    });
 
-    expect(store).toEqual(prior);
+    expect(store).toEqual(entry.prior);
     expect(pendingOwner).toBeUndefined();
     expect(mocks.mutate).toHaveBeenCalledExactlyOnceWith(
       { storeKey: identity.storeKey, lease, context },
       { kind: "completeAuthorization" },
       undefined,
     );
+    expect(mocks.consume).toHaveBeenCalledExactlyOnceWith(
+      { storeKey: identity.storeKey, lease, context },
+      callback.state,
+      undefined,
+    );
     expect(mocks.deletePending).not.toHaveBeenCalled();
     expect(mocks.fetch).not.toHaveBeenCalled();
     expect(await readMcpOAuthCredentialsStatus(identity, store)).toEqual({
-      state: "tokens" in prior ? "authorized" : "unauthenticated",
+      state: entry.state,
     });
   });
 
@@ -196,54 +225,40 @@ describe("consumed MCP OAuth callback settlement", () => {
     };
     mocks.auth.mockImplementationOnce(async () => {
       store = replacement;
+      pendingOwner = identity.storeKey;
+      pendingState = "newer-state";
       throw refusal;
     });
 
-    await expect(completeOAuthCallback(identity, config, callback)).rejects.toBe(refusal);
+    await expect(complete()).rejects.toBe(refusal);
     expect(store).toEqual(replacement);
+    expect(pendingOwner).toBe(identity.storeKey);
+    expect(pendingState).toBe("newer-state");
     expect(mocks.mutate).not.toHaveBeenCalled();
     expect(mocks.deletePending).not.toHaveBeenCalled();
   });
 
-  it("expires an unrelated attempt without exchanging a grant", async () => {
-    pendingOwner = "another-owner";
-    store = { ...grant, ...pending };
-
-    await expect(completeOAuthCallback(identity, config, callback)).resolves.toBe("expired");
-    expect(store).toEqual({ ...grant, ...pending });
-    expect(pendingOwner).toBe("another-owner");
-    expect(mocks.auth).not.toHaveBeenCalled();
-    expect(mocks.mutate).not.toHaveBeenCalled();
-  });
-
-  it("leaves pending fields on a transient callback error", async () => {
+  it("leaves sign-in fields on a transient error", async () => {
     store = { ...grant, ...pending };
     const transient = new Error("Synthetic transient error");
     mocks.auth.mockRejectedValueOnce(transient);
 
-    await expect(completeOAuthCallback(identity, config, callback)).rejects.toBe(transient);
+    await expect(complete()).rejects.toBe(transient);
     expect(store).toEqual({ ...grant, ...pending });
     expect(mocks.mutate).not.toHaveBeenCalled();
-  });
-
-  it("leaves pending fields for the CLI's direct code completion", async () => {
-    store = { ...grant, ...pending };
-    mockIssuedGrant();
-
-    await expect(
-      completeMcpOAuthAuthorization(identity, config, { code: callback.code }),
-    ).rejects.toBeInstanceOf(McpOAuthScopeLimitError);
-    expect(store).toEqual({ ...grant, ...pending });
-    expect(pendingOwner).toBe(identity.storeKey);
-    expect(mocks.consume).not.toHaveBeenCalled();
-    expect(mocks.mutate).not.toHaveBeenCalled();
+    expect(mocks.deletePending).not.toHaveBeenCalled();
+    expect(pendingOwner).toBe(caller === "Gateway callback" ? undefined : identity.storeKey);
+    if (caller === "local code completion") {
+      mockIssuedGrant("docs.read");
+      await expect(complete()).resolves.toBe("authorized");
+    }
   });
 
   it("saves a confirmed grant and clears the completed link", async () => {
     store = { ...grant, ...pending };
     mockIssuedGrant("docs.read");
 
-    await expect(completeOAuthCallback(identity, config, callback)).resolves.toBe("authorized");
+    await expect(complete()).resolves.toBe("authorized");
     expect(store.tokens).toEqual({
       access_token: "synthetic-issued",
       token_type: "Bearer",
@@ -254,64 +269,285 @@ describe("consumed MCP OAuth callback settlement", () => {
     expect(store).not.toHaveProperty("lastAuthorizationUrl");
     expect(store).not.toHaveProperty("codeVerifier");
     expect(store).not.toHaveProperty("redirectUrl");
+    expect(pendingOwner).toBeUndefined();
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
 });
+
+it("expires an unrelated callback without exchanging a grant", async () => {
+  pendingOwner = "another-owner";
+  store = { ...grant, ...pending };
+
+  await expect(completeOAuthCallback(identity, config, callback)).resolves.toBe("expired");
+  expect(store).toEqual({ ...grant, ...pending });
+  expect(pendingOwner).toBe("another-owner");
+  expect(mocks.auth).not.toHaveBeenCalled();
+  expect(mocks.mutate).not.toHaveBeenCalled();
+});
+
+it("keeps a different pending state when settling a locally completed attempt", async () => {
+  store = { ...grant, ...pending };
+  pendingState = "different-state";
+  mocks.auth.mockRejectedValueOnce(new McpOAuthScopeLimitError("Synthetic scope refusal"));
+
+  await expect(
+    completeMcpOAuthAuthorization(identity, config, { code: callback.code }),
+  ).rejects.toBeInstanceOf(McpOAuthScopeLimitError);
+  expect(store).toEqual(grant);
+  expect(pendingOwner).toBe(identity.storeKey);
+  expect(pendingState).toBe("different-state");
+});
+
+it("honors login lifecycle loss before settling a refused grant", async () => {
+  store = { ...grant, ...pending };
+  const lifecycle = new AbortController();
+  const inactive = new Error("Synthetic login lifecycle ended");
+  mocks.auth.mockImplementationOnce(async () => {
+    lifecycle.abort(inactive);
+    throw new McpOAuthScopeLimitError("Synthetic scope refusal");
+  });
+
+  await expect(
+    completeOAuthCallback(identity, config, callback, {
+      signal: lifecycle.signal,
+      assertCurrent: () => lifecycle.signal.throwIfAborted(),
+      onAuthorizationPublished: vi.fn(),
+      beforeTokensSaved: vi.fn(),
+      onTokensSaved: vi.fn(),
+    }),
+  ).rejects.toBe(inactive);
+  expect(store).toEqual({ ...grant, ...pending });
+  expect(mocks.mutate).not.toHaveBeenCalled();
+  expect(mocks.deletePending).not.toHaveBeenCalled();
+});
+
+const resourceMetadataUrl = "https://mcp.example.test/metadata";
+function challengeResponse(status: number, challenge: string) {
+  const cancel = vi.fn();
+  const response = new Response(new ReadableStream({ cancel }), {
+    status,
+    headers: { "www-authenticate": `Bearer ${challenge}` },
+  });
+  return { response, cancel };
+}
+
+function scopeRefusalResponse() {
+  return challengeResponse(
+    403,
+    `error="insufficient_scope", scope="docs.write", resource_metadata="${resourceMetadataUrl}"`,
+  );
+}
+
+function mockResource(oauth = config.oauth) {
+  const request = vi.fn<(url: string | URL, init?: RequestInit) => Promise<Response>>(async () => {
+    throw new Error("Unexpected synthetic resource request");
+  });
+  const fetch = withMcpOAuthBearer({
+    identity,
+    config: oauth,
+    authFetchFn: mocks.fetch,
+    fetchFn: request,
+  });
+  return { request, fetch };
+}
+
+function observedCatalog() {
+  const catalog = createMcpStartupBackoff({
+    identity: ["/synthetic", undefined, undefined, identity.serverName, "synthetic-config"],
+    signal: new AbortController().signal,
+    recoveryRetryMs: 5000,
+    runScoped: true,
+  });
+  const owner = retainMcpOAuthAuthorizationState(context.admission, identity.storeKey);
+  onTestFinished(() => {
+    catalog.dispose();
+    owner.release();
+  });
+  return { catalog, owner };
+}
+
+it.each(["initial", "retried"])(
+  "observes a typed refusal on the %s bearer response until a replacement is committed",
+  async (path) => {
+    const { catalog, owner } = observedCatalog();
+    const otherOwner = retainMcpOAuthAuthorizationState(
+      context.admission,
+      requesterMcpOAuthIdentity(identity.serverName, serverUrl, { requesterSenderId: "other" })
+        .storeKey,
+    );
+    onTestFinished(otherOwner.release);
+    const { request, fetch } = mockResource();
+    const { response, cancel } = scopeRefusalResponse();
+    const replacement = {
+      ...grant,
+      authorizationId: "replacement",
+      tokens: { ...grant.tokens, access_token: "replacement" },
+    };
+    const first = challengeResponse(401, 'error="invalid_token"');
+    store = grant;
+    owner.prepareRead()({ authorizationId: grant.authorizationId });
+    const expectedBearers = ["Bearer previous"];
+    if (path === "retried") {
+      request.mockImplementationOnce(async () => {
+        store = replacement;
+        owner.fence()(true, { authorizationId: replacement.authorizationId });
+        return first.response;
+      });
+      expectedBearers.push("Bearer replacement");
+    }
+    request.mockResolvedValueOnce(response);
+
+    await expect(catalog.observeCatalog(() => fetch(serverUrl))).rejects.toBeInstanceOf(
+      McpOAuthScopeLimitError,
+    );
+    expect(store).toEqual(path === "retried" ? replacement : grant);
+    expect(
+      request.mock.calls.map(([, init]) => new Headers(init?.headers).get("authorization")),
+    ).toEqual(expectedBearers);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(first.cancel).toHaveBeenCalledTimes(path === "retried" ? 1 : 0);
+    expect(mocks.mutate).not.toHaveBeenCalled();
+    expect(mocks.auth).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+
+    otherOwner.fence()(true, { authorizationId: "other-owner-sign-in" });
+    expect(catalog.clearReplacedCatalogRefusal()).toBe(false);
+    owner.fence()(true, { authorizationId: store.authorizationId ?? null });
+    expect(catalog.clearReplacedCatalogRefusal()).toBe(false);
+    owner.fence()(true, { authorizationId: null });
+    expect(catalog.clearReplacedCatalogRefusal()).toBe(false);
+    owner.fence()(true, { authorizationId: "new-sign-in" });
+    expect(catalog.clearReplacedCatalogRefusal()).toBe(true);
+    expect(catalog.clearReplacedCatalogRefusal()).toBe(false);
+
+    store = { ...replacement, authorizationId: "new-sign-in" };
+    const success = new Response("synthetic-success");
+    request.mockResolvedValueOnce(success);
+    await expect(catalog.observeCatalog(() => fetch(serverUrl))).resolves.toBe(success);
+    expect(new Headers(request.mock.lastCall?.[1]?.headers).get("authorization")).toBe(
+      "Bearer replacement",
+    );
+  },
+);
 
 describe("strict scope discovery bookkeeping", () => {
   const storedGrant = {
     ...grant,
     tokens: { access_token: "legacy", token_type: "Bearer", scope: "docs.read" },
   };
-  const resourceMetadataUrl = new URL("https://mcp.example.test/metadata");
-  const challenge = {
-    identity,
-    config: config.oauth,
-    authorizationChallenge: true,
-    interactiveAuthorizationRequired: true,
-    scope: "docs.write",
-    resourceMetadataUrl,
-    fetchFn: mocks.fetch,
+  const unconfirmedGrant = {
+    ...grant,
+    tokens: {
+      access_token: "stored",
+      token_type: "Bearer",
+      issuer,
+      refresh_token: "synthetic-refresh",
+    },
   };
 
-  it.each([{}, storedGrant])(
-    "saves only discovery metadata for an absent bearer",
-    async (prior) => {
-      store = prior;
-      await expect(
-        resolveMcpOAuthAccessToken({ identity, config: config.oauth, allowMissingToken: true }),
-      ).resolves.toBeUndefined();
+  it.each([
+    { saved: "no grant", prior: {} },
+    { saved: "an unstamped grant", prior: storedGrant },
+    { saved: "a grant without scope evidence", prior: unconfirmedGrant },
+  ])("saves only discovery metadata with $saved", async ({ prior }) => {
+    store = prior;
+    const { request, fetch } = mockResource();
+    const { response, cancel } = scopeRefusalResponse();
+    const { catalog, owner } = observedCatalog();
+    owner.prepareRead()({ authorizationId: store.authorizationId ?? null });
+    request.mockResolvedValueOnce(response);
 
-      await expect(resolveMcpOAuthAccessToken(challenge)).rejects.toBeInstanceOf(
-        McpOAuthScopeLimitError,
-      );
-      expect(store).toMatchObject(prior);
-      expect(store.pendingAuthorizationChallenge).toEqual({
-        resourceMetadataUrl: resourceMetadataUrl.href,
-      });
-      expect(mocks.auth).not.toHaveBeenCalled();
-      expect(mocks.fetch).not.toHaveBeenCalled();
-    },
-  );
-
-  it("preserves an existing pending authorization link", async () => {
-    store = { ...storedGrant, ...pending };
-    await expect(resolveMcpOAuthAccessToken(challenge)).rejects.toBeInstanceOf(
+    await expect(catalog.observeCatalog(() => fetch(serverUrl))).rejects.toBeInstanceOf(
       McpOAuthScopeLimitError,
     );
-    expect(store).toEqual({ ...storedGrant, ...pending });
+    expect(store).toEqual({
+      ...prior,
+      ...("tokens" in prior ? {} : { credentialState: "uninitialized" }),
+      pendingAuthorizationChallenge: { resourceMetadataUrl },
+    });
+    expect(request).toHaveBeenCalledOnce();
+    expect(new Headers(request.mock.calls[0]?.[1]?.headers).has("authorization")).toBe(false);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(catalog.clearReplacedCatalogRefusal()).toBe(false);
+    owner.fence()(true, { authorizationId: "new-sign-in" });
+    expect(catalog.clearReplacedCatalogRefusal()).toBe(true);
+    expect(mocks.auth).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it("preserves an existing pending authorization link", async () => {
+    const { request, fetch } = mockResource();
+    request.mockResolvedValueOnce(scopeRefusalResponse().response);
+    store = { ...unconfirmedGrant, ...pending };
+    await expect(fetch(serverUrl)).rejects.toBeInstanceOf(McpOAuthScopeLimitError);
+    expect(store).toEqual({ ...unconfirmedGrant, ...pending });
+    expect(request).toHaveBeenCalledOnce();
+    expect(new Headers(request.mock.calls[0]?.[1]?.headers).has("authorization")).toBe(false);
     expect(pendingOwner).toBe(identity.storeKey);
+    expect(mocks.mutate).not.toHaveBeenCalled();
+  });
+
+  it("learns the discovery URL on a 401 and still requires a confirmed sign-in", async () => {
+    const { request, fetch } = mockResource();
+    const { response, cancel } = challengeResponse(
+      401,
+      `error="invalid_token", resource_metadata="${resourceMetadataUrl}"`,
+    );
+    store = unconfirmedGrant;
+    request.mockResolvedValueOnce(response);
+
+    await expect(fetch(serverUrl)).rejects.toThrow("saved sign-in is not confirmed");
+    expect(request).toHaveBeenCalledOnce();
+    expect(new Headers(request.mock.calls[0]?.[1]?.headers).has("authorization")).toBe(false);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(store).toEqual({
+      ...unconfirmedGrant,
+      pendingAuthorizationChallenge: { resourceMetadataUrl },
+    });
+    expect(mocks.auth).not.toHaveBeenCalled();
+    await expect(resolveMcpOAuthAccessToken({ identity, config: config.oauth })).rejects.toThrow(
+      "saved sign-in is not confirmed",
+    );
+  });
+
+  it.each([
+    { block: "an uncertain refresh", extra: { refreshClaim: "synthetic-claim" } },
+    {
+      block: "an existing authorization requirement",
+      extra: { pendingAuthorizationChallenge: { requiresAuthorization: true as const } },
+    },
+  ])("keeps $block ahead of optional discovery", async ({ extra }) => {
+    const { request, fetch } = mockResource();
+    store = { ...unconfirmedGrant, ...extra };
+    await expect(fetch(serverUrl)).rejects.toThrow("saved sign-in is not confirmed");
+    expect(request).not.toHaveBeenCalled();
+    expect(mocks.auth).not.toHaveBeenCalled();
+    expect(mocks.mutate).not.toHaveBeenCalled();
+  });
+
+  it("uses the saved grant without scope evidence when strict scope is off", async () => {
+    const { request, fetch } = mockResource({ scope: "docs.read" });
+    const response = new Response("synthetic-success");
+    store = unconfirmedGrant;
+    request.mockResolvedValueOnce(response);
+
+    await expect(fetch(serverUrl)).resolves.toBe(response);
+    expect(request).toHaveBeenCalledOnce();
+    expect(new Headers(request.mock.calls[0]?.[1]?.headers).get("authorization")).toBe(
+      "Bearer stored",
+    );
+    expect(store).toEqual(unconfirmedGrant);
     expect(mocks.mutate).not.toHaveBeenCalled();
   });
 
   it("preserves the default-mode authorization challenge", async () => {
     store = storedGrant;
-    await expect(
-      resolveMcpOAuthAccessToken({ ...challenge, config: { scope: "docs.read" } }),
-    ).rejects.toThrow("requires additional OAuth authorization");
+    const { request, fetch } = mockResource({ scope: "docs.read" });
+    request.mockResolvedValueOnce(scopeRefusalResponse().response);
+    await expect(fetch(serverUrl)).rejects.toThrow("requires additional OAuth authorization");
     expect(store.tokens).toEqual(storedGrant.tokens);
     expect(store.pendingAuthorizationChallenge).toEqual({
-      resourceMetadataUrl: resourceMetadataUrl.href,
+      resourceMetadataUrl,
       scope: "docs.write",
       requiresAuthorization: true,
     });
