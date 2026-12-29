@@ -2079,21 +2079,36 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     },
   );
 
-  it.each(["rate limit", "stall", "abort"] as const)(
+  it.each(["rate limit", "stall", "abort", "new mention"] as const)(
     "settles an optional queued history read after %s",
     async (failure) => {
       const { storePath } = storeFixture.makeTmpStorePath();
-      const threadNumber = { "rate limit": 730, stall: 731, abort: 732 }[failure];
+      const threadNumber = { "rate limit": 730, stall: 731, abort: 732, "new mention": 734 }[
+        failure
+      ];
       const root = { text: "Deployment context", user: "U1", ts: `${threadNumber}.000` };
       const sibling = { text: "Use port 3000", user: "U1", ts: `${threadNumber}.100` };
       const started = createDeferred();
       const pending = createDeferred<Response>();
       let queued = false;
       let attempts = 0;
+      let profileLookups = 0;
       let transportSignal: AbortSignal | undefined;
-      const response = () => Response.json({ ok: true, ...slackReply([root, sibling]) });
-      const fetch: NonNullable<WebClientOptions["fetch"]> = async (_url, init) => {
+      const corrected = "Use port 4000 <@UQUEUEDMENTION>";
+      const response = () =>
+        Response.json({
+          ok: true,
+          ...slackReply([
+            root,
+            failure === "new mention" ? { ...sibling, text: corrected } : sibling,
+          ]),
+        });
+      const fetch: NonNullable<WebClientOptions["fetch"]> = async (url, init) => {
         assert(typeof init?.body === "string");
+        if (queued && String(url).endsWith("/users.info")) {
+          profileLookups += 1;
+          return pending.promise;
+        }
         if (!queued) {
           return Response.json({
             ok: true,
@@ -2105,6 +2120,9 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         attempts += 1;
         transportSignal = init.signal;
         started.resolve();
+        if (failure === "new mention") {
+          return response();
+        }
         if (failure === "rate limit") {
           return attempts === 1
             ? new Response("rate limited", { status: 429, headers: { "retry-after": "0" } })
@@ -2162,10 +2180,17 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         ]);
         await vi.advanceTimersByTimeAsync(2_000);
         expect(await observation).toEqual(
-          failure === "abort" ? { status: "aborted" } : { status: "returned", body: captured },
+          failure === "abort"
+            ? { status: "aborted" }
+            : {
+                status: "returned",
+                body:
+                  failure === "new mention" ? captured?.replace(sibling.text, corrected) : captured,
+              },
         );
         expect(attempts).toBe(1);
-        if (failure !== "rate limit") {
+        expect(profileLookups).toBe(0);
+        if (failure === "stall" || failure === "abort") {
           expect(transportSignal?.aborted).toBe(true);
         }
       } finally {

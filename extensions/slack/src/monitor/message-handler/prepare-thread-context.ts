@@ -366,6 +366,7 @@ export async function resolveSlackThreadContextData(params: {
       const filterAnsweredHistory = async (
         entries: SlackThreadStarter[],
         readBody: (entry: SlackThreadStarter) => string,
+        lookupMode?: "cache-only",
       ) => {
         const { filterAnsweredChannelHistory } =
           await import("openclaw/plugin-sdk/session-transcript-runtime");
@@ -373,7 +374,7 @@ export async function resolveSlackThreadContextData(params: {
         for (const entry of entries) {
           const body = readBody(entry);
           const { render } = await resolveSlackUserMentions([body], (id) =>
-            params.ctx.resolveUserName(id, params.eventScope),
+            params.ctx.resolveUserName(id, params.eventScope, lookupMode),
           );
           history.push({
             sender: entry.userId ?? entry.botId ?? "",
@@ -528,14 +529,18 @@ export async function resolveSlackThreadContextData(params: {
                 ? latest.text
                 : historyBody(entry);
             };
-            const remaining = await filterAnsweredHistory(visibleThreadHistory, historyBody).catch(
-              () => undefined,
-            );
+            const remaining = await filterAnsweredHistory(
+              visibleThreadHistory,
+              historyBody,
+              "cache-only",
+            ).catch(() => undefined);
             signal.throwIfAborted();
             const refreshed = visibleThreadHistory.some(
               (entry) => readBody(entry) !== historyBody(entry),
             )
-              ? await filterAnsweredHistory(visibleThreadHistory, readBody).catch(() => undefined)
+              ? await filterAnsweredHistory(visibleThreadHistory, readBody, "cache-only").catch(
+                  () => undefined,
+                )
               : remaining;
             signal.throwIfAborted();
             const remainingIds = remaining && new Set(remaining.map((entry) => entry.messageId));
