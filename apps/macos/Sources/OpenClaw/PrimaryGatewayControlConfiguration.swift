@@ -5,6 +5,7 @@ enum PrimaryGatewayControlError: LocalizedError {
     case invalidURL
     case invalidSSHTarget
     case invalidPort
+    case reservedLocalPort
     case unavailable
     case conflictingEdits
     case persistenceFailed
@@ -18,6 +19,8 @@ enum PrimaryGatewayControlError: LocalizedError {
             "Use a valid SSH target in the form user@host[:port]."
         case .invalidPort:
             "Gateway ports must be between 1 and 65535."
+        case .reservedLocalPort:
+            "The local Gateway reserves this port. Choose another port or omit --local-port."
         case .unavailable:
             "The app is not ready to change its primary Gateway."
         case .conflictingEdits:
@@ -106,20 +109,19 @@ enum PrimaryGatewayControlConfiguration: Sendable {
             let previousRemotePort = clearsTargetDefaults ? nil : RemotePortTunnel.ports(
                 root: current, sshHost: parsedTarget.host).remote
             let resolvedRemotePort = remotePort ?? previousRemotePort ?? 18789
-            let preserveListener = ConnectionModeResolver.fileMode(gateway) != "local" &&
-                ConnectionModeResolver.resolve(root: current).mode == .remote &&
-                GatewayRemoteConfig.resolveTransport(root: current) == .ssh
-            let tunnelPort: Int = if localPort == nil, !preserveListener {
-                RemotePortTunnel.port(
-                    preferred: effectiveLocalPort,
-                    avoiding: RemotePortTunnel.reservedLocalPorts(
-                        root: current,
-                        hostsLocalGateway: hostsLocalGateway,
-                        localGatewayPort: GatewayEnvironment.gatewayPort(root: current)),
-                    remotePort: resolvedRemotePort)
-            } else {
-                localPort ?? effectiveLocalPort
+            let local = ConnectionModeResolver.fileMode(gateway) == "local"
+            let reserved = RemotePortTunnel.reservedLocalPorts(
+                root: current,
+                hostsLocalGateway: hostsLocalGateway,
+                localGatewayPort: GatewayEnvironment.gatewayPort(root: current))
+            if let localPort, local, reserved.contains(localPort) {
+                throw PrimaryGatewayControlError.reservedLocalPort
             }
+            let preserveListener = ConnectionModeResolver.resolve(root: current).mode == .remote &&
+                GatewayRemoteConfig.resolveTransport(root: current) == .ssh &&
+                (!local || (previousRemotePort == resolvedRemotePort && !reserved.contains(effectiveLocalPort)))
+            let tunnelPort = localPort ?? (preserveListener ? effectiveLocalPort : RemotePortTunnel.port(
+                preferred: effectiveLocalPort, avoiding: reserved, remotePort: resolvedRemotePort))
             guard (1...65535).contains(tunnelPort) else { throw PrimaryGatewayControlError.invalidPort }
             let previousPolicy = (previousRemote["sshHostKeyPolicy"] as? String)
                 .flatMap(CommandResolver.SSHHostKeyPolicy.init(rawValue:))

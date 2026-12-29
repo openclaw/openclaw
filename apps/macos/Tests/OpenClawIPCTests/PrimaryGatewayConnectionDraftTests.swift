@@ -64,7 +64,6 @@ struct PrimaryGatewayConnectionDraftTests {
                 try PropertyListSerialization.data(
                     fromPropertyList: ["ProgramArguments": ["openclaw", "gateway", "--port", "18791"]],
                     format: .xml, options: 0).write(to: plist)
-                draft.remotePort = "18792"
             }
             try draft.save()
 
@@ -72,7 +71,9 @@ struct PrimaryGatewayConnectionDraftTests {
             #expect((root["gateway"] as? [String: Any])?["mode"] as? String == "local")
             if transport == .ssh {
                 let port = RemotePortTunnel.localPort(root: root)
-                #expect(!(18789...18793).contains(port))
+                #expect(port == 18793)
+                let reserved = try RemotePortTunnel.configuration().reservedLocalPorts
+                #expect(!reserved.contains(18790))
                 let edit = PrimaryGatewayConnectionDraft(state: state)
                 edit.remotePort = String(port - 1)
                 try edit.save()
@@ -97,7 +98,7 @@ struct PrimaryGatewayConnectionDraftTests {
             if transport == .ssh {
                 let tunnel = try RemotePortTunnel.configuration()
                 let port = RemotePortTunnel.localPort(root: root)
-                #expect(tunnel.reservedLocalPorts == [port, port + 1, 18791, 18792])
+                #expect(tunnel.reservedLocalPorts == [port, 18791, 18792])
                 let preferred = try #require(tunnel.preferredLocalPort)
                 #expect(!tunnel.reservedLocalPorts.contains(Int(preferred)))
                 try state.setPrimaryGateway(.clear)
@@ -111,6 +112,21 @@ struct PrimaryGatewayConnectionDraftTests {
                 await state._testAwaitGatewayConfigSync()
                 #expect(AppState(preview: true).connectionMode == .local)
             }
+        }
+    }
+
+    @Test func explicitSSHListenerSurvivesReopenAndRejectedPortChange() async throws {
+        try await self.withSavedConnection(remote: [:], localPort: 18789, mode: "local") { state, _ in
+            func selection(_ port: Int) -> PrimaryGatewayControlConfiguration {
+                .ssh(
+                    target: "user@saved.example.test", remotePort: 18792, localPort: port,
+                    identity: nil, hostKeyPolicy: nil, token: nil, password: nil)
+            }
+            try state.setPrimaryGateway(selection(18793))
+            let tunnel = try RemotePortTunnel.configuration()
+            #expect(tunnel.preferredLocalPort == 18793)
+            #expect(throws: PrimaryGatewayControlError.self) { try state.setPrimaryGateway(selection(18789)) }
+            #expect(RemotePortTunnel.localPort(root: OpenClawConfigFile.loadDict()) == 18793)
         }
     }
 

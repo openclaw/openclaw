@@ -122,7 +122,7 @@ final class RemotePortTunnel: @unchecked Sendable {
             hostsLocalGateway: AppDefaults.standard.bool(forKey: hostsLocalGatewayWithRemotePrimaryKey),
             localGatewayPort: GatewayEnvironment.gatewayPort(root: root))
         let gateway = root["gateway"] as? [String: Any]
-        let preferred = ConnectionModeResolver.fileMode(gateway) == "local"
+        let preferred = ConnectionModeResolver.fileMode(gateway) == "local" && reserved.contains(ports.local)
             ? Self.port(preferred: ports.local, avoiding: reserved, remotePort: ports.remote)
             : ports.local
         return Configuration(
@@ -140,12 +140,9 @@ final class RemotePortTunnel: @unchecked Sendable {
         guard hostsLocalGateway || local else { return [] }
         let apps = (root["mcp"] as? [String: Any])?["apps"] as? [String: Any]
         let sandboxPort = (apps?["sandboxPort"] as? NSNumber)?.intValue
-        var reserved: Set<Int> = [localGatewayPort, sandboxPort ?? localGatewayPort + 1]
-        if local, let installed = GatewayLaunchAgentManager.installedGatewayPort() {
-            reserved.insert(installed)
-            reserved.insert(sandboxPort ?? installed + 1)
-        }
-        return reserved
+        let installed = local ? GatewayLaunchAgentManager.installedGatewayPort() : nil
+        let servicePort = installed ?? localGatewayPort
+        return [localGatewayPort, servicePort, sandboxPort ?? servicePort + 1]
     }
 
     static func create(configuration: Configuration) async throws -> RemotePortTunnel {

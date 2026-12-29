@@ -140,6 +140,10 @@ openclaw-mac primary set \
   --token-file /path/to/gateway-token
 ```
 
+Omit `--local-port` to let the app choose a port for the SSH tunnel. If you
+specify one, avoid ports reserved by your local Gateway and the port needed
+for remote widgets (usually the remote Gateway port plus one).
+
 For a trusted LAN or Tailnet endpoint, replace the SSH and port flags with
 `--direct-url ws://192.168.0.202:18789`.
 
