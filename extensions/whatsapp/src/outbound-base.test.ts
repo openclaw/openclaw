@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { whatsappOutboundBase } from "./outbound-base.js";
 import * as mediaContract from "./outbound-media-contract.js";
@@ -137,6 +138,75 @@ describe("whatsappOutboundBase", () => {
     });
   });
 
+  const quoteAccountCases: Array<{
+    name: string;
+    whatsapp: NonNullable<NonNullable<OpenClawConfig["channels"]>["whatsapp"]> & {
+      authDir?: string;
+    };
+    accountId?: string;
+    lookupAccount: string;
+  }> = [
+    {
+      name: "configured mixed-case default",
+      whatsapp: { defaultAccount: "Work", accounts: { work: {}, other: {} } },
+      lookupAccount: "work",
+    },
+    {
+      name: "implicit authDir default",
+      whatsapp: { authDir: "/tmp/whatsapp-default", accounts: { work: {} } },
+      lookupAccount: "default",
+    },
+    {
+      name: "sorted fallback",
+      whatsapp: { accounts: { zeta: {}, alpha: {} } },
+      lookupAccount: "alpha",
+    },
+    {
+      name: "explicit mixed-case account",
+      whatsapp: {
+        authDir: "/tmp/whatsapp-default",
+        defaultAccount: "other",
+        accounts: { work: {}, other: {} },
+      },
+      accountId: "Work",
+      lookupAccount: "work",
+    },
+  ];
+
+  it.each(quoteAccountCases)(
+    "resolves quote metadata for the $name",
+    async ({ name, whatsapp, accountId, lookupAccount }) => {
+      const replyToId = `reply-${name}`;
+      cacheInboundMessageMeta(lookupAccount, "15551234567@s.whatsapp.net", replyToId, {
+        participant: "111@s.whatsapp.net",
+        body: "quoted body",
+      });
+      const sendMessageWhatsApp = createSendMessageMock();
+      const outbound = createOutbound(sendMessageWhatsApp);
+
+      await outbound.sendText!({
+        cfg: { channels: { whatsapp } },
+        text: "reply",
+        accountId,
+        replyToId,
+      });
+
+      const options = sendMessageOptionsAt(
+        sendMessageWhatsApp,
+        0,
+        "whatsapp:+15551234567",
+        "reply",
+      );
+      expect(options.quotedMessageKey).toEqual({
+        id: replyToId,
+        remoteJid: "15551234567@s.whatsapp.net",
+        fromMe: false,
+        participant: "111@s.whatsapp.net",
+        messageText: "quoted body",
+      });
+    },
+  );
+
   it("resolves media quotes before caption normalization can expire the cache", async () => {
     let now = 1_000_000;
     const dateNow = vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -179,6 +249,134 @@ describe("whatsappOutboundBase", () => {
       vi.mocked(mediaContract.normalizeWhatsAppPayloadTextPreservingIndentation).mockRestore();
       dateNow.mockRestore();
     }
+  });
+
+  it("reuses the cached inbound remoteJid when the outbound target normalizes differently", async () => {
+    cacheInboundMessageMeta("default", "277038292303944@lid", "reply-lid", {
+      participant: "5511976136970@s.whatsapp.net",
+      body: "quoted from lid chat",
+      fromMe: true,
+    });
+    const sendMessageWhatsApp = createSendMessageMock("msg-lid", "5511976136970@s.whatsapp.net");
+    const outbound = createOutbound(sendMessageWhatsApp);
+
+    await outbound.sendText!({
+      cfg: { channels: { whatsapp: { accounts: { default: {} } } } },
+      to: "whatsapp:+5511976136970",
+      text: "reply",
+      accountId: "default",
+      replyToId: "reply-lid",
+    });
+
+    const options = sendMessageOptionsAt(
+      sendMessageWhatsApp,
+      0,
+      "whatsapp:+5511976136970",
+      "reply",
+    );
+    expect(options.quotedMessageKey).toEqual({
+      id: "reply-lid",
+      remoteJid: "277038292303944@lid",
+      fromMe: true,
+      participant: "5511976136970@s.whatsapp.net",
+      lookupTargetJid: "5511976136970@s.whatsapp.net",
+      messageText: "quoted from lid chat",
+    });
+  });
+
+  it("falls back to the target JID when quote metadata only exists in a different conversation", async () => {
+    cacheInboundMessageMeta("default", "120363400000000000@g.us", "reply-group", {
+      participant: "5511976136970@s.whatsapp.net",
+      body: "group-only body",
+    });
+    const sendMessageWhatsApp = createSendMessageMock(
+      "msg-group-miss",
+      "5511976136970@s.whatsapp.net",
+    );
+    const outbound = createOutbound(sendMessageWhatsApp);
+
+    await outbound.sendText!({
+      cfg: { channels: { whatsapp: { accounts: { default: {} } } } },
+      to: "whatsapp:+5511976136970",
+      text: "reply",
+      accountId: "default",
+      replyToId: "reply-group",
+    });
+
+    const options = sendMessageOptionsAt(
+      sendMessageWhatsApp,
+      0,
+      "whatsapp:+5511976136970",
+      "reply",
+    );
+    expect(options.quotedMessageKey).toEqual({
+      id: "reply-group",
+      remoteJid: "5511976136970@s.whatsapp.net",
+      fromMe: false,
+      participant: undefined,
+      messageText: undefined,
+    });
+  });
+
+  it("keeps concurrent same-id replies isolated by target and account", async () => {
+    const replyToId = "reply-concurrent";
+    cacheInboundMessageMeta("account-a", "11111@s.whatsapp.net", replyToId, {
+      participant: "11111@s.whatsapp.net",
+      body: "account a body",
+    });
+    cacheInboundMessageMeta("account-b", "22222@s.whatsapp.net", replyToId, {
+      participant: "22222@s.whatsapp.net",
+      body: "account b body",
+    });
+    const sendMessageWhatsApp = vi.fn<typeof sendMessage>(async (to) => ({
+      messageId: `sent-${to}`,
+      toJid: to,
+    }));
+    const outbound = createOutbound(sendMessageWhatsApp);
+
+    await Promise.all([
+      outbound.sendText!({
+        to: "whatsapp:+11111",
+        text: "reply a",
+        accountId: "account-a",
+        replyToId,
+      }),
+      outbound.sendText!({
+        to: "whatsapp:+22222",
+        text: "reply b",
+        accountId: "account-b",
+        replyToId,
+      }),
+    ]);
+
+    const calls = sendMessageWhatsApp.mock.calls.map((call) => ({
+      text: call[1],
+      quotedMessageKey: call[2].quotedMessageKey,
+    }));
+    expect(calls).toEqual(
+      expect.arrayContaining([
+        {
+          text: "reply a",
+          quotedMessageKey: {
+            id: replyToId,
+            remoteJid: "11111@s.whatsapp.net",
+            fromMe: false,
+            participant: "11111@s.whatsapp.net",
+            messageText: "account a body",
+          },
+        },
+        {
+          text: "reply b",
+          quotedMessageKey: {
+            id: replyToId,
+            remoteJid: "22222@s.whatsapp.net",
+            fromMe: false,
+            participant: "22222@s.whatsapp.net",
+            messageText: "account b body",
+          },
+        },
+      ]),
+    );
   });
 
   it("returns a real platform identity for routed error payloads", async () => {

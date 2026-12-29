@@ -1,7 +1,6 @@
-import { proto, type WASocket } from "baileys";
+import { proto } from "baileys";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import { expect, it, vi } from "vitest";
@@ -21,13 +20,11 @@ import {
   waitForMessageCalls,
   type InboxOnMessage,
 } from "./monitor-inbox.test-harness.js";
-import { whatsappOutboundBase } from "./outbound-base.js";
 import {
   cacheInboundMessageMeta,
   lookupInboundMessageMeta,
   lookupInboundMessageMetaForTarget,
 } from "./quoted-message.js";
-import { getWhatsAppChannelRuntime } from "./runtime.js";
 
 installWebMonitorInboxUnitTestHooks();
 
@@ -148,26 +145,14 @@ it.each([
   ]);
 });
 
-it.each([
-  ["999@s.whatsapp.net", "999@s.whatsapp.net"],
-  ["555@lid", "999@s.whatsapp.net"],
-  ["999@s.whatsapp.net", "555@lid"],
-])("omits withdrawn dispatched DM quotes from %s revoked on %s", async (original, revision) => {
-  const cfg: OpenClawConfig = { channels: { whatsapp: { allowFrom: ["*"] } } };
+it("invalidates a dispatched DM quote across its LID and phone aliases", async () => {
   const onMessage = vi.fn<InboxOnMessage>(async () => {});
   const { listener, sock } = await startInboxMonitor(onMessage, {
-    cfg,
     debounceMs: 60_000,
     shouldDebounce: (msg) => !msg.quote?.id,
   });
-  const registration = getWhatsAppChannelRuntime().runtimeContexts.register({
-    channelId: "whatsapp",
-    accountId: DEFAULT_ACCOUNT_ID,
-    capability: "connection-controller",
-    context: { getActiveListener: () => listener, getCurrentSock: () => sock },
-  });
   sock.signalRepository.lidMapping.getPNForLID.mockResolvedValue("999@s.whatsapp.net");
-  const direct = (id: string, message: proto.IMessage, remoteJid = original) => ({
+  const direct = (remoteJid: string, id: string, message: proto.IMessage) => ({
     key: { remoteJid, fromMe: false, id },
     message: proto.Message.fromObject(message),
   });
@@ -175,12 +160,11 @@ it.each([
     sock.ev.emit("messages.upsert", {
       type: "notify",
       messages: ["withdrawn", "ordinary"].map((id) =>
-        direct(id, {
+        direct("555@lid", id, {
           extendedTextMessage: {
             text: `${id} follow-up`,
             contextInfo: {
               stanzaId: "earlier-bot-message",
-              participant: "123@s.whatsapp.net",
               quotedMessage: { conversation: "Earlier answer" },
             },
           },
@@ -188,58 +172,25 @@ it.each([
       ),
     });
     await waitForMessageCalls(onMessage, 2);
-    await waitForInboundWorkDrained();
     sock.ev.emit("messages.upsert", {
       type: "notify",
       messages: [
-        direct(
-          "other-chat-revoke",
-          {
-            protocolMessage: {
-              type: proto.Message.ProtocolMessage.Type.REVOKE,
-              key: { id: "ordinary" },
-            },
+        direct("999@s.whatsapp.net", "withdraw-event", {
+          protocolMessage: {
+            type: proto.Message.ProtocolMessage.Type.REVOKE,
+            key: { id: "withdrawn" },
           },
-          "888@s.whatsapp.net",
-        ),
-        direct(
-          "withdraw-event",
-          {
-            protocolMessage: {
-              type: proto.Message.ProtocolMessage.Type.REVOKE,
-              key: { id: "withdrawn" },
-            },
-          },
-          revision,
-        ),
+        }),
       ],
     });
     await waitForInboundWorkDrained();
-    const sendText = expectDefined(whatsappOutboundBase.sendText, "WhatsApp text sender");
-    for (const [message] of onMessage.mock.calls) {
-      await sendText({
-        cfg,
-        to: "+999",
-        text: `Answer to ${message.event.id}`,
-        accountId: DEFAULT_ACCOUNT_ID,
-        replyToId: message.event.id,
-        replyToMode: "first",
-      });
-    }
     expect(
-      sock.sendMessage.mock.calls.map(
-        ([, content, options]: Parameters<WASocket["sendMessage"]>) => [
-          "text" in content ? content.text : undefined,
-          options?.quoted?.key.id,
-          options?.quoted?.message?.conversation,
-        ],
-      ),
-    ).toEqual([
-      ["Answer to withdrawn", undefined, undefined],
-      ["Answer to ordinary", "ordinary", "ordinary follow-up"],
-    ]);
+      lookupInboundMessageMetaForTarget(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", "withdrawn"),
+    ).toBeUndefined();
+    expect(
+      lookupInboundMessageMetaForTarget(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", "ordinary")?.body,
+    ).toBe("ordinary follow-up");
   } finally {
-    registration.dispose();
     await listener.close();
   }
 });

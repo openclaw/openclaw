@@ -289,7 +289,7 @@ With `followup` queueing, pending questions survive a graceful Gateway restart. 
 | `"all"`     | Quote every outbound reply chunk                               |
 | `"batched"` | Quote queued batched replies; leave immediate replies unquoted |
 
-If the original message is not cached when the reply prepares its quote, the reply sends unquoted. Normal cache expiry does not discard a quote already prepared for that send. A revoke received before the reply is handed to WhatsApp removes its quote; it cannot change a reply already handed off.
+If the original message is not cached when the reply prepares its quote, the reply sends unquoted. Normal cache expiry does not discard a quote already prepared for that send. For direct messages, OpenClaw omits a deleted quote if it processes the deletion before handing the reply to WhatsApp. A reply already handed off cannot be changed.
 
 ## Reactions and typing
 

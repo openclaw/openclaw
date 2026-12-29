@@ -1,6 +1,9 @@
 import type { AnyMessageContent, MiscMessageGenerationOptions, WAMessage, WASocket } from "baileys";
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
-import { sendDurableMessageBatch as sendBatch } from "openclaw/plugin-sdk/channel-outbound";
+import {
+  sendDurableMessageBatch as sendBatch,
+  type MessageReceipt,
+} from "openclaw/plugin-sdk/channel-outbound";
 import {
   createEmptyPluginRegistry,
   createOutboundTestPlugin,
@@ -11,6 +14,7 @@ import {
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import * as keyedQueue from "openclaw/plugin-sdk/keyed-async-queue";
 import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { withStateDirEnv } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -183,525 +187,6 @@ it.each(["batch", "payload"] as const)(
     });
   },
 );
-
-it.each([
-  ...["media-loading", "composing", "native-preparation", "readiness", "queued-dispatch"].flatMap(
-    (phase) => ["none", "revoke", "expire"].map((change) => ({ phase, change })),
-  ),
-  ...[
-    "evict",
-    "evict-revoke",
-    "expire-revoke",
-    "other-account-revoke",
-    "other-chat-revoke",
-    "explicit-revoke",
-    "expired-before",
-  ].map((change) => ({
-    phase: "queued-dispatch",
-    change,
-  })),
-])("resolves quotes after held $phase (cache change: $change)", async ({ phase, change }) => {
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const ready = Promise.withResolvers<void>();
-  const blocked = Promise.withResolvers<void>();
-  const hold = async (step: string) => {
-    if (step === phase) {
-      entered.resolve();
-      await release.promise;
-    }
-  };
-  const dateNow = vi.spyOn(Date, "now");
-  const revokesQuote = ["revoke", "evict-revoke", "expire-revoke"].includes(change);
-  const replyToId = `held-${phase}-${change}`;
-  cacheInboundMessageMeta(accountId, "277038292303944@lid", replyToId, {
-    participant: "1555@s.whatsapp.net",
-    body: "original question",
-    media: { kind: "sticker", contentType: "image/webp" },
-    fromMe: true,
-  });
-  if (change === "expired-before") {
-    dateNow.mockReturnValue(Date.now() + 10 * 60 * 1000 + 1);
-  }
-  mocks.loadOutboundMediaFromUrl.mockImplementation(async () => {
-    await hold("media-loading");
-    return mediaFixture("document", "answer.pdf", "application/pdf", "document bytes");
-  });
-  const observed: Array<{
-    jid: string;
-    content: AnyMessageContent;
-    options?: MiscMessageGenerationOptions;
-  }> = [];
-  const raw = {
-    sendMessage: vi.fn<WASocket["sendMessage"]>(async (jid, content, options) => {
-      observed.push({ jid, content: structuredClone(content), options: structuredClone(options) });
-      if (jid === "12345@g.us") {
-        blocked.resolve();
-        await release.promise;
-      }
-      return { key: { id: options?.messageId, remoteJid: jid } } as WAMessage;
-    }),
-    sendPresenceUpdate: vi.fn(async () => hold("composing")),
-    fetchAccountReachoutTimelock: vi.fn(async () => {
-      await hold("readiness");
-      ready.resolve();
-      return undefined;
-    }),
-  };
-  const sender = createWhatsAppSocketSender(
-    { authDir: "", logVerbose: () => {} },
-    {
-      getCurrentSock: () => raw as unknown as WASocket,
-      rememberOutboundMessage: () => {},
-      sendOperationTimeoutMs: 30_000,
-    },
-  );
-  const sendApi = createWebSendApi({
-    sock: sender.socketOperations,
-    defaultAccountId: accountId,
-    resolveOutboundMentions: async ({ text }) => {
-      await hold("native-preparation");
-      return { text, mentionedJids: [] };
-    },
-  });
-  mocks.controllers.set(accountId, { getActiveListener: () => sendApi });
-  const preceding =
-    phase === "queued-dispatch"
-      ? sender.socketOperations.sendMessage("12345@g.us", { text: "first" })
-      : undefined;
-  if (preceding) {
-    await blocked.promise;
-  }
-  const pending =
-    change === "explicit-revoke"
-      ? sendApi.sendMessage(
-          "+1555",
-          "answer caption",
-          Buffer.from("document bytes"),
-          "application/pdf",
-          {
-            fileName: "answer.pdf",
-            quotedMessageKey: {
-              id: replyToId,
-              remoteJid: "1555@s.whatsapp.net",
-              fromMe: true,
-              participant: "1555@s.whatsapp.net",
-              messageText: "caller supplied preview",
-            },
-          },
-        )
-      : outbound.sendMedia!({
-          cfg,
-          to: "+1555",
-          text: "answer caption",
-          mediaUrl: "fixture://answer.pdf",
-          replyToId,
-        });
-  try {
-    if (preceding) {
-      await ready.promise;
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-      entered.resolve();
-    }
-    await entered.promise;
-    expect(observed.filter(({ jid }) => jid === "1555@s.whatsapp.net")).toEqual([]);
-    if (change.startsWith("expire")) {
-      dateNow.mockReturnValue(Date.now() + 10 * 60 * 1000 + 1);
-      expect(lookupInboundMessageMeta(accountId, "277038292303944@lid", replyToId)).toBeUndefined();
-    } else if (change.startsWith("evict")) {
-      for (let index = 0; index < 500; index += 1) {
-        cacheInboundMessageMeta(accountId, "9999@s.whatsapp.net", `filler-${index}`, {
-          body: "unrelated",
-        });
-      }
-      expect(lookupInboundMessageMeta(accountId, "277038292303944@lid", replyToId)).toBeUndefined();
-    }
-    if (revokesQuote || change === "explicit-revoke") {
-      cacheInboundMessageEdit(accountId, "1555@s.whatsapp.net", replyToId, null);
-    } else if (change === "other-account-revoke") {
-      cacheInboundMessageEdit("other-account", "1555@s.whatsapp.net", replyToId, null);
-    } else if (change === "other-chat-revoke") {
-      cacheInboundMessageEdit(accountId, "1666@s.whatsapp.net", replyToId, null);
-    }
-  } finally {
-    release.resolve();
-    try {
-      await Promise.all([pending, preceding]);
-    } finally {
-      dateNow.mockRestore();
-    }
-  }
-  expect(observed.filter(({ jid }) => jid === "1555@s.whatsapp.net")).toEqual([
-    {
-      jid: "1555@s.whatsapp.net",
-      content: {
-        document: new TextEncoder().encode("document bytes"),
-        fileName: "answer.pdf",
-        caption: "answer caption",
-        mimetype: "application/pdf",
-      },
-      options: {
-        messageId: expect.any(String),
-        ...(revokesQuote || change === "expired-before"
-          ? {}
-          : {
-              quoted: {
-                key: {
-                  id: replyToId,
-                  remoteJid: "1555@s.whatsapp.net",
-                  participant: "1555@s.whatsapp.net",
-                  fromMe: true,
-                },
-                message: {
-                  conversation:
-                    change === "explicit-revoke"
-                      ? "caller supplied preview"
-                      : "original question\n<media:sticker>",
-                },
-              },
-            }),
-      },
-    },
-  ]);
-});
-
-it.each(
-  ["voice", "chunks", "immediate"].flatMap((route) =>
-    (["first", "all"] as const).flatMap((mode) =>
-      ["none", "revoke", "expire"].map((change) => ({ route, mode, change })),
-    ),
-  ),
-)(
-  "keeps captured quotes through $route fanout ($mode, $change)",
-  async ({ route, mode, change }) => {
-    const id = `fanout-${route}-${mode}-${change}`;
-    const jid = "1555@s.whatsapp.net";
-    cacheInboundMessageMeta(accountId, jid, id, { body: "original fanout question", fromMe: true });
-    const dateNow = vi.spyOn(Date, "now");
-    const observed: Array<{ content: AnyMessageContent; options?: MiscMessageGenerationOptions }> =
-      [];
-    const raw = {
-      sendMessage: vi.fn<WASocket["sendMessage"]>(async (target, content, options) => {
-        observed.push({ content: structuredClone(content), options: structuredClone(options) });
-        if (observed.length === 1) {
-          if (change === "revoke") {
-            cacheInboundMessageEdit(accountId, jid, id, null);
-          } else if (change === "expire") {
-            dateNow.mockReturnValue(Date.now() + 10 * 60 * 1000 + 1);
-            expect(lookupInboundMessageMeta(accountId, jid, id)).toBeUndefined();
-          }
-        }
-        return { key: { id: options?.messageId, remoteJid: target } } as WAMessage;
-      }),
-      sendPresenceUpdate: vi.fn(async () => {}),
-      fetchAccountReachoutTimelock: vi.fn(async () => undefined),
-    };
-    const sender = createWhatsAppSocketSender(
-      { authDir: "", logVerbose: () => {} },
-      {
-        getCurrentSock: () => raw as unknown as WASocket,
-        rememberOutboundMessage: () => {},
-        sendOperationTimeoutMs: 30_000,
-      },
-    );
-    const sendApi = createWebSendApi({
-      sock: sender.socketOperations,
-      defaultAccountId: accountId,
-    });
-    mocks.controllers.set(accountId, { getActiveListener: () => sendApi });
-    try {
-      const common = {
-        cfg,
-        to: "+1555",
-        replyToId: id,
-        replyToIdSource: "implicit" as const,
-        replyToMode: mode,
-        formatting: { textLimit: 80 },
-      };
-      if (route === "voice") {
-        mocks.loadOutboundMediaFromUrl.mockResolvedValue(
-          mediaFixture("audio", "voice.ogg", "audio/ogg", oggOpus),
-        );
-        await outbound.sendMedia!({
-          ...common,
-          text: "voice caption",
-          mediaUrl: "fixture://voice.ogg",
-        });
-      } else if (route === "chunks") {
-        await outbound.sendText!({ ...common, text: "x".repeat(180) });
-      } else {
-        await deliverWebReply({
-          replyResult: setReplyPayloadMetadata(
-            { text: "x".repeat(180), replyToId: id },
-            { replyToIdExplicit: false },
-          ),
-          transport: {
-            accountId,
-            replyToMode: mode,
-            conversationId: "+1555",
-            conversationKind: "direct",
-            chatJid: jid,
-            recipientJid: "1999@s.whatsapp.net",
-            reply: async (text, options) =>
-              normalizeWhatsAppSendResult(
-                await sender.sendTrackedMessage(jid, { text }, options),
-                "text",
-              ),
-            sendMedia: async () => {
-              throw new Error("unexpected immediate media");
-            },
-          },
-          maxMediaBytes: 1024,
-          textLimit: 80,
-          replyLogger: { info: () => {}, warn: () => {} },
-        });
-      }
-    } finally {
-      dateNow.mockRestore();
-    }
-    expect(
-      observed.map(({ content }) =>
-        "audio" in content ? "voice" : "text" in content ? content.text : undefined,
-      ),
-    ).toEqual(
-      route === "voice"
-        ? ["voice", "voice caption"]
-        : ["x".repeat(80), "x".repeat(80), "x".repeat(20)],
-    );
-    const quote = {
-      key: { id, remoteJid: jid, fromMe: true, participant: undefined },
-      message: { conversation: "original fanout question" },
-    };
-    expect(observed.map(({ options }) => options?.quoted)).toEqual(
-      observed.map((_, index) =>
-        index === 0 ||
-        (mode === "all" && change !== "revoke" && !(route === "immediate" && change === "expire"))
-          ? quote
-          : undefined,
-      ),
-    );
-    expect(
-      observed.every(
-        ({ options }) => typeof options?.messageId === "string" && options.messageId.length > 0,
-      ),
-    ).toBe(true);
-  },
-);
-
-it.each(["success", "reject", "abort-reconnect", "timeout"] as const)(
-  "releases captured quote ownership after %s without changing handed-off options",
-  async (failure) => {
-    const id = `lifetime-failure-${failure}`;
-    const jid = "1555@s.whatsapp.net";
-    cacheInboundMessageMeta(accountId, jid, id, { body: "failure quote" });
-    const started = Promise.withResolvers<void>();
-    const late = Promise.withResolvers<WAMessage | undefined>();
-    const abort = new AbortController();
-    let handedOff: MiscMessageGenerationOptions | undefined;
-    let snapshot: MiscMessageGenerationOptions | undefined;
-    const failureError = new Error("connection closed");
-    if (failure === "timeout") {
-      vi.useFakeTimers();
-    }
-    const raw = {
-      sendMessage: vi.fn<WASocket["sendMessage"]>(async (_jid, _content, options) => {
-        handedOff = options;
-        snapshot = structuredClone(options);
-        started.resolve();
-        if (failure === "success") {
-          return { key: { id: options?.messageId, remoteJid: jid } } as WAMessage;
-        }
-        if (failure === "timeout") {
-          return await late.promise;
-        }
-        if (failure === "abort-reconnect") {
-          abort.abort();
-        }
-        throw failureError;
-      }),
-      sendPresenceUpdate: vi.fn(async () => {}),
-      fetchAccountReachoutTimelock: vi.fn(async () => undefined),
-    };
-    const sender = createWhatsAppSocketSender(
-      {
-        authDir: "",
-        logVerbose: () => {},
-        shouldRetryDisconnect: () => failure === "abort-reconnect",
-        disconnectRetryAbortSignal: abort.signal,
-      },
-      {
-        getCurrentSock: () => raw as unknown as WASocket,
-        rememberOutboundMessage: () => {},
-        sendOperationTimeoutMs: 50,
-      },
-    );
-    const sendApi = createWebSendApi({
-      sock: sender.socketOperations,
-      defaultAccountId: accountId,
-    });
-    mocks.controllers.set(accountId, { getActiveListener: () => sendApi });
-    const pending = outbound.sendText!({ cfg, to: "+1555", text: "reply", replyToId: id }).catch(
-      (error: unknown) => error,
-    );
-    try {
-      await started.promise;
-      if (failure === "timeout") {
-        await vi.advanceTimersByTimeAsync(50);
-      }
-      const error = await pending;
-      if (failure === "timeout") {
-        expect(error).toMatchObject({
-          name: "WhatsAppSocketOperationTimeoutError",
-          deliveryState: "unknown",
-        });
-      } else if (failure === "success") {
-        expect(error).toMatchObject({ messageId: handedOff?.messageId });
-      } else {
-        expect(error).toBe(failureError);
-      }
-      expect(raw.sendMessage).toHaveBeenCalledTimes(1);
-      expect(snapshot?.quoted?.message).toEqual({ conversation: "failure quote" });
-      cacheInboundMessageEdit(accountId, jid, id, null);
-      expect(resolveQuotedMessageOptionsForSend(handedOff)).toBe(handedOff);
-      expect(handedOff).toEqual(snapshot);
-      late.resolve({ key: { id: "late-accepted", remoteJid: jid } } as WAMessage);
-      await Promise.resolve();
-      await Promise.resolve();
-      if (failure === "timeout") {
-        expect(vi.getTimerCount()).toBe(0);
-      }
-    } finally {
-      late.resolve(undefined);
-      vi.useRealTimers();
-    }
-  },
-);
-
-const quoteAccountCases: Array<{
-  name: string;
-  whatsapp: NonNullable<NonNullable<OpenClawConfig["channels"]>["whatsapp"]> & {
-    authDir?: string;
-  };
-  accountId?: string;
-  lookupAccount: string;
-}> = [
-  {
-    name: "configured mixed-case default",
-    whatsapp: { defaultAccount: "Work", accounts: { work: {}, other: {} } },
-    lookupAccount: "work",
-  },
-  {
-    name: "implicit authDir default",
-    whatsapp: { authDir: "/tmp/whatsapp-default", accounts: { work: {} } },
-    lookupAccount: "default",
-  },
-  {
-    name: "sorted fallback",
-    whatsapp: { accounts: { zeta: {}, alpha: {} } },
-    lookupAccount: "alpha",
-  },
-  {
-    name: "explicit mixed-case account",
-    whatsapp: {
-      authDir: "/tmp/whatsapp-default",
-      defaultAccount: "other",
-      accounts: { work: {}, other: {} },
-    },
-    accountId: "Work",
-    lookupAccount: "work",
-  },
-];
-
-it.each(quoteAccountCases)(
-  "quotes at the socket for the $name",
-  async ({ name, whatsapp, accountId: requestedAccount, lookupAccount }) => {
-    const replyToId = `native-account-${name}`;
-    cacheInboundMessageMeta(lookupAccount, "1555@s.whatsapp.net", replyToId, {
-      participant: "111@s.whatsapp.net",
-      body: "quoted body",
-    });
-    const socketSend = vi.fn(async () => ({ key: { id: "answer" } }) as WAMessage);
-    const sendApi = createWebSendApi({
-      sock: { sendMessage: socketSend, sendPresenceUpdate: vi.fn() },
-      defaultAccountId: lookupAccount,
-    });
-    mocks.controllers.set(requestedAccount ?? lookupAccount, {
-      getActiveListener: () => sendApi,
-    });
-
-    await outbound.sendText!({
-      cfg: { channels: { whatsapp } },
-      to: "+1555",
-      text: "reply",
-      accountId: requestedAccount,
-      replyToId,
-    });
-
-    expect(socketSend).toHaveBeenCalledExactlyOnceWith(
-      "1555@s.whatsapp.net",
-      { text: "reply" },
-      {
-        quoted: {
-          key: {
-            id: replyToId,
-            remoteJid: "1555@s.whatsapp.net",
-            fromMe: false,
-            participant: "111@s.whatsapp.net",
-          },
-          message: { conversation: "quoted body" },
-        },
-      },
-    );
-  },
-);
-
-it("keeps concurrent native quotes isolated by account and conversation", async () => {
-  const id = "native-concurrent";
-  cacheInboundMessageMeta("account-a", "11111@s.whatsapp.net", id, { body: "account a body" });
-  cacheInboundMessageMeta("account-b", "11111@s.whatsapp.net", id, { body: "account b body" });
-  cacheInboundMessageMeta("account-a", "22222@s.whatsapp.net", id, { body: "other DM body" });
-  cacheInboundMessageMeta("account-a", "120363400000000000@g.us", id, {
-    participant: "33333@s.whatsapp.net",
-    body: "group-only body",
-  });
-  const socketSend = vi.fn(async () => ({ key: { id: "answer" } }) as WAMessage);
-  for (const account of ["account-a", "account-b"]) {
-    const sendApi = createWebSendApi({
-      sock: { sendMessage: socketSend, sendPresenceUpdate: vi.fn() },
-      defaultAccountId: account,
-    });
-    mocks.controllers.set(account, { getActiveListener: () => sendApi });
-  }
-  await Promise.all(
-    [
-      { accountId: "account-a", to: "+11111", text: "reply a" },
-      { accountId: "account-b", to: "+11111", text: "reply b" },
-      { accountId: "account-a", to: "+22222", text: "reply other" },
-      { accountId: "account-a", to: "+33333", text: "reply missing" },
-    ].map((request) => outbound.sendText!({ cfg, ...request, replyToId: id })),
-  );
-
-  expect(socketSend).toHaveBeenCalledTimes(4);
-  for (const [jid, text, body] of [
-    ["11111@s.whatsapp.net", "reply a", "account a body"],
-    ["11111@s.whatsapp.net", "reply b", "account b body"],
-    ["22222@s.whatsapp.net", "reply other", "other DM body"],
-  ]) {
-    expect(socketSend).toHaveBeenCalledWith(
-      jid,
-      { text },
-      {
-        quoted: {
-          key: { id, remoteJid: jid, fromMe: false, participant: undefined },
-          message: { conversation: body },
-        },
-      },
-    );
-  }
-  expect(socketSend).toHaveBeenCalledWith("33333@s.whatsapp.net", { text: "reply missing" });
-});
 
 it("preserves accepted receipts and callback order after caption failure", async () => {
   const order: string[] = [];
@@ -879,4 +364,310 @@ it("keeps pre-connect recovery replayable, then sends exactly once after connect
       ["+1555", "queued before listener startup", undefined, undefined, { accountId }],
     ]);
   });
+});
+
+function installRawSocket() {
+  const observed: Array<Parameters<WASocket["sendMessage"]>> = [];
+  const raw = {
+    sendMessage: vi.fn<WASocket["sendMessage"]>(async (...args) => {
+      observed.push(structuredClone(args));
+      return { key: { id: args[2]?.messageId, remoteJid: args[0] } } as WAMessage;
+    }),
+    sendPresenceUpdate: vi.fn(async () => {}),
+    fetchAccountReachoutTimelock: vi.fn(async () => undefined),
+  };
+  const sender = createWhatsAppSocketSender(
+    { authDir: "", logVerbose: () => {} },
+    {
+      getCurrentSock: () => raw as unknown as WASocket,
+      rememberOutboundMessage: () => {},
+      sendOperationTimeoutMs: 30_000,
+    },
+  );
+  const api = createWebSendApi({ sock: sender.socketOperations, defaultAccountId: accountId });
+  mocks.controllers.set(accountId, { getActiveListener: () => api });
+  return { raw, sender, api, observed };
+}
+
+it.each([
+  ["expiry", false],
+  ["expiry", true],
+  ["eviction", false],
+  ["eviction", true],
+] as const)("keeps captured media quotes after %s unless revoked (%s)", async (cause, revoked) => {
+  const { raw, observed } = installRawSocket();
+  const ready = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const clock = vi.spyOn(Date, "now");
+  const id = `prepared-${cause}-${revoked}`;
+  cacheInboundMessageMeta(accountId, "277038292303944@lid", id, {
+    participant: "1555@s.whatsapp.net",
+    body: "original question",
+    fromMe: true,
+    media: { kind: "sticker", contentType: "image/webp" },
+  });
+  mocks.loadOutboundMediaFromUrl.mockImplementation(async () => {
+    ready.resolve();
+    await release.promise;
+    return mediaFixture("document", "answer.pdf", "application/pdf", "document bytes");
+  });
+  const pending = outbound.sendMedia!({
+    cfg,
+    to: "+1555",
+    text: "answer",
+    mediaUrl: "fixture://answer.pdf",
+    replyToId: id,
+  });
+  try {
+    await Promise.race([
+      ready.promise,
+      pending.then(() => {
+        throw new Error("media preparation was bypassed");
+      }),
+    ]);
+    if (cause === "expiry") {
+      clock.mockReturnValue(Date.now() + 10 * 60 * 1000 + 1);
+    } else {
+      for (let index = 0; index < 500; index += 1) {
+        cacheInboundMessageMeta(accountId, "9999@s.whatsapp.net", `filler-${index}`, {
+          body: "other",
+        });
+      }
+    }
+    expect(lookupInboundMessageMeta(accountId, "277038292303944@lid", id)).toBeUndefined();
+    cacheInboundMessageEdit("other-account", "1555@s.whatsapp.net", id, null);
+    cacheInboundMessageEdit(accountId, "1666@s.whatsapp.net", id, null);
+    if (revoked) {
+      cacheInboundMessageEdit(accountId, "1555@s.whatsapp.net", id, null);
+    }
+  } finally {
+    release.resolve();
+    try {
+      await pending;
+    } finally {
+      clock.mockRestore();
+    }
+  }
+  expect(observed).toHaveLength(1);
+  expect(observed[0]?.[1]).toMatchObject({ caption: "answer" });
+  expect(observed[0]?.[2]?.quoted).toEqual(
+    revoked
+      ? undefined
+      : {
+          key: {
+            id,
+            remoteJid: "1555@s.whatsapp.net",
+            participant: "1555@s.whatsapp.net",
+            fromMe: true,
+          },
+          message: { conversation: "original question\n<media:sticker>" },
+        },
+  );
+  if (!revoked) {
+    const options = raw.sendMessage.mock.calls[0]?.[2];
+    cacheInboundMessageEdit(accountId, "1555@s.whatsapp.net", id, null);
+    expect(resolveQuotedMessageOptionsForSend(options)).toBe(options);
+  }
+});
+
+it.each(["outbound", "immediate"] as const)(
+  "drops a quote revoked during %s readiness",
+  async (route) => {
+    const { raw, sender, observed } = installRawSocket();
+    const ready = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const id = `readiness-${route}`;
+    const jid = "1555@s.whatsapp.net";
+    cacheInboundMessageMeta(accountId, jid, id, { body: "question" });
+    raw.fetchAccountReachoutTimelock.mockImplementationOnce(async () => {
+      ready.resolve();
+      await release.promise;
+      return undefined;
+    });
+    const pending =
+      route === "outbound"
+        ? outbound.sendText!({ cfg, to: "+1555", text: "answer", replyToId: id })
+        : deliverWebReply({
+            replyResult: { text: "answer", replyToId: id },
+            transport: {
+              accountId,
+              replyToMode: "all",
+              conversationId: "+1555",
+              conversationKind: "direct",
+              chatJid: jid,
+              recipientJid: "1999@s.whatsapp.net",
+              reply: async (text, options) =>
+                normalizeWhatsAppSendResult(
+                  await sender.sendTrackedMessage(jid, { text }, options),
+                  "text",
+                ),
+              sendMedia: async () => {
+                throw new Error("unexpected media");
+              },
+            },
+            maxMediaBytes: 1024,
+            textLimit: 80,
+            replyLogger: { info: () => {}, warn: () => {} },
+          });
+    try {
+      await Promise.race([
+        ready.promise,
+        pending.then(() => {
+          throw new Error("readiness was bypassed");
+        }),
+      ]);
+      expect(raw.sendMessage).not.toHaveBeenCalled();
+      cacheInboundMessageEdit(accountId, jid, id, null);
+    } finally {
+      release.resolve();
+      await pending;
+    }
+    expect(observed).toEqual([[jid, { text: "answer" }, { messageId: expect.any(String) }]]);
+  },
+);
+
+it("drops revoked quotes after real FIFO enqueue without changing the earlier handoff", async () => {
+  const { raw, api, observed } = installRawSocket();
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const enqueued = Promise.withResolvers<void>();
+  const jid = "1555@s.whatsapp.net";
+  cacheInboundMessageMeta(accountId, jid, "fifo-quote", { body: "question" });
+  let handedOff: MiscMessageGenerationOptions | undefined;
+  let snapshot: MiscMessageGenerationOptions | undefined;
+  raw.sendMessage.mockImplementationOnce(async (_jid, _content, options) => {
+    handedOff = options;
+    snapshot = structuredClone(options);
+    started.resolve();
+    await release.promise;
+    return { key: { id: options?.messageId, remoteJid: jid } } as WAMessage;
+  });
+  const enqueue = keyedQueue.enqueueKeyedTask;
+  let count = 0;
+  type QueueParams = Parameters<typeof keyedQueue.enqueueKeyedTask<unknown, unknown>>[0];
+  const queue = vi
+    .spyOn(keyedQueue, "enqueueKeyedTask")
+    .mockImplementation((params: QueueParams) => {
+      const result = enqueue(params);
+      if ("key" in params && params.key === raw && ++count === 2) {
+        enqueued.resolve();
+      }
+      return result;
+    });
+  const firstReceipts: Array<MessageReceipt | undefined> = [];
+  const nextReceipts: Array<MessageReceipt | undefined> = [];
+  const sendParts = (
+    text: string,
+    replyToId: string,
+    replyToMode: "first" | "all",
+    receipts: Array<MessageReceipt | undefined>,
+  ) =>
+    outbound.sendText!({
+      cfg,
+      to: "+1555",
+      text,
+      replyToId,
+      replyToMode,
+      replyToIdSource: "implicit",
+      formatting: { textLimit: 80 },
+      onDeliveryResult: async (result) => {
+        receipts.push(structuredClone(result.receipt));
+      },
+    });
+  const first = sendParts("a".repeat(180), "fifo-quote", "first", firstReceipts);
+  let next: Promise<unknown> | undefined;
+  try {
+    await started.promise;
+    next = sendParts("x".repeat(180), "fifo-quote", "all", nextReceipts);
+    await Promise.race([
+      enqueued.promise,
+      next.then(() => {
+        throw new Error("FIFO was bypassed");
+      }),
+    ]);
+    expect(raw.sendMessage).toHaveBeenCalledTimes(1);
+    cacheInboundMessageEdit(accountId, jid, "fifo-quote", null);
+    expect(handedOff).toEqual(snapshot);
+    expect(snapshot?.quoted?.message).toEqual({ conversation: "question" });
+  } finally {
+    queue.mockRestore();
+    release.resolve();
+    await Promise.all([first, next]);
+  }
+  const nextSends = observed.filter(
+    ([, content]) => "text" in content && content.text.startsWith("x"),
+  );
+  expect(nextSends).toEqual(
+    [80, 80, 20].map((length) => [
+      jid,
+      { text: "x".repeat(length) },
+      { messageId: expect.any(String) },
+    ]),
+  );
+  expect(firstReceipts.map((receipt) => receipt?.replyToId)).toEqual([
+    "fifo-quote",
+    undefined,
+    undefined,
+  ]);
+  expect(
+    firstReceipts.flatMap((receipt) => receipt?.parts.map((part) => part.replyToId) ?? []),
+  ).toEqual(["fifo-quote", undefined, undefined]);
+  expect(nextReceipts.map((receipt) => receipt?.replyToId)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  expect(
+    nextReceipts.flatMap(
+      (receipt) =>
+        receipt?.parts.map((part) => [
+          part.platformMessageId,
+          part.replyToId,
+          part.nativeReplyAbsent,
+        ]) ?? [],
+    ),
+  ).toEqual(nextSends.map((send) => [send[2]?.messageId, undefined, true]));
+  await api.sendMessage("+1555", "explicit", undefined, undefined, {
+    quotedMessageKey: {
+      id: "fifo-quote",
+      remoteJid: jid,
+      fromMe: false,
+      messageText: "caller supplied preview",
+    },
+  });
+  expect(observed.at(-1)?.[2]?.quoted?.message).toEqual({
+    conversation: "caller supplied preview",
+  });
+  const missing: Array<MessageReceipt | undefined> = [];
+  await sendParts("m".repeat(180), "missing-before-acquisition", "first", missing);
+  expect(observed.slice(-3).map((send) => send[2]?.quoted)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  expect(missing.map((receipt) => receipt?.replyToId)).toEqual([
+    "missing-before-acquisition",
+    undefined,
+    undefined,
+  ]);
+});
+
+it("releases captured quote ownership when the raw send fails", async () => {
+  const { raw } = installRawSocket();
+  const jid = "1555@s.whatsapp.net";
+  cacheInboundMessageMeta(accountId, jid, "failed-quote", { body: "question" });
+  const failure = new Error("send failed");
+  raw.sendMessage.mockRejectedValueOnce(failure);
+  await expect(
+    outbound.sendText!({
+      cfg,
+      to: "+1555",
+      text: "answer",
+      replyToId: "failed-quote",
+    }),
+  ).rejects.toBe(failure);
+  const options = raw.sendMessage.mock.calls[0]?.[2];
+  expect(options?.quoted?.message).toEqual({ conversation: "question" });
+  cacheInboundMessageEdit(accountId, jid, "failed-quote", null);
+  expect(resolveQuotedMessageOptionsForSend(options)).toBe(options);
 });

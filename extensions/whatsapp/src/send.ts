@@ -267,6 +267,11 @@ export async function sendMessageWhatsApp(
             : await active.sendMessage(to, part, buffer, mime),
         );
         acceptedResults.push(accepted);
+        const receipt =
+          reportProgress &&
+          accepted.receipt?.parts.some((receiptPart) => receiptPart.nativeReplyAbsent)
+            ? accepted.receipt
+            : undefined;
         const result = {
           messageId: accepted.messageId,
           toJid: await resolveSentChatJid(accepted, jid, account),
@@ -276,9 +281,11 @@ export async function sendMessageWhatsApp(
           ...(reportProgress
             ? {
                 receipt: createMessageReceiptFromOutboundResults({
-                  results: [{ channel: "whatsapp", ...result }],
+                  results: [{ channel: "whatsapp", ...result, ...(receipt ? { receipt } : {}) }],
                   kind: buffer ? "media" : "text",
-                  replyToId,
+                  replyToId: receipt?.parts.every((receiptPart) => receiptPart.nativeReplyAbsent)
+                    ? undefined
+                    : replyToId,
                 }),
               }
             : {}),
