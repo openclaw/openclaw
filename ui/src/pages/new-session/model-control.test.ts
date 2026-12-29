@@ -1318,28 +1318,88 @@ it.each(["is edited again", "catalog completes", "names another model"])(
   },
 );
 
-it("saves Effort once Default is chosen during discovery", async () => {
+function heldModel() {
   const state = contextWith([{ provider: "example", id: "default", name: "Default" }]);
   state.context.config.current.newSessionModelDefaults = "last-used";
-  state.request.mockResolvedValue({
-    models: [{ provider: "example", id: "default", name: "Default", reasoning: true }],
-    pendingProviders: ["remembered"],
+  const row = (provider: string, id: string) => ({
+    provider,
+    id,
+    name: id,
+    reasoning: true,
+    thinkingLevels: ["low", "high", "xhigh"].map((level) => ({ id: level, label: level })),
   });
+  const fallback = row("example", "default");
+  const partial = { models: [fallback], pendingProviders: ["remembered"] };
+  state.request.mockResolvedValue(partial);
   const stored: Record<string, unknown> = { model: "remembered/a", thinkingLevel: "high" };
   const control = managed.make(
     () => undefined,
     (patch) => Object.assign(stored, patch),
   );
   const agent = { id: "main", model: { primary: "example/default" } };
-  control.load(state.context, "main", true, { agent, preference: { ...stored } });
-  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
-  control.selectModel("");
-  const props = control.renderProps({
+  const props = () =>
+    control.renderProps({ context: state.context, agent, agentId: "main", sending: false });
+  const load = () =>
+    control.load(state.context, "main", true, { agent, preference: { ...stored } });
+  const pick = (level: string) => props().onThinkingSelect?.(level, props().sessionKey);
+  const publish = async (result: object) => {
+    const calls = state.request.mock.calls.length;
+    state.request.mockResolvedValue(result);
+    state.emitCatalogChanged();
+    await waitForFast(() => expect(state.request.mock.calls.length).toBeGreaterThan(calls));
+    await control.metadataRead;
+  };
+  const start = async () => {
+    load();
+    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  };
+  return {
+    control,
     context: state.context,
-    agent,
-    agentId: "main",
-    sending: false,
-  });
-  props.onThinkingSelect?.("low", props.sessionKey);
-  expect(stored).toMatchObject({ model: "", thinkingLevel: "low" });
+    stored,
+    props,
+    load,
+    pick,
+    publish,
+    start,
+    partial,
+    fallback,
+  };
+}
+
+it("keeps a profile model that arrives after an Effort edit", async () => {
+  const held = heldModel();
+  await held.start();
+  held.pick("low");
+  Object.assign(held.stored, { model: "remembered/b", thinkingLevel: "xhigh" });
+  held.load();
+  held.pick("high");
+  expect(held.control.thinkingLevel).toBe("high");
+  expect(held.stored).toMatchObject({ model: "remembered/b", thinkingLevel: "xhigh" });
+});
+
+it("saves Effort after a complete catalog drops the remembered model", async () => {
+  const held = heldModel();
+  await held.start();
+  held.pick("low");
+  await held.publish({ models: [held.fallback] });
+  await held.publish({ models: [held.fallback], pendingProviders: ["other"] });
+  held.pick("high");
+  expect(held.stored).toMatchObject({ model: "", thinkingLevel: "high" });
+});
+
+it("saves Default chosen in the picker while it stands in for the remembered model", async () => {
+  const held = heldModel();
+  await held.start();
+  const draw = () =>
+    renderControl(held.control, held.context, "main", {
+      id: "main",
+      model: { primary: "example/default" },
+    });
+  const findDefault = () =>
+    draw().querySelector<HTMLElement>('[data-chat-model-default="true"]') ?? undefined;
+  await vi.waitFor(() => expect(findDefault()).toBeDefined());
+  findDefault()!.click();
+  held.pick("low");
+  expect(held.stored).toMatchObject({ model: "", thinkingLevel: "low" });
 });

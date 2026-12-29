@@ -337,9 +337,8 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     );
     if (
       activeModelOption?.isDefault &&
-      policy?.restricted &&
-      rawCurrentOverride &&
-      !currentOverride
+      (props.defaultResetsHiddenModel ||
+        (policy?.restricted && rawCurrentOverride && !currentOverride))
     ) {
       activeModelOption.resetsHiddenModel = true;
     }
