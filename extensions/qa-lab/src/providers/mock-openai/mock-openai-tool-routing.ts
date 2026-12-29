@@ -348,21 +348,21 @@ export function buildFailedReadScenarioEvents(
   task: string,
   tools: Record<string, unknown>,
   projectedReadError: string | null | undefined,
-  findPlan: FindMockToolPlan,
+  completion: ReturnType<typeof readScenarioToolCompletion>,
 ) {
   if (!/failed tool terminal recovery qa check/i.test(task)) {
     return undefined;
   }
   let error = projectedReadError;
   if (hasToolOutput(input)) {
-    const completion = readScenarioToolCompletion(tools, input, task, findPlan);
     if (
       completion.completedToolName === "read" &&
       completion.completedToolArgs?.path === QA_MISSING_READ_PATH
     ) {
-      const wait = buildPendingCodeModeWait(tools, completion.codeModeControlJson);
-      if (wait) {
-        return wait;
+      if (completion.codeModeControlJson?.status === "waiting") {
+        // Only the shared wait handler can act on an unfinished read. A failed
+        // receipt must neither start another poll nor fall through to a new read.
+        return undefined;
       }
       error = missingReadError(
         completion.wireToolName,
@@ -385,16 +385,6 @@ export function buildFailedReadScenarioEvents(
     extractExactReplyDirective(task) ??
     "QA-FAILED-TOOL-FINALIZED-OK";
   return buildAssistantEvents(`The requested file could not be read: ${error}. ${marker}`);
-}
-
-export function buildPendingCodeModeWait(
-  toolDeclarationBody: Record<string, unknown>,
-  codeModeControlJson: ReturnType<typeof readScenarioToolCompletion>["codeModeControlJson"],
-) {
-  const args = readWaitState(codeModeControlJson)?.pending;
-  return args && hasToolDefinition(toolDeclarationBody, "wait")
-    ? buildRawToolCallEventsWithArgs("wait", args)
-    : undefined;
 }
 
 export function replayCodeModeWait(
@@ -696,7 +686,7 @@ export function readScenarioToolCompletion(
     completedToolCall &&
     isCallInCurrentToolTurn(input, rootCall) &&
     (!waitTarget || isCallInCurrentToolTurn(input, completedToolCall));
-  const wait = readWaitState(codeModeControlJson);
+  const wait = readWaitState(codeModeControlJson, findCurrentToolOutput(input));
   const echoedPlan: MockToolPlan | undefined =
     currentCall &&
     rootCallId &&
@@ -746,6 +736,7 @@ export function readScenarioToolCompletion(
     completedYields,
     hasCodeModeControlOutput,
     codeModeControlJson,
+    pendingWait: wait?.pending,
     toolOutput,
     completedToolName,
     echoedPlan,

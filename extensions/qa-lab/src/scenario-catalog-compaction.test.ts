@@ -188,8 +188,6 @@ describe("qa compaction scenario catalog", () => {
       "writeRequest.plannedWireToolName === undefined || writeRequest.plannedWireToolName === 'exec'",
       'writeWireToolName","value":{"expr":"writeRequest.plannedWireToolName ?? writeRequest.plannedToolName',
       "event.toolCallId === writeTranscriptToolCallId && event.name === writeWireToolName",
-      "continuationChain.requests.every((request, index) => request === postWriteContinuations[index])",
-      "continuationChain.requests.length === continuationChain.waits.length + 1",
       "writeRequest.rawByteLength < config.overflowThresholdBytes && writeRequest.rawByteLength < overflowRequest.rawByteLength",
     );
     expect(flow).toContain("outbound.text === config.finalMarker");
@@ -207,7 +205,7 @@ describe("qa compaction scenario catalog", () => {
     expect(flow).toContain("transcript.successfulToolCallCounts[writeWireToolName] === 1");
     expectContains(
       assertExpr("continuationChain.valid"),
-      "continuationChain.requests.length === postWriteContinuations.length",
+      "postWriteContinuations.every",
       "request.outcome === 'success' && request.toolOutputStructuredError !== true",
     );
     expect(assertExpr("terminalContinuations.length === 1")).toContain(
@@ -231,6 +229,57 @@ describe("qa compaction scenario catalog", () => {
         runInNewContext(callId, { writeRequest: { plannedToolCallId: "call", plannedToolItemId } }),
       ).toBe(expected);
     }
+
+    const firstWait = {
+      outcome: "success",
+      toolOutputCallId: "call",
+      plannedToolName: "wait",
+      plannedToolCallId: "one",
+      plannedToolItemId: "item-one",
+      codeModeExecSurface: "guest",
+      plannedToolArgs: { runId: "run" },
+    };
+    const secondWait = {
+      ...firstWait,
+      toolOutputCallId: "one",
+      plannedToolCallId: "two",
+      plannedToolItemId: "item-two",
+    };
+    const completed = { outcome: "success", toolOutputCallId: "two", toolOutput: "done" };
+    const checkChain = (...rows: object[]) => {
+      const context = {
+        writeRequest: { cursor: 1, plannedToolCallId: "call", plannedToolItemId: "item" },
+        postWriteContinuations: rows.map((row, index) => ({ ...row, cursor: index + 2 })),
+      };
+      const continuationChain = runInNewContext(setExpr("continuationChain"), context);
+      return runInNewContext(assertExpr("continuationChain.valid"), {
+        ...context,
+        continuationChain,
+      })
+        ? continuationChain.waits.length
+        : false;
+    };
+    expect(checkChain({ ...completed, toolOutputCallId: "call" })).toBe(0);
+    expect(checkChain(firstWait, firstWait, secondWait, completed)).toBe(2);
+    const replay = { ...firstWait, toolOutputCallId: "call|item" };
+    expect(
+      checkChain(replay, secondWait, firstWait, { ...completed, toolOutputCallId: "two|item-two" }),
+    ).toBe(2);
+    for (const change of [
+      { plannedToolCallId: "sibling" },
+      { plannedToolItemId: "other" },
+      { plannedToolArgs: { runId: "elsewhere" } },
+      { codeModeExecSurface: "native" },
+      { toolOutputCallId: "call|wrong" },
+      { outcome: "error" },
+      { toolOutputStructuredError: true },
+    ]) {
+      expect(checkChain(firstWait, { ...firstWait, ...change }, secondWait, completed)).toBe(false);
+    }
+    expect(checkChain(secondWait, firstWait, completed)).toBe(false);
+    expect(checkChain(firstWait, secondWait)).toBe(false);
+    expect(checkChain(firstWait, secondWait, completed, completed)).toBe(false);
+    expect(checkChain(firstWait, secondWait, completed, firstWait)).toBe(false);
 
     const waits = (surface: string, ...ids: Record<string, string>[]) =>
       runInNewContext(stableCell, {

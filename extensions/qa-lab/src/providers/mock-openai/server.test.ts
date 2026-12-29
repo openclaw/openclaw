@@ -3965,6 +3965,37 @@ describe("qa mock openai server", () => {
     ).resolves.toBe("HEARTBEAT_OK");
   });
 
+  it("does not poll a failed pending missing-file read or wait", async () => {
+    const server = await startMockServer();
+    const prompt =
+      "Failed tool terminal recovery QA check: read the missing file, then respond with exact marker: READ-DONE.";
+    const messages = [makeAnthropicUserText(prompt)];
+    const request = (...extra: unknown[]) =>
+      anthropicJson(server, { tools: anthropicTools, messages: [...messages, ...extra] });
+    const pending = { status: "waiting", runId: "reading" };
+    const exec = (await request()).content.find((block) => block.type === "tool_use");
+    expect(exec?.name).toBe("exec");
+    const read = { role: "assistant", content: [exec] };
+    const receipt = anthropicResult(exec?.id, JSON.stringify(pending));
+    const wait = (await request(read, receipt)).content.find((block) => block.type === "tool_use");
+    expect(wait).toMatchObject({ name: "wait", input: { runId: pending.runId } });
+    expect((await request(read, receipt)).content).toContainEqual(wait);
+    for (const [call, history] of [
+      [exec, [read]],
+      [wait, [read, receipt, { role: "assistant", content: [wait] }]],
+    ] as const) {
+      for (const failure of [
+        makeAnthropicErrorToolResult(call?.id, JSON.stringify(pending)),
+        anthropicResult(call?.id, JSON.stringify({ ...pending, isError: false, is_error: true })),
+      ]) {
+        const body = await request(...history, failure);
+        expect(body.stop_reason).toBe("end_turn");
+        expect(body.content.some((block) => block.type === "tool_use")).toBe(false);
+        expect(JSON.stringify(body.content)).not.toContain("READ-DONE");
+      }
+    }
+  });
+
   it("reports a failed Code Mode read honestly through ordinary continuation", async () => {
     const server = await startMockServer();
     const prompt =

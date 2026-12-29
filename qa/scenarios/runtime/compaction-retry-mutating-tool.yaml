@@ -172,14 +172,50 @@ flow:
             expr: "scenarioRequests.filter((request) => request.requestKind === 'tool-continuation' && request.cursor > writeRequest.cursor && request.sessionId === sessionId).toSorted((left, right) => left.cursor - right.cursor)"
         - set: continuationChain
           value:
-            expr: "(() => { const requests = []; const waits = []; const followedCallIds = new Set(); let currentCallId = writeRequest.plannedToolCallId; let previousCursor = writeRequest.cursor; let terminal; let valid = typeof currentCallId === 'string' && currentCallId.length > 0; while (valid) { if (followedCallIds.has(currentCallId)) { valid = false; break; } followedCallIds.add(currentCallId); const matches = postWriteContinuations.filter((request) => request.cursor > previousCursor && request.toolOutputCallId === currentCallId); if (matches.length !== 1) { valid = false; break; } const request = matches[0]; requests.push(request); previousCursor = request.cursor; if (request.plannedToolName === 'wait') { if (typeof request.plannedToolCallId !== 'string' || request.plannedToolCallId.length === 0) { valid = false; break; } waits.push(request); currentCallId = request.plannedToolCallId; continue; } if (request.plannedToolName === undefined) { terminal = request; break; } valid = false; } return { valid, requests, waits, terminal }; })()"
+            expr: |-
+              (() => {
+                const waits = [];
+                const successors = new Map();
+                let tail = writeRequest;
+                let cursor = tail.cursor;
+                let terminal;
+                const valid = postWriteContinuations.every((request) => {
+                  if (terminal || !(request.cursor > cursor)) return false;
+                  cursor = request.cursor;
+                  const parent = request.toolOutputCallId;
+                  const prior = successors.get(parent);
+                  if (prior) {
+                    return request.plannedToolName === 'wait' &&
+                      request.plannedToolCallId === prior.plannedToolCallId &&
+                      request.plannedToolItemId === prior.plannedToolItemId &&
+                      request.codeModeExecSurface === prior.codeModeExecSurface &&
+                      request.plannedToolArgs?.runId === prior.plannedToolArgs?.runId &&
+                      request.plannedToolArgs?.cell_id === prior.plannedToolArgs?.cell_id;
+                  }
+                  const id = tail.plannedToolCallId;
+                  const item = tail.plannedToolItemId;
+                  const composite = typeof item === 'string' && item.length > 0 && id + '|' + item;
+                  if (parent !== id && (!composite || parent !== composite)) return false;
+                  if (request.plannedToolName === undefined) {
+                    terminal = request;
+                    return true;
+                  }
+                  if (request.plannedToolName !== 'wait') return false;
+                  successors.set(id, request);
+                  if (composite) successors.set(composite, request);
+                  waits.push(request);
+                  tail = request;
+                  return true;
+                });
+                return { valid: valid && terminal !== undefined, waits, terminal };
+              })()
         - assert:
-            expr: "continuationChain.valid === true && continuationChain.requests.length === postWriteContinuations.length && continuationChain.requests.every((request, index) => request === postWriteContinuations[index]) && continuationChain.requests.length === continuationChain.waits.length + 1 && continuationChain.requests.every((request) => request.outcome === 'success' && request.toolOutputStructuredError !== true)"
+            expr: "continuationChain.valid === true && postWriteContinuations.every((request) => request.outcome === 'success' && request.toolOutputStructuredError !== true)"
             message:
               expr: "`expected one exhaustive successful causal continuation chain after the logical write: ${JSON.stringify(postWriteContinuations)}`"
         - set: terminalContinuations
           value:
-            expr: "continuationChain.requests.filter((request) => request.plannedToolName === undefined)"
+            expr: "postWriteContinuations.filter((request) => request.plannedToolName === undefined)"
         - assert:
             expr: "terminalContinuations.length === 1 && terminalContinuations[0] === continuationChain.terminal && String(terminalContinuations[0].toolOutput ?? '').trim().length > 0 && terminalContinuations[0].toolOutputStructuredError !== true"
             message:

@@ -161,7 +161,6 @@ import {
   resolveMockSubagentTurn,
   splitMockConversationContext,
   isMockSubagentSettledWake,
-  hasReceiptError,
   hasToolOutput,
   extractToolOutput,
   extractToolOutputStructuredError,
@@ -198,7 +197,6 @@ import {
   resolveCodeModeExecSurface,
   canCallScenarioTool,
   buildCommandProgressEvents,
-  buildPendingCodeModeWait,
   buildFailedReadScenarioEvents,
   readScenarioToolCompletion,
   replayCodeModeWait,
@@ -392,6 +390,7 @@ async function buildResponsesPayload(
   const {
     hasCodeModeControlOutput,
     codeModeControlJson,
+    pendingWait,
     toolOutput,
     completedToolName,
     scenarioToolOutput,
@@ -432,10 +431,7 @@ async function buildResponsesPayload(
       ? buildAssistantEvents(QA_STALLED_TURN_RECOVERY_MARKER)
       : buildFailedResponseEvents();
   }
-  if (
-    codeModeControlJson?.status === "waiting" &&
-    (!options.allowCodeModeWait || hasReceiptError(codeModeControlJson))
-  ) {
+  if (codeModeControlJson?.status === "waiting" && (!options.allowCodeModeWait || !pendingWait)) {
     return buildAssistantEvents("");
   }
   if (QA_RESTART_CODE_MODE_WAIT_PROMPT_RE.test(allInputText)) {
@@ -506,9 +502,8 @@ async function buildResponsesPayload(
     }
     return buildAssistantEvents(QA_RESTART_FINAL_TEXT);
   }
-  const pendingWait = buildPendingCodeModeWait(toolDeclarationBody, codeModeControlJson);
   if (pendingWait) {
-    return pendingWait;
+    return buildRawToolCallEventsWithArgs("wait", pendingWait);
   }
   if (options.completedCompactionWrite) {
     scenarioState.task.compactionRetry = "idle";
@@ -1939,6 +1934,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         waits: [],
       };
     }
+    const responseCompletion = replacement
+      ? readScenarioToolCompletion(toolDeclarationBody, replacement.input, taskPrompt)
+      : completion;
     const failedRead =
       requestKind === "compaction-summary"
         ? undefined
@@ -1947,7 +1945,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
             taskPrompt,
             toolDeclarationBody,
             activeTask.projectedReadError,
-            findPlan,
+            responseCompletion,
           );
     const fixtureText = failedRead ? taskPrompt : allInputText;
     const { task } = scenarioState;
@@ -2117,13 +2115,10 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
             ? classifyMockOpenAiRequest(replacement.input, responseBody)
             : requestKind,
           compactionSummaryFaultMode,
-          completion: replacement
-            ? readScenarioToolCompletion(toolDeclarationBody, replacement.input, taskPrompt)
-            : completion,
+          completion: responseCompletion,
           completedCompactionWrite: currentCompactionWrite && canonicalWrite,
           hasCompletedYield: Boolean(currentYield),
           allowCodeModeWait:
-            !toolOutputStructuredError &&
             (currentCompactionWrite
               ? task.compactionRetry === "active" && compactionWrite
               : task.compactionRetry !== "active" && !compactionWrite) &&
