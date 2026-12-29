@@ -29,8 +29,13 @@ import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback
 import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import { buildFallbackCandidateTurnParams } from "./agent-runner-run-params.js";
 import { buildEmbeddedRunExecutionParams } from "./agent-runner-utils.js";
+import {
+  createCompactionNoticePayload,
+  deliverCompactionNoticePayload,
+} from "./compaction-notice.js";
 import { shouldBridgePreambleEvents } from "./get-reply.types.js";
 import type { DirectBlockDelivery } from "./reply-delivery.js";
+import { resolveSessionReplyMessageId } from "./reply-message-id.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
 import {
   bindSourceReplyDeliveryRuntime,
@@ -134,7 +139,7 @@ export async function runEmbeddedFallbackCandidate(
       let toolResultChain: Promise<void> = Promise.resolve();
       const embeddedRunParams: SourceReplyRunParams = {
         ...runBaseParams,
-        beforeRecoveryCompaction: async (recovery) => {
+        beforeRecoveryCompaction: async ({ precedesCompactionStart, ...recovery }) => {
           if (turn.recoveryMemoryFlushAttempted) {
             return "skipped: already attempted this turn";
           }
@@ -168,6 +173,19 @@ export async function runEmbeddedFallbackCandidate(
             abortSignal: params.runAbortSignal,
             attemptSignal: recovery.signal,
             opts: { runId: params.runId },
+            ...(params.compactionNotices.enabled &&
+              precedesCompactionStart && {
+                onFlushStart: () =>
+                  deliverCompactionNoticePayload(
+                    createCompactionNoticePayload({
+                      phase: "memory_flush",
+                      currentMessageId: resolveSessionReplyMessageId(turn.sessionCtx),
+                      applyReplyToMode: turn.applyReplyToMode,
+                    }),
+                    turn.opts?.onBlockReply ?? turn.onCompactionNoticePayload,
+                    "memory_flush",
+                  ),
+              }),
           });
           return flushed.outcome;
         },

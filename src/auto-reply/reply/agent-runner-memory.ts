@@ -246,6 +246,11 @@ export async function runMemoryFlushIfNeeded(
     maintenanceRun,
     sourcePolicySessionKey,
   } = preparedAttempt;
+  try {
+    await params.onFlushStart?.();
+  } catch (error) {
+    memoryFlushLog.warn(`memory flush start notice failed: ${String(error)}`);
+  }
   const stallGuard = startMemoryFlushStallGuard(params, selection, abortSignal);
   const deferredLifecycle = createDeferredEmbeddedRunLifecycleManager({
     runId: flushRunId,
