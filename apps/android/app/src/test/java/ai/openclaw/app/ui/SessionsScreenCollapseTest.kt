@@ -19,6 +19,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.SavedStateHandle
@@ -29,7 +30,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import org.robolectric.util.ReflectionHelpers
 import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
@@ -44,21 +44,12 @@ class SessionsScreenCollapseTest {
     val previousRuntime = app.peekRuntime()
     val prefs = SecurePrefs(app, app.getSharedPreferences("threads-collapse-${UUID.randomUUID()}", Context.MODE_PRIVATE))
     AndroidScreenshotFixture.configure(AndroidScreenshotScene.Home)
-    val runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture)
+    val sessions =
+      """{"sessions":[{"key":"agent:main:trip","label":"Trip","updatedAt":2},{"key":"agent:main:subagent:hotels","label":"Hotels","updatedAt":1,"parentSessionKey":"agent:main:trip"}]}"""
+    val runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture, screenshotSessionList = { sessions })
     val models = ViewModelStore()
     val mounted = mutableStateOf(true)
     try {
-      val original = ReflectionHelpers.getField<suspend (String, String?) -> String>(runtime.chat, "requestGateway")
-      val request: suspend (String, String?) -> String = { method, params ->
-        if (method == "sessions.list") {
-          """{"sessions":[{"key":"agent:main:trip","label":"Trip","updatedAt":2},{"key":"agent:main:subagent:hotels","label":"Hotels","updatedAt":1,"parentSessionKey":"agent:main:trip"}]}"""
-        } else {
-          original(method, params)
-        }
-      }
-      val scopedRequest: suspend (String, String, String?) -> String = { _, method, params -> request(method, params) }
-      ReflectionHelpers.setField(runtime.chat, "requestGateway", request)
-      ReflectionHelpers.setField(runtime.chat, "requestGatewayForGateway", scopedRequest)
       bindNodeRuntimeTestFixture(app, runtime)
       val model = MainViewModel(app, prefs, SavedStateHandle())
       models.put("threads-collapse", model)
@@ -75,6 +66,9 @@ class SessionsScreenCollapseTest {
       }
 
       open("Threads")
+      composeRule.waitUntil(5_000) {
+        composeRule.onAllNodesWithContentDescription("Collapse child sessions").fetchSemanticsNodes().isNotEmpty()
+      }
       composeRule.onNodeWithContentDescription("Collapse child sessions").performClick()
       composeRule.onNodeWithContentDescription("Expand child sessions").assertIsDisplayed()
 
