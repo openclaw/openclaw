@@ -80,8 +80,10 @@ export class GatewayPageBinding {
     });
   }
 
+  readonly readGateway = () => this.currentGateway;
+
   get gateway(): ApplicationContext["gateway"] | null {
-    return this.currentGateway;
+    return this.readGateway();
   }
 
   get snapshot(): ApplicationGatewaySnapshot | null {
