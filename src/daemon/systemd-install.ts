@@ -482,7 +482,9 @@ async function writeSystemdUnit(
             return (
               !(hasEnvironmentFileSource(source) && isUnresolvedShellReference(value)) &&
               !generated &&
-              (key === "MALLOC_ARENA_MAX" || value.trim() !== stateDirDotEnvVars.get(key)?.trim())
+              (key === "MALLOC_ARENA_MAX" ||
+                key === "NODE_USE_SYSTEM_CA" ||
+                value.trim() !== stateDirDotEnvVars.get(key)?.trim())
             );
           }),
         );

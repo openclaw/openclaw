@@ -1486,7 +1486,7 @@ describe("stageSystemdService", () => {
 
     await writeUnit(
       path.join(stateDir, ".env"),
-      "LLM_API_KEY=dotenv-key\nOPENCLAW_GATEWAY_TOKEN=stale-token\ntoString=dotenv-string\n",
+      "LLM_API_KEY=dotenv-key\nOPENCLAW_GATEWAY_TOKEN=stale-token\ntoString=dotenv-string\nNODE_USE_SYSTEM_CA=1\n",
       0o600,
     );
 
@@ -1498,6 +1498,7 @@ describe("stageSystemdService", () => {
         toString: "dotenv-string",
         OPENROUTER_API_KEY: "or-operator-key",
         NODE_OPTIONS: "",
+        NODE_USE_SYSTEM_CA: "1",
         OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "OPENCLAW_GATEWAY_TOKEN",
       },
       environmentValueSources: {
@@ -1523,6 +1524,7 @@ describe("stageSystemdService", () => {
       expect(envFile).not.toContain(key);
     }
     expect(unit).toContain("Environment=NODE_OPTIONS=\n");
+    expect(unit).toContain("Environment=NODE_USE_SYSTEM_CA=1\n");
     expect(unit).toContain("Environment=OPENCLAW_GATEWAY_TOKEN=fresh-gateway-token");
     expect(unit).toContain("Environment=constructor=inline-constructor");
     expect(unit).not.toContain("Environment=toString=dotenv-string");
