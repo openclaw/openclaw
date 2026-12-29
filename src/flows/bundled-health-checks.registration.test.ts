@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
+import { resetSharedAuthStoreOwnershipForTest } from "../agents/auth-profiles/shared-store-ownership.test-support.js";
 import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerBundledHealthChecks } from "./bundled-health-checks.js";
 import {
@@ -47,13 +47,6 @@ function authConfig(order: string[]): OpenClawConfig["auth"] {
     },
     order: { anthropic: order },
   };
-}
-
-function resetSharedAuthStoreOwnership() {
-  resolveGlobalSingleton(
-    Symbol.for("openclaw.sharedAuthStoreOwnershipByDatabasePath"),
-    () => new Map<string, unknown>(),
-  ).clear();
 }
 
 function savedAuthStore(order: string[]) {
@@ -158,7 +151,7 @@ it("follows the auth order an agent inherits from the configured legacy owner", 
     };
     await state.writeAuthProfiles(savedAuthStore(CLI_FIRST), "archive");
     await state.writeAuthProfiles(savedAuthStore(API_FIRST), "writer");
-    resetSharedAuthStoreOwnership();
+    resetSharedAuthStoreOwnershipForTest();
     const findings = await detectWorkshopFindings(cfg);
     expect(findings.map(({ target }) => target)).toEqual(["archive", "research"]);
   });

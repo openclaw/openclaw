@@ -114,7 +114,7 @@ type BundledHealthCheckParams = {
   runWithPluginStateSnapshot?: <T>(
     run: (pluginMetadataEnv: NodeJS.ProcessEnv) => Promise<T>,
   ) => Promise<T>;
-  runWithSourceState?: <T>(run: () => Promise<T>) => Promise<T>;
+  sourceEnv?: NodeJS.ProcessEnv;
 };
 
 const HEALTH_CHECK_REGISTRATIONS: readonly ((
@@ -326,7 +326,7 @@ function registerOpenAIHealthChecks(
 }
 
 function registerSkillWorkshopHealthChecks(
-  { runWithSourceState = (run) => run() }: BundledHealthCheckParams,
+  { sourceEnv }: BundledHealthCheckParams,
   registerCheck: typeof registerHealthCheck,
 ): void {
   loadBundledPluginPublicArtifactModuleFromCandidatesSync<BundledHealthApi>({
@@ -343,7 +343,7 @@ function registerSkillWorkshopHealthChecks(
     async resolveAgentCliRuntime({ config, agentId }) {
       const { resolveConfiguredAgentCliRuntime } =
         await import("../agents/configured-cli-runtime.js");
-      return await runWithSourceState(() => resolveConfiguredAgentCliRuntime(config, agentId));
+      return await resolveConfiguredAgentCliRuntime(config, agentId, sourceEnv);
     },
   });
 }

@@ -7,7 +7,7 @@ import {
   resolveAgentNativeModelPrimary,
 } from "./agent-scope-config.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
-import { loadAuthProfileStoreForSecretsRuntimeAsync } from "./auth-profiles/store-runtime.js";
+import { loadAuthProfileStoreForRuntimeAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveRunEntryCliRuntime } from "./embedded-agent-runner/run-entry-runtime.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
@@ -19,13 +19,20 @@ import { resolveConfiguredPrimaryModelForAgent } from "./utility-model.js";
 async function loadSavedAuthStore(
   config: OpenClawConfig,
   agentId: string,
+  env: NodeJS.ProcessEnv,
 ): Promise<AuthProfileStore | undefined> {
   try {
-    await prepareSharedAuthStoreOwnership();
-    return await loadAuthProfileStoreForSecretsRuntimeAsync(resolveAgentDir(config, agentId), {
-      config,
-      inheritedAuthDir: resolveLegacyInheritedAuthDir(config),
-    });
+    await prepareSharedAuthStoreOwnership(env);
+    return await loadAuthProfileStoreForRuntimeAsync(
+      resolveAgentDir(config, agentId, env),
+      {
+        config,
+        inheritedAuthDir: resolveLegacyInheritedAuthDir(config, env),
+        readOnly: true,
+        allowKeychainPrompt: false,
+      },
+      env,
+    );
   } catch (error) {
     if (
       collectNestedErrorCandidates(error).some(
@@ -41,6 +48,7 @@ async function loadSavedAuthStore(
 export async function resolveConfiguredAgentCliRuntime(
   config: OpenClawConfig,
   agentId: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ harness: string; modelSource: string } | undefined> {
   if (resolveAgentConfig(config, agentId)?.runtime?.type === "acp") {
     return undefined;
@@ -57,7 +65,7 @@ export async function resolveConfiguredAgentCliRuntime(
     provider,
     model,
     authProfileId: primary ? splitTrailingAuthProfile(primary).profile : undefined,
-    preparedAuthStore: await loadSavedAuthStore(config, agentId),
+    preparedAuthStore: await loadSavedAuthStore(config, agentId, env),
     sessionRuntimeOverride: config.cloudWorkers?.requiredProfile
       ? resolveAgentHarnessPolicy({ config, agentId, provider, modelId: model }).runtime
       : undefined,

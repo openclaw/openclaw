@@ -428,15 +428,14 @@ async function executeDoctorLint(
     allowExecSecretRefs: opts.allowExec === true,
     ...(snapshot.path !== undefined ? { configPath: snapshot.path } : {}),
   };
-  const runWithSourceState: DoctorLintStateRunner = async (run) =>
-    opts.updateReadiness ? run() : withDoctorLintStateEnv(sourceEnv, run, "captured");
+  const checkEnv = opts.updateReadiness ? stateView.pluginMetadataEnv : sourceEnv;
   const { registerBundledHealthChecks } = await import("../flows/bundled-health-checks.js");
   const availabilityFindings = registerBundledHealthChecks({
     cfg,
     cwd: ctx.cwd,
     env: stateView.pluginMetadataEnv,
     runWithPluginStateSnapshot: stateView.runWithPluginStateSnapshot,
-    runWithSourceState,
+    sourceEnv: checkEnv,
     updateReadiness: opts.updateReadiness,
   });
   const registeredExtensionChecks = listExtensionHealthChecksForDoctor([], availabilityFindings);
@@ -455,9 +454,11 @@ async function executeDoctorLint(
     : listExtensionHealthChecksForDoctor(coreChecks, availabilityFindings);
   const runWithPrivateStateSnapshot: DoctorLintStateRunner = async (run) =>
     await stateView.runWithPluginStateSnapshot(async () => await run());
+  const runWithSourceState: DoctorLintStateRunner = async (run) =>
+    opts.updateReadiness ? run() : withDoctorLintStateEnv(sourceEnv, run, "captured");
   const coreCtx = {
     ...ctx,
-    env: opts.updateReadiness ? stateView.pluginMetadataEnv : sourceEnv,
+    env: checkEnv,
     lintConfigSnapshot,
     deep: opts.deep === true,
     runWithPrivateStateSnapshot,

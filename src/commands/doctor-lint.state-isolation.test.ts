@@ -7,6 +7,7 @@ import {
   noteCommittedSharedAuthStoreOwnership,
   resolveSharedAuthStorePath,
 } from "../agents/auth-profiles/path-resolve.js";
+import { resetSharedAuthStoreOwnershipForTest } from "../agents/auth-profiles/shared-store-ownership.test-support.js";
 import {
   closeAuthProfileReadPool,
   inspectPersistedAuthProfileStoreRaw,
@@ -335,6 +336,20 @@ describe("doctor lint state isolation", () => {
   it("names the same CLI-backed agents in direct and mixed lint", async () => {
     await withOpenClawTestState({ prefix: "openclaw-doctor-lint-cli-agents-" }, async (state) => {
       const order = ["anthropic:api", "anthropic:claude-cli"];
+      const store = (savedOrder: string[]) => ({
+        version: 1,
+        profiles: {
+          "anthropic:api": { type: "api_key", provider: "anthropic", key: "test-key" },
+          "anthropic:claude-cli": {
+            type: "oauth",
+            provider: "claude-cli",
+            access: "test-access",
+            refresh: "test-refresh",
+            expires: Date.now() + 3_600_000,
+          },
+        },
+        order: { anthropic: savedOrder },
+      });
       await state.writeConfig({
         gateway: { mode: "local" },
         auth: {
@@ -346,29 +361,24 @@ describe("doctor lint state isolation", () => {
         },
         agents: {
           ownership: "explicit",
-          defaults: { model: { primary: "anthropic/claude-sonnet-5" } },
-          entries: { research: {}, writer: {} },
+          defaults: {
+            model: { primary: "anthropic/claude-sonnet-5" },
+            authInheritance: { agentId: "research" },
+          },
+          entries: {
+            acp: { runtime: { type: "acp", acp: { agent: "codex" } } },
+            research: {},
+            inheriting: {},
+            writer: {},
+          },
         },
       });
-      await state.writeAuthProfiles(
-        {
-          version: 1,
-          profiles: {
-            "anthropic:api": { type: "api_key", provider: "anthropic", key: "test-key" },
-            "anthropic:claude-cli": {
-              type: "oauth",
-              provider: "claude-cli",
-              access: "test-access",
-              refresh: "test-refresh",
-              expires: Date.now() + 3_600_000,
-            },
-          },
-          order: { anthropic: order.toReversed() },
-        },
-        "research",
-      );
+      await state.writeAuthProfiles(store(order.toReversed()), "research");
+      await state.writeAuthProfiles(store(order), "writer");
       mocks.resolveDoctorContributionHealthChecks.mockResolvedValue([]);
       const findings = async (opts: Parameters<typeof runDoctorLintCli>[1]) => {
+        clearHealthChecksForTest();
+        resetSharedAuthStoreOwnershipForTest();
         using stdout = captureStdout();
         await runDoctorLintCli(runtime, { json: true, severityMin: "info", ...opts });
         return JSON.parse(String(stdout.mock.calls.at(-1)?.[0])).findings.filter(
@@ -376,7 +386,10 @@ describe("doctor lint state isolation", () => {
         );
       };
       const direct = await findings({ onlyIds: [SKILL_WORKSHOP_CHECK_ID] });
-      expect(direct).toMatchObject([{ target: "research", severity: "info" }]);
+      expect(direct).toMatchObject([
+        { target: "research", severity: "info" },
+        { target: "inheriting", severity: "info" },
+      ]);
       expect(await findings({ includeAllChecks: true })).toEqual(direct);
     });
   });
