@@ -344,6 +344,49 @@ it.each([
   },
 );
 
+it("announces an agent's own renewal once, after its runtime store is current", async () => {
+  await withState(async (state) => {
+    const profileId = "fixture:default";
+    const oauth = (access: string) => ({
+      type: "oauth" as const,
+      provider: "fixture",
+      accountId: "own-account",
+      access,
+      refresh: `${access}-refresh`,
+      expires: Date.now() + 3_600_000,
+    });
+    const agentDir = state.agentDir("own-login");
+    save({ version: 1, profiles: { [profileId]: oauth("own") } }, agentDir);
+    setSnapshot(loadStore());
+    setSnapshot(loadStore(agentDir), agentDir);
+    const renewed = oauth("renewed");
+    const events: Array<{ oauthRenewal?: string; current: boolean }> = [];
+    const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
+      const credential = snapshot(agentDir)?.profiles[profileId];
+      events.push({
+        oauthRenewal: event.oauthRenewal,
+        current: credential?.type === "oauth" && credential.access === renewed.access,
+      });
+    });
+    try {
+      await updateStore({
+        agentDir,
+        saveOptions,
+        updater(current) {
+          current.profiles[profileId] = continueAuthProfileAuthorization(
+            current.profiles[profileId],
+            renewed,
+          );
+          return true;
+        },
+      });
+    } finally {
+      unregister();
+    }
+    expect(events).toEqual([{ oauthRenewal: "settled", current: true }]);
+  });
+});
+
 it("keeps shared credentials denied after worker death without a native outcome", async () => {
   await withState(async (state) => {
     save(makeStore({ selected: "synthetic-before" }));

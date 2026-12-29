@@ -98,7 +98,9 @@ async function replaceOwnersAfterOAuthRenewalNow(
   );
   if (replaced && configuredOwnersAreRequestVisible(host.owners)) {
     notifyPreparedModelRuntimePublication({ phase: "published", modelFactsChanged: false });
-    refreshCommittedProviderCatalogs(host.owners.values());
+    refreshCommittedProviderCatalogs(
+      [...affected].flatMap(({ input }) => host.owners.get(ownerKey(input)) ?? []),
+    );
   }
   return replaced;
 }

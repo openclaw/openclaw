@@ -931,13 +931,27 @@ describe("prepared model auth publication", () => {
       refresh: `synthetic-refresh-${index}`,
       expires: Date.now() + 3_600_000 + index,
     });
-    const publishStore = (credential?: OAuthCredential) => {
+    const publishStore = (credential?: OAuthCredential, oauthRenewal?: "pending" | "settled") => {
       const store: RuntimeAuthProfileStore = {
         version: 1,
         profiles: credential ? { "test:primary": credential } : {},
       };
       mocks.preparedAuthStore = store;
-      snapshots.setRuntimeAuthProfileStoreSnapshot(store, agentDir);
+      const current = snapshots
+        .listOwnedRuntimeAuthProfileStoreSnapshots()
+        .find((entry) => entry.agentDir === agentDir);
+      if (!oauthRenewal || current?.owner.kind !== "resolved") {
+        snapshots.setRuntimeAuthProfileStoreSnapshot(store, agentDir);
+        return;
+      }
+      snapshots.setRuntimeAuthProfileStoreSnapshotAtDatabasePath(
+        store,
+        current.databasePath,
+        agentDir,
+        { ...current.owner, databasePath: current.databasePath },
+        current.legacyCandidates,
+        { oauthRenewal },
+      );
     };
     prepareSharedAuthStoreOwnershipForNative(fixture.state.env);
     publishStore(oauth(0));
@@ -965,7 +979,7 @@ describe("prepared model auth publication", () => {
     try {
       const builds = mocks.resolveAmbientCredentials.mock.calls.length;
       const fence = createOAuthRefreshFence({ profileId: "test:primary", credential: oauth(0) });
-      publishStore(fence);
+      publishStore(fence, "pending");
       expect(initial.isCurrent()).toBe(true);
       expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(builds);
 
@@ -974,7 +988,7 @@ describe("prepared model auth publication", () => {
         return {};
       });
       const renewed = oauth(1);
-      publishStore(renewed);
+      publishStore(renewed, "settled");
       await withinTest(build.entered, signal);
       await expect(withinTest(loadDispatch(), signal)).resolves.toMatchObject({
         agentId: "default",
@@ -990,11 +1004,12 @@ describe("prepared model auth publication", () => {
         createFailedOAuthRefreshFence(
           createOAuthRefreshFence({ profileId: "test:primary", credential: renewed }),
         ),
+        "settled",
       );
       expect(replacement.isCurrent()).toBe(false);
-      publishStore(oauth(2));
+      publishStore(oauth(2), "settled");
       const recovered = await prepare(input);
-      publishStore(oauth(3, "account-2"));
+      publishStore(oauth(3, "account-2"), "settled");
       expect(recovered.isCurrent()).toBe(false);
     } finally {
       build.release();
@@ -1010,7 +1025,7 @@ describe("prepared model auth publication", () => {
         await build.wait();
         return {};
       });
-      publishStore(oauth(1));
+      publishStore(oauth(1), "settled");
       await withinTest(build.entered, signal);
       publishStore();
       expect(initial.isCurrent()).toBe(false);
@@ -1023,15 +1038,20 @@ describe("prepared model auth publication", () => {
   });
 
   it.each([
-    ["an OIDC client without an account", { issuer: "https://issuer.example", clientId: "client" }],
-    ["no identity", {}],
-  ])("treats a new token with %s as a new login", async (_label, identity) => {
+    [
+      "an OIDC client without an account",
+      { accountId: undefined, issuer: "https://issuer.example", clientId: "client" },
+      "settled",
+    ],
+    ["no identity", { accountId: undefined }, "settled"],
+    ["the same account but no confirmed refresh", {}, undefined],
+  ] as const)("treats a new token with %s as a new login", async (_label, identity, renewal) => {
     const { oauth, publishStore, input, cleanup } = await publishOAuthOwner();
     try {
-      const login = (index: number) => ({ ...oauth(index), accountId: undefined, ...identity });
+      const login = (index: number) => ({ ...oauth(index), ...identity });
       publishStore(login(1));
       const signedIn = await prepare(input);
-      publishStore(login(2));
+      publishStore(login(2), renewal);
       expect(signedIn.isCurrent()).toBe(false);
     } finally {
       cleanup();
@@ -1046,7 +1066,7 @@ describe("prepared model auth publication", () => {
         throw new Error("renewal build failed");
       });
       const renewed = oauth(1);
-      publishStore(renewed);
+      publishStore(renewed, "settled");
       await vi.waitFor(() => expect(initial.isCurrent()).toBe(false));
       await expect(profile()).resolves.toEqual(renewed);
       expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(builds + 2);

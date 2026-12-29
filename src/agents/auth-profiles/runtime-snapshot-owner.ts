@@ -391,6 +391,7 @@ export function classifyRuntimeAuthProfileSnapshotChange(
   next:
     | Pick<OwnedRuntimeAuthProfileStoreSnapshotEntry, "store" | "owner" | "legacyCandidates">
     | undefined,
+  confirmedRenewal?: OAuthRenewal,
 ): "unchanged" | "availability" | "catalog" | OAuthRenewal {
   const metadata = (entry: typeof previous, includeAvailability = true) =>
     entry && {
@@ -407,6 +408,7 @@ export function classifyRuntimeAuthProfileSnapshotChange(
     return "availability";
   }
   if (
+    !confirmedRenewal ||
     !previousFacts ||
     !nextFacts ||
     !isDeepStrictEqual(

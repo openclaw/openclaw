@@ -259,7 +259,12 @@ export async function publishAuthProfileStoreUpdate(
         latest,
         targetOwner,
         refreshed,
-        { candidates, ...(mutation.oauthRenewal ? { detached: entry } : {}) },
+        {
+          candidates,
+          ...(mutation.oauthRenewal
+            ? { renewal: { detached: entry, oauthRenewal: mutation.oauthRenewal } }
+            : {}),
+        },
       );
     } finally {
       if (reader) {
