@@ -1429,6 +1429,7 @@
     "native.android.b6a850f75a8ff0d7": "공유 Gateway 토큰 또는 운영자가 발급한 토큰을 붙여넣으세요.",
     "native.android.b6b59c587196816e": "변경 전",
     "native.android.b6cbb8ccb07243d6": "${thousands}천",
+    "native.android.b6d478bc81620948": "답변의 첫 부분입니다. %1$s",
     "native.android.b6d4a2bc10e2a8e9": "채팅 새로고침",
     "native.android.b6fe88c88e3b6e43": "Gateway가 활성 ${issue.target.title} 제공업체를 식별하지 못했습니다",
     "native.android.b703bcf5f901c629": "동영상 녹화",

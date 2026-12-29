@@ -54,7 +54,7 @@ jobs:
             const { matchesGlob } = require('node:path');
             const paths = ['.github/workflows/**', '.github/actions/**',
               '.github/actionlint*', '.github/zizmor.yml', '.pre-commit-config.yaml',
-              'scripts/check-composite-action-input-interpolation.py'];
+              'scripts/check-composite-action-input-interpolation.mjs'];
             let files;
             try {
               if (context.eventName === 'pull_request') {
@@ -245,7 +245,7 @@ jobs:
 
       - name: Disallow direct inputs interpolation in composite run blocks
         if: steps.scope.outputs.changed == 'true'
-        run: python3 scripts/check-composite-action-input-interpolation.py
+        run: node scripts/check-composite-action-input-interpolation.mjs
 
   generated-doc-baselines:
     if: github.event_name == 'workflow_dispatch'

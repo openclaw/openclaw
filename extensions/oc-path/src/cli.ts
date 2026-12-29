@@ -373,6 +373,15 @@ export function registerPathCli(program: Command): void {
     }
     const newBytes = updated.raw;
     const byteLength = Buffer.byteLength(newBytes, "utf8");
+    if (byteLength > MAX_OC_PATH_INPUT_BYTES) {
+      emitError(
+        mode,
+        `Edit would produce ${byteLength} bytes, exceeding the ${MAX_OC_PATH_INPUT_BYTES}-byte file limit. Use a smaller value or split the file and try again.`,
+        "OC_PATH_OUTPUT_TOO_LARGE",
+      );
+      process.exitCode = 1;
+      return;
+    }
 
     if (options.dryRun === true) {
       const diff = options.diff === true ? formatUnifiedDiff(ast.raw, newBytes, fsPath) : undefined;
