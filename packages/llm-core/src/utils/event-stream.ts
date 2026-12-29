@@ -559,6 +559,12 @@ export class AssistantMessageEventStream
       event = { ...input };
       copyAssistantEventTimes(input, event);
     }
+    const toolEvent =
+      !this.done &&
+      (event.type === "toolcall_start" ||
+        event.type === "toolcall_delta" ||
+        event.type === "toolcall_end");
+    const interested = toolEvent && (observedToolStreams.has(this) || toolInterest?.getStore());
     if (!this.done && !assistantEventTimes.has(event)) {
       if (typeof timing === "object" && "trackTextAppends" in timing) {
         recordAssistantEventSnapshot(
@@ -574,6 +580,7 @@ export class AssistantMessageEventStream
         const snapshot = typeof timing === "object" && "snapshotAt" in timing ? timing : undefined;
         assistantEventTimes.set(event, {
           order: ++arrivalOrder,
+          toolPreview: toolEvent && !interested ? null : undefined,
           first: now,
           last: now,
           snapshotAt: snapshot?.snapshotAt,
@@ -585,18 +592,13 @@ export class AssistantMessageEventStream
         });
       }
     }
-    if (
-      !this.done &&
-      (event.type === "toolcall_start" ||
-        event.type === "toolcall_delta" ||
-        event.type === "toolcall_end")
-    ) {
+    if (interested) {
       const observed = assistantEventTimes.get(event);
       if (observed && observed.toolPreview === undefined) {
-        observed.toolPreview =
-          observedToolStreams.has(this) || toolInterest?.getStore()
-            ? captureToolPreview(event, typeof observed.pendingOutput === "object")
-            : null;
+        assistantEventTimes.set(event, {
+          ...observed,
+          toolPreview: captureToolPreview(event, typeof observed.pendingOutput === "object"),
+        });
       }
     }
     if (!this.done && event.type === "text_delta" && !event.partial) {

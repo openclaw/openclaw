@@ -1,7 +1,11 @@
 import { assert, describe, expect, it, vi } from "vitest";
 import { collect } from "../../../../test/helpers/async-iterable.js";
 import type { AssistantMessageEvent } from "../types.js";
-import { copyAssistantEventTimes, getAssistantEventTimes } from "./event-stream.js";
+import {
+  copyAssistantEventTimes,
+  getAssistantEventTimes,
+  observeStreamToolPreviews,
+} from "./event-stream.js";
 import { assistantStream } from "./stream.test-support.js";
 
 function fixture() {
@@ -41,6 +45,41 @@ describe("queued assistant text appends", () => {
       );
       expect(first.delta).toBe("Hello");
       expect(last.sequence).toBe(2);
+    },
+  );
+
+  it.each([false, true])(
+    "isolates tool identities copied from one terminal timestamp (first observed: %s)",
+    async (observed) => {
+      const { stream: source, message } = fixture();
+      const done = { type: "done" as const, reason: "stop" as const, message };
+      source.push(done, 100);
+      const calls = ["read", "write"].map((name) => ({
+        type: "toolCall" as const,
+        name,
+        id: "call-" + name,
+        arguments: {},
+      }));
+      const copies = calls.map((toolCall, contentIndex) => {
+        const event = { type: "toolcall_end" as const, toolCall, contentIndex, partial: message };
+        copyAssistantEventTimes(done, event, true);
+        return event;
+      });
+      for (const [i, event] of copies.entries()) {
+        const { stream } = fixture();
+        if (observed || i > 0) {
+          observeStreamToolPreviews(stream);
+        }
+        stream.push(event);
+        stream.end(message);
+        expect(await collect(stream)).toEqual([event]);
+      }
+      expect(copies.map((event) => getAssistantEventTimes(event)?.toolPreview?.id)).toEqual([
+        observed ? "call-read" : undefined,
+        "call-write",
+      ]);
+      expect(getAssistantEventTimes(done)?.toolPreview).toBeUndefined();
+      expect(copies.map((event) => getAssistantEventTimes(event)?.first)).toEqual([100, 100]);
     },
   );
 
