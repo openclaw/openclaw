@@ -335,7 +335,6 @@ it("pauses only the OpenClaw ID owner's jobs across retries and restores for its
         {
           kind: "suspend-openclaw-id",
           lineage: source,
-          profileIds: new Set(["profile-ada"]),
         },
         snapshot,
       ).next.jobs;

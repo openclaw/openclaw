@@ -1,8 +1,10 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import {
   pickScheduleLineage,
   type ScheduleLineage,
 } from "../../gateway/openclaw-id/schedule-lineage.js";
+import { createTrustedCronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import type { CronAccessSource } from "../types.js";
 
 const GUEST_JOB_ERROR =
@@ -56,8 +58,8 @@ function savedAccessSource(
     ...(watcherOnly
       ? {
           watcher:
-            channel && senderId
-              ? { channel, senderId, ...(accountId ? { accountId } : {}) }
+            channel && senderId && accountId
+              ? { channel, accountId, senderId }
               : ("owner" as const),
         }
       : {}),
@@ -106,9 +108,26 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
   const scopeLimit = snapshots
     .map(({ scopes }) => scopes)
     .find((scopes) => Array.isArray(scopes) && !scopes.includes("operator.admin"));
+  const signedScript = requiresOperatorSource || payload?.kind === "operatorScript";
+  const accessSource =
+    snapshots.length || signedScript
+      ? savedAccessSource(
+          snapshots,
+          streamOperatorSource,
+          !signedScript && operatorSource === undefined,
+        )
+      : undefined;
+  const toolsAllow = Array.isArray(payload?.toolsAllow) ? payload.toolsAllow : ["*"];
+  const trustedScript =
+    signedScript &&
+    operatorSource !== undefined &&
+    !scopeLimit &&
+    isRuntimeToolAllowed("message", toolsAllow);
   const disabledError = snapshots.some((snapshot) => snapshot.participationCeiling !== undefined)
     ? GUEST_JOB_ERROR
-    : !ownerProfileId && provenance?.channelRequester === undefined
+    : !ownerProfileId &&
+        provenance?.channelRequester === undefined &&
+        typeof accessSource?.watcher !== "object"
       ? UNKNOWN_PERSON_ERROR
       : undefined;
   return {
@@ -118,20 +137,19 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
       ...(payload?.kind === "operatorScript" ? { payload: { ...payload, kind: "script" } } : {}),
       ...(ownerProfileId ? { ownerProfileId } : {}),
       ...(scopeLimit ? { scopeLimit } : {}),
-      ...(snapshots.length || requiresOperatorSource || payload?.kind === "operatorScript"
-        ? {
-            accessSource: savedAccessSource(
-              snapshots,
-              streamOperatorSource,
-              snapshots.length > 0 && operatorSource === undefined,
-            ),
-          }
-        : {}),
+      ...(accessSource ? { accessSource } : {}),
       ...(ownerTransferPending && !useTransferredOwnerAccount
         ? { ownerTransferPending: true }
         : {}),
       ...(dashboardOrigin
         ? { toolsAllowProvenance: { ...provenance, callerOrigin: { kind: "control-ui" } } }
+        : {}),
+      ...(trustedScript
+        ? {
+            payload: { ...payload, kind: "script", toolsAllow },
+            scheduledToolPolicy: createTrustedCronScheduledToolPolicy(),
+            toolsAllowProvenance: undefined,
+          }
         : {}),
       ...(disabledError ? { enabled: false } : {}),
     },

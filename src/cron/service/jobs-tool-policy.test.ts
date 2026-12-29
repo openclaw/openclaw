@@ -4,6 +4,7 @@ import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { resolveCronRunToolsAllow } from "../tools-allow.js";
 import type { CronStoredJob, CronToolsAllowExecTarget } from "../types.js";
 import {
+  applyCronSaver,
   cronJobMessageActionAuthorityInputsEqual,
   reconcileCronChannelRequesterAuthority,
   reconcileToolsAllowAuthority,
@@ -127,4 +128,36 @@ it("uses its owner's tools instead of a stale automatic tool snapshot", () => {
 
   Object.assign(job.payload, { toolsAllowIsDefault: true });
   expect(resolveCronRunToolsAllow(job)).toEqual(["*"]);
+});
+
+const lineage = { v: 2, clawId: "claw", generation: "g1" } as const;
+const throughOpenClawId = {
+  profileId: "alice",
+  accessSource: { kind: "openclaw-id" as const, lineage },
+};
+
+it.each([
+  ["a person", { profileId: "alice" }, { kind: "gateway" }],
+  ["an OpenClaw ID", throughOpenClawId, { kind: "openclaw-id", lineage }],
+  ["nobody known", undefined, { kind: "gateway" }],
+] as const)("records how a new automation was signed in: %s", (_name, saver, expected) => {
+  const job = toolJob(["read"]);
+  applyCronSaver({ job, saver: saver && structuredClone(saver) });
+  expect(job.accessSource).toEqual(expected);
+});
+
+it("changes an older automation's sign-in record only for a new owner or an OpenClaw ID", () => {
+  const previousJob: CronStoredJob = { ...toolJob(["read"]), ownerProfileId: "alice" };
+  const edited = (saver: Parameters<typeof applyCronSaver>[0]["saver"], ownerProfileId = "alice") => {
+    const job: CronStoredJob = {
+      ...structuredClone(previousJob),
+      ownerProfileId,
+      payload: { kind: "script", script: "return { edited: true }", toolsAllow: ["read"] },
+    };
+    applyCronSaver({ job, previousJob, saver });
+    return job.accessSource;
+  };
+  expect(edited({ profileId: "alice" })).toBeUndefined();
+  expect(edited(structuredClone(throughOpenClawId))).toEqual({ kind: "openclaw-id", lineage });
+  expect(edited({ profileId: "bob" }, "bob")).toEqual({ kind: "gateway" });
 });

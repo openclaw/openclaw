@@ -265,6 +265,7 @@ export async function admitScheduledOccurrence(
       let requesterAccess: ScheduledExecutionContext["requesterAccess"];
       let requesterProfileId: string | undefined;
       let verifiedJobOwner = false;
+      let ownerChecked = false;
       try {
         const requesterAdmission = await admitRequester(run);
         if (
@@ -296,12 +297,13 @@ export async function admitScheduledOccurrence(
               ? requester.profileId
               : undefined;
         requesterProfileId = requesterAdmission ? profileId : undefined;
-        if (requesterAdmission && profileId && profileId !== GATEWAY_OWNER_PROFILE_ID) {
+        ownerChecked = requesterAdmission !== undefined && checksCronOwnerAtStart(job);
+        if (ownerChecked && profileId && profileId !== GATEWAY_OWNER_PROFILE_ID) {
           requesterAccess = {
             profileId,
             scopes: requesterCeiling?.scopes ?? ["operator.admin"],
-            gatewayAccessGrant: requesterAdmission.gatewayAccessGrant,
-            rolePolicy: requesterAdmission.rolePolicy,
+            gatewayAccessGrant: requesterAdmission?.gatewayAccessGrant,
+            rolePolicy: requesterAdmission?.rolePolicy,
           };
         }
         result = buildScheduledExecutionContext(
@@ -356,6 +358,7 @@ export async function admitScheduledOccurrence(
             telegramPostingRestrictions,
             ...(requesterCeiling ? { requesterCeiling } : {}),
             ...(requesterAccess ? { requesterAccess } : {}),
+            ownerChecked,
             requesterProfileId,
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),

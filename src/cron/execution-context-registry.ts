@@ -192,6 +192,13 @@ export function readScheduledRequesterAccess(
   return run ? contextsByRun.get(run)?.requesterAccess : undefined;
 }
 
+export function isScheduledOwnerChecked(
+  owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
+) {
+  const run = owner?.operationalRunInstance;
+  return Boolean(run && contextsByRun.get(run)?.ownerChecked);
+}
+
 export function readScheduledRequesterProfileId(
   owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
 ) {
