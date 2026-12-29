@@ -6,8 +6,10 @@ import {
   observeHostDataSql,
 } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
-import { readAcpSessionMetaAsync } from "../../acp/runtime/session-meta-read.js";
-import { rebindDurableAcpSessionMetaAfterReset } from "../../acp/runtime/session-meta-reset.js";
+import { seedCanonicalAcpSessionMeta } from "../../acp/runtime/session-meta-fixture.test-support.js";
+import { buildAcpDatabaseSessionKey } from "../../acp/runtime/session-meta-keys.js";
+import { createAcpMeta } from "../../acp/runtime/session-meta-lifecycle.test-support.js";
+import { readAcpSessionMetaForEntries } from "../../acp/runtime/session-meta-readonly.js";
 import { resolveSessionResetPolicy } from "../../config/sessions/reset-policy.js";
 import {
   appendTranscriptMessage,
@@ -15,29 +17,22 @@ import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
-import type { SessionAcpMeta } from "../../config/sessions/types.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  withOpenClawTestState,
+  type OpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { buildAgentSessionPatch } from "../server-methods/agent-session-patch.js";
 import { persistAgentSessionPhase } from "./agent-session-persist.js";
-
-vi.mock("../../acp/runtime/session-meta-read.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../acp/runtime/session-meta-read.js")>()),
-  readAcpSessionMetaAsync: vi.fn(async () => undefined),
-}));
-vi.mock("../../acp/runtime/session-meta-reset.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../acp/runtime/session-meta-reset.js")>()),
-  rebindDurableAcpSessionMetaAfterReset: vi.fn(async () => undefined),
-}));
 
 type PersistParams = Parameters<typeof persistAgentSessionPhase>[0];
 const withPersistFixture = (
   role: GatewayOperatorRoleDefinition,
-  body: (params: PersistParams, profileId: string) => Promise<void>,
+  body: (params: PersistParams, profileId: string, state: OpenClawTestState) => Promise<void>,
 ) =>
   withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async (state) => {
     const profile = ensureProfileForEmail("session-creator@example.com");
@@ -84,7 +79,7 @@ const withPersistFixture = (
       respondToGatewayAdmissionOutcome: () => false,
       respond: vi.fn(),
     };
-    await body(params, profile.id);
+    await body(params, profile.id, state);
   });
 
 it("sandboxes a synthetic run using current creation authority", () =>
@@ -276,7 +271,7 @@ it.each([
 it("rebinds ACP metadata after an implicit idle reset", () =>
   withPersistFixture(
     { sessions: { others: "view" }, agents: ["main"], scopes: [] },
-    async (params) => {
+    async (params, _profileId, state) => {
       const now = new Date(2026, 9, 20, 12).getTime();
       const expiredAt = new Date(2026, 9, 19, 12).getTime();
       const target = {
@@ -316,36 +311,41 @@ it("rebinds ACP metadata after an implicit idle reset", () =>
         });
       params.initialPatchBuild = await params.buildSessionPatch(entry);
       expect(params.initialPatchBuild.automaticResetReason).toBeTruthy();
-      const meta = {
+      const meta = createAcpMeta({
         backend: "acpx",
         agent: "stub",
         runtimeSessionName: "run-1",
-        identity: {
-          state: "resolved",
-          acpxSessionId: "acp-1",
-          source: "ensure",
-          lastUpdatedAt: expiredAt,
-        },
         mode: "persistent",
         state: "idle",
         lastActivityAt: expiredAt,
-      } as unknown as SessionAcpMeta;
-      vi.mocked(readAcpSessionMetaAsync).mockResolvedValue(meta);
-      vi.mocked(rebindDurableAcpSessionMetaAfterReset).mockClear();
+      });
+      seedCanonicalAcpSessionMeta({
+        env: state.env,
+        sessionKey: buildAcpDatabaseSessionKey(params.canonicalSessionKey, "main"),
+        lifecycleRevision: "before-expiry",
+        meta,
+      });
 
       const result = await persistAgentSessionPhase(params);
 
       expect(result?.sessionEntry?.lifecycleRevision).not.toBe("before-expiry");
-      expect(rebindDurableAcpSessionMetaAfterReset).toHaveBeenCalledOnce();
-      expect(rebindDurableAcpSessionMetaAfterReset).toHaveBeenCalledWith(
-        expect.objectContaining({
-          agentId: "main",
-          sessionKey: params.canonicalSessionKey,
-          entry: expect.objectContaining({
-            lifecycleRevision: result?.sessionEntry?.lifecycleRevision,
-          }),
-          meta,
-        }),
-      );
+      const [rebound] = await readAcpSessionMetaForEntries({
+        entries: [
+          {
+            sessionKey: params.canonicalSessionKey,
+            agentId: "main",
+            entry: result.sessionEntry,
+          },
+        ],
+        cfg: params.cfg,
+        env: state.env,
+      });
+      expect(rebound).toMatchObject({
+        backend: "acpx",
+        agent: "stub",
+        runtimeSessionName: "run-1",
+        mode: "persistent",
+        state: "idle",
+      });
     },
   ));
