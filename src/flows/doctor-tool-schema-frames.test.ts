@@ -19,6 +19,7 @@ vi.mock("../plugins/loader.js", async (importOriginal) => ({
 }));
 vi.mock("../agents/embedded-agent-runner/model.js", () => ({ resolveModelAsync }));
 const { prepareDoctorToolSchemaFrames } = await import("./doctor-tool-schema-frames.js");
+const { showDoctorHealthSummary } = await import("./doctor-health-contribution.js");
 const realModel = () =>
   vi.importActual<typeof import("../agents/embedded-agent-runner/model.js")>(
     "../agents/embedded-agent-runner/model.js",
@@ -277,6 +278,7 @@ it.each([
     acquirePluginRegistryForInspection.mockReset().mockResolvedValue({
       registry: {
         plugins: [],
+        diagnostics: [],
         agentHarnesses: [
           {
             harness: {
@@ -341,6 +343,7 @@ it.each([
       return {
         registry: {
           plugins: [],
+          diagnostics: [],
           agentHarnesses: [{ harness: { id: "foo", supports: () => ({ supported: true }) } }],
         },
         release,
@@ -372,9 +375,18 @@ it.each([
   });
 });
 it.each([
-  { name: "shares one registration", broken: false },
-  { name: "reports the registration error", broken: true },
-])("$name for a real harness plugin across separate workspaces", async ({ broken }) => {
+  { name: "shares one registration", failure: undefined, body: undefined },
+  {
+    name: "prints a thrown registration error",
+    failure: "foo registration failed",
+    body: 'throw new Error("foo registration failed");',
+  },
+  {
+    name: "prints a rejected harness registration",
+    failure: 'agent harness "foo" registration missing required runtime methods',
+    body: 'api.registerAgentHarness({ id: "foo", label: "Foo", supports: () => ({ supported: true }) });',
+  },
+])("$name for a real harness plugin across separate workspaces", async ({ failure, body }) => {
   await withOpenClawTestState({ env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } }, async (state) => {
     const actual =
       await vi.importActual<typeof import("../plugins/loader.js")>("../plugins/loader.js");
@@ -383,15 +395,15 @@ it.each([
       .mockImplementation(actual.acquirePluginRegistryForInspection);
     resolveModelAsync.mockResolvedValue({ error: "Unknown model: foo/bar" });
     const event = `doctor-harness-registration:${state.root}`;
-    const body = broken
-      ? 'throw new Error("foo registration failed");'
-      : `api.registerAgentHarness({ id: "foo", label: "Foo",
+    const register =
+      body ??
+      `api.registerAgentHarness({ id: "foo", label: "Foo",
             supports: () => ({ supported: true }), runAttempt: async () => ({}) });`;
     const path = await state.writeText(
       "plugins/foo/index.cjs",
       `module.exports = { id: "foo", register(api) {
           process.emit(${JSON.stringify(event)});
-          ${body}
+          ${register}
         } };`,
     );
     await state.writeJson("plugins/foo/openclaw.plugin.json", {
@@ -419,12 +431,16 @@ it.each([
         mode: "fix",
         env: state.env,
       });
-      if (broken) {
-        expect(findings).toContainEqual(
-          expect.objectContaining({
-            requirement: expect.stringContaining("foo registration failed"),
-          }),
-        );
+      if (failure) {
+        const lines: string[] = [];
+        const log = (line: unknown) => lines.push(String(line));
+        showDoctorHealthSummary({
+          runtime: { log, error: log, exit: () => {} },
+          healthFindings: [...findings],
+        });
+        const output = lines.join("\n");
+        expect(output.split(failure)).toHaveLength(2);
+        expect(output).toContain("could not prepare its selected model context");
       } else {
         expect(findings.map((finding) => finding.errorCode)).toEqual([
           "harness-model-deferred",

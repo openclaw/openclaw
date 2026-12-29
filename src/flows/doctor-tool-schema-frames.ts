@@ -1,3 +1,4 @@
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { isDefaultAgentRuntimeId } from "../agents/agent-runtime-id.js";
 import {
   listAgentIds,
@@ -99,13 +100,18 @@ async function canHarnessServeModel(params: {
   }
   const { registry } = await shared.acquisition;
   if (loaded) {
-    for (const plugin of registry.plugins) {
-      if (plugin.status === "error") {
+    // A thrown registration marks the plugin record; a rejected one only adds a diagnostic.
+    for (const id of onlyPluginIds) {
+      const record = registry.plugins.find((plugin) => plugin.id === id);
+      const reasons =
+        record?.status === "error"
+          ? [record.error ?? "plugin-registration-failed"]
+          : registry.diagnostics
+              .filter((entry) => entry.pluginId === id && entry.level === "error")
+              .map((entry) => entry.message);
+      for (const reason of new Set(reasons)) {
         findings.push(
-          harnessInspectionFinding(
-            `Plugin ${plugin.id} harness was not inspected because registration failed.`,
-            plugin.error ?? "plugin-registration-failed",
-          ),
+          harnessInspectionFinding(`Plugin ${id} reported a registration error`, reason),
         );
       }
     }
@@ -129,12 +135,13 @@ async function canHarnessServeModel(params: {
   ).supported;
 }
 
-function harnessInspectionFinding(message: string, error: unknown): HealthFinding {
+function harnessInspectionFinding(summary: string, error: unknown): HealthFinding {
+  const reason = formatErrorMessage(error);
   return {
     checkId: "core/doctor/runtime-tool-schemas",
     severity: "warning",
-    message,
-    requirement: formatErrorMessage(error),
+    message: `${summary}: ${sanitizeForLog(reason)}`,
+    requirement: reason,
     fixHint: "Inspect the plugin error, then rerun doctor.",
   };
 }
@@ -214,7 +221,7 @@ export async function prepareDoctorToolSchemaFrames(
             } catch (error) {
               findings.push(
                 harnessInspectionFinding(
-                  `Agent ${agentId} harness plugin could not be inspected.`,
+                  `Agent ${agentId} harness plugin could not be inspected`,
                   error,
                 ),
               );
@@ -294,7 +301,7 @@ export async function prepareDoctorToolSchemaFrames(
     } catch (error) {
       findings.push(
         harnessInspectionFinding(
-          "Runtime tool schema inspection could not confirm harness plugin cleanup.",
+          "Runtime tool schema inspection could not confirm harness plugin cleanup",
           error,
         ),
       );
