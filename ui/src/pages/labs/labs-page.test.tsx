@@ -287,6 +287,17 @@ describe("LabsPage", () => {
         expect(page.querySelector('[role="alert"] a')?.getAttribute("href")).toBe(
           "https://docs.openclaw.ai/plugins/onnx#local-embeddings",
         );
+      } else {
+        request.mockResolvedValue({ state: "ready" });
+        runtimeConfig.state.configSnapshot = {
+          hash: "enabled-elsewhere",
+          sourceConfig: { agents: { defaults: { experimental: { localEmbeddings: true } } } },
+        };
+        runtimeConfig.notify();
+        await waitForSolid(() => expect(page.textContent).toContain("Model ready."));
+        runtimeConfig.state.configSnapshot = { hash: "off", sourceConfig: {} };
+        runtimeConfig.notify();
+        await waitForSolid(() => expect(page.textContent).toContain("Install the ONNX plugin"));
       }
       expect(runtimeConfig.patch).not.toHaveBeenCalled();
     },

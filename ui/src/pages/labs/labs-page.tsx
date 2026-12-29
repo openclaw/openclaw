@@ -280,6 +280,7 @@ export function LabsPage() {
       if (!scope || props.mode !== "enabled") {
         return undefined;
       }
+      setSetupFailure(undefined);
       const rememberEnabled = () => {
         const { configSnapshot, configNeedsApply } = config.read().state;
         const revision = configSnapshot?.appliedConfigHash;
