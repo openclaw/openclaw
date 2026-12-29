@@ -1854,7 +1854,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       allInputText,
       findPlan,
     );
-    const activeTask = resolveActiveScenarioTask(input, findPlan, completion.taskOrigin);
+    const activeTask = resolveActiveScenarioTask(input, findPlan, completion);
     const taskPrompt = activeTask.prompt ?? "";
     const scenarioState: MockScenarioState = previousState ?? {
       anthropicThinkingErrorScenarioKeys: new Set<string>(),

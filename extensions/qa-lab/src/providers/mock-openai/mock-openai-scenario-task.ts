@@ -8,6 +8,7 @@ import {
 } from "./mock-openai-contracts.js";
 import { hasToolErrorOutput } from "./mock-openai-directives.js";
 import {
+  type ScenarioTaskBoundary,
   classifyScenarioContinuation,
   parseCodeModeOutput,
   parseToolOutputJson,
@@ -130,13 +131,13 @@ export function imageGenerationFailed(output: string) {
 export function resolveActiveScenarioTask(
   input: ResponsesInputItem[],
   findPlan?: FindMockToolPlan,
-  taskOrigin?: ResponsesInputItem,
+  boundary?: ScenarioTaskBoundary,
 ) {
   let imageHandled = false;
   let retryUnexecutedCall = false;
   let projectedReadError: string | null | undefined;
   let pastReadRetry = false;
-  for (const turn of scenarioHistory(input, taskOrigin)) {
+  for (const turn of scenarioHistory(input, boundary)) {
     const { role, text } = turn;
     if (role === "assistant") {
       imageHandled ||=

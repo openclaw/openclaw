@@ -1663,6 +1663,7 @@ describe("qa mock openai server", () => {
     "late write",
     "omitted call",
     "late resume",
+    "resume after receipt",
     "already completed",
   ])("retires a pending write for an authored follow-up (%s)", async (order) => {
     const server = await startMockServer();
@@ -1687,14 +1688,16 @@ describe("qa mock openai server", () => {
           )
         : order === "late write"
           ? userInputs(compactionPrompt, write, ferryPrompt, late)
-          : order === "late resume"
-            ? userInputs(write, ferryPrompt, "Continue after compaction.", late)
-            : order === "no output"
-              ? userInputs(ferryPrompt)
-              : userInputs(
-                  ferryPrompt,
-                  order === "omitted read" ? toolResult("before", "old") : late,
-                );
+          : order === "resume after receipt"
+            ? userInputs(ferryPrompt, late, "Continue after compaction.")
+            : order === "late resume"
+              ? userInputs(write, ferryPrompt, "Continue after compaction.", late)
+              : order === "no output"
+                ? userInputs(ferryPrompt)
+                : userInputs(
+                    ferryPrompt,
+                    order === "omitted read" ? toolResult("before", "old") : late,
+                  );
     const reply = await respondOpenAi(server, input, options);
     expectNoTool(reply);
     expect(outputText(reply)).toBe("FERRY-OK");
@@ -2020,7 +2023,7 @@ describe("qa mock openai server", () => {
     );
   });
   const waitingYield = { status: "waiting", runId: "yield" };
-  it.each(["pending", "unknown"])(
+  it.each(["pending", "unknown", "resumed"])(
     "does not poll a self-yield after a replacement (%s receipt)",
     async (kind) => {
       const server = await startMockServer();
@@ -2028,8 +2031,12 @@ describe("qa mock openai server", () => {
       const prompt = "Subagent self yield QA worker.";
       const exec = findToolCall(await respondOpenAi(server, prompt, options), "exec");
       const pending = toolResult(callIdOf(exec, "exec"), JSON.stringify(waitingYield));
-      const receipt = kind === "pending" ? pending : toolResult("unknown", "old");
-      const reply = await respondOpenAi(server, userInputs(ferryPrompt, receipt), options);
+      const receipt = kind === "unknown" ? toolResult("unknown", "old") : pending;
+      const input =
+        kind === "resumed"
+          ? userInputs(ferryPrompt, receipt, "Continue after compaction.")
+          : userInputs(ferryPrompt, receipt);
+      const reply = await respondOpenAi(server, input, options);
       expectNoTool(reply);
       expect(outputText(reply)).toBe("FERRY-OK");
       expectNoTool(await respondOpenAi(server, [pending], options));

@@ -43,17 +43,24 @@ function projectedTurns(history: string) {
   return turns;
 }
 
-export function* scenarioHistory(input: ResponsesInputItem[], taskOrigin?: ResponsesInputItem) {
+export type ScenarioTaskBoundary = {
+  taskOrigin: ResponsesInputItem | undefined;
+  currentTaskReceipt: boolean;
+};
+
+export function* scenarioHistory(input: ResponsesInputItem[], boundary?: ScenarioTaskBoundary) {
   const lastUser = input.findLastIndex(isUserTurn);
-  const origin = taskOrigin ?? input.findLast(isResponsesToolCallOutput);
+  const origin = boundary?.taskOrigin ?? input.findLast(isResponsesToolCallOutput);
   const originIndex = origin ? input.lastIndexOf(origin) : -1;
-  // Compaction can omit the call and keep its receipt. A resume before
-  // that receipt still belongs to the same uninterrupted user turn.
+  // A resume can follow the receipt of a call we issued. An unrelated
+  // receipt before a resume instead closes an older turn.
   let beforeUnanchoredReceipt =
-    origin !== undefined && originIndex > lastUser && isResponsesToolCallOutput(origin);
+    origin !== undefined &&
+    isResponsesToolCallOutput(origin) &&
+    (originIndex > lastUser || boundary?.currentTaskReceipt === true);
   for (let index = lastUser; index >= 0; index--) {
     const item = input[index];
-    if (item && isResponsesToolCallOutput(item)) {
+    if (item && item !== origin && isResponsesToolCallOutput(item)) {
       beforeUnanchoredReceipt = false;
     }
     if (item && isUserTurn(item)) {
