@@ -383,6 +383,7 @@ async function runCronIsolatedAgentTurnInTrace(
             let interruptedByRestart = false;
             let finalModelResponse: string | undefined;
             let cronRunSessionCleanupHandled = false;
+            let latestPromptDenial: CronCompletedPromptRun["carriedExecDenial"];
             let completedPromptRuns: readonly CronCompletedPromptRun[] = [];
             let hadPotentialSideEffects = false;
             let promptAdmission:
@@ -476,7 +477,11 @@ async function runCronIsolatedAgentTurnInTrace(
                   onExecutionStarted: notifyExecutionStarted,
                   onExecutionPhase: notifyExecutionPhase,
                   onLaneWait: params.onLaneWait,
+                  onPromptFailure: (denial) => {
+                    latestPromptDenial = denial;
+                  },
                   onPromptCompleted: (runs) => {
+                    latestPromptDenial = runs.at(-1)?.carriedExecDenial;
                     completedPromptRuns = runs;
                     if (
                       !hadPotentialSideEffects &&
@@ -700,6 +705,9 @@ async function runCronIsolatedAgentTurnInTrace(
                 model: prepared.context.liveSelection.model,
                 diagnostics: mergeCronRunDiagnostics(
                   prepared.context.preflightDiagnostics,
+                  latestPromptDenial
+                    ? createCronRunDiagnosticsFromError("tool", latestPromptDenial.message)
+                    : undefined,
                   createCronRunDiagnosticsFromError(
                     isCronLaneTimeout ? "cron-setup" : "agent-run",
                     isCronLaneTimeout || (failover && !recoveryClassification) ? error : err,
