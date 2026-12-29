@@ -1,4 +1,3 @@
-import { MatrixError } from "matrix-js-sdk/lib/matrix.js";
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { isVoiceMessageCompatibleAudio } from "openclaw/plugin-sdk/media-runtime";
@@ -14,6 +13,7 @@ import {
   resolveMatrixDurableDeliveryIdentity,
   type MatrixPreparedEvent,
 } from "./delivery-plan.js";
+import { rethrowMatrixRoomPreparationError } from "./errors.js";
 import { buildPollStartContent, ORG_POLL_START } from "./poll-types.js";
 import { buildMatrixReactionContent } from "./reaction-common.js";
 import { buildMatrixMessageRelation, resolveMatrixReplyToEventId } from "./relations.js";
@@ -92,13 +92,6 @@ async function resolvePreviousEditMentions(params: {
     client: params.client,
     body,
   });
-}
-
-function rethrowMatrixRoomPreparationError(error: unknown): never {
-  if (error instanceof MatrixError && error.httpStatus === 403 && error.errcode === "M_FORBIDDEN") {
-    throw new PlatformMessageNotDispatchedError(error.message, { cause: error, retryable: false });
-  }
-  throw error;
 }
 
 export async function sendMessageMatrix(

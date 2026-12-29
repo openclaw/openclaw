@@ -657,6 +657,40 @@ describe("sendMessageMatrix media", () => {
     expect(info["org.matrix.msc4230.is_animated"]).toBe(expected);
   });
 
+  it.each([403, 503])(
+    "classifies media upload preparation refusal %s before upload or message",
+    async (status) => {
+      const refusal = new MatrixError(
+        { errcode: "M_FORBIDDEN", error: "Provider wording changed" },
+        status,
+      );
+      vi.spyOn(client, "prepareRoomForMessageSend")
+        .mockResolvedValueOnce("m.room.message")
+        .mockRejectedValueOnce(refusal);
+      loadOutboundMediaFromUrlMock.mockResolvedValueOnce({
+        buffer: Buffer.from("media"),
+        contentType: "image/png",
+        kind: "image",
+      });
+      const failure = await send("caption", { mediaUrl: "file:///tmp/photo.png" }).catch(
+        (error: unknown) => error,
+      );
+      if (status === 403) {
+        expect(failure).toMatchObject({
+          code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+          retryable: false,
+          cause: refusal,
+        });
+      } else {
+        expect(failure).toBe(refusal);
+      }
+      expect(uploadContent).not.toHaveBeenCalled();
+      expect(sendMessage).not.toHaveBeenCalled();
+      await send("later");
+      expect(sendMessage).toHaveBeenCalledOnce();
+    },
+  );
+
   it("rejects mixed attachments when a room becomes encrypted while an image is resized", async () => {
     const preparation = vi.spyOn(client, "prepareRoomForMessageSend");
     const failure = new Error("assembled media rejected");

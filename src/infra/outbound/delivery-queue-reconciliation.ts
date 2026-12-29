@@ -5,7 +5,7 @@ import type {
 } from "../../channels/message/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveDeliveryNotSentRetryability } from "../delivery-recovery.shared.js";
-import { formatErrorMessage } from "../errors.js";
+import { collectErrorGraphCandidates, formatErrorMessage } from "../errors.js";
 import { resolveOutboundChannelMessageAdapter } from "./channel-resolution.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
 import type { QueuedDelivery } from "./delivery-queue-types.js";
@@ -110,7 +110,9 @@ export async function reconcileUnknownQueuedDelivery(params: {
       error: message,
       retryable:
         resolveDeliveryNotSentRetryability(error) ??
-        !(error instanceof Error && error.message === "chat not found"),
+        !collectErrorGraphCandidates(error, (current) =>
+          current instanceof Error ? [current.cause] : [],
+        ).some((candidate) => candidate instanceof Error && candidate.message === "chat not found"),
     };
   }
 }

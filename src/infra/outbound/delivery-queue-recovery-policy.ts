@@ -70,6 +70,9 @@ export function resolveUnknownSendRecovery(
       if (reconciliation.error) {
         error = `${state} and reconciliation is unresolved: ${reconciliation.error}`;
       }
+      if (reconciliation.retryable === false) {
+        return { status: "terminal", error };
+      }
       if (reconciliation.retryable === true) {
         const exhausted = resolveDeliveryQueueAttemptCount(entry) >= resolveMaxRetries(entry);
         return { status: exhausted ? "terminal" : "defer", error };

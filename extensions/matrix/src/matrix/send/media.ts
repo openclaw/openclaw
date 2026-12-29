@@ -1,4 +1,5 @@
 import { getMatrixRuntime } from "../../runtime.js";
+import { rethrowMatrixRoomPreparationError } from "../errors.js";
 import type { DimensionalFileInfo, EncryptedFile, MatrixClient } from "../sdk.js";
 
 const THUMBNAIL_MAX_SIDE = 800;
@@ -93,7 +94,10 @@ export async function uploadMediaWithEncryption(
     filename?: string;
   },
 ): Promise<{ url: string; file?: EncryptedFile }> {
-  if ((await client.prepareRoomForMessageSend(roomId)) === "m.room.encrypted") {
+  if (
+    (await client.prepareRoomForMessageSend(roomId).catch(rethrowMatrixRoomPreparationError)) ===
+    "m.room.encrypted"
+  ) {
     if (!client.crypto) {
       throw new Error("Encrypted Matrix room: enable encryption before uploading media");
     }

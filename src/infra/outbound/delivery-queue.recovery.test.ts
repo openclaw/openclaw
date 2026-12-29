@@ -1014,6 +1014,44 @@ describe("delivery-queue recovery", () => {
     });
   });
 
+  it.each(["returned", "thrown"] as const)(
+    "never blindly replays an eligible final after a terminal %s reconciliation refusal",
+    async (mode) => {
+      const id = await enqueueUnknown({
+        text: "possibly delivered original",
+        delivery: { retryAmbiguousFinalText: true },
+        queue: { recoveryState: "send_attempt_started", ambiguousTransportError: true },
+      });
+      using _ = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+      const reconcile = vi.fn();
+      if (mode === "thrown") {
+        reconcile.mockRejectedValue(
+          new PlatformMessageNotDispatchedError("lookup denied", {
+            cause: undefined,
+            retryable: false,
+          }),
+        );
+      } else {
+        reconcile.mockResolvedValue({
+          status: "unresolved",
+          retryable: false,
+          error: "lookup denied",
+        });
+      }
+      installReconciler(reconcile);
+      const { auditEvents, unsubscribe } = captureAuditEvents();
+      try {
+        await recover({ deliver });
+        expect(reconcile).toHaveBeenCalledOnce();
+        expect(deliver).not.toHaveBeenCalled();
+        expectPayloadAudits(auditEvents, id, [{ outcome: "unknown" }]);
+        await expectRemoved(id);
+      } finally {
+        unsubscribe();
+      }
+    },
+  );
+
   it.each([
     [
       "permanent",
@@ -1024,6 +1062,16 @@ describe("delivery-queue recovery", () => {
       undefined,
     ],
     ["legacy exact refusal", new Error("chat not found"), undefined],
+    [
+      "wrapped legacy refusal",
+      new Error("lookup failed: chat not found", { cause: new Error("chat not found") }),
+      undefined,
+    ],
+    [
+      "wrapped timeout",
+      new Error("lookup failed: chat not found", { cause: new Error("lookup timed out") }),
+      1,
+    ],
     ["misleading prose", new Error("lookup timed out: chat not found"), 1],
     ["unstructured string", "chat not found", 1],
     [

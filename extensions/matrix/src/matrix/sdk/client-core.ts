@@ -2,10 +2,9 @@ import type { RoomMessageEventContent } from "matrix-js-sdk/lib/@types/events.js
 import { EventType, MatrixError, MsgType, Preset } from "matrix-js-sdk/lib/matrix.js";
 import { EventStatus } from "matrix-js-sdk/lib/models/event-status.js";
 import type { Direction } from "matrix-js-sdk/lib/models/event-timeline.js";
-import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import type { MatrixSyncIngressHandler } from "../client/file-sync-store.js";
-import { formatMatrixErrorReason } from "../errors.js";
+import { formatMatrixErrorReason, rethrowMatrixRoomPreparationError } from "../errors.js";
 import { MATRIX_REACTION_EVENT_TYPE } from "../reaction-common.js";
 import { MatrixClientBase } from "./client-base.js";
 import { matrixEventToRaw, parseMxc } from "./event-helpers.js";
@@ -238,16 +237,8 @@ export abstract class MatrixClientCore extends MatrixClientBase {
               wireTransactionId,
             );
           }).catch((error: unknown) => {
-            if (
-              !sendStarted &&
-              error instanceof MatrixError &&
-              error.httpStatus === 403 &&
-              error.errcode === "M_FORBIDDEN"
-            ) {
-              throw new PlatformMessageNotDispatchedError(error.message, {
-                cause: error,
-                retryable: false,
-              });
+            if (!sendStarted) {
+              rethrowMatrixRoomPreparationError(error);
             }
             throw error;
           });
