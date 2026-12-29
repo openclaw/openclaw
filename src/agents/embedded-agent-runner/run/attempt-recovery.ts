@@ -6,7 +6,7 @@ import { emitDiagnosticsTimelineEvent } from "../../../infra/diagnostics-timelin
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE, REPETITIVE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
-import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
+import { isDroppedProviderConnection, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { hasRunningCommandFromRun } from "../../bash-process-registry.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
@@ -249,10 +249,7 @@ export async function recoverEmbeddedRunAttempt(input: {
   const failureReason = promptError
     ? failoverReasonFromClassification(retryFailure)
     : (retryPolicy?.reason ??
-      (idleTimedOut ||
-      (attemptAssistant && providerTransportFailed && isRetryableAssistantError(attemptAssistant))
-        ? "timeout"
-        : null));
+      (idleTimedOut || isDroppedProviderConnection(attemptAssistant) ? "timeout" : null));
   const allowSettledAsync =
     settledEvidence.allToolsProvenSettled &&
     attempt.itemLifecycle.activeCount === 0 &&
