@@ -16,6 +16,7 @@ import {
   renderTerminalSafeTable,
 } from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
+import type { GatewayCallBinding } from "../gateway/call-options.js";
 import { formatGatewayTransportErrorJson } from "../gateway/call.js";
 import type {
   DevicePairingList,
@@ -110,12 +111,19 @@ function redactLocalPairedDevice(device: InfraPairedDevice): PairedDevice {
 
 type AdminReadFailure = { reason: string; nextStep: string };
 
+function authFlagsInUse(opts: DevicesRpcOpts): string[] {
+  return [
+    ...(normalizeOptionalString(opts.token) ? ["--token"] : []),
+    ...(normalizeOptionalString(opts.password) ? ["--password"] : []),
+  ];
+}
+
 async function readGatewayPairingList(
   opts: DevicesRpcOpts,
   signal: AbortSignal | undefined,
   onAdminReadFailed: ((failure: AdminReadFailure) => void) | undefined,
 ): Promise<DevicePairingList> {
-  const admitted: { method?: string; tokenSupplied?: boolean } = {};
+  const admitted: { method?: string; roleAllowsAdmin?: boolean; binding?: GatewayCallBinding } = {};
   const list = parseDevicePairingList(
     await callGatewayCli(
       "device.pair.list",
@@ -124,9 +132,10 @@ async function readGatewayPairingList(
       {
         scopes: [PAIRING_SCOPE],
         signal,
-        onHelloOk: (hello, credential) => {
+        onHelloOk: (hello, binding) => {
           admitted.method = hello.auth?.method;
-          admitted.tokenSupplied = credential?.tokenSupplied;
+          admitted.roleAllowsAdmin = hello.auth?.roleAllowsAdmin;
+          admitted.binding = binding;
         },
       },
     ),
@@ -136,12 +145,21 @@ async function readGatewayPairingList(
   if (
     !onAdminReadFailed ||
     admitted.method !== "device-token" ||
+    admitted.roleAllowsAdmin === false ||
     others.length > 0 ||
     !ownToken?.scopes?.includes(ADMIN_SCOPE)
   ) {
     return list;
   }
-  const adminRead: { method?: string; scopes?: readonly string[] } = {};
+  if (!admitted.binding) {
+    onAdminReadFailed({
+      reason: "The Gateway's reply did not identify this device sign-in.",
+      nextStep: "Pass the Gateway token or password with --token or --password.",
+    });
+    return list;
+  }
+  signal?.throwIfAborted();
+  const adminRead: { scopes?: readonly string[] } = {};
   try {
     const full = parseDevicePairingList(
       await callGatewayCli(
@@ -149,18 +167,16 @@ async function readGatewayPairingList(
         opts,
         {},
         {
-          ...(admitted.tokenSupplied
-            ? { scopes: [ADMIN_SCOPE] }
-            : { preferStoredAdminScope: true }),
+          scopes: [ADMIN_SCOPE],
+          boundTo: admitted.binding,
           signal,
           onHelloOk: (hello) => {
-            adminRead.method = hello.auth?.method;
             adminRead.scopes = hello.auth?.scopes;
           },
         },
       ),
     );
-    if (adminRead.method !== "device-token" || adminRead.scopes?.includes(ADMIN_SCOPE)) {
+    if (adminRead.scopes?.includes(ADMIN_SCOPE)) {
       return full;
     }
     onAdminReadFailed({
@@ -811,9 +827,11 @@ export async function runDevicesApproveCommand(
       return;
     }
     if (adminRead.failure !== undefined) {
+      const authFlags = authFlagsInUse(opts);
+      const sameAuth = authFlags.length === 0 ? "" : ` reuse ${authFlags.join(" and ")}, then`;
       failDevicesCommand(
         opts.json,
-        terminalText`Could not read pending requests with operator.admin, so no request was selected. ${adminRead.failure.nextStep} To approve a request you already know, run ${formatCliCommand("openclaw devices approve <requestId>")}.`,
+        terminalText`Could not read pending requests with operator.admin, so no request was selected. ${adminRead.failure.nextStep} To approve a request you already know,${sameAuth} run: ${formatPairingApproveCommand("devices", "<requestId>", opts)}`,
         terminalText`Reason: ${adminRead.failure.reason}`,
       );
       return;
@@ -832,13 +850,7 @@ export async function runDevicesApproveCommand(
       lookupPairedDevice(indexPairedDevices(pairingList?.paired), req),
     );
     const approveCommand = formatPairingApproveCommand("devices", req.requestId, opts);
-    const flags: string[] = [];
-    if (normalizeOptionalString(opts.token)) {
-      flags.push("--token");
-    }
-    if (normalizeOptionalString(opts.password)) {
-      flags.push("--password");
-    }
+    const flags = authFlagsInUse(opts);
     const authReminder =
       flags.length === 0
         ? ""

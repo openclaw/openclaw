@@ -6,17 +6,21 @@ const state = vi.hoisted(() => ({
   grant: null as DeviceAuthEntry | null,
   clientOptions: null as GatewayClientOptions | null,
   connectErrors: [] as Error[],
-  firstAttemptFails: false,
+  helloAuth: {} as { method?: "device-token" | "tailscale"; deviceToken?: string },
+  omitHelloAuth: false,
+  requests: 0,
+  remote: { url: "wss://gateway.example" } as { url: string; sshTarget?: string },
+  deviceId: "guest-device",
   requestedScopes: [] as Array<string[] | undefined>,
   sharedStateModes: [] as Array<string | undefined>,
 }));
 
 vi.mock("../config/gateway-dispatch-config.js", async (importOriginal) => {
-  const config = { gateway: { mode: "remote", remote: { url: "wss://gateway.example" } } };
+  const config = () => ({ gateway: { mode: "remote", remote: state.remote } });
   return {
     ...(await importOriginal<typeof import("../config/gateway-dispatch-config.js")>()),
-    readGatewayDispatchConfig: () => config,
-    readGatewayDispatchConfigWithShellEnvFallback: async () => config,
+    readGatewayDispatchConfig: config,
+    readGatewayDispatchConfigWithShellEnvFallback: async () => config(),
   };
 });
 
@@ -27,11 +31,15 @@ vi.mock("../infra/device-auth-store.js", async (importOriginal) => ({
 }));
 
 vi.mock("../infra/device-identity-async.js", async (importOriginal) => {
-  const identity = { deviceId: "guest-device", publicKeyPem: "pub", privateKeyPem: "priv" };
+  const identity = () => ({
+    deviceId: state.deviceId,
+    publicKeyPem: "pub",
+    privateKeyPem: "priv",
+  });
   return {
     ...(await importOriginal<typeof import("../infra/device-identity-async.js")>()),
-    loadOrCreateDeviceIdentityAsync: async () => identity,
-    loadDeviceIdentityIfPresentAsync: async () => identity,
+    loadOrCreateDeviceIdentityAsync: async () => identity(),
+    loadDeviceIdentityIfPresentAsync: async () => identity(),
   };
 });
 
@@ -42,6 +50,7 @@ vi.mock("./client.js", async (importOriginal) => ({
       state.clientOptions = opts;
     }
     async request() {
+      state.requests += 1;
       return { ok: true };
     }
     start() {
@@ -58,10 +67,7 @@ vi.mock("./client.js", async (importOriginal) => ({
         });
         return;
       }
-      if (state.firstAttemptFails) {
-        state.clientOptions?.onConnectError?.(new Error("token mismatch"));
-      }
-      state.clientOptions?.onHelloOk?.({
+      const hello: Parameters<NonNullable<GatewayClientOptions["onHelloOk"]>>[0] = {
         type: "hello-ok",
         protocol: 1,
         server: { version: "test", connId: "test-connection" },
@@ -72,9 +78,13 @@ vi.mock("./client.js", async (importOriginal) => ({
           stateVersion: { presence: 0, health: 0 },
           uptimeMs: 0,
         },
-        auth: { role: "operator", scopes: [] },
+        auth: { role: "operator", scopes: [], ...state.helloAuth },
         policy: { maxPayload: 1, maxBufferedBytes: 1, tickIntervalMs: 1 },
-      });
+      };
+      if (state.omitHelloAuth) {
+        Reflect.deleteProperty(hello, "auth");
+      }
+      state.clientOptions?.onHelloOk?.(hello);
     }
     stop() {}
     async stopAndWait() {}
@@ -91,6 +101,11 @@ beforeEach(() => {
   state.connectErrors = [];
   state.requestedScopes = [];
   state.sharedStateModes = [];
+  state.helloAuth = {};
+  state.omitHelloAuth = false;
+  state.requests = 0;
+  state.remote = { url: "wss://gateway.example" };
+  state.deviceId = "guest-device";
 });
 
 it.each([
@@ -132,42 +147,84 @@ it.each(["cron.run", "cron.update", "cron.remove"])(
   },
 );
 
+async function admit(helloAuth: typeof state.helloAuth) {
+  state.grant = { token: "saved", role: "operator", scopes: ["operator.pairing"], updatedAtMs: 1 };
+  state.helloAuth = helloAuth;
+  let binding: Parameters<typeof callGatewayCli>[0]["boundTo"];
+  await callGatewayCli({
+    method: "device.pair.list",
+    scopes: ["operator.pairing"],
+    onHelloOk: (_hello, handle) => {
+      binding = handle;
+    },
+  });
+  return binding;
+}
+
 it.each([
-  ["a stored admin grant", ["operator.admin"], true, undefined, "operator.admin"],
-  ["a stored pairing grant", ["operator.pairing"], true, undefined, "operator.pairing"],
-  ["a shared token beside an admin grant", ["operator.admin"], true, "shared", "operator.pairing"],
-  ["an admin grant and no opt-in", ["operator.admin"], undefined, undefined, "operator.pairing"],
-])("lists devices with %s", async (_name, scopes, preferStoredAdminScope, token, expected) => {
-  state.grant = { token: "device-token", role: "operator", scopes, updatedAtMs: 1 };
-
-  await callGatewayCli({ method: "device.pair.list", token, preferStoredAdminScope });
-
-  expect(state.requestedScopes).toEqual([[expected]]);
+  ["a device-token sign-in", "device-token", "live", true],
+  ["a Tailscale sign-in", "tailscale", "live", false],
+  ["a reply without the admitted token", "device-token", undefined, false],
+] as const)("hands out a call handle only for %s", async (_name, method, deviceToken, ok) => {
+  expect(Boolean(await admit({ method, deviceToken }))).toBe(ok);
 });
 
-it.each([
-  ["a supplied token", "supplied", false, true],
-  ["a supplied token after a failed first attempt", "supplied", true, false],
-  ["no supplied token", undefined, false, false],
-])("tells the hello callback about %s", async (_name, token, firstAttemptFails, expected) => {
-  state.grant = {
-    token: "device-token",
-    role: "operator",
+it("dispatches an ordinary call when the hello carries no auth details", async () => {
+  state.omitHelloAuth = true;
+
+  expect(await admit({})).toBeUndefined();
+  expect(state.requests).toBe(1);
+});
+
+it("sends the admitted token and device again on a bound call, whatever resolves now", async () => {
+  const boundTo = await admit({ method: "device-token", deviceToken: "live" });
+  state.deviceId = "another-device";
+  vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", "appeared-later");
+
+  await callGatewayCli({ method: "device.pair.list", scopes: ["operator.admin"], boundTo });
+
+  expect(state.clientOptions).toMatchObject({
+    token: "live",
+    deviceIdentity: { deviceId: "guest-device" },
+    preparedDeviceAuth: { token: "live" },
     scopes: ["operator.admin"],
-    updatedAtMs: 1,
-  };
-  state.firstAttemptFails = firstAttemptFails;
-  const supplied: Array<boolean | undefined> = [];
-  try {
-    await callGatewayCli({
-      method: "device.pair.list",
-      token,
-      onHelloOk: (_hello, credential) => supplied.push(credential?.tokenSupplied),
-    });
-  } finally {
-    state.firstAttemptFails = false;
+  });
+  expect(state.clientOptions?.password).toBeUndefined();
+  expect(state.requests).toBe(2);
+});
+
+type Change = {
+  omitAuth?: true;
+  method?: "tailscale";
+  url?: string;
+  sshTarget?: string;
+};
+it.each<[string, Change, number]>([
+  ["the sign-in is no longer by device token", { method: "tailscale" }, 2],
+  ["the hello carries no auth details", { omitAuth: true }, 2],
+  ["the Gateway address now resolves differently", { url: "wss://other.example" }, 1],
+  ["the same address now tunnels to another SSH host", { sshTarget: "host-b" }, 1],
+])("refuses a bound call when %s", async (_name, change, connections) => {
+  if (change.sshTarget) {
+    state.remote = { url: "ws://127.0.0.1:18789", sshTarget: "host-a" };
   }
-  expect(supplied).toEqual([expected]);
+  const boundTo = await admit({ method: "device-token", deviceToken: "live" });
+  if (change.sshTarget) {
+    state.remote = { ...state.remote, sshTarget: change.sshTarget };
+  }
+  state.helloAuth = { method: change.method ?? "device-token", deviceToken: "live" };
+  state.omitHelloAuth = change.omitAuth === true;
+
+  await expect(
+    callGatewayCli({
+      method: "device.pair.list",
+      scopes: ["operator.admin"],
+      boundTo,
+      ...(change.url ? { url: change.url, token: "typed" } : {}),
+    }),
+  ).rejects.toThrow("Gateway sign-in changed between reads");
+  expect(state.requestedScopes).toHaveLength(connections);
+  expect(state.requests).toBe(1);
 });
 
 function scopeUpgradeRefusal(approvedScopes: string[]) {

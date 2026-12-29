@@ -38,6 +38,7 @@ import type {
   CallGatewayBaseOptions,
   CallGatewayCliOptions,
   CallGatewayOptions,
+  GatewayCallBinding,
 } from "./call-options.js";
 import { ensureGatewaySupportsRequiredFeatures } from "./call-required-features.js";
 import {
@@ -466,6 +467,16 @@ function isAllowlistedGatewayConnectRequestError(err: Error): boolean {
   );
 }
 
+type BoundGatewayCall = {
+  route: string;
+  credential: string;
+  deviceIdentity: NonNullable<
+    Awaited<ReturnType<typeof resolveGatewayCallDeviceAuth>>["deviceIdentity"]
+  >;
+};
+const boundGatewayCalls = new WeakMap<GatewayCallBinding, BoundGatewayCall>();
+const BOUND_CALL_CHANGED = "Gateway sign-in changed between reads. Run the command again.";
+
 async function callGatewayWithScopes<T = Record<string, unknown>>(
   input: CallGatewayBaseOptions,
   scopes: OperatorScope[] | undefined,
@@ -512,15 +523,20 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     throw new Error("Gateway destination changed. Refresh the selected Gateway before retrying.");
   }
   const deviceAuthScope = bootstrap.deviceAuthScope;
-  const token = useStoredDeviceAuth ? undefined : bootstrap.auth.token;
-  const password = useStoredDeviceAuth ? undefined : bootstrap.auth.password;
+  const route = JSON.stringify([url, deviceAuthScope, bootstrap.tlsFingerprint]);
+  const bound = input.boundTo ? boundGatewayCalls.get(input.boundTo) : undefined;
+  if (input.boundTo && bound?.route !== route) {
+    throw new Error(BOUND_CALL_CHANGED);
+  }
+  const token = bound?.credential ?? (useStoredDeviceAuth ? undefined : bootstrap.auth.token);
+  const password = bound || useStoredDeviceAuth ? undefined : bootstrap.auth.password;
   const resolvedAuth = resolveGatewayConnectionAuth({
     config: context.config,
     configSkipped: context.configSkipped,
     auth: { token, password },
   });
   const { clientOptions, omitDeviceIdentity, deviceIdentity } = await resolveGatewayCallDeviceAuth({
-    opts: input,
+    opts: bound ? { ...input, deviceIdentity: bound.deviceIdentity } : input,
     url,
     authMode: resolvedAuth.mode,
     isImplicitLocalTarget: !urlOverrideSource && !context.isRemoteMode,
@@ -528,7 +544,9 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     password,
   });
   const opts = { ...input, ...clientOptions };
-  let storedAuth: DeviceAuthEntry | null | undefined = opts.preparedDeviceAuth;
+  let storedAuth: DeviceAuthEntry | null | undefined = bound
+    ? { token: bound.credential, role: "operator", scopes: [], updatedAtMs: 0 }
+    : opts.preparedDeviceAuth;
   if (useStoredDeviceAuth || (preferRead && deviceIdentity && !token && !password)) {
     storedAuth ??= await loadStoredOperatorDeviceAuthToken(
       deviceIdentity,
@@ -643,7 +661,6 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     let primaryRequestStarted = false;
     let suppressedPreHelloCleanCloses = 0;
     let connectionGeneration = 0;
-    let connectFailed = false;
     const cleanup = () => {
       startAbort.abort();
       opts.signal?.removeEventListener("abort", abortHandler);
@@ -732,8 +749,19 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
           clearTimeout(timer);
           timer = undefined;
         }
+        const admittedByDeviceToken = hello.auth?.method === "device-token";
+        if (bound && !admittedByDeviceToken) {
+          stop(new Error(BOUND_CALL_CHANGED));
+          return;
+        }
+        let binding: GatewayCallBinding | undefined;
+        const credential = hello.auth?.deviceToken;
+        if (!bound && admittedByDeviceToken && credential && deviceIdentity) {
+          binding = { kind: "gateway-call-binding" };
+          boundGatewayCalls.set(binding, { route, credential, deviceIdentity });
+        }
         try {
-          opts.onHelloOk?.(hello, { tokenSupplied: Boolean(token) && !connectFailed });
+          opts.onHelloOk?.(hello, binding);
         } catch {}
         if (settled) {
           return;
@@ -822,7 +850,6 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         );
       },
       onConnectError: (err) => {
-        connectFailed = true;
         const gatewayClientRequestError = err.name === "GatewayClientRequestError";
         const isAgentRuntimeIdentityConnectError =
           Boolean(opts.agentRuntimeIdentityToken) &&

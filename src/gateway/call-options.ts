@@ -9,6 +9,8 @@ export type GatewayRequestFunction = <T = Record<string, unknown>>(
   opts?: GatewayClientRequestOptions,
 ) => Promise<T>;
 
+export type GatewayCallBinding = { readonly kind: "gateway-call-binding" };
+
 export type CallGatewayBaseOptions = Pick<
   GatewayClientOptions,
   "caps" | "onEvent" | "traceRequest"
@@ -44,11 +46,11 @@ export type CallGatewayBaseOptions = Pick<
     clientVersion?: string;
     platform?: string;
     requiredStoredDeviceAuthScopes?: OperatorScope[];
-    preferStoredAdminScope?: boolean;
+    boundTo?: GatewayCallBinding;
     skipImplicitAuth?: boolean;
     onHelloOk?: (
       hello: Parameters<NonNullable<GatewayClientOptions["onHelloOk"]>>[0],
-      credential?: { tokenSupplied: boolean },
+      binding?: GatewayCallBinding,
     ) => void;
     instanceId?: string;
     minProtocol?: number;

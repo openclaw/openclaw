@@ -53,7 +53,7 @@ Browsers marked `(OpenClaw ID)` (`managedBy: "openclaw-id"` in JSON) sign in thr
 
 ### `openclaw devices approve [requestId] [--latest]`
 
-Approve a request by its exact ID. Without an ID, or with `--latest`, the command only shows the newest request and exits `1`.
+Approve a request by its exact ID. Without an ID, or with `--latest`, the command only shows the newest request and exits `1`. If the administrator read fails, the CLI selects no request and prints the command to approve one by ID.
 
 ```bash
 openclaw devices approve --latest
