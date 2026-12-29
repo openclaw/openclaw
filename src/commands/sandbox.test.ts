@@ -223,11 +223,25 @@ describe("sandboxRecreateCommand", () => {
         runtime.error.mockClear();
       }
       for (const answer of ["n\n", "NO\r\n", "\u0003"]) {
+        runtime.log.mockClear();
         await input(answer);
         expectOutput("log", "Cancelled.");
         expect(runtime.error).not.toHaveBeenCalled();
         expect(remove).not.toHaveBeenCalled();
       }
+      const pending = new PassThrough();
+      setStdin(pending);
+      runtime.log.mockClear();
+      const interrupted = recreate({ all: true, browser });
+      try {
+        pending.write("partial\u0003");
+        await vi.waitFor(() => expect(runtime.log).toHaveBeenCalledWith("Cancelled."));
+      } finally {
+        pending.end();
+        await interrupted;
+      }
+      expect(runtime.error).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
       await input("y");
       await input("YES\r\n");
       const name = browser ? browserContainer.containerName : container.containerName;

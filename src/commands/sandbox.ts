@@ -1,4 +1,4 @@
-import { createInterface, type Key } from "node:readline";
+import type { Key } from "node:readline";
 import { confirm as clackConfirm, isCancel } from "@clack/prompts";
 import {
   listSandboxBrowsers,
@@ -9,6 +9,7 @@ import {
 } from "../agents/sandbox/manage.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
@@ -47,25 +48,37 @@ async function confirmRecreate(): Promise<boolean | symbol | undefined> {
     return undefined;
   }
   if (!input.isTTY) {
-    const lines = createInterface({ input, crlfDelay: Infinity, terminal: false });
-    const close = () => lines.close();
-    input.once("close", close);
+    const chunks: Buffer[] = [];
     try {
-      for await (const line of lines) {
-        const answer = line.trim().toLowerCase();
-        if (answer === "y" || answer === "yes") {
-          return true;
+      for await (const chunk of input.iterator({ destroyOnReturn: false })) {
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const end = bytes.findIndex((byte) => byte === 0x03 || byte === 0x0a || byte === 0x0d);
+        if (end < 0) {
+          chunks.push(bytes);
+          continue;
         }
-        if (answer === "n" || answer === "no" || answer === "\u0003") {
+        if (bytes[end] === 0x03) {
           return false;
         }
+        chunks.push(bytes.subarray(0, end));
+        break;
+      }
+    } catch (error) {
+      if (hasErrnoCode(error, "ERR_STREAM_PREMATURE_CLOSE")) {
         return undefined;
       }
-      return undefined;
+      throw error;
     } finally {
-      input.off("close", close);
-      lines.close();
+      input.pause();
     }
+    const answer = Buffer.concat(chunks).toString("utf8").trim().toLowerCase();
+    if (answer === "y" || answer === "yes") {
+      return true;
+    }
+    if (answer === "n" || answer === "no") {
+      return false;
+    }
+    return undefined;
   }
 
   const eof = new AbortController();
