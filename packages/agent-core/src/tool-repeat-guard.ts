@@ -99,6 +99,7 @@ export function mayBlockPendingToolCalls(
   tools: AgentContext["tools"],
   content: AssistantMessage["content"],
   start: number,
+  unfinished?: ReadonlySet<number>,
 ): boolean {
   const state = config.toolRepeatState;
   if (
@@ -107,6 +108,36 @@ export function mayBlockPendingToolCalls(
       Math.max(state.count, state.exactCount) + content.length - start < TOOL_REPEAT_STOP_AT)
   ) {
     return false;
+  }
+  if (unfinished?.size) {
+    let name: string | undefined;
+    let count = 0;
+    let uncertain = false;
+    for (let i = start; i < content.length; i++) {
+      const call = content[i];
+      if (call?.type !== "toolCall") {
+        continue;
+      }
+      if (name !== call.name) {
+        count =
+          name === undefined && state.key?.startsWith(call.name + "\0")
+            ? Math.max(state.count, state.exactCount)
+            : 0;
+        name = call.name;
+        uncertain = false;
+      }
+      if (unfinished.has(i)) {
+        uncertain = true;
+        for (const blocked of state.recovery?.blocked.values() ?? []) {
+          if (blocked.toolName === name) {
+            return true;
+          }
+        }
+      }
+      if (++count >= TOOL_REPEAT_STOP_AT && uncertain) {
+        return true;
+      }
+    }
   }
   const preview = { ...state };
   let deferredName: string | undefined;

@@ -289,10 +289,14 @@ export async function streamAgentResponse(
   let classifiedContentCount = 0;
   let responseHasDenial = false;
   let pendingHold: boolean | undefined;
-  const shouldHoldForSettlement = (content: AssistantMessage["content"]) =>
+  let unfinishedCalls: Set<number> | undefined;
+  const shouldHoldForSettlement = (
+    content: AssistantMessage["content"],
+    unfinished?: ReadonlySet<number>,
+  ) =>
     recoveryEnabled &&
     (responseHasDenial ||
-      mayBlockPendingToolCalls(config, context.tools, content, classifiedContentCount));
+      mayBlockPendingToolCalls(config, context.tools, content, classifiedContentCount, unfinished));
   let repeatDecision: Promise<void> | undefined;
   const enqueueTools = (
     message: AssistantMessage,
@@ -545,14 +549,21 @@ export async function streamAgentResponse(
                 }
                 const completedToolCall = event.type === "toolcall_end";
                 const fragmentEvent = projectEvent(event, fragment, completedToolCall);
-                if (completedToolCall) {
+                if (
+                  recoveryEnabled &&
+                  (event.type === "toolcall_start" || event.type === "toolcall_delta")
+                ) {
+                  (unfinishedCalls ??= new Set()).add(event.contentIndex);
+                  pendingHold = undefined;
+                } else if (completedToolCall) {
+                  unfinishedCalls?.delete(event.contentIndex);
                   pendingHold = undefined;
                 }
                 const holdForToolSettlement =
                   (event.type === "text_start" ||
                     event.type === "text_delta" ||
                     event.type === "text_end") &&
-                  (pendingHold ??= shouldHoldForSettlement(message.content));
+                  (pendingHold ??= shouldHoldForSettlement(message.content, unfinishedCalls));
                 await emit({
                   type: "message_update",
                   ...(holdForToolSettlement ? { holdForToolSettlement: true as const } : {}),
@@ -581,7 +592,8 @@ export async function streamAgentResponse(
                   prefix.usage = createEmptyTransportUsage();
                   prefix = prepareAssistantMessage(ensureToolTurnIdentity(prefix));
                   streamedTurnId ??= prefix.turnId;
-                  await commitFragment(prefix);
+                  const progressOnly = shouldHoldForSettlement(message.content, unfinishedCalls);
+                  await commitFragment(prefix, progressOnly ? true : undefined);
                   committedContentCount = event.contentIndex + 1;
                   enqueueTools(prefix);
                 }

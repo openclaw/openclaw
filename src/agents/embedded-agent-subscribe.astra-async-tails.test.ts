@@ -72,7 +72,12 @@ type Request =
       readonly endTurn?: boolean;
       readonly terminalOnly?: boolean;
     };
-function responsesStream(id: string, request: Request, beforeText?: Promise<void>) {
+function responsesStream(
+  id: string,
+  request: Request,
+  beforeText?: Promise<void>,
+  finishFirstCallAfterText?: Promise<void>,
+) {
   const items: readonly WireItem[] =
     typeof request === "string"
       ? [finalAnswer(`msg_${id}`, request)]
@@ -105,7 +110,13 @@ function responsesStream(id: string, request: Request, beforeText?: Promise<void
           delta: item.content[0]?.text ?? "",
         };
       }
-      yield { type: "response.output_item.done", output_index: outputIndex, item };
+      if (outputIndex !== 0 || !finishFirstCallAfterText) {
+        yield { type: "response.output_item.done", output_index: outputIndex, item };
+      }
+    }
+    if (finishFirstCallAfterText) {
+      await finishFirstCallAfterText;
+      yield { type: "response.output_item.done", output_index: 0, item: items[0]! };
     }
     yield {
       type: "response.completed",
@@ -288,15 +299,25 @@ const deliveryCases = [
   { path: "independent", attempts: 1, stop: false },
   { path: "denied", attempts: 1, stop: false },
   { path: "denied", attempts: 1, stop: true },
+  { path: "unfinished", attempts: 1, stop: false },
+  { path: "unfinished", attempts: 1, stop: true },
+  { path: "unfinished-fresh", attempts: 1, stop: false },
+  { path: "narration", attempts: 1, stop: false },
+  { path: "narration", attempts: 1, stop: true },
 ] as const;
 
 it.each(
-  deliveryPaths.flatMap((mode) => deliveryCases.map((example) => Object.assign({}, mode, example))),
+  (["text_end", "message_end"] as const).flatMap((blockReplyBreak) =>
+    deliveryPaths.flatMap((mode) =>
+      deliveryCases.map((example) => Object.assign({ blockReplyBreak }, mode, example)),
+    ),
+  ),
 )(
-  "delivers $path reads at the correct boundary ($mode, attempts=$attempts, stop=$stop)",
-  async ({ mode, asyncCall, deferred, path, attempts, stop }) => {
+  "delivers $path reads at the correct boundary ($blockReplyBreak, $mode, attempts=$attempts, stop=$stop)",
+  async ({ blockReplyBreak, mode, asyncCall, deferred, path, attempts, stop }) => {
     const ordinary = path === "ordinary";
-    const denied = path === "denied";
+    const unfinished = path === "unfinished" || path === "unfinished-fresh";
+    const denied = path === "denied" || path === "unfinished" || path === "narration";
     const reads: string[] = [];
     const sent: string[] = [];
     const previews: string[] = [];
@@ -305,8 +326,8 @@ it.each(
     const release = createDeferred();
     const textEnded = createDeferred();
     const { emit, subscription } = createSubscribedSessionHarness({
-      runId: ["delivery", mode, path, attempts, stop].join("-"),
-      blockReplyBreak: "text_end",
+      runId: ["delivery", blockReplyBreak, mode, path, attempts, stop].join("-"),
+      blockReplyBreak,
       onBlockReply: async (payload) => {
         if (payload.text) {
           sent.push(payload.text);
@@ -347,7 +368,7 @@ it.each(
         return { content: [], details: {}, terminate };
       },
     };
-    const targetRequest = ordinary ? 1 : denied ? 2 : 3;
+    const targetRequest = ordinary ? 1 : denied || unfinished ? 2 : 3;
     const tools = [read, { ...read, name: "inspect" }];
     let count = 0;
     const { agent } = captureAgent(deferred ? [] : tools, {
@@ -376,7 +397,7 @@ it.each(
           throw new Error("Unexpected extra request");
         }
         const call = { ...syncLookup(ordinary ? 0 : denied ? 19 : 20), async: asyncCall };
-        if (targetRequest === 3) {
+        if (targetRequest === 3 || path === "unfinished-fresh") {
           call.arguments = JSON.stringify({ path: "fresh.txt" });
         }
         if (path === "independent") {
@@ -387,9 +408,16 @@ it.each(
           [
             call,
             ...(ordinary ? [finalAnswer("msg_progress", "Checking.", "commentary")] : []),
+            ...(path === "narration"
+              ? [
+                  finalAnswer("msg_draft", "I’ll check again", null),
+                  { ...syncLookup(20), async: asyncCall },
+                ]
+              : []),
             finalAnswer("msg_done", answer),
           ],
-          asyncCall && !denied ? started.promise : undefined,
+          asyncCall && !denied && !unfinished ? started.promise : undefined,
+          unfinished ? textEnded.promise : undefined,
         );
       },
     });
@@ -414,6 +442,7 @@ it.each(
     const run = agent.prompt("Check the counter.");
     onTestFinished(async () => {
       started.resolve();
+      textEnded.resolve();
       release.resolve();
       await run;
       subscription.unsubscribe();
@@ -435,14 +464,14 @@ it.each(
     expect(count).toBe(targetRequest);
     expect(reads).toEqual([
       ...Array<string>(ordinary ? 1 : 19).fill("counter.txt"),
-      ...(targetRequest === 3 ? ["fresh.txt"] : []),
+      ...(targetRequest === 3 || path === "unfinished-fresh" ? ["fresh.txt"] : []),
     ]);
     if (ordinary) {
       expect(live).toContain("Checking.");
       expect(live).toContain(answer);
     }
-    if (!denied) {
-      expect(early).toEqual([answer]);
+    if (!denied && !unfinished) {
+      expect(early).toEqual(blockReplyBreak === "text_end" ? [answer] : []);
     }
     expect(sent).toEqual(stop ? [] : [answer]);
   },
