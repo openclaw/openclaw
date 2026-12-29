@@ -576,11 +576,7 @@ function normalizeHttpRetryRecord(
   for (const key of HTTP_DIAGNOSTIC_FIELDS) {
     const field = timingDetails(record[key]);
     if (Array.isArray(field)) {
-      if (key === "body" || key === "errorBody") {
-        normalized[key] = normalizeHttpDetails(field, remaining - 1);
-      } else {
-        delete normalized[key];
-      }
+      normalized[key] = normalizeHttpDetails(field, remaining - 1);
     } else if (asOptionalRecord(field)) {
       normalized[key] = normalizeHttpRetryRecord(field, remaining - 1);
     }
@@ -774,7 +770,14 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
   const fallback = !body && !Array.isArray(decoded);
   const floorSeconds = maxDefined(
     headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
-    nestedRetryInfoSeconds(records.flatMap((record) => [record, ...carriers(record)])),
+    nestedRetryInfoSeconds(
+      records.flatMap((record) => [
+        record,
+        ...carriers(record),
+        ...(Array.isArray(record.message) ? [record.message] : []),
+        ...(Array.isArray(record.error_description) ? [record.error_description] : []),
+      ]),
+    ),
     ...records.map((record) => recordDelay(record)),
     fallback ? parseRetryTextFloorSeconds(filter(params.bodyText ?? ""), nowMs) : undefined,
     fallback ? parseGoogleRetryDelaySeconds(body ?? params.bodyText, filter) : undefined,

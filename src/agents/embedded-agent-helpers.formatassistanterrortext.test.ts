@@ -2171,6 +2171,34 @@ describe("formatAssistantErrorText", () => {
     expect(buildAssistantFailoverSignal(assistant).retryAfterMs).toBe(12000);
   });
 
+  it.each([
+    ["same response", "Resource exhausted", 429, 75_000],
+    ["different message", "Service unavailable", 429, 2_000],
+    ["different status", "Resource exhausted", 503, 2_000],
+  ] as const)(
+    "reconciles a typed response carrier with a plain preview from the %s",
+    (_label, message, status, delay) => {
+      const error = Object.assign(new Error("Resource exhausted"), {
+        status: 429,
+        headers: new Headers({ "retry-after": "2" }),
+        errorBody: "Resource exhausted",
+        response: {
+          data: {
+            error: {
+              message,
+              status,
+              details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+            },
+          },
+        },
+      });
+      const projected = projectProviderError(error);
+      expect(projected.errorBody).toBe("Resource exhausted");
+      expect(projected.retryAfterMs).toBe(delay);
+      expect(resolveRetryAfterMs("429 Resource exhausted", Date.now(), error)).toBe(delay);
+    },
+  );
+
   it.each([false, true])(
     "retains independent RetryInfo (%s) beside a rejected delay",
     (withInfo) => {

@@ -144,13 +144,17 @@ function projectionSource(snapshot: unknown) {
 }
 
 export function providerTimingBody(snapshot: unknown) {
-  const { error, bodyValue } = projectionSource(snapshot);
-  const sdk = asOptionalRecord(error?.error);
+  const { error, response, bodyValue } = projectionSource(snapshot);
   const preview = asOptionalRecord(timingDetails(bodyValue));
   const body = preview ?? bodyValue ?? snapshot;
-  if (!sdk || sdk === bodyValue || typeof sdk.message !== "string" || !Array.isArray(sdk.details)) {
-    return body;
-  }
+  const sdkRecords = [
+    asOptionalRecord(error?.error),
+    asOptionalRecord(response?.error),
+    ...[response?.body, response?.data].map((value) => {
+      const record = asOptionalRecord(timingDetails(value));
+      return record && selectedTimingRecord(record).record;
+    }),
+  ];
   const { record, payload, selectedAttempt } = selectedTimingRecord(
     preview ?? { message: bodyValue },
   );
@@ -165,17 +169,6 @@ export function providerTimingBody(snapshot: unknown) {
     }
     return undefined;
   };
-  const message = readProviderErrorField(sdk, "message");
-  if (!message || identity("message") !== message) {
-    return body;
-  }
-  for (const keys of [["param"], ["code"], ["type"], ["requestId", "request_id"]]) {
-    const value = identity(...keys);
-    const other = keys.map((key) => readProviderErrorField(sdk, key)).find(Boolean);
-    if (value && other && value !== other) {
-      return body;
-    }
-  }
   const statuses = (sources: (Record<string, unknown> | undefined)[]) =>
     sources
       .flatMap((source) => [
@@ -184,19 +177,36 @@ export function providerTimingBody(snapshot: unknown) {
       ])
       .filter((value): value is string => Boolean(value));
   const selected = statuses([record, payload, selectedAttempt]);
-  const other = statuses([sdk]);
-  for (const numeric of [true, false]) {
-    const sameKind = (value: string) => /^[1-5]\d{2}$/u.test(value) === numeric;
-    // Only a direct response owns the transport status. A proxy can wrap a different upstream status.
-    const left =
-      selected.find(sameKind) ??
-      (numeric && !selectedAttempt ? rejectionStatus(error)?.toString() : undefined);
-    const right = other.find(sameKind);
-    if (left && right && left !== right) {
-      return body;
+  const companion = sdkRecords.find((sdk) => {
+    if (!sdk || sdk === bodyValue || !Array.isArray(sdk.details)) {
+      return false;
     }
-  }
-  return [body, sdk.details];
+    const message = readProviderErrorField(sdk, "message");
+    if (!message || identity("message") !== message) {
+      return false;
+    }
+    for (const keys of [["param"], ["code"], ["type"], ["requestId", "request_id"]]) {
+      const value = identity(...keys);
+      const other = keys.map((key) => readProviderErrorField(sdk, key)).find(Boolean);
+      if (value && other && value !== other) {
+        return false;
+      }
+    }
+    const other = statuses([sdk]);
+    for (const numeric of [true, false]) {
+      const sameKind = (value: string) => /^[1-5]\d{2}$/u.test(value) === numeric;
+      // Only a direct response owns the transport status. A proxy can wrap a different upstream status.
+      const left =
+        selected.find(sameKind) ??
+        (numeric && !selectedAttempt ? rejectionStatus(error)?.toString() : undefined);
+      const right = other.find(sameKind);
+      if (left && right && left !== right) {
+        return false;
+      }
+    }
+    return true;
+  });
+  return companion ? [body, companion.details] : body;
 }
 
 function buildProjection(snapshot: unknown, signal?: AbortSignal) {
