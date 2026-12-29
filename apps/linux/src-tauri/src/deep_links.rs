@@ -34,7 +34,7 @@ pub(crate) fn register_linux(
         };
         let generated = format!("{}-handler.desktop", name.to_string_lossy());
         let launcher = format!("{}.desktop", app.package_info().name);
-        if default != generated && default != launcher {
+        if !default.is_empty() && default != generated && default != launcher {
             return Ok(());
         }
         // Tauri's bundled launcher advertises the scheme, but its bare

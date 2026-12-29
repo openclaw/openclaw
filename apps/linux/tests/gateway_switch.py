@@ -373,6 +373,19 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_current_handler()
         record("restart refreshes the handler when the previous copy is still available")
 
+        # Without a system launcher or user cache, only GIO may see the
+        # quoted handler selected in the user's mimeapps.list.
+        del os.environ["XDG_DATA_DIRS"]
+        (applications / "mimeinfo.cache").unlink()
+        generated.write_text(old_entry)
+        expect_handler(generated.name)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "main after restoring fixture CLI")
+        expect_current_handler()
+        record("restart refreshes the standalone handler without a desktop cache")
+
         handler = applications / "test-handler.desktop"
         handler.write_text(
             "[Desktop Entry]\nType=Application\nName=Test handler\nNoDisplay=true\n"
@@ -380,12 +393,6 @@ class GatewaySwitchFixture(GatewayFixture):
         )
         self.chrome.command("xdg-mime", "default", handler.name, mime)
         expect_handler(handler.name)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
-        main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "main after restoring fixture CLI")
-        expect_handler(handler.name)
-        record("restart preserves the user's openclaw:// handler")
 
         self.open_native_menu(app, "Manage Gateways…")
         wait("Manage Gateways", "heading")
@@ -459,6 +466,8 @@ class GatewaySwitchFixture(GatewayFixture):
         wait("Studio Gateway", "heading")
         wait("Selected: Studio Gateway")
         main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "main after refused selection")
+        expect_handler(handler.name)
+        record("restart preserves the user's openclaw:// handler")
         record("failed direct selection does not replace the remembered Studio Gateway")
         self.capture("after-refused-selection-restart")
         self.open_native_menu(app, "Manage Gateways…")
