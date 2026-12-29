@@ -583,6 +583,8 @@ internal fun ChatMessageAttachmentGroup(
               imageLoadKey != null -> {
                 ChatManagedImage(
                   artifactId = imageLoadKey,
+                  historyWidth = part.width,
+                  historyHeight = part.height,
                   label = part.alt?.takeIf(String::isNotBlank) ?: part.fileName ?: nativeString("Image"),
                   resolverReady = resolverReady,
                   inboundMediaBasePath = inboundMediaBasePath,
@@ -630,6 +632,8 @@ internal fun ChatManagedImage(
   resolverReady: Boolean,
   inboundMediaBasePath: String? = null,
   compact: Boolean = false,
+  historyWidth: Int? = null,
+  historyHeight: Int? = null,
   loadImage: suspend (String) -> GatewayLoadedImage?,
 ) {
   val reloadPath = if (isInboundMediaSource(artifactId)) inboundMediaBasePath else null
@@ -682,7 +686,9 @@ internal fun ChatManagedImage(
     }
 
     else -> {
-      val size = if (imageWidth > 0 && imageHeight > 0) Modifier.chatImagePreviewSize(imageWidth, imageHeight, compact) else Modifier
+      val width = imageWidth.takeIf { it > 0 } ?: historyWidth ?: 0
+      val height = imageHeight.takeIf { it > 0 } ?: historyHeight ?: 0
+      val size = if (width > 0 && height > 0) Modifier.chatImagePreviewSize(width, height, compact) else Modifier
       Box(size) {
         ChatImageStatus(nativeString("Loading image…"))
       }

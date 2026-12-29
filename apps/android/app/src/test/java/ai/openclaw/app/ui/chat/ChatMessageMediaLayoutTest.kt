@@ -73,14 +73,17 @@ class ChatMessageMediaLayoutTest {
 
   @Test
   fun userGalleryPrecedesCaptionAndKeepsImagesOutsideTheTextSurface() {
-    val images = (1..3).map { image(it) }
+    val images = (1..3).map { image(it).copy(width = 480, height = 320) }
     show(listOf(ChatMessageContent(text = "Which garden layout works best?")) + images)
+    val captionNode = composeRule.onNodeWithText("Which garden layout works best?", useUnmergedTree = true)
+    val loadingTop = captionNode.getUnclippedBoundsInRoot().top
     awaitImages(3)
     capture("phone-user-gallery")
     val first = bounds("Garden 1")
     val second = bounds("Garden 2")
     val third = bounds("Garden 3")
-    val caption = composeRule.onNodeWithText("Which garden layout works best?", useUnmergedTree = true).getUnclippedBoundsInRoot()
+    val caption = captionNode.getUnclippedBoundsInRoot()
+    assertEquals("The first image load keeps the caption in place", loadingTop, caption.top)
     assertEquals("Adjacent photos share a compact row", first.top.value, second.top.value, 1f)
     assertTrue("Third photo wraps on a phone", third.top >= first.bottom)
     assertTrue("User attachments precede their caption", caption.top > third.bottom)
