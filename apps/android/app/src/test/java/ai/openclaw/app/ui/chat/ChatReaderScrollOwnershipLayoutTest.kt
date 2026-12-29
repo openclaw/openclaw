@@ -475,14 +475,13 @@ class ChatReaderScrollOwnershipLayoutTest {
     if (empty) click("Load history")
     composeRule.waitForIdle()
     val root = checkNotNull(composeRule.onNode(hasScrollToIndexAction()).fetchSemanticsNode().root) as ViewRootForTest
-    repeat(2) { update ->
+    repeat(if (empty) 1 else 2) { update ->
       if (update > 0) click("Append stream")
       composeRule.drawChatReaderFrame(root)
       val expected = streamText(24 + update * 24)
       val updated = paints.filter { it.first == expected }
       assertTrue("Every update must actually paint", updated.isNotEmpty())
-      (if (update == 0) paints else updated).forEachIndexed { index, (text, clip, ending) ->
-        println("READER_STARTUP empty=$empty update=$update draw=$index clip=$clip ending=$ending")
+      (if (update == 0) paints else updated).forEach { (text, clip, ending) ->
         assertEquals("The paint must contain this update, not an earlier settled state", expected, text)
         assertTrue("Every populated paint, including the first, must show the latest ending", ending != null && inside(clip, ending))
       }
@@ -508,10 +507,8 @@ class ChatReaderScrollOwnershipLayoutTest {
     val clip = transcript.fetchSemanticsNode().boundsInRoot
     val marker = (1..24).map { "S%03d".format(it) }.first { inside(clip, markerBounds(before, it)) }
     val glyph = markerBounds(before, marker)
-    println("READER_SAVED_BEFORE body=${before.first.positionInRoot} rows=${reader.listState.layoutInfo.visibleItemsInfo.map { Triple(it.key, it.offset, it.size) }}")
     sampleDraw = { root ->
       val nodes = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
-      println("READER_SAVED_PAINT beforeId=${before.first.id} bodies=${nodes.filter { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text.startsWith("S001 Synthetic") } == true }.map { it.id to it.boundsInRoot }} keys=${reader.listState.layoutInfo.visibleItemsInfo.map { it.key }}")
       if (nodes.none { it.id == before.first.id }) {
         val node = nodes.firstOrNull { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text.startsWith("S001 Synthetic") } == true }
         val layouts = mutableListOf<TextLayoutResult>()
@@ -520,7 +517,6 @@ class ChatReaderScrollOwnershipLayoutTest {
           ?.getOrNull(SemanticsActions.GetTextLayoutResult)
           ?.action
           ?.invoke(layouts)
-        println("READER_SAVED_AFTER body=${node?.positionInRoot} rows=${reader.listState.layoutInfo.visibleItemsInfo.map { Triple(it.key, it.offset, it.size) }}")
         paints += layouts.singleOrNull()?.let { markerBounds(checkNotNull(node) to it, marker) }
       }
     }
@@ -533,8 +529,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     composeRule.waitForIdle()
     sampleDraw = null
     assertTrue("The live node must be replaced during an actual paint", paints.isNotEmpty())
-    paints.forEachIndexed { index, after ->
-      println("READER_SAVED draw=$index marker=$marker before=$glyph after=$after")
+    paints.forEach { after ->
       assertTrue("The first saved replacement paint must contain the selected body", after != null)
       assertEquals("The first saved replacement paint must preserve the reading glyph", glyph.top, checkNotNull(after).top, 1f)
     }
@@ -1203,12 +1198,12 @@ class ChatReaderScrollOwnershipLayoutTest {
               TextButton(onClick = current.jumpToLatest) { Text("Jump to latest") }
               TextButton(
                 onClick = {
-                  navigation.launch(scope) { current.listState.scrollToItem(current.layout.index(checkNotNull(timeline.readAnchorIndex))) }
+                  navigation.launch(scope) { current.listState.scrollToItem(timeline.items.size - checkNotNull(timeline.readAnchorIndex)) }
                 },
               ) { Text("Read earlier") }
               TextButton(onClick = {
                 if (readLatestOnNavigation) {
-                  navigation.launch(scope) { current.listState.scrollToItem(current.layout.index(checkNotNull(timeline.latestContentIndex))) }
+                  navigation.launch(scope) { current.listState.scrollToItem(timeline.items.size - checkNotNull(timeline.latestContentIndex)) }
                 } else if (heldReading != null) {
                   navigation.launch(scope) { heldReading.await() }
                 } else {

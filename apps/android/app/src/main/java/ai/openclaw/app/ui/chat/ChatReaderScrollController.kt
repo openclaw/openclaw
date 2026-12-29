@@ -109,7 +109,6 @@ internal data class ChatReaderTransition(
 
 internal data class ChatReaderScrollController(
   val listState: LazyListState,
-  val layout: ChatReaderLayout,
   val viewportModifier: Modifier,
   val showJumpToLatest: Boolean,
   val jumpToLatest: () -> Unit,
@@ -272,7 +271,9 @@ internal fun rememberChatReaderScrollController(
       createChatReaderStateSaver(sessionKey) {
         val info = listState.layoutInfo
         info.readingItem()?.let { row ->
-          currentLayout.item(row.index)?.let { chatTimelineItemKey(it) to (row.offset + row.size - info.contentHeight).coerceAtLeast(0) }
+          (row.key as? String)?.takeUnless { it == "history-older" || it == "history-newer" }?.let { key ->
+            key to (row.offset + row.size - info.contentHeight).coerceAtLeast(0)
+          }
         }
       }
     }
@@ -525,7 +526,6 @@ internal fun rememberChatReaderScrollController(
     }
   return ChatReaderScrollController(
     listState = listState,
-    layout = readerLayout,
     viewportModifier =
       Modifier
         .nestedScroll(nestedScroll)

@@ -1222,8 +1222,9 @@ class ChatComposerLayoutTest {
           composeRule.mainClock.advanceTimeBy(900)
           composeRule.waitForIdle()
           composeRule.onNodeWithText(marker, useUnmergedTree = true).assertDoesNotExist()
-          println("READER_EXPIRED_REPLY viewport=${readerTranscript().fetchSemanticsNode().boundsInRoot} other=${composeRule.onAllNodesWithText("Another reply.", useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }}")
-          jumpToOtherReply()
+          val jump = hasContentDescription(nativeString("Jump to latest")) and hasClickAction() and hasAnyAncestor(hasTestTag("chat-viewport"))
+          if (composeRule.onAllNodes(jump).fetchSemanticsNodes().isNotEmpty()) readerHeaderControl("Jump to latest").performClick()
+          composeRule.onNodeWithText("Another reply.", useUnmergedTree = true).assertIsDisplayed()
           return@withReaderHistory
         }
         if (send == LocalSend.StreamBeforeFinish || send == LocalSend.JumpBeforeFinish) streamOtherReply()

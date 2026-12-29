@@ -107,13 +107,13 @@ class ChatHistoryReaderLayoutTest {
           }
         }
         readerScope = rememberCoroutineScope()
-        ReaderList(reader, Modifier.height(viewportHeight)) { messageRows(timeline) }
+        ReaderList(reader, Modifier.height(viewportHeight), hasNewer = replaceKeys) { messageRows(timeline) }
       }
     }
     composeRule.waitForIdle()
     // In-app navigation owns explicit reading intent; a raw LazyList jump bypasses it.
     composeRule.runOnIdle {
-      reader.navigation.launch(readerScope) { reader.listState.scrollToItem(reader.layout.index(10)) }
+      reader.navigation.launch(readerScope) { reader.listState.scrollToItem(20) }
     }
     composeRule.waitForIdle()
     val before = composeRule.onNodeWithText("Message 20").assertIsDisplayed().getUnclippedBoundsInRoot()
@@ -173,7 +173,7 @@ class ChatHistoryReaderLayoutTest {
     transcript.performTouchInput { swipeDown(startY = 80f, endY = 220f) }
     composeRule.waitForIdle()
     assertEquals(0, loadCalls)
-    composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.animateScrollToItem(reader.layout.index(28)) } }
+    composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.animateScrollToItem(7) } }
     composeRule.waitForIdle()
     assertEquals(0, loadCalls)
     transcript.performTouchInput {
@@ -220,7 +220,7 @@ class ChatHistoryReaderLayoutTest {
 
     composeRule.runOnIdle {
       paging = ChatHistoryPaging(hasOlder = true, failed = true)
-      reader.navigation.launch(readerScope) { reader.listState.scrollToItem(reader.layout.index(messages.size - 6)) }
+      reader.navigation.launch(readerScope) { reader.listState.scrollToItem(6) }
     }
     composeRule.waitForIdle()
     val failedPageIndex = reader.listState.firstVisibleItemIndex
@@ -280,14 +280,14 @@ class ChatHistoryReaderLayoutTest {
       assertTrue(
         reader.listState.layoutInfo.visibleItemsInfo
           .first()
-          .index > reader.layout.index(28),
+          .index > 7,
       )
-      composeRule.runOnUiThread { scope.launch { reader.listState.animateScrollToItem(reader.layout.index(28)) } }
+      composeRule.runOnUiThread { scope.launch { reader.listState.animateScrollToItem(7) } }
     } finally {
       clock.autoAdvance = true
     }
     composeRule.waitForIdle()
-    assertEquals(reader.layout.index(28), reader.listState.firstVisibleItemIndex)
+    assertEquals(7, reader.listState.firstVisibleItemIndex)
     assertEquals(0, loadCalls)
   }
 
@@ -370,6 +370,7 @@ class ChatHistoryReaderLayoutTest {
   private fun ReaderList(
     reader: ChatReaderScrollController,
     modifier: Modifier,
+    hasNewer: Boolean = false,
     olderBoundary: @Composable () -> Unit = {},
     content: LazyListScope.() -> Unit,
   ) {
@@ -383,7 +384,7 @@ class ChatHistoryReaderLayoutTest {
           item(key = "history-older") { olderBoundary() }
           content()
           item(key = "reader-tail") { Spacer(Modifier.height(0.dp)) }
-          if (reader.layout.hasNewer) {
+          if (hasNewer) {
             item(key = "history-newer") {
               Spacer(Modifier.height(12.dp))
               Text("Load newer messages", Modifier.height(60.dp))
