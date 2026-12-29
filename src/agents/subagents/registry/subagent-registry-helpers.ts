@@ -133,6 +133,13 @@ export async function persistSubagentSessionTiming(
   const update = (sessionEntry: InternalSessionEntry) => {
     const settled = options?.settledQueuedCancellation;
     if (
+      sessionEntry.createdIndependently &&
+      sessionEntry.lifecycleRunId &&
+      sessionEntry.lifecycleRunId !== entry.runId
+    ) {
+      return null;
+    }
+    if (
       settled &&
       (entry.collect !== true ||
         entry.execution.status !== "terminal" ||

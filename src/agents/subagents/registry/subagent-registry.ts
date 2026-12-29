@@ -11,6 +11,7 @@ import {
 import { findSessionControllerOperationByRunId } from "../../../sessions/session-controller.queries.js";
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import { reconcileRetiredSubagentCancellation } from "../completion/subagent-completion-admission.store.js";
+import { matchesSubagentChildSessionIdentity } from "./subagent-child-owner-match.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { isDeliverySuspended } from "./subagent-delivery-state.js";
 import { deliverLateExecCompletion } from "./subagent-late-exec-completion.js";
@@ -619,12 +620,17 @@ export function findRestartRetainedSubagentRun(childSessionKey: string) {
 export async function adoptRestartRetainedSubagentRun(params: {
   childSessionKey: string;
   runId: string;
+  interruptedRunId?: string;
   sessionEntry?: SubagentRunRecord["childSessionIdentity"];
   gatewayContextResolver?: GatewayContextResolver;
   assertCurrent?: () => void;
 }): Promise<boolean> {
   const retained = findRestartRetainedSubagentRun(params.childSessionKey);
-  if (!retained) {
+  if (
+    !retained ||
+    (params.interruptedRunId !== undefined && retained.runId !== params.interruptedRunId) ||
+    (params.sessionEntry && !matchesSubagentChildSessionIdentity(retained, params.sessionEntry))
+  ) {
     return false;
   }
   return subagentRunManager.replaceSubagentRunAfterSteer({

@@ -763,7 +763,6 @@ async function resumeRestartStore(
               parked,
               skip,
               windows: context.restartLoopBreakerTripped ? undefined : windows,
-              // An independent session may still have an older version's row, maybe of another run.
               retained:
                 skip === "subagent" ||
                 (retained &&

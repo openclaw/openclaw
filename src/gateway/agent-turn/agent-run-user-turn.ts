@@ -418,7 +418,6 @@ export async function prepareAgentRunUserTurn(params: {
           );
         },
       });
-      // Independent sessions have no child registry row to keep the sender's access for a crash.
       const recoveryEntry = settleWakeReplay
         ? completionTarget?.sessionEntry
         : params.sessionEntry?.createdIndependently &&

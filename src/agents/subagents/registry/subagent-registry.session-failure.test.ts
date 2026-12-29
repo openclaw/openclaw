@@ -102,3 +102,39 @@ it.each(["error", "timeout"] as const)(
       expectRecordFields(read(), { lastRunError: undefined, abortedLastRun: undefined });
     }),
 );
+
+it("leaves an independent session with the newer run that owns it", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    runtimeConfig.setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:independent",
+      storePath: path.join(state.sessionsDir(), "sessions.json"),
+    };
+    await sessions.replaceSessionEntry(target, {
+      sessionId: "independent",
+      updatedAt: 1,
+      createdVia: "spawn",
+      createdIndependently: true,
+      lifecycleRunId: "newer-follow-up",
+    });
+    const before = sessions.loadSessionEntry(target);
+    const settle = (runId: string) =>
+      persistSubagentSessionTiming(
+        createSubagentRunRecord({
+          runId,
+          childSessionKey: target.sessionKey,
+          createdAt: 1_000,
+          startedAt: 1_001,
+          endedAt: 2_000,
+          outcome: { status: "error", error: "Gateway restarted" },
+        }),
+      );
+    await settle("earlier-follow-up");
+    expect(sessions.loadSessionEntry(target)).toEqual(before);
+    await settle("newer-follow-up");
+    expect(sessions.loadSessionEntry(target)).toMatchObject({
+      status: "failed",
+      lastRunId: "newer-follow-up",
+    });
+  }));

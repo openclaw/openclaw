@@ -123,7 +123,6 @@ export function restartResumeSkipReason(
   if (isAcpSessionKey(sessionKey) || entry?.acp || entry?.modelSelectionLocked) {
     return "external-owner";
   }
-  // Independent sessions have no parent to resume them, so they recover like any other chat.
   if (
     isSubagentSessionKey(sessionKey) ||
     (entry?.createdVia === "spawn" && !entry.createdIndependently && !directChat)

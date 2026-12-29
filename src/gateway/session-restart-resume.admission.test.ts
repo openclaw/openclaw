@@ -1,10 +1,16 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
-import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import {
+  createAdmittedRunOperatorAuthority,
+  prepareAgentRunAdmission,
+} from "../agents/admitted-run-context.js";
+import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { prepareReplySubagentContinuation } from "../auto-reply/reply/agent-runner-subagent.js";
+import { createTestFollowupRun } from "../auto-reply/reply/agent-runner.test-fixtures.js";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
 import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
@@ -257,9 +263,55 @@ it.each(["interrupted", "earlier"] as const)(
         expect(
           readSessionEventTargetPermissionCeiling(resume.mock.calls[0]![1].expectedTarget!),
         ).toBe(rowRun === "earlier" ? "read-only" : undefined);
+
+        const [text, options] = resume.mock.calls[0]!;
+        const ctx = buildSessionEventContext({
+          cfg,
+          ...worker,
+          text,
+          options,
+          occurrenceId: "restart-continuation",
+          target: options.expectedTarget!,
+          assertCurrent() {},
+        });
+        const followupRun = createTestFollowupRun({
+          ...worker,
+          config: cfg,
+          sessionId: "independent",
+          inputProvenance: ctx.InputProvenance,
+        });
+        await prepareReplySubagentContinuation(
+          {
+            followupRun,
+            sessionCtx: ctx,
+            sessionKey: worker.sessionKey,
+            getActiveSessionEntry: () => loadExactSessionEntry(worker)?.entry,
+          } as Parameters<typeof prepareReplySubagentContinuation>[0],
+          "resumed-run",
+          cfg,
+          prepareAgentRunAdmission({
+            cfg,
+            operationalRunInstance: createOperationalRunInstanceRef("resumed-run"),
+            facts: {
+              runId: "resumed-run",
+              agentId: "main",
+              ingress: { kind: "system", boundary: "test", state: "present" },
+            },
+          }),
+        );
+        const creatorRuns = [...subagentRuns.values()].filter(
+          (run) => run.childSessionKey === worker.sessionKey,
+        );
+        expect(creatorRuns).toMatchObject([
+          {
+            runId: rowRun === "interrupted" ? "resumed-run" : rowRunId,
+            requesterSessionKey: "agent:main:dashboard:creator",
+          },
+        ]);
       } finally {
         resume.mockRestore();
         subagentRuns.delete(rowRunId);
+        subagentRuns.delete("resumed-run");
       }
     }),
 );

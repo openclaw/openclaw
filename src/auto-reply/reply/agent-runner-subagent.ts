@@ -51,6 +51,7 @@ export async function prepareReplySubagentContinuation(
           registry.adoptRestartRetainedSubagentRun({
             childSessionKey,
             runId,
+            interruptedRunId: provenance.runId,
             sessionEntry: entry && {
               sessionId: entry.sessionId,
               lifecycleRevision: entry.lifecycleRevision,
