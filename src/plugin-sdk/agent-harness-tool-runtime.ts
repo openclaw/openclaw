@@ -205,22 +205,13 @@ function projectToolSurfaceRuntime(
         "hookContext" | "localModelLeanApplied"
       > = {},
     ) => {
-      const {
-        tools: compacted,
-        promptToolPolicy,
-        catalog: placement,
-      } = withCapabilityRead(() =>
+      const { tools: compacted, promptToolPolicy } = withCapabilityRead(() =>
         runtime.compactTools(exact ? applyEmbeddedToolGrant(tools, exact) : tools, {
           hookContext,
           localModelLeanApplied,
         }),
       );
-      const preloadToolNames = placement.promotedToolNames;
-      return {
-        tools: compacted,
-        promptToolPolicy,
-        ...(preloadToolNames ? { preloadToolNames } : {}),
-      };
+      return { tools: compacted, promptToolPolicy };
     },
   };
 }

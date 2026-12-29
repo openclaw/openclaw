@@ -14,7 +14,6 @@ import {
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { getToolSearchCatalogDescriptors } from "./tool-search-prepared-catalog.js";
 import {
-  TOOL_CALL_RAW_TOOL_NAME,
   TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES,
   TOOL_SEARCH_RAW_TOOL_NAME,
   type CatalogVisibilityOptions,
@@ -58,7 +57,6 @@ export function applyToolSchemaDirectoryCatalog(params: {
   catalogRef?: ToolSearchCatalogRef;
   toolHookContext?: Parameters<typeof applyToolCatalogCompaction>[0]["toolHookContext"];
   directToolNames?: Iterable<string>;
-  selectDirectTools?: Parameters<typeof applyToolCatalogCompaction>[0]["selectDirectTools"];
 }) {
   const config = params.toolSearchConfig ?? resolveToolSearchConfig(params.config);
   if (!config.enabled || !params.tools.some((tool) => tool.name === TOOL_SEARCH_RAW_TOOL_NAME)) {
@@ -137,9 +135,6 @@ export const RUN_GRANTED_TOOLS_HEADING =
 export const NO_RUN_GRANTED_TOOLS = `${RUN_GRANTED_TOOLS_HEADING}\nnone (earlier grants have ended; other deferred tools are unaffected)`;
 
 export function buildRunGrantedToolDirectory(catalogRef: ToolSearchCatalogRef | undefined): string {
-  const dispatchListed =
-    !catalogRef?.hasSessionToolListing ||
-    catalogRef.sessionPinnedToolNames?.has(TOOL_CALL_RAW_TOOL_NAME);
   const entries = catalogRef?.current?.entries ?? [];
   const nameCounts = new Map<string, number>();
   for (const entry of entries) {
@@ -148,32 +143,12 @@ export function buildRunGrantedToolDirectory(catalogRef: ToolSearchCatalogRef | 
   const rows = entries
     .filter(
       (entry) =>
-        ((entry.knowledgeClientCollision && dispatchListed) ||
-          (!entry.directVisible && isRunGrantedDirectoryEntry(entry))) &&
+        !entry.directVisible &&
+        isRunGrantedDirectoryEntry(entry) &&
         isAgentToolExecutionAvailable(entry.tool),
     )
     .map((entry) => {
       const row = prepareToolDirectoryRow(entry);
-      if (row && entry.knowledgeClientCollision && dispatchListed) {
-        const client = entries.find(
-          (candidate) =>
-            candidate.source === "client" &&
-            candidate.name.toLowerCase() === entry.name &&
-            isAgentToolExecutionAvailable(candidate.tool),
-        );
-        const clientId = client && formatToolDirectoryIdentifier(client.id);
-        if (entry.directVisible && !clientId) {
-          return undefined;
-        }
-        const nativeRoute = entry.directVisible
-          ? entry.name
-          : `dispatch_action with id "${entry.id}" and the original parameters in args`;
-        const clientRoute = clientId
-          ? ` For client function requests, use dispatch_action with id "${clientId}" and the original parameters in args.`
-          : " Do not use the bare name for Knowledge.";
-        row.label = `- For Knowledge instructions referring to ${entry.name}, use ${nativeRoute}.${clientRoute}`;
-        return row;
-      }
       if (!row || (!entry.requiresExactId && nameCounts.get(entry.name) === 1)) {
         return row;
       }

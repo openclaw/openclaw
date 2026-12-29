@@ -29,7 +29,6 @@ type EmbeddedToolLifecycleParams<T> = {
   toolCallId: string;
   parentToolCallId?: string;
   toolUsageId?: string;
-  sideEffectOwnerKey?: string;
   args: unknown;
   replaySafe?: boolean;
   hideFromChannelProgress?: boolean;
@@ -53,7 +52,7 @@ export function createEmbeddedToolLifecycleRunner(
       lifecycleProvenance: "nested",
     } as const;
     recordEmbeddedToolTrajectoryEvent(ctx, startEvent, undefined);
-    await handleToolExecutionStart(ctx, startEvent, toolParams.sideEffectOwnerKey);
+    await handleToolExecutionStart(ctx, startEvent);
     let executionStarted = false;
     const finishToolLifecycle = async (isError: boolean, result: unknown): Promise<void> => {
       const wasExecuted = executionStarted;

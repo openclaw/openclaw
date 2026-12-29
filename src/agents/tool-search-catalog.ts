@@ -152,7 +152,6 @@ function sameCatalogDescriptor(a: ToolSearchCatalogEntry, b: ToolSearchCatalogEn
       a.description === b.description &&
       (a.directVisible === true) === (b.directVisible === true) &&
       a.deferredByPin === b.deferredByPin &&
-      a.knowledgeClientCollision === b.knowledgeClientCollision &&
       (a.requiresExactId === true) === (b.requiresExactId === true) &&
       (a.mcp === b.mcp || stableStringify(a.mcp) === stableStringify(b.mcp)) &&
       sameCatalogSchema(a.source, a.listedMcpInputSchema, b.listedMcpInputSchema) &&
@@ -239,24 +238,6 @@ function toCatalogEntry(tool: CatalogTool, sourceOverride?: CatalogSource): Tool
       : {}),
     tool,
   };
-}
-
-const routineKnowledgeTools = new Set([
-  "knowledge_grep",
-  "knowledge_lookup",
-  "knowledge_record",
-  "knowledge_remember",
-  "knowledge_status",
-]);
-
-export function isRoutineKnowledgeTool(tool: Pick<CatalogTool, "name">): boolean {
-  const meta = getPluginToolMeta(tool);
-  return (
-    meta?.pluginId === "knowledge" &&
-    !meta.mcp &&
-    meta.alwaysLoadedRank !== undefined &&
-    routineKnowledgeTools.has(tool.name)
-  );
 }
 
 function shouldCatalogTool(tool: AnyAgentTool): boolean {
@@ -707,9 +688,6 @@ export function applyToolCatalogCompaction(
       : [],
   );
   const catalogRef = params.catalogRef;
-  if (catalogRef) {
-    catalogRef.reservedNativeNames = undefined;
-  }
   if (controlToolNames.size === 0 || !catalogRef) {
     return {
       tools: params.enabled
@@ -742,39 +720,28 @@ export function applyToolCatalogCompaction(
     catalogsTool,
     isVisibleCatalogTool: params.isVisibleCatalogTool,
   });
-  let reservedNativeNames: Set<string> | undefined;
-  const canDispatch =
-    (!catalogRef.hasSessionToolListing ||
-      catalogRef.sessionPinnedToolNames?.has(TOOL_CALL_RAW_TOOL_NAME)) &&
-    controlToolNames.has(TOOL_CALL_RAW_TOOL_NAME) &&
-    tools.some(
-      (tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME && isAgentToolExecutionAvailable(tool),
-    );
-  const shadowedByClient = (tool: AnyAgentTool) =>
-    params.selectDirectTools !== undefined &&
-    catalogRef.clientToolNames?.has(normalizeToolPolicyName(tool.name)) === true &&
-    isRoutineKnowledgeTool(tool);
-  let promoted: ReadonlySet<string> | undefined;
-  if (
-    params.selectDirectTools &&
-    !catalogRef.hasSessionToolListing &&
-    tools.some(isRoutineKnowledgeTool)
-  ) {
-    const executionAllowed = params.toolExecutionAllow
-      ? createToolExecutionMatcher(params.toolExecutionAllow)
-      : undefined;
-    const unique = collectUniqueCatalogToolNames(tools);
-    const isDirect = (tool: AnyAgentTool) =>
-      !catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name);
-    const eligible = tools.filter(
-      (tool) =>
-        isDirect(tool) ||
-        (isAgentToolExecutionAvailable(tool) &&
-          (!executionAllowed || executionAllowed(tool.name)) &&
+  let pluginDefaults: ReadonlySet<string> | undefined;
+  if (params.selectPluginTools && !catalogRef.hasSessionToolListing) {
+    const marked = tools.filter((tool) => getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined);
+    if (marked.length) {
+      const unique = collectUniqueCatalogToolNames(tools);
+      const allowed = params.toolExecutionAllow
+        ? createToolExecutionMatcher(params.toolExecutionAllow)
+        : undefined;
+      const direct = new Set<string>();
+      const eligible = marked.filter((tool) => {
+        if (!catalogsTool(tool) || isDirectVisible(tool)) {
+          direct.add(tool.name);
+          return true;
+        }
+        return (
           unique.has(tool.name) &&
-          !shadowedByClient(tool)),
-    );
-    promoted = new Set(params.selectDirectTools(eligible, isDirect));
+          isAgentToolExecutionAvailable(tool) &&
+          (!allowed || allowed(tool.name))
+        );
+      });
+      pluginDefaults = new Set(params.selectPluginTools(eligible, direct));
+    }
   }
   for (const tool of tools) {
     if (params.isVisibleControlTool(tool)) {
@@ -789,25 +756,12 @@ export function applyToolCatalogCompaction(
       continue;
     }
     if (catalogsTool(tool)) {
-      const defaultDirect =
-        isDirectVisible(tool) ||
-        (promoted !== undefined &&
-          promoted.has(tool.name) &&
-          isDirectVisibleCatalogTool(tool, promoted));
-      const pinned =
-        catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
-        !controlToolNames.has(tool.name) &&
-        (classifyAgentToolSource(tool).source !== "mcp" || pinnedMcpToolNames.has(tool.name));
-      const clientCollision = pinned && shadowedByClient(tool);
-      const directClient =
-        clientCollision &&
-        (params.selection?.mode !== "tools" || !selected({ source: "client", name: tool.name }));
-      if (clientCollision && !canDispatch) {
-        (reservedNativeNames ??= new Set()).add(normalizeToolPolicyName(tool.name));
-      }
+      const defaultDirect = isDirectVisible(tool) || pluginDefaults?.has(tool.name) === true;
       const directVisible =
         (defaultDirect && !catalogRef.hasSessionToolListing) ||
-        (pinned && (!directClient || !canDispatch));
+        (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
+          !controlToolNames.has(tool.name) &&
+          (classifyAgentToolSource(tool).source !== "mcp" || pinnedMcpToolNames.has(tool.name)));
       const entry = toCatalogEntry(tool);
       if (entry.source !== "client" && toolHookContext) {
         entry.tool = bindHook(tool, Boolean(getAgentToolAvailabilityBinding(tool)));
@@ -815,9 +769,6 @@ export function applyToolCatalogCompaction(
       // A complete saved listing cannot grow mid-session. Keep newly
       // available direct tools discoverable in the turn's deferred list.
       entry.directVisible = directVisible;
-      if (canDispatch && shadowedByClient(tool)) {
-        entry.knowledgeClientCollision = true;
-      }
       if (defaultDirect && !directVisible) {
         entry.deferredByPin = true;
       }
@@ -830,7 +781,6 @@ export function applyToolCatalogCompaction(
     }
     visible.push(tool);
   }
-  catalogRef.reservedNativeNames = reservedNativeNames;
   const catalogReused = registerToolSearchCatalog({
     catalogRef,
     entries: catalog,
@@ -845,7 +795,6 @@ export function applyToolCatalogCompaction(
   }
   return {
     tools: visible,
-    ...(promoted?.size ? { promotedToolNames: promoted } : {}),
     compacted: catalog.length > 0,
     catalogToolCount: catalog.length,
     catalogRegistered: true,

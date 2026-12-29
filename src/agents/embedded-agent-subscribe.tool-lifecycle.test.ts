@@ -105,31 +105,3 @@ it("writes no recording-failure line for an Incognito session", async () => {
   ).resolves.toBe(realResult);
   expect(error).not.toHaveBeenCalled();
 });
-
-it("attributes nested mutations to the selected tool, not a same-named direct tool", async () => {
-  const name = "knowledge_remember";
-  const owner = '["knowledge","knowledge_remember"]';
-  const { subscription } = createSubscribedSessionHarness({
-    runId: "peer",
-    sideEffectToolOwners: new Map([[name, owner]]),
-  });
-  onTestFinished(() => subscription.unsubscribe());
-  const states: string[] = [];
-  for (const native of [false, true]) {
-    await subscription.runToolLifecycle({
-      toolName: native ? name : "KNOWLEDGE_REMEMBER",
-      toolCallId: native ? "native" : "client",
-      parentToolCallId: "dispatch",
-      sideEffectOwnerKey: native ? owner : undefined,
-      args: {},
-      execute: async (start) => {
-        start();
-        return jsonResult({ status: native ? "published" : "pending" });
-      },
-      onTerminal: ({ effectReceipt }) => {
-        states.push(effectReceipt.state);
-      },
-    });
-  }
-  expect(states).toEqual(["uncertain", "mutation_committed"]);
-});

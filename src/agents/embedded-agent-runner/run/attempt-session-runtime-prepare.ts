@@ -352,11 +352,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     readRunOperatorAuthority(attempt)?.participationCeiling,
     (toolPolicy) => {
       const scope = { ...promptSeriesInput(), toolPolicy };
-      const promoted = input.toolCatalog.toolSearch?.promotedToolNames;
       return hasSessionToolPin({
         ...scope,
         snapshot: readSessionToolSnapshot(scope),
-        coveredToolNames: effectiveTools.flatMap(({ name }) => (promoted?.has(name) ? [] : [name])),
+        coveredToolNames: effectiveTools.map((tool) => tool.name),
       });
     },
     toolBase.toolSearchControlsEnabledForRun

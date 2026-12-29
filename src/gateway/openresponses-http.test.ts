@@ -1,7 +1,6 @@
 import http from "node:http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { SavedToolNameConflictError } from "../agents/embedded-agent-runner/tool-name-allowlist.js";
 import { FailoverError } from "../agents/failover-error.js";
 import { HISTORY_CONTEXT_MARKER } from "../auto-reply/reply/history.js";
 import { CURRENT_MESSAGE_MARKER } from "../auto-reply/reply/mentions.js";
@@ -197,22 +196,7 @@ const WEATHER_TOOL = [
   { type: "function", name: "get_weather", description: "Get weather" },
 ] as const;
 
-const UNMAPPED_PROVIDER_FAILURE = {
-  name: "an unmapped provider failure",
-  createError: () => new Error("provider failed"),
-  tools: [],
-  expectedCode: "api_error",
-  expectedMessage: "internal error",
-} as const;
-
 const STREAM_FAILURE_CASES = [
-  {
-    name: "a saved tool name conflict",
-    createError: () => new SavedToolNameConflictError(),
-    tools: WEATHER_TOOL,
-    expectedCode: "invalid_request_error",
-    expectedMessage: "Rename or remove the client function and retry.",
-  },
   {
     name: "a reserved client tool",
     createError: () => new Error("client tool name conflict: read"),
@@ -233,7 +217,13 @@ const STREAM_FAILURE_CASES = [
     expectedCode: "decimal_above_max_value",
     expectedMessage: "Invalid top_p",
   },
-  UNMAPPED_PROVIDER_FAILURE,
+  {
+    name: "an unmapped provider failure",
+    createError: () => new Error("provider failed"),
+    tools: [],
+    expectedCode: "api_error",
+    expectedMessage: "internal error",
+  },
 ] as const;
 
 function inputMessage(content: unknown[]) {
@@ -543,16 +533,6 @@ describe("OpenResponses HTTP API (e2e)", () => {
       expect(conflict.status).toBe(400);
       expect(await conflict.json()).toMatchObject({
         error: { code: "invalid_request_error", message: "invalid tool configuration" },
-      });
-      agentCommandMock.mockRejectedValueOnce(new SavedToolNameConflictError());
-      const savedConflict = await postResponses(enabledPort, { ...request, tools: WEATHER_TOOL });
-      expect(savedConflict.status).toBe(400);
-      expect(await savedConflict.json()).toMatchObject({
-        error: {
-          code: "invalid_request_error",
-          message:
-            "A client function conflicts with a saved tool name. Rename or remove the client function and retry.",
-        },
       });
       await accept(
         { user: "alice" },
@@ -874,19 +854,18 @@ describe("OpenResponses HTTP API (e2e)", () => {
 
   it.each([
     ...STREAM_FAILURE_CASES.map((failure) => ({
-      failure,
+      ...failure,
       emitErrorLifecycle: true,
       label: `${failure.name} after an error lifecycle`,
     })),
     {
-      failure: UNMAPPED_PROVIDER_FAILURE,
+      ...STREAM_FAILURE_CASES[2],
       emitErrorLifecycle: false,
       label: "an unmapped provider failure without an error lifecycle",
     },
   ])(
     "closes the response stream for $label without reporting completion",
-    async ({ failure, emitErrorLifecycle }) => {
-      const { createError, expectedCode, expectedMessage, tools } = failure;
+    async ({ createError, emitErrorLifecycle, expectedCode, expectedMessage, tools }) => {
       const idleRootCount = getActiveGatewayRootWorkCount();
       agentCommandMock.mockClear();
       agentCommandMock.mockImplementationOnce((async (opts: unknown) => {

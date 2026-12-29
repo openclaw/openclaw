@@ -28,7 +28,6 @@ import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
 import { createCliTimeoutError } from "./cli-runner/no-output-timeout-policy.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "./embedded-agent-runner/result-fallback-classifier.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
-import { SavedToolNameConflictError } from "./embedded-agent-runner/tool-name-allowlist.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { FailoverError } from "./failover-error.js";
 import { markFallbackCandidateSkipped } from "./fallback-skip-cache.js";
@@ -562,7 +561,6 @@ describe("runWithModelFallback", () => {
           "agent run failed",
         ),
     ],
-    ["saved tool name conflict", () => new SavedToolNameConflictError()],
     ["transcript continuation", () => new TranscriptNotContinuableError("assistant")],
     [
       "abortable client disconnect",

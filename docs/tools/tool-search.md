@@ -123,14 +123,13 @@ This applies to the plugin's own servers, not an operator-configured replacement
 Marked tools from all plugins share a 13,000-byte budget. A tool that does not fit stays
 deferred, and the Gateway log names it.
 
-An explicit `include` normally takes precedence over plugin hints. In tools mode
-with only `include` and no `dispatch_action`, ranked tools can still load directly
-so the model can call them. With only `exclude`, ordinary plugin hints are
-ignored, but the [routine Knowledge tools](/plugins/knowledge/tools) still
-compete for the shared budget. Tools that match `exclude` normally stay direct
-and outside the catalog. When a saved MCP alias reserves a name, the conflicting
-operation stays searchable by its exact catalog ID. Calling it in tools mode
-requires an available `dispatch_action`.
+With `exclude` alone, matching tools stay direct **in addition to** the plugin defaults.
+Marked tools share the 13,000 bytes in their existing plugin priority order. A marked tool
+kept direct by `exclude` counts once. Unmarked tools you keep direct don't use this budget.
+
+Set `include` to choose which tools to defer instead of using plugin hints. For example,
+`include: [{ name: "*" }]` alongside `exclude` defers every eligible tool except your
+listed matches. `exclude` still wins when both selectors match.
 
 ## MCP tool directory
 

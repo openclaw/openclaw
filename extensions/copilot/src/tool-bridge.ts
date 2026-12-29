@@ -255,7 +255,6 @@ export async function createCopilotToolBridge(
                   : tool),
               input,
               scheduleToolExecution,
-              compactedTools.preloadToolNames?.has(tool.name),
             ),
           ),
           callableToolNames: result.callableToolNames,
@@ -381,7 +380,6 @@ function convertOpenClawToolToSdkTool(
   sourceTool: AnyAgentTool,
   input: CopilotToolBridgeInput,
   scheduleToolExecution: ScheduleToolExecution,
-  preload = false,
 ): SdkTool {
   const ownerKey = getPluginToolSideEffectOwnerKey(sourceTool);
   const ownerMutation = ownerKey ? { ownerKey } : undefined;
@@ -548,7 +546,7 @@ function convertOpenClawToolToSdkTool(
 
   return {
     description: sourceTool.description,
-    defer: sourceTool.catalogMode === "direct-only" || preload ? "never" : undefined,
+    defer: sourceTool.catalogMode === "direct-only" ? "never" : undefined,
     handler: (args, invocation) =>
       scheduleToolExecution(sourceTool.executionMode, () => executeOnce(args, invocation)),
     name: sourceTool.name,

@@ -7,9 +7,8 @@ import { isLocalModelLeanEnabled } from "./local-model-lean.js";
 import { BASE_COMPACT_TOOL_SEARCH_DEFAULTS } from "./model-profiles/base.generated.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import type { AgentRuntimePlan } from "./runtime-plan/types.js";
-import { isRoutineKnowledgeTool } from "./tool-search-catalog.js";
 import { TOOL_CALL_RAW_TOOL_NAME, type ToolSearchConfig } from "./tool-search-protocol.js";
-import type { CatalogTool, ToolSearchCatalogCompactionParams } from "./tool-search-types.js";
+import type { CatalogTool } from "./tool-search-types.js";
 import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
 
 export type AgentToolSurfacePlanParams = {
@@ -142,24 +141,6 @@ export function selectAlwaysLoadedPluginToolNames(
 }
 
 type CodeModeCatalogParams = Parameters<typeof applyCodeModeCatalog>[0];
-const selectRoutinePluginTools: NonNullable<
-  ToolSearchCatalogCompactionParams["selectDirectTools"]
-> = (tools, isDirect) => {
-  const direct = new Set<string>();
-  const candidates = tools.filter((tool) => {
-    const meta = getPluginToolMeta(tool);
-    if (meta?.alwaysLoadedRank === undefined) {
-      return false;
-    }
-    if (isDirect(tool)) {
-      direct.add(tool.name);
-      return true;
-    }
-    return isRoutineKnowledgeTool(tool);
-  });
-  return selectAlwaysLoadedPluginToolNames(candidates, direct);
-};
-
 type ApplyAgentToolSurfaceCatalogParams = Omit<CodeModeCatalogParams, "directToolNames"> & {
   model?: AgentToolSurfacePlanParams["model"];
   toolSearchRuntimeConfig: OpenClawConfig | undefined;
@@ -212,13 +193,11 @@ export function applyAgentToolSurfaceCatalog({
   ) {
     directToolNames.push(...selectAlwaysLoadedPluginToolNames(catalogParams.tools));
   }
-  const selectDirectTools =
-    !codeModeControlsEnabled && !toolSearchConfig.include && toolSearchConfig.exclude
-      ? selectRoutinePluginTools
-      : undefined;
   return applyCatalog({
     ...catalogParams,
-    selectDirectTools,
+    ...(!codeModeControlsEnabled &&
+      !toolSearchConfig.include &&
+      toolSearchConfig.exclude && { selectPluginTools: selectAlwaysLoadedPluginToolNames }),
     config: codeModeControlsEnabled ? catalogParams.config : toolSearchRuntimeConfig,
     toolSearchConfig,
     directToolNames,

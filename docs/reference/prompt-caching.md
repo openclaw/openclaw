@@ -19,14 +19,14 @@ Choose the model and thinking level when you create a session and keep them. Sta
 
 ## Stable tools between turns
 
-For sessions with a saved tool list, OpenClaw fixes the definitions at the first request, so later turns can reuse the cache. A tool that the current turn does not allow stays listed, and the call is refused with a message. Listing a tool never grants access to it.
+OpenClaw fixes the tool list and definitions at the first request of a session, so later turns can reuse the cache. A tool that the current turn does not allow stays listed, and the call is refused with a message. Listing a tool never grants access to it.
 
 - Limits such as `toolsAllow`, group `tools`, and `toolsBySender` refuse calls instead of removing tools.
 - MCP servers and tools that appear later reach the model as an added prompt update.
 - An invited participant sees the owner's tool list. Calls outside the participant's limits are refused. Code Mode is the exception: under its default `node` executor, participants see a different list, so switching between people loses the cache.
 - An isolated cron run, and a [phone notification](/platforms/android#notification-forwarding) under Tool Search or Code Mode, starts its own list with only the allowed tools. `/btw` and Side chat reuse the session's list.
 
-Changed tool definitions apply after compaction, `/new`, `/reset`, a model change, or a tool policy change. Copilot rebuilds tool registrations on native resume, so the first resume after an upgrade can also refresh the cached prefix.
+Changed tool definitions apply after compaction, `/new`, `/reset`, a model change, or a tool policy change.
 
 <a id="keep-replayed-tool-results-stable" /><a id="session-prefix-stability" />
 

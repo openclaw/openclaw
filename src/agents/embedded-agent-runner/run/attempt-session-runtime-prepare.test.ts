@@ -644,13 +644,12 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     const read = createStubTool("read");
     const webSearch = createStubTool("web_search");
     const browser = createStubTool("browser");
-    const record = createStubTool("knowledge_record");
     const skillsRead = createStubTool("skills_read");
     const participant = prepareParticipationTestRun({
       kind: "send",
       profileId: "guest",
       sessionKey: "agent:main:session-1",
-      tools: ["read", "browser", "skills_read", "knowledge_record"],
+      tools: ["read", "browser", "skills_read"],
     });
     const turn = async (
       direct: AnyAgentTool[],
@@ -667,25 +666,10 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await fixture.persist(runtime);
       return listed;
     };
-    const ownerListed = await turn(
-      [...controls, read, webSearch],
-      [browser, record],
-      admittedRunContext,
-    );
+    const ownerListed = await turn([...controls, read, webSearch], [browser], admittedRunContext);
     expect(ownerListed).toContain("web_search");
     const guestRun = await participant.preparedRunAdmission.admit("embedded");
     expect(await turn([...controls, read], [browser, webSearch], guestRun)).toEqual(ownerListed);
-    fixture.input.toolCatalog.toolSearch = {
-      tools: [...controls, read, record],
-      compacted: true,
-      catalogToolCount: 3,
-      catalogRegistered: true,
-      catalogReused: false,
-      promotedToolNames: new Set([record.name]),
-    };
-    expect(await turn([...controls, read, record], [browser, webSearch], guestRun)).toEqual(
-      ownerListed,
-    );
     expect(await turn([...controls, read, skillsRead], [browser], guestRun)).toEqual([
       "dispatch_action",
       "read",
@@ -2062,29 +2046,36 @@ describe("saved MCP aliases", () => {
     expect(findToolSearchCatalogEntry(entries, alias).source).toBe("mcp");
   });
 
-  it("drops provisional Knowledge dispatch advice when the saved list omits dispatch", async () => {
-    const { build, fixture } = weatherSession();
-    const tool = createStubTool("knowledge_remember");
-    setPluginToolMeta(tool, { pluginId: "knowledge", optional: false, alwaysLoadedRank: 2 });
-    fixture.input.bundleTools.clientTools = [createClientToolDefinition(tool.name)];
-    const catalog = await build([tool], {
-      enabled: true,
-      mode: "tools",
-      exclude: [{ source: "client" }],
-    });
-    const directory = () =>
-      buildRunGrantedToolDirectory(fixture.input.toolBase.toolSearchCatalogRef);
-    const id = "openclaw:knowledge:knowledge_remember";
-    expect(directory()).toContain(id);
-    const saved = catalog.effectiveTools
-      .filter((t) => t.name !== "dispatch_action")
-      .map(({ name, description, parameters }) => ({ name, description, parameters }));
-    await catalog.installToolListingPin(
-      (tools) => tools,
-      () => saved,
-    );
-    expect(directory()).not.toContain(id);
-  });
+  it.each([false, true])(
+    "adds excluded tools to plugin defaults unless explicitly deferred (include: %s)",
+    async (explicit) => {
+      const marked = (name: string, rank: number) => {
+        const tool = { ...createStubTool(name), description: "x".repeat(6700) };
+        setPluginToolMeta(tool, { pluginId: "maps", optional: false, alwaysLoadedRank: rank });
+        return tool;
+      };
+      const tools = [
+        createStubTool("decision_evaluate"),
+        marked("blocked", 0),
+        marked("directions", 1),
+        marked("overflow", 2),
+        ...weatherTools([], [original], undefined, true),
+      ];
+      const catalog = await weatherSession().build(
+        tools,
+        {
+          exclude: [{ source: "openclaw", name: "decision_evaluate" }],
+          ...(explicit && { include: [{ name: "*" }] }),
+        },
+        { gatewayPolicy: { allow: ["decision_evaluate", "directions", "overflow", alias] } },
+      );
+      await catalog.installToolListingPin((listing) => listing);
+      const direct = new Set(catalog.effectiveTools.map((t) => t.name));
+      expect(tools.map((t) => t.name).filter((name) => direct.has(name))).toEqual(
+        explicit ? ["decision_evaluate"] : ["decision_evaluate", "directions", alias],
+      );
+    },
+  );
 
   it("keeps Gateway-denied MCP tools out of the loading budget", async () => {
     const native = { ...createStubTool("directions"), description: "x".repeat(6_000) };

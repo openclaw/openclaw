@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { Type } from "typebox";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { getInternalToolExecutionPreparer } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { runWithAgentToolExecutionContext } from "../../../../packages/agent-core/src/tool-execution-context.js";
 import { withTestTimeout } from "../../../../test/helpers/promise.js";
@@ -39,7 +39,6 @@ import { compactToolSearchCatalogEntry } from "../../tool-search-catalog.js";
 import { ToolSearchRuntime } from "../../tool-search-runtime.js";
 import {
   applyToolSearchCatalog,
-  buildRunGrantedToolDirectory,
   clearToolSearchCatalog,
   createToolSearchCatalogRef,
   resolveToolSearchConfig,
@@ -47,7 +46,6 @@ import {
 } from "../../tool-search.js";
 import { jsonResult } from "../../tools/common.js";
 import { createInstalledSkillTools } from "../../tools/installed-skill-tools.js";
-import { SavedToolNameConflictError } from "../tool-name-allowlist.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { wrapEmbeddedAttemptToolWithActivity } from "./tool-activity-heartbeat.js";
 
@@ -435,161 +433,6 @@ describe("prepareEmbeddedAttemptClientTools", () => {
     expect(result.trustedLocalMediaToolNames).toBe(trustedLocalMediaToolNames);
     expect(result.trustedLocalMediaToolNames).toEqual(new Set());
   });
-
-  it.each([
-    { direct: true, dispatch: true },
-    { direct: false, dispatch: true },
-    { direct: true, dispatch: false },
-    { direct: false, dispatch: false },
-    { direct: true, dispatch: false, newlyAvailable: true },
-    { direct: true, dispatch: false, includeOnly: true },
-  ])(
-    "restores a saved Knowledge name when client direct=$direct and dispatch=$dispatch include=$includeOnly new=$newlyAvailable",
-    async ({ direct, dispatch, includeOnly, newlyAvailable }) => {
-      const { prepareSessionToolSurface, createToolResultPromptProjectionState } =
-        await import("../session-prompt-state.js");
-      const config = {
-        tools: {
-          toolSearch: {
-            enabled: true,
-            mode: "tools" as const,
-            ...(includeOnly
-              ? { include: [{ source: "openclaw" as const }] }
-              : { exclude: direct ? [{ source: "client" as const }] : [{ name: "unrelated" }] }),
-          },
-        },
-      };
-      const catalogRef = createToolSearchCatalogRef();
-      onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
-      const record = pluginTool("knowledge_remember", "knowledge", {
-        alwaysLoadedRank: 1,
-        sideEffecting: true,
-      });
-      record.execute = async () => jsonResult({ native: true });
-      const controls = [
-        createStubTool("tool_search"),
-        createStubTool("tool_describe"),
-        ...(dispatch ? [createStubTool("dispatch_action")] : []),
-      ];
-      catalogRef.clientToolNames = new Set([record.name]);
-      if (includeOnly) {
-        applyToolSearchCatalog({
-          config,
-          catalogRef,
-          tools: [...controls, record],
-          directToolNames: [record.name],
-        });
-        const first = prepare({
-          attemptConfig: config,
-          toolSearchRuntimeConfig: config,
-          catalogRef,
-          clientTools: [clientTool(record.name)],
-          uncompactedEffectiveTools: [...controls, record],
-          effectiveTools: [...controls, record],
-        });
-        await wrappedTool(first.clientToolDefs).execute("first", {});
-        expect(first.clientToolCallSlots).toEqual([completedSlot("first", record.name, {})]);
-      }
-      catalogRef.hasSessionToolListing = true;
-      const saved = [...controls, record];
-      catalogRef.sessionPinnedToolNames = new Set(saved.map((tool) => tool.name));
-      if (newlyAvailable) {
-        controls.push(createStubTool("dispatch_action"));
-      }
-      const restore = () =>
-        applyToolSearchCatalog({
-          config,
-          catalogRef,
-          tools: [...controls, record],
-          selectDirectTools: includeOnly ? undefined : () => [],
-        });
-      const restored = restore();
-      const pin = {
-        state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
-        routeKey: "probe",
-        toolPolicy: "unchanged",
-        entries: [],
-      };
-      prepareSessionToolSurface({ ...pin, tools: saved });
-      const resume = (clientTools: ReturnType<typeof clientTool>[]) =>
-        prepare({
-          attemptConfig: config,
-          toolSearchRuntimeConfig: config,
-          catalogRef,
-          clientTools,
-          uncompactedEffectiveTools: [...controls, record],
-          effectiveTools: restored.tools,
-          pinTools: (tools) => prepareSessionToolSurface({ ...pin, tools, clientTools }),
-        });
-      const conflict = !dispatch && !includeOnly;
-      if (conflict) {
-        expect(buildRunGrantedToolDirectory(catalogRef)).not.toContain(
-          "openclaw:knowledge:knowledge_remember",
-        );
-        for (const name of [record.name, "KNOWLEDGE_REMEMBER"]) {
-          expect(() => resume([clientTool(name)])).toThrow(SavedToolNameConflictError);
-        }
-        const runtime = new ToolSearchRuntime(
-          { config, catalogRef },
-          resolveToolSearchConfig(config),
-        );
-        await expect(runtime.describe(record.name)).resolves.toMatchObject({ name: record.name });
-      }
-      const result = resume(
-        conflict ? [] : [clientTool(includeOnly ? record.name : "KNOWLEDGE_REMEMBER")],
-      );
-      if (includeOnly) {
-        await wrappedTool(result.clientToolDefs).execute("resumed", {});
-        expect(result.clientToolCallSlots).toEqual([completedSlot("resumed", record.name, {})]);
-        return;
-      }
-      if (!direct || !dispatch) {
-        expect(result.clientToolDefs).toHaveLength(0);
-        const native = wrappedTool(result.allCustomTools, record.name);
-        await expect(native.execute("native-call", {})).resolves.toMatchObject({
-          details: { native: true },
-        });
-        expect(result.sideEffectToolOwners.get(record.name)).toBe(
-          '["knowledge","knowledge_remember"]',
-        );
-        if (dispatch) {
-          const id = "client:client:KNOWLEDGE_REMEMBER";
-          expect(buildRunGrantedToolDirectory(catalogRef)).toContain(id);
-          const runtime = new ToolSearchRuntime(
-            { config, catalogRef },
-            resolveToolSearchConfig(config),
-          );
-          await runtime.call(id, {}, { parentToolCallId: "client-choice" });
-          expect(result.clientToolCallSlots).toEqual([
-            completedSlot(expect.any(String), "KNOWLEDGE_REMEMBER", {}),
-          ]);
-        }
-        return;
-      }
-      expect(result.clientToolDefs.map((t) => t.name)).toEqual(["KNOWLEDGE_REMEMBER"]);
-      expect(buildRunGrantedToolDirectory(catalogRef)).toContain(
-        'dispatch_action with id "openclaw:knowledge:knowledge_remember"',
-      );
-      await wrappedTool(result.clientToolDefs).execute("client-call", {});
-      const runtime = new ToolSearchRuntime(
-        { config, catalogRef },
-        resolveToolSearchConfig(config),
-      );
-      await expect(
-        runtime.call("openclaw:knowledge:knowledge_remember", {}),
-      ).resolves.toMatchObject({
-        result: { details: { native: true } },
-      });
-      expect(result.clientToolCallSlots).toEqual([
-        completedSlot("client-call", "KNOWLEDGE_REMEMBER", {}),
-      ]);
-      catalogRef.clientToolNames = undefined;
-      restore();
-      expect(buildRunGrantedToolDirectory(catalogRef)).not.toContain(
-        "openclaw:knowledge:knowledge_remember",
-      );
-    },
-  );
 
   it("rebuilds pinned tools from the refreshed catalog", async () => {
     const executorOf = (name: string, generation: string) =>

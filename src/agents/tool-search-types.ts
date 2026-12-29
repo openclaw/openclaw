@@ -73,7 +73,6 @@ export type ToolSearchCatalogEntry = {
   description: string;
   directVisible?: boolean;
   deferredByPin?: true;
-  knowledgeClientCollision?: true;
   requiresExactId?: boolean;
   onDemand?: true;
   listedMcpInputSchema?: AnyAgentTool["parameters"] | null;
@@ -101,8 +100,6 @@ export type ToolSearchCatalogRef = {
   promotedToolNames?: ReadonlySet<string>;
   sessionPinnedToolNames?: ReadonlySet<string>;
   hasSessionToolListing?: boolean;
-  clientToolNames?: ReadonlySet<string>;
-  reservedNativeNames?: ReadonlySet<string>;
   loadOnDemandTool?: (name: string) => void;
   directOnlyToolNames?: ReadonlySet<string>;
   baselineDirectOnlyToolNames?: ReadonlySet<string>;
@@ -112,7 +109,6 @@ export type ToolSearchCatalogRef = {
 };
 
 export type ToolSearchCatalogApplyResult = {
-  promotedToolNames?: ReadonlySet<string>;
   tools: AnyAgentTool[];
   compacted: boolean;
   catalogToolCount: number;
@@ -121,10 +117,10 @@ export type ToolSearchCatalogApplyResult = {
 };
 
 export type ToolSearchCatalogCompactionParams = {
-  selectDirectTools?: (
-    tools: readonly AnyAgentTool[],
-    isDirect: (tool: AnyAgentTool) => boolean,
-  ) => readonly string[];
+  selectPluginTools?: (
+    tools: readonly CatalogTool[],
+    alreadyDirect: ReadonlySet<string>,
+  ) => string[];
   config?: OpenClawConfig;
   tools: AnyAgentTool[];
   enabled: boolean;
@@ -134,5 +130,5 @@ export type ToolSearchCatalogCompactionParams = {
   isVisibleControlTool: (tool: AnyAgentTool) => boolean;
   isVisibleCatalogTool?: (tool: AnyAgentTool) => boolean;
   shouldCatalogTool?: (tool: AnyAgentTool) => boolean;
-  selection?: Pick<ToolSearchConfig, "include" | "exclude" | "mode">;
+  selection?: Pick<ToolSearchConfig, "include" | "exclude">;
 };

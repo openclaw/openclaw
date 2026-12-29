@@ -15,21 +15,6 @@ Every tool acts on the calling agent's store and partition; no tool takes a stor
 agent, or scope argument. The built-in `coding` and `full` tool profiles include
 these tools. Explicit tool denies and narrower policies still apply.
 
-In new chats, [Tool Search](/tools/tool-search#plugin-tools-that-stay-loaded)
-prioritizes `knowledge_grep`, `knowledge_lookup`, `knowledge_record`,
-`knowledge_remember`, and `knowledge_status` within the shared plugin budget,
-even when `exclude` keeps another tool loaded. Tools kept direct by `exclude`
-are outside the search catalog. Embedded chats keep their saved tool list.
-Copilot rebuilds tool registrations when resuming a native session, so an
-upgrade can also make these definitions available in an existing chat.
-
-In embedded Tool Search chats with only `exclude` set, a client function can
-conflict with a saved routine Knowledge tool that remains in the search catalog.
-If `dispatch_action` is unavailable, OpenClaw rejects that conflict before
-execution, even if the client function would normally be deferred.
-Rename or remove the client function and retry. This exception does not apply
-to `include` rules.
-
 ## Agent response shapes
 
 Agent tools return compact responses. Empty and default fields are left out.

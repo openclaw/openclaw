@@ -104,6 +104,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       }
       if (
         deferredBySelector &&
+        (search.include || getPluginToolMeta(match)?.alwaysLoadedRank === undefined) &&
         getPluginToolMeta(match)?.mcp &&
         deferredBySelector({ source: "mcp", name })
       ) {
@@ -183,11 +184,6 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         )
       : uncompactedEffectiveTools;
     const catalogToolHookContext = preparedToolBase.toolHookContext;
-    if (catalogRef) {
-      catalogRef.clientToolNames = clientTools?.length
-        ? new Set(clientTools.map((tool) => normalizeToolPolicyName(tool.function.name)))
-        : undefined;
-    }
     const compacted = preparedToolBase.toolSurfaceRuntime.compactTools(effectiveTools, {
       hookContext: catalogToolHookContext,
       prepared: {

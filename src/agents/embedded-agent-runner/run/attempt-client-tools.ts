@@ -22,7 +22,7 @@ import {
   collectSideEffectToolOwners,
   isAgentToolReplaySafe,
 } from "../../tool-replay-safety.js";
-import { addClientToolsToToolCatalog, isRoutineKnowledgeTool } from "../../tool-search-catalog.js";
+import { addClientToolsToToolCatalog } from "../../tool-search-catalog.js";
 import { resolveToolSearchConfig } from "../../tool-search-config.js";
 import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
@@ -31,7 +31,6 @@ import { isToolUsageRecordingEnabled } from "../../tool-usage-recorder.js";
 import {
   AGENT_RESERVED_TOOL_NAMES,
   CLIENT_TOOL_NAME_CONFLICT_PREFIX,
-  SavedToolNameConflictError,
   collectRegisteredToolNames,
   findClientToolNameConflicts,
   toSessionToolAllowlist,
@@ -147,17 +146,9 @@ export function prepareEmbeddedAttemptClientTools(params: {
       : coreBuiltinToolNames;
     const clientToolNameConflicts = findClientToolNameConflicts({
       tools: params.clientTools ?? [],
-      existingToolNames: [
-        ...clientConflictToolNames,
-        ...AGENT_RESERVED_TOOL_NAMES,
-        ...(params.toolSearchCatalogRef?.reservedNativeNames ?? []),
-      ],
+      existingToolNames: [...clientConflictToolNames, ...AGENT_RESERVED_TOOL_NAMES],
     });
     if (clientToolNameConflicts.length > 0) {
-      const reserved = params.toolSearchCatalogRef?.reservedNativeNames;
-      if (clientToolNameConflicts.some((name) => reserved?.has(normalizeToolPolicyName(name)))) {
-        throw new SavedToolNameConflictError();
-      }
       throw new Error(`${CLIENT_TOOL_NAME_CONFLICT_PREFIX} ${clientToolNameConflicts.join(", ")}`);
     }
 
@@ -165,6 +156,15 @@ export function prepareEmbeddedAttemptClientTools(params: {
       createToolDefinitionFromAgentTool(
         wrapToolWithAbortSignal(wrapToolDefinition(definition), params.getToolAbortSignal?.()),
       ),
+    );
+    const sideEffectToolOwners = collectSideEffectToolOwners(
+      [...params.uncompactedEffectiveTools, ...clientToolDefs],
+      {
+        declaredOwner: (tool) =>
+          getPluginToolSideEffectOwnerKey(
+            tool as Parameters<typeof getPluginToolSideEffectOwnerKey>[0],
+          ),
+      },
     );
     const reservedMcpNames = clientToolDefs.length ? params.readReservedMcpNames?.() : undefined;
     const clientToolSearch = addClientToolsToToolCatalog({
@@ -176,12 +176,6 @@ export function prepareEmbeddedAttemptClientTools(params: {
       selection: params.codeModeControlsEnabledForRun ? undefined : search,
     });
     clientToolDefs = clientToolSearch.tools;
-    const sideEffectToolOwners = collectSideEffectToolOwners(
-      [...params.uncompactedEffectiveTools, ...clientToolDefs],
-      {
-        declaredOwner: getPluginToolSideEffectOwnerKey,
-      },
-    );
     if (clientToolSearch.compacted && !clientToolSearch.catalogReused) {
       emitTrustedDiagnosticEvent({
         type: "tool.catalog",
@@ -201,18 +195,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
           return true;
         }
         const name = normalizeToolPolicyName(tool.name);
-        if (!directClientNames.has(name)) {
-          return true;
-        }
-        return (
-          hostNames.has(name) &&
-          !params.toolSearchCatalogRef?.current?.entries.some(
-            (entry) =>
-              entry.name === tool.name &&
-              entry.directVisible === false &&
-              isRoutineKnowledgeTool(entry.tool),
-          )
-        );
+        return !directClientNames.has(name) || hostNames.has(name);
       });
       const finalClientToolNameConflicts = findClientToolNameConflicts({
         tools: (params.clientTools ?? []).filter((tool) =>

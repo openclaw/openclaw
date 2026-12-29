@@ -1,7 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
-import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
 import { runWithAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import { createCodeModeHarness } from "./code-mode.test-support.js";
 import { selectSessionToolPolicyDigest } from "./embedded-agent-runner/run/participation-tool-series.js";
@@ -707,121 +706,6 @@ describe("applyAgentToolSurfaceCatalog", () => {
       expect.arrayContaining(["alpha_third", "beta_big", "plugin_default"]),
     );
   });
-
-  it.each([
-    { exclude: "unrelated", expected: ["knowledge_record"] },
-    { exclude: "knowledge_status", expected: ["knowledge_status"] },
-    { exclude: "knowledge_record", client: true, expected: ["knowledge_record"] },
-    { exclude: "unrelated", client: true, expected: ["knowledge_lookup"] },
-    {
-      exclude: "unrelated",
-      toolExecutionAllow: ["knowledge_lookup"],
-      expected: ["knowledge_lookup"],
-    },
-    { exclude: "unrelated", refused: true, expected: ["knowledge_lookup"] },
-    { exclude: "unrelated", directOnly: true, expected: ["knowledge_status"] },
-    { exclude: "unrelated", pinned: true, expected: [] },
-    { exclude: "unrelated", pinned: true, client: true, expected: ["knowledge_record"] },
-    { exclude: "unrelated", pinned: false, expected: ["knowledge_record"] },
-    { exclude: "unrelated", include: [{ name: "*" }], expected: [] },
-  ])(
-    "budgets routine tools with selectors %j",
-    ({ exclude, include, pinned, directOnly, client, refused, toolExecutionAllow, expected }) => {
-      const config: OpenClawConfig = {
-        tools: { toolSearch: { include, exclude: [{ name: exclude }] } },
-      };
-      const catalogRef = createToolSearchCatalogRef();
-      onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
-      if (client) {
-        catalogRef.clientToolNames = new Set(["knowledge_record"]);
-      }
-      if (pinned !== undefined) {
-        catalogRef.hasSessionToolListing = pinned;
-        catalogRef.sessionPinnedToolNames = new Set([
-          "dispatch_action",
-          client ? "knowledge_record" : "unrelated",
-        ]);
-      }
-      const pluginTool = (name: string, size: number) => {
-        const tool = {
-          ...createStubTool(name),
-          description: "x".repeat(size),
-        };
-        setPluginToolMeta(tool, { pluginId: "knowledge", optional: false, alwaysLoadedRank: 0 });
-        return refused && name === "knowledge_record"
-          ? markAgentToolExecutionUnavailable(tool)
-          : tool;
-      };
-      const controls = createToolSearchTools({ config, catalogRef, executeTool }).filter(
-        (tool) => !include || tool.name !== "dispatch_action",
-      );
-      const ordinary = {
-        ...createStubTool("knowledge_status"),
-        description: "x".repeat(8000),
-        catalogMode: directOnly ? ("direct-only" as const) : undefined,
-      };
-      setPluginToolMeta(ordinary, { pluginId: "other", optional: false, alwaysLoadedRank: 0 });
-      const result = applyAgentToolSurfaceCatalog({
-        config,
-        catalogRef,
-        ...resolveAgentToolSurfacePlan({ ...basePlanParams, config, codeModeOverride: false }),
-        toolExecutionAllow,
-        tools: [
-          ...controls,
-          pluginTool("knowledge_record", 6000),
-          pluginTool("knowledge_lookup", 8000),
-          ordinary,
-        ],
-      });
-      expect(result.tools.map((t) => t.name)).toEqual([
-        ...controls.map((t) => t.name),
-        ...expected,
-      ]);
-      expect(new Set(catalogRef.current?.entries.map((entry) => entry.name))).toEqual(
-        new Set(
-          ["knowledge_record", "knowledge_status", "knowledge_lookup"].filter(
-            (name) => name !== exclude && !(directOnly && name === "knowledge_status"),
-          ),
-        ),
-      );
-    },
-  );
-
-  it.each(["directory", "tools"] as const)(
-    "keeps ambiguous routine names deferred in %s",
-    (mode) => {
-      const config: OpenClawConfig = {
-        tools: { toolSearch: { mode, exclude: [{ name: "unrelated" }] } },
-      };
-      const catalogRef = createToolSearchCatalogRef();
-      onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
-      const native = {
-        ...createStubTool("knowledge_record"),
-      };
-      const remote = createStubTool("knowledge_record");
-      setPluginToolMeta(native, { pluginId: "knowledge", optional: false, alwaysLoadedRank: 0 });
-      setPluginToolMeta(remote, {
-        pluginId: "remote",
-        optional: true,
-        mcp: {
-          serverName: "demo",
-          safeServerName: "demo",
-          toolName: "knowledge_record",
-          operation: "tool",
-        },
-      });
-      const result = applyAgentToolSurfaceCatalog({
-        config,
-        catalogRef,
-        ...resolveAgentToolSurfacePlan({ ...basePlanParams, config, codeModeOverride: false }),
-        tools: [...createToolSearchTools({ config, catalogRef, executeTool }), native, remote],
-      });
-      expect(result.tools.map((t) => t.name)).not.toContain("knowledge_record");
-      expect(catalogRef.current?.entries.filter((e) => e.name === "knowledge_record")).toHaveLength(
-        2,
-      );
-    },
-  );
 
   it("keeps progress_card inside Code Mode so work cells can update the card", () => {
     const harness = createCodeModeHarness();

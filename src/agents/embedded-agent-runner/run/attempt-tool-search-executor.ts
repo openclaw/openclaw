@@ -5,7 +5,6 @@ import {
 } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { shellCallResultKey } from "../../../config/sessions/transcript-shell-receipt.js";
 import { runWithOwnedSessionTranscriptWrite } from "../../../config/sessions/transcript-write-context.js";
-import { getPluginToolSideEffectOwnerKey } from "../../../plugins/tool-metadata.js";
 import {
   createNestedToolActivity,
   isNestedToolActivityResultOmitted,
@@ -149,10 +148,6 @@ export function createSubscribedToolSearchExecutor(params: {
     return await raceWithAbortSignal(
       subscription.runToolLifecycle({
         toolName: toolParams.toolName,
-        sideEffectOwnerKey:
-          toolParams.source === "openclaw"
-            ? getPluginToolSideEffectOwnerKey(toolParams.tool)
-            : undefined,
         toolUsageId:
           (toolParams.source === "openclaw" || toolParams.source === "mcp") &&
           !isCodeModeControlTool(toolParams.tool) &&

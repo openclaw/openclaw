@@ -233,7 +233,6 @@ export function handleToolExecutionStart(
     lifecycleProvenance?: "nested";
     parentToolCallId?: string;
   },
-  nestedSideEffectOwnerKey?: string,
 ): void | Promise<void> {
   const startToolName = normalizeToolPolicyName(evt.toolName);
   ctx.state.liveEditDiffStateById.delete(evt.toolCallId);
@@ -383,9 +382,7 @@ export function handleToolExecutionStart(
       args,
       meta,
       instanceReplaySafe,
-      evt.lifecycleProvenance === "nested"
-        ? nestedSideEffectOwnerKey
-        : ctx.params.sideEffectToolOwners?.get(rawToolName),
+      ctx.params.sideEffectToolOwners?.get(toolName),
       false,
     );
     ctx.state.toolMetaById.set(toolCallId, callSummary);
