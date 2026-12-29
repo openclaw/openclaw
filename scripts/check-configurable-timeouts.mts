@@ -1284,13 +1284,74 @@ const powerShellTimeoutBinding = new RegExp(
   "gimu",
 );
 
+function powerShellRequestTarget(statement: string, text: string, start: number) {
+  const uri = /[ \t]-Uri(?:[ \t]+|:[ \t]*)(\S+)/iu.exec(statement);
+  if (!uri) {
+    return undefined;
+  }
+  const word = uri[1]!;
+  const at = start + uri.index + uri[0].length - word.length;
+  const raw = text.slice(at, at + word.length);
+  const variable = /^\$(\w+)$/u.exec(raw) ?? /^"\$(\w+)"$/u.exec(raw);
+  if (variable) {
+    return "variable:" + variable[1]!.toLowerCase();
+  }
+  const literal =
+    /^'([^']*)'$/u.exec(raw)?.[1] ??
+    /^"([^"$`]+)"$/u.exec(raw)?.[1] ??
+    (/^[\w:/][\w:/\\.?=%+-]*$/u.test(raw) ? raw : undefined);
+  return literal === undefined ? undefined : "literal:" + literal;
+}
+
 async function powerShellDownloadArguments(text: string) {
   const { getSingletonHighlighter } = await import("shiki");
   const grammar = (await getSingletonHighlighter({ langs: ["powershell"] })).getLanguage(
     "powershell",
   );
   const offsets = new Map<number, TimeoutHit>();
+  const direct =
+    /^[ \t]*(?:\$\w+[ \t]*=[ \t]*)?(Invoke-(?:WebRequest|RestMethod))(?:[ \t]+(?!--(?=[ \t]|$))(?:@\w+|[-\w$:/\\.~?=%+]+))*[ \t]+$/iu;
+  function scan(source: string, start: number, executable: boolean) {
+    for (const binding of source.matchAll(powerShellTimeoutBinding)) {
+      const at = start + binding.index;
+      if (offsets.has(at)) {
+        continue;
+      }
+      const lineStart = source.lastIndexOf("\n", binding.index) + 1;
+      const command = executable && direct.exec(source.slice(lineStart, binding.index))?.[1];
+      if (executable && !command) {
+        continue;
+      }
+      const { parameter, seconds, operation } = binding.groups!;
+      const value = Number(seconds);
+      const floor = Math.floor(value);
+      const bound = value - floor === 0.5 && floor % 2 === 0 ? floor : Math.round(value);
+      if (!(bound > 0 && bound <= 2_147_483_647)) {
+        continue;
+      }
+      const end = source.indexOf("\n", binding.index);
+      const target =
+        command &&
+        powerShellRequestTarget(
+          source.slice(lineStart, end === -1 ? undefined : end),
+          text,
+          start + lineStart,
+        );
+      offsets.set(at, {
+        line: 0,
+        api:
+          (command ? command.toLowerCase() : "powershell") +
+          (operation ? ".operation" : ".connection"),
+        consumers: target ? [{ api: target, advisory: false }] : undefined,
+        amount: String(bound),
+        label: parameter + " " + seconds,
+        advisory: !command,
+      });
+    }
+  }
   const blocks: boolean[] = [];
+  const groups: { code: string; start: number; statementStart: number; executable: boolean }[] = [];
+  let start = 0;
   let state: ReturnType<typeof grammar.tokenizeLine>["ruleStack"] | null = null;
   let code = "";
   const lines = text.split("\n");
@@ -1310,16 +1371,42 @@ async function powerShellDownloadArguments(text: string) {
         const statement =
           /^\s*(?:\}\s*)?(?:function\s+[\w:-]+|(?:if|elseif|while|for|foreach|switch)\s*\([^{}]*\)|else|do|try|catch|finally)\s*$/iu;
         blocks.push(
-          (blocks.at(-1) ?? true) && statement.test(text.slice(statementStart, code.length)),
+          (blocks.at(-1) ?? true) &&
+            statement.test(text.slice(start + statementStart, start + code.length)),
         );
       }
+      const embedded = scopes.lastIndexOf("meta.embedded.substatement.powershell");
       const mask =
         blocks.at(-1) === false || scopes.some((scope) => scope.startsWith("comment."))
           ? "#"
-          : scopes.some((scope) => /^(?:string\.|meta\.(?:group|hashtable)\.)/u.test(scope))
+          : scopes.some(
+                (scope, i) =>
+                  scope === "meta.hashtable.powershell" ||
+                  (i > embedded && scope.startsWith("string.")),
+              )
             ? "~"
             : undefined;
-      if (
+      if (!mask && scopes.includes("punctuation.section.group.begin.powershell")) {
+        groups.push({
+          code,
+          start,
+          statementStart,
+          executable: (groups.at(-1)?.executable ?? true) && line[startIndex - 1] !== "`",
+        });
+        start += code.length + value.length;
+        code = "";
+        statementStart = 0;
+      } else if (!mask && scopes.includes("punctuation.section.group.end.powershell")) {
+        const parent = groups.pop();
+        if (parent) {
+          if (parent.executable) {
+            scan(code, start, true);
+          }
+          code = parent.code + "~".repeat(code.length + 2);
+          start = parent.start;
+          statementStart = parent.statementStart;
+        }
+      } else if (
         !mask &&
         role === "keyword.operator.other.powershell" &&
         value === "`" &&
@@ -1334,7 +1421,11 @@ async function powerShellDownloadArguments(text: string) {
         code += "\n".padStart(value.length);
         statementStart = code.length;
       } else {
-        code += mask ? mask.repeat(value.length) : value;
+        const sigil =
+          role === "keyword.other.array.begin.powershell" ||
+          role === "punctuation.definition.subexpression.powershell" ||
+          role === "punctuation.section.embedded.substatement.begin.powershell";
+        code += mask ? mask.repeat(value.length) : sigil ? "~" : value;
       }
       if (close) {
         blocks.pop();
@@ -1349,41 +1440,18 @@ async function powerShellDownloadArguments(text: string) {
       statementStart = code.length;
     }
   }
-  const direct =
-    /^[ \t]*(?:\$\w+[ \t]*=[ \t]*)?(Invoke-(?:WebRequest|RestMethod))(?:[ \t]+(?!--(?=[ \t]|$))(?:@\w+|[-\w$:/\\.~?=%+]+))*[ \t]+$/iu;
-  for (const [source, executable] of [
-    [code, true],
-    [text, false],
-  ] as const) {
-    let line = 0;
-    let end = lines[0]!.length + 1;
-    for (const binding of source.matchAll(powerShellTimeoutBinding)) {
-      const at = binding.index;
-      const command =
-        executable && direct.exec(code.slice(code.lastIndexOf("\n", at) + 1, at))?.[1];
-      if ((executable && !command) || offsets.has(at)) {
-        continue;
-      }
-      const { parameter, seconds, operation } = binding.groups!;
-      const duration = shellDuration(seconds!)!;
-      if (duration.seconds === "0") {
-        continue;
-      }
-      while (at >= end) {
-        end += lines[++line]!.length + 1;
-      }
-      offsets.set(at, {
-        line: line + 1,
-        api:
-          (command ? command.toLowerCase() : "powershell") +
-          (operation ? ".operation" : ".connection"),
-        amount: duration.seconds,
-        label: parameter + " " + duration.literal,
-        advisory: !command,
-      });
+  scan(code, start, true);
+  scan(text, 0, false);
+  const ordered = new Map([...offsets].toSorted(([left], [right]) => left - right));
+  let line = 0;
+  let end = lines[0]!.length + 1;
+  for (const [at, hit] of ordered) {
+    while (at >= end) {
+      end += lines[++line]!.length + 1;
     }
+    hit.line = line + 1;
   }
-  return offsets;
+  return ordered;
 }
 
 async function nativeTimeouts(file: string, text: string, shellArguments?: ShellArguments) {
