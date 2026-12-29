@@ -299,6 +299,7 @@ function applySessionWorkspaceNavigation(
   navigation: SessionWorkspaceNavigation,
 ) {
   clearWorkspaceTimer(workspace);
+  workspace.pendingReveal = undefined;
   const { browserPath, browserSearch, filter, ...tree } = navigation;
   workspace.browserPath = browserPath;
   workspace.browserSearch = browserSearch;
