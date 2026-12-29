@@ -75,12 +75,27 @@ import { generateSessionEntryId } from "./session-manager-id.js";
 import type { CompactionEntry } from "./session-manager-types.js";
 import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
+import type { SessionManager } from "./session-manager.js";
 import { recordSessionModelUsage } from "./session-model-usage.js";
 import type { SettingsManager } from "./settings-manager.js";
 
 export type WarmCheckpointSummary = CheckpointRequest;
 
 const log = createSubsystemLogger("agents/session");
+
+/** Records what each summary reply cost. A record that cannot be written does not stop the others. */
+export async function recordBilledReplies(
+  manager: Pick<SessionManager, "appendCustomEntryAsync">,
+  billed: readonly Record<string, unknown>[],
+): Promise<void> {
+  for (const data of billed) {
+    await manager
+      .appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, data)
+      .catch((error: unknown) =>
+        log.warn(`Compaction summary usage was not recorded: ${formatErrorMessage(error)}`),
+      );
+  }
+}
 
 function checkpointContextWindow(model: Model, requestWindow?: number) {
   return minPositiveContextTokens(
@@ -431,13 +446,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     try {
       return await this.summarizeAndCommit(options, billed);
     } finally {
-      for (const data of billed) {
-        await this.sessionManager
-          .appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, data)
-          .catch((error: unknown) =>
-            log.warn(`Compaction summary usage was not recorded: ${formatErrorMessage(error)}`),
-          );
-      }
+      await recordBilledReplies(this.sessionManager, billed);
     }
   }
 

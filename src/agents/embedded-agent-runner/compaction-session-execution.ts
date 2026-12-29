@@ -31,6 +31,7 @@ import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 import {
   agentSessionAutomaticCompaction,
   agentSessionSetContextReplacementHook,
+  recordBilledReplies,
 } from "../sessions/agent-session-compaction.js";
 import type { AgentSession } from "../sessions/agent-session.js";
 import { CheckpointSummaryError } from "../sessions/compaction/checkpoint.js";
@@ -41,12 +42,7 @@ import { createAgentSession } from "../sessions/sdk.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { setSessionModelUsageSink } from "../sessions/session-model-usage.js";
-import {
-  COMPACTION_ATTEMPT_CUSTOM_TYPE,
-  isBilledUsage,
-  normalizeUsage,
-  type UsageLike,
-} from "../usage.js";
+import { isBilledUsage, normalizeUsage, type UsageLike } from "../usage.js";
 import { resolveCompactionFailure } from "./compact-reasons.js";
 import {
   estimateTokensAfterCompaction,
@@ -108,10 +104,7 @@ async function takePreparedSummary(
   } finally {
     if (write && billed.length > 0) {
       try {
-        const manager = await write.openForUsage();
-        for (const data of billed) {
-          await manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, data);
-        }
+        await recordBilledReplies(await write.openForUsage(), billed);
       } catch (error) {
         log.warn(`[compaction] summary usage was not recorded: ${formatErrorMessage(error)}`);
       }

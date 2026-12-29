@@ -949,7 +949,8 @@ async function runSessionForkInner(
   });
   let registered = false;
   const sourceEntryIds =
-    params.onModelUsage && new Set(sessionManager.getEntries().map(({ id }) => id));
+    params.onModelUsage &&
+    new Set(sessionManager[sessionManagerReadTranscriptBranch]().map(({ id }) => id));
   try {
     await waitForSessionParticipantRecording(source);
     const entry = await readSessionEntryReadOnlyInWorker({
@@ -1134,7 +1135,7 @@ async function runSessionForkInner(
   } finally {
     preparedRunAdmission.close();
     if (params.onModelUsage) {
-      for (const entry of sessionManager.getEntries()) {
+      for (const entry of sessionManager[sessionManagerReadTranscriptBranch]()) {
         if (
           !sourceEntryIds?.has(entry.id) &&
           entry.type === "message" &&
