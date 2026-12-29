@@ -588,6 +588,9 @@ export async function readOwnGitHubPullRequest(params: {
     throw unavailable();
   }
   const author = { id: pr.user.id, login: pr.user.login };
+  if (typeof userLoginCache.get(author.id) !== "string") {
+    userLoginCache.set(author.id, author.login);
+  }
   const base = refFacts(pr.base, baseRepository);
   let headRepository: ReturnType<typeof repositoryFacts> | undefined;
   if (pr.head.repo !== null) {
@@ -694,6 +697,76 @@ export async function readOwnGitHubPullRequest(params: {
       ? ({ kind: "retryable", error: retryableError } as const)
       : ({ kind: "denied" } as const);
   };
+  const resolveContributorPrivateForkAccess = async (
+    matches: GitHubPullRequestContributorMatches,
+  ): Promise<
+    | { kind: "allowed" }
+    | { kind: "retryable"; error: GitHubPublicationReadUnavailableError }
+    | { kind: "denied" }
+  > => {
+    if (!isPrivateFork) {
+      if (matches.verifiedAccountIds.length > 0) {
+        return { kind: "allowed" };
+      }
+      if (matches.unverifiedAccountIds.length > 0) {
+        return {
+          kind: "retryable",
+          error: unverifiedBaseErrors.get(matches.unverifiedAccountIds[0]!)!,
+        };
+      }
+      return { kind: "denied" };
+    }
+    let retryableError: GitHubPublicationReadUnavailableError | undefined;
+    for (const accountId of matches.verifiedAccountIds) {
+      try {
+        if (await checkPrivateForkAccess(accountId)) {
+          return { kind: "allowed" };
+        }
+      } catch (error) {
+        if (!isRetryableReadUnavailable(error)) {
+          throw error;
+        }
+        retryableError ??= error;
+      }
+    }
+    for (const accountId of matches.unverifiedAccountIds) {
+      try {
+        if (await checkPrivateForkAccess(accountId)) {
+          retryableError ??= unverifiedBaseErrors.get(accountId);
+        }
+      } catch (error) {
+        if (!isRetryableReadUnavailable(error)) {
+          throw error;
+        }
+        retryableError ??= error;
+      }
+    }
+    return retryableError ? { kind: "retryable", error: retryableError } : { kind: "denied" };
+  };
+  const canContributorChangeOutcome = async (): Promise<
+    | { kind: "possible" }
+    | { kind: "retryable"; error: GitHubPublicationReadUnavailableError }
+    | { kind: "denied" }
+  > => {
+    if (!isPrivateFork) {
+      return { kind: "possible" };
+    }
+    let retryableError: GitHubPublicationReadUnavailableError | undefined;
+    const candidates = [...linkedIds, ...unverifiedBaseErrors.keys()];
+    for (const accountId of candidates) {
+      try {
+        if (await checkPrivateForkAccess(accountId)) {
+          return { kind: "possible" };
+        }
+      } catch (error) {
+        if (!isRetryableReadUnavailable(error)) {
+          throw error;
+        }
+        retryableError ??= error;
+      }
+    }
+    return retryableError ? { kind: "retryable", error: retryableError } : { kind: "denied" };
+  };
   let readsPrivateHead: ((repository: string) => Promise<boolean>) | undefined = operatorWrite
     ? undefined
     : (repository) => hasAccess(repository, author.id, author.login);
@@ -760,50 +833,29 @@ export async function readOwnGitHubPullRequest(params: {
         contributorUnavailable = error;
       }
     }
-    if (contributor && contributor.verifiedAccountIds.length > 0) {
-      readsPrivateHead = async () => {
-        let retryableError: GitHubPublicationReadUnavailableError | undefined;
-        for (const accountId of contributor.verifiedAccountIds) {
-          try {
-            if (await checkPrivateForkAccess(accountId)) {
-              return true;
-            }
-          } catch (error) {
-            if (!isRetryableReadUnavailable(error)) {
-              throw error;
-            }
-            retryableError ??= error;
-          }
-        }
-        for (const accountId of contributor.unverifiedAccountIds) {
-          try {
-            if (await checkPrivateForkAccess(accountId)) {
-              retryableError ??= unverifiedBaseErrors.get(accountId);
-            }
-          } catch (error) {
-            if (!isRetryableReadUnavailable(error)) {
-              throw error;
-            }
-            retryableError ??= error;
-          }
-        }
-        if (retryableError) {
-          throw retryableError;
-        }
-        return false;
-      };
+    const contributorAccess =
+      contributor &&
+      (contributor.verifiedAccountIds.length > 0 || contributor.unverifiedAccountIds.length > 0)
+        ? await resolveContributorPrivateForkAccess(contributor)
+        : ({ kind: "none" } as const);
+    if (contributorAccess.kind === "allowed") {
+      readsPrivateHead = undefined;
     } else if (needsContribution) {
-      if (contributor?.unverifiedAccountIds.length) {
-        const outcome = await resolveUnverifiedContributorError(contributor.unverifiedAccountIds);
+      if (contributorAccess.kind === "retryable") {
+        throw contributorAccess.error;
+      }
+      if (contributorAccess.kind === "denied") {
+        throw unavailable();
+      }
+      if (contributorUnavailable) {
+        const outcome = await canContributorChangeOutcome();
+        if (outcome.kind === "possible") {
+          throw contributorUnavailable;
+        }
         if (outcome.kind === "retryable") {
           throw outcome.error;
         }
-        if (outcome.kind === "denied") {
-          throw unavailable();
-        }
-      }
-      if (contributorUnavailable) {
-        throw contributorUnavailable;
+        throw unavailable();
       }
       throw new Error("This publisher's PR has no verified publication by your profile.");
     } else {
@@ -814,20 +866,27 @@ export async function readOwnGitHubPullRequest(params: {
         const unverifiedAuthorOutcome = unverifiedBaseErrors.has(author.id)
           ? await resolveUnverifiedContributorError([author.id])
           : ({ kind: "none" } as const);
-        const unverifiedContributorOutcome = await resolveUnverifiedContributorError(
-          contributor?.unverifiedAccountIds ?? [],
-        );
+        let contributorUnavailableError: GitHubPublicationReadUnavailableError | undefined;
+        if (contributorUnavailable) {
+          const outcome = await canContributorChangeOutcome();
+          if (outcome.kind === "possible") {
+            contributorUnavailableError = contributorUnavailable;
+          } else if (outcome.kind === "retryable") {
+            contributorUnavailableError = outcome.error;
+          }
+        }
         const retryableError =
           (unverifiedAuthorOutcome.kind === "retryable"
             ? unverifiedAuthorOutcome.error
             : undefined) ??
-          (unverifiedContributorOutcome.kind === "retryable"
-            ? unverifiedContributorOutcome.error
-            : undefined) ??
-          contributorUnavailable ??
+          (contributorAccess.kind === "retryable" ? contributorAccess.error : undefined) ??
+          contributorUnavailableError ??
           branchWrite.unavailableError;
         if (retryableError) {
           throw retryableError;
+        }
+        if (contributorAccess.kind === "denied") {
+          throw unavailable();
         }
         throw new Error(
           "This PR is not authored by a GitHub account linked to you, no linked account was verified as a contributor to this publisher's PR, and no linked account has write access to its branch. Continue in the original publication conversation or ask a full-write maintainer to assist.",
