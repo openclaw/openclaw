@@ -12,6 +12,7 @@ import { resolveDefaultSessionStorePath } from "../../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { readTranscriptEventRows } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { rewriteSqliteTranscriptEventRowsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { withTranscriptWriteSequence } from "../../config/sessions/session-accessor.sqlite-transcript-write.js";
 import type { SessionActor } from "../../config/sessions/session-actor-contract.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import { readSessionActorTranscriptReplica } from "../../config/sessions/session-actor-replica.js";
@@ -78,7 +79,7 @@ import {
   sessionManagerReadTranscriptBranch,
   sessionManagerSealModelContext,
 } from "./session-manager-view-types.js";
-import { SessionManager } from "./session-manager.js";
+import { CURRENT_SESSION_VERSION, SessionManager } from "./session-manager.js";
 import { toolResult } from "./session-message-fixtures.test-support.js";
 
 const memoryOwners: Array<{ agentId: string; path: string }> = [];
@@ -548,6 +549,60 @@ it.each([
     });
   }),
 );
+
+it("keeps messages stored after the summary that kept them", () =>
+  withTranscriptState("summary-stored-first", async ({ scope: target }) => {
+    await seedUser(target);
+    const timestamp = "2026-08-30T00:00:00.000Z";
+    const entry = (id: string, parentId: string | null, fields: object) => ({
+      id,
+      parentId,
+      timestamp,
+      appendMode: "side",
+      ...fields,
+    });
+    const user = (id: string, parentId: string | null) =>
+      entry(id, parentId, { type: "message", message: userMessage(id, 1) });
+    await withTranscriptWriteSequence(target, (writer) =>
+      writer.replaceEvents([
+        { type: "session", version: CURRENT_SESSION_VERSION, id: target.sessionId },
+        ...Array.from({ length: 30 }, (_, index) =>
+          user(`old ${index}`, index === 0 ? null : `old ${index - 1}`),
+        ),
+        entry("summary", "kept reply", {
+          type: "compaction",
+          firstKeptEntryId: "kept question",
+          summary: "Earlier work",
+          tokensBefore: 100,
+        }),
+        user("kept question", "old 29"),
+        entry("kept reply", "kept question", {
+          type: "message",
+          message: assistantText("kept reply"),
+        }),
+        user("follow-up", "summary"),
+        {
+          type: "leaf",
+          id: "selected",
+          parentId: "follow-up",
+          targetId: "follow-up",
+          appendParentId: "follow-up",
+          timestamp,
+        },
+      ]),
+    );
+    await waitForSessionTranscriptProjection(target);
+    await withActor(target, async () => {
+      const manager = await openCohort(target);
+      const { messages } = await manager[sessionManagerReadInitialContext]();
+      expect(messages).toMatchObject([
+        { role: "compactionSummary", summary: "Earlier work" },
+        { role: "user", content: "kept question" },
+        { role: "assistant", content: [{ type: "text", text: "kept reply" }] },
+        { role: "user", content: "follow-up" },
+      ]);
+    });
+  }));
 
 it("reloads a durable sibling transcript under the parent writer without borrowing its actor", () =>
   withOpenClawTestState({ label: "sibling-transcript-reload" }, async (state) => {
