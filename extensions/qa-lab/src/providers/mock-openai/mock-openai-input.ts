@@ -45,7 +45,7 @@ function projectedTurns(history: string) {
 
 export type ScenarioTaskBoundary = {
   taskOrigin: ResponsesInputItem | undefined;
-  currentTaskReceipt: boolean;
+  canLinkAcrossResume: boolean;
 };
 
 export function* scenarioHistory(input: ResponsesInputItem[], boundary?: ScenarioTaskBoundary) {
@@ -60,17 +60,13 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
     }
     if (item && isUserTurn(item)) {
       const { current, history } = splitMockConversationContext(extractInputText(item.content));
+      const canStart = index === lastUser || boundary?.canLinkAcrossResume === true;
       yield {
         role: "user",
-        // A later resume can follow the authored turn that replaced a tool.
-        // Without an origin, don't turn historical prompts into fresh tasks.
-        currentUser: originIndex === -1 ? index === lastUser : index > originIndex,
-        // Only an active receipt can link an earlier authored turn across a
-        // resume. An unrelated read can survive in either order in history.
-        beforeUnanchoredReceipt:
-          beforeUnanchoredReceipt &&
-          index < originIndex &&
-          (index === lastUser || boundary?.currentTaskReceipt === true),
+        // A fresh prompt can supersede any receipt. Behind a later resume,
+        // an old call and its matching result may both belong to another task.
+        currentUser: originIndex === -1 ? index === lastUser : index > originIndex && canStart,
+        beforeUnanchoredReceipt: beforeUnanchoredReceipt && index < originIndex && canStart,
         item,
         text: current.replace(/^\[user sender=\{[^\n]*\}\]\n/u, ""),
       };

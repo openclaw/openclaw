@@ -614,14 +614,16 @@ export function readScenarioToolCompletion(
     extractToolOutputStructuredError(input) !== true &&
     !hasToolErrorOutput(toolJson, "") &&
     typeof toolJson?.changed === "boolean";
-  const echoedPlan: MockToolPlan | undefined =
+  const currentCall =
     rootCall &&
     completedToolCall &&
+    isCallInCurrentToolTurn(input, rootCall) &&
+    (!waitTarget || isCallInCurrentToolTurn(input, completedToolCall));
+  const echoedPlan: MockToolPlan | undefined =
+    currentCall &&
     rootCallId &&
     (completedToolName === "write" || completedToolName === "sessions_yield") &&
-    (rootCall.name === "exec" ? hasCodeModeControlOutput : rootCall.type === "function_call") &&
-    isCallInCurrentToolTurn(input, rootCall) &&
-    (!waitTarget || isCallInCurrentToolTurn(input, completedToolCall))
+    (rootCall.name === "exec" ? hasCodeModeControlOutput : rootCall.type === "function_call")
       ? {
           plannedToolCallId: rootCallId,
           ...(typeof rootCall.id === "string" ? { plannedToolItemId: rootCall.id } : {}),
@@ -638,7 +640,7 @@ export function readScenarioToolCompletion(
   const validationPlan = plan ?? (echoedPlan && { ...echoedPlan, ...recovered });
   const completedYields = new Set<string>();
   const conflictingEcho = Boolean(
-    (wait !== undefined && (plan?.retired || !wait.target)) ||
+    (wait !== undefined && (plan?.retired || !wait.target || (!plan && !currentCall))) ||
     conflictsWithWaitTarget(wait, chain?.args) ||
     recovered === null ||
     (waitTarget && plan && rootCallId !== plan.plannedToolCallId) ||

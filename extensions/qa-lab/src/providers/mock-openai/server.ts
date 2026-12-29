@@ -1854,7 +1854,12 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       allInputText,
       findPlan,
     );
-    const activeTask = resolveActiveScenarioTask(input, findPlan, completion);
+    const activeTask = resolveActiveScenarioTask(input, findPlan, {
+      taskOrigin: completion.taskOrigin,
+      // A cold replay has no earlier task to retire. Otherwise only a
+      // validated receipt dates a prompt that precedes the final resume.
+      canLinkAcrossResume: !previousState?.task.started || completion.currentTaskReceipt,
+    });
     const taskPrompt = activeTask.prompt ?? "";
     const scenarioState: MockScenarioState = previousState ?? {
       anthropicThinkingErrorScenarioKeys: new Set<string>(),

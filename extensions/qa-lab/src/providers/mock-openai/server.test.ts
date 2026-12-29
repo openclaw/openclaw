@@ -1758,17 +1758,24 @@ describe("qa mock openai server", () => {
     );
   });
 
-  it.each(["before", "after"])(
-    "keeps a pending write when a resume retains only an older read receipt (%s resume)",
+  it.each(["before", "after", "echoed"])(
+    "keeps a pending write when a resume retains an older read (%s resume)",
     async (order) => {
       const server = await startMockServer();
       const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
       const read = toolResult("before", "old");
       const resume = "Continue after compaction.";
       const history =
-        order === "before"
-          ? userInputs("Read the file.", read, resume)
-          : userInputs("Read the file.", resume, read);
+        order === "echoed"
+          ? userInputs(
+              functionCall("read", { path: "before.txt" }, "before"),
+              "Read the file.",
+              resume,
+              read,
+            )
+          : order === "before"
+            ? userInputs("Read the file.", read, resume)
+            : userInputs("Read the file.", resume, read);
       expectNoTool(await respondOpenAi(server, history));
       const receipt = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
       expect(await openAiReply(server, [receipt])).toBe(
@@ -2131,6 +2138,34 @@ describe("qa mock openai server", () => {
       expectNoTool(await respondOpenAi(server, replay, next));
     },
   );
+
+  it.each(["exec", "wait"])("requires a cold %s before its waiting receipt", async (kind) => {
+    const server = await startMockServer();
+    const options = (session_id: string) => ({
+      tools: CODE_MODE_TOOLS,
+      client_metadata: { session_id },
+    });
+    const source = options("source");
+    const exec = findToolCall(await respondOpenAi(server, emptyRecoveryPrompt, source), "exec");
+    const waiting = (call: Record<string, unknown>) =>
+      toolResult(
+        `${callIdOf(call, "call")}|${String(call.id)}`,
+        JSON.stringify({ status: "waiting", runId: "first" }),
+      );
+    const prefix = userInputs(emptyRecoveryPrompt);
+    let call = exec;
+    if (kind === "wait") {
+      prefix.push(exec, waiting(exec));
+      call = findToolCall(await respondOpenAi(server, prefix, source), "wait");
+    }
+    expect(call.id).toEqual(expect.any(String));
+    const pending = waiting(call);
+    expectNoTool(await respondOpenAi(server, [...prefix, pending, call], options("reversed")));
+    findToolCall(
+      await respondOpenAi(server, [...prefix, call, pending], options("ordered")),
+      "wait",
+    );
+  });
 
   it("binds result-only read retries to the first wait target", async () => {
     const server = await startMockServer();
