@@ -152,8 +152,6 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       progress(),
     );
   });
-  const waiting = ({ id, sendState }: ChatComposerProps["queue"][number]) =>
-    sendState !== "failed" && sendState !== "held" && !currentProps.pausedQueueIds?.has(id);
   createEffect(
     () => ({
       context: context(),
@@ -165,7 +163,7 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
         currentProps.composerPresented !== false &&
         currentProps.canSend &&
         !(context().visibleDraft || currentProps.runActive || currentProps.startupStatus) &&
-        !(currentProps.outboxAdvancing ?? currentProps.queue.some(waiting)),
+        !currentProps.outboxAdvancing,
       predictions: readPredictionSource(),
       commands: currentProps.getSkillCommands?.(),
     }),

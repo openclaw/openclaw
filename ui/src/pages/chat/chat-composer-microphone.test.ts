@@ -9,8 +9,8 @@ import { createGatewayStoreTestStore } from "../../app/gateway-store.test-suppor
 import { createGatewayHarness } from "../../app/overlays-access.test-support.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
-import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import {
   createComposerContainer,
   createComposerProps,
@@ -19,6 +19,7 @@ import {
   renderComposerInto,
 } from "./chat-composer.test-support.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
+import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { getChatComposerState as composer } from "./components/chat-composer-state.ts";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
 import { ComposerMicrophoneOwner } from "./composer-microphone-picker.ts";
@@ -389,7 +390,10 @@ it.each([
   },
 );
 
-const focus = () => Promise.resolve(window.dispatchEvent(new Event("focus")));
+const focus = () => {
+  window.dispatchEvent(new Event("focus"));
+  return vi.dynamicImportSettled();
+};
 const focusTwice = () => Promise.all([focus(), focus()]);
 const freeze = (offset = 0) => vi.spyOn(Date, "now").mockReturnValue(Date.now() + offset);
 
@@ -398,26 +402,31 @@ function scopedVoice(split?: boolean, pending = false) {
   const { request } = catalogClient(true, true, split);
   const read = createDeferred<Awaited<ReturnType<typeof request>>>();
   const hold = () => request.mockReturnValueOnce(read.promise);
-  const client = createTestGatewayClient(pending ? hold() : request);
   const auth = { role: "operator", scopes: ["operator.admin"], recoveryScope: "first" };
-  vi.spyOn(client, "auth", "get").mockReturnValue(auth);
+  const client = createGatewayBrowserClientFixture({ request: pending ? hold() : request, auth });
   const { gateway, emitEvent: emit, update } = createGatewayHarness(client);
-  const props = { gatewayClient: client, sessionKey: "agent:main:test", contextGateway: gateway };
+  const { pane, state: host } = createTestChatPane({ client });
+  const props = { gatewayClient: client, sessionKey: host.sessionKey, contextGateway: gateway };
   const listen = vi.spyOn(gateway, "subscribeEvents");
   const methods = () => request.mock.calls.map(([method]) => method);
   const change = (agentId?: string, modelCatalogChanged?: boolean) =>
     emit("chat.metadata.changed", { authChanged: true, agentId, modelCatalogChanged });
-  const scope = { request, methods, emit, change, listen, update, hold, read };
-  async function mount(...[overrides, beforeDraw]: Parameters<typeof mountPicker>) {
-    const v = await mountPicker({ ...props, ...overrides }, beforeDraw);
+  const scope = { request, methods, emit, change, listen, update, hold, read, host };
+  async function mount(overrides?: Parameters<typeof mountPicker>[0]) {
+    const v = await mountPicker({ ...props, ...overrides }, (current) => {
+      current.gatewayScope = gatewayPresentationScope(gateway);
+      current.userId = gateway.snapshot.selfUser?.identity?.id ?? null;
+      Object.assign(host, { sessionKey: current.sessionKey, chatQueue: current.queue });
+      const { outboxAdvancing, pausedQueueIds } = pane.render().layout!.primary.chat;
+      Object.assign(current, { outboxAdvancing, pausedQueueIds });
+    });
     const talk = () => v.all(`button[aria-label="${copy("realtimeTalkCapability")}"]`).length;
-    const state = () => [v.waveform(), request.mock.calls.length];
     async function check(wave: number, calls: number, action?: Promise<unknown>) {
       await action;
-      await expectEventually(() => [...state(), talk()], [wave, calls, wave]);
+      await expectEventually(() => [v.waveform(), methods().length, talk()], [wave, calls, wave]);
     }
     const refocus = (calls: number, wave?: number) =>
-      focus().then(() => expect(state()).toEqual([wave ?? expect.any(Number), calls]));
+      check(wave ?? expect.any(Number), calls, focus());
     async function reconnect() {
       for (const connected of [false, true]) {
         update({ phase: connected ? "connected" : "reconnecting" });
@@ -425,7 +434,7 @@ function scopedVoice(split?: boolean, pending = false) {
         await expectEventually(() => v.props.connected, connected);
       }
     }
-    return { ...scope, ...v, state, check, refocus, reconnect, talk };
+    return { ...scope, ...v, check, refocus, reconnect, talk };
   }
   return { ...scope, props, mount };
 }
@@ -455,23 +464,25 @@ it.each([
   [{ text: "/compact", sendState: "failed", localCommandName: "compact" }, "waiting-idle"],
   [{ text: "Offline", sendState: "failed", offlineTarget: "guarded" }, "waiting-idle"],
 ] as const)("offers Talk when %o blocks an unpaused %s row", async (blocker, sendState) => {
-  const { props, mount } = scopedVoice();
-  const { pane, state } = createTestChatPane({ client: props.gatewayClient });
   const head = { id: "one", createdAt: 1, ...blocker };
-  state.chatQueue = [head, { id: "two", text: "Next", createdAt: 2, sendState, sendRunId: "next" }];
-  const v = await mount(pane.render().layout!.primary.chat);
+  const queue = [head, { id: "two", text: "Next", createdAt: 2, sendState, sendRunId: "next" }];
+  const v = await scopedVoice().mount({ queue });
   await v.check(1, 2);
   expect(v.methods()).toEqual(["talk.catalog", "talk.config"]);
   expect(v.props.pausedQueueIds?.size).toBe(0);
-  expect(state.chatQueue.map((row) => row.sendState)).toEqual([head.sendState, sendState]);
+  expect(v.host.chatQueue.map((row) => row.sendState)).toEqual([head.sendState, sendState]);
 });
 
 it("rechecks Talk with only paused follow-ups and leaves them paused", async () => {
   const row = { id: "first", text: "Next", createdAt: 1, sendState: "waiting-idle" } as const;
-  const queue = [row, { ...row, id: "second" }];
-  const v = await scopedVoice().mount({ queue, pausedQueueIds: new Set([row.id]) });
+  const { host, mount } = scopedVoice();
+  host.chatQueue = [row];
+  setChatQueuePaused(host, true);
+  onTestFinished(() => setChatQueuePaused(host, false));
+  const v = await mount({ queue: [row, { ...row, id: "second" }] });
   await v.refocus(0);
-  v.draw({ pausedQueueIds: new Set([row.id, "second"]) });
+  setChatQueuePaused(host, true);
+  v.draw();
   await v.check(1, 2, focus());
   expect(v.props.pausedQueueIds?.size).toBe(2);
 });
@@ -505,8 +516,7 @@ it.each([false, true])("retries due Talk on draft clear (mixed: %s)", async (mix
     v.change(undefined, true);
   }
   clock.mockReturnValue(Date.now() + 29_999);
-  await focusTwice();
-  expect(v.state()).toEqual([0, 4]);
+  await v.check(0, 4, focusTwice());
   v.draw({ draft: "Notes" });
   clock.mockReturnValue(Date.now() + 1);
   await v.refocus(4, 0);
@@ -520,9 +530,7 @@ it.each([true, false])("keeps a settled open menu quiet on focus (speech: %s)", 
   await expectEventually(v.waveform, 1);
   v.request.mockImplementation(catalogClient(false, true, speech).request);
   await v.check(Number(speech), 4, v.open());
-  if (speech) {
-    freeze(30_001);
-  }
+  freeze(speech ? 30_001 : 0);
   await v.refocus(4);
   await v.expectOpen(true);
   v.request.mockRejectedValueOnce(new Error("Offline"));
@@ -570,23 +578,17 @@ it("skips automatic voice discovery when the composer retires in the same update
 });
 
 it("drops Talk on a connected profile change without rereading on first identification", async () => {
-  const { props, mount, update } = scopedVoice();
-  const v = await mount({}, (current) => {
-    current.gatewayScope = gatewayPresentationScope(props.contextGateway);
-    current.userId = props.contextGateway.snapshot.selfUser?.identity?.id ?? null;
-  });
+  const v = await scopedVoice().mount();
   const identify = async (id: string | null) => {
-    update({ selfUser: id ? { id, identity: { type: "profile", id }, name: id } : null });
+    v.update({ selfUser: id ? { id, identity: { type: "profile", id }, name: id } : null });
     v.draw();
     await focus();
   };
   await v.check(1, 2);
-  await identify("first");
-  expect(v.state()).toEqual([1, 2]);
-  v.request.mockImplementation(catalogClient(false, false).request);
+  await v.check(1, 2, identify("first"));
+  v.request.mockResolvedValueOnce(await catalogClient(false, false).request("talk.catalog"));
   await v.check(0, 4, identify("second"));
   v.draw({ draft: "Notes" });
-  v.request.mockImplementation(catalogClient(true, true).request);
   await identify(null);
   expect(v.request).toHaveBeenCalledTimes(4);
   v.draw({ draft: "" });
