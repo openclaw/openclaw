@@ -225,7 +225,8 @@ describe("runCliAgent spawn path", () => {
       args: (args) => ["--protocol", ...args.filter((arg) => !arg.includes("prompt"))],
       start: (io) => {
         cwd = io.cwd;
-        io.stdin.write(JSON.stringify(input));
+        io.stdin.write(JSON.stringify({ prompt: input.prompt, images: input.images }));
+        expect(input.cwd).toBe(io.cwd);
         io.promptSubmitted();
       },
       readStdout: (chunk) =>
