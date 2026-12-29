@@ -1,17 +1,15 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import { parseModelRef } from "openclaw/plugin-sdk/model-ref-parse";
 import type { ProviderAuthMethod, ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
 import { LiveModelCatalogHttpError } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
-import {
-  CONTEXT_WINDOW_HARD_MIN_TOKENS,
-  resolveAgentDefaultModelParams,
-} from "openclaw/plugin-sdk/provider-model-shared";
 import { applyAgentDefaultModelPrimary } from "openclaw/plugin-sdk/provider-onboard";
 import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { WizardCancelledError, type WizardPrompter } from "openclaw/plugin-sdk/setup";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   isHostedOllamaCloud,
   OLLAMA_CLOUD_DEFAULT_MODELS,
@@ -52,6 +50,7 @@ import { resolveOllamaConfiguredNumCtx } from "./stream-compat.js";
 
 export { buildOllamaProvider, resolveOllamaSetupDefaultBaseUrl };
 
+const OLLAMA_SETUP_MIN_CONTEXT_TOKENS = 4_000;
 const OLLAMA_SUGGESTED_MODELS_LOCAL = [OLLAMA_DEFAULT_MODEL];
 const OLLAMA_SUGGESTED_MODELS_LOCAL_CLOUD = OLLAMA_CLOUD_DEFAULT_MODELS.map(
   (model) => `${model.id}:cloud`,
@@ -181,6 +180,19 @@ function applyOllamaProviderConfig(
       },
     },
   };
+}
+
+function applyOllamaNonInteractiveConfig(
+  cfg: OpenClawConfig,
+  baseUrl: string,
+  modelNames: string[],
+  discoveredModelsByName: Map<string, OllamaModelWithContext>,
+  defaultModelId: string,
+): OpenClawConfig {
+  return applyAgentDefaultModelPrimary(
+    applyOllamaProviderConfig(cfg, baseUrl, modelNames, discoveredModelsByName),
+    `ollama/${defaultModelId}`,
+  );
 }
 
 function normalizeOllamaSetupBaseUrl(value: string): string {
@@ -405,30 +417,61 @@ function resolveOllamaFallbackRejection(
   if (isOllamaNonChatModel(model)) {
     return `Ollama model ${model.name} does not support chat`;
   }
-  const configured = applyOllamaProviderConfig(
+  const projected = applyOllamaNonInteractiveConfig(
     cfg,
     baseUrl,
     [model.name],
     new Map([[model.name, model]]),
-  ).models?.providers?.ollama?.models[0];
+    model.name,
+  );
+  const configured = projected.models?.providers?.ollama?.models[0];
   if (typeof configured?.contextWindow !== "number") {
     return `Ollama model ${model.name} does not report a usable chat limit`;
   }
+  const native = (configured.api ?? "ollama") === "ollama";
+  const defaults = projected.agents?.defaults;
+  const primary = defaults?.model;
+  const modelRef = typeof primary === "string" ? primary : primary?.primary;
+  const defaultModelParams = native
+    ? (() => {
+        if (!modelRef) {
+          return undefined;
+        }
+        const direct = asOptionalRecord(defaults?.models?.[modelRef]?.params);
+        if (direct) {
+          return direct;
+        }
+        const selected = parseModelRef(modelRef, "ollama", { allowPluginNormalization: false });
+        for (const [key, entry] of Object.entries(defaults?.models ?? {})) {
+          if (key.indexOf("/") <= 0) {
+            continue;
+          }
+          const candidate = parseModelRef(key, "ollama", { allowPluginNormalization: false });
+          if (
+            candidate?.provider === "ollama" &&
+            candidate.model.toLowerCase() === selected?.model.toLowerCase()
+          ) {
+            return asOptionalRecord(entry.params);
+          }
+        }
+        return undefined;
+      })()
+    : undefined;
   const contextTokens = Math.min(
     configured.contextWindow,
     configured.contextTokens ?? configured.contextWindow,
-    ((configured.api ?? "ollama") === "ollama"
+    (native
       ? resolveOllamaConfiguredNumCtx({
           params: {
-            ...resolveAgentDefaultModelParams(cfg, "ollama", model.name),
+            ...defaultModelParams,
             ...configured.params,
           },
         })
       : undefined) ?? configured.contextWindow,
   );
-  return contextTokens >= CONTEXT_WINDOW_HARD_MIN_TOKENS
+  return contextTokens >= OLLAMA_SETUP_MIN_CONTEXT_TOKENS
     ? undefined
-    : `Ollama model ${model.name} has too little room for a chat (${contextTokens} available; ${CONTEXT_WINDOW_HARD_MIN_TOKENS} required)`;
+    : `Ollama model ${model.name} has too little room for a chat (${contextTokens} available; ${OLLAMA_SETUP_MIN_CONTEXT_TOKENS} required)`;
 }
 
 function createOllamaFallbackError(baseUrl: string, rejection?: string): Error {
@@ -697,14 +740,15 @@ export async function configureOllamaNonInteractive(params: {
 
   requireOllamaChatModel(await inspectAvailableModel(defaultModelId));
 
-  const config = applyOllamaProviderConfig(
+  const config = applyOllamaNonInteractiveConfig(
     params.nextConfig,
     baseUrl,
     allModelNames,
     discoveredModelsByName,
+    defaultModelId,
   );
   params.runtime.log(`Default Ollama model: ${defaultModelId}`);
-  return applyAgentDefaultModelPrimary(config, `ollama/${defaultModelId}`);
+  return config;
 }
 
 export async function ensureOllamaModelPulled(

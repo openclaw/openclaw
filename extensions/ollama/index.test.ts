@@ -543,9 +543,15 @@ describe("ollama plugin", () => {
       const baseConfig: OpenClawConfig = {
         agents: {
           ownership: "explicit",
-          defaults: { models: { "ollama/small-tools": { params: { num_ctx: 2_048 } } } },
+          defaults: {
+            models: {
+              "OLLAMA/small-tools": { params: { num_ctx: 2_048 } },
+              "ollama/small-tools": { params: { temperature: 0.2 } },
+            },
+          },
         },
       };
+      const originalBaseConfig = structuredClone(baseConfig);
       const config: OpenClawConfig = {
         agents: { ownership: "explicit" },
         ...ollamaConfig({
@@ -562,6 +568,7 @@ describe("ollama plugin", () => {
       });
 
       expect(result.agents?.defaults?.model).toEqual({ primary: `ollama/${expected}` });
+      expect(baseConfig).toEqual(originalBaseConfig);
       expect(
         result.models?.providers?.ollama?.models.find(({ id }) => id === "small-tools"),
       ).toMatchObject({ api });

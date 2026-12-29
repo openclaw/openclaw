@@ -206,10 +206,7 @@ export type {
   UnifiedModelCatalogSource,
 } from "@openclaw/model-catalog-core/model-catalog-types";
 export { isCloudModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
-export {
-  parseModelRef,
-  resolveAgentDefaultModelParams,
-} from "../agents/model-selection-normalize.js";
+export { parseModelRef } from "../agents/model-selection-normalize.js";
 export type { BedrockDiscoveryConfig, ModelDefinitionConfig } from "../config/types.models.js";
 export type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 export type {
@@ -223,7 +220,6 @@ export type {
 } from "../plugins/types.js";
 
 export {
-  CONTEXT_WINDOW_HARD_MIN_TOKENS,
   DEFAULT_CONTEXT_TOKENS,
   DEFAULT_MODEL_MAX_TOKENS,
   resolveDefaultModelMaxTokens,

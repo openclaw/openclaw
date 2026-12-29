@@ -1,10 +1,8 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveConfiguredContextTokenLimits } from "./context-resolution.js";
-import { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "./defaults.js";
 import { isLocalProviderEndpoint } from "./provider-attribution.js";
 
-export { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "./defaults.js";
-
+export const CONTEXT_WINDOW_HARD_MIN_TOKENS = 4_000;
 const CONTEXT_WINDOW_WARN_BELOW_TOKENS = 8_000;
 const CONTEXT_WINDOW_HARD_MIN_RATIO = 0.1;
 const CONTEXT_WINDOW_WARN_BELOW_RATIO = 0.2;

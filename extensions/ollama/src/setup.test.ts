@@ -1167,11 +1167,12 @@ describe("Ollama non-interactive onboarding", () => {
       "small-window",
       "small-allocation",
       "small-global",
+      "small-merged",
       "small-native",
       "qwen2.5-coder:7b",
       "larger-tools",
     ];
-    const { configure, runtime } = startNonInteractive(
+    const { configure, runtime, nextConfig } = startNonInteractive(
       {
         fallbackCapabilities: true,
         tags: [...embeddingNames, ...chatNames],
@@ -1221,6 +1222,8 @@ describe("Ollama non-interactive onboarding", () => {
             },
             models: {
               "OLLAMA/SMALL-GLOBAL": { params: { num_ctx: 2_048 } },
+              "OLLAMA/small-merged": { params: { num_ctx: 2_048 } },
+              "ollama/small-merged": { params: { temperature: 0.2 } },
               "ollama/small-native": { params: { num_ctx: 32_768 } },
               "ollama/qwen2.5-coder:7b": { params: { num_ctx: 2_048 } },
             },
@@ -1228,6 +1231,7 @@ describe("Ollama non-interactive onboarding", () => {
         },
       },
     );
+    const originalConfig = structuredClone(nextConfig);
     const result = await configure({ customModelId: "missing-model" });
     expect(runtime.error).toHaveBeenCalledWith("Download failed: disk full");
     expect(result.agents?.defaults?.model).toEqual({
@@ -1235,6 +1239,11 @@ describe("Ollama non-interactive onboarding", () => {
       fallbacks: ["anthropic/claude-sonnet-4-6"],
     });
     expect(result.models?.providers?.ollama?.apiKey).toBe("ollama-local");
+    expect(result.agents?.defaults?.models?.["ollama/small-merged"]?.params).toEqual({
+      num_ctx: 2_048,
+      temperature: 0.2,
+    });
+    expect(nextConfig).toEqual(originalConfig);
     expect(
       result.models?.providers?.ollama?.models.find(({ id }) => id === "qwen2.5-coder:7b"),
     ).toMatchObject({
