@@ -919,11 +919,17 @@ describe("Control UI offline app shell", () => {
     expect(worker.cache.has(worker.scope + "__offline_shell__")).toBe(true);
   });
 
-  it("uses the cached shell when an online navigation stalls until the deadline", async () => {
+  it.each([
+    ["complete", 3_000],
+    ["partial", 10_000],
+  ])("opens a %s saved version after a navigation stalls for %i ms", async (copy, waitMs) => {
     vi.useFakeTimers();
     try {
       const worker = createFetchServiceWorker();
       worker.cache.set(worker.scope + "__offline_shell__", new Response("shell"));
+      for (const asset of offlineBootFixture.deferredAssets.slice(copy === "partial" ? 1 : 0)) {
+        worker.cache.set(worker.scope + asset.path, new Response("build asset"));
+      }
       worker.fetch.mockImplementation(
         (_request, options) =>
           new Promise((_resolve, reject) => {
@@ -938,9 +944,10 @@ describe("Control UI offline app shell", () => {
         url: worker.scope + "settings/connection",
         mode: "navigate",
       });
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(waitMs - 1);
+      expect(worker.fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
       expect(await (await pending)?.text()).toBe("shell");
-      expect(worker.fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();

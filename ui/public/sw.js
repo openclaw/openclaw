@@ -9,6 +9,7 @@ const CACHE_VERSION =
     : URL_CACHE_VERSION) || "dev";
 const OFFLINE_BOOT = null;
 const NAVIGATION_TIMEOUT_MS = 10_000;
+const SAVED_SHELL_TIMEOUT_MS = 3_000;
 const NATIVE_AUTH_PARAM = "openclaw_http_auth";
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}${OFFLINE_BOOT ? `-${OFFLINE_BOOT.id}` : ""}`;
 const SCOPE_URL = new URL(self.registration.scope);
@@ -490,6 +491,23 @@ async function fetchChatNavigation(request, url, signal = request.signal) {
 async function fetchNavigation(request, url, sessionEntry) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), NAVIGATION_TIMEOUT_MS);
+  let waiting = true;
+  const savedShellTimeout = sessionEntry
+    ? undefined
+    : setTimeout(async () => {
+        try {
+          const cache = await caches.open(CACHE_NAME);
+          const saved = new Set((await cache.keys()).map((entry) => entry.url));
+          const complete =
+            saved.has(OFFLINE_SHELL_URL) &&
+            OFFLINE_BOOT.deferredAssets.every((asset) =>
+              saved.has(new URL(asset.path, new URL(SCOPE_PATH, SCOPE_URL)).href),
+            );
+          if (complete && waiting) {
+            controller.abort();
+          }
+        } catch {}
+      }, SAVED_SHELL_TIMEOUT_MS);
   try {
     const response = await (sessionEntry
       ? fetchChatNavigation(request, url, controller.signal)
@@ -505,7 +523,9 @@ async function fetchNavigation(request, url, sessionEntry) {
   } catch {
     return matchOfflineShell();
   } finally {
+    waiting = false;
     clearTimeout(timeout);
+    clearTimeout(savedShellTimeout);
   }
 }
 
