@@ -363,6 +363,8 @@ export function coalesceAgentRunFrames(
       flush(true);
       boundaryId = undefined;
       segmentId = item.key;
+    } else if (item.kind === "group" && item.recipientSession) {
+      flush();
     }
   }
   flush();

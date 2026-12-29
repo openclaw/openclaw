@@ -689,32 +689,35 @@ function SessionActivityGroup(props: {
             actionOwner = element;
           },
           content: (
-            <PreparedMessage
-              group={props.group}
-              item={item()}
-              index={index()}
-              prepared={prepared()}
-              options={{
-                ...options(),
-                isForwarded: true,
-                onToggleUserMessageExpanded:
-                  isInterSessionMessage(item().message) &&
-                  !readInterSessionSummary(item().message) &&
-                  !options().searchResult
-                    ? options().onToggleUserMessageExpanded
+            <>
+              <PreparedMessage
+                group={props.group}
+                item={item()}
+                index={index()}
+                prepared={prepared()}
+                options={{
+                  ...options(),
+                  isForwarded: true,
+                  onToggleUserMessageExpanded:
+                    (props.group.recipientSession || isInterSessionMessage(item().message)) &&
+                    !readInterSessionSummary(item().message) &&
+                    !options().searchResult
+                      ? options().onToggleUserMessageExpanded
+                      : undefined,
+                  forwardedDescription: readInterSessionSummary(item().message)
+                    ? {
+                        text: readInterSessionSummary(item().message)!,
+                        disclosureId: "session-activity:" + item().key,
+                      }
                     : undefined,
-                forwardedDescription: readInterSessionSummary(item().message)
-                  ? {
-                      text: readInterSessionSummary(item().message)!,
-                      disclosureId: "session-activity:" + item().key,
-                    }
-                  : undefined,
-                replyLine: resolveGroupReplyLine(
-                  { ...props.group, messages: [item()] },
-                  options().resolveReplyPreview,
-                ),
-              }}
-            />
+                  replyLine: resolveGroupReplyLine(
+                    { ...props.group, messages: [item()] },
+                    options().resolveReplyPreview,
+                  ),
+                }}
+              />
+              <Show when={item() === props.group.messages.at(-1)}>{options().frameOutcome}</Show>
+            </>
           ),
           actions: (
             <MessageActions
@@ -737,7 +740,7 @@ export function MessageGroup(props: {
   const options = createMemo(() => resolveFileLinkOwnerOptions(props.group, props.options));
   return (
     <Show
-      when={!isSessionActivityGroup(props.group)}
+      when={!props.group.recipientSession && !isSessionActivityGroup(props.group)}
       fallback={<SessionActivityGroup group={props.group} options={props.options} />}
     >
       <Show
