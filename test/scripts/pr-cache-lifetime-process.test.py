@@ -766,6 +766,75 @@ class LinuxTaskCensusTests(unittest.TestCase):
         with self.assertRaisesRegex(OWNER.CensusFailure, "before/identity-mismatch"):
             self.scan()
 
+    def test_opaque_task_names_preserve_owner_and_foreign_identity(self):
+        foreign = self.other_group(os.getuid() + 1, os.getuid() + 2)
+        comm = b"12) (789) abc \xc3"
+        self.assertEqual(len(comm), 15)
+        def no_foreign_files(operation, path):
+            name = str(path)
+            if name.startswith("/proc/" + foreign.name + "/") and (
+                    operation == "readlink" or name.endswith(("/cwd", "/fd", "/maps"))):
+                self.fail("foreign task names must not admit file observation")
+        for root in (self.process, foreign):
+            paths = [root, root / "task" / root.name, root / "task" / str(int(root.name) + 1)]
+            original = {path / leaf: (path / leaf).read_bytes() for path in paths for leaf in ("stat", "status")}
+            for sources in (("stat",), ("status",), ("stat", "status")):
+                try:
+                    for path in paths:
+                        if "stat" in sources:
+                            suffix = original[path / "stat"].rsplit(b") ", 1)[1]
+                            (path / "stat").write_bytes(path.name.encode("ascii") + b" (" + comm + b") " + suffix)
+                        if "status" in sources:
+                            (path / "status").write_bytes(b"Name:\t" + comm + b"\n" + original[path / "status"])
+                    with self.subTest(owner=root == self.process, sources=sources):
+                        processes, references = self.scan(hook=no_foreign_files)
+                        self.assertEqual(set(processes), {self.pid})
+                        self.assertEqual(references, set())
+                finally:
+                    for path, contents in original.items():
+                        path.write_bytes(contents)
+
+    def test_opaque_names_do_not_relax_identity_fields_or_other_inputs(self):
+        root = self.tasks / str(self.tid)
+        stat_path, status_path = root / "stat", root / "status"
+        original_stat, original_status = stat_path.read_bytes(), status_path.read_bytes()
+        prefix, suffix = original_stat.rsplit(b") ", 1)
+        def changed_field(index, value):
+            fields = suffix.split()
+            fields[index] = value
+            return prefix + b") " + b" ".join(fields) + b"\n"
+        cases = [(stat_path, original_stat.replace(str(self.tid).encode(), b"wrong", 1), "malformed"),
+                 (stat_path, original_stat.replace(b") ", b")", 1), "malformed"),
+                 (stat_path, prefix + b") S 0\n", "malformed"),
+                 (stat_path, changed_field(0, b"?"), "malformed"),
+                 (stat_path, changed_field(17, b"+2"), "malformed"),
+                 (stat_path, changed_field(17, "٢".encode()), "malformed"),
+                 (stat_path, changed_field(19, b"+100"), "malformed"),
+                 (stat_path, changed_field(-1, b"\xc3"), "malformed"),
+                 (stat_path, changed_field(17, b"0"), "identity-invalid-birth"),
+                 (status_path, b"Other:\t\xc3\n" + original_status, "malformed"),
+                 (status_path, b"Name :\t\xc3\n" + original_status, "malformed"),
+                 (status_path, original_status.replace(b"Pid:", b"Pid:\xc3"), "malformed"),
+                 (status_path, original_status.replace(b"Uid:", b"Missing:"), "malformed"),
+                 (status_path, original_status + original_status.splitlines()[-1] + b"\n", "malformed"),
+                 (status_path, original_status.replace(b"Uid:", b"Name:\tfixture\x0bUid:"), "malformed")]
+        for path, contents, category in cases:
+            try:
+                path.write_bytes(contents)
+                with self.subTest(file=path.name, contents=contents), self.assertRaisesRegex(OWNER.CensusFailure, "before/" + category):
+                    self.scan()
+            finally:
+                stat_path.write_bytes(original_stat)
+                status_path.write_bytes(original_status)
+        for path, phase in ((root / "maps", "files"), (self.process / "mountinfo", "before")):
+            original = path.read_bytes()
+            try:
+                path.write_bytes(original + b"\xc3")
+                with self.subTest(file=path.name), self.assertRaisesRegex(OWNER.CensusFailure, phase + "/malformed"):
+                    self.scan()
+            finally:
+                path.write_bytes(original)
+
     def test_mixed_thread_scopes_refuse_in_both_leader_directions(self):
         owner, foreign = os.getuid(), os.getuid() + 1
         for leader, member in ((owner, foreign), (foreign, owner)):

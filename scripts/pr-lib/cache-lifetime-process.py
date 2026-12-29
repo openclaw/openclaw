@@ -182,7 +182,7 @@ def linux_fdinfo(text, phase):
     return fields
 
 
-def linux_proc_read(proc_fd, name, budget, phase, mount=None, limit=CENSUS_OUTPUT_BYTES):
+def linux_proc_read(proc_fd, name, budget, phase, mount=None, limit=CENSUS_OUTPUT_BYTES, *, raw=False):
     room = min(limit, budget() if budget is not None else limit)
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=proc_fd)
     try:
@@ -202,7 +202,7 @@ def linux_proc_read(proc_fd, name, budget, phase, mount=None, limit=CENSUS_OUTPU
         after = os.fstat(fd)
         if (before.st_dev, before.st_ino, before.st_mode) != (after.st_dev, after.st_ino, after.st_mode):
             raise CensusFailure(phase, "mount-changed")
-        return value.decode("utf8")
+        return value if raw else value.decode("utf8")
     except UnicodeError:
         raise CensusFailure(phase, "malformed") from None
     finally:
@@ -288,8 +288,8 @@ def linux_task_scan(targets):
             raise CensusFailure(phase, "budget")
         return CENSUS_OUTPUT_BYTES - consumed
 
-    def read(path):
-        return linux_proc_read(proc_fd, path.removeprefix("/proc/"), budget, phase, view["mount"])
+    def read(path, *, raw=False):
+        return linux_proc_read(proc_fd, path.removeprefix("/proc/"), budget, phase, view["mount"], raw=raw)
 
     def directory(path):
         budget()
@@ -329,8 +329,11 @@ def linux_task_scan(targets):
 
     def status(path, pid, group):
         fields = {}
-        for line in read(path + "/status").splitlines():
-            key, _, value = line.partition(":")
+        # Kernel task names may end mid-UTF-8; only Name/comm bytes are opaque.
+        for line in read(path + "/status", raw=True).split(b"\n"):
+            if line.startswith(b"Name:"):
+                continue
+            key, _, value = line.decode("utf8").partition(":")
             if key not in {"Uid", "Pid", "Tgid"}:
                 continue
             if key in fields or not re.fullmatch(r"[ \t]*[0-9]+(?:[ \t]+[0-9]+)*", value):
@@ -345,10 +348,12 @@ def linux_task_scan(targets):
     def identity(path, pid, group):
         budget()
         owner = os.stat(path.removeprefix("/proc/"), dir_fd=proc_fd, follow_symlinks=False)
-        value = read(path + "/stat")
-        prefix, fields = value.rsplit(") ", 1)
-        fields = fields.split()
-        if not prefix.startswith(pid + " (") or len(fields) < 20 or fields[0] not in {"R", "S", "D", "Z", "T", "t", "I"}:
+        value = read(path + "/stat", raw=True)
+        prefix, fields = value.rsplit(b") ", 1)
+        fields = fields.decode("ascii").split()
+        if (not prefix.startswith(pid.encode("ascii") + b" (") or len(fields) < 20
+                or fields[0] not in {"R", "S", "D", "Z", "T", "t", "I"}
+                or not fields[17].isdecimal() or not fields[19].isdecimal()):
             raise CensusFailure(phase, "malformed")
         uids = status(path, pid, group)
         count, birth = int(fields[17]), int(fields[19])
