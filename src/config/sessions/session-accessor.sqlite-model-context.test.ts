@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { enableNodeSqliteKyselyStatementCache } from "../../infra/kysely-sync-cache-state.js";
@@ -48,14 +49,26 @@ async function seedScope(state: { statePath(name: string): string }, sessionId: 
 it("streams long full-fidelity contexts and closes early readers", () =>
   withOpenClawTestState({ label: "context-payload-cursors" }, async (state) => {
     const scope = await seedScope(state, "cursors");
-    const messages = Array.from({ length: 820 }, (_, index) =>
-      index < 510
-        ? { role: "user" as const, content: `Question ${index}`, timestamp: index }
-        : makeAgentAssistantMessage({
-            content: [{ type: "text", text: `Step ${index}` }],
-            timestamp: index,
-          }),
-    );
+    const calls = ["a", "b"];
+    const messages = [
+      ...Array.from({ length: 510 }, (_, index) => ({
+        role: "user" as const,
+        content: `Question ${index}`,
+        timestamp: index,
+      })),
+      makeAgentAssistantMessage({
+        content: calls.map((id) => ({ type: "toolCall" as const, id, name: "ls", arguments: {} })),
+        stopReason: "toolUse",
+        timestamp: 510,
+      }),
+      ...calls.map((id, i) => makeTextToolResult(id, "ls", "result", false, 511 + i)),
+      ...Array.from({ length: 307 }, (_, i) =>
+        makeAgentAssistantMessage({
+          content: [{ type: "text", text: `Step ${513 + i}` }],
+          timestamp: 513 + i,
+        }),
+      ),
+    ];
     await replaceTranscriptEvents(scope, [
       { type: "session", id: scope.sessionId, version: 3 },
       ...messages.map((message, index) => ({
@@ -78,6 +91,11 @@ it("streams long full-fidelity contexts and closes early readers", () =>
     const byteLimited = (maxEvents: number) =>
       readSessionTranscriptModelContext(scope, undefined, { maxBytes: 4096, maxEvents }).events;
     expect(byteLimited(16)).toEqual(byteLimited(17));
+    const parallel = readSessionTranscriptModelContext(scope, undefined, {
+      maxBytes: 1024 * 1024,
+      maxEvents: 309,
+    });
+    expect(parallel.events.slice(1, 3)).toMatchObject([{ id: "entry-509" }, { id: "entry-513" }]);
     expect(readSessionTranscriptContextMessages(scope, (context) => [...context])).toEqual(
       messages,
     );
