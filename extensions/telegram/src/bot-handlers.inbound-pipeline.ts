@@ -16,7 +16,10 @@ import {
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { asFiniteNumber } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
-import { buildTelegramInboundDebounceKey } from "./bot-handlers.debounce-key.js";
+import {
+  buildTelegramInboundDebounceKey,
+  resolveTelegramBatchSenderId,
+} from "./bot-handlers.debounce-key.js";
 import type { TelegramHandlerAuthorization } from "./bot-handlers.inbound-authorization.js";
 import {
   createTelegramInboundBuffers,
@@ -337,8 +340,10 @@ export function createTelegramInboundPipeline({
           })
         : 0;
 
+      const batchSenderId = senderId || resolveTelegramBatchSenderId(normalizedMsg, isChannelPost);
       const joinedTextAhead =
-        normalizedMsg.media_group_id && waitForJoinedTextAhead({ chatId, threadSpec, senderId });
+        normalizedMsg.media_group_id &&
+        waitForJoinedTextAhead({ chatId, threadSpec, senderId: batchSenderId });
       if (joinedTextAhead) {
         await keepSpooledReplayAlive(joinedTextAhead);
       }
@@ -448,13 +453,11 @@ export function createTelegramInboundPipeline({
       };
       const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
       const debounceLane = resolveTelegramDebounceLane(normalizedMsg);
-      const debounceSenderId =
-        senderId || (normalizedMsg.from?.id != null ? String(normalizedMsg.from.id) : "");
-      const debounceKey = debounceSenderId
+      const debounceKey = batchSenderId
         ? buildTelegramInboundDebounceKey({
             accountId,
             conversationKey,
-            senderId: debounceSenderId,
+            senderId: batchSenderId,
           })
         : null;
       const createDebounceEntry = (allMedia: TelegramMediaRef[]): TelegramDebounceEntry => ({
@@ -468,6 +471,9 @@ export function createTelegramInboundPipeline({
         debounceLane,
         botUsername,
         threadSpec,
+        admitsGroupMedia: async (queued: Message) =>
+          (await resolveUnaddressedGroupMediaDisposition({ ...mediaInput, msg: queued })) !==
+          "skip",
         ...promptContextBoundaryOptions(promptContextMinTimestampMs, promptContextAmbientWatermark),
         dispatchDedupeClaims,
         channelIngressResolvers: [gate.resolveChannelIngress],

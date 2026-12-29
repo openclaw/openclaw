@@ -8,8 +8,10 @@ import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-de
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { buildTelegramInboundDebounceKey } from "./bot-handlers.debounce-key.js";
-import { hasInboundMedia } from "./bot-handlers.media.js";
+import {
+  buildTelegramInboundDebounceKey,
+  resolveTelegramBatchSenderId,
+} from "./bot-handlers.debounce-key.js";
 import {
   buildSyntheticContext,
   buildSyntheticTextMessage,
@@ -64,6 +66,7 @@ export type TelegramDebounceEntry = {
   debounceLane: TelegramDebounceLane;
   botUsername?: string;
   threadSpec: TelegramThreadSpec;
+  admitsGroupMedia: (msg: Message) => Promise<boolean>;
   promptContextMinTimestampMs?: number;
   promptContextAmbientWatermark?: TelegramAmbientTranscriptWatermark;
   dispatchDedupeClaims: ChannelReplayClaimHandle[];
@@ -263,11 +266,13 @@ export function createTelegramInboundBuffers({
         }
         const msg = update.message ?? update.channel_post;
         return isRecord(msg) && isRecord(msg.chat) && msg.chat.id === first.msg.chat.id
-          ? [{ msg, updateId: Number(update.update_id) }]
+          ? [{ msg, updateId: Number(update.update_id), isChannelPost: !update.message }]
           : [];
       });
-      const fromSender = ({ msg }: (typeof fromChat)[number]) =>
-        [msg.from, msg.sender_chat, msg.chat].find(isRecord)?.id === first.msg.from?.id;
+      const fromSender = ({ msg, isChannelPost }: (typeof fromChat)[number]) => {
+        const senderId = resolveTelegramBatchSenderId(msg, isChannelPost);
+        return senderId !== "" && first.debounceKey?.endsWith(`:${senderId}`) === true;
+      };
       if (!entries.some((entry) => entry.debounceLane === "default")) {
         return fromChat.some((item) => fromSender(item) && item.msg.forward_origin != null);
       }
@@ -279,8 +284,8 @@ export function createTelegramInboundBuffers({
       return (
         msg.forward_origin != null &&
         hasForwardContent(msg) &&
-        (first.msg.chat.type === "private" || !hasInboundMedia(msg)) &&
-        canJoinForward(entries, msg, next.updateId)
+        canJoinForward(entries, msg, next.updateId) &&
+        (await first.admitsGroupMedia(msg))
       );
     },
     canAppend: (entry, pending) => {

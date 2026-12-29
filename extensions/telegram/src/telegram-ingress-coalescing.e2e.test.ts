@@ -1000,28 +1000,47 @@ describe("Telegram durable ingress coalescing", () => {
     await tombstones(1_551, 1_552, 1_553);
   });
 
-  it("holds typed text joined by a forward while another forward is durably pending", async () => {
+  it.each([
+    { where: "a DM", group: false },
+    { where: "a group that needs no mention", group: true },
+  ])("holds typed text for a queued forwarded photo in $where", async ({ group }) => {
     const { monitor } = await createMonitor({
       config: {
         messages: { inbound: { debounceMs: 1_000 } },
-        channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+        channels: {
+          telegram: {
+            dmPolicy: "open",
+            allowFrom: ["*"],
+            groupPolicy: "open",
+            groups: { "*": { requireMention: false } },
+          },
+        },
       },
     });
+    const inChat = <T extends { message: object }>(update: T) => {
+      if (group) {
+        const chat = { id: -100_1, type: "supergroup" as const, title: "Fixture" };
+        Object.assign(update.message, { chat });
+      }
+      return update;
+    };
     vi.useFakeTimers({ toFake: ["performance"] });
     const quietTimers = holdTelegramMediaTimeouts(1_000);
     const dispatched = captureNextDownstreamTurn();
     const queue = openTelegramIngressQueue({ stateDir });
     try {
       monitor.start();
-      await monitor.admit(textUpdate({ updateId: 1_301, messageId: 1, text: "Typed comment" }));
       await monitor.admit(
-        forwardedTextUpdate({ updateId: 1_302, messageId: 2, text: "Forwarded note" }),
+        inChat(textUpdate({ updateId: 1_301, messageId: 1, text: "Typed comment" })),
+      );
+      await monitor.admit(
+        inChat(forwardedTextUpdate({ updateId: 1_302, messageId: 2, text: "Forwarded note" })),
       );
       await monitor.waitForIdle();
       await monitor.pause();
       await writeTelegramSpooledUpdate({
         stateDir,
-        update: forwardedPhotoUpdate({ updateId: 1_303, messageId: 3 }),
+        update: inChat(forwardedPhotoUpdate({ updateId: 1_303, messageId: 3 })),
       });
       expect(await queue.listPending({ limit: "all" })).toMatchObject([
         { id: telegramQueueEventId(1_303) },
