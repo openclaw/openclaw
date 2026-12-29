@@ -26,6 +26,7 @@ import {
   resolvePersonaProviderConfig,
   resolvePrimaryTtsProviderCandidate,
   resolveSpeechProviderTimeoutMs,
+  resolveSpeechProviderRawConfig,
   resolveTtsProviderAsync,
   resolveTtsProviderCandidates,
   type TtsProviderRegistry,
@@ -95,11 +96,17 @@ type TtsProviderReadyResolution =
       personaBinding?: "missing";
     };
 
+export type TtsFallbackApiKeyResolver = (params: {
+  provider: string;
+  cfg: OpenClawConfig;
+}) => Promise<string | undefined>;
+
 type TtsRequestSetupParams = {
   text: string;
   cfg: OpenClawConfig;
   prefsPath?: string;
   providerOverride?: TtsProvider;
+  additionalProviderIds?: readonly string[];
   disableFallback?: boolean;
   agentId?: string;
   channelId?: string;
@@ -138,7 +145,12 @@ export async function acquireTtsRequest(
   }
   const prefs = await readTtsPrefsAsync(prefsPath);
   const persona = resolveTtsPersonaFromPrefs(config, prefs);
-  const queries = await acquirePluginCapabilityProviders({ key: "speechProviders", cfg });
+  const catalogQuery = {
+    key: "speechProviders" as const,
+    cfg,
+    additionalProviderIds: params.additionalProviderIds,
+  };
+  const queries = await acquirePluginCapabilityProviders(catalogQuery);
   try {
     const setup = await queries.run(async () => {
       const catalog = queries.providers;
@@ -160,7 +172,7 @@ export async function acquireTtsRequest(
         !overrideProvider && !preferredProvider ? config.provider : undefined,
         ...catalog.map((provider) => provider.id),
       ];
-      const providers = await queries.resolveProviders({ cfg });
+      const providers = await queries.resolveProviders(catalogQuery);
       const lookups = new Map<string, SpeechProviderPlugin | undefined>();
       const requested = new Set(
         [...requestedInputs, ...providers.map((provider) => provider.id)].flatMap((id) => {
@@ -252,6 +264,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   providers: VoiceProviderCandidate[];
   synthesisText: string;
   isTalk?: boolean;
+  resolveFallbackApiKey?: TtsFallbackApiKeyResolver;
   providerOverrides?: Record<string, SpeechProviderOverrides>;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -359,9 +372,32 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           providerConfig: merged.providerConfig,
           timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: candidateProvider }),
         };
-        const configured = await (candidateProvider.isConfiguredAsync
-          ? candidateProvider.isConfiguredAsync(context)
-          : candidateProvider.isConfigured(context));
+        const isConfigured = () =>
+          candidateProvider.isConfiguredAsync
+            ? candidateProvider.isConfiguredAsync(context)
+            : candidateProvider.isConfigured(context);
+        let configured = await isConfigured();
+        if (!configured && provider !== primaryProvider && params.resolveFallbackApiKey) {
+          const raw = resolveSpeechProviderRawConfig({
+            rawConfig: config.rawConfig,
+            providerId: candidateProvider.id,
+            provider: candidateProvider,
+            cfg,
+          }).providerConfig;
+          const explicitConfig = { ...raw, ...merged.personaProviderConfig };
+          if (!Object.hasOwn(explicitConfig, "apiKey")) {
+            params.signal?.throwIfAborted();
+            const apiKey = await params.resolveFallbackApiKey({
+              provider: candidateProvider.id,
+              cfg,
+            });
+            params.signal?.throwIfAborted();
+            if (apiKey) {
+              context.providerConfig = { ...context.providerConfig, apiKey };
+              configured = await isConfigured();
+            }
+          }
+        }
         if (!configured) {
           return {
             kind: "skip",
@@ -379,7 +415,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         return {
           kind: "ready",
           provider: candidateProvider,
-          providerConfig: merged.providerConfig,
+          providerConfig: context.providerConfig,
           personaProviderConfig: merged.personaProviderConfig,
           synthesisPersona:
             persona?.fallbackPolicy === "provider-defaults" && merged.personaBinding === "missing"

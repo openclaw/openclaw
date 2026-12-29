@@ -14,19 +14,18 @@ import { resolveProviderAuthProfileApiKey } from "../../plugins/provider-auth-av
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { resolveModelRefOverride } from "../../shared/model-ref-override.js";
 import { canonicalizeSpeechProviderId, listSpeechProviders } from "../../tts/provider-registry.js";
+import { persistTtsAudioToMediaStore } from "../../tts/tts-audio-store.js";
 import type { TtsResult } from "../../tts/tts-runtime-types.js";
 import { updateTtsPrefsAsync } from "../../tts/tts-settings-write-worker.js";
 import { resolveTtsPersonaList } from "../../tts/tts-settings.js";
+import { textToSpeechCore } from "../../tts/tts-synthesis.js";
 import {
   getTtsProviderAsync,
-  isTtsProviderConfiguredAsync,
   listTtsPersonas,
   listSpeechVoices,
   resolveExplicitTtsOverridesAsync,
   resolveTtsConfig,
   resolveTtsPrefsPathAsync,
-  resolveTtsProviderOrder,
-  textToSpeech,
 } from "../../tts/tts.js";
 import { getTtsCommandSecretTargetIds } from "../command-secret-targets.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
@@ -83,20 +82,11 @@ export async function runTtsConvert(params: {
       params.provider ??
       resolveModelRefOverride(params.modelId).provider ??
       (await getTtsProviderAsync(ttsConfig, prefsPath));
-    const providers = [params.provider, params.modelId, params.voiceId].some((value) =>
-      normalizeOptionalString(value),
-    )
-      ? [ttsProvider]
-      : resolveTtsProviderOrder(ttsProvider, cfg);
-    let effectiveCfg = cfg;
-    for (const provider of providers) {
-      effectiveCfg = await injectTtsAuthProfileApiKey({
-        cfg: effectiveCfg,
-        provider,
-        channelId: params.channel,
-        fallback: provider !== ttsProvider,
-      });
-    }
+    const effectiveCfg = await injectTtsAuthProfileApiKey({
+      cfg,
+      provider: ttsProvider,
+      channelId: params.channel,
+    });
     if (effectiveCfg !== cfg) {
       pinRuntimeConfigSnapshot(effectiveCfg);
     }
@@ -108,14 +98,24 @@ export async function runTtsConvert(params: {
       voiceId: params.voiceId,
       channelId: params.channel,
     });
-    const localResult = await textToSpeech({
-      text: params.text,
-      cfg: effectiveCfg,
-      prefsPath,
-      channel: params.channel,
-      overrides: { ...overrides, provider: overrides.provider ?? ttsProvider },
-      disableFallback: Boolean(overrides.provider),
-    });
+    const localResult = await textToSpeechCore(
+      {
+        text: params.text,
+        cfg: effectiveCfg,
+        prefsPath,
+        channel: params.channel,
+        overrides: { ...overrides, provider: overrides.provider ?? ttsProvider },
+        disableFallback: Boolean(overrides.provider),
+        signal,
+      },
+      persistTtsAudioToMediaStore,
+      ({ provider, cfg: requestConfig }) =>
+        resolveProviderAuthProfileApiKey({
+          provider,
+          cfg: requestConfig,
+          profileTypes: ["api_key"],
+        }).catch(() => undefined),
+    );
     if (!localResult.success || !localResult.audioPath) {
       throw new Error(localResult.error ?? "TTS conversion failed");
     }
@@ -155,7 +155,6 @@ async function injectTtsAuthProfileApiKey(params: {
   cfg: OpenClawConfig;
   provider?: string;
   channelId?: string;
-  fallback?: boolean;
 }): Promise<OpenClawConfig> {
   const { cfg } = params;
   if (!params.provider) {
@@ -189,23 +188,11 @@ async function injectTtsAuthProfileApiKey(params: {
   if (ttsProviderConfigHasApiKey(existing?.value)) {
     return cfg;
   }
-  let apiKey: string | undefined;
-  if (params.fallback) {
-    if (await isTtsProviderConfiguredAsync(effectiveTtsConfig, providerId, cfg)) {
-      return cfg;
-    }
-    apiKey = await resolveProviderAuthProfileApiKey({
-      provider: providerId,
-      cfg,
-      profileTypes: ["api_key"],
-    }).catch(() => undefined);
-  } else {
-    const auth = await resolveApiKeyForProviderCore({
-      provider: providerId,
-      cfg,
-    }).catch(() => undefined);
-    apiKey = auth?.mode === "api-key" ? auth.apiKey : undefined;
-  }
+  const auth = await resolveApiKeyForProviderCore({
+    provider: providerId,
+    cfg,
+  }).catch(() => undefined);
+  const apiKey = auth?.mode === "api-key" ? auth.apiKey : undefined;
   if (!apiKey) {
     return cfg;
   }

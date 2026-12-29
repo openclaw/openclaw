@@ -16,7 +16,9 @@ import {
   executeTtsProviderAttempts,
   sanitizeTtsErrorForLog,
   withOwnedTtsRequest,
+  type TtsFallbackApiKeyResolver,
 } from "./tts-synthesis-support.js";
+import { resolveVoiceModelRefs } from "./voice-models.js";
 
 export type TtsAudioPersistence = (params: {
   audioBuffer: Buffer;
@@ -29,8 +31,9 @@ export type TtsAudioPersistence = (params: {
 export async function textToSpeechCore(
   params: SpeechSynthesisParams,
   persistTtsAudio: TtsAudioPersistence,
+  resolveFallbackApiKey?: TtsFallbackApiKeyResolver,
 ): Promise<TtsResult> {
-  const synthesis = await synthesizeSpeech(params);
+  const synthesis = await synthesizeSpeechRequest(params, resolveFallbackApiKey);
   params.signal?.throwIfAborted();
   if (!synthesis.success || !synthesis.audioBuffer || !synthesis.fileExtension) {
     return {
@@ -135,9 +138,22 @@ type SpeechSynthesisParams = {
 };
 
 export async function synthesizeSpeech(params: SpeechSynthesisParams): Promise<TtsSynthesisResult> {
+  return synthesizeSpeechRequest(params);
+}
+
+async function synthesizeSpeechRequest(
+  params: SpeechSynthesisParams,
+  resolveFallbackApiKey?: TtsFallbackApiKeyResolver,
+): Promise<TtsSynthesisResult> {
   params.signal?.throwIfAborted();
   assertSpeechRuntimeAvailable();
-  return synthesizeSpeechInternal(params, params.text, normalizeSpeechText(params.text));
+  return synthesizeSpeechInternal(
+    params,
+    params.text,
+    normalizeSpeechText(params.text),
+    false,
+    resolveFallbackApiKey,
+  );
 }
 
 export async function synthesizeTalkSpeech(
@@ -160,6 +176,7 @@ async function synthesizeSpeechInternal(
   requestText: string,
   synthesisText: string,
   isTalk = false,
+  resolveFallbackApiKey?: TtsFallbackApiKeyResolver,
 ): Promise<TtsSynthesisResult> {
   return await withOwnedTtsRequest(
     {
@@ -167,6 +184,12 @@ async function synthesizeSpeechInternal(
       cfg: params.cfg,
       prefsPath: params.prefsPath,
       providerOverride: params.overrides?.provider,
+      additionalProviderIds:
+        resolveFallbackApiKey && !params.disableFallback
+          ? resolveVoiceModelRefs(params.cfg.agents?.defaults?.voiceModel).map(
+              (ref) => ref.provider,
+            )
+          : undefined,
       disableFallback: params.disableFallback,
       agentId: params.agentId,
       channelId: params.channel,
@@ -182,6 +205,7 @@ async function synthesizeSpeechInternal(
         executeTtsProviderAttempts({
           ...setup,
           isTalk,
+          resolveFallbackApiKey,
           synthesisText,
           providerOverrides: params.overrides?.providerOverrides,
           timeoutMs: params.timeoutMs,
