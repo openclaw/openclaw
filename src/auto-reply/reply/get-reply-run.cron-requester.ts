@@ -69,18 +69,6 @@ export function resolveReplyCronChannelRequester(
   });
 }
 
-export const createRepairCronAuthorityFactory =
-  (owner: Parameters<typeof createCronCreatorAuthorityCapability>[6]) => (runId: string) =>
-    createCronCreatorAuthorityCapability(
-      runId,
-      { kind: "unknown" },
-      undefined,
-      undefined,
-      undefined,
-      true,
-      owner,
-    );
-
 export function createReplyCronAuthorityFactory(
   context: object,
   params: Parameters<typeof resolveReplyCronChannelRequester>[1] & {

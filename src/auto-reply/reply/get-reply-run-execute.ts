@@ -62,7 +62,6 @@ import {
 import { prepareQueuedOriginDelivery } from "./get-reply-run-queue.js";
 import {
   bindQueuedPersonalCronEditor,
-  createRepairCronAuthorityFactory,
   createReplyCronAuthorityFactory,
   resolveReplyPersonalCronProfileId,
   logReplyCronOwnerWithoutAuthority,
@@ -463,14 +462,12 @@ export async function executePreparedReplyRun(
   const channelOwnerAuthority = getCommandOwnerAuthority(ctx);
   const { senderIsOwner } = command;
   const authorityRunId =
-    opts?.repairCronOwner ||
-    (freshChannelCronAuthorityTurn && (command.senderIsOwner || personalProfileId))
+    freshChannelCronAuthorityTurn && (command.senderIsOwner || personalProfileId)
       ? (opts?.runId ?? crypto.randomUUID())
       : undefined;
   const inheritedCronCreatorAuthorityCapability = opts?.cronCreatorAuthorityCapability;
-  const createChannelCronAuthority = opts?.repairCronOwner
-    ? createRepairCronAuthorityFactory(opts.repairCronOwner)
-    : !inheritedCronCreatorAuthorityCapability && freshChannelCronAuthorityTurn && messageProvider
+  const createChannelCronAuthority =
+    !inheritedCronCreatorAuthorityCapability && freshChannelCronAuthorityTurn && messageProvider
       ? createReplyCronAuthorityFactory(sessionCtx, {
           personalProfileId,
           creationSession: preparedSessionState.sessionEntry,

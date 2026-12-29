@@ -482,16 +482,15 @@ export async function executeFollowupTurn(params: {
       turn.operation.abortSignal.throwIfAborted();
       const run = turn.queued.run;
       const channelOwner =
-        run.inputProvenance?.sourceTool === "cron_failure_repair" ||
-        (run.senderIsOwner &&
-          isFreshChannelCronAuthorityTurn({
-            messageProvider: run.messageProvider,
-            senderId: run.senderId,
-            isRoomEvent: roomEvent,
-            inputProvenance: run.inputProvenance,
-            spawnedBy: run.spawnedBy,
-            suppressNextUserMessagePersistence: run.suppressNextUserMessagePersistence,
-          }))
+        run.senderIsOwner &&
+        isFreshChannelCronAuthorityTurn({
+          messageProvider: run.messageProvider,
+          senderId: run.senderId,
+          isRoomEvent: roomEvent,
+          inputProvenance: run.inputProvenance,
+          spawnedBy: run.spawnedBy,
+          suppressNextUserMessagePersistence: run.suppressNextUserMessagePersistence,
+        })
           ? turn.queued.createChannelCronAuthority?.(
               turn.runId,
               getCommandOwnerAuthority(run)?.isCurrent,

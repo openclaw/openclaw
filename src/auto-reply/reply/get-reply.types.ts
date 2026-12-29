@@ -93,7 +93,6 @@ type InternalReplySessionOptions = {
   /** Mode of the narrower session whose request this turn runs; see decideSessionExecutionGrant. */
   senderPermissionMode?: SessionEntry["permissionMode"];
   cronCreatorAuthorityCapability?: CronCreatorAuthorityCapability;
-  repairCronOwner?: Pick<CronCreatorAuthorityCapability, "personalProfileId" | "personalScopes">;
   dashboardReadAdmission?: DashboardMessageReadAdmission;
   expectedExistingSessionId?: string;
   recordedSessionActivity?: { sessionId: string; sessionKey: string; at: number };
