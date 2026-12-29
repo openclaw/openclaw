@@ -18,7 +18,6 @@ import {
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { openOpenClawAgentSqliteWorkerStoreV2 } from "openclaw/plugin-sdk/sqlite-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { getMemoryManagerLifecycle, markMemoryIndexingLive } from "./lifecycle.js";
 import { runMemoryStatus } from "./manager-cpu-worker-runtime.js";
 import { captureMemoryDatabaseWriteOptions } from "./manager-database-admission.js";
@@ -52,7 +51,6 @@ import type { MemorySyncOutcome } from "./manager-sync-outcome.js";
 import type { MemoryCoreRuntimeHost } from "./runtime-host.js";
 
 const log = createSubsystemLogger("memory");
-const MEMORY_WATCHER_READY_TIMEOUT_MS = 5_000;
 
 export class MemoryIndexManager extends MemorySearchOrchestration implements MemorySearchManager {
   private readonly managerRegistry: MemoryManagerRegistry<MemoryIndexManager>;
@@ -185,14 +183,8 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                   publishedDatabase,
                 });
                 managerRegistry.track(manager, key);
-                const watcherReady = await raceWithTimeout(
-                  manager.memoryWatcherReady,
-                  MEMORY_WATCHER_READY_TIMEOUT_MS,
-                  () => "timeout" as const,
-                  { ref: false },
-                );
-                if (watcherReady === "timeout") {
-                  manager.markMemoryWatcherStartupDelayed(MEMORY_WATCHER_READY_TIMEOUT_MS);
+                if (!publishedDatabase.facts.hasIndexedChunks) {
+                  await manager.memoryWatcherReady;
                 }
                 params.signal?.throwIfAborted();
                 if (params.inspectSources) {

@@ -99,6 +99,36 @@ describe("Memory watch configuration", () => {
   const snippets = async (active: MemoryIndexManager, text: string) =>
     (await active.search(text, { minScore: 0 })).map((result) => result.snippet);
 
+  it("searches the published index before a reopened watcher is ready", async () => {
+    const { active, cfg } = await openManager("Friday deployment at noon.");
+    await active.close();
+    manager = null;
+    observer.reset();
+    const started = createDeferred<void>();
+    const ready = createDeferred<void>();
+    const watch = observer.watch.getMockImplementation()!;
+    observer.watch.mockImplementationOnce((root, options) => {
+      const subscription = watch(root, options);
+      started.resolve();
+      return { ...subscription, ready: ready.promise };
+    });
+    const opening = MemoryIndexManager.get({
+      runInBackgroundContext: runInMemoryTestBackgroundContext,
+      cfg,
+      agentId: "main",
+    });
+    try {
+      await started.promise;
+      manager = await opening;
+      if (!manager) {
+        throw new Error("memory manager unavailable");
+      }
+      expect(await snippets(manager, "Friday")).toContain("Friday deployment at noon.");
+    } finally {
+      ready.resolve();
+    }
+  });
+
   it("does not invalidate a foreground index again when its baseline debounce arrives", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { cfg, active, idle } = await openManager("Baseline already indexed.");
