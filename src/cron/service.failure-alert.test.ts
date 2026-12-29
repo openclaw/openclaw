@@ -157,6 +157,19 @@ describe("CronService failure alerts", () => {
       ),
   );
 
+  it("keeps counting failures across an edit that resends enabled, until a real re-enable", () =>
+    withAlerts(async ({ cron, addJob, runJob }) => {
+      const job = await addJob("nightly sync", { failureAlert: { after: 2 } });
+      await runJob(job, 0, timeoutFailure);
+      await cron.update(job.id, { description: "Edited on the Automations page", enabled: true });
+      await runJob(job, 1);
+      expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(2);
+
+      await cron.update(job.id, { enabled: false });
+      await cron.update(job.id, { enabled: true });
+      expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(0);
+    }));
+
   it("follows the next channel after moving to a chat without a topic", () =>
     withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert, runCronFailureRepair }) => {
       const job = await addJob("weekly report", {

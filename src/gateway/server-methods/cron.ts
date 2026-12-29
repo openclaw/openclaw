@@ -736,6 +736,20 @@ export const cronHandlers: GatewayRequestHandlers = {
               (patch.enabled === true ||
                 sealed?.executionRevision !== operatorSourceExecutionRevision ||
                 accountOnly)));
+      if (
+        !captureSource &&
+        !othersJob &&
+        !changingOwner &&
+        !requiresStreamExec &&
+        !currentJob.requiresOperatorSource &&
+        editor !== undefined &&
+        sealed?.source.snapshot.profileId === editor &&
+        sealed.executionRevision === resolveCronOperatorExecutionRevision(currentJob) &&
+        !agentTurnRenamed &&
+        !scriptExecutionChanged()
+      ) {
+        keepExecutionSource = true;
+      }
       captureNativeStreamSource =
         requiresStreamExec && !currentJob.streamSandbox && !streamExecPolicy?.sandboxContext;
       if (captureSource && !sharedOffer && (!keepExecutionSource || captureNativeStreamSource)) {

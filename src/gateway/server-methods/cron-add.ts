@@ -8,6 +8,7 @@ import {
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
 import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   resolveCronJobEffectiveAgentId,
   tryResolveCronJobEffectiveAgentId,
@@ -24,6 +25,7 @@ import type { CronDeliveryPreview, CronJobCreate } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { monotonicDeadlineAfter } from "../../shared/monotonic-time.js";
 import {
   AutomationEditError,
   OperatorRefusalError,
@@ -60,8 +62,6 @@ import { withCronStreamExecApproval } from "./cron-stream-approval.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
-
-const CRON_ADD_NAMING_TIMEOUT_MS = 5_000;
 
 export const cronAddHandler: GatewayRequestHandler = async (request) => {
   const {
@@ -247,7 +247,9 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
   ) {
     const operatorAuthority = creatorAuthority;
     const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(), CRON_ADD_NAMING_TIMEOUT_MS);
+    const timeoutMs = resolveTimeoutMs("gateway.cron-add-naming", 5_000, cfg);
+    const deadline = monotonicDeadlineAfter(timeoutMs);
+    const timer = setTimeout(() => timeout.abort(), timeoutMs);
     const namingSignal = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
     try {
       const name = await racePromiseWithAbortSignal(async () => {
@@ -257,6 +259,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
           cfg,
           agentId: namingAgentId,
           message: namingSource,
+          deadline,
           abortSignal: namingSignal,
           operatorAuthority,
         });

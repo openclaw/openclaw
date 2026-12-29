@@ -514,6 +514,34 @@ it("edits the requester’s personal automations from any conversation without b
     enabled: false,
   });
   expect((await stored()).displayName).toBeUndefined();
+  const ownerPage = createOperatorClient({ profileId: alice, scopes: ["operator.write"] });
+  ownerPage.internal = { authenticatedOperator: true, authenticatedControlUi: true };
+  const ownerEdit = (id: string, patch: object) =>
+    dispatchGatewayRequestInProcess(
+      "cron.update",
+      { id, patch },
+      { client: ownerPage, context: fixture.context },
+    );
+  await ownerEdit(original.id, { schedule: { kind: "every", everyMs: 240_000 } });
+  const ownerRescheduled = await stored();
+  expect(ownerRescheduled.schedule).toMatchObject({ everyMs: 240_000 });
+  expect(ownerRescheduled.operatorSource).toEqual({
+    source: before.operatorSource?.source,
+    executionRevision: resolveCronOperatorExecutionRevision(ownerRescheduled),
+  });
+  const secondWatch = async () =>
+    expectDefined(
+      (await fixture.read()).find((job) => job.name === "Second watch"),
+      "Second watch",
+    );
+  const secondJob = await secondWatch();
+  expect(secondJob.operatorSource?.source.snapshot.profileId).toBe(alice);
+  await ownerEdit(secondJob.id, {
+    payload: { kind: "agentTurn", message: "Alice's new instructions" },
+  });
+  const rewritten = await secondWatch();
+  expect(rewritten.payload).toMatchObject({ message: "Alice's new instructions" });
+  expect(rewritten.operatorSource).toBeUndefined();
   await ensureMcpLoopbackServer();
   try {
     await turn(

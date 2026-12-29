@@ -2318,7 +2318,7 @@ describe("keep-warm eligibility", () => {
       promptCacheKeepWarmState.candidates.clear();
       promptCacheKeepWarmState.providerBackoffUntil.clear();
       promptCacheKeepWarmState.held.clear();
-      promptCacheKeepWarmState.early.clear();
+      promptCacheKeepWarmState.summaries.clear();
       const sessionKey =
         "historyLimit" in row
           ? `agent:main:telegram:group:${scope.sessionId}`
@@ -2370,14 +2370,25 @@ describe("keep-warm eligibility", () => {
         }
         const cancelEarly = vi.fn();
         if ("early" in row) {
-          promptCacheKeepWarmState.early.set(key, {
+          promptCacheKeepWarmState.summaries.set(key, {
             route: { provider: "openai", model: "gpt-5.6" },
             ...(row.early === "sent"
-              ? { sent: { throughEntryId: anchorEntryId, ended: Promise.resolve(), end: () => {} } }
+              ? {
+                  sent: {
+                    throughEntryId: anchorEntryId,
+                    tokensBefore: 0,
+                    ended: Promise.resolve(),
+                    end: () => {},
+                  },
+                }
               : {}),
             cancel: cancelEarly,
             cancelIfReplaced: () => {},
-            done: Promise.resolve(false),
+            signal: new AbortController().signal,
+            onAttempt: () => {},
+            onProgress: () => {},
+            end: () => {},
+            done: Promise.resolve(),
           });
         }
         if ("heldBefore" in row || "heldOther" in row) {
@@ -3051,7 +3062,7 @@ describe("keep-warm eligibility", () => {
         }
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.held.clear();
-        promptCacheKeepWarmState.early.clear();
+        promptCacheKeepWarmState.summaries.clear();
         promptCacheKeepWarmState.recoverAtMs = recoverAtMs;
         vi.restoreAllMocks();
       }
