@@ -327,13 +327,23 @@ describe("openrouter video generation provider", () => {
     expect(await limit(["first_frame", "last_frame"])).toBe(1);
   });
 
-  it("refuses tagged references when the catalog excludes image input", async () => {
+  it.each([
+    ["non-image input", { input_modalities: [{ type: "text" }] }],
+    [
+      "required audio",
+      { input_modalities: [{ type: "image" }], required_input_modalities: ["image", "audio"] },
+    ],
+    [
+      "required video",
+      { input_modalities: [{ type: "image" }], required_input_modalities: ["video"] },
+    ],
+  ])("refuses tagged references with %s", async (_name, metadata) => {
     const provider = buildOpenRouterVideoGenerationProvider();
     mockCatalog([
       {
         id: provider.defaultModel,
         supported_frame_images: [],
-        input_modalities: [{ type: "text" }],
+        ...metadata,
       },
     ]);
     mockDownload();
@@ -348,7 +358,14 @@ describe("openrouter video generation provider", () => {
 
   it("submits reference images without requiring frame support", async () => {
     const provider = buildOpenRouterVideoGenerationProvider();
-    mockCatalog([{ id: provider.defaultModel, supported_frame_images: [] }]);
+    mockCatalog([
+      {
+        id: provider.defaultModel,
+        supported_frame_images: [],
+        input_modalities: ["text", "image", "audio", "video"].map((type) => ({ type })),
+        required_input_modalities: ["text", "image"],
+      },
+    ]);
     mockDownload();
     const inputImages = Array.from({ length: 5 }, (_, index) => ({
       url: `https://example.test/reference-${index}.png`,

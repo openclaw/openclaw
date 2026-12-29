@@ -73,6 +73,7 @@ function buildOpenRouterVideoModelCapabilities(
     : [];
   const supportsImageInput =
     inputModalities.length > 0 ? inputModalities.includes("image") : undefined;
+  const requiredInputModalities = normalizeTrimmedStringList(model.required_input_modalities);
   const referencesOnly = inputImageRoles.every(
     (role) => normalizeOptionalString(role)?.toLowerCase() === "reference_image",
   );
@@ -116,7 +117,10 @@ function buildOpenRouterVideoModelCapabilities(
     },
     generate: modeCapabilities,
     imageToVideo: {
-      enabled: supportsImageInput !== false && (maxInputImages > 0 || inputImageRoles.length === 0),
+      enabled:
+        supportsImageInput !== false &&
+        requiredInputModalities.every((input) => input === "text" || input === "image") &&
+        (maxInputImages > 0 || inputImageRoles.length === 0),
       supportedImageRoles: [...frameImages, "reference_image"],
       ...modeCapabilities,
       ...(maxInputImages > 0 ? { maxInputImages } : {}),
