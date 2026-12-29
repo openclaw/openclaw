@@ -108,7 +108,9 @@ export async function reconcileUnknownQueuedDelivery(params: {
     return {
       status: "unresolved",
       error: message,
-      retryable: resolveDeliveryNotSentRetryability(error) !== false,
+      retryable:
+        resolveDeliveryNotSentRetryability(error) ??
+        !(error instanceof Error && error.message === "chat not found"),
     };
   }
 }

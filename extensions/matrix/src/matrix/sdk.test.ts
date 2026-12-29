@@ -563,6 +563,48 @@ describe("MatrixClient request hardening", () => {
     expect(matrixJsClient.getAccountData).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "preserves inner Matrix room refusal safety after SDK dispatch=%s",
+    async (dispatched) => {
+      const refusal = new MatrixError(
+        { errcode: "M_FORBIDDEN", error: "Provider wording changed" },
+        403,
+      );
+      const client = createSdkClient();
+      if (dispatched) {
+        matrixJsClient.sendMessage.mockRejectedValueOnce(refusal);
+      } else {
+        vi.spyOn(client, "prepareRoomForMessageSend").mockRejectedValueOnce(refusal);
+      }
+      const failure = await client.sendMessage(ROOM, secretText).catch((error: unknown) => error);
+      if (dispatched) {
+        expect(failure).toBe(refusal);
+      } else {
+        expect(failure).toMatchObject({
+          code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+          retryable: false,
+          cause: refusal,
+        });
+        expect(matrixJsClient.sendMessage).not.toHaveBeenCalled();
+        await client.sendMessage(ROOM, secretText);
+        expect(matrixJsClient.sendMessage).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
+  it("does not mark a pending Matrix transaction unsent after a room refusal", async () => {
+    const refusal = new MatrixError(
+      { errcode: "M_FORBIDDEN", error: "Provider wording changed" },
+      403,
+    );
+    pendingRoom(secretText, false);
+    const client = createSdkClient();
+    vi.spyOn(client, "prepareRoomForMessageSend").mockRejectedValueOnce(refusal);
+    await expect(client.sendMessage(ROOM, secretText, "oc_retry")).rejects.toBe(refusal);
+    expect(matrixJsClient.resendEvent).not.toHaveBeenCalled();
+    expect(matrixJsClient.sendMessage).not.toHaveBeenCalled();
+  });
+
   it("uses a conservative token-and-device-scoped transaction identity", async () => {
     const first = new MatrixClient(HOMESERVER, "token-a", { userId: USER, deviceId: DEVICE });
     const second = new MatrixClient(HOMESERVER, "token-b", { userId: USER, deviceId: DEVICE });

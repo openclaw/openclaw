@@ -197,7 +197,7 @@ async function resolveChatId(
     );
   }
   try {
-    const chat = await getChat.call(params.api, lookupTarget);
+    const chat = await getChat.call(params.api, lookupTarget).catch(rethrowTelegramSendError);
     const resolved = normalizeTelegramChatId(String(chat?.id ?? ""));
     if (!resolved) {
       throw new Error(`resolved chat id is not numeric (${String(chat?.id ?? "")})`);

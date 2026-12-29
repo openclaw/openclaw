@@ -719,6 +719,29 @@ describe("Telegram send recovery conformance over HTTP", () => {
     },
   );
 
+  it.each([400, 503])(
+    "classifies username lookup refusal %s before Telegram sends",
+    async (status) => {
+      rejections.push({ error_code: status, description: "Bad Request: chat not found" });
+      const failure = await sendMessageTelegram(
+        "@missing_destination",
+        "first",
+        requestOptions(),
+      ).catch((error: unknown) => error);
+      if (status === 400) {
+        expect(failure).toMatchObject({
+          cause: { code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED", retryable: false },
+        });
+      } else {
+        expect(failure).not.toHaveProperty(
+          "cause.code",
+          "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+        );
+      }
+      expectMethods("getChat");
+    },
+  );
+
   it("retires an exact missing-chat refusal before a later send to the same destination", async () => {
     rejections.push({ error_code: 400, description: "Bad Request: chat not found" });
     const failure = await sendThrough("public", "first").catch((error: unknown) => error);

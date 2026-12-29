@@ -1023,7 +1023,14 @@ describe("delivery-queue recovery", () => {
       }),
       undefined,
     ],
-    ["misleading prose", new Error("chat not found"), 1],
+    ["legacy exact refusal", new Error("chat not found"), undefined],
+    ["misleading prose", new Error("lookup timed out: chat not found"), 1],
+    ["unstructured string", "chat not found", 1],
+    [
+      "typed retryable",
+      new PlatformMessageNotDispatchedError("chat not found", { cause: undefined }),
+      1,
+    ],
     ["transient", new Error("provider lookup timed out"), 1],
   ] as const)(
     "classifies a thrown %s unknown-send reconciliation with the delivery error policy",
