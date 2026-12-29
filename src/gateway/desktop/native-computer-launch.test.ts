@@ -141,6 +141,23 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
     );
   });
 
+  it("checks Xorg with the background user's default authority, not the setup terminal's", async () => {
+    const { replies, query } = fixture();
+    delete replies.XAUTHORITY;
+    const { env } = await prepareNativeComputerLaunch({
+      ...launch,
+      env: { XDG_SESSION_ID: "c1", DISPLAY: ":3", XAUTHORITY: "/terminal", HOME: "/home/test" },
+    });
+    expect(env.XAUTHORITY).toBeUndefined();
+    expect(query).toHaveBeenCalledWith(
+      "/usr/bin/xdpyinfo",
+      ["-queryExtensions"],
+      expect.objectContaining({
+        baseEnv: { DISPLAY: ":3", HOME: "/home/test", XAUTHORITY: undefined },
+      }),
+    );
+  });
+
   it("uses the current Xorg login and retries after missing input support", async () => {
     const { replies } = fixture();
     replies["-queryExtensions"] = "RANDR";

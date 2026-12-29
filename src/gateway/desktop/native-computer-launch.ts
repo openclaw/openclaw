@@ -169,9 +169,7 @@ async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
       );
     }
     desktop.DISPLAY = display;
-    const authority =
-      (await managerValue("XAUTHORITY")) ||
-      (env.XDG_SESSION_ID === id && env.DISPLAY === display ? env.XAUTHORITY : undefined);
+    const authority = await managerValue("XAUTHORITY");
     if (authority?.startsWith("/") && !authority.includes("\n")) {
       desktop.XAUTHORITY = authority;
     }
@@ -186,7 +184,7 @@ async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
       signal?.throwIfAborted();
       if (!info || !/^\s*XTEST\b/mu.test(info.stdout)) {
         unavailable(
-          "The Gateway user cannot open this X11 display with XTEST. Sign in to a local Xorg desktop with input enabled and retry.",
+          "The Gateway user cannot open this X11 display with XTEST. Check that the signed-in Xorg session makes XAUTHORITY available to the systemd user manager or uses ~/.Xauthority, enable XTEST and retry.",
         );
       }
     }
