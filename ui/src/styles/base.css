@@ -1168,7 +1168,7 @@ textarea,
     animation: text-shimmer var(--text-shimmer-duration) ease-in-out infinite;
   }
 
-  .shimmer-light__text[data-text]::before {
+  .shimmer-light [data-text]::before {
     content: attr(data-text);
   }
 }

@@ -26,32 +26,42 @@ function typingSentence(names: readonly string[]) {
   if (names.length > 3) {
     items.push(t("chat.sessionSuggestions.typingOthers", { count: String(names.length - 2) }));
   }
-  let nameIndex = 0;
-  const nameParts = listFormatter.formatToParts(items).map((part) =>
-    part.type === "element" && nameIndex++ < visibleNames.length ? (
-      <bdi class="agent-chat__typing-name" title={part.value}>
-        {part.value}
-      </bdi>
-    ) : (
-      part.value
-    ),
-  );
+  const listParts = listFormatter.formatToParts(items);
   const key =
     names.length === 1 ? "chat.sessionSuggestions.typing" : "chat.sessionSuggestions.typingMany";
   const marker = "\u0001";
   const template = t(key, { name: marker, names: marker });
-  return {
-    text: t(key, { name: listFormatter.format(items), names: listFormatter.format(items) }),
-    content: template.split(marker).map((part, index) =>
+  const sentence = (light: boolean) => {
+    const text = (value: string) => (light ? <span data-text={value} /> : value);
+    let nameIndex = 0;
+    const nameParts = listParts.map((part) =>
+      part.type === "element" && nameIndex++ < visibleNames.length ? (
+        <bdi
+          class="agent-chat__typing-name"
+          title={light ? undefined : part.value}
+          data-text={light ? part.value : undefined}
+        >
+          {light ? undefined : part.value}
+        </bdi>
+      ) : (
+        text(part.value)
+      ),
+    );
+    return template.split(marker).map((part, index) =>
       index ? (
         <>
           {nameParts}
-          {part}
+          {text(part)}
         </>
       ) : (
-        part
+        text(part)
       ),
-    ),
+    );
+  };
+  return {
+    text: t(key, { name: listFormatter.format(items), names: listFormatter.format(items) }),
+    content: sentence(false),
+    light: sentence(true),
   };
 }
 
@@ -159,6 +169,7 @@ export function ChatTypingIndicator(props: {
       ? {
           text: t("chat.sessionSuggestions.typingSeveral"),
           content: t("chat.sessionSuggestions.typingSeveral"),
+          light: <span data-text={t("chat.sessionSuggestions.typingSeveral")} />,
         }
       : peers().length
         ? typingSentence(peers().map((actor) => actor.label))
@@ -225,7 +236,7 @@ export function ChatTypingIndicator(props: {
                 <span class="agent-chat__typing-summary">
                   <span class="agent-chat__typing-text text-shimmer" data-typing="">
                     {groupLabel()?.content}
-                    <ShimmerLight active>{groupLabel()?.content}</ShimmerLight>
+                    <ShimmerLight active>{groupLabel()?.light}</ShimmerLight>
                   </span>
                 </span>
               </div>
