@@ -291,3 +291,52 @@ it.each([
   const find = conversationCheckpoints(new Map([[1, note(1, row)]]), receipts);
   expect(() => find(key)).toThrow("is ambiguous");
 });
+
+it("keeps the previous complete cursor when a partial run rolls over", () => {
+  const base = `${key}\t${iso}\t${through + 5}\t${original}`;
+  const notes = new Map([[1, note(1, base + "\n" + "x".repeat(10_000 - base.length - 1))]]);
+  const nextThrough = through + 60_000;
+  const before = through + 30_000;
+  const planned = conversationCheckpoints(notes, receipts)(key);
+  const partial = planned.write(nextThrough, undefined, nextReceipt, undefined, undefined, {
+    partialBefore: before,
+    resumeAfter: through,
+  });
+  expect(partial.title).toBe(title + " · Part 2");
+  notes.set(2, note(2, partial.body));
+  const resumed = conversationCheckpoints(notes, receipts)(key);
+  expect(resumed.cursor).toMatchObject({
+    through: nextThrough,
+    partialBefore: before,
+    resumeAfter: through,
+  });
+  const complete = resumed.write(nextThrough, nextThrough + 5, different);
+  notes.set(2, note(2, complete.body));
+  expect(complete.body).not.toContain("partial:");
+  expect(conversationCheckpoints(notes, receipts)(key).cursor?.through).toBe(nextThrough);
+  expect(notes.get(1)?.body.startsWith(base)).toBe(true);
+});
+
+it("retains scoped window identity when it publishes a refresh alongside a legacy row", () => {
+  const since = through - 60_000;
+  const decorated = `${key}:\t${iso}\t${through + 30}\t${original}\tsince:${since} truncated=2`;
+  const scoped = {
+    ...receipts,
+    windowId: (name: string, boundary: number, start?: number) =>
+      name === key && boundary === through && start === since ? original : different,
+  };
+  const notes = new Map([[1, note(1, decorated)]]);
+  const check = () => conversationCheckpoints(notes, scoped)(key);
+  const refreshed = check().write(through, through + 5, original, verified, 2, {
+    coveredFrom: since,
+  });
+  expect(refreshed.body).toContain(decorated + "\n");
+  notes.set(1, note(1, refreshed.body));
+  expect(check().cursor).toEqual({
+    through,
+    requestId: original,
+    coveredFrom: since,
+    listedAt: through + 5,
+    truncatedCount: 2,
+  });
+});

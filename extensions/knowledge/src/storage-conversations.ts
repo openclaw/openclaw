@@ -66,6 +66,8 @@ function publishedWindow(
   agentId: string,
   sessionKey: string,
   through: number,
+  partialBefore?: number,
+  coveredFrom?: number,
 ) {
   if (row?.state !== "published") {
     return false;
@@ -74,18 +76,31 @@ function publishedWindow(
   return (
     plan.agentId === agentId &&
     plan.conversationWindow?.sessionKey === sessionKey &&
-    plan.conversationWindow.through === through
+    plan.conversationWindow.through === through &&
+    plan.conversationWindow.partialBefore === partialBefore &&
+    plan.conversationWindow.coveredFrom === coveredFrom
   );
 }
 
 export class StorageConversations extends StorageIngestion {
-  private windowId(agentId: string, sessionKey: string, through: number) {
+  private windowId(
+    agentId: string,
+    sessionKey: string,
+    through: number,
+    partialBefore?: number,
+    coveredFrom?: number,
+  ) {
     const source = canonical([
       "finishConversation",
       this.config.vaultId,
       agentId,
       sessionKey,
       through,
+      ...(partialBefore !== undefined
+        ? ["partial", partialBefore]
+        : coveredFrom !== undefined
+          ? ["since", coveredFrom]
+          : []),
     ]);
     const hex = digest(source);
     return [
@@ -103,7 +118,8 @@ export class StorageConversations extends StorageIngestion {
     access: VaultAccess,
   ) {
     return conversationCheckpoints(checkpointParts(data, withdrawn), {
-      windowId: (key, through) => this.windowId(access.agentId, key, through),
+      windowId: (key, through, coveredFrom) =>
+        this.windowId(access.agentId, key, through, undefined, coveredFrom),
       confirmsRefresh: (refreshId, requestId, listedAt) => {
         if (!Check(requestIdSchema, refreshId)) {
           return false;
@@ -117,12 +133,21 @@ export class StorageConversations extends StorageIngestion {
   }
 
   async planConversations(
-    input: ConversationPlanInput | import("typebox").Static<typeof ConversationInventory>,
+    input:
+      | (ConversationPlanInput & { requiredAfter?: number })
+      | import("typebox").Static<typeof ConversationInventory>,
     access: VaultAccess,
   ) {
     const scheduled = "batchLimit" in input;
+    const requiredAfter =
+      typeof input.requiredAfter === "number" && Number.isSafeInteger(input.requiredAfter)
+        ? input.requiredAfter
+        : undefined;
+    const planPayload = scheduled ? input : { sources: input.sources };
     if (
-      !(scheduled ? Check(ConversationInventory, input) : Check(ConversationPlanInput, input)) ||
+      !(scheduled
+        ? Check(ConversationInventory, planPayload)
+        : Check(ConversationPlanInput, planPayload)) ||
       access.scope.visibility !== "private"
     ) {
       throw new Error("Expected scoped conversation candidates and a private checkpoint.");
@@ -146,9 +171,14 @@ export class StorageConversations extends StorageIngestion {
         ) {
           throw new Error("A selected source belongs to another agent.");
         }
-        const { cursor } = resolve(sessionKey);
+        const { cursor, coveredRequestId } = resolve(sessionKey);
+        const scopeCovered =
+          cursor?.coveredFrom === undefined ||
+          (requiredAfter !== undefined && requiredAfter >= cursor.coveredFrom);
         if (
           cursor &&
+          cursor.partialBefore === undefined &&
+          scopeCovered &&
           (cursor.listedAt === undefined
             ? cursor.through >= updatedAt
             : cursor.listedAt === updatedAt)
@@ -157,7 +187,7 @@ export class StorageConversations extends StorageIngestion {
             sessionKey,
             updatedAt,
             through: cursor.through,
-            ...(cursor.requestId ? { requestId: cursor.requestId } : {}),
+            ...(coveredRequestId ? { requestId: coveredRequestId } : {}),
           });
         } else {
           if (scheduled) {
@@ -169,8 +199,10 @@ export class StorageConversations extends StorageIngestion {
           }
           pending.push(sessionKey);
           if (cursor) {
-            const { requestId, through } = cursor;
+            const { requestId, through, partialBefore, resumeAfter, coveredFrom } = cursor;
             const recoverBoundary =
+              partialBefore === undefined &&
+              scopeCovered &&
               requestId &&
               this.store.withDatabase((db) =>
                 publishedWindow(
@@ -178,12 +210,17 @@ export class StorageConversations extends StorageIngestion {
                   access.agentId,
                   sessionKey,
                   through,
+                  undefined,
+                  coveredFrom,
                 ),
               );
             previousCursors.push({
               sessionKey,
               through,
               ...(recoverBoundary ? { recoverBoundary: true } : {}),
+              ...(partialBefore !== undefined ? { partialBefore } : {}),
+              ...(resumeAfter !== undefined ? { resumeAfter } : {}),
+              ...(coveredFrom !== undefined ? { coveredFrom } : {}),
             });
           }
         }
@@ -200,12 +237,26 @@ export class StorageConversations extends StorageIngestion {
     listedAt?: number,
     recoverOnly = false,
     truncatedCount?: number,
+    partialBefore?: number,
+    coveredFrom?: number,
   ): Promise<Receipt & { alreadyPublished?: true; checkpointReceipt?: Receipt }> {
+    const isPartial = input.partial === true;
     if (
       !Check(FinishConversationInput, input) ||
       access.scope.visibility !== "private" ||
       (input.sessionKey.startsWith("agent:") &&
         !input.sessionKey.startsWith(`agent:${access.agentId}:`)) ||
+      (isPartial &&
+        (partialBefore === undefined ||
+          !Number.isSafeInteger(partialBefore) ||
+          partialBefore < 0 ||
+          partialBefore > input.through)) ||
+      (!isPartial && partialBefore !== undefined) ||
+      (coveredFrom !== undefined &&
+        (isPartial ||
+          !Number.isSafeInteger(coveredFrom) ||
+          coveredFrom < 0 ||
+          coveredFrom > input.through)) ||
       input.lessons.some(
         (lesson) =>
           !lesson.text.trim() ||
@@ -218,12 +269,38 @@ export class StorageConversations extends StorageIngestion {
       );
     }
     const scope = scopeKey(access.scope);
-    const requestId = this.windowId(access.agentId, input.sessionKey, input.through);
-    const intent = digest(canonical({ operation: "finishConversation", input }));
+    const requestId = this.windowId(
+      access.agentId,
+      input.sessionKey,
+      input.through,
+      partialBefore,
+      coveredFrom,
+    );
+    const normalizedInput =
+      input.partial === false
+        ? { sessionKey: input.sessionKey, through: input.through, lessons: input.lessons }
+        : input;
+    const intent = digest(
+      canonical({
+        operation: "finishConversation",
+        input: normalizedInput,
+        ...(partialBefore !== undefined ? { partialBefore } : {}),
+        ...(coveredFrom !== undefined ? { coveredFrom } : {}),
+      }),
+    );
     await this.initialize(access);
     const prior = this.store.withDatabase((db) => this.row(db, scope, requestId));
     let published: (Receipt & { alreadyPublished: true }) | undefined;
-    if (publishedWindow(prior, access.agentId, input.sessionKey, input.through)) {
+    if (
+      publishedWindow(
+        prior,
+        access.agentId,
+        input.sessionKey,
+        input.through,
+        partialBefore,
+        coveredFrom,
+      )
+    ) {
       const original = this.mutation(access, requestId).receipt;
       if (original?.state === "published") {
         published = { ...original, alreadyPublished: true };
@@ -233,6 +310,7 @@ export class StorageConversations extends StorageIngestion {
       published &&
       (recoverOnly ||
         listedAt === undefined ||
+        isPartial ||
         (input.lessons.length > 0 && prior?.intent === intent))
     ) {
       return published;
@@ -285,31 +363,63 @@ export class StorageConversations extends StorageIngestion {
       throw new Error("The ontology is unavailable; nothing was learned.");
     }
     const { cursor, write } = resolve(input.sessionKey);
+    const partialWidensCompleted =
+      cursor?.coveredFrom !== undefined &&
+      partialBefore !== undefined &&
+      partialBefore < cursor.coveredFrom;
+    const widensCoverage =
+      cursor?.coveredFrom !== undefined &&
+      (partialBefore !== undefined
+        ? partialWidensCompleted
+        : coveredFrom === undefined || coveredFrom < cursor.coveredFrom);
     if (
       published &&
       cursor &&
+      cursor.partialBefore === undefined &&
+      !widensCoverage &&
       (cursor.through > input.through ||
         (cursor.through === input.through &&
           (cursor.requestId !== requestId || cursor.listedAt === listedAt)))
     ) {
       return published;
     }
-    if (!published && cursor?.through === input.through) {
-      throw new Error("No published receipt is available for this covered window.");
+    if (cursor && cursor.partialBefore !== undefined) {
+      if (cursor.through > input.through) {
+        throw new Error("The checkpoint already covers a newer source window.");
+      }
+      if (partialBefore !== undefined && partialBefore >= cursor.partialBefore) {
+        throw new Error("The checkpoint already covers this partial source window.");
+      }
+    } else {
+      if (!published && !widensCoverage && cursor?.through === input.through) {
+        throw new Error("No published receipt is available for this covered window.");
+      }
+      if (cursor && cursor.through > input.through) {
+        throw new Error("The checkpoint already covers a newer source window.");
+      }
     }
-    if (cursor && cursor.through > input.through) {
-      throw new Error("The checkpoint already covers a newer source window.");
-    }
-    const refreshId = published && listedAt !== undefined ? randomUUID() : undefined;
     const effectiveTruncatedCount =
       truncatedCount ?? (cursor?.through === input.through ? cursor.truncatedCount : undefined);
+    const resumeAfter =
+      partialBefore === undefined
+        ? undefined
+        : partialWidensCompleted
+          ? undefined
+          : cursor?.partialBefore !== undefined
+            ? cursor.resumeAfter
+            : cursor?.through;
+    const refreshId = published && listedAt !== undefined ? randomUUID() : undefined;
     const items: BatchInput["items"] = [
       {
         key: "checkpoint",
         kind: "page",
         input: {
           type: "note",
-          ...write(input.through, listedAt, requestId, refreshId, effectiveTruncatedCount),
+          ...write(input.through, listedAt, requestId, refreshId, effectiveTruncatedCount, {
+            partialBefore,
+            resumeAfter,
+            coveredFrom,
+          }),
         },
       },
     ];
@@ -370,7 +480,15 @@ export class StorageConversations extends StorageIngestion {
       },
       access,
       "agent",
-      { intent, conversationWindow: { sessionKey: input.sessionKey, through: input.through } },
+      {
+        intent,
+        conversationWindow: {
+          sessionKey: input.sessionKey,
+          through: input.through,
+          ...(partialBefore !== undefined ? { partialBefore } : {}),
+          ...(coveredFrom !== undefined ? { coveredFrom } : {}),
+        },
+      },
     );
   }
 }

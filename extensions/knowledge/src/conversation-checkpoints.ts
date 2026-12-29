@@ -12,11 +12,16 @@ type Cursor = {
   listedAt?: number;
   requestId?: string;
   truncatedCount?: number;
+  coveredFrom?: number;
+  partialBefore?: number;
+  resumeAfter?: number;
 };
 type Entry = Cursor & { refreshId?: string };
+type Partial = Cursor & { partialBefore: number };
+type Window = Pick<Cursor, "partialBefore" | "resumeAfter" | "coveredFrom">;
 type Location = { page: Page; rows: number[]; keepsBoundary?: boolean };
 type Receipts = {
-  windowId: (key: string, through: number) => string;
+  windowId: (key: string, through: number, coveredFrom?: number) => string;
   confirmsRefresh: (refreshId: string, requestId: string, listedAt: number) => boolean;
 };
 
@@ -57,6 +62,45 @@ function legacyKeys(line: string) {
     .flatMap((token) => (/[:.]$/u.test(token) ? [token, token.slice(0, -1)] : [token]));
 }
 
+function integer(value: string | undefined) {
+  const number = Number(value);
+  return value && /^\d+$/u.test(value) && Number.isSafeInteger(number) ? number : undefined;
+}
+
+function partialCursor(line: string) {
+  const [field, stamp, before, receipt, resume] = line.split("\t");
+  if (!field?.startsWith("partial:") || !stamp || stamp.match(timestamp)?.[0] !== stamp) {
+    return undefined;
+  }
+  const through = times(stamp)[0];
+  const partialBefore = integer(before);
+  if (
+    !Number.isFinite(through) ||
+    through === undefined ||
+    partialBefore === undefined ||
+    partialBefore > through
+  ) {
+    return undefined;
+  }
+  return {
+    key: field.slice("partial:".length),
+    cursor: {
+      through,
+      partialBefore,
+      requestId: Check(requestIdSchema, receipt) ? receipt : undefined,
+      resumeAfter: integer(/^resume:(\d+)$/u.exec(resume ?? "")?.[1]),
+    },
+  };
+}
+
+function isNewerPartial(candidate: Partial, current: Partial | undefined) {
+  return (
+    !current ||
+    candidate.through > current.through ||
+    (candidate.through === current.through && candidate.partialBefore < current.partialBefore)
+  );
+}
+
 function tabCursor(line: string, receipts: Receipts) {
   const [key, stamp, activity, receipt, extra, next, ...remarks] = line.split("\t");
   if (!key || !stamp || stamp.match(timestamp)?.[0] !== stamp) {
@@ -65,15 +109,21 @@ function tabCursor(line: string, receipts: Receipts) {
   const time = times(stamp)[0];
   const through = time !== undefined && Number.isFinite(time) ? time : undefined;
   const requestId = Check(requestIdSchema, receipt) ? receipt : undefined;
-  const truncation = /^truncated=(\d+)$/u.exec(extra ?? "");
-  const count = Number(truncation?.[1]);
-  const truncatedCount = Number.isSafeInteger(count) && count > 0 ? count : undefined;
-  const refresh = truncation ? next : extra;
+  const meta = (extra ?? "").split(/\s+/u).filter(Boolean);
+  const scope = meta.find((token) => /^since:\d+$/u.test(token));
+  const truncation = meta.find((token) => /^truncated=\d+$/u.test(token));
+  const coveredFrom = integer(scope?.slice("since:".length));
+  const count = integer(truncation?.slice("truncated=".length));
+  const truncatedCount = count && count > 0 ? count : undefined;
+  const hasMetadata = scope !== undefined || truncation !== undefined;
+  const refresh = hasMetadata ? next : extra;
   const refreshId = Check(requestIdSchema, refresh) ? refresh : undefined;
   const first = tokens(key).filter((name) => name.startsWith("agent:"));
   const bare = tokens(key)[0] === key;
   const hasReceipt = (name: string) =>
-    through !== undefined && requestId && receipts.windowId(name, through) === requestId;
+    through !== undefined &&
+    requestId &&
+    receipts.windowId(name, through, coveredFrom) === requestId;
   const whole = !/\s/u.test(key) && hasReceipt(key);
   const provenAliases = whole
     ? []
@@ -105,7 +155,11 @@ function tabCursor(line: string, receipts: Receipts) {
     (!activity || listedAt !== undefined) &&
     (!receipt || requestId !== undefined) &&
     (!refresh || refreshId !== undefined) &&
-    (truncation ? truncatedCount !== undefined : !next) &&
+    (hasMetadata
+      ? (!scope || coveredFrom !== undefined) &&
+        (!truncation || truncatedCount !== undefined) &&
+        meta.length === Number(Boolean(scope)) + Number(Boolean(truncation))
+      : !next) &&
     !remarks.some(Boolean);
   return {
     names: owned !== undefined ? [owned] : structured ? [key] : names.flatMap(legacyKeys),
@@ -120,7 +174,14 @@ function tabCursor(line: string, receipts: Receipts) {
     entry:
       through === undefined
         ? undefined
-        : { through, listedAt, requestId, refreshId, truncatedCount },
+        : {
+            through,
+            listedAt,
+            requestId,
+            refreshId,
+            truncatedCount,
+            ...(coveredFrom !== undefined ? { coveredFrom } : {}),
+          },
   };
 }
 
@@ -161,10 +222,20 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
   const entries: Entry[] = [];
   const legacyTabs: Entry[] = [];
   const rows: number[] = [];
+  const partialRows: number[] = [];
+  let partial: Partial | undefined;
   let uncertain = false;
   let skippedAt = -Infinity;
   for (const index of positions) {
     const line = lines[index]!;
+    const parsedPartial = partialCursor(line);
+    if (parsedPartial?.key === key) {
+      if (isNewerPartial(parsedPartial.cursor, partial)) {
+        partial = parsedPartial.cursor;
+      }
+      partialRows.push(index);
+      continue;
+    }
     const tab = tabCursor(line, receipts);
     if (tab?.competing) {
       throw ambiguous(key);
@@ -231,7 +302,9 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
   let candidates = legacyTabs;
   if (legacyTabs.some((entry) => entry.through !== firstLegacy)) {
     const verified = [...entries, ...legacyTabs].filter(
-      (entry) => entry.requestId && entry.requestId === receipts.windowId(key, entry.through),
+      (entry) =>
+        entry.requestId &&
+        entry.requestId === receipts.windowId(key, entry.through, entry.coveredFrom),
     );
     const verifiedThrough = verified[0]?.through;
     if (
@@ -247,14 +320,28 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
     exactThrough ?? -Infinity,
   );
   const through = newest === -Infinity ? undefined : newest;
-  if (uncertain && through === undefined) {
+  if (uncertain && through === undefined && !partial) {
     throw ambiguous(key);
   }
   const current = [...entries, ...candidates].filter((entry) => entry.through === through);
-  const ordinary = current.filter((entry) => !entry.refreshId);
+  const widest = current.reduce(
+    (min, entry) => Math.min(min, entry.coveredFrom ?? -Infinity),
+    Infinity,
+  );
+  const eligible = current.filter((entry) => (entry.coveredFrom ?? -Infinity) === widest);
+  const ordinary = eligible.filter((entry) => !entry.refreshId);
   const fallback = ordinary.findLast((entry) => entry.requestId) ?? ordinary[0];
   const keepsBoundary = legacyTabs.some((entry) => entry.through === through);
-  return { through, entries: current, rows, skippedAt, fallback, keepsBoundary };
+  return {
+    through,
+    entries: eligible,
+    rows,
+    skippedAt,
+    fallback,
+    keepsBoundary,
+    partial,
+    partialRows,
+  };
 }
 
 function resolveCursor(
@@ -267,8 +354,10 @@ function resolveCursor(
   if (through === undefined) {
     return undefined;
   }
+  const coveredFrom = entries[0]?.coveredFrom;
+  const scope = coveredFrom === undefined ? {} : { coveredFrom };
   const expected = entries.some((entry) => entry.requestId)
-    ? receipts.windowId(key, through)
+    ? receipts.windowId(key, through, coveredFrom)
     : undefined;
   const requestId = entries.find((entry) => entry.requestId === expected)?.requestId;
   if (requestId) {
@@ -282,6 +371,7 @@ function resolveCursor(
     if (verified) {
       return {
         through,
+        ...scope,
         requestId,
         listedAt: verified.listedAt,
         truncatedCount: verified.truncatedCount ?? fallback?.truncatedCount,
@@ -290,6 +380,7 @@ function resolveCursor(
   }
   return {
     through,
+    ...scope,
     requestId,
     listedAt: fallback?.listedAt,
     truncatedCount: fallback?.truncatedCount,
@@ -329,8 +420,9 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     last ??= page;
     nextPart = Math.max(nextPart, part + 1);
     for (const [n, line] of page.lines.entries()) {
-      const tab = tabCursor(line, receipts);
-      const keys = new Set(tab ? tab.names : legacyKeys(line));
+      const partial = partialCursor(line);
+      const tab = partial ? undefined : tabCursor(line, receipts);
+      const keys = new Set(partial ? [partial.key] : tab ? tab.names : legacyKeys(line));
       for (const key of keys) {
         const pages = index.get(key) ?? new Map<Page, number[]>();
         const positions = pages.get(page) ?? [];
@@ -345,10 +437,21 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     let tail: Location | undefined = last && { page: last, rows: [] };
     let skippedAt = -Infinity;
     let fallback: Entry | undefined;
+    let partial: Partial | undefined;
+    const partialLocations = new Map<Page, Location>();
+    let partialTarget: Location | undefined;
     const entries: Entry[] = [];
     for (const [page, positions] of index.get(key) ?? []) {
       const parsed = readPage(page, key, positions, receipts);
       skippedAt = Math.max(skippedAt, parsed.skippedAt);
+      if (parsed.partial) {
+        const at = { page, rows: parsed.partialRows };
+        partialLocations.set(page, at);
+        if (isNewerPartial(parsed.partial, partial)) {
+          partial = parsed.partial;
+          partialTarget = at;
+        }
+      }
       if (parsed.through === undefined) {
         continue;
       }
@@ -365,43 +468,104 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
         fallback = undefined;
         entries.length = 0;
       }
+      const scope = parsed.entries[0]?.coveredFrom ?? -Infinity;
+      const best = entries.length ? (entries[0]?.coveredFrom ?? -Infinity) : Infinity;
+      if (scope > best) {
+        continue;
+      }
+      if (scope < best) {
+        target = location;
+        fallback = undefined;
+        entries.length = 0;
+      }
       fallback ??= parsed.fallback;
       entries.push(...parsed.entries);
     }
-    const cursor = resolveCursor(key, entries, fallback, receipts);
-    if (skippedAt > (cursor?.through ?? -Infinity)) {
+    const complete = resolveCursor(key, entries, fallback, receipts);
+    if (skippedAt > (complete?.through ?? -Infinity)) {
       throw ambiguous(key);
     }
+    const partialWidens =
+      partial !== undefined &&
+      complete?.coveredFrom !== undefined &&
+      partial.partialBefore < complete.coveredFrom;
+    const activePartial =
+      partial && (!complete || partial.through > complete.through || partialWidens)
+        ? partial
+        : undefined;
+    const cursor: Cursor | undefined = activePartial
+      ? {
+          ...activePartial,
+          ...(activePartial.resumeAfter === undefined && complete && !partialWidens
+            ? { resumeAfter: complete.through }
+            : {}),
+          ...(complete?.coveredFrom !== undefined ? { coveredFrom: complete.coveredFrom } : {}),
+          ...(complete?.through === activePartial.through && complete.truncatedCount !== undefined
+            ? { truncatedCount: complete.truncatedCount }
+            : {}),
+        }
+      : complete;
+    const completedTarget = (location: Location) => ({
+      ...location,
+      rows: [...location.rows, ...(partialLocations.get(location.page)?.rows ?? [])].toSorted(
+        (a, b) => a - b,
+      ),
+    });
     return {
       cursor,
+      coveredRequestId: complete?.requestId ?? fallback?.requestId,
       write(
         through: number,
         listedAt: number | undefined,
         requestId: string,
         refreshId?: string,
         truncatedCount?: number,
+        { partialBefore, resumeAfter, coveredFrom }: Window = {},
       ) {
-        const row = [
-          key,
-          new Date(through).toISOString(),
-          listedAt ?? "",
-          requestId,
+        const when = new Date(through).toISOString();
+        const meta = [
+          ...(coveredFrom === undefined ? [] : [`since:${coveredFrom}`]),
           ...(truncatedCount && Number.isSafeInteger(truncatedCount) && truncatedCount > 0
             ? [`truncated=${truncatedCount}`]
             : []),
-        ].join("\t");
+        ];
+        const writingPartial = partialBefore !== undefined;
+        const row = writingPartial
+          ? [
+              `partial:${key}`,
+              when,
+              partialBefore,
+              requestId,
+              ...(resumeAfter === undefined ? [] : [`resume:${resumeAfter}`]),
+            ].join("\t")
+          : [key, when, listedAt ?? "", requestId, ...(meta.length ? [meta.join(" ")] : [])].join(
+              "\t",
+            );
         const observation = refreshId ? row + "\t" + refreshId : row;
-        if (target) {
+        const appendHere: Location | undefined = target && { page: target.page, rows: [] };
+        const active = writingPartial
+          ? ((activePartial ? partialTarget : undefined) ?? appendHere)
+          : activePartial && partialTarget
+            ? completedTarget(
+                partialTarget.page === target?.page
+                  ? target
+                  : { page: partialTarget.page, rows: [] },
+              )
+            : target && completedTarget(target);
+        if (active) {
           const edit = replaceOrAppend(
-            target,
-            entries.length === 1 && !target.keepsBoundary ? row : observation,
+            active,
+            entries.length === 1 && !active.keepsBoundary ? row : observation,
           );
           if (edit) {
             return edit;
           }
         }
-        if (tail && tail.page !== target?.page) {
-          const edit = replaceOrAppend(tail, observation);
+        if (tail && tail.page !== active?.page) {
+          const tailLocation = writingPartial
+            ? (partialLocations.get(tail.page) ?? { page: tail.page, rows: [] })
+            : completedTarget(tail);
+          const edit = replaceOrAppend(tailLocation, observation);
           if (edit) {
             return edit;
           }

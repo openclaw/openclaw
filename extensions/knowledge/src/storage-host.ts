@@ -82,8 +82,11 @@ export const operations = {
     a: Access,
     input: { value: In<Storage["createRelationship"]>; actor: string },
   ) => s.createRelationship(input.value, a, input.actor),
-  planConversations: (s: Storage, a: Access, input: In<Storage["planConversations"]>) =>
-    s.planConversations(input, a),
+  planConversations: (
+    s: Storage,
+    a: Access,
+    input: In<Storage["planConversations"]> & { requiredAfter?: number },
+  ) => s.planConversations(input, a),
   finishConversation: (
     s: Storage,
     a: Access,
@@ -92,6 +95,8 @@ export const operations = {
       listedAt?: number;
       recoverOnly: boolean;
       truncatedCount?: number;
+      partialBefore?: number;
+      coveredFrom?: number;
     },
   ) =>
     budgeted(
@@ -101,6 +106,8 @@ export const operations = {
         window.listedAt,
         window.recoverOnly,
         window.truncatedCount,
+        window.partialBefore,
+        window.coveredFrom,
       ),
     ),
   remember: (
