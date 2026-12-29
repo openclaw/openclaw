@@ -193,9 +193,29 @@ read set. SQL schemas are executable inputs too: the generator passes them to
 SQLite. To renew an audit, trace the root/workspace hooks and allowed dependency
 builds, update the read set, then set `auditSha256` to SHA-256 of the selected
 `git ls-tree -r -z <revision>` rows (without the final NUL).
-The audit records Darwin arm64 and a Node ABI. Reuse requires both the recorded
-runtime and input digest to match. Other runtime combinations retain full-tree
-isolation until their dependency builds are audited.
+The audit records Darwin arm64 and a Node ABI. Other runtime combinations retain
+full-tree isolation until their dependency builds are audited.
+
+Changing a manifest always changes the installation key. Some edits leave the
+set of files read during installation unchanged. For example, after editing an
+existing test command, the first PR operation can build a new installation.
+Later source-only revisions can reuse it. Recovery still compares the original
+Git entries and refuses a plan sealed against a different manifest.
+
+`manifestMetadata` lists the exact manifest paths and Git blobs checked during
+the audit. Only those paths qualify. `testCommands` covers the string values of
+existing `test` and `test:*` commands. `staticAssets` covers the
+`openclaw.build.staticAssets` list of source and output string pairs used during
+packaging. The wrapper checks the original audit digest with the pinned blobs,
+then verifies both versions of each changed manifest locally. The comparison
+requires both blobs to be available, at most 1 MiB each and formatted as
+canonical JSON. Changed script names, other field changes and changed modes
+keep full-tree isolation.
+
+When renewing the audit, refresh each pin from the traced revision. Retain a
+field only if the package manager, lifecycle scripts and generators still select
+the same files regardless of its value. A hook that starts running tests or
+copying plugin assets during installation requires a new trace and review.
 
 When a frozen installation must be created, its existing install message names
 the key scope. `audited-inputs` permits reuse across source-only revisions.
@@ -325,6 +345,12 @@ Reclaimed bytes and removal time depend on the selected entries.
 The collector rechecks physical identities and never follows aliases.
 The metadata critical section also has an inherited kernel lock, so a
 killed owner cannot strand its mutex or abandon a still-running deletion helper.
+
+Wrappers wait up to one second for cache metadata. While the lock has a live
+owner, they allow up to 60 seconds total from the first attempt, the time
+allowed for one lifetime inspection. If that owner dies or disappears, they wait
+at most one more second unless another live owner takes over, which does not
+restart the 60 seconds. If the cache stays busy, leave the lock in place.
 
 Stage intent commits before directory creation. Publication keeps that intent
 until the installation and hold commit; eviction records detach intent in the
@@ -892,8 +918,8 @@ and that no retained `tooling-recover` obligation remains. Evidence alone grants
 no release authority. Preserve this exclusion until the outcome is reconciled.
 
 The dry run scans processes once; release rescans immediately before each anchor.
-Scans run outside the metadata mutex, which other wrappers wait on for at most one
-second. Each checks creator PIDs, process groups, command lines, and open files.
+Scans run outside the metadata mutex. Each checks creator PIDs, process groups,
+command lines, and open files.
 A live same-user creator or process in its group blocks release;
 PID reuse by the same user intentionally delays it, while a foreign-user PID is
 recorded separately. Any process referencing an anchor basename or one of its

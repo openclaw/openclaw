@@ -1,6 +1,7 @@
 export const databaseWorkerCoreTestFiles = [
   "src/agents/core-coding-tools.sandbox.test.ts",
   "src/agents/embedded-agent-runner/run/request-boundary-compaction.test.ts",
+  "src/agents/embedded-agent-runner/run/attempt-history-prepare.waiting-report.test.ts",
   "src/agents/tools/agents-wait-tool.results.test.ts",
   "src/agents/tools/openclaw-delegate-tool.approval-policy.test.ts",
   "src/agents/tools/web-search.clawrouter.test.ts",

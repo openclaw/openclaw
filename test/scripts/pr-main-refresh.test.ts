@@ -1646,7 +1646,9 @@ read -r release < "$OPENCLAW_TEST_FETCH_HOLD"
       const result = f.run("merge-verify");
       expect(result.status, result.stdout + result.stderr).toBe(strict ? 1 : 0);
       expect(result.stdout).toContain(
-        strict ? "Merge verify failed: mainline drift" : "WARNING — mainline drift",
+        strict
+          ? "Merge verify failed: mainline drift is relevant to this PR. Integrate the latest origin/main into the PR branch, push it, then review and prepare the new head for PR #42."
+          : "WARNING — mainline drift",
       );
       const events = f.events().slice(before);
       expect(events.filter((e) => e.kind === "fetched").map((e) => e.sha)).toEqual([

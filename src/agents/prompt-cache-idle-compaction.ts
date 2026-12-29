@@ -83,11 +83,14 @@ export function matchesIdleCompactionHistory(
   branch: readonly SessionEntry[],
   laterReplies = false,
 ): boolean {
-  const anchorIndex = findSessionTranscriptPrefixAnchor(idle.source, {
-    sessionId: manager.getSessionId(),
-    version: manager.getTranscriptSnapshotVersion(),
-    branch,
-  });
+  const version = manager.getTranscriptSnapshotVersion();
+  const generation = version?.generation;
+  const anchorIndex = findSessionTranscriptPrefixAnchor(
+    generation && idle.earlierGenerations?.has(generation)
+      ? { ...idle.source, generation }
+      : idle.source,
+    { sessionId: manager.getSessionId(), version, branch },
+  );
   if (anchorIndex < 0) {
     return false;
   }
