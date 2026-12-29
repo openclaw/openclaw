@@ -29,6 +29,7 @@ import {
   importLanceDbMemories,
   listMemoryImportPaths,
   memoryImportWorkspaceDir,
+  memoryNoteExtraction,
   type PendingImportDates,
   reconcileImportDates,
   resolveMemoryImportFile,
@@ -38,6 +39,7 @@ import {
 import { registerMemoryIndexHook } from "./memory-index-hook.js";
 import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import { createKnowledgeMemoryRuntime } from "./memory-provider.js";
+import { registerMemorySwitch } from "./memory-switch.js";
 import { correctionRequest } from "./mutation-contract.js";
 import { recordPageTarget } from "./page-location.js";
 import { locatePluginFiles } from "./plugin-files.js";
@@ -45,15 +47,18 @@ import {
   deriveMemoryFlushRequestId,
   publicationRequestId,
   rememberRequest,
+  toolRequestId,
 } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
 import {
+  ConversationInventory,
+  type ConversationPlan,
   NOTHING_SAVED,
   REMEMBER_ATTRIBUTION_MAX_CHARS,
   RememberInput,
 } from "./remember-contract.js";
-import { scribeById } from "./scribes-catalog.js";
+import { previousMemorySources, scribeById, scribeSetup, setupPrompt } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
@@ -111,6 +116,8 @@ export function createKnowledgeService(
   }
   const instanceId = randomUUID(),
     startedAt = new Date().toISOString();
+  const attempts = new Map<string, Map<string, number>>();
+  const queues = new WeakMap<object, { scope: string; plan: ConversationPlan }>();
   const policy = parsePolicy(api.pluginConfig);
   const stores = new Stores(api, policy, () => {
     try {
@@ -143,6 +150,7 @@ export function createKnowledgeService(
       registerRecallGateHook(api, stores, policy.recallGate);
     }
   }
+  const memorySwitch = registerMemorySwitch(api, stores);
   const maintenance = new Maintenance(stores, {
     info: (m) => api.logger?.info?.(m),
     warn: (m) => api.logger?.warn?.(m),
@@ -154,6 +162,7 @@ export function createKnowledgeService(
       stores.start();
       if (ctx?.scheduler) {
         const scheduler = ctx.scheduler;
+        await memorySwitch?.start(ctx);
         if (getResourceProfile() === "lean") {
           stores.onFirstUse = () => {
             void maintenance
@@ -166,7 +175,7 @@ export function createKnowledgeService(
       }
     },
     stop() {
-      return stores.stop(maintenance.stop());
+      return stores.stop(Promise.all([maintenance.stop(), memorySwitch?.stop()]));
     },
   });
   api.lifecycle?.onDispose?.(() => stores.dispose(maintenance.stop()));
@@ -353,12 +362,116 @@ export function createKnowledgeService(
         if (context.source !== "tool") {
           return Promise.reject(chatOnly());
         }
+        const inventory = context.tool.toolBindings?.knowledge_conversation_inventory;
+        const adaptive = context.tool.toolBindings?.knowledge_adaptive_read === true;
+        const batch: unknown = typeof inventory === "function" ? inventory() : undefined;
+        if (batch !== undefined) {
+          if (!Check(ConversationInventory, batch)) {
+            throw new Error("Invalid conversation inventory.");
+          }
+          return use(context, "read", async (runtime, access) => {
+            const scope = JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope)]);
+            const order = adaptive ? (attempts.get(scope) ?? new Map<string, number>()) : undefined;
+            let queue = queues.get(batch.sources);
+            if (queue?.scope !== scope) {
+              if (batch.offset) {
+                throw new Error("The conversation plan changed. Start a new run before refilling.");
+              }
+              const plan = await runtime.client.call("planConversations", access, batch);
+              if (order) {
+                const pending = new Set(plan.pending);
+                for (const key of order.keys()) {
+                  if (!pending.has(key)) {
+                    order.delete(key);
+                  }
+                }
+                plan.pending = plan.pending.toSorted(
+                  (a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0),
+                );
+                if (pending.size) {
+                  attempts.set(scope, order);
+                } else {
+                  attempts.delete(scope);
+                }
+              }
+              queue = { scope, plan };
+              queues.set(batch.sources, queue);
+            }
+            const { plan } = queue;
+            const offset = batch.offset ?? 0;
+            const pending = plan.pending.slice(offset, offset + batch.batchLimit);
+            if (order) {
+              const offeredAt = Date.now();
+              for (const key of pending) {
+                order.set(key, offeredAt);
+              }
+            }
+            return {
+              pending: [...(batch.outstanding ?? []), ...pending],
+              covered: [],
+              coveredCount: plan.covered.length,
+              remaining: plan.pending.length - offset - pending.length,
+              unavailable: batch.unavailable ?? 0,
+              previousCursors: [
+                ...(batch.previousCursors ?? []),
+                ...(plan.previousCursors?.filter((row) => pending.includes(row.sessionKey)) ?? []),
+              ],
+            };
+          });
+        }
         const listed = context.tool.toolBindings?.knowledge_plan_conversations;
-        const sources =
+        const submitted =
           typeof listed === "function"
             ? input.sources.filter((row) => listed(row.sessionKey, row.updatedAt) === true)
             : input.sources;
-        return call("planConversations")({ sources }, context);
+        const carryover = context.tool.toolBindings?.knowledge_conversation_carryover;
+        const rawCarryover: unknown = typeof carryover === "function" ? carryover() : undefined;
+        const seen = new Set(submitted.map((row) => row.sessionKey));
+        const extra: { sessionKey: string; updatedAt: number }[] = [];
+        if (Array.isArray(rawCarryover)) {
+          for (const row of rawCarryover) {
+            if (
+              typeof row === "object" &&
+              row !== null &&
+              "sessionKey" in row &&
+              "updatedAt" in row &&
+              typeof row.sessionKey === "string" &&
+              row.sessionKey.length > 0 &&
+              row.sessionKey.length <= 512 &&
+              /^\S+$/.test(row.sessionKey) &&
+              typeof row.updatedAt === "number" &&
+              Number.isSafeInteger(row.updatedAt) &&
+              row.updatedAt >= 0 &&
+              !seen.has(row.sessionKey)
+            ) {
+              seen.add(row.sessionKey);
+              extra.push({ sessionKey: row.sessionKey, updatedAt: row.updatedAt });
+            }
+          }
+        }
+        const remainingSlots = Math.max(0, 200 - submitted.length);
+        const cappedExtra =
+          remainingSlots > 0 && extra.length > 0
+            ? extra
+                .toSorted(
+                  (a, b) => b.updatedAt - a.updatedAt || a.sessionKey.localeCompare(b.sessionKey),
+                )
+                .slice(0, remainingSlots)
+            : [];
+        const sources = cappedExtra.length ? [...submitted, ...cappedExtra] : submitted;
+        const requiredAfterBinding =
+          context.tool.toolBindings?.knowledge_conversation_required_after;
+        const requiredAfter: unknown =
+          typeof requiredAfterBinding === "function" ? requiredAfterBinding() : undefined;
+        return call("planConversations")(
+          {
+            sources,
+            ...(typeof requiredAfter === "number" && Number.isSafeInteger(requiredAfter)
+              ? { requiredAfter }
+              : {}),
+          },
+          context,
+        );
       },
       finish_conversation: async (input, context) => {
         if (context.source !== "tool") {
@@ -366,18 +479,52 @@ export function createKnowledgeService(
         }
         const window = context.tool.toolBindings?.knowledge_finish_conversation;
         const observed: unknown =
-          typeof window === "function" ? window(input.sessionKey, input.through) : undefined;
+          typeof window === "function"
+            ? window(input.sessionKey, input.through, input.partial === true)
+            : undefined;
+        const observedObject =
+          observed !== null && typeof observed === "object" ? observed : undefined;
+        const listedAt =
+          typeof observed === "number"
+            ? observed
+            : observedObject &&
+                "listedAt" in observedObject &&
+                typeof observedObject.listedAt === "number"
+              ? observedObject.listedAt
+              : undefined;
+        const truncatedCount =
+          observedObject &&
+          "truncatedCount" in observedObject &&
+          typeof observedObject.truncatedCount === "number"
+            ? observedObject.truncatedCount
+            : undefined;
+        const partialBefore =
+          observedObject &&
+          "partialBefore" in observedObject &&
+          typeof observedObject.partialBefore === "number"
+            ? observedObject.partialBefore
+            : undefined;
+        const coveredFrom =
+          observedObject &&
+          "coveredFrom" in observedObject &&
+          typeof observedObject.coveredFrom === "number"
+            ? observedObject.coveredFrom
+            : undefined;
         return {
           ...(await agentChange("finishConversation")(
             {
               input,
-              ...(typeof observed === "number" ? { listedAt: observed } : {}),
+              ...(listedAt !== undefined ? { listedAt } : {}),
+              ...(truncatedCount !== undefined ? { truncatedCount } : {}),
+              ...(partialBefore !== undefined ? { partialBefore } : {}),
+              ...(coveredFrom !== undefined ? { coveredFrom } : {}),
               recoverOnly: observed === "covered",
             },
             context,
           )),
           sessionKey: input.sessionKey,
           through: input.through,
+          ...(partialBefore !== undefined ? { partialBefore } : {}),
         };
       },
       memory_import_progress: async (input, context) => {
@@ -626,9 +773,12 @@ export function createKnowledgeService(
                   if (resolved) {
                     files.push(resolved);
                   } else if (sources?.includes(file.path)) {
-                    throw new Error(
-                      "A selected memory file disappeared while checking it. Restore the source before continuing.",
-                    );
+                    if (check?.files) {
+                      throw new Error(
+                        "A selected memory file disappeared while checking it. Restore the source before continuing.",
+                      );
+                    }
+                    files.push({ path: file.path });
                   }
                 }
               }
@@ -654,7 +804,22 @@ export function createKnowledgeService(
         );
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
-            { ...result, sourceRoot, expectsLanceDb: savedMemories },
+            {
+              ...result,
+              sourceRoot,
+              expectsLanceDb: savedMemories,
+              ...(check &&
+                hasMemorySourceSelection(selection) && {
+                  extraction: {
+                    ...memoryNoteExtraction,
+                    defaultPrompt: setupPrompt(
+                      scribeSetup("memory", "once", {
+                        sources: previousMemorySources(selection.sources),
+                      }),
+                    ),
+                  },
+                }),
+            },
             input.operation === "complete" || "unresolvedDate" in result
               ? finishing?.file
               : undefined,
@@ -686,7 +851,11 @@ export function createKnowledgeService(
           ? Promise.reject(chatOnly())
           : use(context, "write", (runtime, access) =>
               runtime.client.call("correct", access, {
-                value: correctionRequest(value),
+                value: correctionRequest({
+                  ...value,
+                  requestId:
+                    value.requestId ?? toolRequestId("correct", context.tool, context.toolCallId),
+                }),
                 authoredExcerpt:
                   value.replacement?.userExcerpt && !context.tool.memoryFlush
                     ? context.tool.resolveUserMessageExcerpt?.(value.replacement.userExcerpt)

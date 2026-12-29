@@ -20,12 +20,17 @@ export function createTranscriptMirrorTestHarness() {
   });
   const makeRoot = (prefix: string) => tempDirs.make(prefix);
 
-  async function createSqliteMirrorTarget(prefix: string, options: { sessionId?: string } = {}) {
+  async function createSqliteMirrorTarget(
+    prefix: string,
+    options: { sessionId?: string; incognito?: boolean } = {},
+  ) {
     const root = makeRoot(prefix);
     const agentId = "main";
     const sessionId = options.sessionId ?? "session-1";
-    const sessionKey = `agent:${agentId}:${sessionId}`;
-    const storePath = path.join(root, "openclaw-agent.sqlite");
+    const sessionKey = `agent:${agentId}:${options.incognito ? "dashboard:incognito-" : ""}${sessionId}`;
+    const storePath = options.incognito
+      ? path.join(root, "agents", agentId, "agent", "incognito-openclaw-agent.sqlite")
+      : path.join(root, "openclaw-agent.sqlite");
     await upsertSessionEntry({
       agentId,
       sessionKey,
@@ -33,6 +38,7 @@ export function createTranscriptMirrorTestHarness() {
       entry: {
         sessionId,
         updatedAt: 1,
+        ...(options.incognito ? { incognito: true } : {}),
       },
     });
     return {

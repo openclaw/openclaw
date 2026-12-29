@@ -10,7 +10,10 @@ import {
 } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { defaultRuntime } from "../../../runtime.js";
-import type { SessionControllerSourceInjection } from "../../../sessions/session-controller.contracts.js";
+import {
+  isWaitingForegroundDirectTurn,
+  type SessionControllerSourceInjection,
+} from "../../../sessions/session-controller.contracts.js";
 import {
   publishSessionControllerTurn,
   settleSessionControllerSourceInjectionOrder,
@@ -21,6 +24,7 @@ import {
   retireSessionControllerInput,
   findSessionControllerSourceMailbox,
 } from "../../../sessions/session-controller.mailbox.js";
+import { notifyListeners } from "../../../shared/listeners.js";
 import { applyQueueDropPolicy, countPendingQueueItems } from "../../../utils/queue-helpers.js";
 import {
   capturePendingGroupHistory,
@@ -46,6 +50,9 @@ import {
   type QueueDedupeMode,
   type QueueSettings,
 } from "./types.js";
+
+type QueuedInput = NonNullable<FollowupRun["controllerInput"]>;
+const displacedGoals = new WeakMap<QueuedInput, (replacement: QueuedInput[]) => void>();
 
 const RECENT_MESSAGE_ID_TTL = 5 * 60 * 1000;
 const MAX_RECENT_MESSAGE_IDS = 10_000;
@@ -83,7 +90,7 @@ export function enqueueFollowupRun(
   dedupeMode: QueueDedupeMode = "message-id",
   runFollowup?: (run: FollowupRun) => Promise<void>,
   restartIfIdle = true,
-  options: EnqueueFollowupRunOptions = {},
+  options: EnqueueFollowupRunOptions & { onGoalDisplaced?: (inputs: QueuedInput[]) => void } = {},
 ): boolean {
   if (isFollowupRunAborted(run)) {
     return false;
@@ -117,7 +124,6 @@ export function enqueueFollowupRun(
   if (
     input.phase === "consumed" ||
     input.claim ||
-    input.withdrawalHolds ||
     input.retirementRequested ||
     input.abortSignal.aborted
   ) {
@@ -132,20 +138,23 @@ export function enqueueFollowupRun(
       return false;
     }
     const isAutomatic = (item: FollowupRun) => Boolean(item.goalContinuation || item.planFollowup);
-    const supersededGoals = isAutomatic(run)
-      ? []
-      : queue.items.filter((item) => isAutomatic(item) && !queue.inFlight.has(item));
+    const supersededGoals =
+      isAutomatic(run) || input.withdrawalHolds
+        ? []
+        : queue.items.filter((item) => isAutomatic(item) && !queue.inFlight.has(item));
     const deferOverflow = options.steerCandidate || queue.entries.some((item) => item.injection);
+    const skipOverflow = deferOverflow || input.withdrawalHolds > 0;
+    const exempt = limitExemptItems(queue);
     if (
-      !deferOverflow &&
+      !skipOverflow &&
       queue.dropPolicy === "new" &&
       queue.cap > 0 &&
-      countPendingQueueItems(queue.items, queue.inFlight) - supersededGoals.length >= queue.cap &&
+      countPendingQueueItems(queue.items, exempt) - supersededGoals.length >= queue.cap &&
       (isDiscardableRoomEvent(run) ||
-        !queue.items.some((item) => !queue.inFlight.has(item) && isDiscardableRoomEvent(item)))
+        !queue.items.some((item) => !exempt.has(item) && isDiscardableRoomEvent(item)))
     ) {
       if (isDiscardableRoomEvent(run)) {
-        discardOverflowRoomEvent(run, "queue-cap-new", queue);
+        discardOverflowRoomEvent(run, queue);
       } else {
         settleFollowupQueueRefusal(queue, run);
       }
@@ -163,9 +172,10 @@ export function enqueueFollowupRun(
       goal.controllerInput!.payload = "unbound";
     }
     for (const goal of superseded) {
+      displaceGoal(goal.controllerInput!, [input]);
       completeFollowupRunLifecycle(goal);
     }
-    if (!deferOverflow && !applyFollowupQueueOverflow(queue, run)) {
+    if (!skipOverflow && !applyFollowupQueueOverflow(queue, run)) {
       return false;
     }
     const front =
@@ -175,7 +185,7 @@ export function enqueueFollowupRun(
     run.queueAbortSignal = queue.abortController.signal;
     const queuedInput = run.controllerInput!;
     queuedInput.payload = "ready";
-    publishSessionControllerTurn(queuedInput);
+    publishSessionControllerTurn(queuedInput, "agent.input.queued");
     if (front) {
       queue.priority = queuedInput;
     }
@@ -199,6 +209,15 @@ export function enqueueFollowupRun(
         inputInstance,
         expires: now + RECENT_MESSAGE_ID_TTL,
       });
+      const displaced = options.onGoalDisplaced;
+      if (displaced) {
+        displacedGoals.set(recentInput, (replacement) => {
+          if (mailbox.recentSources.get(recentMessageIdKey)?.inputInstance === inputInstance) {
+            mailbox.recentSources.delete(recentMessageIdKey);
+          }
+          displaced(replacement);
+        });
+      }
       const lifecycle = run.turnAdoptionLifecycle;
       if (lifecycle) {
         const onAbandoned = lifecycle.onAbandoned;
@@ -291,19 +310,30 @@ function isDiscardableRoomEvent(run: FollowupRun): boolean {
   );
 }
 
+function retireOverflowInput(run: FollowupRun, replacement?: FollowupRun) {
+  const input = run.controllerInput;
+  if (input) {
+    input.payload = "unbound";
+    const listeners = input.mailbox.replyTakeovers;
+    if (listeners?.size && replacement?.controllerInput) {
+      notifyListeners(listeners, { replaced: input, replacement: replacement.controllerInput });
+    }
+  }
+  const disposition = replacement ? "queue-cap-old" : "queue-cap-new";
+  run.userTurnTranscriptRecorder?.finishPendingInput?.("cancelled", "overflow");
+  run.onQueueDisposition?.(disposition);
+  return disposition;
+}
+
 function discardOverflowRoomEvent(
   run: FollowupRun,
-  disposition: "queue-cap-old" | "queue-cap-new",
   queue: ReturnType<typeof getFollowupQueue>,
   candidates: FollowupRun[] = [],
+  replacement?: FollowupRun,
 ): void {
   const contextPreserved =
     queue.dropPolicy === "summarize" && preserveAmbientOverflowContext(run, candidates, queue.cap);
-  if (run.controllerInput) {
-    run.controllerInput.payload = "unbound";
-  }
-  run.userTurnTranscriptRecorder?.finishPendingInput?.("cancelled", "overflow");
-  run.onQueueDisposition?.(disposition);
+  const disposition = retireOverflowInput(run, replacement);
   diagnosticLogger.info("followup queue discarded ambient room event at capacity", {
     sessionId: run.run.sessionId,
     disposition,
@@ -320,36 +350,39 @@ function discardOverflowRoomEvent(
   );
 }
 
+function limitExemptItems(queue: ReturnType<typeof getFollowupQueue>): ReadonlySet<FollowupRun> {
+  const held = queue.items.filter((item) => item.controllerInput?.withdrawalHolds);
+  return new Set([...queue.inFlight, ...held]);
+}
+
 function applyFollowupQueueOverflow(
   queue: ReturnType<typeof getFollowupQueue>,
   run: FollowupRun,
 ): boolean {
-  const pendingCount = countPendingQueueItems(queue.items, queue.inFlight);
+  const exempt = limitExemptItems(queue);
+  const pendingCount = countPendingQueueItems(queue.items, exempt);
   if (queue.cap > 0 && pendingCount >= queue.cap) {
     const needed = pendingCount - queue.cap + 1;
     const ambient = queue.items
-      .filter((item) => !queue.inFlight.has(item) && isDiscardableRoomEvent(item))
+      .filter((item) => !exempt.has(item) && isDiscardableRoomEvent(item))
       .slice(0, needed);
     if (isDiscardableRoomEvent(run) && (queue.dropPolicy === "new" || ambient.length < needed)) {
       discardOverflowRoomEvent(
         run,
-        "queue-cap-new",
         queue,
-        queue.items.filter((item) => !queue.inFlight.has(item)),
+        queue.items.filter((item) => !exempt.has(item)),
       );
       return false;
     }
-    const survivors = queue.items.filter(
-      (item) => !queue.inFlight.has(item) && !ambient.includes(item),
-    );
+    const survivors = queue.items.filter((item) => !exempt.has(item) && !ambient.includes(item));
     for (const item of ambient) {
-      discardOverflowRoomEvent(item, "queue-cap-old", queue, [...survivors, run]);
+      discardOverflowRoomEvent(item, queue, [...survivors, run], run);
     }
   }
   const survivors: InternalFollowupRun[] = queue.items;
   const shouldEnqueue = applyQueueDropPolicy<InternalFollowupRun>({
     queue: { items: survivors, cap: queue.cap, dropPolicy: queue.dropPolicy },
-    inFlight: queue.inFlight,
+    inFlight: exempt,
     onDrop: (dropped) => {
       if (queue.dropPolicy === "summarize") {
         for (const source of dropped) {
@@ -364,15 +397,11 @@ function applyFollowupQueueOverflow(
       for (let i = dropped.length - 1; i >= 0; i--) {
         const item = dropped[i]!;
         if (item.pendingGroupHistory) {
-          carryPendingGroupHistory(item, [...survivors.filter((s) => !queue.inFlight.has(s)), run]);
+          carryPendingGroupHistory(item, [...survivors.filter((s) => !exempt.has(s)), run]);
         }
       }
       for (const item of dropped) {
-        if (item.controllerInput) {
-          item.controllerInput.payload = "unbound";
-        }
-        item.userTurnTranscriptRecorder?.finishPendingInput?.("cancelled", "overflow");
-        item.onQueueDisposition?.("queue-cap-old");
+        retireOverflowInput(item, run);
         completeFollowupRunLifecycle(item, { kind: "dropped", reason: "queue-cap-old" });
       }
       const latest = dropped.at(-1);
@@ -402,6 +431,41 @@ function applyFollowupQueueOverflow(
     settleFollowupQueueRefusal(queue, run);
   }
   return shouldEnqueue;
+}
+
+function displaceGoal(input: QueuedInput, replacements: QueuedInput[]) {
+  const displaced = displacedGoals.get(input);
+  if (!displaced) {
+    return;
+  }
+  displacedGoals.delete(input);
+  try {
+    displaced(replacements);
+  } catch {
+    defaultRuntime.error?.("Could not defer the displaced goal continuation");
+  }
+}
+
+export function yieldToWaitingFollowup(key: string, run: FollowupRun): boolean {
+  const input = run.controllerInput;
+  const queue = input?.mailbox ?? getExistingFollowupQueue(key);
+  if (!queue) {
+    return false;
+  }
+  const waiting = queue.entries.filter(
+    (item) =>
+      isWaitingForegroundDirectTurn(item) ||
+      (item.source &&
+        item.payload !== "unbound" &&
+        !item.claim &&
+        item.phase !== "consumed" &&
+        !item.retirementRequested &&
+        !isFollowupRunAborted(item.source)),
+  );
+  if (input && run.goalContinuation && waiting.length) {
+    displaceGoal(input, waiting);
+  }
+  return waiting.length > 0;
 }
 
 export function getFollowupQueueDepth(key: string): number {
@@ -435,22 +499,23 @@ export function claimNextQueuedFollowupRequestFrom(
 }
 
 function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): void {
+  const exempt = limitExemptItems(queue);
   if (
     queue.entries.some((item) => item.injection) ||
-    countPendingQueueItems(queue.items, queue.inFlight) <= queue.cap
+    countPendingQueueItems(queue.items, exempt) <= queue.cap
   ) {
     return;
   }
   const items = queue.items;
   for (const item of items) {
-    if (item.controllerInput && !queue.inFlight.has(item)) {
+    if (item.controllerInput && !exempt.has(item)) {
       item.controllerInput.payload = "unbound";
     }
   }
   for (const item of items) {
-    if (queue.inFlight.has(item) || applyFollowupQueueOverflow(queue, item)) {
+    if (exempt.has(item) || applyFollowupQueueOverflow(queue, item)) {
       if (item.controllerInput) {
-        if (!queue.inFlight.has(item)) {
+        if (!exempt.has(item)) {
           void capturePendingGroupHistory(item);
         }
         item.controllerInput.payload = "ready";
@@ -461,6 +526,7 @@ function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): vo
 
 type MailboxSteerReservation = {
   admit: () => Promise<"steer" | "fallback" | "cancelled">;
+  submitted: SessionControllerSourceInjection["submitted"];
   accepted: SessionControllerSourceInjection["accepted"];
   fallback: () => void;
   consume: (disposition?: "consumed") => void;
@@ -484,8 +550,11 @@ export function reserveSteerCandidate(
   const injection = beginSessionControllerSourceInjection(input);
   const receipt = input.injection;
   if (!receipt) {
+    settleSessionControllerSourceInjectionOrder(input, false);
     retainQueuedHistory(run);
-    reapplyDeferredOverflow(queue);
+    if (!input.withdrawalHolds) {
+      reapplyDeferredOverflow(queue);
+    }
     queue.dispatchEnabled = true;
     queue.wake();
     return undefined;
@@ -546,6 +615,7 @@ export function reserveSteerCandidate(
         throw error;
       }
     },
+    submitted: () => injection.submitted(),
     accepted: (accepted, steerNow) => injection.accepted(accepted, steerNow),
     fallback: () => finish(false),
     consume: (disposition) => finish(true, disposition),

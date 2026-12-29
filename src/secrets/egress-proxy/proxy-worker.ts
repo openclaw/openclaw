@@ -115,6 +115,7 @@ export async function startSecretEgressProxyWorker(params: {
   return {
     caCertPath: address.caCertPath,
     proxyOrigin: address.proxyOrigin,
+    restrictsTraffic: params.allowedHosts !== undefined,
     registerProcess: async (
       bindings: readonly SecretEgressSentinelBinding[] = [],
     ): Promise<SecretEgressProcessGrant> => {

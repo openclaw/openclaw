@@ -505,6 +505,10 @@ async function catalogEvidence(
   const facts = readPostgresCatalog(
     (await endpoint.db.query(postgresCatalogQuery(endpoint.namespace, true))).rows[0].catalog,
   ).filter((f) => f.table !== "openclaw_schema_meta");
+  const knownTriggers = [
+    ...(descriptor.triggers ?? []),
+    ...(descriptor.postgresOnlyTriggers ?? []),
+  ];
   if (
     !sourceProjection &&
     facts.some(
@@ -513,7 +517,7 @@ async function catalogEvidence(
           !descriptor.postgresDerivedViews?.includes(fact.table)) ||
         (fact.kind === "triggerDefinition" &&
           !descriptor.postgresDerivedTables?.includes(fact.table) &&
-          !descriptor.triggers?.some(
+          !knownTriggers.some(
             (trigger) =>
               fact.value !== null &&
               typeof fact.value === "object" &&
@@ -559,9 +563,8 @@ const postgresSchemaMetaSql =
 async function referenceCatalog(
   endpoint: Extract<Endpoint, { engine: "postgres" }>,
   descriptor: PortDescriptor,
-  source?: Extract<Endpoint, { engine: "postgres" }>,
+  sourcePostData?: (namespace: string) => string,
 ) {
-  const sourcePostData = source && (await descriptor.postgresSourcePostData?.(source));
   const reference = { ...endpoint, namespace: `port_verify_${randomUUID().replaceAll("-", "")}` };
   await endpoint.db.query("BEGIN");
   try {
@@ -621,7 +624,11 @@ export async function inspectDatabasePort(
     await assertSourceIdentity(source, descriptor, storeId ?? "");
     definitions =
       verifyDefinitions || descriptor.postgresSourcePostData
-        ? await referenceCatalog(source, descriptor, source)
+        ? await referenceCatalog(
+            source,
+            descriptor,
+            await descriptor.postgresSourcePostData?.(source),
+          )
         : undefined;
     await source.db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   } else {
@@ -648,6 +655,25 @@ export async function inspectDatabasePort(
       source.db.exec("ROLLBACK");
     }
   }
+}
+
+async function expectedDestinationCatalog(
+  source: Endpoint,
+  postgres: Extract<Endpoint, { engine: "postgres" }>,
+  descriptor: PortDescriptor,
+  sameServer: boolean,
+) {
+  if (source.engine === "sqlite") {
+    return (await referenceCatalog(postgres, descriptor)).base;
+  }
+  const sourcePostData = await descriptor.postgresSourcePostData?.(source);
+  const actual = await catalogEvidence(source, descriptor, Boolean(sourcePostData));
+  if (sameServer && !sourcePostData) {
+    return actual;
+  }
+  const definitions = await referenceCatalog(postgres, descriptor, sourcePostData);
+  assertPostgresCatalog(actual, definitions.source ?? definitions.base);
+  return definitions.base;
 }
 
 async function copyPostgresTables(
@@ -720,17 +746,12 @@ export async function materializeDatabasePort(params: {
     }
   }
   assertCurrent();
-  const definitions = await referenceCatalog(
+  const expectedCatalog = await expectedDestinationCatalog(
+    source,
     postgres,
     descriptor,
-    source.engine === "postgres" ? source : undefined,
+    sameServer,
   );
-  if (source.engine === "postgres") {
-    assertPostgresCatalog(
-      await catalogEvidence(source, descriptor, Boolean(definitions.source)),
-      definitions.source ?? definitions.base,
-    );
-  }
   if (source.engine === "sqlite") {
     source.db.exec("BEGIN");
   } else if (!sameServer) {
@@ -802,7 +823,7 @@ export async function materializeDatabasePort(params: {
       if (postgresPostData) {
         await destination.db.query(postgresPostData);
       }
-      assertPostgresCatalog(await catalogEvidence(destination, descriptor), definitions.base);
+      assertPostgresCatalog(await catalogEvidence(destination, descriptor), expectedCatalog);
     } else {
       for (const trigger of descriptor.triggers ?? []) {
         destination.db.exec(trigger.sql);

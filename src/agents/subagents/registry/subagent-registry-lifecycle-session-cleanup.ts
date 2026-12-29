@@ -7,6 +7,7 @@ import {
   ensureDeliveryState,
   isTerminalDiscardedSubagentRun,
   loadPendingFinalDeliveryPayload,
+  keepsUndeliveredSubagentResult,
 } from "./subagent-delivery-state.js";
 import { resolveAnnounceRetryDelayMs } from "./subagent-registry-helpers.js";
 import {
@@ -104,6 +105,9 @@ export function createSubagentChildSessionCleanup(
     return childSessionEffectsAllowed();
   };
   const cleanupChildSession = async () => {
+    if (keepsUndeliveredSubagentResult(getCurrentSubagentRunOwner(params.runs, entry) ?? entry)) {
+      return true;
+    }
     if (cleanup === "delete" && (await prepareChildSessionEffects())) {
       const childAgentId = resolveSubagentChildAgentId(entry);
       const currentSession = await loadRequesterSessionEntry(entry.childSessionKey, childAgentId);
@@ -190,7 +194,10 @@ export function createSubagentChildSessionCleanup(
           let cleanupDispatched = false;
           const sessionCleanup = await deleteSubagentSessionForCleanup({
             callGateway: params.callGateway,
-            gatewayBinding: { resolveGatewayContext: getGatewayContextResolver(entry) },
+            gatewayBinding: {
+              resolveGatewayContext:
+                getGatewayContextResolver(entry) ?? getGatewayContextResolver(params.runs),
+            },
             isCurrent: deletionCurrent,
             prepareCurrent: prepareDeletion,
             onDispatch: () => selected.clearUndispatchedMarker(),

@@ -16,6 +16,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { clearAgentHarnesses } from "../../agents/harness/registry.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import type { PluginHookReplyDispatchContext } from "../../plugins/hook-types.js";
 import {
@@ -459,7 +460,7 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
     },
   );
 
-  it.each(["allow-live", "wait", "database-replaced", "cancelled"] as const)(
+  it.each(["allow-live", "wait", "database-replaced", "cancelled", "reset"] as const)(
     "retains the accepted input and physical owner across independent %s mutation",
     async (scenario) => {
       hookMocks.runner.hasHooks.mockReturnValue(false);
@@ -473,6 +474,7 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
       const captured = createTestCheckpoint();
       const release = createDeferred();
       const abort = new AbortController();
+      const reset = createAgentRunDirectAbortError("reset");
       const operatorAuthority = createTestOperatorAuthority({
         profileId: "retry-operator",
         scopes: ["operator.write"],
@@ -499,6 +501,14 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
       let mutation: Promise<unknown> | undefined;
       try {
         await captured.waitBefore(pending, "Admission did not reach state read");
+        if (scenario === "reset") {
+          abort.abort(reset);
+          release.resolve();
+          await expect(pending).rejects.toBe(reset);
+          expect(replyResolver).not.toHaveBeenCalled();
+          expect(getSessionControllerOperation(sessionKey)).toBeUndefined();
+          return;
+        }
         mutation = runSessionMutation({
           scope: mockSessionStorePath,
           identities: [sessionKey],

@@ -94,9 +94,20 @@ export class EmbeddedAgentSubscribeState {
     textEnd: number;
     messageEnd: number;
     finalMessageStart: number;
-    lastAssistant: AssistantHistoryMessage;
+    lastAssistant: AssistantHistoryMessage | undefined;
     keptAnswer?: CompletedAssistantAnswer;
     sourceReplyDeliveryState?: ReplyDeliveryState;
+    pendingToolMedia?: BlockReplyPayload;
+    replyRetained?: true;
+    followingInputMediaUrls?: Set<string>;
+    followingInputSends?: {
+      targets: number;
+      texts: number;
+      media: number;
+      sourceReplies: number;
+      sourceReplyDelivered?: true;
+      deliveredViaMessageTool?: boolean;
+    };
   }> = [];
   declare inputAnswer?: CompletedAssistantAnswer;
   declare keptAnswer?: CompletedAssistantAnswer;
@@ -211,6 +222,7 @@ export class EmbeddedAgentSubscribeState {
   pendingToolMediaTrustByUrl: Map<string, boolean>;
   toolAutoDeliveryMediaUrls = new Set<string>();
   pendingToolAudioAsVoice = false;
+  pendingToolVoiceUrls?: Set<string>;
   pendingToolMediaDeliveryFailed = false;
   hasToolMediaBlockReply = false;
   visibleBlockReplyCount = 0;

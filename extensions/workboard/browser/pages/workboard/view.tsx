@@ -22,7 +22,7 @@ import {
   type WorkboardStatus,
   type WorkboardUiState,
 } from "../../lib/workboard/types.ts";
-import { agentDisplayName, buildAgentFilterOptions } from "./agent-filter.ts";
+import { buildAgentScopeOptions, buildAgentFilterOptions } from "./agent-filter.ts";
 import { buildBoardFilterOptions, WORKBOARD_ALL_BOARDS_FILTER } from "./board-filter.ts";
 import { CardDetailsPanel, getVisibleDetailCard } from "./view-card-details.tsx";
 import { WorkboardCardMenus } from "./view-card-menu.tsx";
@@ -296,16 +296,11 @@ export function WorkboardView(
         listSelectableAgents(props.agentsList?.agents ?? []).length > 1);
     const activeAgent =
       props.scopeAgentId || (props.showAgentFilter === false ? "all" : current.agentFilter);
-    const agentSummary =
-      activeAgent === "all"
-        ? t("workboard.allAgents")
-        : activeAgent === "default"
-          ? (agentOptions.find((option) => option.id === "default")?.label ??
-            t("workboard.defaultAgent"))
-          : agentDisplayName(
-              props.agentsList?.agents.find((agent) => agent.id === activeAgent),
-              activeAgent,
-            );
+    const agentSummary = props.scopeAgentId
+      ? buildAgentScopeOptions(props.agentsList?.agents ?? []).find(
+          (option) => option.value === activeAgent,
+        )?.label
+      : agentOptions.find((option) => option.id === activeAgent)?.label;
     const clearAgentFilter = props.scopeAgentId
       ? props.onClearAgentScope
       : props.showAgentFilter !== false
@@ -313,12 +308,12 @@ export function WorkboardView(
             state().agentFilter = "all";
           }
         : undefined;
-    if (activeAgent !== "all" && clearAgentFilter) {
+    if ((props.scopeAgentId || activeAgent !== "all") && clearAgentFilter) {
       activeFilters.push({
         id: "agent",
         label: t("workboard.filterChipValue", {
           field: t("workboard.fieldAgent"),
-          value: agentSummary,
+          value: agentSummary ?? activeAgent,
         }),
         clear: clearAgentFilter,
         mobileOnly: true,

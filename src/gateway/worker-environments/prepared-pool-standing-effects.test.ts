@@ -21,6 +21,7 @@ import {
   PREPARATION_TARGET,
   usePreparedPoolFixture,
 } from "./prepared-pool.test-support.js";
+import type { WorkerEnvironmentRecord } from "./store.js";
 
 const switches = vi.hoisted(() => ({ portals: true, nodes: true }));
 vi.mock(import("../../infra/gateway-subsystems.js"), async (original) => ({
@@ -60,7 +61,6 @@ function lifecycle(beforeAllocate?: () => Promise<void>, beforeArtifacts?: () =>
       return { leaseId: "lease:" + operationId, node: { deviceId }, sharedHost: false };
     },
   );
-  const destroy = vi.fn<WorkerProvider["destroy"]>(async () => {});
   f.provider = {
     ...f.provider,
     requiresNodeEnrollment: true,
@@ -75,11 +75,10 @@ function lifecycle(beforeAllocate?: () => Promise<void>, beforeArtifacts?: () =>
       await beforeAllocate?.();
       return () => allocate(operationId, options!);
     },
-    destroy,
   };
   const warn = vi.fn();
   const service = (overrides: Parameters<typeof createStandingService>[1] = {}) => {
-    f.service = createStandingService(f, {
+    return createStandingService(f, {
       logger: { warn },
       prepareNodeArtifacts: async () => {
         await beforeArtifacts?.();
@@ -87,9 +86,39 @@ function lifecycle(beforeAllocate?: () => Promise<void>, beforeArtifacts?: () =>
       },
       ...overrides,
     });
-    return f.service;
   };
-  return { service, allocate, destroy, warn };
+  return { service, allocate, destroy: vi.mocked(f.provider.destroy), warn };
+}
+
+function createFiniteReserve(
+  intent: WorkerProviderPreparedIntent,
+  environmentId: string,
+  provisionOperationId: string,
+  expiresAtMs: number,
+) {
+  return f.store.createIntent({
+    environmentId,
+    provisionOperationId,
+    providerId: intent.providerId,
+    profileId: "development",
+    profileSnapshot: intent.profileSnapshot,
+    preparation: {
+      purpose: "reserve",
+      key: intent.profileSnapshot.runtimePreparation!.key,
+      demandAtMs: f.nowMs,
+      expiresAtMs,
+    },
+  });
+}
+
+function invalidateReserve(record: WorkerEnvironmentRecord) {
+  return f.store.requestPreparedDestroy({
+    environmentId: record.environmentId,
+    ownerEpoch: record.ownerEpoch,
+    preparationKey: record.preparation!.key,
+    reason: "invalidated",
+    assertCurrent: () => {},
+  });
 }
 
 it("pauses standing node capacity before artifact preparation and reservation", async () => {
@@ -305,7 +334,7 @@ it.each(["active", "unknown", "destroyed", "unavailable"] as const)(
     installStandingPolicy(f.config);
     f.developmentProfile.readyWorkers = 1;
     const effects = lifecycle();
-    f.provider.inspect = vi.fn(async () => {
+    vi.mocked(f.provider.inspect).mockImplementation(async () => {
       if (status === "unavailable") {
         throw new Error("Provider inspection unavailable");
       }
@@ -390,19 +419,7 @@ it.each(["disabled", "load-error", "disposed"] as const)(
     });
     const expiresAtMs = f.nowMs + 500;
     for (let i = 0; i < 3; i++) {
-      await f.store.createIntent({
-        environmentId: "finite-" + i,
-        provisionOperationId: "finite-op-" + i,
-        providerId: intent.providerId,
-        profileId: "development",
-        profileSnapshot: intent.profileSnapshot,
-        preparation: {
-          purpose: "reserve",
-          key: intent.profileSnapshot.runtimePreparation!.key,
-          demandAtMs: f.nowMs,
-          expiresAtMs,
-        },
-      });
+      await createFiniteReserve(intent, "finite-" + i, "finite-op-" + i, expiresAtMs);
     }
     await service.setHumanPresence(false);
     expect(effects.allocate).toHaveBeenCalledTimes(3);
@@ -411,14 +428,7 @@ it.each(["disabled", "load-error", "disposed"] as const)(
       true,
     );
     const attached = await f.attach(f.store.get("finite-0")!);
-    const pending = f.store.get("finite-1")!;
-    await f.store.requestPreparedDestroy({
-      environmentId: pending.environmentId,
-      ownerEpoch: pending.ownerEpoch,
-      preparationKey: pending.preparation!.key,
-      reason: "invalidated",
-      assertCurrent: () => {},
-    });
+    await invalidateReserve(f.store.get("finite-1")!);
     if (failure === "disposed") {
       await policy.instance.dispose();
     } else if (failure === "disabled") {
@@ -474,19 +484,7 @@ it.each([
         imageReserve: true,
         executionMode: "worker-turn",
       });
-      await f.store.createIntent({
-        environmentId: "recovered-request",
-        provisionOperationId: "recovered-operation",
-        providerId: intent.providerId,
-        profileId: "development",
-        profileSnapshot: intent.profileSnapshot,
-        preparation: {
-          purpose: "reserve",
-          key: intent.profileSnapshot.runtimePreparation!.key,
-          demandAtMs: f.nowMs,
-          expiresAtMs: f.nowMs + 500,
-        },
-      });
+      await createFiniteReserve(intent, "recovered-request", "recovered-operation", f.nowMs + 500);
       await service.stop();
       await f.reopenStore();
       service = effects.service();
@@ -614,29 +612,10 @@ it("preserves standing IDs during restart reconstruction while expiry and reques
     ["cancelled", f.nowMs + 10_000],
   ] as const) {
     await f.ready(
-      await f.store.createIntent({
-        environmentId,
-        provisionOperationId: "operation:" + environmentId,
-        providerId: intent.providerId,
-        profileId: "development",
-        profileSnapshot: intent.profileSnapshot,
-        preparation: {
-          purpose: "reserve",
-          key: intent.profileSnapshot.runtimePreparation!.key,
-          demandAtMs: f.nowMs,
-          expiresAtMs,
-        },
-      }),
+      await createFiniteReserve(intent, environmentId, "operation:" + environmentId, expiresAtMs),
     );
   }
-  const cancelled = f.store.get("cancelled")!;
-  await f.store.requestPreparedDestroy({
-    environmentId: cancelled.environmentId,
-    ownerEpoch: cancelled.ownerEpoch,
-    preparationKey: cancelled.preparation!.key,
-    reason: "invalidated",
-    assertCurrent: () => {},
-  });
+  await invalidateReserve(f.store.get("cancelled")!);
   effects.destroy.mockImplementation(async (lease) => {
     if (lease.leaseId === "lease:expired") {
       cleanup.entered.resolve();
@@ -706,14 +685,7 @@ it.each(["load-error", "disabled", "intent-validation"] as const)(
         }),
       );
     }
-    const cancelled = f.store.get("cancelled")!;
-    await f.store.requestPreparedDestroy({
-      environmentId: cancelled.environmentId,
-      ownerEpoch: cancelled.ownerEpoch,
-      preparationKey: cancelled.preparation!.key,
-      reason: "invalidated",
-      assertCurrent: () => {},
-    });
+    await invalidateReserve(f.store.get("cancelled")!);
     const resolveTarget = f.provider.resolvePreparationTarget;
     if (failure === "intent-validation") {
       f.provider.resolvePreparationTarget = () => {

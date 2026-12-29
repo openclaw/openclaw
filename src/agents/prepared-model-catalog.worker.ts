@@ -4,6 +4,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { restoreDefaultedModelInputs } from "../config/model-provider-rows.js";
 import {
   copyConfigResolutionFacts,
   restoreConfigResolutionFacts,
@@ -95,6 +96,10 @@ function restoreWorkerConfig(
   value: PreparedModelCatalogWorkerInput,
   config: WorkerGeneration["config"],
 ) {
+  restoreDefaultedModelInputs(
+    value.input.config.models?.providers,
+    value.defaultedModelInputs ?? [],
+  );
   restoreConfigResolutionFacts(value.input.config, value.configResolutionFacts);
   if (value.sourceConfigResolutionFacts === value.configResolutionFacts) {
     copyConfigResolutionFacts(value.input.config, value.sourceConfigForSecrets);

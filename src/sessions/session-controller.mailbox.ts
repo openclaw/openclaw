@@ -31,6 +31,7 @@ import {
   publishSessionControllerTurn,
   retireSessionControllerInput,
   settleSessionControllerSourceInjectionOrder,
+  wakeSessionControllerMailbox,
 } from "./session-controller.mailbox-source.js";
 import {
   claimSessionControllerTask,
@@ -44,7 +45,7 @@ import {
   findSessionControllerEntry,
   sessionControllers,
 } from "./session-controller.state.js";
-import { rpcSourcesByOwner } from "./session-controller.storage.js";
+import { indexProtocolInput, rpcSourcesByOwner } from "./session-controller.storage.js";
 import { captureSessionTarget, type SessionTarget } from "./session-controller.target.js";
 
 export {
@@ -85,6 +86,7 @@ export function getSessionControllerMailbox(
     owner,
     nextSequence: 0,
     entries: [],
+    personStreak: 0,
     wake: () => runWithoutOwnedSessionTranscriptWrites(() => pumpSessionControllerMailbox(mailbox)),
     abortController: new AbortController(),
     get items() {
@@ -333,6 +335,7 @@ function reserveOrJoinSessionControllerSource(
   const mailbox = getSessionControllerMailbox(key, target);
   const cancellation = new AbortController();
   const injectionOrder = createDeferredCore<boolean>();
+  const injectionSubmission = createDeferredCore();
   let injectionOrderResolved = false;
   const signals = [
     cancellation.signal,
@@ -362,7 +365,10 @@ function reserveOrJoinSessionControllerSource(
       settle(consumed) {
         injectionOrderResolved = true;
         injectionOrder.resolve(consumed);
+        injectionSubmission.resolve();
       },
+      submitted: injectionSubmission.promise,
+      submit: () => injectionSubmission.resolve(),
     },
     phase: "preparing",
     withdrawalHolds: 0,
@@ -370,6 +376,7 @@ function reserveOrJoinSessionControllerSource(
   };
   bindGatewayContextResolver(input, getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext);
   mailbox.entries.push(input);
+  indexProtocolInput(input);
   notifyGatewayWorkMetricsChanged(mailbox.owner.aliases);
   if (params.policy.mode === "interrupt") {
     mailbox.priority = input;
@@ -389,6 +396,9 @@ function reserveOrJoinSessionControllerSource(
     abort();
   } else {
     signal.addEventListener("abort", abort, { once: true });
+  }
+  if (mailbox.stalled) {
+    wakeSessionControllerMailbox(mailbox);
   }
   return { input, created: true };
 }
@@ -421,6 +431,7 @@ export function adoptSessionControllerSource(
   assertAdoptable();
   input.target = params.target;
   input.protocolRunId = params.protocolRunId;
+  indexProtocolInput(input);
   input.sourceAdapter = params.adapter;
   input.custody.rpcAdopted = true;
   const signals = [params.adapter.signal, params.adapter.authority?.signal].filter(
@@ -569,4 +580,7 @@ export function retargetSessionControllerSource(
     next.priority = input;
   }
   previous.wake();
+  if (next.stalled) {
+    wakeSessionControllerMailbox(next);
+  }
 }

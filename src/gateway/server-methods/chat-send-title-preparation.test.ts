@@ -207,38 +207,49 @@ async function withTitle(
   });
 }
 
-it.each(["persisted", "failed"])("publishes pending and %s title settlement", async (outcome) => {
-  await withTitle({ legacyPath: true }, async ({ scope, context, start, finish }) => {
-    const states: boolean[] = [];
+const titleOutcomes = ["persisted", "failed", "retried", "preview write failed"];
+it.each(titleOutcomes)("publishes pending and %s title settlement", async (outcome) => {
+  await withTitle({ legacyPath: true }, async ({ scope, context, start, finish, fail }) => {
+    const retry = outcome === "retried" || outcome === "preview write failed";
+    const states: Array<string | undefined> = [];
     const stop = sessionChanges.subscribe((change) => {
       if (
         "sessionKey" in change &&
         change.sessionKey === scope.sessionKey &&
         change.scope === "runtime"
       ) {
-        states.push(sessionTitleRequests.get(scope) !== undefined);
+        states.push(
+          sessionTitleRequests.get(scope) ? "owned" : loadSessionEntry(scope)?.displayName,
+        );
       }
     });
     const warned = createDeferredCore();
     context.logGateway.warn = () => warned.resolve();
     const write =
-      outcome === "failed"
+      outcome === "failed" || outcome === "preview write failed"
         ? vi
             .spyOn(sessionAccessor, "patchSessionEntryCore")
             .mockRejectedValueOnce(new Error("title write failed"))
         : undefined;
     try {
-      await start("Plan the release");
-      expect(states).toEqual([true]);
-      await finish("Release planning", true);
+      await start("Plan the next release", retry ? Promise.resolve() : undefined);
+      expect(states).toEqual(["owned"]);
+      if (retry) {
+        generate.mockResolvedValueOnce("Release planning");
+        await fail();
+        expect(generate).toHaveBeenCalledTimes(2);
+      } else {
+        await finish("Release planning", true);
+      }
       if (outcome === "failed") {
         await warned.promise;
       }
-      expect(states).toEqual([true, false]);
-      expect(sessionTitleRequests.get(scope)).toBeUndefined();
-      expect(loadSessionEntry(scope)?.displayName).toBe(
-        outcome === "persisted" ? "Release planning" : undefined,
+      const expected = outcome === "failed" ? undefined : "Release planning";
+      expect(states).toEqual(
+        outcome === "retried" ? ["owned", "owned", expected] : ["owned", expected],
       );
+      expect(sessionTitleRequests.get(scope)).toBeUndefined();
+      expect(loadSessionEntry(scope)?.displayName).toBe(expected);
     } finally {
       write?.mockRestore();
       stop();
@@ -403,6 +414,37 @@ it("does not save a deferred title across a reset that preserves the session id"
     });
     await finish("Previous task");
     expect(loadSessionEntry(scope)?.displayName).toBeUndefined();
+  });
+});
+
+it("names a confirmed audio-only opening from the visible reply", async () => {
+  await withTitle({}, async ({ cfg, context, scope, append, reply, finish }) => {
+    const anchor = await append("");
+    await append("Unrelated later question");
+    const turn = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
+    scheduleChatDashboardSessionTitle(
+      {
+        ...scope,
+        admittedSessionId: scope.sessionId,
+        cfg,
+        context,
+        confirmedRecording: true,
+        request: { rawMessage: "", normalizedAttachments: [] },
+      },
+      turn.promise,
+      anchor,
+    );
+    expect(generate).not.toHaveBeenCalled();
+    const pending = sessionTitleRequests.get(scope);
+    turn.resolve(await reply("Local audio playback tools are available."));
+    await finish("Local audio playback");
+    await pending;
+    expect(generate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        userMessage: "Assistant: Local audio playback tools are available.",
+      }),
+    );
+    expect(loadSessionEntry(scope)?.displayName).toBe("Local audio playback");
   });
 });
 

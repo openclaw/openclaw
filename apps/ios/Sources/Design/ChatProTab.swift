@@ -4,23 +4,89 @@ import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
 
+/// Reads `dismiss` here: it changes on every navigation update and would redraw the whole chat.
+private struct ChatBackButton: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        OpenClawRoundNavigationButton(action: self.dismiss.callAsFunction) {
+            Image(systemName: "chevron.backward")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.primary)
+        }
+        .accessibilityLabel("Back")
+    }
+}
+
+/// The plain style dims a disabled label, so the agent looked faded until a launch connected.
+private struct ChatIdentityButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var openClawChatDrawerTrailingInset: CGFloat?
+}
+
+private struct ChatUncoveredAction: ViewModifier {
+    @OpenClawChatObscured private var isObscured
+    let isReady: Bool
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: self.isReady && !self.isObscured, initial: true) { _, canAct in
+            if canAct { self.action() }
+        }
+    }
+}
+
+@MainActor
+struct ChatDesktopPresentations {
+    private var shown = Set<OpenClawQuestionDesktopHandoff>()
+
+    func automatic(in model: OpenClawChatViewModel) -> OpenClawQuestionDesktopHandoff? {
+        // A submitting card is still active. A later card can become pending
+        // again on failure, but it must not jump the queue after Back.
+        guard let first = model.activeDesktopHandoffs.first,
+              first == model.pendingDesktopHandoffs.first, !self.shown.contains(first)
+        else { return nil }
+        return first
+    }
+
+    mutating func record(_ handoff: OpenClawQuestionDesktopHandoff, cards: [OpenClawQuestionCardModel]) {
+        // A reconnect can suspend a handoff without resolving its card. Remember
+        // both manual and automatic opens until the corresponding request ends.
+        let unresolved = Set(cards.filter { [.pending, .submitting].contains($0.status()) }.map(\.id))
+        self.shown = self.shown.filter { unresolved.contains($0.requestID) && $0.id != handoff.id }
+        self.shown.insert(handoff)
+    }
+
+    mutating func interrupt(_ handoff: OpenClawQuestionDesktopHandoff) {
+        self.shown.remove(handoff)
+    }
+}
+
 struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openClawChatIsObscured) private var isChatObscured
+    @OpenClawChatObscured private var isChatObscured
+    @Environment(\.openClawChatDrawerTrailingInset) private var drawerTrailingInset
+    @Environment(\.openClawChatArtifactStage) private var artifactStage
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(GatewayConnectionController.self) private var gatewayController
-    @AppStorage(ChatPreferences.wrapCodeLinesKey) private var wrapsCodeLines = false
-    @AppStorage(ChatPreferences.followUpModeKey) private var followUpMode = ""
-    @AppStorage(ChatPreferences.showAssistantTraceKey)
+    @StoredPreference(ChatPreferences.wrapCodeLinesKey) private var wrapsCodeLines = false
+    @StoredPreference(ChatPreferences.followUpModeKey) private var followUpMode = ""
+    @StoredPreference(ChatPreferences.showAssistantTraceKey)
     private var showsAssistantTrace = true
-    @AppStorage(ChatPreferences.showsReasoningKey) private var showsReasoning: Bool?
-    @AppStorage(ChatPreferences.showsToolCallsKey) private var showsToolCalls: Bool?
-    @AppStorage(ChatPreferences.keepsCommentaryKey) private var keepsCommentary = true
-    @AppStorage(ChatEndPullShortcut.storageKey) private var endPullShortcut = ChatEndPullShortcut.sessions.rawValue
-    @AppStorage(ChatEndPullShortcut.enabledKey) private var endPullEnabled = false
+    @StoredPreference(ChatPreferences.showsReasoningKey) private var showsReasoning: Bool?
+    @StoredPreference(ChatPreferences.showsToolCallsKey) private var showsToolCalls: Bool?
+    @StoredPreference(ChatPreferences.keepsCommentaryKey) private var keepsCommentary = true
+    @StoredPreference(ChatEndPullShortcut.storageKey)
+    private var endPullShortcut = ChatEndPullShortcut.sessions.rawValue
+    @StoredPreference(ChatEndPullShortcut.enabledKey) private var endPullEnabled = false
     /// RootTabs provides the Sessions pull; nil in a subagent's chat, which keeps the pull off.
     @Environment(\.openClawChatEndPull) private var sessionsEndPull
     @Environment(ChatEndPullHandoff.self) private var endPullHandoff: ChatEndPullHandoff?
@@ -40,10 +106,9 @@ struct ChatProTab: View {
     @State private var desktopHandoff: OpenClawQuestionDesktopHandoff?
     @State private var desktopOwnerID: UUID?
     @State private var desktopCommand: NodeAppModel.DesktopCommandPresentation?
-    @State private var lastAutomaticallyPresentedDesktop: OpenClawQuestionDesktopHandoff?
+    @State private var desktopPresentations = ChatDesktopPresentations()
     @State private var showsQuestionDesktop = false
     @State private var isChatVisible = false
-    @Environment(\.dismiss) private var dismiss
     @State private var compactToolbarInset: CGFloat = 0
     @State private var infoVisit: ChatInfoVisit?
     @State private var showsPeople = false
@@ -70,7 +135,7 @@ struct ChatProTab: View {
             self.sideChatRequest = id
             let request = ChatSideChat.request(
                 target: target,
-                running: row.hasActiveRun == true || model.isSending,
+                running: row.hasActiveRun == true || model.isSending || model.pendingRunCount > 0,
                 incognito: row.isIncognitoSession)
             Task { @MainActor in
                 defer { if self.sideChatRequest == id { self.sideChatRequest = nil } }
@@ -98,6 +163,7 @@ struct ChatProTab: View {
     @State private var unavailableSessionLinks: Set<OpenClawChatSessionLink> = []
     var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
     var openSessionDashboard: ((OpenClawChatSessionTarget) -> Void)?
+    var onDesktopVisibilityChange: ((Bool) -> Void)?
     @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges)?
     @State private var changesAvailable: ChatChangesAvailability?
 
@@ -139,7 +205,7 @@ struct ChatProTab: View {
             ZStack(alignment: .top) {
                 self.content
                     .environment(\.openClawOpenQuestionDesktop, self.openQuestionDesktop)
-                    .environment(\.openClawChatIsObscured, self.isChatObscured || self.isQuestionDesktopVisible)
+                    .transformEnvironment(\.openClawChatIsObscured) { $0 = $0 || self.isQuestionDesktopVisible }
                     .accessibilityHidden(self.isQuestionDesktopVisible)
                 self.questionDesktop
             }
@@ -147,6 +213,8 @@ struct ChatProTab: View {
             // return header anchored to the available region instead of centering overflow.
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
+        .padding(.trailing, self.drawerTrailingInset ?? 0)
+        .ignoresSafeArea(.container, edges: self.drawerTrailingInset == nil ? [] : .trailing)
         .fullScreenCover(isPresented: self.$showsVideoCall) {
             TalkCameraControls(
                 manager: self.appModel.talkMode,
@@ -172,14 +240,11 @@ struct ChatProTab: View {
                 self.hasOpenedVideoCall = false
             }
         }
-        .onAppear {
-            self.isChatVisible = true
-            self.presentPendingDesktopIfNeeded()
-        }
+        .onAppear { self.isChatVisible = true }
         .onDisappear { self.isChatVisible = false }
         .onChange(of: self.viewModel?.activeDesktopHandoffs ?? [], initial: true) { _, handoffs in
             if let desktopHandoff, !handoffs.contains(desktopHandoff) {
-                if self.showsQuestionDesktop { self.lastAutomaticallyPresentedDesktop = nil }
+                if self.showsQuestionDesktop { self.desktopPresentations.interrupt(desktopHandoff) }
                 self.desktopHandoff = nil
                 self.hideQuestionDesktop()
             }
@@ -209,9 +274,12 @@ struct ChatProTab: View {
             // Sidebar navigation keeps this Chat and its editor, but its desktop belongs to the old session.
             self.retireQuestionDesktop()
         }
-        .onChange(of: self.canPresentQuestionDesktop) { _, canPresent in
-            if canPresent { self.presentPendingDesktopIfNeeded() }
+        .onChange(of: self.isQuestionDesktopVisible, initial: true) { _, isVisible in
+            self.onDesktopVisibilityChange?(isVisible)
         }
+        .modifier(ChatUncoveredAction(isReady: self.automaticDesktopHandoff != nil) {
+            self.presentPendingDesktopIfNeeded()
+        })
         .task {
             if self.speech == nil {
                 let gateway = self.appModel.operatorSession
@@ -241,12 +309,24 @@ struct ChatProTab: View {
         self.isCurrentRoute && self.showsQuestionDesktop && self.hasCurrentQuestionDesktop
     }
 
-    private var pendingDesktopHandoffs: [OpenClawQuestionDesktopHandoff] {
-        self.viewModel?.pendingDesktopHandoffs ?? []
+    private var eligibleDesktopModel: OpenClawChatViewModel? {
+        guard self.isReadyForQuestionDesktop, let model = self.viewModel,
+              self.appModel.chatPresentation.isCurrent(appModel: self.appModel)
+        else { return nil }
+        return model
+    }
+
+    private var automaticDesktopHandoff: OpenClawQuestionDesktopHandoff? {
+        guard let model = self.eligibleDesktopModel else { return nil }
+        return self.desktopPresentations.automatic(in: model)
     }
 
     private var canPresentQuestionDesktop: Bool {
-        self.isCurrentRoute && self.isChatVisible && !self.isChatObscured &&
+        !self.isChatObscured && self.isReadyForQuestionDesktop
+    }
+
+    private var isReadyForQuestionDesktop: Bool {
+        self.isCurrentRoute && self.isChatVisible &&
             self.scenePhase == .active && self.gatewayConnected && !self.isGatewayTransitionPending &&
             self.infoVisit == nil && self.linkedAutomation == nil && self.linkedSession == nil &&
             !self.showsPeople && !self.showsShare && !self.showsVideoCall &&
@@ -257,24 +337,27 @@ struct ChatProTab: View {
         self.desktopCommand = nil
         self.desktopHandoff = nil
         self.hideQuestionDesktop()
-        self.lastAutomaticallyPresentedDesktop = nil
+        self.desktopPresentations = ChatDesktopPresentations()
         self.presentPendingDesktopIfNeeded()
     }
 
     private func presentPendingDesktopIfNeeded() {
-        guard self.canPresentQuestionDesktop, !self.isQuestionDesktopVisible,
-              let handoff = self.pendingDesktopHandoffs.first,
-              handoff != self.lastAutomaticallyPresentedDesktop
+        guard !self.isChatObscured, !self.isQuestionDesktopVisible,
+              let handoff = self.automaticDesktopHandoff
         else { return }
-        self.openQuestionDesktop(handoff)
-        if self.showsQuestionDesktop { self.lastAutomaticallyPresentedDesktop = handoff }
+        self.showQuestionDesktop(handoff)
     }
 
     private func openQuestionDesktop(_ handoff: OpenClawQuestionDesktopHandoff) {
-        guard self.canPresentQuestionDesktop,
-              self.appModel.chatPresentation.isCurrent(appModel: self.appModel),
-              self.pendingDesktopHandoffs.contains(handoff)
+        guard !self.isChatObscured,
+              self.eligibleDesktopModel?.pendingDesktopHandoffs.contains(handoff) == true
         else { return }
+        self.showQuestionDesktop(handoff)
+    }
+
+    private func showQuestionDesktop(_ handoff: OpenClawQuestionDesktopHandoff) {
+        // An expired command may leave the visibility flag set. Record only accepted opens.
+        self.desktopPresentations.record(handoff, cards: self.viewModel?.visibleQuestionCards ?? [])
         self.desktopCommand = nil
         self.desktopHandoff = handoff
         self.desktopOwnerID = self.appModel.chatPresentation.presentationID
@@ -357,7 +440,7 @@ struct ChatProTab: View {
 
     private var isGatewayTransitionPending: Bool {
         self.appModel.isGatewayPickerRequestInFlight ||
-            self.gatewayController.hasPendingConnectionHandoff ||
+            self.gatewayController.hasPendingHandoff(awayFrom: self.appModel.chatTranscriptCacheGatewayID) ||
             // Route commitment precedes SwiftUI applying the new presentation.
             // A deliberately pinned attachment owner keeps its existing controls
             // so the user can remove/finish it rather than becoming stuck.
@@ -372,13 +455,19 @@ struct ChatProTab: View {
             self.isGatewayTransitionPending
     }
 
+    private var canStartNewChat: Bool {
+        self.viewModel != nil && self.appModel.canStartNewChat && !self.isAttachmentOwnerPinned &&
+            !self.isGatewayTransitionPending
+    }
+
     private var forwardedSessionAccess: OpenClawForwardedSessionAccess? {
         guard self.selectLinkedSession != nil, !self.areSessionActionsDisabled, let model = self.viewModel else {
             return nil
         }
-        return OpenClawForwardedSessionAccess(generation: self.appModel.operatorAuthorityGeneration) { link in
-            await (try? self.appModel.readLinkedSession(link, model: model)) != nil
-        }
+        return OpenClawForwardedSessionAccess(
+            generation: self.appModel.operatorAuthorityGeneration,
+            missing: self.$unavailableSessionLinks,
+            read: { try await self.appModel.readLinkedSession($0, model: model) })
     }
 
     private var usesVerticalToolbar: Bool {
@@ -403,15 +492,14 @@ struct ChatProTab: View {
         self.usesNativeToolbar && (self.verticalSizeClass == .compact || self.usesVerticalToolbar)
     }
 
-    /// In the system's vertical bar, other chats show the agent in the bar and their title as the screen title.
-    private var showsSessionTitleInNavigationBar: Bool {
-        self.usesVerticalToolbar && self.childKey == nil && !self.isMainChat &&
-            self.viewModel?.isNewChatDraft != true
+    /// Beside the system's vertical bar, the navigation bar draws the title and the agent's avatar leads it.
+    private var showsTitleInNavigationBar: Bool {
+        self.usesVerticalToolbar && self.childKey == nil && self.viewModel?.isNewChatDraft != true
     }
 
-    /// The system's vertical bar keeps the floating header's controls and main-chat identity.
+    /// The floating header centers the main chat's agent. System bars show every chat's agent beside its title.
     private var showsMainChatIdentity: Bool {
-        self.isMainChat && (!self.usesNativeToolbar || self.usesVerticalToolbar)
+        self.isMainChat && !self.usesNativeToolbar
     }
 
     private var sessionLinkAvailability: (@MainActor (URL) -> Bool?)? {
@@ -475,9 +563,9 @@ struct ChatProTab: View {
                 self.extendsUnderNativeToolbar ? max(0, geometry.frame(in: .global).minY) : 0
             } action: { self.compactToolbarInset = $0 }
             .scrollEdgeEffectStyle(.soft, for: .vertical)
-            .navigationTitle(self.showsSessionTitleInNavigationBar
+            .navigationTitle(self.showsTitleInNavigationBar
                 ? Text(verbatim: self.headerSessionTitle ?? self.agentDisplayName) : Text(verbatim: ""))
-            .navigationSubtitle(self.showsSessionTitleInNavigationBar
+            .navigationSubtitle(self.showsTitleInNavigationBar
                 ? Text(verbatim: self.headerProjectName ?? "") : Text(verbatim: ""))
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(
@@ -563,6 +651,7 @@ struct ChatProTab: View {
                 if let visit = self.infoVisit, target != visit.target { self.infoVisit = nil }
             }
             .onChange(of: self.appModel.chatPresentation.presentationID) { _, _ in
+                self.artifactStage?.close()
                 self.unavailableSessionLinks.removeAll()
                 if let visit = self.infoVisit, self.viewModel !== visit.model { self.infoVisit = nil }
             }
@@ -582,7 +671,11 @@ struct ChatProTab: View {
                 ChatSideChatSheet(
                     visit: visit,
                     assistantName: self.agentDisplayName,
+                    userAccent: self.chatUserAccent,
                     options: self.chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible))
+                    .environment(\.openClawChatSessionLinkAvailable) { url in
+                        self.sessionLinkAvailability?(url) == false ? false : nil
+                    }
             }
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
                 self.sideChat = nil
@@ -644,7 +737,7 @@ struct ChatProTab: View {
             stored: self.endPullShortcut,
             isMainChat: self.isMainChat,
             hasInfoPage: self.canOpenInfo,
-            canStartNewChat: self.viewModel?.isNewChatDraft == false && !self.areSessionActionsDisabled)
+            canStartNewChat: self.viewModel?.isNewChatDraft == false && self.canStartNewChat)
         switch shortcut {
         case .sessions:
             return sessions
@@ -661,7 +754,7 @@ struct ChatProTab: View {
         case .newChat:
             // The same request as New Chat in the chat menu.
             return OpenClawChatEndPull(title: shortcut.title) {
-                guard !self.areSessionActionsDisabled else { return }
+                guard self.canStartNewChat else { return }
                 self.handOff { self.appModel.requestNewChat() }
             }
         }
@@ -680,13 +773,8 @@ struct ChatProTab: View {
         GlassEffectContainer(spacing: 8) {
             HStack(alignment: self.isMainChat ? .top : .center, spacing: 8) {
                 if self.childKey != nil {
-                    OpenClawRoundNavigationButton(action: self.dismiss.callAsFunction) {
-                        Image(systemName: "chevron.backward")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(.primary)
-                    }
-                    .accessibilityLabel("Back")
-                    .disabled(self.isAttachmentOwnerPinned)
+                    ChatBackButton()
+                        .disabled(self.isAttachmentOwnerPinned)
                 } else if let headerSidebarAction {
                     OpenClawSidebarControlButton(action: headerSidebarAction)
                 } else if self.isMainChat {
@@ -711,36 +799,32 @@ struct ChatProTab: View {
     @available(iOS 27.1, *)
     @ToolbarContentBuilder
     private var chatToolbar: some ToolbarContent {
-        if self.usesVerticalToolbar, self.showsMainChatIdentity || self.showsSessionTitleInNavigationBar {
-            ToolbarItem(placement: .topBarLeading) {
-                self.headerAgentIdentity
-            }
-            .axisBehavior(.verticalPreferred)
-            .sharedBackgroundVisibility(.hidden)
-        }
         if let headerSidebarAction {
             OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
         }
-        if !self.usesVerticalToolbar || !(self.showsMainChatIdentity || self.showsSessionTitleInNavigationBar) {
-            ToolbarItem(placement: .principal) {
-                self.headerAgentIdentity
-            }
-            .axisBehavior(.horizontalOnly)
-            .sharedBackgroundVisibility(.hidden)
+        ToolbarItem(placement: self.showsTitleInNavigationBar ? .topBarLeading : .principal) {
+            self.headerAgentIdentity.modifier(self.coveredBarItem)
         }
+        .axisBehavior(.horizontalOnly)
+        .sharedBackgroundVisibility(.hidden)
         if self.viewModel?.sessionViewers.isEmpty == false {
             ToolbarItem(placement: .topBarTrailing) {
-                self.peoplePill
+                self.peoplePill.modifier(self.coveredBarItem)
             }
             .sharedBackgroundVisibility(.hidden)
         }
         if self.offersChatActions {
             ToolbarItem(placement: .topBarTrailing) {
-                self.chatActionsMenu
+                self.chatActionsMenu.modifier(self.coveredBarItem)
             }
             .axisBehavior(.verticalPreferred)
             .sharedBackgroundVisibility(.hidden)
         }
+    }
+
+    private var coveredBarItem: RootSidebarCoveredBarItem {
+        RootSidebarCoveredBarItem(
+            presentation: self.usesVerticalToolbar ? self.headerSidebarAction?.drawerPresentation : nil)
     }
 
     private var chatTalkControl: OpenClawChatTalkControl {
@@ -772,6 +856,7 @@ struct ChatProTab: View {
                     ? self.appModel.chatPresentation.presentationAgentID : self.currentAgentID),
                 assistantAvatarText: self.agentBadge,
                 assistantAvatarTint: OpenClawBrand.accent,
+                assistantAvatarImage: self.agentAvatarImage,
                 // Narrow layouts drop the avatar column, as the web chat does at phone widths.
                 showsAssistantAvatars: self.horizontalSizeClass != .compact,
                 composerChrome: .clean,
@@ -845,7 +930,9 @@ struct ChatProTab: View {
         } else {
             OpenClawProBackground()
                 .safeAreaBar(edge: .top, spacing: 0) {
-                    if !self.usesNativeToolbar { self.chatHeader.toastTopBar() }
+                    if !self.usesNativeToolbar {
+                        self.chatHeader.toastTopBar().padding(.top, OpenClawChatView.headerTopPadding)
+                    }
                 }
         }
     }
@@ -854,8 +941,7 @@ struct ChatProTab: View {
 
     private func headerIdentityBadge(size: CGFloat = ChatProTab.headerAvatarSize) -> some View {
         let image = self.agentAvatarImage
-        let showsInitials = self.viewModel != nil &&
-            (self.isAttachmentOwnerPinned || self.appModel.knowsAgentAvatar(for: self.currentAgentID))
+        let showsInitials = !self.isHeaderTitlePending
         return ChatVoiceAvatar(talkMode: self.appModel.talkMode, avatarSize: size) {
             Group {
                 if let image {
@@ -866,10 +952,8 @@ struct ChatProTab: View {
                         .foregroundStyle(.white)
                         .minimumScaleFactor(0.6)
                         .lineLimit(1)
-                } else if self.isHeaderTitlePending {
-                    ChatHeaderTitlePlaceholder.ink
                 } else {
-                    Color.clear
+                    ChatHeaderTitlePlaceholder.ink
                 }
             }
             .frame(width: size, height: size)
@@ -940,19 +1024,16 @@ struct ChatProTab: View {
     private var mainChatIdentity: some View {
         let avatarSize: CGFloat = 50
         let dockOverlap: CGFloat = 5
-        let isVertical = self.usesVerticalToolbar
         return Text(verbatim: self.agentDisplayName)
             .font(OpenClawType.subheadSemiBold)
             .lineLimit(1)
-            .minimumScaleFactor(isVertical ? 0.6 : 1)
-            .padding(.horizontal, isVertical ? 8 : 12)
+            .padding(.horizontal, 12)
             .padding(.vertical, 4)
             .glassEffect(.regular, in: ChatAgentNameCapsule(avatarSize: avatarSize, overlap: dockOverlap))
             .padding(.top, avatarSize + 2 - dockOverlap)
             .overlay(alignment: .top) {
                 self.headerIdentityBadge(size: avatarSize)
             }
-            .frame(width: isVertical ? 72 : nil)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: self.headerAgentAccessibilityLabel))
             .accessibilityIdentifier("chat-agent-identity")
@@ -968,14 +1049,17 @@ struct ChatProTab: View {
             Button {
                 self.openInfo()
             } label: {
-                if self.showsMainChatIdentity || self.showsSessionTitleInNavigationBar {
+                if self.showsTitleInNavigationBar {
+                    self.headerIdentityBadge()
+                        .contentShape(Circle())
+                } else if self.showsMainChatIdentity {
                     self.mainChatIdentity
                 } else {
                     self.headerAgentIdentityLabel
                         .contentShape(Rectangle())
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ChatIdentityButtonStyle())
             .disabled(self.viewModel == nil || self.childKey != nil || self.isGatewayTransitionPending ||
                 self.isAttachmentOwnerPinned && self.appModel.chatPresentation.ownerID != self.appModel
                 .chatViewModelOwnerID)
@@ -1192,13 +1276,15 @@ struct ChatProTab: View {
             isMainChat: self.isMainChat,
             hasInfoPage: self.childKey == nil && self.viewModel?.isNewChatDraft == false,
             isDisabled: self.areSessionActionsDisabled,
+            canStartNewChat: self.canStartNewChat,
             newChat: {
-                guard !self.areSessionActionsDisabled else { return }
+                guard self.canStartNewChat else { return }
                 self.appModel.requestNewChat()
             },
             // Sharing needs someone to share with: a Gateway several people sign in to.
             share: self.viewModel?.gatewayHasMultiplePeople == true ? { self.showsShare = true } : nil,
-            sideChat: self.openSideChat)
+            sideChat: self.openSideChat,
+            sideRail: self.headerSidebarAction?.sideRail)
     }
 
     /// Chat follows the operator session; buildChat reports connected only when it can serve chat.

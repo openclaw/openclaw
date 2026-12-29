@@ -1,5 +1,7 @@
 import type { Client } from "pg";
+import { racePromiseWithAbortSignal } from "../abort-signal.js";
 import { quoteSqliteIdentifier as quote } from "../sqlite-schema-sql.js";
+import { POSTGRES_LOCK_TIMEOUT_MS, POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "./policy.js";
 import { listDatabaseEngineStores } from "./registry.js";
 import { isValidSchemaMinReader } from "./schema-floor.js";
 import type { DatabaseEngineInput } from "./types.js";
@@ -8,17 +10,118 @@ export class DatabasePortDataError extends Error {}
 
 export async function withPostgresConnection<T>(
   input: NonNullable<DatabaseEngineInput>,
-  run: (client: Client) => Promise<T>,
-  options?: { connectionTimeoutMillis?: number; query_timeout?: number },
+  run: (client: Client, reserveControl: () => Promise<boolean>) => Promise<T>,
+  options?: {
+    connectionTimeoutMillis?: number;
+    query_timeout?: number;
+    signal?: AbortSignal;
+    onSingleConnection?: () => void;
+    deferControl?: boolean;
+  },
 ): Promise<T> {
   const { Client } = await import("pg");
-  const client = new Client({ connectionString: input.connection, ...options });
+  const { signal, onSingleConnection, deferControl, ...connectionOptions } = options ?? {};
+  signal?.throwIfAborted();
+  const client = new Client({
+    connectionString: input.connection,
+    ...connectionOptions,
+  });
   client.on("error", () => undefined);
-  await client.connect();
+  let control: Client | undefined;
+  type Backend = { pid: number; started: string };
+  let backend: Backend | undefined;
+  let cancellation: Promise<unknown> | undefined;
+  let closing: Promise<void> | undefined;
+  let singleConnection = false;
+  let disconnect: ReturnType<typeof setTimeout> | undefined;
+  const close = () => (closing ??= client.end());
+  const interrupt = async () => {
+    if (!backend || !control) {
+      return close();
+    }
+    const result = await control
+      .query<{ cancelled: boolean }>(
+        "SELECT pg_cancel_backend(pid) AS cancelled FROM pg_stat_activity WHERE pid = $1 AND backend_start = $2 AND datname = current_database() AND usename = session_user",
+        [backend.pid, backend.started],
+      )
+      .catch(() => undefined);
+    if (!result?.rows[0]?.cancelled) {
+      return close();
+    }
+    client.once("drain", () => {
+      void close().catch(() => {});
+    });
+  };
+  const abort = () => {
+    if (singleConnection) {
+      disconnect = setTimeout(() => {
+        void close().catch(() => {});
+      }, 1500);
+      return;
+    }
+    cancellation = interrupt().catch(() => undefined);
+  };
+  signal?.addEventListener("abort", abort, { once: true });
   try {
-    return await run(client);
+    await racePromiseWithAbortSignal(() => client.connect(), signal);
+    signal?.throwIfAborted();
+    let work: Backend | undefined;
+    if (signal || onSingleConnection || deferControl) {
+      const result = await client.query<Backend>(
+        "SELECT pid, backend_start::text AS started, set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false) FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+        [`${POSTGRES_LOCK_TIMEOUT_MS}ms`, `${POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS}ms`],
+      );
+      signal?.throwIfAborted();
+      work = result.rows[0];
+      if (!work) {
+        throw new DatabasePortDataError("Cannot identify the PostgreSQL backend for cancellation.");
+      }
+    }
+    const reserveControl = async () => {
+      if (!work || backend || singleConnection) {
+        return Boolean(backend);
+      }
+      signal?.throwIfAborted();
+      const probe = new Client({
+        connectionString: input.connection,
+        connectionTimeoutMillis: 3000,
+        query_timeout: 3000,
+      });
+      probe.on("error", () => undefined);
+      control = probe;
+      try {
+        await racePromiseWithAbortSignal(async () => {
+          await probe.connect();
+          signal?.throwIfAborted();
+          await probe.query("SELECT 1");
+        }, signal);
+        backend = work;
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!deferControl && !onSingleConnection) {
+          throw error;
+        }
+        await client.query("SET lock_timeout = '1s'");
+        singleConnection = true;
+        onSingleConnection?.();
+      }
+      signal?.throwIfAborted();
+      return !singleConnection;
+    };
+    if (work && !deferControl) {
+      await reserveControl();
+    }
+    const result = await run(client, reserveControl);
+    signal?.throwIfAborted();
+    return result;
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error;
   } finally {
-    await client.end();
+    signal?.removeEventListener("abort", abort);
+    clearTimeout(disconnect);
+    await cancellation;
+    await Promise.all([close(), control?.end()]);
   }
 }
 

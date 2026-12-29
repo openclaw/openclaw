@@ -199,7 +199,11 @@ suite.define(() => {
         const toasts = page
           .locator(".app-toast--error")
           .filter({ hasText: "Garden A save failed." });
-        expect(await toasts.count()).toBe(!goBack && outcome === "error" ? 1 : 0);
+        const expectsToast = !goBack && outcome === "error";
+        if (expectsToast) {
+          await toasts.waitFor({ state: "visible" });
+        }
+        expect(await toasts.count()).toBe(expectsToast ? 1 : 0);
         expect(await gateway.getRequests("cron.update")).toHaveLength(1);
       } finally {
         await instance.dispose();

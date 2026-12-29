@@ -96,6 +96,8 @@ export type ReplyDispatcherOptions = {
   onIdle?: () => Promise<void> | void;
   onError?: (err: unknown, info: ReplyDispatchRuntimeInfo) => Promise<void> | void;
   propagateRetryableNoSendFailure?: boolean;
+  /** The channel tells the person itself when a final answer fails; core sends no failure notice. */
+  handlesFinalDeliveryFailure?: true;
   onSkip?: (
     payload: ReplyPayload,
     info: ReplyDispatchRuntimeInfo & { reason: NormalizeReplySkipReason },

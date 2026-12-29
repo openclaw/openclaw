@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.
 import { runEmbeddedAgent } from "../../../agents/embedded-agent.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import { replaceTranscriptEvents } from "../../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db-lifecycle.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import {
   createInternalHookEvent as createHookEvent,
@@ -42,7 +43,13 @@ vi.mock("./capture.js", async (importOriginal) => {
   };
 });
 
-const tempDirs = useAutoCleanupTempDirTracker(afterAll);
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterAll(async () => {
+    await flushSessionMemoryWritesForTest();
+    await closeOpenClawAgentDatabasesAsync();
+    cleanup();
+  }),
+);
 const createCaseWorkspace = () => tempDirs.make("openclaw-session-memory-");
 
 type MessageTrust = { senderIsOwner?: boolean; turnTainted?: boolean };

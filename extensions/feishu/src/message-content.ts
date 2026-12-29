@@ -105,13 +105,6 @@ export function projectFeishuCommandSource(source: ChannelCommandSource): string
 }
 
 function parseMessageContent(content: string, messageType: string): string {
-  if (messageType === "post") {
-    return parsePostContent(content, {
-      renderMediaPlaceholders: false,
-      emptyTextFallback: "",
-    }).textContent;
-  }
-
   try {
     const parsed = JSON.parse(content);
     if (messageType === "text") {
