@@ -471,7 +471,11 @@ it("returns the hosted video above the configured media cap", async () => {
 
 it.each([
   ["stalls", 30_000, ": response body stalled for 30000ms"],
-  ["disconnects", 0, ": terminated"],
+  [
+    "disconnects",
+    0,
+    ": terminated; retrieve this task through the Runway API, then download its output.",
+  ],
   ["times out", 1_000, " timed out after 1000ms"],
 ] as const)("retains the task ID when the output body %s", async (mode, waitMs, suffix) => {
   vi.useFakeTimers();

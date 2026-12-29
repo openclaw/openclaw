@@ -464,7 +464,9 @@ export default definePluginEntry({
                 throw error;
               }
               const failure = error instanceof Error ? error : new Error(message, { cause: error });
-              Object.defineProperty(failure, "message", { value: `${downloadLabel}: ${message}` });
+              Object.defineProperty(failure, "message", {
+                value: `${downloadLabel}: ${message}; retrieve this task through the Runway API, then download its output.`,
+              });
               throw failure;
             }),
           );
