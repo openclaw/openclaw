@@ -1258,7 +1258,10 @@ it("refreshes a stale view after its append commits without replaying a failed r
   );
 });
 
-it("keeps the saving turn when the post-commit refresh sees a newer user", async () => {
+it.each([
+  { label: "a newer user", newer: {} },
+  { label: "a newer user outside the context", newer: { excludeFromContext: true } },
+])("keeps the saving turn when the post-commit refresh sees $label", async ({ newer }) => {
   const { dir, scope } = await createSessionScope("stale-view-newer-user");
   const appendOther = async (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
     await (await SessionManager.openAsync(scope)).appendMessageAsync(message);
@@ -1276,7 +1279,7 @@ it("keeps the saving turn when the post-commit refresh sees a newer user", async
       using reload = vi
         .spyOn(reloads, "readCommittedSessionManagerReload")
         .mockImplementationOnce(async (...args) => {
-          await appendOther(makeUserMessage("newer", 2));
+          await appendOther({ ...makeUserMessage("newer", 2), ...newer });
           return read(...args);
         });
       const saved = await manager.appendMessageAsync(buildAssistantMessage("tool call"));
@@ -1426,8 +1429,8 @@ it.each(["async", "sync"] as const)(
         let later: string | undefined;
         using asyncReload = vi
           .spyOn(reloads, "readCommittedSessionManagerReload")
-          .mockImplementationOnce((...args) => {
-            later = appendOther(excludedMessage("other mirror"));
+          .mockImplementationOnce(async (...args) => {
+            later = await appendBefore(excludedMessage("other mirror"));
             return readAsync(...args);
           });
         using syncReload = vi

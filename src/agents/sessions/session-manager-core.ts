@@ -433,6 +433,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
         append.admittedUserId ?? candidate.resolveCanonicalParentId(append.expectedEntryId);
       const anchorIndex = activeBranch.findIndex((entry) => entry.id === anchorId);
       const activeBranchHasNewerUser =
+        bounded?.newerUserAfterSaved ||
         (anchorId !== null && anchorIndex < 0) ||
         activeBranch
           .slice(anchorIndex + 1)

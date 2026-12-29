@@ -76,6 +76,8 @@ export type SessionTranscriptBoundedActiveContext = {
   transcriptMutationAt: number | null;
   truncated: boolean;
   omittedAfterBoundary?: true;
+  /** A user turn follows the `savedEntryId` of the read, in or outside the model context. */
+  newerUserAfterSaved?: true;
   /** The read omitted nothing except `skippedPromptCheckpoints`. */
   completeActivePath?: true;
   requiresFullFork?: true;
