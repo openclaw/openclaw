@@ -267,6 +267,25 @@ describe("transcript replay cohorts", () => {
             mimeType: "image/png",
             data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/X6sAAAAASUVORK5CYII=",
           };
+          const appendHelperReport = async (customType: (typeof helperReports)[number]) => {
+            const notice = customType === "subagent-completion-notice";
+            const appended = await runWithoutOwnedSessionTranscriptWrites(() =>
+              appendSessionTranscriptReport(fixture.target, {
+                kind: "custom",
+                customTypes: [customType],
+                selectReport: () => ({
+                  customType,
+                  content: notice ? "Task update saved." : "Helper report",
+                  display: notice,
+                  ...(notice ? { excludeFromContext: true } : {}),
+                }),
+              }),
+            );
+            expect(appended.ok).toBe(true);
+          };
+          if (report === "subagent-completion-notice") {
+            await appendHelperReport(report);
+          }
           const requests: Context["messages"][] = [];
           streamMocks.streamSimple.mockImplementation((_model, context) => {
             requests.push(structuredClone(context.messages));
@@ -319,8 +338,8 @@ describe("transcript replay cohorts", () => {
               ).toHaveLength(1);
               if (report) {
                 expect(
-                  branch.filter(
-                    (entry) => entry.type === "custom_message" && entry.customType === report,
+                  loadTranscriptEventsSync(fixture.target).filter(
+                    (event) => event.customType === report,
                   ),
                 ).toHaveLength(1);
                 return;
@@ -343,18 +362,9 @@ describe("transcript replay cohorts", () => {
               images: [image],
               afterReplayPreparation: async () => {
                 if (report) {
-                  const appended = await runWithoutOwnedSessionTranscriptWrites(() =>
-                    appendSessionTranscriptReport(fixture.target, {
-                      kind: "custom",
-                      customTypes: [report],
-                      selectReport: () => ({
-                        customType: report,
-                        content: "Helper report",
-                        display: false,
-                      }),
-                    }),
-                  );
-                  expect(appended.ok).toBe(true);
+                  if (report !== "subagent-completion-notice") {
+                    await appendHelperReport(report);
+                  }
                   return;
                 }
                 if (change === "newer-user" || change === "prior-work" || change === "branch") {
