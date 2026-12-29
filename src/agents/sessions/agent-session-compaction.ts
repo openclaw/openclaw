@@ -120,6 +120,7 @@ type CompactionWorkOptions = {
   minimumTail?: true;
   onSummaryReady?: () => void;
   onCheckpointFits?: () => void;
+  onExtensionCancel?: () => void;
   warmSummary?: WarmCheckpointSummary;
   transport?: CompactionTransportBudget;
   precomputed?: PromptCacheIdleCompaction;
@@ -401,11 +402,16 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     work: CompactionWorkOptions,
     precomputed: PromptCacheIdleCompaction,
   ): Promise<CompactionWorkOutcome | undefined> {
-    const isFinal = () => work.signal.aborted || precomputed.applicationAttempted === true;
+    let cancelled = false;
+    const isFinal = () =>
+      cancelled || work.signal.aborted || precomputed.applicationAttempted === true;
     try {
       const outcome = await this.runCompactionWork({
         ...work,
         precomputed,
+        onExtensionCancel: () => {
+          cancelled = true;
+        },
         // The budget under which the summary's own cut was chosen, so unchanged settings agree.
         requestBudget: work.requestBudget ?? this.modelWindowRequestBudget(),
         tokensBefore: estimateContextTokens(this.agent.state.messages).tokens,
@@ -545,6 +551,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           : {}),
       });
       if (extensionResult?.cancel) {
+        options.onExtensionCancel?.();
         return { status: "aborted" };
       }
       if (extensionResult?.compaction) {

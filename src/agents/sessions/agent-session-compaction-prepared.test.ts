@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
+import type { PromptCacheIdleCompaction } from "../prompt-cache-keep-warm-candidates.js";
 import {
   agentSessionAutomaticCompaction,
   agentSessionSetContextReplacementHook,
@@ -97,6 +98,31 @@ describe("public SDK compaction adapter", () => {
     ).toBe(true);
     expect(outcome.result.summary).toContain("Prepared summary.");
     expect(f.execute).toHaveBeenCalledOnce();
+  });
+
+  it("asks an extension once when it cancels a compaction with a ready summary", async () => {
+    const f = await fixture();
+    f.execute.mockResolvedValueOnce({ cancel: true });
+    const kept = f.manager.getBranch().at(-1)!;
+    const attempt = f.session[agentSessionAutomaticCompaction](undefined, undefined, {
+      precomputed: {
+        source: {
+          agentId: "main",
+          sessionId: f.manager.getSessionId(),
+          storePath: "unused",
+          sessionKey: "agent:main:prepared",
+          entryId: kept.id,
+          generation: "unused",
+        },
+        route: { provider: testModel.provider, model: testModel.id },
+        expiresAt: Date.now() + 60_000,
+        endedAt: Date.now(),
+        result: f.result,
+      } as unknown as PromptCacheIdleCompaction,
+    });
+    await expect(attempt).rejects.toThrow("cancelled");
+    expect(f.publicBefore).toHaveBeenCalledOnce();
+    expect(f.manager.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
   });
 
   it.each(["abort", "retire"] as const)(

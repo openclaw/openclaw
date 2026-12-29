@@ -41,7 +41,7 @@ import { createAgentSession } from "../sessions/sdk.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { setSessionModelUsageSink } from "../sessions/session-model-usage.js";
-import { normalizeUsage, type UsageLike } from "../usage.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE, normalizeUsage, type UsageLike } from "../usage.js";
 import { resolveCompactionFailure } from "./compact-reasons.js";
 import {
   estimateTokensAfterCompaction,
@@ -144,6 +144,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       memoryTranscript?.assertActive ?? captureOwnedTranscriptWriteAssertion(sessionTarget);
     assertActive();
     const summaryOwner = { ...sessionTarget, agentId: sessionTarget.agentId ?? sessionAgentId };
+    const summaryUsage: Record<string, unknown>[] = [];
     // A custom instruction needs its own summary, and a repeated overflow a smaller one.
     let prepared =
       params.customInstructions || memoryTranscript || accountingRecorder?.minimumTail
@@ -151,7 +152,20 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
         : await takePreparedSummary({
             candidate: summaryOwner,
             route: { provider, model: modelId },
-            write: trigger === "manual",
+            ...(trigger === "manual"
+              ? {
+                  write: {
+                    authProfileId: params.authProfileId?.trim() || undefined,
+                    onUsage: (usage) =>
+                      summaryUsage.push({
+                        usage,
+                        provider,
+                        model: modelId,
+                        timestamp: Date.now(),
+                      }),
+                  },
+                }
+              : {}),
             signal: params.abortSignal ?? new AbortController().signal,
             timeoutMs: compactionTimeoutMs,
             onProgress: () => params.compactionTimeoutReset?.(),
@@ -206,6 +220,13 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     );
     assertActive();
     compactionSessionManager = sessionManager;
+    for (const data of summaryUsage) {
+      await sessionManager
+        .appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, data)
+        .catch((error: unknown) =>
+          log.warn(`[compaction] summary usage was not recorded: ${formatErrorMessage(error)}`),
+        );
+    }
     const recordUsage = accountingRecorder?.recordUsage
       ? (usage: UsageLike) => {
           const normalized = normalizeUsage(usage);

@@ -11,11 +11,16 @@ import {
   promptCacheKeepWarmState,
   type PromptCacheIdleCompaction,
 } from "../agents/prompt-cache-keep-warm-candidates.js";
-import { runPromptCacheKeepWarm, startEarlySummary } from "../agents/prompt-cache-keep-warm.js";
+import {
+  runPromptCacheKeepWarm,
+  startEarlySummary,
+  takeCompactionSummary,
+} from "../agents/prompt-cache-keep-warm.js";
 import * as sessionFork from "../agents/session-fork-run.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../agents/usage.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -498,7 +503,10 @@ it("uses the smaller window that the chat selected", async () => {
   expect(await startEarlySummary(candidate, signal)).toBeUndefined();
   await patchSessionEntryCore(candidate, () => ({ contextTokens: 120_000 }));
   const fallback = { provider: "other", model: "fallback" };
-  expect(await startEarlySummary(candidate, signal, fallback)).toBeUndefined();
+  const compacting = { authProfileId: undefined, onUsage: () => {} };
+  expect(
+    await startEarlySummary(candidate, signal, { ...compacting, route: fallback }),
+  ).toBeUndefined();
   expect(requests).toEqual(["answer"]);
   expect(await startEarlySummary(candidate, signal)).toBe(0);
   expect(requests).toEqual(["answer", "summary"]);
@@ -1332,6 +1340,21 @@ const fillWithSummary = async (sessionKey: string) => {
   await waitForSessionMaintenance(sessionKey);
   requests.length = 0;
 };
+const billedSummaries = async (sessionKey: string) => {
+  const manager = await SessionManager.openAsync({
+    agentId: "main",
+    sessionKey,
+    sessionId: stored(sessionKey)!.sessionId,
+    storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+  });
+  return manager
+    .getBranch()
+    .flatMap((entry) =>
+      entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE
+        ? [entry.data]
+        : [],
+    );
+};
 /** The parts of a request that must repeat for the provider to read them from its cache. */
 const prefix = (body: string) => {
   const { system, tools, messages } = JSON.parse(
@@ -1371,6 +1394,11 @@ it.each(["rpc", "command"])(
     expect(summary.tools).toEqual(answered.tools);
     expect(summary.messages.slice(0, answered.messages.length)).toEqual(answered.messages);
     expect(compactions(key)).toBe(1);
+    expect(await billedSummaries(key)).toEqual([
+      expect.objectContaining({
+        usage: expect.objectContaining({ input: 10, cacheRead: 99_890, cacheWrite: 100 }),
+      }),
+    ]);
   },
   180_000,
 );
@@ -1434,6 +1462,32 @@ it("writes a new summary for a request with instructions", async () => {
   expect(requests).toEqual(["summary"]);
   expect(summaryBodies[0]).toContain("Focus on the heron");
   expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("writes no cached summary for a compaction that pays with another profile", async () => {
+  await start();
+  const sessionKey = "agent:main:manual-profile";
+  summaries = "write";
+  await fill(sessionKey, 100_000);
+  await waitForSessionMaintenance(sessionKey);
+  const { modelProvider: provider, model } = stored(sessionKey)!;
+  const take = (authProfileId?: string) =>
+    takeCompactionSummary({
+      candidate: {
+        agentId: "main",
+        sessionKey,
+        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      },
+      route: { provider: provider!, model: model! },
+      write: { authProfileId, onUsage: () => {} },
+      signal: AbortSignal.timeout(60_000),
+      timeoutMs: 60_000,
+      onProgress: () => {},
+    });
+  expect(await take("background:backup")).toBeUndefined();
+  expect(requests).toEqual(["answer"]);
+  expect(await take()).toBeDefined();
+  expect(requests).toEqual(["answer", "summary"]);
 }, 180_000);
 
 it("compacts on request after the cached summary failed", async () => {

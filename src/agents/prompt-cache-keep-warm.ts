@@ -167,6 +167,14 @@ const MAX_NOTED_SKIPS = 256;
 
 type Route = { provider: string; model: string };
 
+type CompactingRequest = {
+  route: Route;
+  /** The profile that must pay for the summary. Only the chat's own profile has a warm cache. */
+  authProfileId: string | undefined;
+  /** Receives the usage of each reply to a summary request that this compaction started. */
+  onUsage: (usage: NormalizedUsage) => void;
+};
+
 const sameRoute = (left: Route, right: Route) =>
   left.provider === right.provider && left.model === right.model;
 
@@ -825,6 +833,7 @@ async function summarizeIdleSession(params: {
   /** Runs when an attempt is queued, and again once its model call starts. */
   onAttempt?: (sent: boolean) => void;
   onProgress?: () => void;
+  onUsage?: (usage: NormalizedUsage) => void;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const manager = await SessionManager.openModelContextAsync(source, {
@@ -969,6 +978,9 @@ async function summarizeIdleSession(params: {
       }
       endedAt = Date.now();
       usage = outcome.result.meta.agentMeta?.lastCallUsage ?? outcome.result.meta.agentMeta?.usage;
+      if (usage) {
+        params.onUsage?.(usage);
+      }
       if (readWarmPrefix(usage, params.series.promptTokens)) {
         expiresAt = sentAt + params.series.ttlMs;
       }
@@ -1497,6 +1509,7 @@ async function writeEarlySummary(
   signal: AbortSignal,
   onAttempt: (throughEntryId: string, sent: boolean) => void,
   onProgress: () => void,
+  onUsage?: (usage: NormalizedUsage) => void,
 ): Promise<boolean> {
   const { key, entry, target } = session;
   const held = restoreCandidateSummary(cfg, candidate, session);
@@ -1549,6 +1562,7 @@ async function writeEarlySummary(
     owner: EARLY_SUMMARY_OWNER,
     onAttempt: (sent) => onAttempt(source.entryId, sent),
     onProgress,
+    onUsage,
   });
   if (!outcome.ok) {
     if (!outcome.cancelled) {
@@ -1627,8 +1641,8 @@ async function writeEarlySummary(
 export async function startEarlySummary(
   candidate: Omit<Candidate, "dueAtMs">,
   signal: AbortSignal,
-  /** The model of a compaction that is about to run, which wants a summary at any fill level. */
-  compactingRoute?: Route,
+  /** The compaction that is about to run, which wants a summary at any fill level. */
+  compacting?: CompactingRequest,
 ): Promise<number | undefined> {
   const cfg = getRuntimeConfig();
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
@@ -1654,7 +1668,7 @@ export async function startEarlySummary(
     contextWindow,
   );
   if (
-    !compactingRoute &&
+    !compacting &&
     promptTokens <
       resolveCompactionTrigger(contextWindow, reserveTokens) -
         resolveEarlySummaryLead(contextWindow)
@@ -1666,7 +1680,11 @@ export async function startEarlySummary(
     agentId: candidate.agentId,
     entry: session.entry,
   });
-  if (!model || (compactingRoute && !sameRoute(model, compactingRoute))) {
+  if (
+    !model ||
+    (compacting &&
+      (!sameRoute(model, compacting.route) || model.authProfileId !== compacting.authProfileId))
+  ) {
     return undefined;
   }
   if (
@@ -1704,6 +1722,7 @@ export async function startEarlySummary(
             () => {
               early.progressedAt = Date.now();
             },
+            compacting?.onUsage,
           )
         : false;
     },
@@ -1765,7 +1784,7 @@ export async function startEarlySummary(
 export async function takeCompactionSummary(params: {
   candidate: Omit<Candidate, "dueAtMs">;
   route: Route;
-  write: boolean;
+  write?: Omit<CompactingRequest, "route">;
   signal: AbortSignal;
   /** The caller gives up after this long without `onProgress`. */
   timeoutMs: number;
@@ -1832,7 +1851,8 @@ export async function takeCompactionSummary(params: {
   );
   try {
     await racePromiseWithAbortSignal<unknown>(
-      early?.done ?? startEarlySummary(params.candidate, waiting, route),
+      early?.done ??
+        startEarlySummary(params.candidate, waiting, params.write && { route, ...params.write }),
       waiting,
     );
   } catch (error) {
