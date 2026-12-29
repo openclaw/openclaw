@@ -1518,9 +1518,13 @@ final class ChatReadingPosition {
                     self.sentinel?.setNeedsLayout()
                 }
             },
-            collection.observe(\.contentSize, options: [.old, .new]) { [weak self] _, change in
-                guard change.oldValue != change.newValue else { return }
-                MainActor.assumeIsolated { self?.sentinel?.setNeedsLayout() }
+            collection.observe(\.contentSize, options: [.old, .new]) { [weak self] collection, change in
+                guard let old = change.oldValue, old != change.newValue else { return }
+                MainActor.assumeIsolated {
+                    self?.sentinel?.setNeedsLayout()
+                    let wasPastEnd = collection.contentOffset.y > old.height
+                    if wasPastEnd { collection.setNeedsLayout() }
+                }
             },
             collection.observe(\.contentInset, options: [.old, .new]) { [weak self] _, change in
                 guard change.oldValue != change.newValue else { return }

@@ -59,6 +59,37 @@ it.each([false, true])(
   },
 );
 
+async function chatsOnlyAfterNotesIndex(chatsAdded: boolean) {
+  await seedTranscript("before", "The project is called Nebula.");
+  const notes = await getFreshManager(createCfg({ rememberAcrossConversations: true }), "cli");
+  await notes.sync({ reason: "cli" });
+  await notes.close();
+  if (chatsAdded) {
+    const mixed = await getFreshManager(
+      createCfg({ sources: ["memory", "sessions"], rememberAcrossConversations: true }),
+      "cli",
+    );
+    await mixed.sync({ reason: "cli" });
+    await mixed.close();
+  }
+  const chats = await getFreshManager(
+    createCfg({ sources: ["sessions"], rememberAcrossConversations: true }),
+  );
+  const hits = await chats.search("Nebula", { sources: ["sessions"], lexicalOnly: true });
+  return { chats, hits };
+}
+
+it("switches to chats only from a notes index built before any feature read chats", async () => {
+  const { hits } = await chatsOnlyAfterNotesIndex(false);
+  expect(hits[0]?.snippet).toContain("Nebula");
+});
+
+it("keeps requiring a rebuild for chats only after chats join a notes index", async () => {
+  const { chats, hits } = await chatsOnlyAfterNotesIndex(true);
+  expect(hits).toEqual([]);
+  expect(chats.status().custom?.indexIdentity).toMatchObject({ code: "sources" });
+});
+
 it("requires explicit repair when opting out also changes the tokenizer", async () => {
   await seedChatIndex(["sessions"]);
   providerFixture.embeddedBatchTexts.length = 0;

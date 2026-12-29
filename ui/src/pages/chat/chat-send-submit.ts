@@ -176,7 +176,8 @@ async function submitChat(
   const keepsDraftInput =
     !widgetPrompt &&
     rawParsedCommand != null &&
-    localSlashCommandKeepsDraftInput(rawParsedCommand.command.key);
+    (localSlashCommandKeepsDraftInput(rawParsedCommand.command.key) ||
+      (rawParsedCommand.command.key === "reset" && isChatResetCommand(rawMessage)));
   const draft = foldPastedTextAttachments(rawMessage, keepsDraftInput ? [] : attachmentsToSend);
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;
@@ -409,6 +410,7 @@ async function submitChat(
     }
     const localCommand =
       parsed?.command.executeLocal &&
+      !(parsed.command.key === "help" && parsed.args && !message.includes("\n")) &&
       !(parsed.command.key === "model" && shouldForwardModelCommandToServer(parsed.args));
     if (!localCommand && chatProviderReviewRow(host)?.sendDisabledReason) {
       return undefined;

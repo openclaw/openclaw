@@ -1915,3 +1915,126 @@ it("keeps one sent file cue when history refreshes", async () => {
     expect(text.match(/Attached file/g)).toHaveLength(1);
   }
 });
+
+it("shows a saved failure in place once, even when the same run reconnects", async () => {
+  const notice = {
+    role: "custom",
+    customType: "run-failed-before-reply",
+    display: true,
+    content: "Try again later.",
+    __openclaw: { runId: "failed-run" },
+  };
+  const h = selectHistoryHarness(
+    [
+      { role: "user", content: "First" },
+      notice,
+      { ...notice, display: false, content: "Not for display", __openclaw: { runId: "hidden" } },
+      { role: "user", content: "Second" },
+    ],
+    { status: "failed", lastRunError: "Another failure" },
+  );
+  const handlers = h.events();
+  try {
+    const loaded = await h.loadHistory();
+    expect(loaded.loaded).toBe(true);
+    const text = renderChat(h.chatLog);
+    expect(text).toContain("run error: Try again later.");
+    expect(text.indexOf("Try again later.")).toBeLessThan(text.indexOf("Second"));
+    h.chatLog.clearTools();
+    h.state.activeChatRunId = "failed-run";
+    if (loaded.loaded) {
+      handlers.reconnectStreamingWatchdog(loaded.runOutcome);
+    }
+    h.state.activeChatRunId = "failed-run";
+    handlers.reconnectStreamingWatchdog({ state: "interrupted" });
+    const reconnected = renderChat(h.chatLog);
+    expect(reconnected.match(/run error:/g)).toHaveLength(1);
+    expect(reconnected).not.toContain("Not for display");
+    expect(reconnected).not.toContain("Another failure");
+    expect(reconnected).not.toContain("run aborted");
+  } finally {
+    handlers.dispose();
+  }
+});
+
+it.each([
+  { first: true, auth: true },
+  { first: false, auth: true },
+  { first: true, auth: false },
+  { first: false, auth: false },
+])(
+  "keeps distinct live advice with the public summary (history first: $first, auth: $auth)",
+  async ({ first, auth }) => {
+    const runId = "job:user";
+    const detail = auth ? "/auth openai" : "Try in five minutes.";
+    const h = selectHistoryHarness(
+      [
+        {
+          role: "custom",
+          customType: "run-failed-before-reply",
+          display: true,
+          openclawRunError: { runId, summary: "Check the provider." },
+          content: "Generic failure",
+          __openclaw: { runId },
+        },
+        { role: "user", content: "Next turn" },
+      ],
+      { modelProvider: "openai" },
+      { sessionInfo: { modelProvider: "openai" } },
+    );
+    const handlers = h.events({ localMode: true });
+    try {
+      if (first) {
+        await h.loadHistory();
+      }
+      handlers.handleChatEvent({
+        runId,
+        sessionKey: h.state.currentSessionKey,
+        seq: 1,
+        state: "error",
+        errorMessage: auth
+          ? "Authentication failed with an HTML 403 response from the provider. Re-authenticate and verify your provider account access."
+          : detail,
+      });
+      if (!first) {
+        await h.loadHistory();
+      }
+      const text = renderChat(h.chatLog);
+      expect(text).toContain("Check the provider.");
+      expect(text).not.toContain("Generic failure");
+      expect(text.split(detail)).toHaveLength(2);
+      expect(text.indexOf(detail)).toBeLessThan(text.indexOf("Next turn"));
+    } finally {
+      handlers.dispose();
+    }
+  },
+);
+
+it("keeps a late diagnostic visible when the saved row has left scrollback", async () => {
+  const runId = "old-run";
+  const h = selectHistoryHarness([
+    {
+      role: "custom",
+      customType: "run-failed-before-reply",
+      display: true,
+      content: "Old failure",
+      __openclaw: { runId },
+    },
+    ...Array.from({ length: 180 }, (_, i) => ({ role: "user", content: `Followup ${i}` })),
+  ]);
+  const handlers = h.events();
+  try {
+    await h.loadHistory();
+    expect(renderChat(h.chatLog)).not.toContain("Old failure");
+    handlers.handleChatEvent({
+      runId,
+      sessionKey: h.state.currentSessionKey,
+      seq: 1,
+      state: "error",
+      errorMessage: "Late diagnostic",
+    });
+    expect(renderChat(h.chatLog)).toContain("Late diagnostic");
+  } finally {
+    handlers.dispose();
+  }
+});

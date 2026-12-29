@@ -551,6 +551,24 @@ describe("memory reindex state", () => {
     });
   });
 
+  it.each([
+    { sources: ["memory", "sessions"], hasIndexedSessions: false, rebuilds: true },
+    { sources: ["memory"], hasIndexedSessions: true, rebuilds: false },
+    { sources: ["memory", "sessions"], hasIndexedSessions: true, rebuilds: false },
+  ] as const)(
+    "rebuilds for chats only unless the index holds chats (saved $sources, chats indexed: $hasIndexedSessions)",
+    ({ sources, hasIndexedSessions, rebuilds }) => {
+      const params = createIdentityParams({
+        meta: createMeta({ sources: [...sources] }),
+        configuredSources: ["sessions"],
+        hasIndexedSessions,
+      });
+      const state = resolveMemoryIndexIdentityState(params);
+      expect(state).toMatchObject({ status: "mismatched", code: "sources" });
+      expect(canRepairIndexConfiguration(state, params.meta)).toBe(rebuilds);
+    },
+  );
+
   it("marks identity dirty when multimodal settings change", () => {
     const firstScopeHash = scope(["/tmp/workspace/media"]);
     const secondScopeHash = scope(["/tmp/workspace/media"], {

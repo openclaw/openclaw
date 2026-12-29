@@ -403,6 +403,7 @@ function groupChatItemSegment(
   let currentGroup: MessageGroup | null = null;
   let currentUserTurnIdentity: string | null = null;
   let currentReplyTargetKey: string | null = null;
+  let turnStartId: string | null = null;
 
   const preparedItems = prepareMessagesForGrouping(items);
   for (const [index, prepared] of preparedItems.entries()) {
@@ -475,10 +476,15 @@ function groupChatItemSegment(
     const replyTargetKey =
       role === "assistant" ? JSON.stringify(normalized.replyTarget ?? null) : null;
     const shouldSplitBySender = role === "user" || role === "assistant";
+    const markedTurnId = messageStartsProjectedTurnBoundary(item.message)
+      ? persistedMessageEntryId(item.message)
+      : null;
+    const continuesTurn = markedTurnId !== null && markedTurnId === turnStartId;
+    turnStartId = markedTurnId ?? turnStartId;
     const startsProjectedTurn =
       item.startsTurn === true ||
       rowsAfterHiddenTurn?.has(item.key) === true ||
-      messageStartsProjectedTurnBoundary(item.message);
+      (!continuesTurn && messageStartsProjectedTurnBoundary(item.message));
     const splitsAssistantKind =
       role === "assistant" &&
       currentGroup?.role === "assistant" &&
@@ -535,6 +541,7 @@ function groupChatItemSegment(
         kind: "group",
         key: `group:${role}:${item.key}`,
         ...(startsViewActivity ? { startsActivityGroup: true as const } : {}),
+        ...(continuesTurn ? { continuesTurn: true as const } : {}),
         role,
         senderLabel,
         ...(normalized.senderSession ? { senderSession: normalized.senderSession } : {}),

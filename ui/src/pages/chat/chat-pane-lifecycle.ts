@@ -66,7 +66,7 @@ import {
   applyChatAgentOwnerTransition,
   applySelectedChatAgent,
   refreshChatModelAuthStatus,
-  refreshChatMetadata,
+  resumeChatMetadata,
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
@@ -110,7 +110,9 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
               sidebarRegion: this.sidebarRegionView,
               state,
               linkReaders: availableLinkReaders(this.context.gateway.snapshot),
-              pluginPanels: this.context.plugins.registrations("panels").map((entry) => entry.key),
+              pluginPanels: this.compact
+                ? []
+                : this.context.plugins.registrations("panels").map((entry) => entry.key),
               awaitDomCommit: () => this.awaitDomCommit(),
             }
           : null;
@@ -373,7 +375,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     const refreshPresentedReads = () => {
       if (pageState.chatMetadataIsPresented?.()) {
         this.resumeTranscriptReads();
-        void refreshChatMetadata(pageState);
+        resumeChatMetadata(pageState);
         const row = selectedChatSessionRow(pageState);
         if (!this.resumeDeferredSessionHydration()) {
           this.catchUpPresentedRun(pageState, row);

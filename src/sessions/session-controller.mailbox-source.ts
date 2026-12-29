@@ -36,6 +36,7 @@ export function bindSessionControllerSource(
     input.injection ||
     (input.source && input.source !== source)
   ) {
+    input.abortSignal.throwIfAborted();
     throw new Error("Source binding no longer current");
   }
   input.sourceAdapter?.authority?.assertCurrent?.();
@@ -756,13 +757,7 @@ export function completeSessionControllerSourceLifecycle(
     }
   };
   try {
-    const completion = state.adopting
-      ? state.adopting
-          .catch((error: unknown) => {
-            state.failure = error;
-          })
-          .then(finish)
-      : finish();
+    const completion = state.adopting ? state.adopting.then(finish, finish) : finish();
     if (completion) {
       state.settling = Promise.resolve(completion);
       void state.settling.then(

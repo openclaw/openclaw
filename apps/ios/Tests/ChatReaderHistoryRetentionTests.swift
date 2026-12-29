@@ -293,9 +293,9 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         model.replaceMessages(model.messages + messages(60..<64))
         try await settle()
         XCTAssertEqual(rows(list), listed + 4)
-        model.replaceMessages(Array(model.messages.prefix(62 - listed)))
+        model.replaceMessages(Array(model.messages.prefix(63 - listed)))
         try await settle()
-        XCTAssertEqual(rows(list), 2)
+        XCTAssertEqual(rows(list), 3)
         model.replaceMessages(messages(0..<64))
         try await settle()
 
@@ -304,11 +304,14 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         try await settle()
         let distance = distanceFromEnd(list)
         XCTAssertGreaterThan(distance, 50)
+        let visible = list.indexPathsForVisibleItems.sorted()
+        XCTAssertFalse(visible.isEmpty)
         isTouched = false
         try await settle()
         try await settle()
         XCTAssertGreaterThanOrEqual(rows(list), model.messages.count)
         XCTAssertEqual(distanceFromEnd(list), distance, accuracy: 1)
+        XCTAssertEqual(list.indexPathsForVisibleItems.sorted(), visible)
 
         cover.isCovered = true
         try await settle()

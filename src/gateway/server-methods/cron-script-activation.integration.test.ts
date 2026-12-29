@@ -170,11 +170,8 @@ it("runs a script copy only with the cloner’s authority across another operato
       const force = () => rpc(manager, "cron.run", { id, mode: "force" });
       await expect(force()).resolves.toMatchObject({ ran: false, reason: "disabled" });
       for (const [patch, refusal] of [
-        [
-          { enabled: true, payload: { kind: "script", script: "return {};" } },
-          /original requester/,
-        ],
-        [{ enabled: true, payload: { kind: "script", toolsAllow: ["*"] } }, /original requester/],
+        [{ enabled: true, payload: { kind: "script", script: "return {};" } }, /own copy/],
+        [{ enabled: true, payload: { kind: "script", toolsAllow: ["*"] } }, /own copy/],
         [
           { enabled: true, state: { triggerState: { target: "other" } } },
           /script manages its own state/,

@@ -2222,8 +2222,11 @@ it("uses the primary listing for equal-root publication through the production m
   const workspaceDir = await createWorkspace();
   const agentWorkspaceDir = await createWorkspace("agent-equal");
   await fs.mkdir(path.join(workspaceDir, "reports/notes"), { recursive: true });
-  await writeFiles(workspaceDir, { "hooks/notes.txt": "primary notes" });
-  await writeFiles(agentWorkspaceDir, { "reports/notes": "agent file" });
+  await writeFiles(workspaceDir, { "hooks/notes.txt": "private", "notes.txt": "primary notes" });
+  await writeFiles(agentWorkspaceDir, {
+    "reports/notes": "agent file",
+    "notes.txt": "agent notes",
+  });
   const backend = await createBackend("agent:equal-listing", workspaceDir, {
     agentWorkspaceDir,
     workspaceAccess: "rw",
@@ -2262,15 +2265,23 @@ it("uses the primary listing for equal-root publication through the production m
     bridge.statCopySource?.({ filePath: "/sandbox/reports/notes" }),
   ).resolves.toMatchObject({ type: "directory" });
   await expect(list("/sandbox/reports/notes")).resolves.toEqual([]);
-  await expect(list("/sandbox")).resolves.toContainEqual({
+  await expect(list("/sandbox")).resolves.not.toContainEqual({
     name: "hooks",
     isDirectory: true,
     isFile: false,
   });
-  await expect(list("/sandbox/hooks")).resolves.toEqual([
-    { name: "notes.txt", isFile: true, isDirectory: false },
-  ]);
-  const filePath = "/sandbox/hooks/notes.txt";
+  await expect(list("/sandbox/hooks")).rejects.toThrow("file not found");
+  const hidden = "/sandbox/hooks/notes.txt";
+  const hiddenPaths = await admission.resolvePolicyPaths({ filePath: hidden });
+  await expect(bridge.statCopySource?.({ filePath: hidden })).resolves.toBeNull();
+  await expect(
+    bridge.readFile({
+      filePath: hidden,
+      expectedPolicyPath: hiddenPaths[0],
+      expectedPolicyPaths: hiddenPaths,
+    }),
+  ).rejects.toThrow("boundary checks failed");
+  const filePath = "/sandbox/notes.txt";
   const paths = await admission.resolvePolicyPaths({ filePath });
   await expect(bridge.statCopySource?.({ filePath })).resolves.toMatchObject({ type: "file" });
   await expect(
