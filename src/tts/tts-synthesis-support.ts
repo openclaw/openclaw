@@ -23,6 +23,7 @@ import type {
 import {
   getResolvedSpeechProviderConfigForVoiceModel,
   mergeProviderConfigWithPersona,
+  resolveConfiguredSpeechVoiceModelRefs,
   resolvePersonaProviderConfig,
   resolvePrimaryTtsProviderCandidate,
   resolveSpeechProviderTimeoutMs,
@@ -174,7 +175,12 @@ export async function acquireTtsRequest(
       for (const providerId of params.additionalProviderIds ?? []) {
         const provider = await queries.resolveProvider({ providerId, cfg });
         const canonical = normalizeSpeechProviderId(provider?.id);
-        if (provider && canonical && !providerIndex.has(canonical)) {
+        if (
+          provider &&
+          canonical &&
+          !providerIndex.has(canonical) &&
+          resolveConfiguredSpeechVoiceModelRefs(cfg, [provider]).length > 0
+        ) {
           providerIndex.set(canonical, provider);
         }
       }
