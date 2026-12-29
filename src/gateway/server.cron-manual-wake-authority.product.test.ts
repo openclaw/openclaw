@@ -1,10 +1,11 @@
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { randomUUID, X509Certificate } from "node:crypto";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
+import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -371,6 +372,7 @@ it(
     });
     await gateway.server.startupSettled;
     admin = gateway.client;
+    using handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
     await admin.request("cron.update", {
       id: job.id,
       patch: {
@@ -388,6 +390,12 @@ it(
     expect(ensureProfileForEmail("manual-target@wake.example.test").role).toBe("writer");
     expect(outputs.get("WAKE_DEFERRED")).toContain("needs the Gateway owner's authority");
     expect(outputs.get("SCRIPT_DELAYED")).toContain("needs the Gateway owner's authority");
+    for (const text of ["WAKE_DEFERRED", "SCRIPT_DELAYED"]) {
+      expect(handoff).toHaveBeenCalledWith(
+        text,
+        expect.objectContaining({ replyExpectation: "allow-silence" }),
+      );
+    }
     expect(passiveInputs).toEqual([]);
     expect(errors).toEqual([]);
   },

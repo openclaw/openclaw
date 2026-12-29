@@ -787,6 +787,7 @@ export function createGatewayCronTargetResolver(
               sessionKey,
               source: "cron",
               sourceTurnId: `${id}:${notice.notBeforeRunAtMs}`,
+              replyExpectation: "allow-silence",
               expectedTarget: requesterTarget,
               onAdopted: () => {
                 if (receiverCancelled) {
