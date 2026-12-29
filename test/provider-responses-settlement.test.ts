@@ -9333,6 +9333,63 @@ const displacedSnapshots: Array<{
   later?: string;
 }> = [
   {
+    name: "relocation plus terminal suffix",
+    seed: "draft",
+    delta: ":internal",
+    raw: ["draft answer\n", "draft:internal!"],
+    from: "draft:internal",
+    visible: "draft answer\n!",
+    bound: undefined,
+  },
+  {
+    name: "relocation retained plus terminal suffix",
+    seed: "draft",
+    delta: ":internal",
+    raw: ["draft answer\n", "draft:internal!"],
+    from: "draft answer\n",
+    visible: "draft:internal!",
+    bound: 20,
+  },
+  {
+    name: "unextended compacted with later revision",
+    prefix: "hide:",
+    seed: "A",
+    delta: "",
+    later: "A+",
+    raw: ["hide:A", "A+."],
+    from: "hide:A",
+    visible: "A+.",
+    bound: 80,
+  },
+  {
+    name: "discard trimmed seed and retain duplicate",
+    seed: "[tag]answer",
+    delta: "/answer",
+    raw: "/answer",
+    from: "[tag]",
+    visible: "/answer",
+    bound: undefined,
+  },
+  {
+    name: "retain trimmed seed with later duplicate",
+    seed: "[tag]answer",
+    delta: "/answer",
+    raw: "answer/answer",
+    from: "[tag]",
+    visible: "answer/answer",
+    bound: 20,
+  },
+  {
+    name: "revised sibling with stable truncated prefix",
+    prefix: "[draft]",
+    seed: "answer",
+    delta: ":internal",
+    raw: ["[final]", "answer:int"],
+    from: "[final]",
+    visible: "answer:int",
+    bound: 20,
+  },
+  {
     name: "truncated sibling",
     seed: "AB",
     delta: ":internal",
@@ -9531,14 +9588,16 @@ it.each(
           part: block(seed),
         };
       }
-      clock.mockReturnValue(start + 60);
-      yield {
-        type: "response.output_text.delta",
-        item_id: "m",
-        content_index: prefix ? 1 : 0,
-        output_index: 0,
-        delta,
-      };
+      if (delta) {
+        clock.mockReturnValue(start + 60);
+        yield {
+          type: "response.output_text.delta",
+          item_id: "m",
+          content_index: prefix ? 1 : 0,
+          output_index: 0,
+          delta,
+        };
+      }
       if (later) {
         clock.mockReturnValue(start + 80);
         yield {
@@ -9571,7 +9630,7 @@ it.each(
         seen.push(event.delta);
       }
     }
-    expect(seen.join("")).toBe(delta);
+    expect(seen.join("")).toBe(!delta && boundary === "response" ? visible : delta);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: visible }]);
     expect(await exportedTiming()).toEqual({
       first: bound === undefined ? 60 : undefined,

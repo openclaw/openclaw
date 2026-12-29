@@ -229,12 +229,13 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
   });
   return {
     raw,
-    unchanged: raw === final,
-    locate(index: number, length: number) {
-      const start = offsets[index];
-      if (start === undefined) {
+    offsets,
+    locate(index: number, length: number, inside: number) {
+      const base = offsets[index];
+      if (base === undefined || inside < 0) {
         return undefined;
       }
+      const start = base + inside;
       if (start + length <= prefix) {
         return start;
       }
@@ -605,45 +606,69 @@ export function createResponsesOutputTracker(
           alignment &&
           accumulated &&
           accumulated.refusal === seed.refusal &&
-          accumulated.text.startsWith(seed.text) &&
-          (alignment.unchanged || accumulated.text.length > seed.text.length)
+          accumulated.text.startsWith(seed.text)
         ) {
-          const at = alignment.locate(seed.index, seed.text.length);
-          runs ??= contiguousTextParts(parts);
-          if (
-            at !== undefined &&
-            runs.some(
-              (run) =>
-                run.refusal === seed.refusal &&
-                run.offset <= at &&
-                at + seed.text.length <= run.offset + run.text.length,
-            )
-          ) {
-            includeText(contentIndex, candidate, seed.text, at);
+          const extended = accumulated.text.length > seed.text.length;
+          const locate = (fragment: string, inside: number, length = fragment.length) => {
+            const at = alignment.locate(seed.index, length, inside);
+            if (at === undefined || (!extended && at !== alignment.offsets[seed.index])) {
+              return false;
+            }
+            runs ??= contiguousTextParts(parts);
+            if (
+              !runs.some(
+                (run) =>
+                  run.refusal === seed.refusal &&
+                  run.offset <= at &&
+                  at + length <= run.offset + run.text.length,
+              )
+            ) {
+              return false;
+            }
+            includeText(contentIndex, candidate, fragment, at);
+            return true;
+          };
+          if (locate(seed.text, 0, accumulated.text.length)) {
             continue;
           }
-          let found = false;
-          if (
-            alignment.raw.indexOf(accumulated.text) === alignment.raw.lastIndexOf(accumulated.text)
-          ) {
-            for (const run of runs) {
-              if (run.refusal === seed.refusal && run.text.includes(accumulated.text)) {
-                includeText(
-                  contentIndex,
-                  candidate,
-                  run.text,
-                  run.offset,
-                  seed.text,
-                  accumulated.text,
-                );
-                found = true;
+          if (extended) {
+            runs ??= contiguousTextParts(parts);
+            let found = false;
+            if (
+              alignment.raw.indexOf(accumulated.text) ===
+              alignment.raw.lastIndexOf(accumulated.text)
+            ) {
+              for (const run of runs) {
+                if (run.refusal === seed.refusal && run.text.includes(accumulated.text)) {
+                  includeText(
+                    contentIndex,
+                    candidate,
+                    run.text,
+                    run.offset,
+                    seed.text,
+                    accumulated.text,
+                  );
+                  found = true;
+                }
               }
             }
-          }
-          if (found) {
-            continue;
-          }
-          if (indexed?.text.includes(seed.text)) {
+            if (found || locate(seed.text, 0)) {
+              continue;
+            }
+            if (
+              indexed?.refusal === seed.refusal &&
+              indexed.text.startsWith(seed.text) &&
+              accumulated.text.startsWith(indexed.text) &&
+              !accumulated.text.includes(indexed.text, 1)
+            ) {
+              includeText(contentIndex, candidate, seed.text, offsets[seed.index]);
+              continue;
+            }
+            trimmed ??= recoverTrimmedSeeds(entries, project);
+            const fragment = trimmed.get(seed);
+            if (fragment && locate(fragment, seed.text.indexOf(fragment))) {
+              continue;
+            }
             candidates.delete(candidate);
             continue;
           }
