@@ -18,6 +18,7 @@ import {
 import { hasTerminalControl, terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveStateDir } from "../config/paths.js";
 import { isErrno } from "../infra/errors.js";
+import { statIfExists } from "../infra/path-existence.js";
 import {
   appendShellProfilePath as appendCompletionProfilePath,
   resolveShellConfigRoot,
@@ -663,12 +664,13 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
   }
 
   const cachePath = resolveCompletionCachePath(shell, binName);
-  const cacheExists = await pathExists(cachePath);
-  if (!cacheExists) {
+  const cacheStat = await statIfExists(cachePath);
+  if (!cacheStat?.isFile()) {
     const command = formatCliCommand(`${binName} completion --write-state`);
-    throw new CompletionCacheMissingError(
-      `Completion cache not found at ${cachePath}. Run \`${command}\` first.`,
-    );
+    const problem = cacheStat
+      ? `Completion cache is not a file at ${cachePath}. Move that entry aside.`
+      : `Completion cache not found at ${cachePath}.`;
+    throw new CompletionCacheMissingError(`${problem} Run \`${command}\` first.`);
   }
 
   if (shell === "powershell" && process.platform === "win32") {

@@ -203,6 +203,20 @@ describe("completion-cli write-state", () => {
     },
   );
 
+  it("rejects a directory at the cache path without changing the profile", async () => {
+    const shell = "bash";
+    const cachePath = resolveCompletionCachePath(shell, "openclaw");
+    const profilePath = resolveCompletionProfilePath(shell);
+    const original = "# existing shell settings\n";
+    await fs.mkdir(cachePath, { recursive: true });
+    await fs.writeFile(profilePath, original);
+
+    await expect(runCompletion(["--shell", shell, "--install"])).rejects.toThrow(
+      "Completion cache is not a file",
+    );
+    await expect(fs.readFile(profilePath, "utf8")).resolves.toBe(original);
+  });
+
   it("preserves zsh completion when staged publication fails", async () => {
     const { cachePath, cacheDir } = await seedCache();
     publish.mockImplementationOnce(async (params) => {
