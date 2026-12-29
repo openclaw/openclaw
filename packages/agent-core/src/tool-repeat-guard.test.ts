@@ -741,6 +741,45 @@ describe("agent loop repeat guard", () => {
     },
   );
 
+  it("does not append the saved recovery note twice on an internal retry", async () => {
+    const state = createToolRepeatState();
+    const executed: string[] = [];
+    const tools = [makeTool("read", executed)];
+    const policy = { enabled: true, recoveryAttempts: 1, state };
+    const first = captureAgent(tools, {
+      streamFn: () => {
+        switch (first.requests.length) {
+          case 1:
+            return reply(
+              makeAssistantMessage(
+                Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+              ),
+            );
+          case 2:
+            return reply(makeAssistantMessage([makeCall("read", "blocked")]));
+          default:
+            return reply({
+              ...makeAssistantMessage([]),
+              stopReason: "error",
+              errorMessage: "interrupted",
+            });
+        }
+      },
+    });
+    setInternalToolRepeatPolicy(first.agent, policy);
+    await first.agent.prompt("read");
+    expect(first.requests.at(-1)?.at(-1)).toMatchObject(guidance("different approach"));
+    const rebuilt = captureAgent(tools, {}, [answer]);
+    rebuilt.agent.state.messages = structuredClone(first.agent.state.messages.slice(0, -1));
+    setInternalToolRepeatPolicy(rebuilt.agent, { ...policy, resumeInput: true });
+    await rebuilt.agent.prompt("Continue the same turn");
+    expect(executed).toHaveLength(19);
+    expect(
+      rebuilt.requests[0]?.filter((m) => m.role === "user" && m.operatorMessage),
+    ).toMatchObject([guidance("different approach")]);
+    expect(rebuilt.agent.state.messages.filter((m) => m.role === "custom")).toHaveLength(1);
+  });
+
   it.each(["steer", "followUp"] as const)(
     "resets a rebuilt agent's spent budget on queued %s input",
     async (queue) => {

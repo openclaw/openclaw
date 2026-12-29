@@ -62,6 +62,7 @@ import {
   createToolRepeatState,
   createToolRepeatStopResult,
   formatToolRepeatStopMessage,
+  isToolRepeatRecoveryGuidance,
   resetToolRepeatState,
   type ToolRepeatState,
   type ToolRepeatVerdict,
@@ -289,9 +290,9 @@ async function runLoop(
         guidance &&
         state.context.messages.findLast(
           (message) =>
-            message.role === "user" ||
+            message.role === "toolResult" ||
             (message.role === "custom" &&
-              isOpenClawSystemUpdateMessage(message) &&
+              isToolRepeatRecoveryGuidance(message) &&
               message.timestamp === guidance.timestamp &&
               message.content === guidance.content),
         )?.role !== "custom"
