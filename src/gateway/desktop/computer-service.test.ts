@@ -550,15 +550,24 @@ describe("Gateway computer service", () => {
   it("keeps a live desktop available after another agent fails policy", async () => {
     const { resolveConfigPath } = await import("../../config/paths.js");
     selectInteractive();
-    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
-    expect((await f.service.status()).available).toBe(true);
-    const failure = { outcome: "failed", step: "policy", atMs: 42 } as const;
-    f.service.desktopTests.record(f.config, resolveConfigPath(), failure);
-    expect((await f.service.status({ probe: false, includeDesktop: true })).desktop).toMatchObject({
-      availability: "available",
-      lastTest: failure,
-    });
-    expect(capture).toHaveBeenCalled();
+    const platform = mockProcessPlatform("darwin");
+    try {
+      using capture = vi
+        .spyOn(consent, "captureComputerConsent")
+        .mockResolvedValue(async () => true);
+      expect((await f.service.status()).available).toBe(true);
+      const failure = { outcome: "failed", step: "policy", atMs: 42 } as const;
+      f.service.desktopTests.record(f.config, resolveConfigPath(), failure);
+      expect(
+        (await f.service.status({ probe: false, includeDesktop: true })).desktop,
+      ).toMatchObject({
+        availability: "available",
+        lastTest: failure,
+      });
+      expect(capture).toHaveBeenCalled();
+    } finally {
+      platform.mockRestore();
+    }
   });
 
   it("offers Windows retesting without probing identity or asking for a second approval", async () => {
