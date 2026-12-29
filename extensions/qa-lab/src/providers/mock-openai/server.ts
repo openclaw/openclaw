@@ -162,7 +162,6 @@ import {
   splitMockConversationContext,
   isMockSubagentSettledWake,
   hasReceiptError,
-  isContinuationUserText,
   hasToolOutput,
   extractToolOutput,
   extractToolOutputStructuredError,
@@ -558,8 +557,6 @@ async function buildResponsesPayload(
   const sideEffectKind =
     QA_EMPTY_RESPONSE_SIDE_EFFECT_PROMPT_RE.exec(sideEffectPrompt)?.[1]?.toLowerCase();
   const canCallSessionsSpawn = canCallScenarioTool(toolDeclarationBody, "sessions_spawn");
-  // A child can finish before the requester yields. A matching result, including
-  // nothing_pending, must not start another wait for the same work.
   const { hasCompletedYield } = options;
   const canCallSessionsYield =
     !hasCompletedYield && canCallScenarioTool(toolDeclarationBody, "sessions_yield");
@@ -1877,15 +1874,13 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       toolLoopReadAttempts: 0,
       rateLimitInjected: false,
     };
-    // Only an authored kickoff replaces the task. A late receipt can echo an
-    // older prompt, and neither a failed spawn nor a summary starts new work.
     const compactionRequested = QA_COMPACTION_RETRY_PROMPT_RE.test(taskPrompt);
     if (
-      requestKind === "agent-initial" &&
+      (requestKind === "agent-initial" || requestKind === "tool-continuation") &&
       currentPrompt &&
       subagentTurn?.kind !== "completion" &&
       subagentTurn?.kind !== "settled" &&
-      (!scenarioState.task.started || !isContinuationUserText(currentPrompt))
+      (activeTask.startsTask || (requestKind === "agent-initial" && !scenarioState.task.started))
     ) {
       scenarioState.task = {
         started: true,
@@ -1918,15 +1913,11 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const canonicalWrite =
       !toolOutputStructuredError &&
       isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
-    // Summaries and fixture checks can open a session without starting a task.
-    // After a task starts an unknown call can belong to a superseded prompt.
     const recovering = !task.started && requestKind === "tool-continuation";
     if (recovering && echoedPlan && !completion.conflictingEcho) {
       if (echoedPlan.plannedToolName === "sessions_yield") {
         task.yields.push(echoedPlan);
       } else if (
-        // A compacted turn can omit the kickoff. Only a verified completion
-        // can recover without it, and an unrelated authored task supersedes it.
         (canonicalWrite && (compactionRequested || activeTask.prompt === undefined)) ||
         (compactionRequested &&
           !toolOutputStructuredError &&
@@ -1955,8 +1946,6 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       }
     }
     if (currentYield && !completion.conflictingEcho && completion.completedYields.size > 0) {
-      // A terminal poll cannot be reopened. Its parent and sibling polls still
-      // have their own receipts and may be redelivered independently.
       for (const call of [
         currentYield,
         ...task.waits.filter((wait) => wait.root === currentYield),
@@ -2100,7 +2089,6 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         ? { plannedToolItemId: plannedTool.itemId }
         : {}),
     };
-    // Keep the plan separate so active calls never retain the request transcript.
     const plan = {
       ...call,
       plannedToolName: plannedTool.name,
@@ -2128,8 +2116,6 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     if (recorded.outcome === "success") {
       if (plan.plannedToolName === "sessions_yield") {
         task.started = true;
-        // Other sessions can rotate the diagnostic log before a result arrives.
-        // Keep this task's bounded plans, including duplicate yields.
         if (task.yields.length === MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {
           task.yields.shift();
         }

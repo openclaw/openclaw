@@ -1581,6 +1581,35 @@ describe("qa mock openai server", () => {
     },
   );
 
+  it.each([false, true])(
+    "retires a pending write for an authored follow-up (older receipt: %s)",
+    async (olderReceipt) => {
+      const server = await startMockServer();
+      const options = { client_metadata: { session_id: "pending-then-ferry" } };
+      const write = findToolCall(await respondOpenAi(server, compactionPrompt, options), "write");
+      const prompt = "Continue with the ferry timetable summary. Reply with exact marker: FERRY-OK";
+      const input = olderReceipt
+        ? userInputs(
+            "Read the file.",
+            functionCall("read", { path: "before.txt" }, "before"),
+            toolResult("before", "old"),
+            prompt,
+          )
+        : userInputs(prompt);
+      const reply = await respondOpenAi(server, input, options);
+      expectNoTool(reply);
+      expect(outputText(reply)).toBe("FERRY-OK");
+
+      const late = toolResult(
+        callIdOf(write, "write"),
+        "Successfully wrote 35 bytes to compaction-retry-summary.txt",
+      );
+      const after = await respondOpenAi(server, [late], options);
+      expectNoTool(after);
+      expect(outputText(after)).not.toBe("Protocol note: replay unsafe after write.");
+    },
+  );
+
   it("retains a pending write across an older task's echoed read", async () => {
     const server = await startMockServer();
     const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");

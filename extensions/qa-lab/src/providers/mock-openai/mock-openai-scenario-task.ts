@@ -135,7 +135,8 @@ export function resolveActiveScenarioTask(
   let retryUnexecutedCall = false;
   let projectedReadError: string | null | undefined;
   let pastReadRetry = false;
-  for (const { role, text } of scenarioHistory(input)) {
+  for (const turn of scenarioHistory(input)) {
+    const { role, text } = turn;
     if (role === "assistant") {
       imageHandled ||=
         text.startsWith(QA_IMAGE_GENERATION_SUCCESS) ||
@@ -169,11 +170,17 @@ export function resolveActiveScenarioTask(
       if (!continuation) {
         return {
           prompt: text,
+          startsTask: "currentUser" in turn && turn.currentUser === true,
           projectedReadError,
           requestsImage: !imageHandled && QA_IMAGE_GENERATION_PROMPT_RE.test(text),
         };
       }
     }
   }
-  return { prompt: undefined, projectedReadError: undefined, requestsImage: false };
+  return {
+    prompt: undefined,
+    startsTask: false,
+    projectedReadError: undefined,
+    requestsImage: false,
+  };
 }

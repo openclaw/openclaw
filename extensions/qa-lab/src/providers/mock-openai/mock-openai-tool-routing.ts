@@ -205,8 +205,6 @@ function readWaitArguments(call: ResponsesInputItem) {
   return asWaitArguments(args?.cell_id, args?.runId);
 }
 
-// Keep the declared target even on error. It still has to match its poll,
-// but a failed receipt cannot authorize another wait.
 function readWaitState(control: Record<string, unknown> | null, item?: ResponsesInputItem) {
   if (control?.status !== "waiting") {
     return undefined;
@@ -242,8 +240,6 @@ function findGeneratedCodeModeWaitTarget(
   if (!args) {
     return undefined;
   }
-  // A pending result can authorize only a later wait. An unrelated
-  // exec later in the transcript cannot supply the missing root.
   for (let i = input.lastIndexOf(toolCall) - 1; i >= 0; i--) {
     const item = input[i];
     if (!item || !isResponsesToolCallOutput(item) || typeof item.call_id !== "string") {
@@ -376,8 +372,6 @@ export function buildPendingCodeModeWait(
     : undefined;
 }
 
-// A wait result may omit any earlier part of its transcript. Check each
-// supplied identity against the session, independently of the waiting receipt.
 function conflictsWithToolPlan(
   input: ResponsesInputItem[],
   plan: NonNullable<ReturnType<FindMockToolPlan>>,
@@ -388,8 +382,6 @@ function conflictsWithToolPlan(
   calls.set(plan.plannedToolCallId, plan);
   const unseen = recovering ? new Set(calls.keys()) : undefined;
   const receipts = new Map<string, ResponsesInputItem>();
-  // Replaying one pending result can start independent polls. Across all
-  // answers, only the parents that authorized those polls must stay pending.
   const parents = new Set<string>();
   const conflict = input.some((call) => {
     if (isResponsesToolCallOutput(call)) {
@@ -402,8 +394,6 @@ function conflictsWithToolPlan(
       if (unseen?.has(key) || !matchesMockCall(id, key, prior.plannedToolItemId)) {
         return true;
       }
-      // Both ID spellings refer to one answer. Check the current result too,
-      // so a second receipt cannot turn a completed exec back into a pending one.
       const previous = receipts.get(key);
       if (previous) {
         return (
@@ -455,8 +445,6 @@ function conflictsWithToolPlan(
     ) {
       return true;
     }
-    // Editing the arguments can leave the original target marker intact.
-    // Bind replays to the same code that issued the call.
     if (
       call.name === "exec" &&
       (!target.args ||
@@ -469,8 +457,6 @@ function conflictsWithToolPlan(
     ) {
       return true;
     }
-    // A yield recovered after restart has only an identity. Never bind it
-    // to arbitrary echoed arguments as if we had issued them.
     return (
       (expected.plannedToolName === "write" || expected.plannedToolArgs !== undefined) &&
       !isDeepStrictEqual(target.args, expected.plannedToolArgs)
@@ -512,16 +498,11 @@ function readEchoedWaits(
     wait?: ResponsesInputItem;
   },
 ) {
-  // Other tools can be polled in this turn. A pending receipt and its call
-  // must agree on the target before either can link the next wait.
   const calls = new Map<string, ResponsesInputItem>();
   const polls = new Map<string, MockToolPlan>();
-  // Replayed calls and receipts cannot move the start past a contradictory poll.
   const first = input.findIndex(
     (item) => item.name === "exec" && item.call_id === chain.root.call_id,
   );
-  // Sibling waits may finish in reverse order. Restore every poll issued
-  // before this result, including those called after the matching wait.
   const output = findCurrentToolOutput(input);
   const end = output ? input.lastIndexOf(output) : -1;
   let toolOutputCallId: string | undefined;
@@ -549,8 +530,6 @@ function readEchoedWaits(
         if (!matchesMockCall(id, call.call_id, call.id)) {
           return null;
         }
-        // A completed wait cannot authorize the next poll. Independent polls
-        // share a pending receipt or receive it again before the next call.
         toolOutputCallId = wait?.pending ? id : undefined;
       }
       continue;
@@ -558,8 +537,6 @@ function readEchoedWaits(
     if (item.type !== "function_call" || item.name !== "wait" || typeof item.call_id !== "string") {
       continue;
     }
-    // A repeated parent receipt may start a new poll. An echo of an existing
-    // poll keeps the parent that authorized its first occurrence.
     if (polls.has(item.call_id)) {
       continue;
     }
@@ -591,8 +568,6 @@ export function readScenarioToolCompletion(
   const rawToolOutput = extractToolOutput(input);
   const codeModeSurface = resolveCodeModeExecSurface(toolDeclarationBody);
   const toolOutputCallId = extractToolOutputCallId(input);
-  // Look up the issued call first. An unexpected item suffix must fail validation
-  // against that identity rather than establish a new plan from the echo.
   const callId = baseCallId(toolOutputCallId);
   const plan = callId ? findPlan?.(callId) : undefined;
   const wire = plan?.matchedWait ?? plan;
@@ -639,8 +614,6 @@ export function readScenarioToolCompletion(
     extractToolOutputStructuredError(input) !== true &&
     !hasToolErrorOutput(toolJson, "") &&
     typeof toolJson?.changed === "boolean";
-  // After a restart only a complete, ordered call in this turn can restore
-  // a plan. Store its identity, never the echoed transcript or arguments.
   const echoedPlan: MockToolPlan | undefined =
     rootCall &&
     completedToolCall &&
@@ -661,7 +634,6 @@ export function readScenarioToolCompletion(
   const wait = readWaitState(codeModeControlJson);
   const replay = chain ?? (rootCall && wait?.pending && { root: rootCall, args: wait.pending });
   const recovered = !plan && echoedPlan && replay ? readEchoedWaits(input, replay) : undefined;
-  // Use the same validation for an in-memory plan and one rebuilt from a replay.
   const validationPlan =
     plan ??
     (echoedPlan && {

@@ -62,8 +62,6 @@ export function createMockOpenAiRequestLog() {
           matchedWait?.root ??
           (task.write && matches(task.write) ? task.write : task.yields.findLast(matches));
         if (root) {
-          // The result identifies one wait. The transcript may echo any earlier wait for
-          // the same operation, including when another session rotated the debug log.
           const waits = task.waits.filter((wait) => wait.root === root);
           return { ...root, matchedWait, waits };
         }
@@ -79,7 +77,6 @@ export function createMockOpenAiRequestLog() {
         if (request.plannedToolName !== "wait" || !request.toolOutputCallId) {
           return waits.length ? { ...request, matchedWait: waits[0], waits } : request;
         }
-        // Walk backward to the original tool. The first wait is the one being answered.
         waits.push(request);
         pendingCallId = request.toolOutputCallId;
       }

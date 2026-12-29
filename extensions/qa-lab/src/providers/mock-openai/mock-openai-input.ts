@@ -44,11 +44,17 @@ function projectedTurns(history: string) {
 }
 
 export function* scenarioHistory(input: ResponsesInputItem[]) {
-  for (let index = input.findLastIndex(isUserTurn); index >= 0; index--) {
+  const lastUser = input.findLastIndex(isUserTurn);
+  const lastOutput = input.findLastIndex(isResponsesToolCallOutput);
+  for (let index = lastUser; index >= 0; index--) {
     const item = input[index];
     if (item && isUserTurn(item)) {
       const { current, history } = splitMockConversationContext(extractInputText(item.content));
-      yield { role: "user", text: current.replace(/^\[user sender=\{[^\n]*\}\]\n/u, "") };
+      yield {
+        role: "user",
+        currentUser: index === lastUser && index > lastOutput,
+        text: current.replace(/^\[user sender=\{[^\n]*\}\]\n/u, ""),
+      };
       yield* projectedTurns(history).toReversed();
     } else if (item?.role === "assistant") {
       yield { role: "assistant", text: extractInputText(item.content, "output_text") };
@@ -351,7 +357,7 @@ function isUserTurn(item: ResponsesInputItem) {
   );
 }
 
-export function isContinuationUserText(text: string) {
+function isContinuationUserText(text: string) {
   const current = splitMockConversationContext(text).current;
   const requestHeader = "\n\nCurrent user request:\n";
   const requestStart = current.indexOf(requestHeader);
@@ -505,7 +511,6 @@ export function extractToolOutput(input: ResponsesInputItem[]) {
 export const extractToolOutputValue = (input: ResponsesInputItem[]) =>
   findCurrentToolOutput(input)?.output;
 
-// An error in either spelling wins, even on a contradictory result.
 export function hasReceiptError(item: Record<string, unknown>) {
   return item.is_error === true || item.isError === true || "error" in item;
 }

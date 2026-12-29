@@ -101,8 +101,6 @@ export function isCanonicalCompactionRetryWriteResult(
   if (!receipt || hasReceiptError(receipt)) {
     return false;
   }
-  // Guest exec can render just the value. A fresh file has exactly the two
-  // flags below, so extra fields cannot hide errors in either form.
   const result =
     receipt.status === "completed" && receipt.replaySafe === false
       ? asOptionalRecord(receipt.value)
