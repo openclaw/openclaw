@@ -106,11 +106,12 @@ function codexAppServerModelsToCatalogEntries(
           [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: authProfileId,
         }),
       ...(scope === "account" &&
+        (allowRecording || !model.inputModalities.includes("audio")) &&
         accountKey !== undefined && {
           [Symbol.for("openclaw.internal.native-catalog-account.v1")]: accountKey,
         }),
       reasoning: model.supportedReasoningEfforts.length > 0,
-      ...(input.length > 0 || model.inputModalities.includes("audio") ? { input } : {}),
+      input,
       ...(runtimeParams ? { params: runtimeParams } : {}),
       compat: {
         ...(scope === "pinned" &&

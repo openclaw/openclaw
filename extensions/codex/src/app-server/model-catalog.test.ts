@@ -367,7 +367,14 @@ describe("Codex app-server model catalog", () => {
     };
     const params = { ...catalogParams, config: { auth: { order: { openai: ["openai:work"] } } } };
     const config = { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } };
-    listModelsMock.mockResolvedValue(opaqueCatalog());
+    const text = opaqueCatalog().models[0]!;
+    listModelsMock.mockResolvedValue({
+      models: [
+        text,
+        { ...text, id: "voice", inputModalities: ["text", "audio"] },
+        { ...text, id: "empty", inputModalities: [] },
+      ],
+    });
     for (const [workspace, userId] of [
       ["shared", "alice"],
       ["shared", "bob"],
@@ -382,8 +389,11 @@ describe("Codex app-server model catalog", () => {
         account: { type: "chatgpt", email: "shared@example.test", planType: "plus" },
         workspaceRouting: { chatgptAccountId: workspace },
       }));
-      const [row] = await loadCodexAppServerModelCatalog(params, config);
+      const [row, voice, empty] = await loadCodexAppServerModelCatalog(params, config);
       expect(row?.input).toEqual(["text"]);
+      expect(voice?.input).toEqual(["text"]);
+      expect.soft(Reflect.get(voice!, catalogAccount)).toBeUndefined();
+      expect.soft(empty?.input).toEqual([]);
       expect
         .soft(Reflect.get(row!, catalogAccount), `${workspace}/${userId}`)
         .toBe(userId ? sha256Hex(JSON.stringify([userId, workspace])) : null);
