@@ -147,7 +147,7 @@ const cases = [
     "saved",
   ],
   ["included config token", 1000, { token: randomUUID() }, "reuse"],
-  ["quoted config token", 1000, { token: '\"quoted fixture\"' }, "reuse"],
+  ["quoted config token", 1000, { token: '"quoted fixture"' }, "reuse"],
   ["comment-like config token", 1000, { token: "fixture #literal" }, "reuse"],
   ["readable JSON5 token", process.getuid(), { token: randomUUID() }, "reuse"],
   [
