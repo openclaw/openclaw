@@ -17,6 +17,7 @@ import {
   assignOtelToolIdentityAttributes,
 } from "./service-genai-content.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
+import { recordDatabaseRequest } from "./service-recorders-operations.js";
 import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 
 export function createToolAndSystemRecorders(
@@ -70,8 +71,9 @@ export function createToolAndSystemRecorders(
       spanAttrs["openclaw.errorCode"] = normalizeDiagnosticValue(evt.errorCode, "other");
     }
     assignOtelToolContentAttributes(spanAttrs, toolContent, runtime.captureContent);
+    const tracked = runtime.takeTrackedTrustedSpan(evt, metadata);
     const span =
-      runtime.takeTrackedTrustedSpan(evt, metadata) ??
+      tracked ??
       runtime.spanWithDuration("openclaw.tool.execution", spanAttrs, evt.durationMs, {
         parentContext: runtime.activeTrustedParentContext(evt, metadata),
         endTimeMs: toolTimestampMs(evt),
@@ -83,7 +85,11 @@ export function createToolAndSystemRecorders(
         message: redactSensitiveText(evt.errorCategory),
       });
     }
-    span.end(toolTimestampMs(evt));
+    runtime.completeTrackedLifecycleSpan(
+      tracked && evt.toolSource === "mcp" ? runtime.trustedTraceContext(evt, metadata) : undefined,
+      span,
+      toolTimestampMs(evt),
+    );
   }
 
   return {
@@ -227,7 +233,7 @@ export function createToolAndSystemRecorders(
       }
 
       const span = runtime.spanWithDuration("openclaw.exec", spanAttrs, evt.durationMs, {
-        parentContext: runtime.exportedInternalOrTrustedContext(evt, metadata),
+        parentContext: runtime.exportedInternalOrTrustedContext(evt, metadata, ROOT_CONTEXT),
         endTimeMs: evt.ts,
       });
       if (evt.outcome === "failed") {
@@ -286,7 +292,7 @@ export function createToolAndSystemRecorders(
       });
       span.end(evt.ts);
     },
-    "diagnostic.phase.completed"(evt, metadata) {
+    "diagnostic.phase.completed"(evt, metadata, { postgres, retainPostgres }) {
       if (
         !runtime.tracesEnabled ||
         (typeof evt.details?.intervals === "number" && evt.details.intervalsTruncated !== true)
@@ -314,6 +320,27 @@ export function createToolAndSystemRecorders(
       const traceContext = metadata.trusted
         ? runtime.internalOrTrustedTraceContext(evt, metadata)
         : undefined;
+      if (
+        metadata.trusted &&
+        postgres &&
+        (evt.name === "session.history.read" || evt.name === "state.read") &&
+        evt.durationMs !== undefined
+      ) {
+        const { durationMs } = evt;
+        dispatchSpans.recordPostgres(traceContext, postgres, retainPostgres, (batch) =>
+          recordDatabaseRequest(
+            runtime,
+            {
+              "openclaw.sqlite.kind": "read",
+              "openclaw.sqlite.request_class":
+                evt.name === "state.read" ? "state-read" : "history-page",
+            },
+            durationMs,
+            endTimeMs,
+            batch,
+          ),
+        );
+      }
       if (traceContext && root === true) {
         const span = runtime.spanWithDuration(
           "openclaw.diagnostic.phase",
@@ -350,10 +377,7 @@ export function createToolAndSystemRecorders(
                     ? undefined
                     : dispatchSpans.parentContext(
                         runtime.internalOrTrustedTraceContext(evt, metadata),
-                      )) ??
-                  runtime.exportedInternalOrTrustedContext(evt, metadata) ??
-                  runtime.internalOrTrustedExplicitParentContext(evt, metadata) ??
-                  ROOT_CONTEXT,
+                      )) ?? runtime.resolvedParentContext(evt, metadata),
               }
             : {}),
         },

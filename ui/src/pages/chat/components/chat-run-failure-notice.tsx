@@ -4,7 +4,7 @@ import type { ControlUiSurfaceProps } from "../../../../../src/plugin-sdk/contro
 import { ErrorDetails } from "../../../components/config-error.tsx";
 import { LinkedText } from "../../../components/solid/linked-text.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
-import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
+import { usePresentedTime } from "../../../lib/solid/presentation.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
 import { ChatRetryStatus } from "./chat-retry-status.tsx";
 import { ChatRunFailureHeading } from "./chat-run-failure-heading.tsx";
@@ -47,6 +47,7 @@ export function ChatRunFailureNotice(props: {
   waiting?: { resetAt: number; time: string; dated: boolean; title: string; cancel: () => void };
   onFocusComposer?: () => void;
 }) {
+  const readTime = usePresentedTime();
   const actions = createMemo((): readonly ChatRunFailureAction[] => {
     const run = props.usageDetails;
     return run ? [...props.actions, { id: "usage_limit_details", run }] : props.actions;
@@ -68,7 +69,7 @@ export function ChatRunFailureNotice(props: {
               <Show when={waiting()}>
                 {(wait) => (
                   <Show
-                    when={!wait().dated && wait().resetAt - readVisibleTime(1_000) <= 60_000}
+                    when={!wait().dated && wait().resetAt - readTime(1_000) <= 60_000}
                     fallback={t("chat.recovery.tryingAt", { time: wait().time })}
                   >
                     <ChatRetryStatus retryAt={wait().resetAt} />

@@ -868,7 +868,7 @@ export function registerCliMcpPreparationTests({
         expect(projectTools.mock.calls[0]?.[0].admittedRunContext).toBe(admittedRunContext);
         expect(getAdmittedRunDelegatedAuthority(admittedRunContext)).toBeDefined();
         expect(bindAdmission.mock.calls).toEqual([
-          [{ token, runtimeOwnerToken, admittedRunContext }],
+          [{ token, runtimeOwnerToken, admittedRunContext, skillEnv: {} }],
         ]);
       } finally {
         await context.preparedBackend.cleanup?.();

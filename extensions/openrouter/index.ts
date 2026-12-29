@@ -537,6 +537,13 @@ export default defineSingleProviderPluginEntry({
           },
           request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
         });
+        const usesAccount =
+          requestConfig.headers.get("authorization") === `Bearer ${ctx.token}` &&
+          (!providerConfig?.request?.auth ||
+            providerConfig.request.auth.mode === "provider-default");
+        if (ctx.requiredAuthProfileId && !usesAccount) {
+          return undefined;
+        }
         const ssrfPolicy = resolveOpenRouterSsrfPolicy(requestConfig, providerConfig?.request);
         async function fetchEndpoint(path: "credits" | "key"): Promise<EndpointResult> {
           let guardedResponse: Awaited<ReturnType<typeof fetchWithSsrFGuard>>;
@@ -655,6 +662,7 @@ export default defineSingleProviderPluginEntry({
           provider: "openrouter",
           displayName: "OpenRouter",
           windows,
+          ...(!usesAccount ? { usageSource: "provider" as const } : {}),
           ...(billing.length > 0 ? { billing } : {}),
           ...(summary ? { summary } : {}),
           ...(keyLabel ? { plan: keyLabel } : {}),

@@ -505,7 +505,10 @@ export class EmbeddedTuiBackend implements TuiBackend {
       });
     }
 
-    const defaults = getSessionDefaults(cfg, undefined, { allowPluginNormalization: false });
+    const defaults = getSessionDefaults(cfg, undefined, {
+      agentId: sessionAgentId,
+      allowPluginNormalization: false,
+    });
     const projection = await this.sessionProjection;
     const target = {
       key: canonicalKey,
@@ -766,7 +769,14 @@ export class EmbeddedTuiBackend implements TuiBackend {
     await this.ready;
     await this.preparedModelRuntime.waitUntilReady();
     const cfg = getRuntimeConfig();
-    const agentId = opts?.agentId ?? resolveDefaultAgentId(cfg);
+    const selected = opts?.sessionKey
+      ? await loadGatewaySessionEntryReadOnlyInWorker({
+          cfg,
+          key: opts.sessionKey,
+          agentId: opts.agentId,
+        })
+      : undefined;
+    const agentId = selected?.agentId ?? opts?.agentId ?? resolveDefaultAgentId(cfg);
     return await withPreparedModelCatalogOwner(
       { config: cfg, agentId, readOnly: true },
       async (snapshot) =>
@@ -780,6 +790,12 @@ export class EmbeddedTuiBackend implements TuiBackend {
               },
             },
             agentId,
+            readScope: selected && {
+              agentId,
+              sessionKey: selected.canonicalKey,
+              storePath: selected.storePath,
+              sessionEntry: selected.entry,
+            },
             params: { includeDetails: true },
           })
         ).models,

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 import WebKit
@@ -465,7 +466,7 @@ final class DashboardEmbedCompatibility {
 }
 
 @MainActor
-final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDelegate {
+final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDelegate, WKDownloadDelegate {
     let deviceSettingsBridge: IOSDeviceSettingsBridge?
     let nativeAuth: ControlUINativeGatewayAuthHandler
     private let embedCompatibility: DashboardEmbedCompatibility?
@@ -479,6 +480,8 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
     private let expectedOrigin: GatewayTLSAuthority?
     private let allowedMainFramePathPrefix: String?
     private let onMainFrameNavigationOutsideScope: (() -> Void)?
+    private let onDownload: ((ChatDownloadedFile?) -> Void)?
+    private var downloads: [WKDownload: ChatDownloadedFile] = [:]
     private let tls: GatewayTLSParams?
     private let accessCookie: HTTPCookie?
     private let accessAdmissionIsCurrent: AuthenticatedControlUIAccessCookieInstaller.Admission?
@@ -497,6 +500,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         basicProxyDestination: URL? = nil,
         allowedMainFramePathPrefix: String? = nil,
         onMainFrameNavigationOutsideScope: (() -> Void)? = nil,
+        onDownload: ((ChatDownloadedFile?) -> Void)? = nil,
         authScript: String? = nil,
         authScriptProvider: (@MainActor () async -> String?)? = nil,
         nativeGatewayAuthProvider: IOSDashboardNativeGatewayAuthProvider? = nil,
@@ -525,6 +529,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         self.expectedOrigin = GatewayTLSAuthority(url: url)
         self.allowedMainFramePathPrefix = allowedMainFramePathPrefix.map(Self.normalizedPath)
         self.onMainFrameNavigationOutsideScope = onMainFrameNavigationOutsideScope
+        self.onDownload = onDownload
         self.tls = tls
         self.accessCookie = accessCookie
         self.accessAdmissionIsCurrent = accessAdmissionIsCurrent
@@ -698,6 +703,14 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void)
     {
+        if self.onDownload != nil, navigationAction.shouldPerformDownload,
+           navigationAction.request.url?.scheme == "blob"
+        {
+            let allowed = navigationAction.sourceFrame.isMainFrame && self.isAccessAdmissionCurrent() &&
+                self.navigationDecision(to: navigationAction.sourceFrame.request.url, isMainFrame: true) == .allow
+            decisionHandler(allowed ? .download : .cancel)
+            return
+        }
         if let externalURL = self.externalNavigationURL(
             to: navigationAction.request.url,
             sourceURL: navigationAction.sourceFrame.request.url,
@@ -714,6 +727,33 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
             to: navigationAction.request.url,
             isMainFrame: navigationAction.targetFrame?.isMainFrame,
             decisionHandler: decisionHandler)
+    }
+
+    func webView(_: WKWebView, navigationAction _: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func download(
+        _ download: WKDownload,
+        decideDestinationUsing _: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping @MainActor @Sendable (URL?) -> Void)
+    {
+        let file = try? ChatDownloadedFile(destinationFor: suggestedFilename)
+        self.downloads[download] = file
+        if file == nil { self.onDownload?(nil) }
+        completionHandler(file?.url)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let file = self.downloads.removeValue(forKey: download),
+              self.nativeAuth.document.isAvailable, self.isAccessAdmissionCurrent() else { return }
+        self.onDownload?(file)
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: any Error, resumeData _: Data?) {
+        self.downloads.removeValue(forKey: download)
+        if (error as? URLError)?.code != .cancelled { self.onDownload?(nil) }
     }
 
     func decideNavigation(
@@ -936,6 +976,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
     let basicProxyDestination: URL?
     let allowedMainFramePathPrefix: String?
     let onMainFrameNavigationOutsideScope: (() -> Void)?
+    let onDownload: ((ChatDownloadedFile?) -> Void)?
     let isPresented: Bool
     let deviceSettingsBridge: IOSDeviceSettingsBridge?
     let usesNativeEmbed: Bool
@@ -956,6 +997,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         basicProxyDestination: URL? = nil,
         allowedMainFramePathPrefix: String? = nil,
         onMainFrameNavigationOutsideScope: (() -> Void)? = nil,
+        onDownload: ((ChatDownloadedFile?) -> Void)? = nil,
         isPresented: Bool = true,
         deviceSettingsBridge: IOSDeviceSettingsBridge? = nil,
         usesNativeEmbed: Bool = false,
@@ -975,6 +1017,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         self.basicProxyDestination = basicProxyDestination
         self.allowedMainFramePathPrefix = allowedMainFramePathPrefix
         self.onMainFrameNavigationOutsideScope = onMainFrameNavigationOutsideScope
+        self.onDownload = onDownload
         self.isPresented = isPresented
         self.deviceSettingsBridge = deviceSettingsBridge
         self.usesNativeEmbed = usesNativeEmbed
@@ -994,6 +1037,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
             basicProxyDestination: self.basicProxyDestination,
             allowedMainFramePathPrefix: self.allowedMainFramePathPrefix,
             onMainFrameNavigationOutsideScope: self.onMainFrameNavigationOutsideScope,
+            onDownload: self.onDownload,
             authScript: self.authScript,
             authScriptProvider: self.authScriptProvider,
             nativeGatewayAuthProvider: self.nativeGatewayAuthProvider,

@@ -28,6 +28,7 @@ import { modelProvidersFirstRun } from "../pages/model-providers/route.ts";
 import { newSessionSearch, type NewSessionTarget } from "../pages/new-session/location.ts";
 import { selectApplicationSession } from "./agent-selection.ts";
 import type { ShellRouteState } from "./app-host-route-state.ts";
+import type { ShellOwnedElements } from "./app-shell-components.ts";
 import type { ApplicationContext, ApplicationNavigationOptions } from "./context.ts";
 import { readDeletedSessionStartup } from "./deleted-session-startup.ts";
 import { isMobileNavLayout } from "./mobile-nav-layout.ts";
@@ -42,6 +43,7 @@ import { resolveOnboardingMode } from "./onboarding-mode.ts";
 
 export interface ShellNavigationHost {
   readonly context: ApplicationContext | undefined;
+  readonly elements?: ShellOwnedElements;
   activeSessionKey: string;
   routeState: ShellRouteState;
   lastWorkspaceLocation: ({ routeId: RouteId } & Required<ApplicationNavigationOptions>) | null;
@@ -119,6 +121,7 @@ export class ShellNavigationOwner {
     if (!context || !isRouteId(routeId)) {
       return;
     }
+    this.closeAssistantSheet();
     if (
       intent !== "sidebar-section" ||
       !isMobileNavLayout() ||
@@ -257,8 +260,24 @@ export class ShellNavigationOwner {
     context.replace(committedRouteId, { ...committedLocation, pathname });
   }
 
+  private closeAssistantSheet(): void {
+    if (this.host.elements?.assistantPanel?.hasAttribute("data-assistant-sheet")) {
+      this.host.context?.assistantDock.close();
+    }
+  }
+
   updateRouteState(routeState: ShellRouteState): void {
+    const previous = this.host.routeState;
+    const { committedRouteId, committedSessionKey, committedLocation } = routeState;
     this.host.routeState = routeState;
+    if (
+      previous.committedRouteId !== committedRouteId ||
+      (isSessionRouteId(committedRouteId)
+        ? previous.committedSessionKey !== committedSessionKey
+        : !sameRouteLocation(previous.committedLocation, committedLocation))
+    ) {
+      this.closeAssistantSheet();
+    }
     if (routeState.routeId !== undefined) {
       if (this.host.lastConcreteRouteId === "custodian" && routeState.routeId !== "custodian") {
         this.host.custodianMinimizeRequestId += 1;
@@ -271,9 +290,8 @@ export class ShellNavigationOwner {
     } else if (routeState.routeId && this.communityInviteVisitAllowed === undefined) {
       this.communityInviteVisitAllowed = enterCommunityInviteVisit(this.host.firstUse);
     }
-    const committedRouteId = routeState.committedRouteId;
-    const committedPathname = routeState.committedLocation?.pathname ?? "";
-    const committedSearch = routeState.committedLocation?.search ?? "";
+    const committedPathname = committedLocation?.pathname ?? "";
+    const committedSearch = committedLocation?.search ?? "";
     const routeContext = this.host.context;
     if (committedRouteId && routeContext) {
       const pendingDiffers =
@@ -295,7 +313,6 @@ export class ShellNavigationOwner {
         }
       }
       if (!pendingDiffers) {
-        const committedSessionKey = routeState.committedSessionKey;
         const committedSessionDeleted =
           committedSessionKey !== undefined &&
           routeContext.sessions.deletionState(committedSessionKey);

@@ -12,7 +12,11 @@ import {
   type LocalSkillLoadDiagnostic,
 } from "./local-loader.js";
 import { comparePluginSkillDirNames, type ResolvedPluginSkillRoot } from "./plugin-skill-root.js";
-import { createSkillEntry } from "./skill-entry-metadata.js";
+import {
+  createSkillEntry,
+  readSkillSourceInstall,
+  type SkillSourceInstall,
+} from "./skill-entry-metadata.js";
 import { compactSkillPath } from "./skill-paths.js";
 import {
   canonicalSkillDirForSource,
@@ -32,6 +36,7 @@ import type {
 const skillsLogger = createSubsystemLogger("skills");
 
 type LoadedSkillRecord = Pick<LoadedLocalSkill, "skill" | "frontmatter"> & {
+  sourceInstall?: SkillSourceInstall;
   syncSourceDir?: string;
   syncDirName?: string;
 };
@@ -119,7 +124,14 @@ function loadContainedSkillRecord(
   if (!loaded) {
     return null;
   }
-  const record: LoadedSkillRecord = { skill: loaded.skill, frontmatter: loaded.frontmatter };
+  const sourceInstall = readSkillSourceInstall(params.skillDir);
+  const record: LoadedSkillRecord = {
+    skill: sourceInstall?.name
+      ? { ...loaded.skill, name: sourceInstall.name, displayName: sourceInstall.name }
+      : loaded.skill,
+    frontmatter: loaded.frontmatter,
+    sourceInstall,
+  };
   if (!params.canonicalSkillDir) {
     return record;
   }

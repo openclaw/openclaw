@@ -28,13 +28,17 @@ export function isCronModelManagementAllowed(
   return config?.tools?.gatewayPolicy?.automations?.scope !== "caller";
 }
 
-export const CRON_MANAGEMENT_METHODS = [
+export const CRON_MANAGEMENT_ONLY_METHODS = [
   "cron.list",
   "cron.get",
   "cron.update",
   "cron.run",
   "cron.remove",
   "cron.bind",
+] as const;
+export const CRON_MANAGEMENT_GRANT_METHODS = [
+  ...CRON_MANAGEMENT_ONLY_METHODS,
+  "cron.runs",
 ] as const;
 type CronManagementBinding = { method: string; authority: AgentRunDelegatedAuthority };
 type CronManagementCaller = {
@@ -178,7 +182,7 @@ export function mintCronCreatorAuthorityGrant(
   if (
     management &&
     (!scope.managementEntitlement ||
-      !CRON_MANAGEMENT_METHODS.some((method) => method === management.method) ||
+      !CRON_MANAGEMENT_GRANT_METHODS.some((method) => method === management.method) ||
       management.authority.operationalRunInstance.runId !== scope.runId ||
       !validateAgentRunDelegatedAuthority(management.authority))
   ) {

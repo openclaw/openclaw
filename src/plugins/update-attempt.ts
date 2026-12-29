@@ -273,7 +273,9 @@ export async function runPluginUpdateAttempt(params: {
   onBeforePluginArtifactCommit?: PluginInstallArtifactConsentHandler;
   expectedIntegrity?: string;
   retainInstalled?: Parameters<typeof installPluginFromClawHub>[0]["retainInstalled"];
+  acceptCodePluginUpdate?: (version: string) => boolean;
   clawhubFallbackSpec?: string;
+  clawhubChannelSelectedTag?: "beta";
   officialNpmFallback?: { installSpec: string; recordSpec: string; expectedIntegrity?: string };
   trustedSourceLinkedOfficialInstall: boolean;
   expectedReplacementPluginId?: string;
@@ -339,6 +341,8 @@ export async function runPluginUpdateAttempt(params: {
           spec,
           baseUrl: params.record.clawhubUrl,
           retainInstalled: params.retainInstalled,
+          acceptCodePluginUpdate: params.acceptCodePluginUpdate,
+          channelSelectedTag: params.clawhubChannelSelectedTag,
           ...commonInstallOptions,
         });
       },

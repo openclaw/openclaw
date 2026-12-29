@@ -243,6 +243,7 @@ export async function prepareReplyAgentPayloads(state: {
           continuationPending: implicitContinuation,
           mediaContinuation: implicitContinuation && !continuationOwner,
           yieldAcknowledgment: runResult.meta?.yieldAcknowledgment,
+          runId: context.runId,
           hasVisibleMessageDelivery,
           steeredInputUnanswered: hasUnansweredSteeredUserInput(replyOperation),
         });

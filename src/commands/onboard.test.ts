@@ -306,19 +306,44 @@ describe("setupWizardCommand", () => {
     expect(mocks.handleReset).not.toHaveBeenCalled();
   });
 
-  it("refuses a full state reset when config is unreadable", async () => {
+  it.each([
+    [undefined, "openclaw reset --scope config"],
+    ["work", "openclaw --profile work reset --scope config"],
+  ] as const)(
+    "keeps the reset target for unreadable config (profile %s)",
+    async (profile, command) => {
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+      mocks.readConfigFileSnapshot.mockResolvedValue({
+        exists: true,
+        valid: false,
+        config: {},
+        sourceConfig: {},
+        readError: { code: "EACCES" },
+      });
+
+      const runtime = await runSetup({ reset: true, resetScope: "full" });
+
+      expect(runtime.error).toHaveBeenCalledWith(
+        `Cannot determine the source database from an unreadable config. Repair the config before using onboard --reset. For a file-only reset without onboarding, use ${command}.`,
+      );
+      expect(mocks.handleReset).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the selected profile in the PostgreSQL reset recovery command", async () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     mocks.readConfigFileSnapshot.mockResolvedValue({
       exists: true,
-      valid: false,
-      config: {},
-      sourceConfig: {},
-      readError: { code: "EACCES" },
+      valid: true,
+      config: { database: { engine: "postgres" } },
     });
 
-    const runtime = await runSetup({ reset: true, resetScope: "full" });
+    const runtime = await runSetup({ reset: true });
 
     expect(runtime.error).toHaveBeenCalledWith(
-      "Cannot determine the source database from an unreadable config. Repair the config before using onboard --reset. For a file-only reset without onboarding, use openclaw reset --scope config.",
+      expect.stringContaining("openclaw --profile work database port --to sqlite"),
     );
     expect(mocks.handleReset).not.toHaveBeenCalled();
   });

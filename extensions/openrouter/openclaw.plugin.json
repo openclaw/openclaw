@@ -319,7 +319,8 @@
   "providerRequest": {
     "providers": {
       "openrouter": {
-        "family": "openrouter"
+        "family": "openrouter",
+        "appliesToUsage": true
       }
     }
   },
@@ -377,6 +378,7 @@
       "onboardingFree": true
     }
   ],
+  "providerUsageProfileTypes": { "openrouter": ["api_key"] },
   "contracts": {
     "mediaUnderstandingProviders": ["openrouter"],
     "imageGenerationProviders": ["openrouter"],

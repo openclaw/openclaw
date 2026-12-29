@@ -77,6 +77,11 @@ export function isRequesterSettleWakeForRun(
 }
 
 export function createRequesterSettleWakeMatcher(params: RequesterSettleWakeScope) {
+  const resolveRunId = createRequesterSettleWakeRunIdResolver(params);
+  return (entry: SubagentRunRecord, runId: string): boolean => resolveRunId(entry) === runId;
+}
+
+export function createRequesterSettleWakeRunIdResolver(params: RequesterSettleWakeScope) {
   const { requesterSessionKey, requesterAgentId, runsById } = params;
   const batches = new Map<
     string,
@@ -86,7 +91,7 @@ export function createRequesterSettleWakeMatcher(params: RequesterSettleWakeScop
       admitted: string;
     }
   >();
-  return (entry: SubagentRunRecord, runId: string): boolean => {
+  return (entry: SubagentRunRecord): string | undefined => {
     const wake = entry.requesterSettleWake;
     if (
       !wake ||
@@ -94,7 +99,7 @@ export function createRequesterSettleWakeMatcher(params: RequesterSettleWakeScop
       (entry.requesterAgentId && entry.requesterAgentId !== requesterAgentId) ||
       !isSameSubagentRun(runsById.get(entry.runId), entry)
     ) {
-      return false;
+      return undefined;
     }
     const pauseNotice = isSubagentPausedByYield(entry) && wake.pauseNotice;
     const batchRunIds = pauseNotice
@@ -110,7 +115,7 @@ export function createRequesterSettleWakeMatcher(params: RequesterSettleWakeScop
           );
         });
     if (!batchRunIds?.includes(entry.runId)) {
-      return false;
+      return undefined;
     }
     const firstRunId = batchRunIds[0]!;
     const previous = !pauseNotice ? batches.get(firstRunId) : undefined;
@@ -142,7 +147,7 @@ export function createRequesterSettleWakeMatcher(params: RequesterSettleWakeScop
         batches.set(firstRunId, { batchRunIds, wake, admitted });
       }
     }
-    return runId === admitted;
+    return admitted;
   };
 }
 

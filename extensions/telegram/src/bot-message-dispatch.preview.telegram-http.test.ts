@@ -10,6 +10,9 @@ import {
   createTelegramDispatchHttpFixture,
   installTelegramDispatchHook as installHook,
 } from "./bot-message-dispatch.telegram-http.test-support.js";
+import { buildTypingThreadParams } from "./bot/helpers.js";
+import { liveTelegramStopButtons } from "./native-command-callback-data.js";
+import { createTelegramSendChatActionHandler } from "./sendchataction-401-backoff.js";
 
 describe("Telegram preview, presentation, and progress delivery through HTTP", () => {
   const http = createTelegramDispatchHttpFixture();
@@ -128,6 +131,29 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
     });
     expect(http.texts()).toEqual([first + second, "Session ids resolved."]);
+  });
+
+  it("ends Stop on a moved message when the run fails before replacing it", async () => {
+    let movedMessageId = 0;
+    await dispatchProgressTurn(
+      async (options) => {
+        await options?.onPartialReply?.({ text: "Looking for hotels in Goa with a sea view" });
+        await http.waitForText("Looking for hotels in Goa with a sea view", "sendMessage");
+        await vi.waitFor(() => expect(liveTelegramStopButtons.size).toBe(1));
+        movedMessageId = [...visibleMessages.keys()][0]!;
+        await emitToolStart(options, { toolCallId: "search", name: "exec", phase: "start" });
+        expect(liveTelegramStopButtons.has(`default:123:${movedMessageId}`)).toBe(true);
+        throw new Error("model failed");
+      },
+      {
+        mode: "partial",
+        toolProgress: false,
+        allowErrors: true,
+        suppressFailureFallback: true,
+      },
+    );
+    expect(movedMessageId).toBeGreaterThan(0);
+    expect(liveTelegramStopButtons.size).toBe(0);
   });
 
   it("keeps the same preview after one HTTP 502 edit failure", async () => {
@@ -332,6 +358,100 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     const settledTypingCount = acceptedTypingAt.length;
     await vi.advanceTimersByTimeAsync(8_000);
     expect(acceptedTypingAt).toHaveLength(settledTypingCount);
+  });
+
+  it("keeps forum-topic typing under Telegram expiry across coalescing drift and mid-turn deliveries", async () => {
+    vi.setSystemTime(1_000_000);
+    const chatId = -100123456;
+    const topicId = 77;
+    const context = groupContext(chatId, "Forum");
+    context.isForum = true;
+    context.resolvedThreadId = topicId;
+    context.replyThreadId = topicId;
+    context.threadSpec = { scope: "forum", id: topicId };
+    context.route.sessionKey = `agent:default:telegram:group:${chatId}:topic:${topicId}`;
+    Object.assign(context.ctxPayload, {
+      SessionKey: context.route.sessionKey,
+      MessageThreadId: topicId,
+      TransportThreadId: topicId,
+    });
+    const chatActions = createTelegramSendChatActionHandler({ logger: vi.fn() });
+    const threadParams = buildTypingThreadParams(topicId);
+    const acceptedTypingAt: number[] = [];
+    let nextSendDelayMs = 150;
+    let lastTypingSend = Promise.resolve();
+    const sendViaHandler = () => {
+      lastTypingSend = chatActions.sendChatAction(chatId, "typing", threadParams, async () => {
+        const delayMs = nextSendDelayMs;
+        nextSendDelayMs = 0;
+        if (delayMs > 0) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, delayMs);
+          });
+        }
+        acceptedTypingAt.push(Date.now());
+        await http.bot.api.sendChatAction(chatId, "typing", threadParams);
+        return true;
+      });
+      return lastTypingSend;
+    };
+    context.sendChatActionHandler = {
+      sendChatAction: (targetChatId, action, params) =>
+        chatActions.sendChatAction(targetChatId, action, params, async () => {
+          await http.bot.api.sendChatAction(targetChatId, action, params);
+          return true;
+        }),
+      getNextAllowedDelayMs: chatActions.getNextAllowedDelayMs,
+      isSuspended: chatActions.isSuspended,
+      reset: chatActions.reset,
+    };
+    context.sendTyping = sendViaHandler;
+
+    await runTurn(
+      async (options) => {
+        await vi.advanceTimersByTimeAsync(150);
+        await lastTypingSend;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(acceptedTypingAt).toHaveLength(1);
+
+        await vi.advanceTimersByTimeAsync(3_850);
+        await lastTypingSend;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(acceptedTypingAt).toHaveLength(2);
+
+        await vi.advanceTimersByTimeAsync(1_500);
+        chatActions.noteMessageDelivered(chatId, topicId);
+        await vi.advanceTimersByTimeAsync(500);
+        await options?.onReplyStart?.();
+        await lastTypingSend;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(acceptedTypingAt).toHaveLength(3);
+
+        for (let step = 0; step < 3; step += 1) {
+          const previousCount = acceptedTypingAt.length;
+          await vi.advanceTimersByTimeAsync(4_000);
+          await lastTypingSend;
+          await vi.advanceTimersByTimeAsync(0);
+          expect(acceptedTypingAt.length).toBeGreaterThan(previousCount);
+        }
+        expect(acceptedTypingAt.length).toBeGreaterThanOrEqual(6);
+        for (let index = 1; index < acceptedTypingAt.length; index += 1) {
+          expect(acceptedTypingAt[index]! - acceptedTypingAt[index - 1]!).toBeLessThan(5_000);
+        }
+        expect(http.acceptedFor("sendChatAction").at(-1)?.fields).toMatchObject({
+          chat_id: chatId,
+          action: "typing",
+          message_thread_id: topicId,
+        });
+        vi.setSystemTime(vi.getRealSystemTime());
+      },
+      {
+        mode: "off",
+        context,
+        preserveSendTyping: true,
+        finalReply: { text: "Forum work complete." },
+      },
+    );
   });
 
   it("stops typing between failed recovery attempts and after the final failure", async () => {
@@ -643,7 +763,9 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
             await http.waitForMethod("sendMessage");
             await options?.onBlockReply?.(controls);
             await waitForBotApiCall(
-              (call) => call.method === "editMessageText" && call.fields.reply_markup !== undefined,
+              (call) =>
+                call.method === "editMessageText" &&
+                JSON.stringify(call.fields.reply_markup)?.includes('"callback_data":"retry"'),
             );
             expect(visibleMarkup.get(1)).toMatchObject({
               inline_keyboard: expect.arrayContaining([
