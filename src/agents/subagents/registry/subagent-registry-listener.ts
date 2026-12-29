@@ -133,6 +133,7 @@ export function createSubagentRegistryListener(config: {
         subagentRegistryLog.warn("requester settlement handler failed", { err });
       });
     });
+    const uncertainStarts = new WeakMap<object, { previous?: number; startedAt: number }>();
     const stopAgent = onAgentEvent((evt) => {
       if (evt.stream !== "lifecycle") {
         return;
@@ -159,13 +160,15 @@ export function createSubagentRegistryListener(config: {
       return runWithGatewayDetachedWorkContinuation(async () => {
         let entry = original;
         const runId = entry.runId;
+        const owner = getSubagentRunRuntimeKey(entry);
+        let pausePublished = false;
         const isCurrent = () => {
           const current = runs.get(runId);
           return (
             isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
             current !== undefined &&
             isSameSubagentRunOwner(current, entry) &&
-            readbackGuard?.(current) !== false
+            (pausePublished || readbackGuard?.(current) !== false)
           );
         };
         if (!isCurrent()) {
@@ -182,6 +185,7 @@ export function createSubagentRegistryListener(config: {
         };
         if (phase === "start") {
           if (startedAt) {
+            let attempt: { previous?: number; startedAt: number } | undefined;
             await mutateSubagentRuns(
               [runId],
               (rows) => {
@@ -198,6 +202,7 @@ export function createSubagentRegistryListener(config: {
                 ) {
                   return { value: undefined };
                 }
+                attempt = { previous: current.execution.startedAt, startedAt };
                 return {
                   value: undefined,
                   postimages: new Map([
@@ -212,7 +217,17 @@ export function createSubagentRegistryListener(config: {
                   ]),
                 };
               },
-              { runs, context, assertCurrent },
+              {
+                runs,
+                context,
+                assertCurrent,
+                onUncertain: () => {
+                  if (attempt) {
+                    uncertainStarts.set(owner, attempt);
+                  }
+                },
+                onPublished: () => uncertainStarts.delete(owner),
+              },
             );
           }
           assertCurrent();
@@ -291,11 +306,12 @@ export function createSubagentRegistryListener(config: {
         if (!observed) {
           return;
         }
-        if (
-          startedAt !== undefined &&
-          observed.execution.startedAt !== undefined &&
-          observed.execution.startedAt !== startedAt
-        ) {
+        const attempt = uncertainStarts.get(owner);
+        const observedStart =
+          attempt && attempt.previous === observed.execution.startedAt
+            ? attempt.startedAt
+            : observed.execution.startedAt;
+        if (startedAt !== undefined && observedStart !== undefined && observedStart !== startedAt) {
           return;
         }
         entry = observed;
@@ -318,6 +334,9 @@ export function createSubagentRegistryListener(config: {
           runs,
           context,
           assertCurrent,
+          onPausePublished: () => {
+            pausePublished = true;
+          },
           clearPending: () => pendingLifecycle.clear(runId),
           adoptPaused: config.adoptPausedSubagentRunIntoSuccessor,
           resumePaused: (paused) => config.resumeRequesterSettleWake(paused.runId, paused),

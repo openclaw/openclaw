@@ -12,6 +12,7 @@ import type { AgentRunTerminalOutcome } from "../../agent-run-terminal-outcome.j
 import { readSubagentRunFinalAnswer } from "../announce/subagent-announce-output.js";
 import { subagentTerminalTransition } from "../completion/subagent-terminal-transition.js";
 import { classifySubagentTerminalOutcome } from "../subagent-terminal-outcome.js";
+import { ownsSwarmRunReservation, releaseSwarmRun } from "../swarm/swarm-scheduler.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_ERROR,
@@ -99,6 +100,7 @@ export async function prepareSubagentTerminalObservation(params: {
   runs: Map<string, SubagentRunRecord>;
   context: OpenClawStateWorkerContext;
   assertCurrent: () => void;
+  onPausePublished?: () => void;
   clearPending: () => void;
   adoptPaused: (entry: SubagentRunRecord) => Promise<boolean>;
   resumePaused: (entry: SubagentRunRecord) => void;
@@ -142,7 +144,7 @@ export async function prepareSubagentTerminalObservation(params: {
             : {}),
         };
       },
-      { runs, context, assertCurrent },
+      { runs, context, assertCurrent, onPublished: params.onPausePublished },
     );
     assertCurrent();
     const paused = runs.get(entry.runId);
@@ -375,14 +377,22 @@ export function createSubagentRegistryCompletionRuntime(config: {
               if (current.execution.status === "running") {
                 readbackGuard = (row) => row.execution.status === "running" && canResume(row);
                 scheduleSubagentCompletionRetry(ownedParams, source, current, runCompletion);
-              } else if (
-                current.execution.status === "terminal" &&
+                return;
+              }
+              if (current.execution.status !== "terminal" || isSubagentPausedByYield(current)) {
+                return;
+              }
+              const key = getSubagentRunRuntimeKey(current);
+              const slot = current.schedulerSlotId ?? current.runId;
+              if (current.collect && ownsSwarmRunReservation(slot, key)) {
+                releaseSwarmRun(slot);
+              }
+              if (
                 ownedParams.triggerCleanup &&
-                !isSubagentPausedByYield(current) &&
                 !current.cleanupHandled &&
                 current.delivery?.status === "pending"
               ) {
-                resumed.delete(getSubagentRunRuntimeKey(current));
+                resumed.delete(key);
                 resumeRun(current.runId);
               }
             })
