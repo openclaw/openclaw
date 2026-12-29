@@ -776,6 +776,7 @@ export async function runAcpHarnessAttempt(params: {
   const toolUpdates = new Map<string | symbol, EmbeddedRunAttemptResult["toolMetas"][number]>();
   let messages: AgentMessage[] = [];
   let loopback: ToolLoopback | undefined;
+  let excludedTools: readonly string[] | undefined;
   const closeLoopback = () => {
     const owned = loopback;
     loopback = undefined;
@@ -985,9 +986,10 @@ export async function runAcpHarnessAttempt(params: {
   ) {
     let mcpServers = expected?.mcpServers;
     async function attachTools() {
-      loopback = await input.hostCapabilities.openToolLoopback?.(
-        contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {},
-      );
+      loopback = await input.hostCapabilities.openToolLoopback?.({
+        ...(contained && { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS }),
+        ...(excludedTools && { excludedTools }),
+      });
       assertActive();
       mcpServers = loopback
         ? [
@@ -1240,8 +1242,8 @@ export async function runAcpHarnessAttempt(params: {
       !lastRequestId && !resumed && !bootstrapAppended
         ? (sessionBootstrap ?? (await resolveBootstrap()))
         : undefined;
-    const toolNames = loopback?.toolNames ?? [];
-    const targetToolNames = loopback?.targetToolNames ?? toolNames;
+    let toolNames = loopback?.toolNames ?? [];
+    let targetToolNames = loopback?.targetToolNames ?? toolNames;
     const promptBudget = input.contextTokenBudget ?? input.model.contextWindow;
     const developerInstructions = [
       ...(bootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`) ?? []),
@@ -1304,6 +1306,16 @@ export async function runAcpHarnessAttempt(params: {
     const promptToolsAllowed = built.toolsAllow
       ? toolPolicy.createToolPolicyMatcher({ allow: built.toolsAllow })
       : undefined;
+    const withheld = promptToolsAllowed
+      ? targetToolNames.filter((name) => !promptToolsAllowed(name))
+      : [];
+    if (contained && withheld.length === 1 && withheld[0] === "sessions_yield") {
+      excludedTools = withheld;
+      await closeLoopback();
+      prepared = await prepareSession(contained, systemPromptAppend);
+      toolNames = loopback?.toolNames ?? [];
+      targetToolNames = loopback?.targetToolNames ?? toolNames;
+    }
     if (promptToolsAllowed && (!contained || !targetToolNames.every(promptToolsAllowed))) {
       throw new Error("ACP cannot enforce this prompt-hook tool restriction");
     }
@@ -2162,14 +2174,17 @@ export async function runAcpHarnessAttempt(params: {
     toolFacts = await closeLoopback();
     assertActive();
     await toolCalls.settle();
-    const emptyReply = !text.trim() && !toolFacts?.yieldDetected;
+    const emptyReply = !text.trim();
     if (!generationFailure && emptyReply && denied) {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
-      throw new AgentHarnessPreflightError(message, { userMessage: message });
+      if (!toolFacts?.yieldDetected) {
+        throw new AgentHarnessPreflightError(message, { userMessage: message });
+      }
+      text = message;
     }
     if (
       !generationFailure &&
-      (emptyReply ||
+      ((emptyReply && !toolFacts?.yieldDetected) ||
         (text === SILENT_REPLY_TOKEN &&
           (input.trigger === "cron" || cancelled) &&
           toolFacts?.didSendViaMessagingTool)) &&

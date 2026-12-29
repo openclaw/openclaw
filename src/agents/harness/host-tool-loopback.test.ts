@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginToolMcpMeta } from "../../plugins/tool-metadata.js";
+import { acknowledgeNotifyOnExitFrom, addSession } from "../bash-process-registry.js";
+import { createProcessSessionFixture } from "../bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../bash-process-registry.test-support.js";
 import type { AnyAgentTool } from "../tools/common.js";
 
 const state = vi.hoisted(() => ({
@@ -34,9 +37,14 @@ const state = vi.hoisted(() => ({
   projectionRuntimeToolsAllow: undefined as readonly string[] | undefined,
   projectionThrows: false,
   grantDisabled: false,
+  unsettledChildren: 0,
   extraTools: [] as Array<{ name: string; description: string; parameters: object }>,
 }));
 
+vi.mock("../subagents/registry/subagent-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../subagents/registry/subagent-registry.js")>()),
+  listUnsettledRequesterChildren: async () => Array.from({ length: state.unsettledChildren }),
+}));
 // mock-isolation: the real module starts a Gateway MCP loopback server.
 vi.mock("../cli-runner/prepare-mcp.js", () => ({
   startCliMcpLoopbackRuntime: async () => ({ port: 4321, ownerToken: "owner" }),
@@ -248,7 +256,10 @@ describe("openHarnessToolLoopback", () => {
     });
     state.admittedRunContext = await admission.admit("gateway", "gateway-harness-loopback");
   });
-  afterEach(() => admission.close());
+  afterEach(() => {
+    resetProcessRegistryForTests();
+    return admission.close();
+  });
 
   it("serves each turn on its own bearer and retires it at close", async () => {
     const first = await open({ excludedTools: ["sessions_yield"] });
@@ -487,6 +498,33 @@ describe("openHarnessToolLoopback", () => {
       yieldKeepsReply: true,
       yieldAcknowledgment: "Waiting for the build.",
     });
+  });
+
+  it.each([
+    { label: "collected", collect: true, children: 0, paused: undefined },
+    { label: "still running", collect: false, children: 0, paused: true },
+    { label: "collected while a helper still runs", collect: true, children: 1, paused: true },
+  ])("closes a pause whose command was $label", async ({ collect, children, paused }) => {
+    const { loopback, capture } = await open();
+    const exec = createProcessSessionFixture({ id: "build", backgrounded: true });
+    Object.assign(exec, {
+      agentId: "main",
+      sessionKey: QUESTION_AUTHORITY.sessionKey,
+      resumesYieldedRun: true,
+      notifyOnExit: true,
+      notifyOnExitEmptySuccess: true,
+      notifySessionTarget: { agentId: "main", sessionKey: QUESTION_AUTHORITY.sessionKey },
+    });
+    addSession(exec);
+    state.unsettledChildren = children;
+    await capture.onYield?.("Turn yielded.", "Waiting for the build.");
+    if (collect) {
+      acknowledgeNotifyOnExitFrom(exec, exec);
+    }
+    const facts = await loopback.close();
+    expect(facts.yieldDetected).toBe(paused);
+    expect(facts.yieldKeepsReply).toBe(paused);
+    expect(facts.yieldAcknowledgment).toBe(paused && "Waiting for the build.");
   });
 
   it("counts a confirmed send on the turn's own route as its final reply", async () => {

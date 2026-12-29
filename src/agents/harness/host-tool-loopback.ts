@@ -36,6 +36,7 @@ import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
 import { isAgentToolRunPolicyDenied } from "../agent-tool-availability.js";
 import { observeToolOutcome } from "../agent-tools.before-tool-call.diagnostics.js";
 import { resolveRuntimeAuthProfileAgentDir } from "../auth-profiles/store.js";
+import { listYieldAwaitableExecs, type ProcessSession } from "../bash-process-registry.js";
 import { CLI_MCP_DELIVERY_DRAIN_GRACE_MS } from "../cli-runner/execute-tool-tracking.js";
 import { prepareCliLoopbackBundleMcp } from "../cli-runner/loopback-bundle-mcp.js";
 import { mintCliMcpClientGrant } from "../cli-runner/mcp-client-grant.js";
@@ -398,6 +399,28 @@ export async function openHarnessToolLoopback(params: {
       hasRepliedRef: attempt.hasRepliedRef ? { value: attempt.hasRepliedRef.value } : undefined,
     };
     const finalSourceReply = new AbortController();
+    const chat = { agentId, sessionKey: attempt.sessionKey };
+    const awaitedExecs = new Set<ProcessSession>();
+    const agentCollectedEveryAwaitedResult = async () => {
+      if (
+        awaitedExecs.size === 0 ||
+        ![...awaitedExecs].every(
+          (exec) =>
+            exec.terminalPollObserved ||
+            exec.cancellationRequested ||
+            exec.resumesYieldedRun === false,
+        )
+      ) {
+        return false;
+      }
+      const { listUnsettledRequesterChildren } =
+        await import("../subagents/registry/subagent-registry.js");
+      const children = await listUnsettledRequesterChildren({
+        requesterSessionKey: chat.sessionKey,
+        requesterAgentId: agentId,
+      });
+      return children.length === 0;
+    };
     let possibleSends = 0;
     const settle = () => (possibleSends = Math.max(0, possibleSends - 1));
     beginMcpLoopbackToolCallCapture({
@@ -406,6 +429,7 @@ export async function openHarnessToolLoopback(params: {
         facts.yieldDetected = true;
         facts.yieldKeepsReply = true;
         facts.yieldAcknowledgment = acknowledgment;
+        listYieldAwaitableExecs(chat).forEach((exec) => awaitedExecs.add(exec));
       },
       onRequestStart: () => (possibleSends += 1),
       onRequestClassified: settle,
@@ -500,6 +524,11 @@ export async function openHarnessToolLoopback(params: {
             });
             if (!idle && possibleSends > 0) {
               facts.didSendViaMessagingTool = true;
+            }
+            if (facts.yieldDetected && (await agentCollectedEveryAwaitedResult())) {
+              delete facts.yieldDetected;
+              delete facts.yieldKeepsReply;
+              delete facts.yieldAcknowledgment;
             }
           } finally {
             try {

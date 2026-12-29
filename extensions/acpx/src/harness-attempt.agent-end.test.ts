@@ -2658,7 +2658,7 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     expect(decision).toEqual({ outcome: "selected", optionId: "allow" });
   });
 
-  it("fails the turn when a denied request leaves no answer", async () => {
+  async function runDeniedTurn(input: ReturnType<typeof makeInput>, runtime?: CompleteAcpRuntime) {
     streamMock.consume.mockImplementation(
       async (params: {
         turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
@@ -2669,13 +2669,33 @@ describe("runAcpHarnessAttempt native permission requests", () => {
         return { sawOutput: false, terminalStatus: "completed" };
       },
     );
-    const result = await runAttempt(makeInput());
+    return await runAttempt(input, runtime);
+  }
+
+  it("fails the turn when a denied request leaves no answer", async () => {
+    const result = await runDeniedTurn(makeInput());
     assert.ok(result.terminal.kind === "failed");
     expect(result.terminal.error).toMatchObject({
       userMessage: "Fixture ACP could not complete this turn because permission was not granted.",
     });
     expect(result.assistantTexts).toEqual([]);
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+
+  it("reports a denied request in a paused turn that says nothing", async () => {
+    toolsMock.close.mockResolvedValue({
+      ...(await loopback().close()),
+      yieldDetected: true,
+      yieldKeepsReply: true,
+    });
+    const result = await runDeniedTurn(withTools(), toolsRuntime());
+    expect(result).toMatchObject({
+      terminal: { kind: "ok" },
+      yieldDetected: true,
+      assistantTexts: [
+        "Fixture ACP could not complete this turn because permission was not granted.",
+      ],
+    });
   });
 });
 
@@ -2867,6 +2887,29 @@ describe("runAcpHarnessAttempt contained turns", () => {
       expect(result.terminal.kind).toBe(kind);
     },
   );
+
+  it("runs without the pause for a hook list that names every other tool", async () => {
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_prompt_build", handler: () => ({ toolsAllow: ["read", "message"] }) },
+      ]),
+    );
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    toolsMock.open.mockImplementation(async (options) => ({
+      ...loopback(),
+      toolNames: ["read", "message", ...(options?.excludedTools ? [] : ["sessions_yield"])],
+    }));
+    const result = await runContained(
+      makeInput({ pluginHarnessToolPolicyRestricted: true }),
+      containedRuntime(["default"]),
+    );
+    expect(result.terminal.kind).toBe("ok");
+    expect(toolsMock.open).toHaveBeenCalledTimes(2);
+    expect(toolsMock.open).toHaveBeenLastCalledWith(
+      expect.objectContaining({ excludedTools: ["sessions_yield"] }),
+    );
+    expect(toolsMock.close).toHaveBeenCalledTimes(2);
+  });
 
   it("refuses a prompt-hook restriction it cannot check behind the catalog controls", async () => {
     initializeGlobalHookRunner(
