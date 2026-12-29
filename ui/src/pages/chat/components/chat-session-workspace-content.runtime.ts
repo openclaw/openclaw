@@ -17,7 +17,6 @@ import { base64ToBytes } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { formatDateTimeMs, formatUnit } from "../../../lib/format.ts";
 import { isGatewayMethodAdvertised } from "../../../lib/gateway-methods.ts";
-import { isTextAttachment } from "../../../lib/media-file-extension.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
 import { isSessionFileReadMetadata } from "../../../lib/protocol-validators.generated/session-input.js";
 import { listen } from "../../../lib/reactive/listener.ts";
@@ -391,7 +390,8 @@ export async function loadSessionWorkspaceArtifactContent(
         url &&
         isManagedOutgoingMediaSource(url) &&
         (readBinary ||
-          ((isTextAttachment(mimeType, result.artifact.title) || mimeType === "image/svg+xml") &&
+          ((selectAssetPreview(result.artifact, "attachment") === "text" ||
+            mimeType === "image/svg+xml") &&
             result.artifact.sizeBytes !== undefined &&
             result.artifact.sizeBytes <= TEXT_ATTACHMENT_PREVIEW_MAX_BYTES))
       ) {
@@ -593,13 +593,13 @@ async function loadArtifactSidebarContent(
   let imageSource: string | undefined;
   let text: string | undefined;
   if (blob) {
-    if (svg || isTextAttachment(mimeType, title)) {
+    if (svg || selectAssetPreview(result.artifact, "attachment") === "text") {
       text = await blob.text();
     } else if (mimeType.startsWith("image/")) {
       imageSource = await readBlobAsDataUrl(blob, "Artifact image could not be decoded");
     }
   } else if (encoding === "base64" && data !== undefined) {
-    if (svg || isTextAttachment(mimeType, title)) {
+    if (svg || selectAssetPreview(result.artifact, "attachment") === "text") {
       text = new TextDecoder().decode(base64ToBytes(data));
     } else if (mimeType.startsWith("image/")) {
       imageSource = `data:${mimeType};base64,${data}`;

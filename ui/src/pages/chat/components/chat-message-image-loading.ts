@@ -1,12 +1,14 @@
 import type { ChatImageRenditionWidth } from "../../../../../src/shared/chat-image-renditions.js";
 import { fetchControlUiResource, subscribeBrowserAuthRestored } from "../../../app/browser-http.ts";
 import { chatImageRenditionWidth } from "./chat-image-rendition.ts";
-import { buildChatMediaFetchHeaders } from "./chat-media-playback.ts";
 import {
   isManagedOutgoingMediaSource,
   resolveManagedOutgoingMediaSessionKey,
 } from "./chat-message-attachment-availability.ts";
-import { buildManagedOutgoingImageVariantUrl } from "./chat-message-local-media.ts";
+import {
+  buildChatMediaFetchHeaders,
+  buildManagedOutgoingImageVariantUrl,
+} from "./chat-message-local-media.ts";
 import {
   cacheManagedImageBlob,
   clearChatMediaResourceRefresh,

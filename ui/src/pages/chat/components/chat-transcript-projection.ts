@@ -360,6 +360,7 @@ export function projectChatTranscript(
       : undefined;
   const startupLabel =
     recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
+  const retryPositions = chatQueueRetryPositions(props.queue);
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
     branding: props.branding,
@@ -384,7 +385,6 @@ export function projectChatTranscript(
     props.sessionKey,
     (props.transcriptMetadata ?? props.selectedSession)?.forkSource?.sessionKey,
   ].some((key) => key !== undefined && isChatHomeSession(key, props.mainKey));
-  const retryPositions = chatQueueRetryPositions(props.queue);
   const renderGroupOptions = (item: MessageGroup) => {
     const continuation = continuations.get(item.key);
     return {
