@@ -88,7 +88,7 @@ export function createSessionPrimaryWindows(
       if (entry.listeners.size > 0 || managedLists.get(entry.key) !== entry) {
         return;
       }
-      entry.coordinator.setActive(false, entry.queued !== null);
+      entry.coordinator.setActive(false, entry.queued);
       entry.queued = null;
       if (
         entry.retainSnapshot &&

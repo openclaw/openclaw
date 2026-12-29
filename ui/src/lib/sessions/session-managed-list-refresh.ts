@@ -117,7 +117,7 @@ export function createSessionManagedListRefresh(
     >;
     nextRevision: () => number;
     isPageActive: (entry?: ManagedSessionList) => boolean;
-    publishPrimary: (result: SessionsListResult | null) => void;
+    publishPrimary: (result: SessionsListResult | null, transcriptOnly?: boolean) => void;
     release: (entry: ManagedSessionList) => void;
     primary: {
       demanded: () => boolean;
@@ -183,7 +183,7 @@ export function createSessionManagedListRefresh(
         observations.rowRevision,
       )
     ) {
-      entry.coordinator.schedule();
+      entry.coordinator.schedule(next.transcriptOnly);
     }
     const appending = Boolean(next.append && requestParams.offset && previous);
     const receivedKeys = new Set(appending ? entry.receivedKeys : []);
@@ -244,7 +244,7 @@ export function createSessionManagedListRefresh(
       agentId,
     );
     if (merged !== current.result) {
-      publishPrimary(merged);
+      publishPrimary(merged, next.transcriptOnly);
     }
     if (readIsCurrent(read) && entry.snapshot === snapshot) {
       publishManagedList(entry, snapshot, () => readIsCurrent(read));
@@ -302,6 +302,7 @@ export function createSessionManagedListRefresh(
         if (startupPending) {
           entry.coordinator.scheduleRetry(
             resolveGatewayReadRetryDelayMs(error, entry.startupRetryAttempt++),
+            Boolean(read.managed.refresh.transcriptOnly),
           );
         } else {
           entry.startupRetryAttempt = 0;
@@ -354,12 +355,12 @@ export function createSessionManagedListRefresh(
           entry.queued = null;
           admit(entry, queued, managed.completion);
         } else {
-          if (entry.pending === managed.completion.promise) {
+          if (entry.pending === managed) {
             entry.pending = null;
           }
           managed.completion.resolve();
           if (queued?.background && readIsCurrent(read) && isPageActive(entry)) {
-            entry.coordinator.schedule();
+            entry.coordinator.schedule(queued.transcriptOnly);
           }
         }
       }
@@ -416,7 +417,8 @@ export function createSessionManagedListRefresh(
     }
     if (refresh && completion) {
       if (!refresh.append) {
-        entry.coordinator.absorb();
+        const independent = entry.coordinator.absorb();
+        refresh.transcriptOnly &&= !independent;
       }
       read.managed = {
         refresh,
@@ -427,6 +429,7 @@ export function createSessionManagedListRefresh(
           refresh.append,
         ),
       };
+      entry.pending = read.managed;
       entry.readRevision = read.revision;
       entry.deniedConnectionEpoch = null;
       publishManagedList(entry, { ...entry.snapshot, loading: true, error: null }, () =>
@@ -606,7 +609,7 @@ export function createSessionManagedListRefresh(
       refresh = { append: false, invalidated: true };
     } else if (refresh.append && refresh.offset === undefined) {
       if (entry.pending) {
-        return entry.pending;
+        return entry.pending.completion.promise;
       }
       const { pagination, result } = entry.snapshot;
       const page = pagination ?? result;
@@ -629,7 +632,7 @@ export function createSessionManagedListRefresh(
         entry.readGeneration += 1;
         entry.queued = refresh;
       }
-      return entry.pending;
+      return entry.pending.completion.promise;
     }
     if (
       (refresh.background &&
@@ -644,7 +647,6 @@ export function createSessionManagedListRefresh(
       entry.queued = null;
     }
     const completion = createDeferredCore();
-    entry.pending = completion.promise;
     admit(entry, refresh, completion);
     return completion.promise;
   };
@@ -664,11 +666,11 @@ export function createSessionManagedListRefresh(
       }
       return host.background(entry, async () => {
         if (isCurrent() && managedLists.get(entry.key) === entry && entry.listeners.size > 0) {
+          const queued = entry.queued ?? refresh;
           if (!isPageActive(entry)) {
-            entry.coordinator.setActive(false, true);
+            entry.coordinator.setActive(false, queued);
             return;
           }
-          const queued = entry.queued ?? refresh;
           entry.queued = null;
           await refreshManaged(entry, queued);
         }
@@ -681,8 +683,8 @@ export function createSessionManagedListRefresh(
         (queuedPrimary?.requiresRoster === true || !host.connection.capture());
       resumePrimary();
     },
-    get primaryPending() {
-      return primaryRead?.completion.promise ?? null;
+    get pendingPrimaryOptions() {
+      return primaryRead?.presentation?.isCurrent() ? primaryRead.options : undefined;
     },
     replacePrimary() {
       primaryRetryAttempt = 0;

@@ -188,9 +188,10 @@ export function createSessionEventRefreshCoordinator({
         arm();
       }, 60_000);
     },
-    scheduleRetry(delayMs: number) {
+    scheduleRetry(delayMs: number, transcriptOnly = true) {
+      revision += 1;
       retryAt = monotonicDeadlineAfter(delayMs);
-      queued = true;
+      queue(transcriptOnly);
       clearTimer();
       arm(false);
     },
@@ -198,14 +199,14 @@ export function createSessionEventRefreshCoordinator({
       queue(transcriptOnly);
       arm();
     },
-    setActive(next: boolean, markDirty = false) {
+    setActive(next: boolean, dirty?: boolean | { transcriptOnly?: boolean } | null) {
       active = next;
       if (next) {
         arm(false);
         return;
       }
-      if (markDirty) {
-        queue();
+      if (dirty) {
+        queue(dirty !== true && dirty.transcriptOnly);
       }
       clearTimer();
     },

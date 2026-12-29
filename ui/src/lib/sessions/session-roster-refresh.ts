@@ -74,7 +74,11 @@ export function createSessionRosterRefresh(
 
   const managedList = (scope: SessionListScope) =>
     getManagedSessionList(managedLists, scope, (entry, isCurrent) =>
-      refreshManagedList(entry, { append: false, invalidated: true, background: true }, isCurrent),
+      refreshManagedList(
+        entry,
+        { append: false, invalidated: true, background: true, transcriptOnly: true },
+        isCurrent,
+      ),
     );
 
   const primaryWindows = createSessionPrimaryWindows(
@@ -89,7 +93,7 @@ export function createSessionRosterRefresh(
   const scheduleManagedLists = (
     matches: (entry: ManagedSessionList) => boolean,
     excludedKey?: string,
-    options: { foreground?: boolean; readAt?: number } = {},
+    options: { foreground?: boolean; readAt?: number; transcriptOnly?: boolean } = {},
   ) => {
     primaryWindows.retire((entry) => entry.key !== excludedKey && matches(entry));
     for (const entry of managedLists.values()) {
@@ -113,7 +117,7 @@ export function createSessionRosterRefresh(
         ) {
           void refreshManagedList(entry, { append: false, invalidated: true });
         } else {
-          entry.coordinator.schedule();
+          entry.coordinator.schedule(options.transcriptOnly);
         }
       }
     }
@@ -149,8 +153,12 @@ export function createSessionRosterRefresh(
     observations,
     nextRevision: () => ++requestRevision,
     isPageActive,
-    publishPrimary: (result) =>
-      host.publish({ ...host.readState(), result: host.decorate(result, primaryList) }),
+    publishPrimary: (result, transcriptOnly) =>
+      host.publish(
+        { ...host.readState(), result: host.decorate(result, primaryList) },
+        undefined,
+        transcriptOnly,
+      ),
     primary: {
       demanded,
       prepare: (read, options, bootstrap, isErrorCurrent) =>
@@ -389,11 +397,11 @@ export function createSessionRosterRefresh(
     pageActive = !markDirty && document.visibilityState !== "hidden";
     eventRefreshCoordinator.setActive(
       isPageActive() && demanded(),
-      markDirty || requests.primaryPending !== null,
+      markDirty || requests.pendingPrimaryOptions,
     );
     for (const entry of managedLists.values()) {
       if (entry.listeners.size > 0) {
-        entry.coordinator.setActive(isPageActive(entry), markDirty || entry.pending !== null);
+        entry.coordinator.setActive(isPageActive(entry), markDirty || entry.pending?.refresh);
       }
     }
   };
@@ -632,9 +640,7 @@ export function createSessionRosterRefresh(
         eventRefreshCoordinator.schedule(options.transcriptOnly);
       }
       if (affected) {
-        scheduleManagedLists((entry) => affected.has(entry), undefined, {
-          readAt: options.readAt,
-        });
+        scheduleManagedLists((entry) => affected.has(entry), undefined, options);
       } else {
         invalidateManagedLists(options.agentId);
       }

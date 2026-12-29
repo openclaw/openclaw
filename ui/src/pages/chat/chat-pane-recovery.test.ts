@@ -4,10 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import {
-  createGatewayHarness,
-  createTestSessionCapability,
-} from "../../lib/sessions/session-capability.test-support.ts";
+import { coordinated } from "../../lib/sessions/session-roster-refresh.test-support.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
@@ -262,6 +259,7 @@ function queuedSendFixture() {
   const listRefresh = createDeferred<SessionsListResult>();
   const active: GatewaySessionRow = {
     key: "agent:main",
+    sessionId: "current",
     kind: "direct",
     updatedAt: 10,
     activeRunIds: ["server-run"],
@@ -291,11 +289,10 @@ function queuedSendFixture() {
       return { runId: params.idempotencyKey, status: "started", messageSeq: 1 };
     },
   });
-  const client = createTestGatewayClient(request);
-  const { gateway, emitEvent } = createGatewayHarness(client);
+  const { client, sessions, emitEvent, watch, hold, release } = coordinated(request);
   const host = makeChatHost({
     client,
-    sessions: createTestSessionCapability(gateway),
+    sessions,
     chatQueue: [
       {
         id: "queued-after-server-run",
@@ -320,7 +317,6 @@ function queuedSendFixture() {
   cleanups.push(() => {
     pane.active = false;
     unsubscribe();
-    host.sessions.dispose();
   });
   return {
     idle,
@@ -328,6 +324,9 @@ function queuedSendFixture() {
     listRefresh,
     pane,
     emitEvent,
+    watch,
+    hold,
+    release,
     active,
     request,
     calls: (method: string) => request.mock.calls.filter(([name]) => name === method),
@@ -640,6 +639,109 @@ function receiveRunlessNote(state: ChatPageHost) {
   );
 }
 
+function hideRoster() {
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  cleanups.push(() => visibility.mockRestore());
+  document.dispatchEvent(new Event("visibilitychange"));
+  return visibility;
+}
+
+function pendingInspection(agentId: string) {
+  return gatewayRequestError("UNAVAILABLE", "Agent is preparing its database", {
+    retryable: true,
+    retryAfterMs: 7_000,
+    details: { code: "agent-database-inspection-pending", agentId },
+  });
+}
+
+it("does not let a waiting note start a future pagination retry", async () => {
+  vi.useFakeTimers();
+  cleanups.push(() => vi.useRealTimers());
+  const { host, listRefresh, idle, calls, request, emitEvent } = queuedSendFixture();
+  const page = createDeferred<SessionsListResult>();
+  request.mockImplementationOnce(() => page.promise);
+  const reading = host.sessions.refresh({ agentId: "main", append: true, offset: 25 });
+  emitEvent(gatewayEventFrame("sessions.changed", { sessionKey: idle.key, phase: "message" }));
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(calls("sessions.list")).toHaveLength(1);
+  page.reject(pendingInspection("main"));
+  listRefresh.resolve(sessionsResult(idle));
+  await reading;
+  await vi.advanceTimersByTimeAsync(6_999);
+  expect(calls("sessions.list")).toHaveLength(1);
+  expect(calls("chat.send")).toHaveLength(0);
+  expect(host.chatQueue).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(calls("sessions.list")).toHaveLength(2);
+  expect(host.sessions.canonicalListRevision).toBe(1);
+  await vi.waitFor(() => expect(calls("chat.send")).toHaveLength(1));
+});
+
+it.each([
+  { source: "note", read: "immediate" },
+  { source: "note", read: "hidden" },
+  { source: "note", read: "retry" },
+  { source: "user", read: "immediate" },
+  { source: "user", read: "retry" },
+] as const)(
+  "reconciles an idle sidebar row before the primary list responds ($source, $read)",
+  async ({ source, read }) => {
+    vi.useFakeTimers();
+    cleanups.push(() => vi.useRealTimers());
+    const { host, active, listRefresh, idle, calls, request, emitEvent, watch, hold, release } =
+      queuedSendFixture();
+    request.mockResolvedValueOnce(sessionsResult(active));
+    await host.sessions.refresh({ agentId: "main", force: true });
+    const query = {
+      source: "sidebar",
+      agentId: "main",
+      limit: 2,
+      excludeSubagentKeys: true,
+    } as const;
+    watch(query);
+    if (read === "hidden") {
+      hold(idle.key);
+    }
+    const first = createDeferred<SessionsListResult>();
+    request.mockImplementationOnce(() => first.promise);
+    const reading = host.sessions.refresh({ agentId: "main", force: true });
+    if (read === "retry") {
+      request.mockRejectedValueOnce(pendingInspection("main"));
+    }
+    host.chatRunId = "server-run";
+    emitEvent(
+      gatewayEventFrame("sessions.changed", {
+        sessionKey: idle.key,
+        phase: "message",
+        ...(source === "user" ? { messageRole: "user" } : {}),
+      }),
+    );
+    listRefresh.resolve(sessionsResult(idle));
+    await vi.advanceTimersByTimeAsync(5_000);
+    if (read === "retry") {
+      expect(host.sessions.listSnapshot(query).startupPending).toBe(true);
+      await vi.advanceTimersByTimeAsync(7_000);
+    }
+    if (read === "hidden") {
+      hideRoster();
+      release(idle.key);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(calls("sessions.list")).toHaveLength(2);
+      host.sessions.setBackgroundLists([query]);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    await vi.dynamicImportSettled();
+    expect(host.sessions.listSnapshot(query).result?.sessions[0]?.hasActiveRun).toBe(false);
+    expect(host.sessions.canonicalListRevision).toBe(1);
+    expect(host.sessions.state.result?.sessions[0]?.hasActiveRun).toBe(false);
+    expect(host.chatRunId).not.toBe("server-run");
+    expect(calls("chat.send")).toHaveLength(source === "user" ? 1 : 0);
+    first.resolve(sessionsResult(idle));
+    await reading;
+    await vi.waitFor(() => expect(calls("chat.send")).toHaveLength(1));
+  },
+);
+
 it.each([
   { agentId: "main", archivedFilter: "active", trigger: "note", sends: 1 },
   { agentId: "writer", archivedFilter: "active", trigger: "note", sends: 0 },
@@ -651,13 +753,7 @@ it.each([
     vi.useFakeTimers();
     cleanups.push(() => vi.useRealTimers());
     const { host, pane, idle, listRefresh, calls, request } = queuedSendFixture();
-    request.mockRejectedValueOnce(
-      gatewayRequestError("UNAVAILABLE", "Agent is preparing its database", {
-        retryable: true,
-        retryAfterMs: 7_000,
-        details: { code: "agent-database-inspection-pending", agentId },
-      }),
-    );
+    request.mockRejectedValueOnce(pendingInspection(agentId));
     await host.sessions.refresh({
       agentId,
       archivedFilter,
@@ -712,7 +808,7 @@ it.each(["archived", "active"] as const)(
   },
 );
 
-it.each(["refresh", "mutation"] as const)(
+it.each(["refresh", "hidden refresh", "mutation"] as const)(
   "only carries a pending mutation through a superseded %s read",
   async (kind) => {
     const { host, pane, active, idle, listRefresh, calls, request } = queuedSendFixture();
@@ -728,8 +824,11 @@ it.each(["refresh", "mutation"] as const)(
     await reading;
     expect(calls("sessions.list")).toHaveLength(2);
     receiveRunlessNote(pane.state!);
+    if (kind === "hidden refresh") {
+      hideRoster();
+    }
     previous.resolve(sessionsResult(active));
-    if (kind === "refresh") {
+    if (kind !== "mutation") {
       await queued;
     }
     listRefresh.resolve(sessionsResult(idle));
@@ -743,7 +842,7 @@ it.each(["refresh", "mutation"] as const)(
   },
 );
 
-it.each(["note", "note and user", "session.message"] as const)(
+it.each(["note", "note and user", "session.message", "interrupted note"] as const)(
   "resumes a waiting send only with user activity or an independent list read (%s)",
   async (source) => {
     vi.useFakeTimers();
@@ -758,11 +857,22 @@ it.each(["note", "note and user", "session.message"] as const)(
         emitEvent(gatewayEventFrame("sessions.changed", { ...update, messageRole: "user" }));
       }
     }
-    listRefresh.resolve(sessionsResult(idle));
+    const interrupted = source === "interrupted note";
+    if (interrupted) {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(calls("sessions.list")).toHaveLength(1);
+      const visibility = hideRoster();
+      listRefresh.resolve(sessionsResult(idle));
+      await vi.advanceTimersByTimeAsync(20_000);
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+    } else {
+      listRefresh.resolve(sessionsResult(idle));
+    }
     await vi.advanceTimersByTimeAsync(5_000);
     await vi.dynamicImportSettled();
-    expect(host.sessions.canonicalListRevision).toBe(1);
-    expect(calls("sessions.list")).toHaveLength(1);
+    expect(host.sessions.canonicalListRevision).toBe(interrupted ? 2 : 1);
+    expect(calls("sessions.list")).toHaveLength(interrupted ? 2 : 1);
     if (source !== "note and user") {
       expect(calls("chat.send")).toHaveLength(0);
       expect(host.chatQueue).toHaveLength(1);

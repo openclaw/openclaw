@@ -613,6 +613,7 @@ export type ManagedSessionListRefresh = {
   offset?: number;
   invalidated?: true;
   background?: true;
+  transcriptOnly?: boolean;
 };
 
 export type PrimarySessionListPresentation = {
@@ -666,7 +667,7 @@ export type ManagedSessionList = ObservedSessionList & {
   readGeneration: number;
   readRevision: number;
   coordinator: ReturnType<typeof createSessionEventRefreshCoordinator>;
-  pending: Promise<void> | null;
+  pending: ManagedRead | null;
   failedReplacement?: boolean;
   reads: Set<SessionListRead>;
   queued: ManagedSessionListRefresh | null;
