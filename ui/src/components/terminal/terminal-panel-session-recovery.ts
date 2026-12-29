@@ -97,7 +97,9 @@ export class TerminalPanelSessionRecovery {
       }
     }
     if (failures.size === 0) {
-      this.persist();
+      if (connection.size > 0) {
+        this.persist();
+      }
       return;
     }
     const listed = await this.listSessions(operation);
@@ -106,7 +108,7 @@ export class TerminalPanelSessionRecovery {
     }
     for (const tab of this.host.tabs()) {
       const sessionId = tab.gatewaySessionId;
-      if (failures.has(sessionId) && listed && !connection.isListed(sessionId, listed)) {
+      if (failures.has(sessionId) && listed && !connection.canRetryAttach(sessionId, listed)) {
         connection.release(sessionId);
         this.markExited(tab, sessionId);
         failures.delete(sessionId);

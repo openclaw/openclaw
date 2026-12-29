@@ -299,9 +299,15 @@ export class TerminalConnection {
       : loadTerminalRestart(sessionId, scope);
   }
 
-  isListed(sessionId: string, sessions: TerminalSessionInfo[]): boolean {
-    const target = this.replacements.get(sessionId) ?? sessionId;
-    return sessions.some((session) => session.sessionId === target);
+  canRetryAttach(sessionId: string, sessions: TerminalSessionInfo[]): boolean {
+    const replacement = this.replacements.get(sessionId);
+    if (!replacement) {
+      return sessions.some((session) => session.sessionId === sessionId);
+    }
+    if (!sessions.some((session) => session.sessionId === replacement)) {
+      this.replacements.delete(sessionId);
+    }
+    return true;
   }
 
   private requestReplay(

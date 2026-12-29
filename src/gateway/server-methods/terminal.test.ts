@@ -310,7 +310,7 @@ describe("terminal gateway policy", () => {
     spawn.mockImplementationOnce(() => pending.promise);
     const opens = vi.spyOn(restarted, "open");
     const viewers = ["conn-1", "conn-2"].map((viewer) =>
-      reopen(viewer, agentOwner.agentSessionId, "another-tab"),
+      Promise.resolve(reopen(viewer, agentOwner.agentSessionId, "another-tab")),
     );
     await waitForFast(() => expect(opens).toHaveBeenCalledTimes(2));
     restarted.handleDisconnect("conn-1");

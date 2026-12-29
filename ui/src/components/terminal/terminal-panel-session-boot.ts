@@ -406,7 +406,11 @@ export function createTerminalSessionBootOperations(context: TerminalSessionBoot
         return false;
       }
       if (createdTab && !createdTab.gatewaySessionId && state.tabs.includes(createdTab)) {
-        if (sessions && createdConnection && !createdConnection.isListed(sessionId, sessions)) {
+        if (
+          sessions &&
+          createdConnection &&
+          !createdConnection.canRetryAttach(sessionId, sessions)
+        ) {
           createdConnection.release(sessionId);
           markExited(createdTab, sessionId);
         } else {

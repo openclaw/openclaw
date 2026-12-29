@@ -173,6 +173,21 @@ describe("restore", () => {
     verifyDisposal = true;
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify(["session-a", "session-b"]));
   });
+  it("keeps both saved tabs when the page mounts before the Gateway connects", async ({
+    signal,
+  }) => {
+    const gateway = createGateway();
+    const panel = mountPanel(gateway.client, { gatewayConnected: false });
+    await panel.updateComplete;
+    await updatePanel(panel, { gatewayConnected: true });
+    for (const [index, id] of ["session-a", "session-b"].entries()) {
+      const pending = await waitForAttach(gateway, index, signal);
+      expect(pending.sessionId).toBe(id);
+      pending.resolve(attachResult(id));
+    }
+    await waitForPanelReady(panel);
+    expect(gateway.calls("terminal.open")).toHaveLength(0);
+  });
   it.for(["pointerdown", "keydown"])(
     "preserves newer focus and selection after %s",
     async (eventType, { signal }) => {
