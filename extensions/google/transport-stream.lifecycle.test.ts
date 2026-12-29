@@ -355,51 +355,59 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
     }
   });
 
+  const attempt = (retryDelay: string) => ({
+    details: {
+      error: { details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay }] },
+    },
+  });
   it.each([
-    { managed: true, typed: false },
-    { managed: false, typed: false },
-    { managed: true, typed: true },
-    { managed: false, typed: true },
+    {
+      error: { message: 'Invalid value for mode: "retry in 75 seconds"' },
+      header: "2",
+      expected: 2000,
+    },
+    { error: { attempts: [attempt("75s"), attempt("12s")] }, header: "2", expected: 12000 },
+    { error: { attempts: [attempt("75s"), attempt("1.5s")] }, header: "1", expected: 1500 },
+    {
+      error: {
+        message: "Retry after 12s",
+        attempts: [{ details: { message: "Resource exhausted" } }],
+      },
+      header: "2",
+      expected: 12000,
+    },
   ])(
-    "selects the Vertex wait (host managed: $managed, typed: $typed)",
-    async ({ managed, typed }) => {
+    "honors the $expected ms Vertex minimum for both retry owners ($error)",
+    async ({ error, header, expected }) => {
       vi.useFakeTimers();
       vi.stubEnv("GOOGLE_CLOUD_PROJECT", "fixture");
       vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
-      const attempt = (retryDelay: string) => ({
-        details: {
-          error: { details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay }] },
-        },
-      });
-      guardedFetch
-        .mockResolvedValueOnce(
-          Response.json(
-            {
-              error: typed
-                ? { attempts: [attempt("75s"), attempt("12s")] }
-                : { message: 'Invalid value for mode: "retry in 75 seconds"' },
-            },
-            { status: 429, headers: { "retry-after": "2" } },
-          ),
-        )
-        .mockResolvedValueOnce(response([terminal]));
-      const stream = await createGoogleVertexTransportStreamFn()(
-        makeVertexModel(),
-        { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
-        { apiKey: "fixture-key", openclawProviderRetryManaged: managed, maxRetryDelayMs: 10_000 },
-      );
-      const result = stream.result();
-      await vi.advanceTimersByTimeAsync(1999);
-      expect(guardedFetch).toHaveBeenCalledOnce();
-      await vi.advanceTimersByTimeAsync(1);
-      await expect(result).resolves.toMatchObject(
-        managed
-          ? { stopReason: "error", retryAfterMs: typed ? 12000 : 2000 }
-          : typed
-            ? { stopReason: "error" }
-            : completedResponse,
-      );
-      expect(guardedFetch).toHaveBeenCalledTimes(managed || typed ? 1 : 2);
+      for (const managed of [true, false]) {
+        guardedFetch
+          .mockReset()
+          .mockResolvedValueOnce(
+            Response.json({ error }, { status: 429, headers: { "retry-after": header } }),
+          )
+          .mockResolvedValueOnce(response([terminal]));
+        const stream = await createGoogleVertexTransportStreamFn()(
+          makeVertexModel(),
+          { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+          { apiKey: "fixture-key", openclawProviderRetryManaged: managed, maxRetryDelayMs: 2_000 },
+        );
+        const result = stream.result();
+        const retries = !managed && expected <= 2000;
+        await vi.advanceTimersByTimeAsync(Math.min(expected, 2000) - 1);
+        expect(guardedFetch).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(result).resolves.toMatchObject(
+          managed
+            ? { stopReason: "error", retryAfterMs: expected }
+            : retries
+              ? completedResponse
+              : { stopReason: "error" },
+        );
+        expect(guardedFetch).toHaveBeenCalledTimes(retries ? 2 : 1);
+      }
     },
   );
 

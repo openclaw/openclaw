@@ -246,6 +246,40 @@ describe("resolveHttpResponseRetryFloorSeconds", () => {
   it.each([
     ["no evidence", {}, "", undefined],
     [
+      "independent proxy floor",
+      { "retry-after": "2" },
+      JSON.stringify({
+        error: {
+          message: "Retry after 12s",
+          attempts: [{ details: { message: "Resource exhausted" } }],
+        },
+      }),
+      12,
+    ],
+    [
+      "quoted proxy with selected wait",
+      { "retry-after": "2" },
+      JSON.stringify({
+        error: {
+          param: "mode",
+          message: 'Invalid value: "Retry after 75s"',
+          attempts: [{ details: retryInfo("12s") }],
+        },
+      }),
+      12,
+    ],
+    [
+      "selected prose beside wrapper floor",
+      { "retry-after": "2" },
+      JSON.stringify({
+        error: {
+          message: "Retry after 8s",
+          attempts: [{ details: { error: { message: "Retry after 12s" } } }],
+        },
+      }),
+      12,
+    ],
+    [
       "selected attempt",
       { "retry-after": "2" },
       JSON.stringify({

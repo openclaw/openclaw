@@ -143,38 +143,44 @@ function projectionSource(snapshot: unknown) {
 export function providerTimingBody(snapshot: unknown) {
   const { error, bodyValue } = projectionSource(snapshot);
   const sdk = asOptionalRecord(error?.error);
-  if (!sdk || sdk === bodyValue || typeof sdk.message !== "string" || !Array.isArray(sdk.details)) {
-    return bodyValue ?? snapshot;
-  }
   const preview =
     typeof bodyValue === "string" ? safeParseJsonRecord(bodyValue) : asOptionalRecord(bodyValue);
+  const body = preview ?? bodyValue ?? snapshot;
+  if (!sdk || sdk === bodyValue || typeof sdk.message !== "string" || !Array.isArray(sdk.details)) {
+    return body;
+  }
   if (!preview) {
-    return sdk.message === bodyValue ? [bodyValue, sdk.details] : bodyValue;
+    return sdk.message === bodyValue ? [body, sdk.details] : body;
   }
   const { record, payload, selectedAttempt } = selectedTimingRecord(preview);
-  const identity = (key: string) =>
-    readProviderErrorField(record, key) ??
-    readProviderErrorField(payload, key) ??
-    readProviderErrorField(selectedAttempt, key);
+  const identity = (...keys: string[]) => {
+    for (const source of [record, payload, selectedAttempt]) {
+      for (const key of keys) {
+        const value = readProviderErrorField(source, key);
+        if (value) {
+          return value;
+        }
+      }
+    }
+    return undefined;
+  };
   if (identity("message") !== sdk.message) {
-    return bodyValue;
+    return body;
   }
-  for (const field of [
-    "param",
-    "code",
-    "type",
-    "status",
-    "statusCode",
-    "requestId",
-    "request_id",
+  for (const keys of [
+    ["param"],
+    ["code"],
+    ["type"],
+    ["status", "statusCode"],
+    ["requestId", "request_id"],
   ]) {
-    const value = identity(field);
-    const other = readProviderErrorField(sdk, field);
+    const value = identity(...keys);
+    const other = keys.map((key) => readProviderErrorField(sdk, key)).find(Boolean);
     if (value && other && value !== other) {
-      return bodyValue;
+      return body;
     }
   }
-  return [bodyValue, sdk.details];
+  return [body, sdk.details];
 }
 
 function buildProjection(snapshot: unknown, signal?: AbortSignal) {

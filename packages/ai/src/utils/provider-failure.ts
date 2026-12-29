@@ -540,9 +540,14 @@ function proxyFailure(payload: ErrorPayload, status: number, selected: ErrorPayl
   };
 }
 
+export function timingDetails(details: unknown) {
+  return typeof details === "string" ? (readDiagnostic(details) ?? details) : details;
+}
+
 function selectFailurePayload(
   initialPayload: ErrorPayload,
   source: ErrorDetailPurpose | "independent",
+  timing = false,
 ) {
   const purpose = source === "independent" ? "rejection" : source;
   let payload = initialPayload;
@@ -572,7 +577,7 @@ function selectFailurePayload(
       }
       break;
     }
-    const { details } = finalAttempt;
+    const details = timing ? timingDetails(finalAttempt.details) : finalAttempt.details;
     if (purpose === "display" && !isErrorPayloadObject(details)) {
       break;
     }
@@ -591,7 +596,7 @@ function selectFailurePayload(
 }
 
 export function selectedTimingRecord(preview: ErrorPayload) {
-  const { payload, selectedAttempt } = selectFailurePayload(preview, "rejection");
+  const { payload, selectedAttempt } = selectFailurePayload(preview, "rejection", true);
   const nested = asOptionalRecord(payload.error);
   return { payload, selectedAttempt, record: nested ?? payload };
 }

@@ -1647,6 +1647,57 @@ describe("formatAssistantErrorText", () => {
       [{ ...error, errorBody: "", body: status }, 75000],
       [proxy("other"), 2000],
       [proxy("mode"), 75000],
+      [
+        {
+          ...error,
+          body: {
+            error: { attempts: [{ details: JSON.stringify({ error: { message, ...status } }) }] },
+          },
+          error: { message, ...status },
+        },
+        75000,
+      ],
+      [
+        {
+          ...error,
+          body: {
+            error: { attempts: [{ details: JSON.stringify({ error: { message, ...status } }) }] },
+          },
+        },
+        75000,
+      ],
+      [
+        {
+          ...error,
+          body: { error: { attempts: [{ status: 429, details: { error: { message } } }] } },
+          error: { message, statusCode: 503, ...status },
+        },
+        2000,
+      ],
+      [
+        {
+          ...error,
+          body: {
+            error: {
+              attempts: [{ details: JSON.stringify({ error: { message, statusCode: 429 } }) }],
+            },
+          },
+          error: { message, status: 503, ...status },
+        },
+        2000,
+      ],
+      [
+        {
+          ...error,
+          body: {
+            error: {
+              attempts: [{ details: JSON.stringify({ error: { message, param: "mode" } }) }],
+            },
+          },
+          error: { message, param: "other", ...status },
+        },
+        2000,
+      ],
       [{ ...error, errorBody: { message }, error: { message, ...status } }, 75000],
       [{ ...error, body: message, error: { message, ...status } }, 75000],
       [{ ...error, body: JSON.stringify({ message }), error: { message, ...status } }, 75000],

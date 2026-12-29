@@ -1,5 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { selectedTimingRecord, withoutRejectedInput } from "../utils/provider-failure.js";
+import {
+  selectedTimingRecord,
+  timingDetails,
+  withoutRejectedInput,
+} from "../utils/provider-failure.js";
 import { createProviderAttemptSelector, ownDataValue } from "./provider-attempt.js";
 
 const HTTP_DATE_MONTH_INDEX = new Map(
@@ -333,7 +337,7 @@ export function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
     floor = maxDefined(floor, retryInfoSeconds(value));
     const attempt = select(value, parentKey);
     if (attempt) {
-      visit(ownDataValue(attempt, "details"));
+      visit(timingDetails(ownDataValue(attempt, "details")));
       visit(attempt);
     }
     for (const child of ["error", "body", "errorBody", "detail", "details"]) {
@@ -438,28 +442,33 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
   }
   const envelope = asOptionalRecord(body);
   const selected = envelope && selectedTimingRecord(envelope);
-  const source = typeof selected?.record.message === "string" ? selected.record : selected?.payload;
-  const message = source?.message;
-  const param = source?.param;
-  const prose =
-    typeof message === "string"
-      ? message
-      : selected?.selectedAttempt
-        ? ""
-        : (params.bodyText ?? "");
-  const filter = (text: string) =>
-    withoutRejectedInput(text, {
+  const outer = asOptionalRecord(envelope?.error);
+  const messageDelay = (record?: Record<string, unknown>) => {
+    if (typeof record?.message !== "string") {
+      return undefined;
+    }
+    const text = withoutRejectedInput(record.message, {
       timing: true,
-      param: text === message && typeof param === "string" ? param : undefined,
+      param: typeof record.param === "string" ? record.param : undefined,
     });
+    return maxDefined(parseRetryTextFloorSeconds(text, nowMs), googleRetryDelayTextSeconds(text));
+  };
+  const filter = (text: string) => withoutRejectedInput(text, { timing: true });
+  const fallback =
+    typeof outer?.message !== "string" &&
+    typeof envelope?.message !== "string" &&
+    !selected?.selectedAttempt;
   return maxDefined(
     headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
     nestedRetryInfoSeconds(body),
-    parseGoogleRetryDelaySeconds(
-      selected?.selectedAttempt ? selected.payload : (body ?? params.bodyText),
-      filter,
-    ),
-    parseRetryTextFloorSeconds(filter(prose), nowMs),
+    messageDelay(outer),
+    messageDelay(envelope),
+    selected?.selectedAttempt ? messageDelay(selected.record) : undefined,
+    selected?.selectedAttempt && selected.payload !== selected.record
+      ? messageDelay(selected.payload)
+      : undefined,
+    fallback ? parseRetryTextFloorSeconds(filter(params.bodyText ?? ""), nowMs) : undefined,
+    fallback ? parseGoogleRetryDelaySeconds(body ?? params.bodyText, filter) : undefined,
   );
 }
 
