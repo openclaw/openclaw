@@ -14,6 +14,7 @@ import {
 } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import { listNodeTestConfigFiles } from "../../scripts/lib/ci-node-test-inventory.mts";
 import {
+  type CompactNodeTestShard,
   createNodeTestShardBundles,
   createSelectedNodeTestShardBundles,
 } from "../../scripts/lib/ci-node-test-plan.mts";
@@ -175,9 +176,8 @@ describe("ci workflow guards", () => {
       "src/node-host/node-worker-prepared-workspace.test.ts",
       "src/infra/sqlite-capabilities.test.ts",
     ];
-    let ordinaryEventPlan:
-      | NonNullable<ReturnType<typeof createSelectedNodeTestShardBundles>>
-      | undefined;
+    const promotedChecks = ["checks-node-compact-large-5", "checks-node-compact-large-9"];
+    let ordinaryEventPlan: CompactNodeTestShard[] | undefined;
 
     it.each([
       { limit: 1, eventName: "push" as const },
@@ -218,9 +218,19 @@ describe("ci workflow guards", () => {
           nodeRunnerBackend: "github" as const,
           runtimeJobs: true,
           bunTestRuntime: true,
-          nodeTestShards: (ordinaryEventPlan ??= expectDefined(
-            createSelectedNodeTestShardBundles(ordinaryEventTargets, { runnerBackend: "github" }),
-            "hosted selected plan",
+          // Include the two promoted rows as positive controls. Selecting files alone
+          // renames those jobs and leaves no eligible row once compiler work stays hosted.
+          nodeTestShards: (ordinaryEventPlan ??= createNodeTestShardBundles({
+            compactMode: "pull-request",
+            runnerBackend: "github",
+            includeProofTests: false,
+            includeReleaseOnlyPluginShards: false,
+          }).filter(
+            (job) =>
+              promotedChecks.includes(job.checkName) ||
+              job.groups.some((group) =>
+                group.includePatterns?.some((file) => ordinaryEventTargets.includes(file)),
+              ),
           )),
           scopeEnv: {
             OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND: expectDefined(
@@ -251,15 +261,18 @@ describe("ci workflow guards", () => {
         );
         const boatRows = rows.filter((row: { runner: string }) => row.runner.startsWith("boat"));
         const files = (row: { groups_gzip_base64: string }) =>
-          resolveSelectedUiIncludes(row.groups_gzip_base64).flat();
-        expect(rows.flatMap(files)).toEqual(expect.arrayContaining(compilerTargets));
+          resolveShardPlans({
+            OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: row.groups_gzip_base64,
+          }).flatMap((entry) => (entry.kind === "group" ? (entry.plan.includePatterns ?? []) : []));
+        expect(rows.flatMap(files)).toEqual(expect.arrayContaining(ordinaryEventTargets));
         const boatFiles = boatRows.flatMap(files);
-        expect(boatFiles).toContain("src/gateway/board-store.test.ts");
         expect(boatFiles).not.toContain("src/node-host/node-worker-prepared-workspace.test.ts");
         for (const target of compilerTargets) {
           expect(boatFiles).not.toContain(target);
         }
-        expect(boatRows.length).toBeLessThanOrEqual(limit);
+        expect(boatRows.map((row: { check_name: string }) => row.check_name)).toEqual(
+          promotedChecks.slice(0, limit),
+        );
         const hosted = emittedHostedRows(
           { ...routed.outputs, ...admitted.outputs },
           {
