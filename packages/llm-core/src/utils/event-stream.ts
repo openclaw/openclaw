@@ -74,7 +74,7 @@ function captureToolPreview(
     return null;
   }
 }
-type TextProjection = { text: string; end: number };
+type TextProjection = { text: string; end: number; arrival?: TextArrival };
 export type AssistantTextSlice = { end: number; owner: number; available?: number };
 type TextArrival = {
   pendingOutput?: "text" | "tool" | { confirmed?: boolean };
@@ -119,7 +119,11 @@ let arrivalOrder = 0;
 
 function resolveAssistantTiming(event: object) {
   const timing = assistantEventTimes.get(event);
-  return timing?.deferredText?.() ?? timing;
+  const resolved = timing?.deferredText?.();
+  if (resolved) {
+    assistantEventTimes.set(event, resolved);
+  }
+  return resolved ?? timing;
 }
 
 function textArrival(times: TextArrival, buffered = times.buffered): TextArrival {
@@ -190,10 +194,9 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
   let trackTextAppends =
     times.trackTextAppends || (!times.textAppends && hasConfirmedSnapshot(times));
   for (const part of arrivals.toReversed()) {
+    const verified = part.snapshotAt !== undefined ? part.project?.() : undefined;
     const snapshotAt =
-      part.snapshotAt !== undefined &&
-      part.project &&
-      part.project().end <= (part.previous?.end ?? times.firstTextLength ?? 0)
+      verified && verified.end <= (part.previous?.end ?? times.firstTextLength ?? 0)
         ? undefined
         : part.snapshotAt;
     textAppends = {
@@ -201,7 +204,10 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
       first,
       order,
       snapshotAt,
-      project: undefined,
+      project:
+        verified && snapshotAt !== undefined
+          ? () => ({ text: verified.text, end: verified.end })
+          : undefined,
       buffered: true,
       replayGroup,
       previous: textAppends,
@@ -274,22 +280,15 @@ export function prepareAssistantTextProjection(
   if (!times || times.firstTextLength === undefined || typeof event.delta !== "string") {
     return undefined;
   }
-  let confirmed = false;
-  if (times.textAppends) {
-    if (observeTiming || times.trackTextAppends) {
-      return times;
-    }
-    for (let part: TextAppend | undefined = times.textAppends; part; part = part.previous) {
-      if (
+  if (!observeTiming && !times.trackTextAppends) {
+    let confirmed = false;
+    let mixed = false;
+    for (let part = times.textAppends; part; part = part.previous) {
+      mixed ||=
         Boolean(part.buffered) !== Boolean(event.buffered) ||
-        part.pendingOutput !== times.pendingOutput
-      ) {
-        return times;
-      }
+        part.pendingOutput !== times.pendingOutput;
       confirmed ||= hasConfirmedSnapshot(part);
     }
-  }
-  if (!observeTiming && !times.trackTextAppends) {
     let deferredText: AssistantEventTiming["deferredText"];
     if (confirmed && defer) {
       const original = { type: "text_delta", delta: event.delta };
@@ -297,6 +296,12 @@ export function prepareAssistantTextProjection(
       const project = defer(original);
       let resolved: AssistantEventTiming | undefined;
       deferredText = () => (resolved ??= assistantEventTimes.get(project()));
+    }
+    if (mixed) {
+      if (deferredText) {
+        assistantEventTimes.set(event, { ...times, deferredText });
+      }
+      return times;
     }
     const arrival =
       times.firstTextLength < event.delta.length ? unverifiedArrival(times) : textArrival(times);
@@ -310,6 +315,7 @@ export function prepareAssistantTextProjection(
     return undefined;
   }
   if (
+    times.textAppends ||
     !times.firstTextLength ||
     times.pendingOutput ||
     times.firstTextLength >= event.delta.length
@@ -404,26 +410,57 @@ export function updateAssistantTextPrefix(
       }
       const sourceStart = part.previous?.end ?? times.firstTextLength;
       const projectThrough = projectPrefix
-        ? (candidate: TextAppend) => {
+        ? (candidate: TextAppend): TextProjection => {
             const prior = candidate.project?.();
-            return projectPrefix(
+            const result = projectPrefix(
               prior?.end ?? candidate.releaseEnd ?? candidate.end,
               start,
               sourceStart,
               prior?.text,
               candidate.reconstructed,
             );
+            return prior?.arrival ? { ...result, arrival: prior.arrival } : result;
           }
         : undefined;
-      const project = projectThrough ? () => projectThrough(part) : undefined;
+      const complete = (offset: number, origin: TextArrival): TextProjection | undefined => {
+        if (available === undefined || !projectThrough) {
+          return undefined;
+        }
+        const completed = originals[originals.length - 1 - available];
+        if (!completed || completed.pendingOutput) {
+          return undefined;
+        }
+        const candidate = projectThrough(completed);
+        const evidence = candidate.arrival ?? completed;
+        if (candidate.end <= offset || evidence.first < origin.first) {
+          return undefined;
+        }
+        return {
+          ...candidate,
+          arrival: {
+            ...textArrival(origin),
+            first: evidence.first,
+            order: evidence.order,
+            unverifiedText:
+              evidence.buffered || evidence.unverifiedText ? true : origin.unverifiedText,
+            snapshotAt: undefined,
+            provisional: undefined,
+          },
+        };
+      };
+      const project = projectThrough
+        ? () => {
+            const projected = projectThrough(part);
+            return projected.end > start
+              ? projected
+              : (complete(start, projected.arrival ?? part) ?? projected);
+          }
+        : undefined;
       let proof =
-        !first ||
-        (!foundLive && !part.pendingOutput) ||
-        available !== undefined ||
-        part.snapshotAt !== undefined
+        !first || (!foundLive && !part.pendingOutput) || part.snapshotAt !== undefined
           ? project?.()
           : undefined;
-      let arrival = textArrival(part);
+      let arrival = proof?.arrival ?? textArrival(part);
       let offset = start;
       const retain = (limit: number, projection?: TextProjection) => {
         live = {
@@ -441,22 +478,11 @@ export function updateAssistantTextPrefix(
       if (proof && proof.end > start && proof.end < end) {
         retain(proof.end, proof);
       }
-      if (projectThrough && proof && proof.end <= offset && available !== undefined) {
-        const completed = originals[originals.length - 1 - available];
-        if (completed && completed.first >= part.first && !completed.pendingOutput) {
-          const candidate = projectThrough(completed);
-          if (candidate.end > offset) {
-            proof = candidate;
-            arrival = {
-              ...arrival,
-              first: completed.first,
-              order: completed.order,
-              unverifiedText:
-                completed.buffered || completed.unverifiedText ? true : arrival.unverifiedText,
-              snapshotAt: undefined,
-              provisional: undefined,
-            };
-          }
+      if (proof && offset > start) {
+        const completed = complete(offset, arrival);
+        if (completed?.arrival) {
+          proof = completed;
+          arrival = completed.arrival;
         }
       }
       const unproven = !projectPrefix || (proof !== undefined && proof.end <= offset);

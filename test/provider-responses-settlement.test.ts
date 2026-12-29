@@ -5778,6 +5778,120 @@ it.each([false, true].flatMap((split) => [false, true].map((atEnd) => ({ split, 
   },
 );
 
+it("whole-capture projection work stays constant across queue lengths", async () => {
+  const model = makeCompletionsModel();
+  const count = async (size: number) => {
+    const source = createAssistantMessageEventStream();
+    const from = /^([\s\S]*)$/u;
+    const stream = await wrapStreamFnTextTransforms({
+      streamFn: () => source,
+      output: [{ from, to: "[$1]" }],
+    })(model, { messages: [] });
+    for (let i = 0; i < size; i++) {
+      source.push({ type: "text_delta", contentIndex: 0, delta: "a" }, { trackTextAppends: true });
+    }
+    const message = createAssistantOutput(model);
+    message.content = [{ type: "text", text: "a".repeat(size) }];
+    finalizeTransportStream({ stream: source, output: message, terminalAt: Date.now() });
+    const scans = vi.spyOn(RegExp.prototype, Symbol.matchAll);
+    const chunk = await stream[Symbol.asyncIterator]().next();
+    const runs = scans.mock.contexts.filter(
+      (pattern) => pattern instanceof RegExp && pattern.source === from.source,
+    ).length;
+    scans.mockRestore();
+    const expected = "[" + "a".repeat(size) + "]";
+    expect(chunk.value).toMatchObject({ type: "text_delta", delta: expected });
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+    return runs;
+  };
+  const small = await count(4);
+  expect(await count(128)).toBe(small);
+});
+
+it.each(["remove first", "mixed", "replay confirmed", "replay invalid"])(
+  "retained evidence on demand: %s",
+  async (mode) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const source = createAssistantMessageEventStream();
+    const queue = createAssistantMessageEventStream();
+    const model = makeCompletionsModel();
+    const replay = mode.startsWith("replay");
+    const remove = mode === "remove first";
+    const outer = wrapStreamFnTextTransforms({
+      streamFn: () => queue,
+      output: [
+        replay
+          ? { from: mode === "replay confirmed" ? /^A(?=[BX])/u : /^A(?=X)/u, to: "shown" }
+          : { from: /^header/u, to: "" },
+      ],
+    });
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      mode === "mixed" ? () => queue : outer,
+      {
+        runId: "demand",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "demand",
+      },
+    )(model, { messages: [] });
+    for (const [ms, delta] of [
+      [20, replay ? "AB" : "header"],
+      [40, replay ? "!" : "answer"],
+    ] as const) {
+      clock.mockReturnValue(start + ms);
+      const event = {
+        type: "text_delta" as const,
+        contentIndex: 0,
+        delta,
+        ...(mode === "mixed" && ms === 20 ? { buffered: true as const } : {}),
+      };
+      recordAssistantEventSnapshot(
+        event,
+        (remove ? 40 : 20) === ms ? start + ms - 5 : undefined,
+        false,
+        undefined,
+        undefined,
+        replay,
+      );
+      source.push(event);
+    }
+    const inner = await wrapStreamFnTextTransforms({
+      streamFn: () => source,
+      output: [replay ? { from: /^(A)B(?=!)/u, to: "$1X" } : { from: /^unused/u, to: "" }],
+    })(model, { messages: [] });
+    const chunk = await inner[Symbol.asyncIterator]().next();
+    if (chunk.done || chunk.value.type !== "text_delta") {
+      throw new Error("missing source");
+    }
+    const text = replay ? "AX!" : "headeranswer";
+    expect(chunk.value.delta).toBe(text);
+    const copy = { ...chunk.value };
+    copyAssistantEventTimes(chunk.value, copy, replay);
+    queue.push(copy);
+    clock.mockReturnValue(start + 100);
+    const message = createAssistantOutput(model);
+    message.content = [{ type: "text", text }];
+    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
+    const seen = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        seen.push([event.delta, Boolean(event.buffered)]);
+      }
+    }
+    const expected = replay ? "shownX!" : remove ? "answer" : text;
+    expect(seen).toEqual([[expected, !remove]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+    expect(await exportedTiming()).toEqual({
+      first: undefined,
+      bound: remove ? 35 : mode === "replay invalid" ? 40 : 15,
+      generation: undefined,
+    });
+  },
+);
+
 it.each([false, true])("complete replay of copied owner: needs fresh=%s", async (fresh) => {
   const start = 1_800_000_000_000;
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
