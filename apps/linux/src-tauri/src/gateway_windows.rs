@@ -1026,9 +1026,21 @@ impl Routing {
         if self.closing || target == PRIMARY {
             return None;
         }
-        let mut intent = self.begin("main", &target, None).intent.clone();
-        intent.source_url = Some(source_url);
-        Some(intent)
+        // The current editor must see the reservation too, while a saved
+        // route (possibly SSH) is still being prepared in the background.
+        let pending = self.begin("main", &target, None);
+        pending.intent.source_url = Some(source_url);
+        Some(pending.intent.clone())
+    }
+
+    fn returning_from_editor(&self, url: &Url) -> bool {
+        self.windows.get("main").is_some_and(|route| {
+            route.target != PRIMARY
+                && route.pending.as_ref().is_some_and(|pending| {
+                    pending.intent.target == route.target
+                        && pending.intent.source_url.as_ref() == Some(url)
+                })
+        })
     }
 
     fn source_current(&self, source: &DocumentAuthority) -> bool {
@@ -1474,6 +1486,19 @@ impl GatewayWindows {
                 .get("main")
                 .is_some_and(|route| route.target != PRIMARY)
         })
+    }
+
+    pub(crate) fn check_editor(&self, url: &Url) -> Result<(), String> {
+        let routing = self.routing.lock().map_err(|_| STALE)?;
+        if routing.closing {
+            return Err(STALE.into());
+        }
+        if routing.returning_from_editor(url) {
+            return Err(
+                "Returning to the saved Gateway. Reopen Connection Settings to edit it.".into(),
+            );
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
@@ -4753,9 +4778,14 @@ mod tests {
         let local = Url::parse("tauri://localhost/index.html?mode=connectionSettings").unwrap();
         let restore = state.reserve_saved_restore(local.clone()).unwrap();
         assert_eq!(restore.target, "saved-studio");
-        assert_eq!(restore.source_url, Some(local));
+        assert_eq!(restore.source_url.as_ref(), Some(&local));
+        assert!(state.returning_from_editor(&local));
+        assert!(!state.returning_from_editor(
+            &Url::parse("tauri://localhost/index.html?mode=remoteError").unwrap()
+        ));
         assert!(state.current(&restore));
         state.begin("main", "new-choice", None);
+        assert!(!state.returning_from_editor(&local));
         assert!(
             !state.current(&restore),
             "settings completion cannot override a newer window selection"

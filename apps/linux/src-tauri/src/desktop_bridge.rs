@@ -387,6 +387,11 @@ mod tests {
         let save = operations.execute(ConnectRemote(request));
         preserve();
         let retry = operations.execute(RetryRemote);
+        // Local actions advance selection but cannot finish the editor's work.
+        let restart = operations.execute(crate::GatewayOperation::Action(
+            crate::gateway::GatewayAction::Restart,
+        ));
+        preserve();
         finish.send(()).unwrap();
         assert_eq!(
             save.await.err().as_deref(),
@@ -411,6 +416,11 @@ mod tests {
         )
         .unwrap();
         assert!(presented);
+        finish.send(()).unwrap();
+        assert_eq!(
+            restart.await.err().as_deref(),
+            Some("fixture connection failed")
+        );
     }
 
     #[tokio::test]

@@ -1580,6 +1580,35 @@ impl DesktopState {
         self.enter_connection_settings(app, None)
     }
 
+    fn check_connection_editor(&self, app: &AppHandle, source: &Webview) -> Result<(), String> {
+        // Read the invoking WebKit instance on the UI thread. A replacement
+        // can have exactly the same label and URL as a retired editor.
+        let url = source
+            .url()
+            .ok()
+            .filter(|url| source.label() == "main" && self.main_window_has_local_url(url))
+            .ok_or("The connection settings document changed.")?;
+        app.state::<gateway_windows::GatewayWindows>()
+            .check_editor(&url)
+    }
+
+    fn admit_connection(
+        &self,
+        app: &AppHandle,
+        source: Webview,
+        operation: GatewayOperation,
+    ) -> Result<impl std::future::Future<Output = Result<GatewaySnapshot, String>>, String> {
+        if !operation.is_remote_edit() {
+            return Ok(app.state::<GatewayOperationQueue>().execute(operation));
+        }
+        // Serialize edit admission with the return to a saved dashboard. Once
+        // admitted, the native queue owns the attempt even if its view closes.
+        self.on_main(app, move |state, app| {
+            state.check_connection_editor(&app, &source)?;
+            Ok(app.state::<GatewayOperationQueue>().execute(operation))
+        })
+    }
+
     fn enter_connection_settings(
         &self,
         app: &AppHandle,
@@ -1588,13 +1617,8 @@ impl DesktopState {
         if self.is_quitting() {
             return Err("OpenClaw is quitting.".to_string());
         }
-        // A Settings bootstrap may be queued while Open replaces "main".
-        // Read the invoking view on the UI thread. Looking it up by label here
-        // would let the retired editor cancel a Save owned by its replacement.
-        if source
-            .is_some_and(|view| view.label() != "main" || !self.main_window_has_local_content(view))
-        {
-            return Err("The connection settings document changed.".into());
+        if let Some(source) = source {
+            self.check_connection_editor(app, source)?;
         }
         let mut navigation = self.inner.navigation.lock().expect("navigation");
         let operations = app.state::<GatewayOperationQueue>();
@@ -3686,7 +3710,6 @@ async fn bootstrap(
     app: AppHandle,
     webview: Webview,
     state: State<'_, DesktopState>,
-    operations: State<'_, GatewayOperationQueue>,
     explicit_local: Option<bool>,
     connection_settings: Option<bool>,
     remote_retry: Option<bool>,
@@ -3712,7 +3735,7 @@ async fn bootstrap(
     } else {
         GatewayOperation::Connect
     };
-    let pending = operations.execute(operation);
+    let pending = state.admit_connection(&app, webview, operation)?;
     // Restore a saved dashboard only after Primary's startup request is owned
     // by the native queue, without waiting for the connection to succeed.
     gateway_windows::bootstrap_admitted(&app);
@@ -3746,7 +3769,7 @@ enum BootstrapReply {
 
 #[tauri::command]
 async fn connect_remote_gateway(
-    operations: State<'_, GatewayOperationQueue>,
+    webview: Webview,
     transport: String,
     url: Option<String>,
     ssh_target: Option<String>,
@@ -3754,17 +3777,20 @@ async fn connect_remote_gateway(
     password: Option<String>,
     remote_port: Option<u16>,
 ) -> Result<GatewaySnapshot, String> {
-    operations
-        .execute(GatewayOperation::ConnectRemote(RemoteGatewayRequest {
-            transport,
-            url,
-            ssh_target,
-            token,
-            password,
-            remote_port,
-            tls_fingerprint: None,
-        }))
-        .await
+    let app = webview.app_handle().clone();
+    let operation = GatewayOperation::ConnectRemote(RemoteGatewayRequest {
+        transport,
+        url,
+        ssh_target,
+        token,
+        password,
+        remote_port,
+        tls_fingerprint: None,
+    });
+    let pending = app
+        .state::<DesktopState>()
+        .admit_connection(&app, webview, operation)?;
+    pending.await
 }
 
 #[tauri::command]

@@ -24,6 +24,12 @@ pub(crate) enum GatewayOperation {
     },
 }
 
+impl GatewayOperation {
+    pub(crate) fn is_remote_edit(&self) -> bool {
+        matches!(self, Self::ConnectRemote(_) | Self::RetryRemote)
+    }
+}
+
 pub(crate) enum GatewayOperationError {
     Action(String),
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -39,13 +45,12 @@ struct QueuedGatewayOperation {
 #[derive(Default)]
 struct Selection {
     generation: u64,
-    remote_edit_pending: bool,
+    pending_remote_edits: usize,
 }
 
 impl Selection {
     fn advance(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        self.remote_edit_pending = false;
     }
 }
 
@@ -74,15 +79,14 @@ impl GatewayOperationQueue {
                     }
                     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
                     let runtime_action = matches!(&request.operation, GatewayOperation::Runtime(_));
+                    let remote_edit = request.operation.is_remote_edit();
                     let result = sink(request.operation, request.selection);
                     if let Some(reply) = request.reply {
-                        // Only the current edit can release its editor. An older
-                        // completion must not release a newer queued Save or Retry.
-                        let mut selection = current.lock().expect("selection");
-                        if selection.generation == request.selection {
-                            selection.remote_edit_pending = false;
+                        // A newer selection changes who can publish, not which
+                        // admitted edits still have a result to deliver.
+                        if remote_edit {
+                            current.lock().expect("selection").pending_remote_edits -= 1;
                         }
-                        drop(selection);
                         let _ = reply.send(result);
                     } else if let Err(error) = result {
                         #[cfg(any(
@@ -123,7 +127,7 @@ impl GatewayOperationQueue {
         // Serialize the entire Open action with Save and Retry. Even the tray's
         // final Connect fallback must not supersede an edit admitted after Open.
         let mut selection = self.selection.lock().expect("selection");
-        if !present(selection.remote_edit_pending)? {
+        if !present(selection.pending_remote_edits != 0)? {
             self.submit_locked(&mut selection, GatewayOperation::Connect, None)?;
         }
         Ok(())
@@ -190,11 +194,7 @@ impl GatewayOperationQueue {
         if !matches!(operation, GatewayOperation::RecoverRemote { .. }) {
             selection.advance();
         }
-        let remote_edit = reply.is_some()
-            && matches!(
-                operation,
-                GatewayOperation::ConnectRemote(_) | GatewayOperation::RetryRemote
-            );
+        let remote_edit = reply.is_some() && operation.is_remote_edit();
         self.sender
             .send(QueuedGatewayOperation {
                 operation,
@@ -203,7 +203,7 @@ impl GatewayOperationQueue {
             })
             .map_err(|_| "Gateway operation queue is unavailable.".to_string())?;
         if remote_edit {
-            selection.remote_edit_pending = true;
+            selection.pending_remote_edits += 1;
         }
         Ok(())
     }
