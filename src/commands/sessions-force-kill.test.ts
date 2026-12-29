@@ -51,6 +51,7 @@ describe("sessionsForceKillCommand", () => {
     { ...receipt(), failures: "none" },
     { ...receipt(), failures: [1] },
     { ...receipt(), turnsSignalled: "2" },
+    { ...receipt(), turnsSignalled: Number.POSITIVE_INFINITY },
     { ...receipt(), subagentsPending: undefined },
     { ...receipt(), runsStopped: undefined },
     { ...receipt(), resultsPending: null },

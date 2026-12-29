@@ -29,7 +29,7 @@ function assertForceKillReceipt(result: unknown): asserts result is ForceKillRes
     typeof result.sessionKey !== "string" ||
     (result.storeUnanswered !== undefined && result.storeUnanswered !== true) ||
     !isStringArray(result.failures) ||
-    !FORCE_KILL_RECEIPT_COUNTS.every((field) => typeof result[field] === "number")
+    !FORCE_KILL_RECEIPT_COUNTS.every((field) => Number.isFinite(result[field]))
   ) {
     throwExpectedCliError(
       "The Gateway returned an invalid sessions.forceKill receipt, so the outcome could not be confirmed. Force-kill may already have stopped work and dropped queued messages. Check the target session before retrying.",
