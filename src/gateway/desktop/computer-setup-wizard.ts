@@ -1,5 +1,9 @@
 import type { DesktopAction } from "../../../packages/gateway-protocol/src/schema/computer.js";
-import { resolveOnboardingSetupTarget } from "../../commands/onboard-agent-target.js";
+import {
+  listAgentIds,
+  tryResolveAmbientOwnerAgentId,
+  tryResolveLegacyCompatibilityAgentId,
+} from "../../agents/agent-scope-config.js";
 import { desktopPrompter } from "../../wizard/desktop-prompter.js";
 import { WizardCancelledError, type WizardPrompter } from "../../wizard/prompts.js";
 import { setupGatewayDesktop, type DesktopSetupScope } from "../../wizard/setup.desktop.js";
@@ -20,14 +24,37 @@ export async function runGatewayDesktopWizard(
       throw new Error("Invalid Gateway settings");
     }
     const config = snapshot.sourceConfig;
+    const prompts = desktopPrompter(prompter, scope.signal);
     await setupGatewayDesktop({
       config,
       configPath: snapshot.path,
       manage: true,
       scope,
       action,
-      prompter: desktopPrompter(prompter, scope.signal),
-      resolveAgentId: async () => resolveOnboardingSetupTarget(config).agentId,
+      prompter: prompts,
+      resolveAgentId: async (current) => {
+        const owner =
+          current.agents?.ownership === "explicit"
+            ? tryResolveAmbientOwnerAgentId(current)
+            : tryResolveLegacyCompatibilityAgentId(current);
+        if (owner) {
+          return owner;
+        }
+        const ids = listAgentIds(current);
+        if (ids.length <= 1) {
+          return ids[0];
+        }
+        const choice = await prompts.select({
+          message:
+            "Which agent should OpenClaw check for desktop readiness? This choice does not limit desktop approval to that agent.",
+          initialValue: "skip",
+          options: [
+            { value: "skip", label: "Skip for now" },
+            ...ids.map((id) => ({ value: `agent:${id}`, label: id })),
+          ],
+        });
+        return ids.find((id) => choice === `agent:${id}`) ?? null;
+      },
       onTest: (target, test) => service.desktopTests.record(target, snapshot.path, test),
     });
   } catch (error) {

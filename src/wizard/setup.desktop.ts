@@ -302,7 +302,7 @@ export async function setupGatewayDesktop(params: {
   configPath: string;
   prompter: WizardPrompter;
   agentId?: string;
-  resolveAgentId?: () => Promise<string>;
+  resolveAgentId?: (current: OpenClawConfig) => Promise<string | null | undefined>;
   manage?: boolean;
   action?: DesktopAction;
   onTest?: (target: OpenClawConfig, result: DesktopTestResult) => void;
@@ -497,10 +497,12 @@ export async function setupGatewayDesktop(params: {
   const { mergeAlsoAllowPolicy, resolveToolProfilePolicy } =
     await import("../agents/tool-policy.js");
   const { resolveSessionAgentId } = await import("../agents/agent-scope.js");
-  const agentId = resolveSessionAgentId({
-    config: current,
-    agentId: params.agentId ?? (await params.resolveAgentId?.()),
-  });
+  const selected = params.agentId ?? (await params.resolveAgentId?.(current));
+  if (selected === null) {
+    return config;
+  }
+  effects.assertCurrent();
+  const agentId = resolveSessionAgentId({ config: current, agentId: selected });
   const { resolveCanonicalMainSessionKey } = await import("../config/sessions/main-session-key.js");
   const { resolveSandboxRuntimeStatusAsync } = await import("../agents/sandbox/runtime-status.js");
   const sessionKey = resolveCanonicalMainSessionKey({
@@ -538,6 +540,7 @@ export async function setupGatewayDesktop(params: {
     return config;
   }
   if (modelIssue) {
+    params.onTest?.(current, { outcome: "failed", step: "model", atMs: Date.now() });
     if (params.action) {
       await prompter.note(
         "Choose a permitted model with vision and tool support in Model Setup, then retry. No desktop settings changed.",

@@ -180,6 +180,7 @@ async function withHostedDesktop(
   run: (
     fixture: ReturnType<typeof desktopRpc> & {
       file: string;
+      service: import("../desktop/computer-service.js").GatewayComputerService;
       check: ReturnType<
         typeof vi.fn<typeof import("../desktop/computer-process.js").checkNativeGatewayDesktop>
       >;
@@ -241,7 +242,7 @@ async function withHostedDesktop(
         () => true,
       );
       try {
-        await run({ ...desktopRpc(context, client, authority.isCurrent), file, check });
+        await run({ ...desktopRpc(context, client, authority.isCurrent), file, check, service });
         if (!manual) {
           expect(identity).toHaveBeenCalled();
         }
@@ -503,6 +504,54 @@ it.each([
       release.resolve();
     }
   }, manual);
+});
+
+it("chooses a readiness agent without limiting approval or prompting for Off", async () => {
+  await withHostedDesktop(async ({ start, file, check, service }) => {
+    const { resetConfigRuntimeState } = await import("../../config/io.js");
+    const { hasStoredComputerConsent } = await import("../desktop/computer-consent.js");
+    const config = {
+      gateway: { mode: "local" },
+      agents: {
+        ownership: "explicit",
+        entries: { alpha: { model: "openai/gpt-6-astra" }, beta: { model: "fixture/unknown" } },
+      },
+    };
+    await fs.writeFile(file, JSON.stringify(config));
+    resetConfigRuntimeState();
+    const skip = await start("setup");
+    const picker = await skip.next("allow");
+    expect(picker.step?.message).toContain("does not limit");
+    expect(picker.step?.initialValue).toBe("skip");
+    expect(picker.step?.options?.map((o) => o.label)).toEqual(["Skip for now", "alpha", "beta"]);
+    expect((await skip.next("skip")).desktopOutcome).toBe("unchanged");
+    expect(check).not.toHaveBeenCalled();
+    const setup = await start("setup");
+    await setup.next("allow");
+    let result = await setup.next("agent:alpha");
+    while (result.step?.type === "progress") {
+      result = await setup.next();
+    }
+    expect(result.step?.initialValue).toBe("continue");
+    expect((await setup.next("continue")).desktopOutcome).toBe("saved");
+    const saved = JSON.parse(await fs.readFile(file, "utf8"));
+    expect(service.desktopTests.read(saved, file)?.outcome).toBe("passed");
+    const test = await start("test");
+    expect((await test.next("test")).step?.initialValue).toBe("skip");
+    const failed = await test.next("agent:beta");
+    expect(failed.step?.message).toContain("vision");
+    expect(failed.step?.message).not.toContain("fixture/unknown");
+    await test.next();
+    expect(service.desktopTests.read(saved, file)).toMatchObject({
+      outcome: "failed",
+      step: "model",
+    });
+    expect(await hasStoredComputerConsent(file)).toBe(true);
+    expect(check).toHaveBeenCalledOnce();
+    const off = await start("off");
+    expect((await off.next("off")).step?.message).toContain("as Off");
+    expect((await off.next()).desktopOutcome).toBe("off");
+  });
 });
 
 it("distinguishes cached helper recovery before and after approval without exposing diagnostics", async () => {
