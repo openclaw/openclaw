@@ -596,7 +596,7 @@ describe("test-install-sh-docker", () => {
       mkdirSync(join(root, "scratch"));
       const receipts = join(root, "served.jsonl");
       const containerReceipts = join(root, "containers.jsonl");
-      const versionReceipts = join(root, "versions.txt");
+      const versionMarker = join(root, "npm-view");
       const timeoutReceipts = join(root, "timeouts.txt");
       symlinkSync(testNodeExecPath, join(bin, "node"));
       writeCommands(bin, {
@@ -613,9 +613,8 @@ if (pack >= 0) {
   fs.writeFileSync(path.join(dir, filename), bytes);
   console.log(JSON.stringify([{ name: "openclaw", version: "2026.9.6", filename, size: bytes.length, unpackedSize: bytes.length }]));
 } else if (args.includes("view")) {
-  const launched = fs.readFileSync(process.env.CONTAINER_RECEIPTS, "utf8").trim().split("\\n").length;
-  fs.appendFileSync(process.env.VERSION_RECEIPTS, launched + " " + args.slice(args.indexOf("view")).join(" ") + "\\n");
-  console.log("2026.9.7");
+  fs.writeFileSync(process.env.VERSION_MARKER, "queried");
+  process.exit(23);
 } else {
   throw new Error("Unexpected npm invocation: " + args.join(" "));
 }
@@ -662,7 +661,7 @@ fs.appendFileSync(process.env.CONTAINER_RECEIPTS, JSON.stringify({ args, env: Ob
           TMPDIR: "./scratch",
           SERVED_RECEIPTS: receipts,
           CONTAINER_RECEIPTS: containerReceipts,
-          VERSION_RECEIPTS: versionReceipts,
+          VERSION_MARKER: versionMarker,
           TIMEOUT_RECEIPTS: timeoutReceipts,
           OPENCLAW_INSTALL_SMOKE_DOCKER_RUN_TIMEOUT: "17s",
           OPENCLAW_INSTALL_ALLOW_LEGACY_SAME_VERSION_APPLY: "1",
@@ -705,8 +704,10 @@ fs.appendFileSync(process.env.CONTAINER_RECEIPTS, JSON.stringify({ args, env: Ob
       expect(containers).toHaveLength(6);
       expect(containers[0]?.env.OPENCLAW_INSTALL_FRESH_VERSION).toBe("2026.9.6");
       expect(containers[0]?.env).not.toHaveProperty("OPENCLAW_INSTALL_LATEST_OUT");
-      expect(readFileSync(versionReceipts, "utf8")).toBe("4 view openclaw version\n");
-      expect(containers[4]?.env.OPENCLAW_INSTALL_EXPECT_VERSION).toBe("2026.9.7");
+      expect(containers[0]?.args).not.toContainEqual(expect.stringMatching(/:\/out$/u));
+      expect(existsSync(versionMarker)).toBe(false);
+      expect(containers[4]?.env).not.toHaveProperty("OPENCLAW_INSTALL_EXPECT_VERSION");
+      expect(containers[5]?.env.OPENCLAW_INSTALL_CLI_URL).toBeDefined();
       expect(
         containers.slice(0, 4).map((entry) => entry.env.OPENCLAW_INSTALL_SMOKE_MODE ?? "fresh"),
       ).toEqual(["fresh", "update", "npm-global", "freshness"]);
@@ -728,36 +729,37 @@ fs.appendFileSync(process.env.CONTAINER_RECEIPTS, JSON.stringify({ args, env: Ob
     },
   );
 
-  it.runIf(process.platform !== "win32").each([
-    { skip: "1", status: 0 },
-    { skip: "0", status: 23 },
-  ])("requires npm only for an enabled non-root install (skip=$skip)", ({ skip, status }) => {
-    const { root, bin } = fixturePaths("install-nonroot");
-    const marker = join(root, "queried");
-    symlinkSync(testNodeExecPath, join(bin, "node"));
-    writeCommands(bin, {
-      npm: '#!/bin/sh\ntouch "$MARKER"\nexit 23\n',
-      docker: "#!/bin/sh\nexit 24\n",
-    });
-    const result = runCommand("bash", [path.resolve(SCRIPT_PATH)], {
-      cwd: root,
-      timeout: 10_000,
-      env: {
-        HOME: root,
-        MARKER: marker,
-        PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
-        TMPDIR: root,
-        npm_config_userconfig: "/dev/null",
-        npm_config_globalconfig: "/dev/null",
-        OPENCLAW_INSTALL_SMOKE_GROUP: "nonroot",
-        OPENCLAW_INSTALL_SMOKE_SKIP_NONROOT: skip,
-        OPENCLAW_INSTALL_NONROOT_SKIP_IMAGE_BUILD: "1",
-      },
-    });
-    expect(result.error, result.stderr).toBeUndefined();
-    expect(result.status, result.stdout + result.stderr).toBe(status);
-    expect(existsSync(marker)).toBe(skip === "0");
-  });
+  it.runIf(process.platform !== "win32").each(["0", "1"])(
+    "keeps public version resolution off the non-root smoke host (skip=%s)",
+    (skip) => {
+      const { root, bin } = fixturePaths("install-nonroot");
+      const marker = join(root, "invocations");
+      symlinkSync(testNodeExecPath, join(bin, "node"));
+      writeCommands(bin, {
+        npm: '#!/bin/sh\necho npm >> "$MARKER"\nexit 23\n',
+        docker: '#!/bin/sh\necho docker >> "$MARKER"\n',
+      });
+      const result = runCommand("bash", [path.resolve(SCRIPT_PATH)], {
+        cwd: root,
+        timeout: 10_000,
+        env: {
+          HOME: root,
+          MARKER: marker,
+          PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+          TMPDIR: root,
+          npm_config_userconfig: "/dev/null",
+          npm_config_globalconfig: "/dev/null",
+          OPENCLAW_INSTALL_SMOKE_GROUP: "nonroot",
+          OPENCLAW_INSTALL_SMOKE_SKIP_NONROOT: skip,
+          OPENCLAW_INSTALL_NONROOT_SKIP_IMAGE_BUILD: "1",
+        },
+      });
+      expect(result.error, result.stderr).toBeUndefined();
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      const calls = existsSync(marker) ? readFileSync(marker, "utf8") : "";
+      expect(calls).toBe(skip === "1" ? "" : "docker\ndocker\n");
+    },
+  );
 
   it.each([0, 28])("executes NodeSource only after a complete download (curl=%s)", (curlExit) => {
     const { root, bin } = fixturePaths("nodesource-download");
