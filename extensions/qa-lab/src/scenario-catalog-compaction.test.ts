@@ -235,6 +235,7 @@ describe("qa compaction scenario catalog", () => {
       toolOutputCallId: "call",
       plannedToolName: "wait",
       plannedToolCallId: "one",
+      toolOutput: JSON.stringify({ status: "waiting", runId: "run" }),
       plannedToolItemId: "item-one",
       codeModeExecSurface: "guest",
       plannedToolArgs: { runId: "run" },
@@ -248,14 +249,19 @@ describe("qa compaction scenario catalog", () => {
     const completed = { outcome: "success", toolOutputCallId: "two", toolOutput: "done" };
     const checkChain = (...rows: object[]) => {
       const context = {
-        writeRequest: { cursor: 1, plannedToolCallId: "call", plannedToolItemId: "item" },
+        writeRequest: {
+          cursor: 1,
+          plannedToolCallId: "call",
+          plannedToolItemId: "item",
+          codeModeExecSurface: "guest",
+        },
         postWriteContinuations: rows.map((row, index) => ({ ...row, cursor: index + 2 })),
       };
       const continuationChain = runInNewContext(setExpr("continuationChain"), context);
-      return runInNewContext(assertExpr("continuationChain.valid"), {
-        ...context,
-        continuationChain,
-      })
+      const recorded = { ...context, continuationChain };
+      return runInNewContext(assertExpr("continuationChain.valid"), recorded) &&
+        runInNewContext(assertExpr("new Set([writeRequest.plannedToolCallId"), recorded) &&
+        runInNewContext(stableCell, recorded)
         ? continuationChain.waits.length
         : false;
     };
@@ -271,23 +277,42 @@ describe("qa compaction scenario catalog", () => {
       { plannedToolArgs: { runId: "elsewhere" } },
       { codeModeExecSurface: "native" },
       { toolOutputCallId: "call|wrong" },
+      { toolOutput: JSON.stringify({ status: "waiting", runId: "other" }) },
+      { toolOutput: JSON.stringify({ status: "waiting", runId: "run", error: "failed" }) },
+      { toolOutput: "aborted" },
       { outcome: "error" },
       { toolOutputStructuredError: true },
     ]) {
       expect(checkChain(firstWait, { ...firstWait, ...change }, secondWait, completed)).toBe(false);
     }
     expect(checkChain(secondWait, firstWait, completed)).toBe(false);
+    expect(
+      checkChain(
+        firstWait,
+        { ...secondWait, plannedToolCallId: "call" },
+        { ...completed, toolOutputCallId: "call" },
+      ),
+    ).toBe(false);
     expect(checkChain(firstWait, secondWait)).toBe(false);
     expect(checkChain(firstWait, secondWait, completed, completed)).toBe(false);
     expect(checkChain(firstWait, secondWait, completed, firstWait)).toBe(false);
 
-    const waits = (surface: string, ...ids: Record<string, string>[]) =>
-      runInNewContext(stableCell, {
+    const waits = (surface: string, ...ids: Record<string, string>[]) => {
+      const requests = ids.map((plannedToolArgs) => ({
+        plannedToolName: "wait",
+        codeModeExecSurface: surface,
+        plannedToolArgs,
+        toolOutput:
+          surface === "native"
+            ? "Script running with cell ID n\nLive output:\n"
+            : JSON.stringify({ status: "waiting", runId: "g" }),
+      }));
+      return runInNewContext(stableCell, {
         writeRequest: { codeModeExecSurface: surface },
-        continuationChain: {
-          waits: ids.map((plannedToolArgs) => ({ codeModeExecSurface: surface, plannedToolArgs })),
-        },
+        continuationChain: { waits: requests },
+        postWriteContinuations: requests,
       });
+    };
     const run = { runId: "g" };
     const cell = { cell_id: "n" };
     expect(waits("guest")).toBe(true);
@@ -297,6 +322,7 @@ describe("qa compaction scenario catalog", () => {
     expect(waits("native", run)).toBe(false);
     expect(waits("guest", run, { runId: "other" })).toBe(false);
     expect(waits("native", { cell_id: "" })).toBe(false);
+    expect(waits("native", { cell_id: "other" })).toBe(false);
 
     const accepts = (surface: string, output: string, planned = surface) =>
       runInNewContext(terminal, {

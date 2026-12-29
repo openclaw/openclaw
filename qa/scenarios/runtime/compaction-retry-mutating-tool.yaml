@@ -231,8 +231,19 @@ flow:
                 const key = surface === 'guest' ? 'runId' : surface === 'native' ? 'cell_id' : undefined;
                 if (!key) return false;
                 const id = continuationChain.waits[0].plannedToolArgs?.[key];
-                return typeof id === 'string' && id.length > 0 && continuationChain.waits.every((request) =>
-                  request.codeModeExecSurface === surface && request.plannedToolArgs?.[key] === id);
+                return typeof id === 'string' && id.length > 0 && postWriteContinuations.every((request) => {
+                  if (request.plannedToolName !== 'wait') return true;
+                  if (request.codeModeExecSurface !== surface || request.plannedToolArgs?.[key] !== id) return false;
+                  const output = String(request.toolOutput ?? '');
+                  if (surface === 'native') return /^Script running with cell ID (\S+)/u.exec(output)?.[1] === id;
+                  try {
+                    const receipt = JSON.parse(output);
+                    return receipt?.status === 'waiting' && receipt.runId === id && receipt.cellId === undefined &&
+                      receipt.isError !== true && receipt.is_error !== true && receipt.error === undefined;
+                  } catch {
+                    return false;
+                  }
+                });
               })()
             message:
               expr: "`linked waits did not preserve one nonempty Code Mode wait id: ${JSON.stringify(postWriteContinuations)}`"
