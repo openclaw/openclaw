@@ -1203,8 +1203,10 @@ describe("recoverEmbeddedRunAttempt", () => {
     });
 
     it("continues from the recorded results when another account takes over", async () => {
-      const fixture = await recoverAfterTransportDrop(overloaded);
-      fixture.failoverRetryController.advanceAuthProfile.mockResolvedValue(true);
+      const fixture = await recoverAfterTransportDrop({
+        ...overloaded,
+        nextProfileAvailable: true,
+      });
       await expect(handleAssistantFailureAfterRecovery(fixture)).resolves.toMatchObject({
         action: "retry",
       });
