@@ -19,7 +19,7 @@ vi.mock("./chrome-mcp-connect.js", async (importOriginal) => {
 });
 
 const url = "https://example.test/";
-function setup(onNewPage?: () => void) {
+function setup(onNewPage?: () => void, onConnect?: () => void) {
   const pages = [{ id: 1, url: "about:blank" }];
   const session = createPageSession({
     pages,
@@ -39,7 +39,10 @@ function setup(onNewPage?: () => void) {
       },
     },
   });
-  setChromeMcpSessionFactoryForTest(() => session);
+  setChromeMcpSessionFactoryForTest(() => {
+    onConnect?.();
+    return session;
+  });
   const state = makeBrowserServerState({
     resolvedOverrides: {
       defaultProfile: "mcp",
@@ -120,6 +123,7 @@ describe("Chrome MCP open-tab budgets", () => {
   ])(
     "sends the effective page and navigation limits to MCP: %j",
     async ({ tab, caller, create, nav, expected }) => {
+      vi.useFakeTimers();
       vi.stubEnv(
         "OPENCLAW_TIMEOUTS",
         JSON.stringify({
@@ -135,6 +139,35 @@ describe("Chrome MCP open-tab budgets", () => {
           .filter(([call]) => call.name === "new_page" || call.name === "navigate_page")
           .map(([call, options]) => [call.arguments?.timeout, options?.timeout]),
       ).toEqual(expected);
+    },
+  );
+
+  it.each([0, 3_000])(
+    "deducts elapsed time including %i ms of connection setup",
+    async (connectMs) => {
+      vi.useFakeTimers();
+      const { open, callTool } = setup(
+        () => vi.advanceTimersByTime(500),
+        () => vi.advanceTimersByTime(connectMs),
+      );
+      const transport = callTool.getMockImplementation();
+      if (!transport) {
+        throw new Error("Missing MCP transport");
+      }
+      callTool.mockImplementationOnce(async (request, options) => {
+        expect(request.name).toBe("list_pages");
+        vi.advanceTimersByTime(8_000 - connectMs);
+        return transport(request, options);
+      });
+      await expect(open(10_000)).resolves.toMatchObject({ url });
+      expect(
+        callTool.mock.calls
+          .filter(([call]) => call.name === "new_page" || call.name === "navigate_page")
+          .map(([call, options]) => [call.arguments?.timeout, options?.timeout]),
+      ).toEqual([
+        [2_000, 2_000],
+        [1_500, 6_500],
+      ]);
     },
   );
 

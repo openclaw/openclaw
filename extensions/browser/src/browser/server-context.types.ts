@@ -81,6 +81,7 @@ export type ProfileContext = {
       label?: string;
       signal?: AbortSignal;
       timeoutMs?: number;
+      chromeMcpDeadline?: number;
       requireDurableOwnership?: boolean;
       muted?: boolean;
     },

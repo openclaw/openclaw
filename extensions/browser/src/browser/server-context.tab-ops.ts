@@ -408,6 +408,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       const page = await openChromeMcpTab(profile.name, url, profile, {
         signal: opts?.signal,
         timeoutMs: opts?.timeoutMs,
+        deadline: opts?.chromeMcpDeadline,
         cdpPolicy,
         ...(cdpTimeouts ? { cdpTimeouts } : {}),
       });

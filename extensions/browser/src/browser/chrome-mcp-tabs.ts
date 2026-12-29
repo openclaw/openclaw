@@ -168,9 +168,21 @@ async function openChromeMcpTabWithLease(
   options: ChromeMcpOpenOptions,
 ): Promise<BrowserOpenResult> {
   const targetUrl = url.trim() || "about:blank";
+  const deadline =
+    options.deadline ??
+    (options.timeoutMs === undefined ? undefined : performance.now() + options.timeoutMs);
+  const withinTabBudget = (phaseMs: number) => {
+    if (deadline === undefined) {
+      return phaseMs;
+    }
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 0) {
+      throw new Error("Chrome MCP tab open timed out.");
+    }
+    return Math.min(phaseMs, remaining);
+  };
   return await withChromeMcpLease(profileName, profileOptions, options, async (operation) => {
     const { session, profileOptions: normalizedProfileOptions } = operation;
-    const withinTabBudget = (phaseMs: number) => Math.min(phaseMs, options.timeoutMs ?? phaseMs);
     const newPageTimeoutMs = withinTabBudget(
       resolveTimeoutMs(
         "plugin.browser.mcp.new-page",
@@ -259,22 +271,23 @@ async function openChromeMcpTabWithLease(
       routing.snapshotsByTarget.delete(created.targetId);
     };
     options.signal?.throwIfAborted();
+    const createCallTimeoutMs = withinTabBudget(
+      Math.max(
+        resolveTimeoutMs("plugin.browser.mcp.request", DEFAULT_REQUEST_TIMEOUT_MSEC),
+        resolveChromeMcpNavigateCallTimeoutMs(newPageTimeoutMs),
+      ),
+    );
     try {
       const result = await operation.callTool(
         "new_page",
         {
           url: initialUrl,
-          timeout: newPageTimeoutMs,
+          timeout: Math.min(newPageTimeoutMs, createCallTimeoutMs),
         },
         {
           preserveSessionOnTimeout:
             !normalizedProfileOptions.browserUrl && markerUrl ? true : undefined,
-          timeoutMs: withinTabBudget(
-            Math.max(
-              resolveTimeoutMs("plugin.browser.mcp.request", DEFAULT_REQUEST_TIMEOUT_MSEC),
-              resolveChromeMcpNavigateCallTimeoutMs(newPageTimeoutMs),
-            ),
-          ),
+          timeoutMs: createCallTimeoutMs,
         },
       );
       const createdPages = registerChromeMcpTargets(session, extractStructuredPages(result), {
