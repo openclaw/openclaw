@@ -1,9 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { execFile } from "node:child_process";
 import { copyFileSync, renameSync } from "node:fs";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { deleteSessionEntryLifecycle } from "../config/sessions.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -867,6 +872,66 @@ it("drops cached subscription hydration after physical database replacement", as
     expect(provider).toHaveBeenCalledTimes(requestsBeforeReplacement + 1);
   });
 });
+
+it.each(["checkout", "subfolder"])(
+  "counts an ordinary edit in the pushed branch facts and leaves runtime scratch out of a %s session",
+  async (where) => {
+    const provider = vi.fn<typeof fetch>(async (input) =>
+      githubJson(
+        new URL(requestUrl(input)).pathname.endsWith("/pulls")
+          ? []
+          : { additions: 0, deletions: 0 },
+      ),
+    );
+    await withDefaultLoader(provider, async (f) => {
+      const checkout = useAutoCleanupTempDirTracker(onTestFinished).make(
+        "openclaw-scratch-counts-",
+      );
+      const execute = promisify(execFile);
+      const git = (...args: string[]) =>
+        execute("git", [
+          "-C",
+          checkout,
+          "-c",
+          "user.email=test@openclaw.ai",
+          "-c",
+          "user.name=Test",
+          ...args,
+        ]);
+      const writeCreatingFolders = async (root: string, file: string, content: string) => {
+        await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
+        await fs.writeFile(path.join(root, file), content);
+      };
+      await fs.writeFile(path.join(checkout, "a.txt"), "one\n");
+      await git("init", "--initial-branch=main", ".");
+      await git("add", "a.txt");
+      await git("commit", "-m", "base");
+      await git("update-ref", "refs/remotes/origin/main", "HEAD");
+      await git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      await git("remote", "add", "origin", "https://github.com/synthetic/publication");
+      await git("checkout", "-b", "feature");
+      const key = "agent:main:scratch-counts";
+      const session = where === "subfolder" ? path.join(checkout, "nested") : checkout;
+      await f.seed(key, f.profile.id, { spawnedCwd: session });
+      await fs.appendFile(path.join(checkout, "a.txt"), "two\n");
+      await writeCreatingFolders(session, ".openclaw/tmp/out.txt", "scratch\n");
+
+      await f.subscribe([key]);
+      await f.subscriptions.pollNow();
+      expect(frames(f.socket)).toMatchObject([
+        {
+          payload: {
+            sessions: {
+              [key]: {
+                branch: { additions: 1, changedFiles: 1 },
+              },
+            },
+          },
+        },
+      ]);
+    });
+  },
+);
 
 it.each(["concurrency limit", "earlier refresh", "refresh timer", "publication"] as const)(
   "retires default PR loads queued behind %s",

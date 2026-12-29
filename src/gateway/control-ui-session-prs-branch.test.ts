@@ -15,7 +15,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { keepsCaseDistinct, useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as worktreeGit from "../agents/worktrees/git.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { SessionWorkStartInvalidatedError } from "../config/sessions/lifecycle.js";
@@ -539,6 +539,21 @@ PATH=${quote(process.env.PATH ?? "")} exec ${quote(binary)} "$@"
     const result = await loadBranchState();
     expect(result.branch).toMatchObject({ additions: 5, deletions: 0 });
   });
+
+  it.skipIf(!keepsCaseDistinct(os.tmpdir()))(
+    "leaves runtime scratch to Git in the counts when a folder differs from it only by case",
+    async () => {
+      await initializeFeatureWork({ trackFeature: true });
+      await git("config", "core.ignoreCase", "true");
+      await fs.mkdir(path.join(root, ".openclaw", "tmp"), { recursive: true });
+      await fs.mkdir(path.join(root, ".openclaw", "TMP"), { recursive: true });
+      await writeFile(".openclaw/tmp/out.txt", "scratch\n");
+      await writeFile(".openclaw/TMP/notes.txt", "kept\n");
+
+      const result = await loadBranchState();
+      expect(result.branch).toMatchObject({ additions: 3, changedFiles: 3 });
+    },
+  );
 
   it("keeps PR facts when unrelated snapshot refs change or refs are packed", async () => {
     vi.useFakeTimers({ toFake: ["Date", "performance"] });

@@ -1,3 +1,4 @@
+import nodePath from "node:path";
 import { performance } from "node:perf_hooks";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -473,6 +474,17 @@ function createDiffReadCache(
   );
 }
 
+// The worker resolves a relative GIT_DIR or GIT_WORK_TREE against the session's folder, and
+// only then does the folder change the comparison.
+function bindsRelativeGitDirectory(cwd: string | undefined): boolean {
+  return (
+    cwd !== undefined &&
+    [process.env.GIT_DIR, process.env.GIT_WORK_TREE].some(
+      (value) => value && !nodePath.isAbsolute(value),
+    )
+  );
+}
+
 function createReadCaches() {
   const comparisons = createReadCache<
     GitWorkerOperations["pull-request.branch-comparison"]["input"],
@@ -505,8 +517,13 @@ function createReadCaches() {
     branchFacts: createReadCache(
       async (input: GitReadOperations["pull-request.branch-facts"]["input"], signal) => {
         try {
-          const { refreshIndex: _, ...comparisonInput } = input;
-          const comparison = await comparisons.read(comparisonInput, { signal, refresh: true });
+          const { refreshIndex: _, sourceCwd, ...comparisonInput } = input;
+          const comparison = await comparisons.read(
+            bindsRelativeGitDirectory(sourceCwd)
+              ? { ...comparisonInput, sourceCwd }
+              : comparisonInput,
+            { signal, refresh: true },
+          );
           return await runGitWorkerOperation(
             { type: "pull-request.branch-facts", input: { ...input, comparison } },
             { signal },

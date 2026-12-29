@@ -7,6 +7,7 @@ import { resolveExecutablePath } from "../infra/executable-path.js";
 import { createGitCommandError } from "../infra/git-exec.js";
 import type { GitReadOperations } from "../infra/git-read-operations.js";
 import { readGitMetadataPrefix } from "../infra/git-root.js";
+import { untrackedListing } from "../infra/git-untracked-listing.js";
 import { gitFilesystemEnvironmentRevision } from "../infra/git-worker-context.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import {
@@ -348,6 +349,7 @@ export async function readCheckoutDiffRevision(
   }
   const memoKey = JSON.stringify([
     root,
+    cwd,
     environment,
     summaryOnly,
     refreshIndex,
@@ -359,25 +361,36 @@ export async function readCheckoutDiffRevision(
     smallDiffRevisions.set(memoKey, memo);
     return memo.revision;
   }
-  const status = await runSessionGitDiscovery(
-    root,
-    [
-      ...(refreshIndex ? [] : ["--no-optional-locks"]),
-      "status",
-      "--porcelain=v2",
-      "--branch",
-      "--no-ahead-behind",
-      "--untracked-files=all",
-      "--ignore-submodules=none",
-      "--no-renames",
-      "-z",
-    ],
-    { maxOutputBytes: 1024 * 1024, terminateOnOutputLimit: true },
-  );
-  if (status.stdoutTruncatedBytes || status.outputLimitExceeded) {
+  const limits = { maxOutputBytes: 1024 * 1024, terminateOnOutputLimit: true };
+  const listing = await untrackedListing(root, cwd);
+  const [status, untracked] = await Promise.all([
+    runSessionGitDiscovery(
+      root,
+      [
+        ...(refreshIndex ? [] : ["--no-optional-locks"]),
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--no-ahead-behind",
+        listing.prunes ? "--untracked-files=no" : "--untracked-files=all",
+        "--ignore-submodules=none",
+        "--no-renames",
+        "-z",
+      ],
+      limits,
+    ),
+    listing.prunes ? runSessionGitDiscovery(root, listing.args, limits) : undefined,
+  ]);
+  const results = untracked ? [status, untracked] : [status];
+  if (results.some((result) => result.stdoutTruncatedBytes || result.outputLimitExceeded)) {
     oversized();
   }
-  if (status.code !== 0 || status.termination !== "exit" || status.stdout.includes("\uFFFD")) {
+  if (
+    results.some(
+      (result) =>
+        result.code !== 0 || result.termination !== "exit" || result.stdout.includes("\uFFFD"),
+    )
+  ) {
     return unavailableDiffRevision(timing, "no-revision-status");
   }
   const head = createHash("sha256");
@@ -386,6 +399,12 @@ export async function readCheckoutDiffRevision(
   const worktreeMtime = createHash("sha256");
   const paths = new Set<string>();
   const untrackedPaths: string[] = [];
+  for (const file of untracked?.stdout.split("\0").filter(Boolean) ?? []) {
+    untrackedSet.update(file).update("\0");
+    untrackedPaths.push(file);
+    paths.add(file);
+    observe(nodePath.join(root, file), true, worktreeMtime);
+  }
   let cleanHead: string | undefined;
   for (const record of status.stdout.split("\0").filter(Boolean)) {
     if (record.startsWith("# ")) {

@@ -16,6 +16,7 @@ import type {
   GitCheckoutDiffInput,
   GitReadOperations,
 } from "../infra/git-read-operations.js";
+import { untrackedListing } from "../infra/git-untracked-listing.js";
 import { hasGitWorkerContext, requestGitWorkerEffect } from "../infra/git-worker-context.js";
 import type { GitCheckoutDiscovery, GitWorkerOperations } from "../infra/git-worker-contract.js";
 import { isSqliteFilePath } from "../infra/sqlite-file-path.js";
@@ -147,12 +148,12 @@ function takePatch(
   return { patch: chunk };
 }
 
-async function readUntrackedPaths(root: string, options?: Parameters<typeof runGitBuffered>[2]) {
-  const listing = await readGitInventory(
-    root,
-    ["ls-files", "--others", "--exclude-standard", "-z"],
-    options,
-  );
+async function readUntrackedPaths(
+  root: string,
+  cwd: string,
+  options?: Parameters<typeof runGitBuffered>[2],
+) {
+  const listing = await readGitInventory(root, (await untrackedListing(root, cwd)).args, options);
   if (!listing) {
     return undefined;
   }
@@ -164,13 +165,14 @@ async function readUntrackedPaths(root: string, options?: Parameters<typeof runG
 
 async function collectUntrackedFiles(
   root: string,
+  cwd: string,
   budget: PatchBudget,
   summaryOnly: boolean,
   preparedPaths?: string[],
 ): Promise<{ files: SessionDiffFile[]; truncated: boolean }> {
   const listing = preparedPaths
     ? { paths: preparedPaths, truncated: false }
-    : await readUntrackedPaths(root);
+    : await readUntrackedPaths(root, cwd);
   if (!listing) {
     throw new Error("Unable to read untracked Git changes");
   }
@@ -450,7 +452,7 @@ export async function collectCheckoutDiff(
         revisions
           ? collectTrackedFiles(root, revisions, budget, true)
           : Promise.resolve({ files: [], truncated: false }),
-        collectUntrackedFiles(root, budget, true, worktreeStatus?.untrackedPaths),
+        collectUntrackedFiles(root, params.cwd, budget, true, worktreeStatus?.untrackedPaths),
       ]);
       return { tracked, untracked };
     }
@@ -460,7 +462,13 @@ export async function collectCheckoutDiff(
     const untracked =
       scope === "commit"
         ? { files: [], truncated: false }
-        : await collectUntrackedFiles(root, budget, summaryOnly, worktreeStatus?.untrackedPaths);
+        : await collectUntrackedFiles(
+            root,
+            params.cwd,
+            budget,
+            summaryOnly,
+            worktreeStatus?.untrackedPaths,
+          );
     return { tracked, untracked };
   };
 
@@ -733,7 +741,7 @@ export async function collectCheckoutDiffBaseline(
   const [tracked, working, listing] = await Promise.all([
     readTrackedBaseline(root, base),
     compareHead ? readTrackedBaseline(root, head) : undefined,
-    readUntrackedPaths(root, BASELINE_GIT_OPTIONS),
+    readUntrackedPaths(root, params.cwd, BASELINE_GIT_OPTIONS),
   ]);
   const untracked = listing?.paths ?? [];
   let truncated =

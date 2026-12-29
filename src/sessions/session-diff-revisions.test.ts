@@ -72,7 +72,10 @@ async function withCheckout(
       root,
       timing,
       git: (...args) => gitIn(root, ...args),
-      write: (file, content) => fs.writeFile(path.join(root, file), content),
+      write: async (file, content) => {
+        await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
+        await fs.writeFile(path.join(root, file), content);
+      },
       read: () => loadCheckoutDiff({ cwd: root, sessionKey: "fixture" }, timing),
     });
   } finally {
@@ -205,6 +208,186 @@ it.skipIf(process.platform === "win32")(
         timing,
       );
       expect(second.files.map((file) => file.path)).toEqual([trackedFiles[0]]);
+    }),
+);
+
+const gitCommands = () => vi.mocked(runGit).mock.calls.map(([, args]) => args);
+
+async function readRevisionsWithRealGit() {
+  const actual = await vi.importActual<typeof import("../agents/worktrees/git.js")>(
+    "../agents/worktrees/git.js",
+  );
+  vi.mocked(runGit).mockReset().mockImplementation(actual.runGit);
+  const environment = Object.entries(process.env)
+    .filter(([key]) => /^(GIT_|HOME$|XDG_CONFIG_HOME$|PATH$|SUDO_UID$)/i.test(key))
+    .toSorted(([left], [right]) => left.localeCompare(right));
+  vi.spyOn(gitWorkerContext, "gitFilesystemEnvironmentRevision").mockReturnValue(
+    createHash("sha256").update(JSON.stringify(environment)).digest("hex"),
+  );
+}
+
+it.skipIf(process.platform === "win32").each(["unset", "true"])(
+  "leaves runtime scratch out of the diff revision without hiding real changes (core.ignoreCase %s)",
+  (ignoreCase) =>
+    withCheckout("openclaw-scratch-revision-", async ({ root, git, write, read }) => {
+      await seedRepository(root, {
+        "tracked.txt": "before\n",
+        ".openclaw/tmp/fixture.txt": "base\n",
+      });
+      if (ignoreCase !== "unset") {
+        await git("config", "core.ignoreCase", ignoreCase);
+      }
+      await readRevisionsWithRealGit();
+      const clean = await readCheckoutDiffRevision(root);
+      expect(clean).toMatchObject({ worktreeStatus: { clean: true, untrackedPaths: [] } });
+
+      await write(".openclaw/tmp/run/out.txt", "scratch\n");
+      vi.mocked(runGit).mockClear();
+      expect(await readCheckoutDiffRevision(root)).toEqual(clean);
+      const commands = gitCommands();
+      expect(commands.filter((args) => args.includes("--untracked-files=no"))).toHaveLength(1);
+      expect(commands.filter((args) => args.includes("ls-files"))).toHaveLength(1);
+
+      await write("notes.txt", "kept\n");
+      const untracked = await readCheckoutDiffRevision(root);
+      expect(untracked).toMatchObject({
+        worktreeStatus: { clean: false, untrackedPaths: ["notes.txt"] },
+      });
+
+      await write(".openclaw/tmp/fixture.txt", "edited\n");
+      expect(await readCheckoutDiffRevision(root)).not.toEqual(untracked);
+      expect((await read()).files.map((file) => file.path)).toEqual([
+        ".openclaw/tmp/fixture.txt",
+        "notes.txt",
+      ]);
+    }),
+);
+
+it.skipIf(process.platform === "win32").each(["folder", "symbolic link"] as const)(
+  "leaves a subfolder session's runtime scratch out of the diff revision, session folder as %s",
+  (kind) =>
+    withCheckout("openclaw-subfolder-scratch-revision-", async ({ root, write }) => {
+      await seedRepository(root, { "tracked.txt": "before\n" });
+      const nested = path.join(root, "nested");
+      await write("nested/.openclaw/tmp/run/out.txt", "scratch\n");
+      await write("nested/notes.txt", "kept\n");
+      const session =
+        kind === "symbolic link"
+          ? path.join(tempDirs.make("openclaw-session-link-"), "nested")
+          : nested;
+      if (kind === "symbolic link") {
+        await fs.symlink(nested, session);
+      }
+      await readRevisionsWithRealGit();
+      expect(await readCheckoutDiffRevision(session)).toMatchObject({
+        worktreeStatus: { clean: false, untrackedPaths: ["nested/notes.txt"] },
+      });
+      const listing = gitCommands().find((args) => args.includes("ls-files")) ?? [];
+      expect(listing).toContain("/nested/.openclaw/tmp/");
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "prunes only the session folder's scratch when its name carries glob characters",
+  () =>
+    withCheckout("openclaw-glob-scratch-revision-", async ({ root, write }) => {
+      await seedRepository(root, { "tracked.txt": "before\n" });
+      for (const folder of ["docs[1]", "docs1"]) {
+        await write(`${folder}/.openclaw/tmp/run/out.txt`, "scratch\n");
+      }
+      await write("docs[1]/notes.txt", "kept\n");
+      await readRevisionsWithRealGit();
+      expect(await readCheckoutDiffRevision(path.join(root, "docs[1]"))).toMatchObject({
+        worktreeStatus: {
+          clean: false,
+          untrackedPaths: ["docs1/.openclaw/tmp/run/out.txt", "docs[1]/notes.txt"],
+        },
+      });
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps the single status read while the scratch folder holds nothing",
+  () =>
+    withCheckout("openclaw-empty-scratch-revision-", async ({ root, write }) => {
+      await seedRepository(root, { "tracked.txt": "before\n" });
+      await fs.mkdir(path.join(root, ".openclaw", "tmp"), { recursive: true });
+      await readRevisionsWithRealGit();
+      await write("notes.txt", "kept\n");
+      vi.mocked(runGit).mockClear();
+      expect(await readCheckoutDiffRevision(root)).toMatchObject({
+        worktreeStatus: { clean: false, untrackedPaths: ["notes.txt"] },
+      });
+      const commands = gitCommands();
+      expect(commands.filter((args) => args.includes("--untracked-files=all"))).toHaveLength(1);
+      expect(commands.filter((args) => args.includes("ls-files"))).toHaveLength(0);
+      expect(commands.filter((args) => args[0] === "config")).toHaveLength(0);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps ordinary untracked files visible under literal Git pathspecs",
+  () =>
+    withCheckout("openclaw-literal-pathspecs-revision-", async ({ root, write, read }) => {
+      vi.stubEnv("GIT_LITERAL_PATHSPECS", "1");
+      await seedRepository(root, { "tracked.txt": "before\n" });
+      await readRevisionsWithRealGit();
+      await write("notes.txt", "kept\n");
+      const revision = await readCheckoutDiffRevision(root);
+      expect(revision).toMatchObject({
+        worktreeStatus: { clean: false, untrackedPaths: ["notes.txt"] },
+      });
+      await write("tracked.txt", "edited\n");
+      expect(await readCheckoutDiffRevision(root)).not.toEqual(revision);
+      expect((await read()).files.map((file) => file.path)).toEqual(["notes.txt", "tracked.txt"]);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "prunes runtime scratch in a checkout wider than the spelling scan reads only while Git keeps case distinct",
+  () =>
+    withCheckout("openclaw-wide-revision-", async ({ root, git, write }) => {
+      await seedRepository(root, { "tracked.txt": "before\n", ".gitignore": "wide-*\n" });
+      await git("config", "core.ignoreCase", "false");
+      for (let index = 0; index < 10_000; index++) {
+        fsSync.writeFileSync(path.join(root, `wide-${index}.txt`), "");
+      }
+      await readRevisionsWithRealGit();
+      const wide = await readCheckoutDiffRevision(root);
+      await write(".openclaw/tmp/run/out.txt", "scratch\n");
+      vi.mocked(runGit).mockClear();
+      expect(await readCheckoutDiffRevision(root)).toEqual(wide);
+      expect(gitCommands().filter((args) => args.includes("--untracked-files=no"))).toHaveLength(1);
+
+      await git("config", "core.ignoreCase", "true");
+      vi.mocked(runGit).mockClear();
+      expect(await readCheckoutDiffRevision(root)).toMatchObject({
+        worktreeStatus: { clean: false, untrackedPaths: [".openclaw/tmp/run/out.txt"] },
+      });
+      const commands = gitCommands();
+      expect(commands.filter((args) => args.includes("--untracked-files=all"))).toHaveLength(1);
+      expect(commands.filter((args) => args.includes("ls-files"))).toHaveLength(0);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps the single status read when a runtime path sits behind a symbolic link",
+  () =>
+    withCheckout("openclaw-link-revision-", async ({ root, write }) => {
+      await seedRepository(root, { "tracked.txt": "before\n" });
+      const outside = await fs.realpath(tempDirs.make("openclaw-outside-scratch-"));
+      await fs.mkdir(path.join(outside, "tmp"), { recursive: true });
+      await fs.writeFile(path.join(outside, "tmp", "out.txt"), "scratch\n");
+      await fs.symlink(outside, path.join(root, ".openclaw"));
+      await write("notes.txt", "kept\n");
+      await readRevisionsWithRealGit();
+      vi.mocked(runGit).mockClear();
+      expect(await readCheckoutDiffRevision(root)).toMatchObject({
+        worktreeStatus: { clean: false, untrackedPaths: [".openclaw", "notes.txt"] },
+      });
+      const commands = gitCommands();
+      expect(commands.filter((args) => args.includes("--untracked-files=all"))).toHaveLength(1);
+      expect(commands.filter((args) => args.includes("ls-files"))).toHaveLength(0);
     }),
 );
 
