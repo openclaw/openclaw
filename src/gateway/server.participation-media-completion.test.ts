@@ -274,7 +274,7 @@ it.for([
       signal,
       async (gateway) => {
         const { generate } = await prepareImages(gateway, signal);
-        const image = await generate(gateway.sender, "Reset image");
+        const pending = await generate(gateway.sender, "Reset image");
         const requestsBefore = gateway.providerRequests.length;
         const read = operatorAdmission.captureGatewayOperatorContinuation;
         let reset = false;
@@ -287,7 +287,7 @@ it.for([
             reset = true;
             await gateway.sender.request(
               "sessions.reset",
-              { key: image.target.sessionKey },
+              { key: pending.target.sessionKey },
               { signal },
             );
             if (readable) {
@@ -296,7 +296,7 @@ it.for([
             throw new GatewayOperatorAccessUnavailableError();
           });
         try {
-          image.finish();
+          pending.finish();
           await expect.poll(() => getActiveMediaGenerationRunCount(), { timeout: 60_000 }).toBe(0);
           expect(reset).toBe(true);
           expect(gateway.providerRequests).toHaveLength(requestsBefore);
