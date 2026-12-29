@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
-import { vi, describe, expect, it } from "vitest";
+import { vi, describe, expect, it, onTestFinished } from "vitest";
 import { buildKnownAgentRunFailureReplyPayload } from "../auto-reply/reply/agent-runner-failure-reply.js";
+import * as providerRuntime from "../plugins/provider-runtime.runtime.js";
 import {
   connectUserModelAccount,
   updateUserModelAuthProfile,
@@ -8,6 +9,10 @@ import {
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as authRuntime from "./auth-profiles.runtime.js";
+import {
+  createApiKeyCredential,
+  createOAuthRefreshCredential,
+} from "./auth-profiles/credential-fixtures.test-support.js";
 import { ensureAuthProfileStore } from "./auth-profiles/store-runtime.js";
 import { FailoverError } from "./failover-error.js";
 import { AgentHarnessPreflightError } from "./harness/errors.js";
@@ -41,6 +46,71 @@ function prepareRateLimitedProbe(provider: string, model: string, agentDir: stri
 }
 
 describe("personal account fallback cooldown summaries", () => {
+  it.each(["configured-unavailable", "unexpected"] as const)(
+    "handles %s refresh capability after a WHAM 401",
+    async (outcome) => {
+      await withOpenClawTestState({ layout: "home", prefix: "wham-refresh-" }, async (state) => {
+        const profileId = "openai:default";
+        const blockedUntil = Date.now() + 86_400_000;
+        const block = { blockedUntil, blockedReason: "subscription_limit", blockedSource: "wham" };
+        await state.writeAuthProfiles({
+          version: 1,
+          profiles: {
+            [profileId]: createOAuthRefreshCredential({ expires: blockedUntil }),
+            "backup:default": createApiKeyCredential("backup", "fixture"),
+          },
+          usageStats: { [profileId]: block },
+        });
+        const wham = vi
+          .spyOn(globalThis, "fetch")
+          .mockResolvedValue(new Response(null, { status: 401 }));
+        const capability = vi.spyOn(
+          providerRuntime,
+          "resolveProviderOAuthRefreshCapabilityWithPlugin",
+        );
+        onTestFinished(() => {
+          wham.mockRestore();
+          capability.mockRestore();
+        });
+        if (outcome === "unexpected") {
+          capability.mockRejectedValue(new Error("unexpected capability failure"));
+        } else {
+          capability.mockResolvedValue({ status: outcome });
+        }
+        const agentDir = state.agentDir();
+        const run = vi.fn(async (provider: string) => provider);
+        const result = runWithModelFallback({
+          cfg: createModelFallbackConfig("openai/primary", ["backup/healthy"]),
+          provider: "openai",
+          model: "primary",
+          agentDir,
+          manifestPlugins: [],
+          run,
+        });
+        if (outcome === "unexpected") {
+          await expect(result).rejects.toThrow("unexpected capability failure");
+          expect(run).not.toHaveBeenCalled();
+        } else {
+          await expect(result).resolves.toMatchObject({ result: "backup" });
+          expect(run).toHaveBeenCalledOnce();
+        }
+        const store = await authRuntime.ensureAuthProfileStoreAsync(agentDir);
+        const stats = store.usageStats?.[profileId];
+        expect(stats).toMatchObject({ ...block, lastProbeAt: expect.any(Number) });
+        await authRuntime.maybeReprobeWhamBlockedProfiles({
+          store,
+          agentDir,
+          profileIds: [profileId],
+          now: (stats?.lastProbeAt ?? 0) + 299_999,
+        });
+        expect(wham).toHaveBeenCalledOnce();
+        expect(capability).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ provider: "openai" }),
+        );
+      });
+    },
+  );
+
   it.each([
     { next: "subscription reset", mixed: false },
     { next: "local timeout", mixed: true },

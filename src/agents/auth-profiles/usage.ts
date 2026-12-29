@@ -451,7 +451,9 @@ async function runWhamHalfOpenReprobe(params: {
         error instanceof OAuthRefreshOwnerError ||
         (error instanceof OAuthRefreshFailureError &&
           error.cause instanceof OAuthManagerRefreshError &&
-          error.cause.code === "refresh_contention" &&
+          (error.cause.code === "refresh_contention" ||
+            (error.cause.code === "OAUTH_PROVIDER_CONFIGURED_UNAVAILABLE" &&
+              !(error.cause.cause instanceof AggregateError))) &&
           !isSettledOAuthRefreshFailure(error))
       ) {
         return undefined;
