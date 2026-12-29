@@ -301,9 +301,10 @@ private fun buildTranscriptTimeline(
       val lastFailure = tools.maxOfOrNull { it.lastFailureMessageIndex } ?: -1
       val hasVisibleContent = message.content.any { it.toolActivity == null }
       // Empty or consumed result envelopes must not erase a pending turn boundary.
-      if (tools.isEmpty() && !hasVisibleContent && message.transcriptMarker == null) return@forEachIndexed
+      // A fully covered stopped reply arrives marker-only: keep it so Interrupted stays visible.
+      if (tools.isEmpty() && !hasVisibleContent && message.transcriptMarker == null && !message.interrupted) return@forEachIndexed
       val key = message.entryId ?: message.idempotencyKey ?: message.id
-      if (tools.isNotEmpty() && !hasVisibleContent && message.transcriptMarker == null) {
+      if (tools.isNotEmpty() && !hasVisibleContent && message.transcriptMarker == null && !message.interrupted) {
         if (completedTools.isNotEmpty() && completedToolsRunIds != knownRunIds) flushToolActivity()
         if (completedTools.isEmpty()) {
           completedToolsKey = key
@@ -602,7 +603,7 @@ private fun classifyTranscriptMessage(
     )
   }
 
-  return message.takeIf { it.content.isNotEmpty() }?.let(ChatTimelineItem::Message)
+  return message.takeIf { it.content.isNotEmpty() || it.interrupted }?.let(ChatTimelineItem::Message)
 }
 
 // Results belong to their invocation even when commentary separates the two.

@@ -746,6 +746,28 @@ class ChatTimelineTest {
     assertTrue(initial.latestContentVersion != updated.latestContentVersion)
   }
 
+  @Test
+  fun markerOnlyInterruptedReplyStaysInTimeline() {
+    // Fully covered stop: native history has the text, the stopped row is empty
+    // apart from its abort marker. It must not drop or fold into worked summary.
+    val messages =
+      listOf(
+        ChatMessage("prompt", "user", listOf(ChatMessageContent(type = "text", text = "Check orders.")), 0, runId = "run-1"),
+        ChatMessage("native", "assistant", listOf(ChatMessageContent(type = "text", text = "Checking orders.")), 1, runId = "run-1"),
+        ChatMessage("stopped", "assistant", emptyList(), 2, runId = "run-1", interrupted = true),
+        ChatMessage("empty", "assistant", emptyList(), 3, runId = "run-1"),
+      )
+
+    val keys =
+      prepareChatHistory(messages, "agent:main:main", mainSessionKey = "agent:main:main")
+        .buildTimeline(0, emptyList(), null)
+        .items
+        .map(::chatTimelineItemKey)
+
+    assertTrue(keys.toString(), "message:stopped" in keys)
+    assertTrue(keys.toString(), "message:empty" !in keys)
+  }
+
   private fun textMessage(
     id: String,
     role: String,

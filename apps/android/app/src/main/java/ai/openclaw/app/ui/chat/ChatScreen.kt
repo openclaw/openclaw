@@ -2548,7 +2548,8 @@ internal fun ChatBubble(
     }
   val displayableContent = attachmentMessage.content
   val transcript = attachmentMessage.transcript
-  if (displayableContent.isEmpty() && transcript == null) return
+  // Marker-only stopped replies still draw their Interrupted label.
+  if (displayableContent.isEmpty() && transcript == null && !interrupted) return
 
   val messageText = chatMessagePlainText(displayableContent)
   // Copy, Select text, Share and Reply act on what the bubble shows, transcript included.
