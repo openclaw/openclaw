@@ -368,10 +368,10 @@ it.each(
 
 it.each(
   (["text_end", "message_end"] as const).flatMap((blockReplyBreak) =>
-    [false, true].map((lookup) => ({ blockReplyBreak, lookup })),
+    (["none", "sync", "async"] as const).map((lookup) => ({ blockReplyBreak, lookup })),
   ),
 )(
-  "withholds an unfinished recovery response ($blockReplyBreak, signed after lookup=$lookup)",
+  "withholds an unfinished recovery response ($blockReplyBreak, lookup=$lookup)",
   async ({ blockReplyBreak, lookup }) => {
     const sent: string[] = [];
     const { emit, subscription } = createSubscribedSessionHarness({
@@ -405,9 +405,13 @@ it.each(
           }
           if (requests.length === 3) {
             return responsesStream("resp_progress", {
-              items: lookup
-                ? [lookupCall, finalAnswer("msg_progress", "Still checking.")]
-                : [finalAnswer("msg_progress", "Still checking.", null)],
+              items:
+                lookup !== "none"
+                  ? [
+                      { ...lookupCall, async: lookup === "async" },
+                      finalAnswer("msg_progress", "Still checking."),
+                    ]
+                  : [finalAnswer("msg_progress", "Still checking.", null)],
               endTurn: false,
             });
           }
@@ -424,8 +428,8 @@ it.each(
     expect(sent).toEqual([answer]);
     expect(requests).toHaveLength(4);
     expect(reads).toHaveLength(19);
-    expect(lookups).toEqual(lookup ? ["lookup"] : []);
-    if (lookup) {
+    expect(lookups).toEqual(lookup === "none" ? [] : ["lookup"]);
+    if (lookup !== "none") {
       expect(requests[3]).toContainEqual(
         expect.objectContaining({
           role: "toolResult",
@@ -438,7 +442,7 @@ it.each(
       expect.objectContaining({
         role: "assistant",
         endTurn: false,
-        content: [expect.objectContaining({ text: "Still checking." })],
+        content: expect.arrayContaining([expect.objectContaining({ text: "Still checking." })]),
       }),
     );
   },

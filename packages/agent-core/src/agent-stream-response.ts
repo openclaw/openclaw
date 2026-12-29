@@ -761,7 +761,8 @@ export async function streamAgentResponse(
           );
           let commitAnswer: ((answer: AssistantMessage) => Promise<AssistantMessage>) | undefined;
           const heldLead = hasUnmarkedLead(finalMessage.content);
-          const hold = heldLead || shouldHoldForSettlement(result.content);
+          const unfinished = canRecoverToolCalls && finalMessage.endTurn === false;
+          const hold = unfinished || heldLead || shouldHoldForSettlement(result.content);
           const canFinish = hold && hasFinalAnswerAfterToolCalls(finalMessage);
           if (pendingTextEnd) {
             if (!hold && !signal?.aborted && hasFinalAnswerAfterToolCalls(finalMessage)) {
@@ -829,9 +830,8 @@ export async function streamAgentResponse(
               commitAnswer = commitFragment;
             } else {
               if (
-                canRecoverToolCalls &&
-                ((finalMessage.stopReason === "stop" && finalMessage.endTurn === false) ||
-                  hasUnphasedAnswerBesideCommentary(finalMessage))
+                (unfinished && finalMessage.stopReason === "stop") ||
+                (canRecoverToolCalls && hasUnphasedAnswerBesideCommentary(finalMessage))
               ) {
                 finalMessage = { ...finalMessage, openclawSplitAnswer: true };
               }
