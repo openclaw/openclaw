@@ -252,17 +252,74 @@ it("uses saved keys for voice listing and fallback speech while preserving expli
             tts: { provider: "openai", providers: { elevenlabs: { baseUrl } } },
           };
           const previousExpectedKey = expectedKey;
-          for (const [apiKey, modelBaseUrl, selectedKey] of [
+          for (const [
+            apiKey,
+            modelBaseUrl,
+            selectedKey,
+            speechBaseUrl = baseUrl,
+            authMode = "api-key",
+            directKey,
+          ] of [
             ["elevenlabs:bound", baseUrl, "synthetic-bound-profile-key"],
             ["elevenlabs:bound", `${baseUrl}/model-route`, "synthetic-first-profile-key"],
             ["synthetic-model-key", baseUrl, "synthetic-model-key"],
             ["synthetic-model-key", `${baseUrl}/model-route`, "synthetic-first-profile-key"],
+            [
+              "elevenlabs:bound",
+              `${baseUrl}/speech?route=voice/`,
+              "synthetic-first-profile-key",
+              `${baseUrl}/speech?route=voice`,
+            ],
+            [
+              "elevenlabs:bound",
+              `${baseUrl}/speech?route=voice`,
+              "synthetic-bound-profile-key",
+              `${baseUrl}/speech?route=voice`,
+            ],
+            [
+              "elevenlabs:bound",
+              `${baseUrl}/speech/`,
+              "synthetic-bound-profile-key",
+              `${baseUrl}/speech/`,
+            ],
+            ["elevenlabs:bound", baseUrl, undefined, baseUrl, "none"],
+            [
+              "elevenlabs:bound",
+              `${baseUrl}/model-route`,
+              "synthetic-first-profile-key",
+              baseUrl,
+              "none",
+            ],
+            [
+              "elevenlabs:bound",
+              baseUrl,
+              "synthetic-direct-key",
+              baseUrl,
+              "none",
+              "synthetic-direct-key",
+            ],
           ] as const) {
             const cfg: OpenClawConfig = {
               ...bindingConfig,
               models: {
                 providers: {
-                  elevenlabs: { baseUrl: modelBaseUrl, apiKey, auth: "api-key", models: [] },
+                  elevenlabs: {
+                    baseUrl: modelBaseUrl,
+                    apiKey,
+                    auth: authMode,
+                    ...(authMode === "none" ? { api: "openai-completions" as const } : {}),
+                    models: [],
+                  },
+                },
+              },
+              tts: {
+                provider: "openai",
+                providers: {
+                  elevenlabs: {
+                    baseUrl: speechBaseUrl,
+                    ...(directKey ? { apiKey: directKey } : {}),
+                  },
+                  microsoft: { enabled: false },
                 },
               },
             };
@@ -274,16 +331,24 @@ it("uses saved keys for voice listing and fallback speech while preserving expli
                 "elevenlabs",
                 cfg,
               ),
-            ).resolves.toBe(false);
-            expectedKey = selectedKey;
+            ).resolves.toBe(Boolean(directKey));
+            expectedKey = selectedKey ?? "synthetic-bound-profile-key";
             const before = synthesisKeys.length;
-            const result = await runTtsConvert({
+            const conversion = runTtsConvert({
               text: "Use the account for this speech destination",
               transport: "local",
             });
-            expect(synthesisKeys.slice(before)).toEqual([selectedKey]);
-            expect(result).toMatchObject({ provider: "elevenlabs" });
-            expect(await fs.readFile(result.outputs[0]?.path ?? "")).toEqual(audio);
+            if (selectedKey === undefined) {
+              await expect(conversion).rejects.toThrow(
+                "elevenlabs: not configured; microsoft: not configured",
+              );
+              expect(synthesisKeys.slice(before)).toEqual([]);
+            } else {
+              const result = await conversion;
+              expect(synthesisKeys.slice(before)).toEqual([selectedKey]);
+              expect(result).toMatchObject({ provider: "elevenlabs" });
+              expect(await fs.readFile(result.outputs[0]?.path ?? "")).toEqual(audio);
+            }
             expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual(cfg);
           }
           const opaqueKey = randomUUID();

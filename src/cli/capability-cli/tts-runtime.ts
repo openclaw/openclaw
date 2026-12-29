@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveDefaultAgentDir } from "../../agents/agent-scope-config.js";
 import { loadAuthProfileStoreForRuntimeAsync } from "../../agents/auth-profiles/store-runtime.js";
+import { resolveExplicitProviderNoAuth } from "../../agents/model-auth-markers.js";
 import { assertProviderAuthReady } from "../../agents/model-auth-provider-admission.js";
 import {
   assertInlineProviderApiKeyUsable,
@@ -124,13 +125,20 @@ export async function runTtsConvert(params: {
       async ({ provider, cfg: requestConfig, providerConfig }) => {
         const providerParams = { provider, cfg: requestConfig };
         const modelConfig = resolveMergedModelProviderConfig(requestConfig, provider);
-        const speechBaseUrl = URL.parse(
-          normalizeOptionalString(providerConfig.baseUrl) ?? "",
-        )?.href.replace(/\/+$/u, "");
-        const modelBaseUrl = URL.parse(
-          normalizeOptionalString(modelConfig?.baseUrl) ?? "",
-        )?.href.replace(/\/+$/u, "");
-        if (speechBaseUrl && speechBaseUrl === modelBaseUrl && modelConfig?.apiKey !== undefined) {
+        const [speechBaseUrl, modelBaseUrl] = [providerConfig.baseUrl, modelConfig?.baseUrl].map(
+          (value) => {
+            const href = URL.parse(normalizeOptionalString(value) ?? "")?.href;
+            return href && !/[?#]/u.test(href) ? href.replace(/\/+$/u, "") : href;
+          },
+        );
+        const matchesModelDestination = Boolean(speechBaseUrl && speechBaseUrl === modelBaseUrl);
+        if (
+          matchesModelDestination &&
+          resolveExplicitProviderNoAuth({ provider, providerConfig: modelConfig })
+        ) {
+          return undefined;
+        }
+        if (matchesModelDestination && modelConfig?.apiKey !== undefined) {
           const agentDir = resolveDefaultAgentDir(requestConfig);
           const store = await loadAuthProfileStoreForRuntimeAsync(agentDir, {
             config: requestConfig,
