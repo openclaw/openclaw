@@ -204,14 +204,20 @@ class ToastOwner {
     }
     const homeLayer = this.homeLayer;
     if (inModal && homeLayer) {
-      const syncPlacement = () =>
+      const syncPlacement = () => {
+        this.host.toggleAttribute(
+          "data-mobile-nav",
+          Boolean(this.updateShell?.classList.contains("shell--mobile-nav")),
+        );
         this.host.style.setProperty(
           "--app-toast-shell-top",
           getComputedStyle(homeLayer).getPropertyValue("--app-toast-shell-top"),
         );
+      };
       syncPlacement();
       this.stopPlacementSync = listen(window, "resize", syncPlacement);
     } else {
+      this.host.removeAttribute("data-mobile-nav");
       this.host.style.removeProperty("--app-toast-shell-top");
     }
     this.host.popover = "manual";

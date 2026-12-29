@@ -306,7 +306,7 @@
 }
 
 .shell--mobile-nav[data-update-strip],
-openclaw-app:has(.shell--mobile-nav[data-update-strip]) openclaw-toast-host {
+openclaw-toast-host[data-mobile-nav]:has(.app-toast--update) {
   @media (width > 768px) and (height > 500px) {
     .app-toast-lanes {
       position: fixed;
