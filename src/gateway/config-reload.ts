@@ -696,6 +696,15 @@ export function startGatewayConfigReloader(
       throw deferred.error;
     }
     if (!independent) {
+      if (
+        !pluginLifecycle &&
+        drainedPluginInstances &&
+        !pendingInProcessConfig &&
+        source.observation.revision === initialEpoch
+      ) {
+        clearReloadTimer();
+        pending = false;
+      }
       clearDeferredPluginApplication();
     }
     const applyRuntime = isNoopGatewayReloadPlan(plan) ? opts.onNoopConfigCommit : opts.onHotReload;
