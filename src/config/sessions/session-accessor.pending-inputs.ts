@@ -562,23 +562,28 @@ async function stagePreparedPendingInput(
           sourceHash = legacyHash;
         }
       }
-      if (
+      // A resumed run is rebuilt from the queue, so it needs the accepted wording again.
+      const voiceSource =
         cancelledSourceTurn?.end_cause === "failed" &&
-        sourceHash !== cancelledSourceTurn.request_hash &&
+        sourceHash !== cancelledSourceTurn.request_hash
+          ? cancelledSourceTurn
+          : reattachMedia && existing;
+      if (
+        voiceSource &&
         options.voiceRedelivery &&
         options.sourceMedia.locations.length === 1 &&
         options.sourceMedia.locations[0]
       ) {
-        const accepted = parseSessionPendingInputMessage(cancelledSourceTurn.message_json);
+        const accepted = parseSessionPendingInputMessage(voiceSource.message_json);
         reclaimedVoiceTranscript = matchRedeliveredVoiceTranscript(
           message,
           options.voiceRedelivery.transcript,
           options.sourceMedia.identities,
           accepted.content,
-          cancelledSourceTurn.request_hash,
+          voiceSource.request_hash,
         );
         if (reclaimedVoiceTranscript !== undefined) {
-          sourceHash = cancelledSourceTurn.request_hash;
+          sourceHash = voiceSource.request_hash;
         }
       }
       if (fresh || sourceHash === existing?.request_hash) {
