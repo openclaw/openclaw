@@ -4,6 +4,7 @@ import {
 } from "@openclaw/normalization-core/cjk-chars";
 import type { AgentMessage } from "../../types.js";
 import { isRuntimeContextCarrier } from "../messages.js";
+import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../session/background-result-placement.js";
 import { projectSessionEntryMessage } from "../session/session.js";
 import {
   classifyToolPairingFacts,
@@ -162,6 +163,7 @@ export type CompactionCutEntryFact = {
   hasMessage: boolean;
   isCutPoint: boolean;
   isTurnStart: boolean;
+  isBackgroundResultPlacement: boolean;
   pairing?: ToolPairingMessageFact;
 };
 
@@ -175,12 +177,20 @@ export function collectCompactionCutEntryFact(
     hasMessage: message !== undefined,
     isCutPoint: message ? isCutPointMessage(message) : false,
     isTurnStart: message ? isTurnStartMessage(message) : false,
+    isBackgroundResultPlacement:
+      entry.type === "custom" && entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
     pairing: message ? collectToolPairingMessageFact(message) : undefined,
   };
 }
 
-function createToolPairCutResolver(messages: ToolPairingMessageFact[], entryIndexes: number[]) {
-  const ranges: Array<{ start: number; end: number }> = [];
+function createToolPairCutResolver(
+  messages: ToolPairingMessageFact[],
+  entryIndexes: number[],
+  boundary: number | undefined,
+) {
+  type Range = { start: number; end: number; complete: boolean };
+  const ranges: Range[] = [];
+  let boundaryGroup: Range | undefined;
   const entryIndexAt = (messageIndex: number): number => {
     const entryIndex = entryIndexes[messageIndex];
     if (entryIndex === undefined) {
@@ -190,24 +200,26 @@ function createToolPairCutResolver(messages: ToolPairingMessageFact[], entryInde
   };
   for (const frame of classifyToolPairingFacts(messages)) {
     const start = entryIndexAt(frame.startIndex);
-    let end = start;
-    for (const occurrence of frame.occurrences) {
-      if (occurrence.result) {
-        end = Math.max(end, entryIndexAt(occurrence.result.index));
+    let group = ranges.at(-1);
+    if (!group || start > group.end) {
+      group = { start, end: start, complete: true };
+      ranges.push(group);
+    }
+    for (const { result } of frame.occurrences) {
+      if (!result || result.synthetic) {
+        group.complete = false;
       }
-    }
-    if (end === start) {
-      continue;
-    }
-    const previous = ranges.at(-1);
-    if (previous && start <= previous.end) {
-      previous.end = Math.max(previous.end, end);
-    } else {
-      ranges.push({ start, end });
+      if (result) {
+        const index = entryIndexAt(result.index);
+        group.end = Math.max(group.end, index);
+        if (index === boundary) {
+          boundaryGroup = group;
+        }
+      }
     }
   }
 
-  return (index: number): number => {
+  const resolveCutPoint = (index: number): number => {
     let low = 0;
     let high = ranges.length;
     while (low < high) {
@@ -225,6 +237,20 @@ function createToolPairCutResolver(messages: ToolPairingMessageFact[], entryInde
     const range = ranges[low - 1];
     return range && index <= range.end ? range.start : index;
   };
+  return {
+    resolveCutPoint,
+    completeStart: boundaryGroup?.complete ? boundaryGroup.start : undefined,
+  };
+}
+
+function adjacentMetadata(entry: CompactionCutEntryFact | undefined) {
+  return (
+    entry &&
+    !entry.hasMessage &&
+    entry.type !== "message" &&
+    entry.type !== "compaction" &&
+    entry.type !== "reset"
+  );
 }
 
 export function findCutPoint(
@@ -280,6 +306,8 @@ export function findCutPointFromFacts(
 ): { firstKeptEntryIndex: number; turnStartIndex: number; isSplitTurn: boolean } {
   const retention = constraints?.budget;
   let cutIndex: number | undefined;
+  let firstMessage = endIndex;
+  let lastPlacement = -1;
   let lastAllowedCut = endIndex - 1;
   const toolMessages: ToolPairingMessageFact[] = [];
   const toolEntryIndexes: number[] = [];
@@ -291,6 +319,12 @@ export function findCutPointFromFacts(
       entry.id === constraints.requestBoundary.entryId
     ) {
       lastAllowedCut = i;
+    }
+    if (entry?.isBackgroundResultPlacement) {
+      lastPlacement = i;
+    }
+    if (firstMessage === endIndex && entry?.hasMessage) {
+      firstMessage = i;
     }
     if (entry?.isCutPoint) {
       cutIndex = i;
@@ -307,10 +341,8 @@ export function findCutPointFromFacts(
   if (cutIndex === undefined) {
     return { firstKeptEntryIndex: startIndex, turnStartIndex: -1, isSplitTurn: false };
   }
-  const resolveCutPoint = createToolPairCutResolver(toolMessages, toolEntryIndexes);
-  cutIndex = resolveCutPoint(cutIndex);
-  lastAllowedCut = resolveCutPoint(lastAllowedCut);
   let accumulatedTokens = 0;
+  let boundary: number | undefined;
 
   for (let i = endIndex - 1; i >= startIndex; i--) {
     const entry = entries[i];
@@ -318,14 +350,30 @@ export function findCutPointFromFacts(
       continue;
     }
     if (entry.isCutPoint) {
-      cutIndex = resolveCutPoint(i);
+      cutIndex = i;
     }
     accumulatedTokens += estimateEntryTokens(i);
     if (accumulatedTokens >= keepRecentTokens) {
+      boundary = retention && keepRecentTokens > 0 ? i : undefined;
       break;
     }
   }
-  cutIndex = Math.min(cutIndex, lastAllowedCut);
+  const { resolveCutPoint, completeStart } = createToolPairCutResolver(
+    toolMessages,
+    toolEntryIndexes,
+    boundary,
+  );
+  lastAllowedCut = resolveCutPoint(lastAllowedCut);
+  cutIndex = Math.min(resolveCutPoint(cutIndex), lastAllowedCut);
+  if (completeStart !== undefined && completeStart > firstMessage && completeStart < cutIndex) {
+    let start = completeStart;
+    while (start > startIndex && adjacentMetadata(entries[start - 1])) {
+      start--;
+    }
+    if (lastPlacement < start) {
+      cutIndex = completeStart;
+    }
+  }
   if (retention) {
     let retainedTokens = 0;
     let fittingCut = endIndex;
@@ -380,13 +428,7 @@ export function findCutPointFromFacts(
   const startsTurn = cutEntry.isTurnStart;
   while (cutIndex > startIndex) {
     const prevEntry = entries[cutIndex - 1];
-    if (!prevEntry) {
-      break;
-    }
-    if (prevEntry.type === "compaction" || prevEntry.type === "reset") {
-      break;
-    }
-    if (prevEntry.type === "message" || prevEntry.hasMessage) {
+    if (!prevEntry || !adjacentMetadata(prevEntry)) {
       break;
     }
     if (constraints?.storedHistory) {
