@@ -21,8 +21,10 @@ import { isUpdateDoctorLintPass } from "../commands/doctor/shared/update-phase.j
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
+import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
+import { samePluginToolSource } from "../plugins/tool-inspection-state.js";
 import type { HealthCheckContext, HealthFinding } from "./health-checks.js";
 
 export type DoctorToolSchemaFrame = {
@@ -41,10 +43,10 @@ export type DoctorToolSchemaOptions = {
   deferInspectionDisposal?: (dispose: () => Promise<void>) => void;
 };
 
-type HarnessInspections = Map<
-  string,
-  ReturnType<typeof import("../plugins/loader.js").acquirePluginRegistryForInspection>
->;
+type HarnessInspection = {
+  sources: (PluginManifestRecord | undefined)[];
+  acquisition: ReturnType<typeof import("../plugins/loader.js").acquirePluginRegistryForInspection>;
+};
 
 async function canHarnessServeModel(params: {
   cfg: OpenClawConfig;
@@ -52,9 +54,10 @@ async function canHarnessServeModel(params: {
   agentId: string;
   workspaceDir: string;
   modelRef: { provider: string; model: string };
-  inspections: HarnessInspections;
+  inspections: HarnessInspection[];
+  findings: HealthFinding[];
 }): Promise<boolean> {
-  const { cfg, env, agentId, workspaceDir, modelRef, inspections } = params;
+  const { cfg, env, agentId, workspaceDir, modelRef, inspections, findings } = params;
   const { provider, model: modelId } = modelRef;
   const { runtime } = resolveAgentHarnessPolicy({ config: cfg, agentId, provider, modelId });
   const metadataSnapshot = resolvePluginMetadataSnapshot({ config: cfg, env, workspaceDir });
@@ -77,20 +80,37 @@ async function canHarnessServeModel(params: {
     workspaceDir,
     metadataSnapshot,
   });
-  const scope = JSON.stringify([workspaceDir, onlyPluginIds]);
-  let acquisition = inspections.get(scope);
-  if (!acquisition) {
-    acquisition = acquirePluginRegistryForInspection({
+  const sources = onlyPluginIds.map((id) => metadataSnapshot.byPluginId.get(id));
+  let shared = inspections.find(
+    (entry) =>
+      entry.sources.length === sources.length &&
+      entry.sources.every((source, index) => samePluginToolSource(source, sources[index])),
+  );
+  const loaded = !shared;
+  if (!shared) {
+    const acquisition = acquirePluginRegistryForInspection({
       config: cfg,
       env,
       workspaceDir,
       onlyPluginIds,
     });
-    inspections.set(scope, acquisition);
+    shared = { sources, acquisition };
+    inspections.push(shared);
   }
-  const harness = (await acquisition).registry.agentHarnesses.find(
-    (entry) => entry.harness.id === provider,
-  )?.harness;
+  const { registry } = await shared.acquisition;
+  if (loaded) {
+    for (const plugin of registry.plugins) {
+      if (plugin.status === "error") {
+        findings.push(
+          harnessInspectionFinding(
+            `Plugin ${plugin.id} harness was not inspected because registration failed.`,
+            plugin.error ?? "plugin-registration-failed",
+          ),
+        );
+      }
+    }
+  }
+  const harness = registry.agentHarnesses.find((entry) => entry.harness.id === provider)?.harness;
   if (
     !harness ||
     (isDefaultAgentRuntimeId(runtime) &&
@@ -144,7 +164,7 @@ export async function prepareDoctorToolSchemaFrames(
     options.mode !== undefined && options.mode !== "lint" && !isUpdateDoctorLintPass(env);
   const frames: DoctorToolSchemaFrame[] = [];
   const findings: HealthFinding[] = [];
-  const inspections: HarnessInspections = new Map();
+  const inspections: HarnessInspection[] = [];
   for (const agentId of listAgentIds(cfg)) {
     const agent = resolveAgentConfig(cfg, agentId);
     if (agent?.runtime?.type === "acp") {
@@ -189,6 +209,7 @@ export async function prepareDoctorToolSchemaFrames(
                 workspaceDir,
                 modelRef,
                 inspections,
+                findings,
               });
             } catch (error) {
               findings.push(
@@ -266,8 +287,7 @@ export async function prepareDoctorToolSchemaFrames(
       findings.push(modelContextFinding(agentId, formatErrorMessage(error)));
     }
   }
-  for (const acquisition of inspections.values()) {
-    // A failed load was already reported for each agent that needed it.
+  for (const { acquisition } of inspections) {
     const inspection = await acquisition.catch(() => undefined);
     try {
       await inspection?.release();

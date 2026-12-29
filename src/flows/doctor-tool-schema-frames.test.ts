@@ -276,6 +276,7 @@ it.each([
     const release = vi.fn(async () => {});
     acquirePluginRegistryForInspection.mockReset().mockResolvedValue({
       registry: {
+        plugins: [],
         agentHarnesses: [
           {
             harness: {
@@ -339,6 +340,7 @@ it.each([
       }
       return {
         registry: {
+          plugins: [],
           agentHarnesses: [{ harness: { id: "foo", supports: () => ({ supported: true }) } }],
         },
         release,
@@ -369,6 +371,73 @@ it.each([
     }
   });
 });
+it.each([
+  { name: "shares one registration", broken: false },
+  { name: "reports the registration error", broken: true },
+])("$name for a real harness plugin across separate workspaces", async ({ broken }) => {
+  await withOpenClawTestState({ env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } }, async (state) => {
+    const actual =
+      await vi.importActual<typeof import("../plugins/loader.js")>("../plugins/loader.js");
+    acquirePluginRegistryForInspection
+      .mockReset()
+      .mockImplementation(actual.acquirePluginRegistryForInspection);
+    resolveModelAsync.mockResolvedValue({ error: "Unknown model: foo/bar" });
+    const event = `doctor-harness-registration:${state.root}`;
+    const body = broken
+      ? 'throw new Error("foo registration failed");'
+      : `api.registerAgentHarness({ id: "foo", label: "Foo",
+            supports: () => ({ supported: true }), runAttempt: async () => ({}) });`;
+    const path = await state.writeText(
+      "plugins/foo/index.cjs",
+      `module.exports = { id: "foo", register(api) {
+          process.emit(${JSON.stringify(event)});
+          ${body}
+        } };`,
+    );
+    await state.writeJson("plugins/foo/openclaw.plugin.json", {
+      id: "foo",
+      activation: { onAgentHarnesses: ["foo"], agentHarnessesUseProviderId: true },
+      configSchema: { type: "object", additionalProperties: false },
+    });
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: { model: "foo/bar" },
+        entries: {
+          one: { workspace: state.path("one") },
+          two: { workspace: state.path("two") },
+        },
+      },
+      plugins: { allow: ["foo"], load: { paths: [path] }, slots: { memory: "none" } },
+    };
+    let registrations = 0;
+    const count = () => {
+      registrations++;
+    };
+    process.on(event, count);
+    try {
+      const { findings } = await prepareDoctorToolSchemaFrames(cfg, {
+        mode: "fix",
+        env: state.env,
+      });
+      if (broken) {
+        expect(findings).toContainEqual(
+          expect.objectContaining({
+            requirement: expect.stringContaining("foo registration failed"),
+          }),
+        );
+      } else {
+        expect(findings.map((finding) => finding.errorCode)).toEqual([
+          "harness-model-deferred",
+          "harness-model-deferred",
+        ]);
+        expect(registrations).toBe(1);
+      }
+    } finally {
+      process.off(event, count);
+    }
+  });
+});
+
 it("records deferred model preparation and continues with a healthy agent", async () => {
   await withOpenClawTestState({}, async (state) => {
     resolveModelAsync.mockImplementation(async (...args: Parameters<ResolveModel>) => {
