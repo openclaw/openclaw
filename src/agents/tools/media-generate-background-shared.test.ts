@@ -695,8 +695,30 @@ describe("createMediaGenerationTaskLifecycle", () => {
     },
   );
 
-  it.each([
+  it.each<{
+    suffix: string;
+    filesSent: boolean;
+    refusals: Error[];
+    read?: () => undefined;
+    runs: number;
+  }>([
     { suffix: "before-start", filesSent: true, refusals: [new Error("access ended")], runs: 0 },
+    {
+      suffix: "unreadable-once",
+      filesSent: false,
+      refusals: [],
+      read: () => {
+        throw new Error("database is locked");
+      },
+      runs: 1,
+    },
+    {
+      suffix: "conversation-changed",
+      filesSent: true,
+      refusals: [],
+      read: () => undefined,
+      runs: 0,
+    },
     { suffix: "during-start", filesSent: true, refusals: [], runs: 1 },
     { suffix: "files-not-sent", filesSent: false, refusals: [], runs: 1 },
     { suffix: "unavailable-once", filesSent: false, refusals: [unavailable], runs: 1 },
@@ -708,7 +730,7 @@ describe("createMediaGenerationTaskLifecycle", () => {
     },
   ])(
     "settles a refused reply turn as delivered only after its files were sent: $suffix",
-    async ({ suffix, filesSent, refusals, runs }) => {
+    async ({ suffix, filesSent, refusals, read, runs }) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
         const run = vi.fn(async (): Promise<SubagentAnnounceDeliveryResult> => ({
@@ -718,8 +740,12 @@ describe("createMediaGenerationTaskLifecycle", () => {
         }));
         const pending = [...refusals];
         subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement.mockImplementationOnce(
-          async ({ runTurn }: Parameters<typeof deliverSubagentAnnouncement>[0]) =>
-            await runTurn?.(run, filesSent),
+          async ({ runTurn }: Parameters<typeof deliverSubagentAnnouncement>[0]) => {
+            if (read) {
+              sessionMocks.loadSessionEntry.mockImplementationOnce(read);
+            }
+            return await runTurn?.(run, filesSent);
+          },
         );
         const woken = createImageMediaLifecycle().wakeTaskCompletion({
           handle: imageHandle(suffix, {

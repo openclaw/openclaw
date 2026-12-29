@@ -271,7 +271,7 @@ it("starts no reply when the conversation is reset while access cannot be read",
     signal,
     async (gateway) => {
       const { generate } = await prepareImages(gateway, signal);
-      const image = await generate(gateway.sender, "Reset image");
+      const reset = await generate(gateway.sender, "Reset image");
       const requestsBefore = gateway.providerRequests.length;
       const read = operatorAdmission.captureGatewayOperatorContinuation;
       let refused = false;
@@ -284,13 +284,13 @@ it("starts no reply when the conversation is reset while access cannot be read",
           refused = true;
           await gateway.sender.request(
             "sessions.reset",
-            { key: image.target.sessionKey },
+            { key: reset.target.sessionKey },
             { signal },
           );
           throw new GatewayOperatorAccessUnavailableError();
         });
       try {
-        image.finish();
+        reset.finish();
         await expect.poll(() => getActiveMediaGenerationRunCount(), { timeout: 60_000 }).toBe(0);
         expect(refused).toBe(true);
         expect(gateway.providerRequests).toHaveLength(requestsBefore);
