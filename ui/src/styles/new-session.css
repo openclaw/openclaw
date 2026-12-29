@@ -1876,6 +1876,32 @@ span.new-session-page__select {
   max-width: 8.5em;
 }
 
+/* Constant widths: a label that does not fit is cut with an ellipsis, so nothing moves. */
+.new-session-page [data-fixed-slots] {
+  .chat-controls__model-picker > .chat-controls__model-trigger,
+  [data-chat-model-setup] {
+    width: 13rem;
+    max-width: 100%;
+  }
+
+  .chat-controls__effort-trigger {
+    width: 8.5rem;
+  }
+
+  .chat-controls__model-trigger .chat-controls__inline-select-label,
+  .chat-controls__effort-trigger .chat-controls__inline-select-label {
+    flex: 1;
+    max-width: none;
+    text-align: start;
+  }
+
+  .chat-controls__effort-trigger[aria-busy="true"] .chat-controls__inline-select-label {
+    height: 8px;
+    border-radius: var(--radius-full);
+    background: color-mix(in srgb, var(--text) 12%, transparent);
+  }
+}
+
 @container chat-composer (max-width: 560px) {
   .new-session-page .chat-controls__effort-picker--reserved {
     display: block;
@@ -1893,6 +1919,17 @@ span.new-session-page__select {
     display: flex;
     width: fit-content;
     margin-inline-start: auto;
+  }
+
+  .new-session-page [data-fixed-slots] {
+    .chat-controls__model-picker > .chat-controls__model-trigger,
+    [data-chat-model-setup] {
+      width: min(13rem, 100%);
+    }
+
+    .chat-controls__effort-trigger {
+      width: 7rem;
+    }
   }
 
   .new-session-page

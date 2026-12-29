@@ -98,6 +98,7 @@ export function NewSessionModelControlView(props: {
       {...controls()}
       showEffort={props.showEffort}
       initialDefaultsPending={Boolean(initialDefaultsPending())}
+      fixedSlots={props.showEffort !== false}
       renderModelCatalogStatus={(render) => (
         <ModelCatalogStatus read={metadata} identity={read()}>
           {render}

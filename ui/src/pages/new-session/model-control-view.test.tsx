@@ -309,7 +309,7 @@ it("keeps CLI targets and a typed search live while initial model metadata is pe
   }
 });
 
-it("releases the reserved effort slot only after empty model discovery finishes", async () => {
+it("keeps Effort on screen as busy during discovery and disabled after an empty result", async () => {
   const catalog = deferred<ModelCatalogResult>();
   const state = contextWith([]);
   state.request.mockImplementation(() => catalog.promise);
@@ -318,22 +318,23 @@ it("releases the reserved effort slot only after empty model discovery finishes"
   const options = { agent, agentId: "main", context: state.context, sending: false };
   control.load(state.context, "main", true, { agent });
   const view = mountSolid(() => <NewSessionModelControlView control={control} options={options} />);
-  const reserved = () => view.container.querySelector(".chat-controls__effort-picker--reserved");
+  const effort = () => view.container.querySelector(".chat-controls__effort-trigger");
+  const busy = () => effort()?.getAttribute("aria-busy");
   try {
-    await waitForSolid(() => expect(reserved()).not.toBeNull());
+    await waitForSolid(() => expect(busy()).toBe("true"));
     catalog.resolve({ models: [], pendingProviders: ["example"] });
     await waitForSolid(() =>
       expect(control.renderProps(options).modelCatalogState.pendingProviders).toEqual(["example"]),
     );
-    expect(reserved()).not.toBeNull();
+    expect(busy()).toBe("true");
     state.request.mockResolvedValue({ models: [] });
     state.emitCatalogChanged();
     await waitForSolid(() => {
       expect(view.container.querySelector("button[data-chat-model-setup]")?.textContent).toBe(
         "Set up a model",
       );
-      expect(reserved()).toBeNull();
-      expect(view.container.querySelector(".chat-controls__effort-picker")).toBeNull();
+      expect(busy()).toBe("false");
+      expect(effort()?.getAttribute("aria-disabled")).toBe("true");
     });
   } finally {
     view.unmount();
@@ -396,6 +397,8 @@ it("retains accepted rows and search through failed refresh, then retires them o
     renderControl(control, state.context, "other", otherAgent);
     flush();
     expect(current()).toBeNull();
+    input.value = "";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
     next.resolve({ models: [{ provider: "example", id: "next", name: "Next model" }] });
     await waitForSolid(() =>
       expect(container.querySelector('[data-chat-model-option="example/next"]')).not.toBeNull(),

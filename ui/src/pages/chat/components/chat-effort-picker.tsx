@@ -32,6 +32,8 @@ export type ChatEffortPickerParams = {
   onFastModeSelect: (value: ChatFastModeSelectValue, sessionKey: string) => Promise<unknown>;
   onThinkingSelect: (value: string, sessionKey: string) => Promise<unknown>;
   reserved?: boolean;
+  /** Keeps the trigger on screen with a loading or unavailable state instead of hiding it. */
+  fixedSlot?: { loading: boolean; unavailableReason: string };
 };
 
 export function formatEffortLabel(label: string): string {
@@ -105,7 +107,16 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       onlyStopSelected: selection.kind === "anchored" && selection.index === 0,
     };
   });
+  const loading = () => props.fixedSlot?.loading === true;
+  const inactive = () =>
+    props.fixedSlot !== undefined &&
+    (loading() ||
+      props.reserved === true ||
+      (!view().showReasoning && !props.fastMode.supported && props.accessProgram === undefined));
+  const inactiveReason = () =>
+    loading() ? t("common.loading") : (props.fixedSlot?.unavailableReason ?? "");
   const visible = () =>
+    props.fixedSlot !== undefined ||
     props.reserved ||
     view().showReasoning ||
     props.fastMode.supported ||
@@ -123,11 +134,11 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
             class={[
               "chat-controls__inline-select chat-controls__effort-picker",
               {
-                "chat-controls__effort-picker--reserved": props.reserved,
+                "chat-controls__effort-picker--reserved": props.reserved && !props.fixedSlot,
               },
             ]}
-            aria-hidden={props.reserved === true ? "true" : "false"}
-            inert={props.reserved === true}
+            aria-hidden={props.reserved === true && !props.fixedSlot ? "true" : "false"}
+            inert={props.reserved === true && !props.fixedSlot}
           >
             <summary
               ref={pickerOverlay.trigger}
@@ -141,12 +152,17 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
               data-chat-thinking-value={view().selectedThinkingValue}
               data-chat-thinking-disabled={props.thinkingDisabled ? "true" : "false"}
               data-chat-fast-mode={props.fastMode.active ? "true" : "false"}
-              aria-label={view().triggerAriaLabel}
-              aria-disabled={props.disabled ? "true" : "false"}
+              aria-busy={loading() ? "true" : "false"}
+              aria-label={
+                inactive()
+                  ? `${t("chat.selectors.thinkingLevel")}: ${inactiveReason()}`
+                  : view().triggerAriaLabel
+              }
+              aria-disabled={props.disabled || inactive() ? "true" : "false"}
               aria-description={props.disabledReason}
-              title={props.disabledReason ?? view().triggerTitle}
+              title={inactive() ? inactiveReason() : (props.disabledReason ?? view().triggerTitle)}
             >
-              {view().showReasoning ? (
+              {inactive() ? undefined : view().showReasoning ? (
                 <span
                   class={[
                     "chat-controls__effort-gauge",
@@ -214,7 +230,7 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
                   <Icon name="zap" />
                 </span>
               )}
-              {props.fastMode.active && (
+              {props.fastMode.active && !inactive() && (
                 <span
                   class={[
                     "chat-controls__effort-zap",
@@ -225,7 +241,13 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
                   <Icon name={view().ultrafast ? "zapDouble" : "zap"} />
                 </span>
               )}
-              <span class="chat-controls__inline-select-label">{view().triggerLabel}</span>
+              <span class="chat-controls__inline-select-label">
+                {loading()
+                  ? ""
+                  : inactive()
+                    ? t("chat.selectors.thinkingLevel")
+                    : view().triggerLabel}
+              </span>
               <span class="chat-controls__inline-select-chevron" aria-hidden="true">
                 <Icon name="chevronUp" />
               </span>
@@ -236,7 +258,7 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
               data-anchored-overlay
               popover="manual"
             >
-              <Show when={open()}>
+              <Show when={open() && !inactive()}>
                 <ChatLazyBoundary>
                   <ChatEffortPickerPanel
                     view={view()}

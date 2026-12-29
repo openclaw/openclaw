@@ -63,6 +63,8 @@ function resolveCatalogTriggerStatus(
 type ModelControlsViewProps = ChatModelControlsProps & {
   showEffort?: boolean;
   initialDefaultsPending?: boolean;
+  /** Keeps Model and Effort at a constant width with Effort always present. */
+  fixedSlots?: boolean;
 };
 
 function createChatModelControls(props: ModelControlsViewProps): Accessor<{
@@ -612,6 +614,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         selectedAgentRuntime,
         sessionModelPinned,
         sessionKey: props.sessionKey,
+        showFullLabelTitle: props.fixedSlots,
         triggerModelLabel:
           props.initialDefaultsPending &&
           !currentOverride &&
@@ -661,6 +664,19 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         onThinkingSelect: async (next, targetSessionKey) =>
           props.onThinkingSelect?.(next, targetSessionKey),
         reserved: !hasResolvableModel && !showPendingSessionEffort,
+        fixedSlot: props.fixedSlots
+          ? {
+              loading:
+                !retired &&
+                (!props.connected ||
+                  Boolean(props.initialDefaultsPending) ||
+                  (!hasResolvableModel &&
+                    (catalogState.status === "loading" ||
+                      catalogState.status === "idle" ||
+                      Boolean(catalogState.pendingProviders?.length)))),
+              unavailableReason: catalogTriggerStatus ?? t("chat.modelControls.effortUnavailable"),
+            }
+          : undefined,
       },
     };
   });
@@ -671,12 +687,13 @@ export function ChatModelControls(props: ModelControlsViewProps) {
   return (
     <div
       class="chat-controls__session chat-controls__model chat-controls__model-settings"
+      data-fixed-slots={props.fixedSlots || undefined}
       data-model-pending={
         !(controls().model.triggerStatusLabel ?? controls().model.triggerModelLabel) || undefined
       }
     >
       <ChatModelPicker {...controls().model} />
-      {props.showEffort !== false && controls().showEffort ? (
+      {props.showEffort !== false && (props.fixedSlots || controls().showEffort) ? (
         <ChatEffortPicker {...controls().effort} />
       ) : undefined}
     </div>

@@ -48,6 +48,7 @@ export type ChatModelPickerParams = {
   contextWindow?: ChatContextWindowControlParams;
   disabled: boolean;
   disabledReason?: string;
+  showFullLabelTitle?: boolean;
   modelCatalogState?: ModelCatalogState;
   renderModelCatalogStatus?: (render: () => SolidElement) => SolidElement;
   modelSelectionLocked: boolean;
@@ -207,6 +208,11 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
           aria-busy="false"
           aria-disabled={params.disabled ? "true" : "false"}
           aria-description={params.disabledReason}
+          title={
+            params.showFullLabelTitle
+              ? (params.disabledReason ?? brandedLabel() ?? triggerLabel())
+              : undefined
+          }
         >
           <Show when={showProviderIcon()}>
             <ProviderBrandIcon

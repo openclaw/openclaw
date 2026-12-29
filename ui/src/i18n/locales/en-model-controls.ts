@@ -37,6 +37,7 @@ const enModelControls = {
       selectionScopeGlobal: "Changes the default for all agents.",
       defaultWithModel: "Default ({model})",
       defaultWithLevel: "Default ({level})",
+      effortUnavailable: "This model has no effort levels to choose",
       contextWindowAria: "Context window: {state}",
       chatOnly: "No tools",
       refreshingSettings: "Refreshing session settings…",

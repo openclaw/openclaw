@@ -10,24 +10,33 @@ import {
 const suite = createNewSessionPageE2eSuite();
 
 suite.define(() => {
-  it.each([1440, 390])("fits the model chip to its label at %s pixels", async (width) => {
+  it.each([1440, 390])("keeps the model and Effort chips in place at %s pixels", async (width) => {
     await suite.withPage(
       { viewport: { width, height: 900 }, colorScheme: "light" },
       async ({ page }) => {
         const models = [
-          { id: "short", name: "GPT 5.5", provider: "openai" },
-          { id: "long", name: "A deliberately long model display name", provider: "openai" },
+          { id: "short", name: "GPT 5.5", provider: "example", reasoning: true },
+          {
+            id: "long",
+            name: "A deliberately long model display name",
+            provider: "example",
+            reasoning: false,
+          },
         ];
-        await installMockGateway(page, { agentModel: "openai/short", models });
+        await installMockGateway(page, { agentModel: "example/short", models });
         await page.goto(`${suite.server.baseUrl}new?agent=main`);
         const composer = page.locator(".new-session-page__composer");
         const trigger = composer.locator("[data-chat-model-select]");
         const label = trigger.locator(".chat-controls__inline-select-label");
         await expect.poll(() => label.textContent()).toBe(models[0]!.name);
         await composer.locator("textarea").fill("Help me plan the next release.");
+        const effort = composer.locator(".chat-controls__effort-trigger");
+        const boxes = async () => [await trigger.boundingBox(), await effort.boundingBox()];
+        await effort.waitFor();
+        const initialBoxes = await boxes();
         for (const id of ["short", "long", "short"]) {
           await trigger.click();
-          await page.locator(`[data-chat-model-option="openai/${id}"]`).click();
+          await page.locator(`[data-chat-model-option="example/${id}"]`).click();
           await expect
             .poll(() => label.textContent())
             .toBe(models.find((model) => model.id === id)!.name);
@@ -46,24 +55,18 @@ suite.define(() => {
               frame.elements[0]!.png,
             );
           }
-          const geometry = await trigger.evaluate((element) => {
-            const labelElement = element.querySelector(".chat-controls__inline-select-label")!;
-            const chevron = element.querySelector(".chat-controls__inline-select-chevron")!;
-            const range = document.createRange();
-            range.selectNodeContents(labelElement);
-            return {
-              gap:
-                chevron.getBoundingClientRect().left -
-                Math.min(
-                  range.getBoundingClientRect().right,
-                  labelElement.getBoundingClientRect().right,
-                ),
-              clipped: labelElement.scrollWidth > labelElement.clientWidth,
-              textOverflow: getComputedStyle(labelElement).textOverflow,
-            };
-          });
-          expect(geometry.gap).toBeGreaterThanOrEqual(0);
-          expect(geometry.gap).toBeLessThanOrEqual(8);
+          expect(await boxes()).toEqual(initialBoxes);
+          await expect
+            .poll(() => trigger.getAttribute("title"))
+            .toContain(models.find((model) => model.id === id)!.name);
+          if (id === "long") {
+            await expect.poll(() => effort.getAttribute("aria-disabled")).toBe("true");
+            expect(await effort.getAttribute("title")).not.toBe("");
+          }
+          const geometry = await label.evaluate((element) => ({
+            clipped: element.scrollWidth > element.clientWidth,
+            textOverflow: getComputedStyle(element).textOverflow,
+          }));
           expect(geometry.clipped).toBe(id === "long");
           expect(geometry.textOverflow).toBe("ellipsis");
         }
@@ -91,6 +94,7 @@ suite.define(() => {
           const trigger = empty
             ? composer.getByRole("button", { name: "Set up a model", exact: true })
             : composer.locator('[data-chat-model-select="true"]');
+          const settings = composer.locator(".chat-controls__model-settings");
           const microphone = composer.getByRole("button", { name: "Dictate", exact: true });
           const measurements = [];
           for (const state of empty ? ["setup"] : ["closed", "open", "closed-again"]) {
@@ -121,7 +125,7 @@ suite.define(() => {
                 frame.png,
               );
             }
-            const modelBox = await trigger.boundingBox();
+            const modelBox = await settings.boundingBox();
             const microphoneBox = await microphone.boundingBox();
             expect(modelBox).not.toBeNull();
             expect(microphoneBox).not.toBeNull();
