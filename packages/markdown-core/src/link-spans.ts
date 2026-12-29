@@ -9,7 +9,7 @@ type PositionedMarkdownNode = {
 };
 
 export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, number]> {
-  if (!markdown.includes("[") && !markdown.includes("<")) {
+  if (!markdown.includes("<") && (!markdown.includes("[") || !/\][(:]/u.test(markdown))) {
     return [];
   }
   const spans: Array<[number, number]> = [];

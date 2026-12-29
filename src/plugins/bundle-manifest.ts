@@ -177,6 +177,46 @@ export function readBundleCommandPaths(rootDir: string, format: "claude" | "curs
   return manifest.ok ? resolveBundleCommandPaths(manifest.raw.commands, rootDir, format) : [];
 }
 
+type BundleNamedCommand = {
+  name: string;
+  source: string;
+  description?: string;
+};
+
+function resolveBundleNamedCommands(value: unknown): BundleNamedCommand[] {
+  if (!isRecord(value)) {
+    return [];
+  }
+  return Object.entries(value).flatMap(([rawName, entry]) => {
+    const name = normalizeOptionalString(rawName);
+    if (!name || !isRecord(entry)) {
+      return [];
+    }
+    const source = normalizeOptionalString(entry.source);
+    if (!source) {
+      return [];
+    }
+    const description = normalizeOptionalString(entry.description);
+    return [{ name, source, ...(description ? { description } : {}) }];
+  });
+}
+
+export function readBundleNamedCommands(
+  rootDir: string,
+  format: "claude" | "cursor",
+): BundleNamedCommand[] {
+  if (format !== "claude") {
+    return [];
+  }
+  const manifest = loadBundleManifestFile({
+    rootDir,
+    manifestRelativePath: BUNDLE_MANIFEST_PATHS.claude,
+    rejectHardlinks: true,
+    allowMissing: true,
+  });
+  return manifest.ok ? resolveBundleNamedCommands(manifest.raw.commands) : [];
+}
+
 function resolveCursorComponents(
   raw: Record<string, unknown>,
   rootDir: string,
@@ -390,7 +430,9 @@ function resolveClaudeComponents(
   const hooks = resolveBundleComponentPaths(raw.hooks, rootDir, ["hooks/hooks.json"]);
   const capabilities = [
     ...(skills.length > 0 ? ["skills"] : []),
-    ...(commands.length > 0 ? ["commands"] : []),
+    ...(commands.length > 0 || resolveBundleNamedCommands(raw.commands).length > 0
+      ? ["commands"]
+      : []),
     ...(agents.length > 0 ? ["agents"] : []),
     ...(hasInlineCapabilityValue(raw.hooks) || hooks.length > 0 ? ["hooks"] : []),
     ...(hasInlineCapabilityValue(raw.mcpServers) ||

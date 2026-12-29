@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, raceWithTimeoutResult } from "../../../test/helpers/promise.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { createAcpDispatchDeliveryCoordinator } from "./dispatch-acp-delivery.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import type { ReplyDispatcher } from "./reply-dispatcher.types.js";
@@ -370,5 +371,30 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
     expect(coordinator.hasFailedVisibleTextDelivery()).toBe(false);
     expect(coordinator.applyRoutedCounts({ tool: 0, block: 0, final: 0 }).block).toBe(0);
     await expect(coordinator.resolveAccumulatedDeliveredTranscriptText()).resolves.toBe("");
+  });
+
+  it.each([
+    {
+      name: "keeps the authored separator between adjacent blocks",
+      start: 5,
+      expected: "One. Two.",
+    },
+    {
+      name: "keeps the newline join when text sits between blocks",
+      start: 12,
+      expected: "One.\nTwo.",
+    },
+  ])("$name", async ({ start, expected }) => {
+    const coordinator = await createCoordinator();
+
+    for (const range of [
+      { content: "One.", start: 0, separator: "" },
+      { content: "Two.", start, separator: " " },
+    ]) {
+      const payload = setReplyPayloadMetadata({ text: range.content }, { acpSourceRange: range });
+      await coordinator.deliver("block", payload, { skipTts: true });
+    }
+
+    expect(coordinator.getAccumulatedTranscriptText()).toBe(expected);
   });
 });

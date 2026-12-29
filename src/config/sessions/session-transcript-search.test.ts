@@ -249,6 +249,47 @@ describe("searchSessionTranscripts", () => {
     ]);
   });
 
+  it.each(["경비정산", "レポート", "café"])(
+    "finds %s in either Unicode form when the query is decomposed",
+    async (word) => {
+      const decomposed = word.normalize("NFD");
+      await appendUserMessage("composed", "agent:main:main", `Please review ${word}.pdf`);
+      await appendUserMessage("decomposed", "agent:main:other", `Saved ${decomposed}.pdf`);
+      const sessions = async (query: string) =>
+        (await searchSessionTranscriptsAsync({ agentId: "main", env: env(), query })).hits
+          .map((hit) => hit.sessionId)
+          .toSorted();
+      expect(await sessions(decomposed)).toEqual(["composed", "decomposed"]);
+      expect(await sessions(word)).toContain("composed");
+    },
+  );
+
+  it.each([
+    { name: "word", before: "", after: " 확인" },
+    { name: "interior", before: "내일", after: "합니다" },
+  ])(
+    "marks lines with either Unicode form of a decomposed $name query",
+    async ({ before, after }) => {
+      const composed = `${before}경비정산${after}`;
+      const scope = transcriptScope("lines", "agent:main:lines");
+      await appendTranscriptMessage(scope, {
+        message: {
+          role: "assistant",
+          content: [
+            { type: "text", text: composed.normalize("NFD") },
+            { type: "text", text: `${composed} ${composed}` },
+          ],
+        },
+      });
+      const { hits } = searchSessionTranscripts({
+        ...scope,
+        query: "경비정산".normalize("NFD"),
+        includeMatchLines: true,
+      });
+      expect(hits.map((hit) => hit.matchLines)).toEqual([[0, 1]]);
+    },
+  );
+
   it("keeps word matching and session filters when retrying CJK searches", async () => {
     await appendUserMessage("false-positive", "agent:main:main", "明天开会议 scattered");
     await appendUserMessage("match", "agent:main:other", "明天开会议 cat");
@@ -784,6 +825,38 @@ describe("searchSessionTranscripts", () => {
     });
   });
 
+  it("applies one recent window to both Unicode forms of a decomposed query", async () => {
+    const word = "경비정산";
+    await replaceTranscriptEvents(transcriptScope("archive", "agent:main:archive"), [
+      timedMessageEvent("composed", null, 1720000000000, {
+        role: "user",
+        content: [{ type: "text", text: `older ${word} report` }],
+      }),
+    ] as unknown as TranscriptEvent[]);
+    await replaceTranscriptEvents(
+      transcriptScope("recent", "agent:main:recent"),
+      Array.from({ length: SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
+        timedMessageEvent(`m${index}`, index === 0 ? null : `m${index - 1}`, 1720000000001, {
+          role: "user",
+          content: [{ type: "text", text: `newer ${word.normalize("NFD")} report ${index}` }],
+        }),
+      ) as unknown as TranscriptEvent[],
+    );
+    await waitForSearchReconcile("report");
+    const sessionKeys = ["agent:main:archive", "agent:main:recent"];
+
+    const result = search(word.normalize("NFD"), { limit: 25, sessionKeys, recentWindow: true });
+    expect(result.hits).toHaveLength(25);
+    expect(new Set(result.hits.map((hit) => hit.sessionKey))).toEqual(
+      new Set(["agent:main:recent"]),
+    );
+    expect(result.truncated).toBe(true);
+    expect(
+      search(word.normalize("NFD"), { sessionKeys: ["agent:main:archive"], recentWindow: true })
+        .hits,
+    ).toEqual([expect.objectContaining({ messageId: "composed" })]);
+  });
+
   it("ranks and scans only the newest window of visible transcript rows", async () => {
     const filler = "routine status update ".repeat(40);
     await replaceTranscriptEvents(transcriptScope("archive", "agent:main:archive"), [
@@ -813,9 +886,16 @@ describe("searchSessionTranscripts", () => {
       search("needl", { match: "prefix", sessionKeys: ["agent:main:archive"], recentWindow }).hits,
     ).toEqual([expect.objectContaining({ messageId: "best" })]);
 
-    const substring = search("开会", { sessionKeys, recentWindow });
+    const substring = search("开会", {
+      sessionKeys: [...sessionKeys, "agent:main:empty"],
+      recentWindow,
+    });
     expect(substring.hits).toEqual([]);
     expect(substring.truncated).toBe(true);
+    expect(substring.metadataSessionKeys?.toSorted()).toEqual([
+      "agent:main:archive",
+      "agent:main:recent",
+    ]);
     expect(search("开会", { sessionKeys: ["agent:main:archive"], recentWindow }).hits).toEqual([
       expect.objectContaining({ messageId: "best" }),
     ]);

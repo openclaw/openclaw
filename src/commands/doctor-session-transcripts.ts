@@ -252,10 +252,7 @@ export async function noteSessionTranscriptHealth(options?: {
     const worktreeWorkspaceReport = await repairLegacySessionWorktreeWorkspaces({
       ...rowRepairParams,
       apply:
-        params.shouldRepair &&
-        (!legacyMainSessionResult.armed ||
-          legacyMainSessionResult.complete ||
-          legacyMainSessionResult.onlyFormerStoresBlock === true),
+        params.shouldRepair && (!legacyMainSessionResult.armed || legacyMainSessionResult.complete),
     });
     if (
       !isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS) &&
@@ -363,6 +360,7 @@ export async function noteSessionTranscriptHealth(options?: {
         apply: false,
         cfg: params.cfg ?? {},
         env: params.env,
+        targets: previewTargets,
       });
       if (entryStateReport.found > 0) {
         return { entryStateReport };
@@ -523,7 +521,7 @@ export async function noteSessionTranscriptHealth(options?: {
       "Session titles",
     );
   }
-  noteRepair(reservedKeyReport[params.shouldRepair ? "repaired" : "found"], "Session SQLite", () =>
+  noteRepair(reservedKeyReport.found, "Session SQLite", () =>
     params.shouldRepair
       ? `- Renamed ${reservedKeyReport.repaired} durable session key(s) that collided with the reserved incognito namespace.`
       : `- Found ${reservedKeyReport.found} durable session key(s) that collide with the reserved incognito namespace. Run "openclaw doctor --fix" to rename them.`,

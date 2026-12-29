@@ -205,13 +205,16 @@ including any `--tag` or `--channel`. No reinstall is needed.
 
 ## Linux system service run by another account
 
-A common Linux layout has a root-owned global npm package and a systemd system
-unit whose `User=` is a service account, with state in that account's `HOME` or
-in the unit's `OPENCLAW_STATE_DIR`. Run the update as root:
+This covers a root-owned global npm package and a systemd system unit whose
+`User=` is a service account, with state in that account's `HOME` or in the
+unit's `OPENCLAW_STATE_DIR`. Run the update as root:
 
 ```bash
 sudo openclaw update --yes
 ```
+
+`--tag <version>` selects a version. If several units run this package, use
+`sudo env OPENCLAW_SYSTEMD_UNIT=<unit> openclaw update --yes`.
 
 Root replaces only the package and restarts the unit. The service then migrates its own
 state when it starts. Run plugin maintenance and Doctor as the service account with the
@@ -223,11 +226,10 @@ are refused.
   [`/startupz`](/gateway/health#http-checks). If it never starts, the CLI restores the
   previous package. That does not undo migrated state; if the previous version cannot
   start, restore your backup.
-- With `--no-restart`, only the package is replaced; restart and check the unit
-  yourself.
+- With `--no-restart`, only the package is replaced; restart the unit yourself.
 - Automatic core updates do not start when the service account cannot write the
-  package. Run `openclaw update status` as the service account to see the reason
-  and the root command.
+  package. Run `openclaw update status` as the service account to see the reason,
+  service and version.
 
 ```bash
 sudo systemctl status openclaw-gateway.service

@@ -5,6 +5,7 @@ import {
   deriveSessionTotalTokens,
   makeZeroUsageSnapshot,
   hasNonzeroUsage,
+  isBilledUsage,
   normalizeUsage,
   toOpenAiChatCompletionsUsage,
   type NormalizedUsage,
@@ -238,3 +239,11 @@ it.each(["cacheWrite1h", "cacheWrite5m"] as const)(
     }
   },
 );
+
+it.each([
+  ["no tokens and no charge", {}, false],
+  ["tokens without a charge", { input: 5 }, true],
+  ["a charge without tokens", { cost: { ...makeZeroUsageSnapshot().cost, total: 0.02 } }, true],
+])("counts a reply with %s as billed only when it is", (_name, usage, billed) => {
+  expect(isBilledUsage({ ...makeZeroUsageSnapshot(), ...usage })).toBe(billed);
+});

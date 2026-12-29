@@ -50,6 +50,7 @@ import {
   getSessionControllerOperation,
 } from "../../sessions/session-controller.js";
 import {
+  holdSessionControllerSourceWithdrawal,
   claimSessionControllerInput,
   releaseSessionControllerClaim,
 } from "../../sessions/session-controller.mailbox.js";
@@ -911,6 +912,36 @@ describe("runReplyAgent active steering", () => {
       runId: undefined,
       activeRunId: "plan-run",
     });
+  });
+
+  it("keeps a running plan follow-up while Stop removes the newer message", async () => {
+    await using plan = await startPlanFollowupTurn();
+    let hold: ReturnType<typeof holdSessionControllerSourceWithdrawal> | undefined;
+    vi.mocked(enqueueFollowupRun).mockImplementationOnce((...args) => {
+      hold = holdSessionControllerSourceWithdrawal(args[1].controllerInput!);
+      return enqueueQueuedFollowupRun(...args);
+    });
+    const { followupRun, run } = createMinimalRun({
+      opts: {
+        messageInjectionDisposition: "rejected",
+        messageInjectionRejection: { status: "rejected", reason: "tool_authority_mismatch" },
+      },
+      isActive: true,
+      shouldSteer: true,
+      resolvedQueueMode: "steer",
+      bindActiveAuthority: false,
+      activeBackendRunId: "plan-run",
+    });
+    await plan.start(prepareReplyToolAuthority(followupRun).requesterPrincipalKey);
+
+    await expect(run()).resolves.toBeUndefined();
+    const planResult = plan.planTurn.result;
+    hold!.commit(new Error("removed"));
+    hold!.release();
+
+    expect(vi.mocked(enqueueFollowupRun)).toHaveReturnedWith(true);
+    expect(planResult).toBeNull();
+    expect(state.activeBackendCancelMock).not.toHaveBeenCalled();
   });
 
   it("lets a Gateway-rejected steer supersede a running plan follow-up", async () => {

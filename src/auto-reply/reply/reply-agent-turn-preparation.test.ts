@@ -64,7 +64,7 @@ vi.mock("../../config/sessions/session-entry-read-runtime.js", () => ({
 
 // mock-isolation: Pending inputs are controlled independently of this admission.
 vi.mock("./queue/enqueue.js", () => ({
-  getFollowupQueueDepth: () => state.queueDepth(),
+  yieldToWaitingFollowup: () => state.queueDepth() > 0,
   enqueueFollowupRun: vi.fn(),
 }));
 

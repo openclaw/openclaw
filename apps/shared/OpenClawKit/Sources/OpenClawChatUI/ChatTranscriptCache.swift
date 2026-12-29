@@ -62,6 +62,7 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
     public static let maxCachedTranscripts = 50
     public static let maxCachedMessagesPerSession = 200
     public static let maxQueuedCommands = 50
+    static let maxConcurrentSends = 3
     public static let maxAttachmentBytesPerCommand = 40_000_000
     public static let maxQueuedAttachmentBytes = 50_000_000
     public static let outboxCommandMaxAge: TimeInterval = 48 * 60 * 60
@@ -523,7 +524,7 @@ extension OpenClawChatSQLiteTranscriptCache {
         else { return false }
         let gatewayID = self.gatewayID
         do {
-            return try await self.databases.stateQueue.write { db in
+            let accepted = try await self.databases.stateQueue.write { db in
                 let count = try Int.fetchOne(
                     db,
                     sql: "SELECT COUNT(*) FROM outbox_commands WHERE gateway_id = ?",
@@ -550,8 +551,9 @@ extension OpenClawChatSQLiteTranscriptCache {
                     INSERT INTO outbox_commands(
                         gateway_id, client_uuid, session_key, delivery_session_key,
                         routing_contract, agent_id, text, thinking, queue_mode, reply_to_id, expected_settings_json,
-                        created_at, status, attempt_version, branch_epoch, retry_count, last_error, attachment_bytes
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        new_chat_settings_json, created_at, status, attempt_version, branch_epoch, retry_count,
+                        last_error, attachment_bytes
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     arguments: [
                         gatewayID,
@@ -565,6 +567,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                         command.queueMode?.rawValue,
                         command.replyToId,
                         Self.encodeSessionSettingsExpectation(command.expectedSessionSettings),
+                        command.newChatSettings?.newChatSettingsJSON(),
                         command.createdAt,
                         command.status.rawValue,
                         command.attemptVersion,
@@ -580,6 +583,10 @@ extension OpenClawChatSQLiteTranscriptCache {
                     command.attachments, in: db, gatewayID: gatewayID, commandID: command.id)
                 return true
             }
+            if accepted, command.newChatSettings != nil {
+                self.outboxChangeHub.yield(.newChatQueued(gatewayID: gatewayID, id: command.id))
+            }
+            return accepted
         } catch {
             cacheLogger.error("outbox enqueue failed: \(error.localizedDescription, privacy: .public)")
             return false
@@ -658,6 +665,12 @@ extension OpenClawChatSQLiteTranscriptCache {
     }
 
     public func claimNextCommand() async -> OpenClawChatOutboxCommand? {
+        await self.claimNextCommand(in: nil)
+    }
+
+    public func claimNextCommand(
+        in scopes: Set<OpenClawChatOutboxScope>?) async -> OpenClawChatOutboxCommand?
+    {
         guard !self.isRetired else { return nil }
         let gatewayID = self.gatewayID
         do {
@@ -673,22 +686,38 @@ extension OpenClawChatSQLiteTranscriptCache {
                     WHERE gateway_id = ? AND status = 'sending'
                     """,
                     arguments: [gatewayID]) ?? 0
-                guard active == 0,
-                      let row = try Row.fetchOne(
-                          db,
-                          sql: """
-                          SELECT c.*, s.branch_epoch AS scope_branch_epoch, s.last_active_leaf_id
-                          FROM outbox_commands c
-                          LEFT JOIN outbox_branch_scopes s
-                            ON s.gateway_id = c.gateway_id AND s.session_key = c.session_key
-                              AND s.agent_id = c.agent_id
-                          WHERE c.gateway_id = ? AND c.status = 'queued'
-                            AND s.switch_pending_since IS NULL
-                            AND COALESCE(s.needs_reconciliation, 1) = 0
-                          ORDER BY created_at, enqueue_sequence LIMIT 1
-                          """,
-                          arguments: [gatewayID])
-                else { return (nil, expiredScopes) }
+                guard active < Self.maxConcurrentSends else { return (nil, expiredScopes) }
+                let heads = try Row.fetchCursor(
+                    db,
+                    sql: """
+                    SELECT c.*, s.branch_epoch AS scope_branch_epoch, s.last_active_leaf_id
+                    FROM outbox_commands c
+                    LEFT JOIN outbox_branch_scopes s
+                      ON s.gateway_id = c.gateway_id AND s.session_key = c.session_key
+                        AND s.agent_id = c.agent_id
+                    WHERE c.gateway_id = ? AND c.status = 'queued'
+                      AND s.switch_pending_since IS NULL
+                      AND COALESCE(s.needs_reconciliation, 1) = 0
+                      AND NOT EXISTS (
+                        SELECT 1 FROM outbox_commands earlier
+                        WHERE earlier.gateway_id = c.gateway_id
+                          AND (earlier.agent_id = c.agent_id OR '' IN (earlier.agent_id, c.agent_id))
+                          AND (earlier.delivery_session_key = c.delivery_session_key
+                            OR earlier.session_key = c.session_key)
+                          AND (earlier.status = 'sending'
+                            OR (c.new_chat_settings_json IS NULL
+                              AND earlier.new_chat_settings_json IS NOT NULL)
+                            OR ((earlier.created_at, earlier.enqueue_sequence)
+                                < (c.created_at, c.enqueue_sequence)
+                              AND (earlier.new_chat_settings_json IS NOT NULL
+                                OR (earlier.status = 'queued' AND c.new_chat_settings_json IS NULL)))))
+                    ORDER BY c.created_at, c.enqueue_sequence
+                    """,
+                    arguments: [gatewayID])
+                guard let row = try heads.first(where: { row in
+                    scopes?.contains(OpenClawChatOutboxScope(
+                        sessionKey: row["session_key"], agentID: row["agent_id"])) ?? true
+                })?.copy() else { return (nil, expiredScopes) }
                 let id: String = row["client_uuid"]
                 try db.execute(
                     sql: """
@@ -946,13 +975,30 @@ extension OpenClawChatSQLiteTranscriptCache {
 
     /// Removal succeeds only before a sender claims the row.
     nonisolated static func deleteRemovableCommand(_ db: Database, gatewayID: String, id: String) throws -> Bool {
-        try db.execute(
+        let removed = try Row.fetchOne(
+            db,
             sql: """
             DELETE FROM outbox_commands
             WHERE gateway_id = ? AND client_uuid = ? AND status IN ('queued', 'failed')
+            RETURNING session_key, agent_id, new_chat_settings_json
             """,
             arguments: [gatewayID, id])
-        return db.changesCount > 0
+        guard let removed else { return false }
+        if let settings: String = removed["new_chat_settings_json"] {
+            try db.execute(
+                sql: """
+                UPDATE outbox_commands SET new_chat_settings_json = COALESCE(new_chat_settings_json, ?)
+                WHERE gateway_id = ? AND client_uuid = (
+                    SELECT client_uuid FROM outbox_commands
+                    WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
+                    ORDER BY created_at, enqueue_sequence LIMIT 1)
+                """,
+                arguments: [
+                    settings, gatewayID, gatewayID,
+                    removed["session_key"] as String, removed["agent_id"] as String,
+                ])
+        }
+        return true
     }
 
     private nonisolated static func deleteConfirmedAttempt(
@@ -1424,6 +1470,8 @@ extension OpenClawChatSQLiteTranscriptCache {
             queueMode: queueMode,
             replyToId: row["reply_to_id"],
             expectedSessionSettings: Self.decodeSessionSettingsExpectation(expectedSettingsJSON),
+            newChatSettings: (row["new_chat_settings_json"] as String?)
+                .map(OpenClawChatSessionSettingsPatch.init(newChatSettingsJSON:)),
             createdAt: row["created_at"],
             status: status,
             attemptVersion: row["attempt_version"],

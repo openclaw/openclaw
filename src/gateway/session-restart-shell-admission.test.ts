@@ -55,7 +55,23 @@ function seedShellSession(runId: string) {
     (await applySessionEntryOperation(target, { kind: "shell-call", runId }, shellWriteOptions))
       ?.pendingShellCalls;
   const storedShellCalls = () => loadSessionEntryReadOnly(target)?.pendingShellCalls;
-  return { db, target, seed, attempt, admit, pendingShellCalls, storedShellCalls };
+  const saveResult = (
+    toolName: string,
+    toolCallId: string,
+    result: { content: unknown; details: unknown },
+  ) =>
+    appendTranscriptMessage(target, {
+      message: {
+        role: "toolResult",
+        toolName,
+        toolCallId,
+        content: result.content,
+        details: result.details,
+        idempotencyKey: shellCallResultKey(result, runId, toolCallId),
+        timestamp: Date.now(),
+      },
+    });
+  return { db, target, seed, attempt, admit, pendingShellCalls, storedShellCalls, saveResult };
 }
 
 it.skipIf(process.platform === "win32")(
@@ -146,7 +162,7 @@ it
   ] as const)("preserves the original receipt fence during %s", async (scenario) =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const runId = "racing-owner";
-    const { db, target, seed, admit, pendingShellCalls, storedShellCalls } =
+    const { db, target, seed, admit, pendingShellCalls, storedShellCalls, saveResult } =
       seedShellSession(runId);
     const sibling = await admit("sibling");
     const entered = createDeferred();
@@ -257,6 +273,12 @@ it
           waitForExecSession(session).then(() => "released"),
         ]),
       ).toBe("recording");
+      const finalizingLog = await createProcessTool({
+        agentId: "main",
+        sessionKey: target.sessionKey,
+      }).execute("log", { action: "log", sessionId });
+      expect(finalizingLog.details).toMatchObject({ status: "completed" });
+      expect(shellCallResultKey(finalizingLog, runId, "log")).toBeUndefined();
       const savePoll = async () => {
         const result = await createProcessTool({
           agentId: "main",
@@ -266,19 +288,8 @@ it
           sessionId,
         });
         expect(result.details).toMatchObject({ status: "completed", exitCode: 7 });
-        const observation = shellCallResultKey(result, runId, "poll");
-        expect(observation).toEqual(expect.any(String));
-        await appendTranscriptMessage(target, {
-          message: {
-            role: "toolResult",
-            toolName: "process",
-            toolCallId: "poll",
-            content: result.content,
-            details: result.details,
-            idempotencyKey: observation,
-            timestamp: Date.now(),
-          },
-        });
+        expect(shellCallResultKey(result, runId, "poll")).toEqual(expect.any(String));
+        await saveResult("process", "poll", result);
       };
       if (scenario === "poll-first" || scenario === "poll-reconciled") {
         await savePoll();
@@ -382,25 +393,10 @@ it.each([
 ])("launches and reconciles only the saved result for a $label call ID", async ({ callId }) =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const runId = "original";
-    const { db, target, seed, attempt, admit, pendingShellCalls } = seedShellSession(runId);
+    const { db, target, seed, attempt, admit, pendingShellCalls, saveResult } =
+      seedShellSession(runId);
     const options = { host: "gateway", ask: "off", admitShellCall: admit } as const;
     const shell = createLazyExecTool({ ...options, security: "full" });
-    const saveResult = (
-      toolName: string,
-      toolCallId: string,
-      result: { content: unknown; details: unknown },
-    ) =>
-      appendTranscriptMessage(target, {
-        message: {
-          role: "toolResult",
-          toolName,
-          toolCallId,
-          content: result.content,
-          details: result.details,
-          idempotencyKey: shellCallResultKey(result, runId, toolCallId),
-          timestamp: Date.now(),
-        },
-      });
     const file = state.statePath("shell-effect");
     const invoke = () => shell.execute(callId, { command: `printf ok > '${file}'; printf done` });
     const denied = createLazyExecTool({ ...options, security: "deny" });
@@ -539,4 +535,30 @@ it("keeps pending approvals uncertain and records a deferred outcome only for it
     });
     await pending.recordDeferredOutcome({ kind: "exited", exitCode: 0 });
     expect(observedOutcomes()).toHaveLength(68);
+  }));
+
+it("settles a finished background command whose result is read with log", async () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const runId = "log-reader";
+    const { admit, pendingShellCalls, saveResult } = seedShellSession(runId);
+    const shell = createLazyExecTool({
+      host: "gateway",
+      ask: "off",
+      security: "full",
+      admitShellCall: admit,
+    });
+    const running = await shell.execute("background", {
+      command: "printf logged",
+      background: true,
+    });
+    const sessionId = (running.details as { sessionId: string }).sessionId;
+    const processSession = getSession(sessionId);
+    if (processSession) {
+      await waitForExecSession(processSession);
+    }
+    const log = await createProcessTool().execute("log-call", { action: "log", sessionId });
+    expect(log.details).toMatchObject({ status: "completed", exitCode: 0 });
+    expect((await pendingShellCalls())?.calls).toHaveLength(1);
+    await saveResult("process", "log-call", log);
+    expect(await pendingShellCalls()).toBeUndefined();
   }));

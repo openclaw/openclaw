@@ -40,8 +40,9 @@ openclaw transcripts path <session> --dir
 | `--json`                      | Machine-readable output, for any subcommand.  |
 
 `<session>` is the selector printed by `list`, such as `2026-05-22/standup`. A raw
-session ID also works when only one capture matches. `show` and `path` exit with
-status `1` when the session or its summary does not exist.
+session ID also works when only one capture matches. If several match, `show` and
+`path` print recent dated selectors and exit with status `1`. Run `openclaw transcripts list`
+for all dates. Both commands also exit with status `1` if the session or its summary is missing.
 
 If names are too long for the file system, `openclaw doctor --fix` repairs their
 selectors.

@@ -521,14 +521,16 @@ export async function executeSessionsSend(
       // policy, so they use the sender session's stored mode, as worker spawns do.
       const senderMode =
         opts?.sessionPermissionPolicy?.mode ?? requesterSessionEntry?.permissionMode;
-      // A child's report to its completion owner keeps its own delivery and carries no ceiling.
+      // A child's report to its completion owner keeps its own delivery and carries no ceiling,
+      // unless it is sent as the owner.
       // Neither does another agent's request to the agent trusted at Gateway startup to act as
       // the owner. That agent's own sends still limit its workers, even ones on the same agent.
       const senderCeiling =
         (targetAgentId !== requesterAgentId &&
           getInProcessGatewayToolContext()?.isSessionOrchestrator?.(targetAgentId)) ||
         targetSessionEntry?.spawnedBy === requesterSession.canonicalKey ||
-        requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey ||
+        (requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey &&
+          !getInProcessGatewayToolContext()?.isSessionOrchestrator?.(requesterAgentId)) ||
         mode === "resume"
           ? undefined
           : resolveSenderPermissionCeiling(senderMode, targetSessionEntry?.permissionMode);
@@ -624,6 +626,7 @@ export async function executeSessionsSend(
           targetAcpMeta,
         );
         const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
+        const nativeChild = targetIsSubagent && !targetAcpMeta;
         // Notify stays passive (labeled context for the next turn); steer runs as its own turn.
         const deliveryMode = senderCeiling && mode === "steer" ? "followup" : mode;
         if (deliveryMode === "notify") {
@@ -649,11 +652,13 @@ export async function executeSessionsSend(
           agentId: targetAgentId,
           sessionKey: deliveryKey,
           idempotencyKey: runId,
-          nativeChild: targetIsSubagent && !targetAcpMeta,
+          nativeChild,
           inputProvenance,
           replyDestination: opts.replyDestination,
         });
-        if (requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey) {
+        const fromOwnChild =
+          requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey;
+        if (!workerMessageOwner && fromOwnChild) {
           return await recordSessionsSendForRequester({
             cfg,
             callGateway: communication.callGateway,
@@ -705,6 +710,9 @@ export async function executeSessionsSend(
           ...(senderCeiling ? { senderPermissionMode: senderMode } : {}),
           sendParams,
           workerMessageOwner,
+          workerMessageAuthority: communication.workerMessageAuthority,
+          mayCutStep: fromOwnChild || sameSession,
+          targetSessionEntry,
           sourceOrigin: sameSession ? requesterOrigin : undefined,
           currentConversationOrigin: opts.currentConversationOrigin,
           sessionKey: deliveryKey,
@@ -799,7 +807,7 @@ export async function executeSessionsSend(
             message,
             ownChild,
             persistentChildAccess,
-            nativeChild: !targetAcpMeta,
+            nativeChild,
             requesterSessionKey: requesterSession.canonicalKey,
             requesterAgentId,
             requesterTurnRunId: opts?.requesterTurnRunId,

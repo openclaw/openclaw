@@ -75,7 +75,7 @@ function createRetiredWidgetPreview(row: ReturnType<typeof listLegacyWidgets>[nu
 
 function inspectLegacyWidgetTargets(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
   const warnings: string[] = [];
-  const targets = listExistingAgentDatabaseTargets(cfg, env, { includeFormerOwners: true });
+  const targets = listExistingAgentDatabaseTargets(cfg, env);
   const pending = targets.filter((target) => {
     try {
       const inspected = withOpenClawAgentDatabaseReadOnly(

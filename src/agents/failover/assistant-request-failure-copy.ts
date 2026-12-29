@@ -400,6 +400,35 @@ function readTimeoutWatchdogDetail(raw: string): string | undefined {
     : undefined;
 }
 
+/**
+ * Public pages a provider sends people to. A query string can identify the account, so it goes.
+ * The address must end there: a longer path is some other page and stays redacted.
+ */
+const PUBLIC_SETTINGS_ADDRESS =
+  /( claude\.ai\/settings\/usage |https:\/\/openrouter\.ai\/settings\/(?:credits|privacy)(?=[?\s"'\\]|[.,;:)]+(?:\s|$)|$))(?:\?[^\s"'\\]*)?/u;
+
+function addressSuffix(raw: string): string {
+  const address = PUBLIC_SETTINGS_ADDRESS.exec(raw)?.[1]?.trim();
+  return address ? ` at ${address}` : "";
+}
+
+/** OpenRouter answers 404 when account privacy settings exclude every endpoint for a model. */
+export function formatDataPolicyErrorCopy(raw: string): string | undefined {
+  if (!/\bno endpoints\b[^]*\bdata policy\b/i.test(raw)) {
+    return undefined;
+  }
+  return `Your privacy settings with this provider block this model. Change them${addressSuffix(raw) || " in your provider account"} and try again, or choose another model.`;
+}
+
+/** OpenRouter names its free daily quota by an internal key. */
+function formatFreeDailyLimitCopy(raw: string): string | undefined {
+  if (!/\bfree-models-per-day\b/i.test(raw)) {
+    return undefined;
+  }
+  const credits = /\bcredits\b/i.test(raw) ? `, add credits${addressSuffix(raw)}` : "";
+  return `You have used today's free requests. Try again after the daily limit resets${credits}, or connect another provider.`;
+}
+
 export function appendProviderErrorDetail(
   copy: string,
   raw: unknown,
@@ -422,6 +451,9 @@ export function appendProviderErrorDetail(
   ) {
     return copy;
   }
+  if (code === "openclaw.provider_headers_timeout") {
+    return copy.includes(raw) ? copy : `${copy}${ERROR_DETAILS_SEPARATOR}${raw}`;
+  }
   const genericTimeout =
     reason === "timeout" && /^(?:request|llm request)?\s*timed? out[.!]?$/iu.test(raw.trim());
   const watchdogDetail = reason === "timeout" ? readTimeoutWatchdogDetail(raw) : undefined;
@@ -434,10 +466,10 @@ export function appendProviderErrorDetail(
         : shared
           ? parseApiErrorInfo(raw)?.message
           : readProviderErrorMessage(raw, "detail");
-  return appendSanitizedErrorDetail(copy, message, shared);
+  const plain =
+    message && (formatDataPolicyErrorCopy(message) ?? formatFreeDailyLimitCopy(message));
+  return appendSanitizedErrorDetail(copy, plain || message, shared);
 }
-
-const CLAUDE_USAGE_ADDRESS = " claude.ai/settings/usage ";
 
 function appendSanitizedErrorDetail(
   copy: string,
@@ -450,9 +482,9 @@ function appendSanitizedErrorDetail(
       : shared
         ? sanitizeSharedErrorMessage(message)
         : sanitizeProviderErrorMessage(message)
-            .split(CLAUDE_USAGE_ADDRESS)
-            .map(stripIdentifiers)
-            .join(CLAUDE_USAGE_ADDRESS);
+            .split(PUBLIC_SETTINGS_ADDRESS)
+            .map((part, index) => (index % 2 ? part : stripIdentifiers(part)))
+            .join("");
   return !detail ||
     copy.includes(ERROR_DETAILS_SEPARATOR) ||
     copy.includes(detail) ||

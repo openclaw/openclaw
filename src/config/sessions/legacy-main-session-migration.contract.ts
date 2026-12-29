@@ -19,7 +19,6 @@ type LegacyMainSessionMigrationOutcomeKind =
   | "store-unreadable";
 
 export type LegacyMainSessionMigrationOutcome = {
-  formerStore?: true;
   kind: LegacyMainSessionMigrationOutcomeKind;
   canonicalKey?: string;
   detail?: string;
@@ -33,7 +32,6 @@ export type LegacyMainSessionMigrationResult = {
   armed: boolean;
   changes: string[];
   complete: boolean;
-  onlyFormerStoresBlock?: true;
   ledgerComplete: boolean;
   legacyAgentId: string;
   mainKey: string;

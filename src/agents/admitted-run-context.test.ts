@@ -231,7 +231,6 @@ it.each(["during admission", "at final validation"])(
       runtimeKind: "embedded",
       preparedRunAdmission: prepared,
     });
-    await expect(admission).rejects.toBeInstanceOf(run.InactiveAdmittedRunError);
     await expect(admission).rejects.toMatchObject({
       message: duringAdmission
         ? "prepared execution authority closed during admission"
@@ -257,17 +256,13 @@ it("retains the first source failure after revocation without reviving authority
     cause: failure,
   });
   expect(assertActive).toThrow(revoked);
-  expect(assertActive).toThrow(run.InactiveAdmittedRunError);
   source.mockReset();
   expect(run.getAdmittedRunDelegatedAuthority(admitted)).toBeUndefined();
   expect(assertActive).toThrow(expect.objectContaining({ cause: failure }));
   expect(prepared.assertSourceCurrent).toThrow(revoked);
-  expect(prepared.assertSourceCurrent).toThrow(run.InactiveAdmittedRunError);
-  expect(prepared.assertCurrent).toThrow(run.InactiveAdmittedRunError);
-  expect(prepared.assertCurrent).toThrow(expect.objectContaining({ cause: failure }));
+  expect(prepared.assertCurrent).toThrow(revoked);
   const enter = vi.fn(async () => "entered");
   const retired = run.runWithPreparedRunSourceScope({ admittedRunContext: admitted }, enter);
-  await expect(retired).rejects.toBeInstanceOf(run.InactiveAdmittedRunError);
   await expect(retired).rejects.toMatchObject({ cause: failure });
   expect(enter).not.toHaveBeenCalled();
 });
@@ -329,9 +324,6 @@ it.each([false, true])("fences native recovery (refusedRebind=%s)", async (refus
   prepared.close();
   expect(sourceHolds).toBe(1);
   expect(() => run.readAdmittedRunOperatorAuthority(admitted)).toThrow("no longer active");
-  expect(() => run.readAdmittedRunOperatorAuthority(admitted)).toThrow(
-    run.InactiveAdmittedRunError,
-  );
   expect(() => run.readPreparedRunOperatorAuthority(prepared)).toThrow("no longer active");
   expect(prepared.assertSourceCurrent).not.toThrow();
   expect(assertRecoveryActive).not.toThrow();

@@ -152,12 +152,24 @@ describe("selectCliResumeEntries", () => {
     expect(select(direct)).toEqual([]);
   });
 
-  it("does not count a scheduled result as the reply to a stopped input", () => {
+  it.each([
+    {
+      name: "result",
+      fields: {
+        model: "automation-result",
+        openclawAutomation: { kind: "cron", jobId: "report", runId: "report:1" },
+      },
+    },
+    {
+      name: "script notice",
+      fields: {
+        idempotencyKey: "cron-script-notice:report",
+        openclawDeliveryMirror: { kind: "plugin-notice", pluginId: "cron", type: "system-notice" },
+      },
+    },
+  ])("does not count a scheduled $name as the reply to a stopped input", ({ fields }) => {
     const result = turn("cron-result", "assistant").entry;
-    Object.assign(result.message, {
-      model: "automation-result",
-      openclawAutomation: { kind: "cron", jobId: "report", runId: "report:1" },
-    });
+    Object.assign(result.message, fields);
     const entries = [input("screenshot"), result, input("spawn")];
     expect(select(entries, "spawn", { entryId: "child-opening" })).toEqual(["screenshot", "spawn"]);
   });
