@@ -983,6 +983,12 @@ scripts/pr dependency-cache-retire --dry-run --key <key> > retirement.json
 scripts/pr dependency-cache-retire retirement.json --plan-sha256 <SHA256> --confirmed-no-running-tools
 ```
 
+Run both modes from a current official-main wrapper. A mismatched linked launcher
+refuses before canonical substitution or extraction, including with developer
+opt-in. This command does not fall back to an older wrapper. Matching linked code
+still passes independent Git verification before ledger access, without packages
+or a PR workflow binding.
+
 The dry run seals the physical cache, ledger, exact installation and last-use
 sequence without changing ledger rows or installation files. Compute SHA-256
 over the exact reviewed JSON bytes. Only confirm after checking that no detached
@@ -998,9 +1004,9 @@ fields, independently of the reviewed JSON's whitespace and property order. If
 detach is interrupted before the SQLite deletion commits, an ordinary hold or
 collection restores only the identical settled installation with no holds or
 transitions. Collection preserves that restored key for the rest of that sweep
-without changing the four-newest ranking. A successful direct or combined hold
-advances its last-use sequence and invalidates the old retirement plan. Dry run
-does not restore directories.
+without changing the four-newest ranking. Restoration alone preserves the exact
+plan preimage. A successful direct or combined hold advances its last-use sequence
+and invalidates the old retirement plan. Dry run does not restore directories.
 
 Once the installation-row deletion commits, ordinary collection neither restores
 nor drains the operator stage. Keep the plan and seal. The same sealed plan can
@@ -1022,6 +1028,15 @@ alone is not treated as verified exit. The checks run before detach and again
 before removal. Each capture has a 15-second deadline and a 16 MiB stdout limit.
 Any stderr diagnostic refuses immediately. Refusals report a fixed census phase
 and category without subprocess output or process identifiers.
+
+On Linux, selected retirement checks every thread's cwd, descriptors and mappings
+through `/proc/<pid>/task/<tid>`. Process and thread birth identities, real and
+effective UIDs, and complete task membership must match before and after the
+observation. Root-owned procfs entries do not hide nondumpable same-user processes.
+Missing, denied, malformed or changed observations refuse with a fixed phase and
+category. One census shares a 45-second deadline, 16 MiB read budget, 32,768-task
+limit and 131,072 metadata-operation limit. Only a single-thread zombie group is
+considered exited. Ordinary collection retains its existing census behavior.
 
 This is a bounded private-user snapshot, not a host-wide or atomic process fence.
 It does not establish the absence of references held by other UIDs or privileged

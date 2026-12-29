@@ -1,10 +1,13 @@
 """PR cache kernel-lease and retirement safety contracts (stdlib only)."""
 
 import ctypes
+from contextlib import ExitStack, contextmanager
 import errno
 import importlib.util
 import io
 import os
+import select
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -220,6 +223,253 @@ endpoint.close()
                     child.wait(timeout=5)
                 child.stdout.close()
                 child.stderr.close()
+
+
+class LinuxTaskCensusTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="pr-task-census-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.proc = self.root / "proc"
+        self.proc.mkdir()
+        (self.proc / "stat").write_text("btime 1000\n")
+        self.target = self.root / "target"
+        self.target.mkdir(mode=0o700)
+        self.pid = os.getpid()
+        self.tid = self.pid + 1
+        self.process = self.proc / str(self.pid)
+        self.process.mkdir()
+        self.tasks = self.process / "task"
+        self.tasks.mkdir()
+        for path, tid in ((self.process, self.pid), (self.tasks / str(self.pid), self.pid),
+                          (self.tasks / str(self.tid), self.tid)):
+            path.mkdir(exist_ok=True)
+            self.write_identity(path, tid)
+            (path / "cwd").symlink_to("/elsewhere")
+            (path / "fd").mkdir()
+            (path / "fd/0").symlink_to("pipe:[42]")
+            (path / "maps").write_text("1000-2000 r--p 00000000 00:01 1 /elsewhere/file\n")
+
+    def write_identity(self, path, tid, *, count=2, birth=100, state="S", uid=None):
+        fields = [state] + ["0"] * 49
+        fields[17], fields[19] = str(count), str(birth)
+        (path / "stat").write_text(f"{tid} (fixture) " + " ".join(fields) + "\n")
+        uid = os.getuid() if uid is None else uid
+        (path / "status").write_text(f"Pid:\t{tid}\nTgid:\t{self.pid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+
+    def scan(self, strict=True, hook=None, directory_uid=None, descriptor_guard=False):
+        native = {name: getattr(os, name) for name in ("stat", "scandir", "listdir", "readlink")}
+        actual_open = open
+        active_descriptors = set()
+        def mapped(path):
+            text = os.fspath(path)
+            return str(self.proc) + text[5:] if text == "/proc" or text.startswith("/proc/") else path
+        def call(name, path, *args, **kwargs):
+            if hook:
+                hook(name, path)
+            if descriptor_guard and name == "readlink" and "/fd/" in str(path) and str(Path(path).parent) not in active_descriptors:
+                raise FileNotFoundError(errno.ENOENT, "closed census descriptor")
+            value = native[name](mapped(path), *args, **kwargs)
+            if descriptor_guard and name == "scandir" and str(path).endswith("/fd"):
+                @contextmanager
+                def opened():
+                    with value as stream:
+                        active_descriptors.add(str(path))
+                        try:
+                            yield stream
+                        finally:
+                            active_descriptors.remove(str(path))
+                return opened()
+            if name == "stat" and directory_uid is not None:
+                fields = list(value)
+                fields[4] = directory_uid
+                return os.stat_result(fields)
+            return value
+        def source(path, *args, **kwargs):
+            if hook:
+                hook("open", path)
+            return actual_open(mapped(path), *args, **kwargs)
+        with ExitStack() as stack:
+            for name in native:
+                stack.enter_context(mock.patch.object(OWNER.os, name,
+                    side_effect=lambda path, *a, _name=name, **kw: call(_name, path, *a, **kw)))
+            stack.enter_context(mock.patch("builtins.open", side_effect=source))
+            stack.enter_context(mock.patch.object(OWNER.os, "sysconf", return_value=100))
+            return OWNER.linux_scan({str(self.target)}, strict=strict)
+
+    def test_nonleader_cwd_fd_and_maps_are_required_beyond_leader_negative_control(self):
+        thread = self.tasks / str(self.tid)
+        for kind in ("cwd", "fd", "maps"):
+            with self.subTest(kind=kind):
+                path = thread / ("fd/3" if kind == "fd" else kind)
+                if kind == "maps":
+                    original = path.read_text()
+                    path.write_text(f"1000-2000 r--p 00000000 00:01 1 {self.target}/mapped\n")
+                else:
+                    original = os.readlink(path) if path.is_symlink() else None
+                    if original is not None:
+                        path.unlink()
+                    path.symlink_to(self.target if kind == "cwd" else self.target / "held")
+                try:
+                    self.assertNotIn(str(self.target), self.scan(strict=False)[1])
+                    scan = self.scan()
+                    self.assertIn(str(self.target), scan[1])
+                    candidate = {"id": "fixture", "path": str(self.target), "identity": identity(self.target),
+                                 "targets": [str(self.target)], "settledInstallation": True, "checkOnly": True}
+                    self.assertEqual(OWNER.retire(candidate, scan, time.time())["reason"], "process-references")
+                finally:
+                    if kind == "maps":
+                        path.write_text(original)
+                    else:
+                        path.unlink()
+                        if original is not None:
+                            path.symlink_to(original)
+
+    def test_descriptor_iterator_remains_open_until_its_own_reference_is_observed(self):
+        self.assertEqual(self.scan(descriptor_guard=True)[1], set())
+
+    def test_missing_denied_and_malformed_thread_observations_refuse(self):
+        needle = f"/task/{self.tid}/cwd"
+        for error, category in ((PermissionError(errno.EACCES, "private"), "denied"),
+                                (FileNotFoundError(errno.ENOENT, "private"), "missing")):
+            def hook(operation, path):
+                if operation == "readlink" and str(path).endswith(needle):
+                    raise error
+            with self.subTest(category=category), self.assertRaisesRegex(OWNER.CensusFailure, "files/" + category):
+                self.scan(hook=hook)
+        for leaf, value in (("maps", "malformed\n"), ("stat", "short\n"),
+                            ("status", "Uid: denied\n")):
+            path = self.tasks / str(self.tid) / leaf
+            original = path.read_text()
+            try:
+                path.write_text(value)
+                with self.subTest(leaf=leaf), self.assertRaisesRegex(OWNER.CensusFailure, "malformed"):
+                    self.scan()
+            finally:
+                path.write_text(original)
+
+    def test_status_uid_prevents_nondumpable_process_from_being_ignored(self):
+        def denied(operation, path):
+            if operation == "readlink" and str(path).endswith("/cwd"):
+                raise PermissionError(errno.EACCES, "private")
+        with self.assertRaisesRegex(OWNER.CensusFailure, "files/denied"):
+            self.scan(hook=denied, directory_uid=os.getuid() + 1)
+        path = self.tasks / str(self.tid)
+        self.write_identity(path, self.tid, uid=os.getuid() + 1)
+        with self.assertRaisesRegex(OWNER.CensusFailure, "before/identity-mismatch"):
+            self.scan()
+
+    def test_changed_task_membership_and_incarnation_refuse(self):
+        for change in ("membership", "birth"):
+            changed = False
+            extra = self.tasks / str(self.tid + 1)
+            def hook(operation, path):
+                nonlocal changed
+                if operation == "open" and str(path).endswith("/maps") and not changed:
+                    changed = True
+                    if change == "membership":
+                        extra.mkdir()
+                    else:
+                        self.write_identity(self.tasks / str(self.tid), self.tid, birth=101)
+            try:
+                with self.subTest(change=change), self.assertRaisesRegex(OWNER.CensusFailure, "after/(membership|incarnation)-changed"):
+                    self.scan(hook=hook)
+            finally:
+                if extra.exists():
+                    extra.rmdir()
+                self.write_identity(self.tasks / str(self.tid), self.tid)
+
+    def test_strict_census_skips_only_the_single_exited_zombie_group(self):
+        self.write_identity(self.process, self.pid, state="Z")
+        self.write_identity(self.tasks / str(self.pid), self.pid, state="Z")
+        with self.assertRaisesRegex(OWNER.CensusFailure, "before/identity-nonlive"):
+            self.scan()
+        shutil.rmtree(self.tasks / str(self.tid))
+        self.write_identity(self.process, self.pid, state="Z", count=1)
+        self.write_identity(self.tasks / str(self.pid), self.pid, state="Z", count=1)
+        def no_files(operation, path):
+            if operation == "readlink":
+                self.fail("an exited single-thread zombie has no file references")
+        self.assertEqual(self.scan(hook=no_files), ({self.pid: None}, set()))
+
+    def test_strict_census_has_shared_time_byte_entry_and_task_limits(self):
+        for name, value in (("CENSUS_SCAN_SECONDS", 0), ("CENSUS_OUTPUT_BYTES", 8),
+                            ("CENSUS_ENTRY_LIMIT", 1), ("CENSUS_TASK_LIMIT", 1)):
+            with self.subTest(limit=name), mock.patch.object(OWNER, name, value), \
+                    self.assertRaisesRegex(OWNER.CensusFailure, "before/budget"):
+                self.scan()
+
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux unshared thread fixture")
+    def test_native_private_thread_cwd_and_fd_are_selected_references(self):
+        (self.target / "held").write_bytes(b"fixture")
+        code = """import ctypes, os, sys, threading
+ready = threading.Event()
+finish = threading.Event()
+result = []
+def worker():
+    lib = ctypes.CDLL(None, use_errno=True)
+    lib.unshare.argtypes = [ctypes.c_int]
+    lib.unshare.restype = ctypes.c_int
+    if lib.unshare(0x200 if sys.argv[2] == 'cwd' else 0x400) != 0:
+        result.append('unsupported')
+        ready.set()
+        return
+    held = None
+    try:
+        if sys.argv[2] == 'cwd': os.chdir(sys.argv[1])
+        else: held = os.open(os.path.join(sys.argv[1], 'held'), os.O_RDONLY)
+        result.append('ready')
+        ready.set()
+        finish.wait(10)
+    finally:
+        if held is not None: os.close(held)
+thread = threading.Thread(target=worker)
+thread.start()
+assert ready.wait(5)
+print(result[0], flush=True)
+sys.stdin.buffer.read(1)
+finish.set()
+thread.join(5)
+assert not thread.is_alive()
+"""
+        native_scandir = os.scandir
+        for kind in ("cwd", "fd"):
+            with self.subTest(kind=kind):
+                child = subprocess.Popen([sys.executable, "-IB", "-c", code, str(self.target), kind],
+                                         cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE, text=True)
+                try:
+                    self.assertTrue(select.select([child.stdout], [], [], 6)[0])
+                    ready = child.stdout.readline().strip()
+                    if ready == "unsupported":
+                        self.skipTest("unshare unavailable; private-thread native proof not established")
+                    self.assertEqual(ready, "ready")
+                    process = f"/proc/{child.pid}"
+                    self.assertFalse(OWNER.reference(os.readlink(process + "/cwd"), str(self.target)))
+                    with native_scandir(process + "/fd") as stream:
+                        self.assertFalse(any(OWNER.reference(os.readlink(entry.path), str(self.target)) for entry in stream))
+                    @contextmanager
+                    def scoped(path):
+                        with native_scandir(path) as stream:
+                            yield (entry for entry in stream if path != "/proc" or entry.name == str(child.pid))
+                    with mock.patch.object(OWNER.os, "scandir", side_effect=scoped), \
+                            mock.patch.object(OWNER.os, "getpid", return_value=child.pid):
+                        scan = OWNER.linux_scan({str(self.target)}, strict=True)
+                    self.assertIn(str(self.target), scan[1])
+                    candidate = {"id": "fixture", "path": str(self.target), "identity": identity(self.target),
+                                 "targets": [str(self.target)], "settledInstallation": True, "checkOnly": True}
+                    self.assertEqual(OWNER.retire(candidate, scan, time.time())["reason"], "process-references")
+                    self.assertTrue((self.target / "held").exists())
+                finally:
+                    child.stdin.close()
+                    try:
+                        child.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait(timeout=5)
+                    child.stdout.close()
+                    child.stderr.close()
 
 
 class RetirementTests(unittest.TestCase):

@@ -1644,7 +1644,8 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
       [ -n "$linked_commit" ] &&
         pr_batch_wrapper_git revisions "$script_parent_dir" "$linked_commit" "${pr_wrapper_components[@]}" 2>/dev/null
     ) || linked_wrapper_revision=""
-    if [ -x "$canonical_self" ] && [ "$script_self" != "$canonical_self" ] && [ -z "$PR_WORKFLOW_PR" ] && [ -n "$linked_wrapper_revision" ] &&
+    if [ "$requested_subcommand" != dependency-cache-retire ] &&
+      [ -x "$canonical_self" ] && [ "$script_self" != "$canonical_self" ] && [ -z "$PR_WORKFLOW_PR" ] && [ -n "$linked_wrapper_revision" ] &&
       canonical_wrapper_revision=$(
         pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${pr_wrapper_components[@]}" 2>/dev/null || true
       ) &&
@@ -1686,6 +1687,10 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
     if [ -n "$linked_wrapper_revision" ] &&
       [ "$linked_wrapper_revision" = "$anchor_wrapper_revision" ]; then
       linked_matches_anchor=1
+    fi
+    if [ "$requested_subcommand" = dependency-cache-retire ] && [ "$linked_matches_anchor" != 1 ]; then
+      echo "dependency-cache-retire requires the current authenticated official-main wrapper; no mismatched wrapper handoff or dev-wrapper opt-in is allowed." >&2
+      exit 1
     fi
     # Existing-only setup can change the linked checkout's source. Keep the
     # verified launcher and its helpers outside that checkout throughout setup.

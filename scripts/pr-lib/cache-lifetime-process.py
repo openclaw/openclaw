@@ -48,7 +48,9 @@ def reference(path, target):
     return path == target or path.startswith(target + "/")
 
 
-def linux_scan(targets):
+def linux_scan(targets, strict=False):
+    if strict:
+        return linux_task_scan(targets)
     with open("/proc/stat", encoding="ascii") as source:
         boot = next(int(line.split()[1]) for line in source if line.startswith("btime "))
     ticks = os.sysconf("SC_CLK_TCK")
@@ -94,6 +96,9 @@ def linux_scan(targets):
 
 CENSUS_CHILD_SECONDS = 15
 CENSUS_OUTPUT_BYTES = 16 * 1024 * 1024
+CENSUS_SCAN_SECONDS = 45
+CENSUS_TASK_LIMIT = 32768
+CENSUS_ENTRY_LIMIT = 131072
 
 
 class CensusFailure(ValueError):
@@ -101,6 +106,165 @@ class CensusFailure(ValueError):
         self.phase = phase
         self.category = category
         super().__init__(f"{phase}/{category}")
+
+
+def linux_task_scan(targets):
+    deadline = time.monotonic() + CENSUS_SCAN_SECONDS
+    phase = "before"
+    consumed = 0
+    entries = 0
+
+    def budget(size=0):
+        nonlocal consumed, entries
+        consumed += size
+        entries += 1
+        if consumed > CENSUS_OUTPUT_BYTES or entries > CENSUS_ENTRY_LIMIT or time.monotonic() >= deadline:
+            raise CensusFailure(phase, "budget")
+
+    def read(path):
+        budget()
+        with open(path, "rb") as source:
+            value = source.read(CENSUS_OUTPUT_BYTES - consumed + 1)
+        budget(len(value))
+        return value.decode("utf8")
+
+    def number(name):
+        if not name.isascii() or not name.isdecimal() or not 0 <= int(name) <= 0x7FFFFFFF:
+            raise CensusFailure(phase, "malformed")
+        return name
+
+    def numbers(path, root=False):
+        result = set()
+        with os.scandir(path) as stream:
+            for entry in stream:
+                budget()
+                name = entry.name
+                if root and not name.isdecimal():
+                    continue
+                if number(name) in result:
+                    raise CensusFailure(phase, "malformed")
+                result.add(name)
+        return result
+
+    def status(path, pid, group):
+        fields = {}
+        for line in read(path + "/status").splitlines():
+            key, _, value = line.partition(":")
+            if key not in {"Uid", "Pid", "Tgid"}:
+                continue
+            if key in fields or not re.fullmatch(r"[ \t]*[0-9]+(?:[ \t]+[0-9]+)*", value):
+                raise CensusFailure(phase, "malformed")
+            fields[key] = tuple(map(int, value.split()))
+        if set(fields) != {"Uid", "Pid", "Tgid"} or len(fields["Uid"]) != 4:
+            raise CensusFailure(phase, "malformed")
+        if fields["Pid"] != (int(pid),) or fields["Tgid"] != (int(group),):
+            raise CensusFailure(phase, "identity-mismatch")
+        return fields["Uid"]
+
+    def identity(path, pid, group):
+        budget()
+        owner = os.stat(path)
+        value = read(path + "/stat")
+        prefix, fields = value.rsplit(") ", 1)
+        fields = fields.split()
+        if not prefix.startswith(pid + " (") or len(fields) < 20 or fields[0] not in {"R", "S", "D", "Z", "T", "t", "I"}:
+            raise CensusFailure(phase, "malformed")
+        uids = status(path, pid, group)
+        if os.getuid() not in uids[:2]:
+            raise CensusFailure(phase, "identity-mismatch")
+        count, birth = int(fields[17]), int(fields[19])
+        if count < 1 or birth < 0:
+            raise CensusFailure(phase, "identity-invalid-birth")
+        return (owner.st_dev, owner.st_ino, owner.st_uid, birth, count, fields[0] == "Z", uids)
+
+    def snapshot():
+        result = {}
+        tasks = 0
+        for pid in numbers("/proc", root=True):
+            root = "/proc/" + pid
+            budget()
+            if os.getuid() not in status(root, pid, pid)[:2]:
+                continue
+            leader = identity(root, pid, pid)
+            tids = numbers(root + "/task")
+            tasks += len(tids)
+            if tasks > CENSUS_TASK_LIMIT:
+                raise CensusFailure(phase, "budget")
+            if pid not in tids or len(tids) != leader[4]:
+                raise CensusFailure(phase, "membership-changed")
+            group = {tid: identity(root + "/task/" + tid, tid, pid) for tid in tids}
+            if leader[2:] != group[pid][2:]:
+                raise CensusFailure(phase, "identity-mismatch")
+            if any(item[4] != len(tids) for item in group.values()):
+                raise CensusFailure(phase, "membership-changed")
+            if any(item[5] for item in group.values()) and not (leader[5] and len(tids) == 1):
+                raise CensusFailure(phase, "identity-nonlive")
+            result[int(pid)] = (leader, group)
+        if os.getpid() not in result:
+            raise CensusFailure(phase, "incomplete")
+        return result
+
+    def link(path, cwd=False):
+        budget()
+        name = os.readlink(path)
+        budget(len(os.fsencode(name)))
+        if not name.startswith("/") and (cwd or not re.fullmatch(r"(?:socket|pipe):\[[0-9]+\]|anon_inode:(?:\[[^]\n]+\]|[a-zA-Z0-9_-]+)", name)):
+            raise CensusFailure(phase, "unresolved")
+        return name
+
+    try:
+        boot_rows = [line.split() for line in read("/proc/stat").splitlines() if line.startswith("btime ")]
+        if len(boot_rows) != 1 or len(boot_rows[0]) != 2:
+            raise CensusFailure(phase, "malformed")
+        boot, ticks = int(boot_rows[0][1]), os.sysconf("SC_CLK_TCK")
+        if boot <= 0 or ticks <= 0:
+            raise CensusFailure(phase, "identity-invalid-birth")
+        before = snapshot()
+        phase = "files"
+        references = set()
+        for pid, (leader, tasks) in before.items():
+            if leader[5]:
+                continue
+            for tid in tasks:
+                root = f"/proc/{pid}/task/{tid}"
+                paths = [link(root + "/cwd", cwd=True)]
+                descriptors = set()
+                with os.scandir(root + "/fd") as stream:
+                    for entry in stream:
+                        budget()
+                        fd = number(entry.name)
+                        if fd in descriptors:
+                            raise CensusFailure(phase, "malformed")
+                        descriptors.add(fd)
+                        paths.append(link(root + "/fd/" + fd))
+                maps = read(root + "/maps")
+                if not maps:
+                    raise CensusFailure(phase, "incomplete")
+                for line in maps.splitlines():
+                    budget()
+                    row = re.fullmatch(r"[0-9a-f]+-[0-9a-f]+ [r-][w-][x-][ps] [0-9a-f]+ [0-9a-f]+:[0-9a-f]+ [0-9]+(?: +([^\n]*))?", line)
+                    if not row:
+                        raise CensusFailure(phase, "malformed")
+                    name = row[1] or ""
+                    if name.startswith("/"):
+                        if re.search(r"\\[0-7]{3}", name):
+                            raise CensusFailure(phase, "unresolved")
+                        paths.append(name)
+                    elif name and not re.fullmatch(r"\[[^]\n]+\]", name):
+                        raise CensusFailure(phase, "unresolved")
+                references.update(target for target in targets if any(reference(path, target) for path in paths))
+        phase = "after"
+        if snapshot() != before:
+            raise CensusFailure(phase, "incarnation-changed")
+        return ({pid: None if item[0][5] else (boot + item[0][3] / ticks) * 1000
+                 for pid, item in before.items()}, references)
+    except CensusFailure:
+        raise
+    except OSError as error:
+        category = "denied" if error.errno in (errno.EPERM, errno.EACCES) else "missing" if error.errno in (errno.ENOENT, errno.ESRCH) else "unavailable"
+        raise CensusFailure(phase, category) from None
+    except (ValueError, IndexError, UnicodeError):
+        raise CensusFailure(phase, "malformed") from None
 
 
 def capture_census(args, env, lifetime_fds, phase):
@@ -338,7 +502,7 @@ def darwin_files(output, targets):
 
 def process_scan(targets, strict=False):
     if sys.platform == "linux":
-        return linux_scan(targets)
+        return linux_scan(targets, strict)
     if sys.platform == "darwin":
         return darwin_scan(targets, strict)
     raise ValueError("unsupported-process-census")

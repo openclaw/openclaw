@@ -230,6 +230,9 @@ retireAnchorDependencies(anchor, () => fs.rmSync(anchor.path, { recursive: true 
     sweep(f.cache);
     expect(prCacheEntries(f.cache).toSorted()).toEqual([keys[0], ...keys.slice(2)]);
     expect(existsSync(sealed.staged)).toBe(false);
+    const restored = operatorRetirement(f, "--dry-run", "--key", keys[0]);
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(JSON.parse(restored.stdout)).toEqual(sealed.plan);
   });
 
   it.each(["before", "after"])("survives interruption %s restoration rename", (point) => {

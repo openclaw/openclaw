@@ -180,15 +180,89 @@ describe("scripts/pr wrappers", () => {
     rmSync(join(fixture.canonical, "node_modules"), { recursive: true });
     useOfficialOrigin(fixture);
     const entry = createSettledPrCacheEntry(cache, retirementKey);
-    const prepared = runWrapper(fixture, retirement, "canonical");
-    expect(prepared.status, prepared.stderr).toBe(0);
-    expect(JSON.parse(prepared.stdout)).toMatchObject({
-      key: retirementKey,
-      kind: "dependency-cache-retirement",
-    });
+    fixture.git(fixture.linked, ["checkout", "--detach", "refs/remotes/origin/main"]);
+    const database = join(cache, "lifetime.sqlite");
+    const before = readFileSync(database);
+    for (const location of ["canonical", "linked"] as const) {
+      const prepared = runWrapper(fixture, retirement, location);
+      expect(prepared.status, prepared.stderr).toBe(0);
+      expect(JSON.parse(prepared.stdout)).toMatchObject({
+        key: retirementKey,
+        kind: "dependency-cache-retirement",
+      });
+      expect(readFileSync(database)).toEqual(before);
+      expect(readdirSync(cache).toSorted()).toEqual([retirementKey, "lifetime.sqlite"].toSorted());
+      expect(matchingEntries(fixture.root, ANCHOR_PREFIX)).toEqual([]);
+      expect(existsSync(join(fixture[location], "node_modules"))).toBe(false);
+    }
     expect(existsSync(entry)).toBe(true);
-    expect(existsSync(join(fixture.canonical, "node_modules"))).toBe(false);
   });
+
+  itPosix.each(["canonical", "extracted"])(
+    "refuses retirement before handing off to a legacy %s wrapper",
+    (route) => {
+      const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
+      const cache = join(realpathSync(fixture.env.HOME), ".cache/openclaw/pr-dependencies/v3");
+      const key = "a".repeat(64);
+      createSettledPrCacheEntry(cache, key);
+      const database = join(cache, "lifetime.sqlite");
+      const before = readFileSync(database);
+      fixture.write(
+        "scripts/pr",
+        readScript(join(fixture.canonical, "scripts/pr")).replaceAll(
+          "dependency-cache-retire",
+          "unsupported-cache-command",
+        ),
+      );
+      fixture.commit(["scripts/pr"], true);
+      if (route === "extracted") {
+        parkCanonicalOffAnchor(fixture);
+      }
+      useOfficialOrigin(fixture);
+      rmSync(join(fixture.canonical, "node_modules"), { recursive: true });
+      const calls = join(fixture.root, "unexpected-cache-work");
+      writeExecutable(
+        join(fixture.bin, "node"),
+        `#!/bin/sh
+for argument do
+  case "$argument" in
+    collect|create-lifetime|register-lifetime|retire-created|/*/materialize-dependencies.mjs)
+      printf '%s\\n' "$argument" >> "$PR_TEST_BOOTSTRAP_CALLS"; exit 86 ;;
+  esac
+done
+exec "$PR_TEST_REAL_NODE" "$@"
+`,
+      );
+      writeExecutable(
+        join(fixture.bin, "pnpm"),
+        '#!/bin/sh\nprintf "install\\n" >> "$PR_TEST_BOOTSTRAP_CALLS"; exit 86\n',
+      );
+      const env = {
+        ...fixture.env,
+        PR_TEST_REAL_NODE: requireNodeTool("node"),
+        PR_TEST_BOOTSTRAP_CALLS: calls,
+      };
+      const dry = ["dependency-cache-retire", "--dry-run", "--key", key];
+      const apply = [
+        "dependency-cache-retire",
+        join(fixture.root, "unread-plan.json"),
+        "--plan-sha256",
+        "0".repeat(64),
+        "--confirmed-no-running-tools",
+      ];
+      for (const args of [dry, apply, ["--dev-wrapper", ...dry]]) {
+        const result = runWrapper(fixture, args, "linked", { env });
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain("no mismatched wrapper handoff or dev-wrapper opt-in");
+        expect(readFileSync(database)).toEqual(before);
+        expect(readdirSync(cache).toSorted()).toEqual([key, "lifetime.sqlite"].toSorted());
+        expect(matchingEntries(fixture.root, ANCHOR_PREFIX)).toEqual([]);
+        expect(existsSync(calls)).toBe(false);
+        expect(existsSync(join(fixture.canonical, "node_modules"))).toBe(false);
+        expect(existsSync(join(fixture.linked, "node_modules"))).toBe(false);
+      }
+    },
+  );
 
   itPosix("preserves a real hot journal when extracted recovery refuses the ledger", () => {
     const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
