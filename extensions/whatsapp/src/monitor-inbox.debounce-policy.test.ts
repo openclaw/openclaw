@@ -244,7 +244,7 @@ it.each([
   }
 });
 
-it("withdraws dispatched DM quotes before an unrelated batch flushes", async () => {
+it("withdraws dispatched DM quote aliases before an unrelated batch flushes", async () => {
   const onMessage = vi.fn<InboxOnMessage>(async () => {});
   const debouncer = createWhatsAppInboundMessageDebouncer({
     resolveDebounceMs: () => 60_000,
@@ -261,8 +261,15 @@ it("withdraws dispatched DM quotes before an unrelated batch flushes", async () 
     platform: { chatJid: "999@s.whatsapp.net" },
     admission: { conversation: { kind: "direct", id: "+999" } },
   });
-  cacheInboundMessageMeta(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", "dispatched", {
-    body: "Withdraw this quote",
+  const remoteJids = ["999@s.whatsapp.net", "555@lid"];
+  for (const remoteJid of remoteJids) {
+    cacheInboundMessageMeta(DEFAULT_ACCOUNT_ID, remoteJid, "dispatched", {
+      participantE164: "+999",
+      body: "Withdraw this quote",
+    });
+  }
+  cacheInboundMessageMeta("other-account", "999@s.whatsapp.net", "dispatched", {
+    body: "Keep the other account quote",
   });
   try {
     await debouncer.enqueue(pending);
@@ -274,8 +281,13 @@ it("withdraws dispatched DM quotes before an unrelated batch flushes", async () 
     });
     expect(onMessage).not.toHaveBeenCalled();
     expect(
-      lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", "dispatched"),
-    ).toBeUndefined();
+      remoteJids.map((remoteJid) =>
+        lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, remoteJid, "dispatched"),
+      ),
+    ).toEqual([undefined, undefined]);
+    expect(
+      lookupInboundMessageMeta("other-account", "999@s.whatsapp.net", "dispatched")?.body,
+    ).toBe("Keep the other account quote");
   } finally {
     await debouncer.drain();
   }

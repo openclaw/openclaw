@@ -81,7 +81,18 @@ export function cacheInboundMessageEdit(
   edit: { body: string; participant?: string } | null,
 ): void {
   if (!edit) {
-    getCache().delete(makeCacheKey(accountId, remoteJid, messageId));
+    const cache = getCache();
+    const prefix = `${accountId}:`;
+    const suffix = `:${messageId}`;
+    for (const [cacheKey, { meta }] of cache) {
+      if (!cacheKey.startsWith(prefix) || !cacheKey.endsWith(suffix)) {
+        continue;
+      }
+      const candidateJid = cacheKey.slice(prefix.length, cacheKey.length - suffix.length);
+      if (matchesQuotedConversationTarget(remoteJid, { remoteJid: candidateJid, ...meta })) {
+        cache.delete(cacheKey);
+      }
+    }
     return;
   }
   cacheInboundMessageMeta(accountId, remoteJid, messageId, {
