@@ -31,6 +31,7 @@ import { isToolUsageRecordingEnabled } from "../../tool-usage-recorder.js";
 import {
   AGENT_RESERVED_TOOL_NAMES,
   CLIENT_TOOL_NAME_CONFLICT_PREFIX,
+  SavedToolNameConflictError,
   collectRegisteredToolNames,
   findClientToolNameConflicts,
   toSessionToolAllowlist,
@@ -153,6 +154,10 @@ export function prepareEmbeddedAttemptClientTools(params: {
       ],
     });
     if (clientToolNameConflicts.length > 0) {
+      const reserved = params.toolSearchCatalogRef?.reservedNativeNames;
+      if (clientToolNameConflicts.some((name) => reserved?.has(normalizeToolPolicyName(name)))) {
+        throw new SavedToolNameConflictError();
+      }
       throw new Error(`${CLIENT_TOOL_NAME_CONFLICT_PREFIX} ${clientToolNameConflicts.join(", ")}`);
     }
 

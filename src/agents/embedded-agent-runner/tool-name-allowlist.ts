@@ -7,6 +7,12 @@ export const AGENT_RESERVED_TOOL_NAMES = ["bash", "edit", "find", "grep", "ls", 
 
 export const CLIENT_TOOL_NAME_CONFLICT_PREFIX = "client tool name conflict:";
 
+export class SavedToolNameConflictError extends Error {
+  constructor() {
+    super(`${CLIENT_TOOL_NAME_CONFLICT_PREFIX} saved session tool`);
+  }
+}
+
 export function findClientToolNameConflicts(params: {
   tools: ClientToolDefinition[];
   existingToolNames?: Iterable<string>;

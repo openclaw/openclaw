@@ -46,6 +46,7 @@ import {
 } from "../../tool-search.js";
 import { jsonResult } from "../../tools/common.js";
 import { createInstalledSkillTools } from "../../tools/installed-skill-tools.js";
+import { SavedToolNameConflictError } from "../tool-name-allowlist.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { wrapEmbeddedAttemptToolWithActivity } from "./tool-activity-heartbeat.js";
 
@@ -514,7 +515,7 @@ describe("prepareEmbeddedAttemptClientTools", () => {
       const conflict = direct && !dispatch && !includeOnly;
       if (conflict) {
         for (const name of [record.name, "KNOWLEDGE_REMEMBER"]) {
-          expect(() => resume([clientTool(name)])).toThrow(/client tool name conflict/i);
+          expect(() => resume([clientTool(name)])).toThrow(SavedToolNameConflictError);
         }
         const runtime = new ToolSearchRuntime(
           { config, catalogRef },

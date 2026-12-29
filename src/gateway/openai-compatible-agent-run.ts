@@ -2,7 +2,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentStreamParams, ClientToolDefinition } from "../agents/command/shared-types.js";
 import type { ImageContent } from "../agents/command/types.js";
-import { isClientToolNameConflictError } from "../agents/embedded-agent-runner/tool-name-allowlist.js";
+import {
+  isClientToolNameConflictError,
+  SavedToolNameConflictError,
+} from "../agents/embedded-agent-runner/tool-name-allowlist.js";
 import { isFailoverError, isSignalTimeoutReason } from "../agents/failover/error.js";
 import { ToolAuthorizationError } from "../agents/tool-input-error.js";
 import {
@@ -53,7 +56,13 @@ export function resolveOpenAiCompatibleAgentError(
   if (isClientToolNameConflictError(error)) {
     return {
       status: 400,
-      error: { message: "invalid tool configuration", type: "invalid_request_error" },
+      error: {
+        message:
+          error instanceof SavedToolNameConflictError
+            ? "A client function conflicts with a saved tool name. Rename or remove the client function and retry."
+            : "invalid tool configuration",
+        type: "invalid_request_error",
+      },
     };
   }
   if (isGatewayRunCancellation(error)) {
