@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { resolveConfigPath, resolveIncludeRoots, resolveStateDir } from "../../config/paths.js";
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { resolveEffectiveHomeDir, resolveOsHomeDir } from "../../infra/home-dir.js";
 import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
 import { getWindowsPowerShellExePath } from "../../infra/windows-install-roots.js";
@@ -9,12 +10,18 @@ import { buildEncodedPowerShellArgs } from "../../infra/windows-powershell-spawn
 import { isWindowsProcessDefinitelyExited } from "../../infra/windows-process-start.js";
 import { runExec } from "../../process/exec.js";
 import {
+  closeOwnedStdioProcess,
+  createOwnedStdioProcess,
+  type OwnedStdioProcess,
+} from "../../process/owned-stdio.js";
+import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
+import {
   computerWorkerProfileEnv,
   type NativeComputerLaunch,
   type PreparedComputerLaunch,
 } from "./computer-launch.js";
 
-const consoleProbe = String.raw`
+const consoleTypes = String.raw`
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -99,12 +106,15 @@ public static class Desktop {
   }
 }
 '@
-$console = [Desktop]::WTSGetActiveConsoleSessionId()
+`;
+const consoleState = String.raw`$console = [Desktop]::WTSGetActiveConsoleSessionId()
 $current = [Diagnostics.Process]::GetCurrentProcess().SessionId
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if ($identity.IsSystem -or $identity.User.Value -in @('S-1-5-19','S-1-5-20')) { throw 'Interactive user required' }
 if ($current -eq $console -and ![Desktop]::OwnsConsole($console)) { throw 'Different console user' }
 `;
+
+const consoleProbe = consoleTypes + consoleState;
 
 const windowsKeys = [
   "SystemRoot",
@@ -142,22 +152,123 @@ async function probeWindowsConsole(env: NodeJS.ProcessEnv, query: string, signal
   return result?.stdout.trim();
 }
 
+function unavailable() {
+  return new Error(
+    "COMPUTER_DRIVER_UNAVAILABLE: Start the desktop check in the signed-in Windows worker, unlock the Gateway computer and retry.",
+  );
+}
+
+function activeConsole(id: string | undefined) {
+  const login = id?.match(/^([1-9][0-9]{0,9})(?:[.]([1-9][0-9]{0,18}))?$/u);
+  if (!login) {
+    throw unavailable();
+  }
+  const birth = login[2] ? ` -and [Desktop]::Login($current) -eq ${login[2]}L` : "";
+  return `$current -eq ${login[1]} -and $current -eq $console -and [Environment]::UserInteractive -and [Desktop]::Unlocked()${birth}`;
+}
+
 export async function assertWindowsComputerSession(
   env: NodeJS.ProcessEnv,
   id: string | undefined,
   signal?: AbortSignal,
 ) {
-  const login = id?.match(/^([1-9][0-9]{0,9})(?:[.]([1-9][0-9]{0,18}))?$/u);
-  if (login) {
-    const birth = login[2] ? ` -and [Desktop]::Login($current) -eq ${login[2]}L` : "";
-    const script = `if ($current -eq ${login[1]} -and $current -eq $console -and [Environment]::UserInteractive -and [Desktop]::Unlocked()${birth}) { 'active' }`;
-    if ((await probeWindowsConsole(env, script, signal)) === "active") {
+  const script = `if (${activeConsole(id)}) { 'active' }`;
+  if ((await probeWindowsConsole(env, script, signal)) !== "active") {
+    throw unavailable();
+  }
+}
+
+export function createWindowsLoginProbe(env: NodeJS.ProcessEnv, login: string) {
+  if (!login.includes(".")) {
+    throw unavailable();
+  }
+  const script = `$ProgressPreference = 'SilentlyContinue'
+${consoleTypes}
+$reader = [Console]::OpenStandardInput()
+$writer = [Console]::OpenStandardOutput()
+while ($reader.ReadByte() -eq 49) {
+  ${consoleState}
+  if (!(${activeConsole(login)})) { exit 1 }
+  $writer.WriteByte(49)
+  $writer.Flush()
+}`;
+  const stopped = new AbortController();
+  let child: Promise<OwnedStdioProcess> | undefined;
+  let cleanup: Promise<void> | undefined;
+  function stop() {
+    if (stopped.signal.aborted) {
       return;
     }
+    stopped.abort(unavailable());
+    cleanup = child?.then(async (probe) => {
+      await closeOwnedStdioProcess(probe, { force: true });
+      if ((await probe.waitForExtinction?.())?.status !== "confirmed") {
+        throw new Error("Windows desktop login probe cleanup was not confirmed.");
+      }
+    });
+    void cleanup?.catch(() => {});
   }
-  throw new Error(
-    "COMPUTER_DRIVER_UNAVAILABLE: Start the desktop check in the signed-in Windows worker, unlock the Gateway computer and retry.",
-  );
+  let pending: Deferred | undefined;
+  let tail = Promise.resolve();
+  async function start() {
+    const process = await createOwnedStdioProcess({
+      argv: [getWindowsPowerShellExePath(env), ...buildEncodedPowerShellArgs(script)],
+      env: resolveDiagnosticProcessEnv(env, "win32"),
+      exactEnv: true,
+      abortSignal: stopped.signal,
+    });
+    process.onExit(stop);
+    process.onError(stop);
+    process.onStderr(stop);
+    process.onStdout((chunk) => {
+      if (chunk !== "1" || !pending) {
+        stop();
+        return;
+      }
+      pending.resolve();
+      pending = undefined;
+    });
+    return process;
+  }
+  return {
+    async check(signal?: AbortSignal) {
+      signal?.throwIfAborted();
+      const deadline = AbortSignal.timeout(resolveTimeoutMs("desktop.windows-console", 10_000));
+      const active = AbortSignal.any(
+        signal ? [signal, stopped.signal, deadline] : [stopped.signal, deadline],
+      );
+      const run = tail.then(async () => {
+        active.throwIfAborted();
+        const probe = await (child ??= start());
+        active.throwIfAborted();
+        if (!probe.stdin) {
+          throw unavailable();
+        }
+        const reply = createDeferredCore();
+        pending = reply;
+        probe.stdin.write("1", (error) => {
+          if (error) {
+            stop();
+          }
+        });
+        await racePromiseWithAbortSignal(reply.promise, active);
+        active.throwIfAborted();
+      });
+      tail = run.catch(stop);
+      try {
+        await racePromiseWithAbortSignal(run, active);
+        active.throwIfAborted();
+      } catch {
+        stop();
+        signal?.throwIfAborted();
+        throw unavailable();
+      }
+    },
+    async close() {
+      stop();
+      await cleanup;
+    },
+  };
 }
 
 const runWorker = String.raw`

@@ -10,6 +10,7 @@ import * as roots from "../../infra/windows-install-roots.js";
 import { buildEncodedPowerShellArgs } from "../../infra/windows-powershell-spawn.js";
 import * as processes from "../../infra/windows-process-start.js";
 import * as commands from "../../process/exec.js";
+import * as stdio from "../../process/owned-stdio.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
@@ -21,6 +22,7 @@ import {
 } from "./native-computer-launch.js";
 import {
   assertWindowsComputerSession,
+  createWindowsLoginProbe,
   prepareWindowsComputerLaunch,
 } from "./windows-computer-launch.js";
 
@@ -715,6 +717,95 @@ it("does not release a lost relay on missing registration without worker exit pr
   await expect(normal.cleanup?.({ acknowledged: true })).resolves.toBeUndefined();
   expect(exited).toHaveBeenCalledTimes(3);
 });
+
+it.each(["cancel", "timeout", "exit", "empty", "invalid", "uncertain cleanup"])(
+  "checks the live Windows login on every request and retires on %s",
+  async (fault) => {
+    vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
+    const deadline = new AbortController();
+    const cancel = new AbortController();
+    const waiting = createDeferredCore();
+    let reply: (chunk: string) => void = () => {
+      throw new Error("No reader");
+    };
+    let exit: () => void = () => {
+      throw new Error("No exit handler");
+    };
+    let count = 0;
+    const kill = vi.fn();
+    const spawn = vi.spyOn(stdio, "createOwnedStdioProcess").mockResolvedValue({
+      stdin: {
+        end() {},
+        write(data) {
+          expect(data).toBe("1");
+          if (++count <= 2) {
+            reply("1");
+          } else {
+            waiting.resolve();
+          }
+        },
+      },
+      supportsRawOutput: true,
+      onStdout(listener) {
+        reply = listener;
+      },
+      onStderr() {},
+      onError() {},
+      onExit(listener) {
+        exit = () => listener(1, null);
+      },
+      wait: async () => ({ code: 1, signal: null }),
+      waitForExtinction: async () =>
+        fault === "uncertain cleanup"
+          ? { status: "uncertain", reason: "job-unavailable" }
+          : { status: "confirmed" },
+      kill,
+      dispose() {},
+    });
+    const probe = createWindowsLoginProbe({}, "7.123456789012345678");
+    await Promise.all([probe.check(), probe.check()]);
+    const timeoutMs = fault === "timeout" ? 2345 : 10000;
+    if (fault === "timeout") {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "desktop.windows-console": timeoutMs }));
+    }
+    const timer = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    const third = probe.check(cancel.signal);
+    await waiting.promise;
+    expect(timer).toHaveBeenCalledWith(timeoutMs);
+    if (fault === "cancel") {
+      cancel.abort();
+    } else if (fault === "timeout") {
+      deadline.abort();
+    } else if (fault === "exit") {
+      exit();
+    } else {
+      reply(fault === "empty" ? "" : "11");
+    }
+    reply("1");
+    await expect(third).rejects.toThrow();
+    expect(kill).toHaveBeenCalledOnce();
+    await expect(probe.check()).rejects.toThrow("signed-in");
+    expect(count).toBe(3);
+    expect(spawn).toHaveBeenCalledOnce();
+    const script = Buffer.from(spawn.mock.calls[0]?.[0].argv.at(-1) ?? "", "base64").toString(
+      "utf16le",
+    );
+    const [prepare, loop] = script.split("while ($reader.ReadByte() -eq 49)");
+    expect(prepare).toContain("Add-Type");
+    expect(loop).not.toContain("Add-Type");
+    expect(loop).toContain("WTSGetActiveConsoleSessionId()");
+    expect(loop).toContain("OwnsConsole($console)");
+    expect(loop).toContain(
+      "$current -eq 7 -and $current -eq $console -and [Environment]::UserInteractive -and [Desktop]::Unlocked() -and [Desktop]::Login($current) -eq 123456789012345678L",
+    );
+    if (fault === "uncertain cleanup") {
+      await expect(probe.close()).rejects.toThrow("not confirmed");
+    } else {
+      await probe.close();
+    }
+    expect(kill).toHaveBeenCalledOnce();
+  },
+);
 
 it("rejects a Windows proof outside the worker console or after a console switch", async () => {
   vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
