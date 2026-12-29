@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { closeSync } from "node:fs";
+import { closeSync, readFileSync } from "node:fs";
 import { createRequire, flushCompileCache } from "node:module";
 import { Socket } from "node:net";
 import type { Readable } from "node:stream";
@@ -36,6 +36,7 @@ import {
   findEscapedDescendants,
   hasLiveOwnedProcessGroupMembers,
   killOwnedProcessGroupMembers,
+  readProcessGroupMembers,
 } from "./service-child-group-ownership.js";
 import {
   encodeServiceChildMessage,
@@ -48,6 +49,50 @@ import { releaseInheritedStdin } from "./service-child-stdio.js";
 
 type AnchorState = "starting" | "active" | "closing" | "closed";
 declare const WORKER_DEPLOY_BUILD: boolean;
+
+// Idle backstop. A supervised service child can deadlock: the tool server
+// holds its inherited lineage pipe open and waits for the host to close
+// stdin, while the host waits on the child — so nothing ever asks the group
+// to stop and the whole chain (anchor, relay, child, browser workers) leaks.
+// While the anchor is "active", sample the cumulative CPU time of its OWN
+// process-group members; if no member advances across the idle window, run
+// the existing requestCleanup("cancel") path (graceful SIGTERM, then SIGKILL).
+// CPU-delta, not wall clock: an idle-but-healthy server must not be reaped on
+// a fast timer, so the window defaults to a generous 30 minutes and is
+// overridable with OPENCLAW_SERVICE_CHILD_IDLE_MS.
+const IDLE_BACKSTOP_WINDOW_MS = (() => {
+  const parsed = Number(process.env.OPENCLAW_SERVICE_CHILD_IDLE_MS);
+  return Number.isSafeInteger(parsed) && parsed >= 60_000 ? parsed : 1_800_000;
+})();
+const IDLE_BACKSTOP_SAMPLE_MS = 5_000;
+
+// Cumulative utime+stime (/proc/<pid>/stat ticks) of this anchor's own group.
+// Undefined when the census or procfs is unavailable — the backstop then
+// stays dormant rather than acting on missing evidence.
+const readOwnedGroupCpuTicks = (): number | undefined => {
+  if (process.platform !== "linux") {
+    return undefined;
+  }
+  let total = 0;
+  try {
+    for (const { pid, pgid } of readProcessGroupMembers(1_000)) {
+      if (pgid !== process.pid) {
+        continue;
+      }
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      // comm may contain spaces; utime/stime are fields 14/15 after state.
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/);
+      const utime = Number(fields[11]);
+      const stime = Number(fields[12]);
+      if (Number.isFinite(utime) && Number.isFinite(stime)) {
+        total += utime + stime;
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return total;
+};
 
 export function runServiceChildGroupAnchor(): void {
   const launchGrant = createDeferredCore();
@@ -102,6 +147,38 @@ export function runServiceChildGroupAnchor(): void {
     descendantsReaped,
     parentLost,
   }));
+
+  // Arms the idle backstop once the command reaches "active". Any CPU advance
+  // by any own-group member resets the window; only a fully frozen group for
+  // the whole window triggers cleanup. The census only ever counts members of
+  // this anchor's process group, so the gateway's group can never be signalled.
+  const startIdleBackstop = () => {
+    let lastTicks = readOwnedGroupCpuTicks();
+    let lastAdvance = Date.now();
+    const timer = setInterval(() => {
+      if (state !== "active") {
+        clearInterval(timer);
+        return;
+      }
+      const ticks = readOwnedGroupCpuTicks();
+      if (ticks === undefined || lastTicks === undefined) {
+        lastTicks = ticks;
+        return;
+      }
+      if (ticks !== lastTicks) {
+        lastTicks = ticks;
+        lastAdvance = Date.now();
+        return;
+      }
+      if (Date.now() - lastAdvance < IDLE_BACKSTOP_WINDOW_MS) {
+        return;
+      }
+      clearInterval(timer);
+      traceCleanup("idle-backstop");
+      void requestCleanup("cancel");
+    }, IDLE_BACKSTOP_SAMPLE_MS);
+    timer.unref?.();
+  };
 
   const send = async (message: ServiceChildAnchorPayload) => {
     if (!start || !control || control.destroyed) {
@@ -738,6 +815,7 @@ export function runServiceChildGroupAnchor(): void {
     }
     if (command.pid && state === "starting") {
       state = "active";
+      startIdleBackstop();
       void send({
         type: "ready",
         commandPid: command.pid,

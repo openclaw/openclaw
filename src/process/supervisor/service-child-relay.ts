@@ -14,6 +14,7 @@ import { resolveLaunchableNodePath } from "../../infra/stable-node-path.js";
 import type { SpawnStdioEntry } from "../spawn-secret-input.js";
 import type { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
 import { isOwnedProcessGroupGone } from "./service-child-group-ownership.js";
+import { getProcessInstanceStartTime } from "../../shared/pid-alive.js";
 import type {
   ServiceChildControlMessage,
   ServiceChildRelayMessage,
@@ -110,6 +111,41 @@ function runServiceChildRelay(): void {
   process.once("disconnect", notifyParentLoss);
   process.on("SIGTERM", notifyParentLoss);
   process.on("SIGINT", notifyParentLoss);
+  // Parent-liveness backstop. If the host gateway dies without closing this
+  // relay's IPC channel (crash, kill -9, namespace teardown), the channel can
+  // stay open through inherited fds and no "disconnect" ever fires — the
+  // relay, anchor and tool server then leak permanently. Poll the parent's
+  // identity: PID plus process start time, so a reused PID cannot be mistaken
+  // for a live parent, and a legitimately restarted gateway (new instance)
+  // is correctly detected as loss. The relay never kills anything itself; it
+  // only routes the existing parent-loss path so the anchor performs its
+  // graceful group teardown. Requires two consecutive mismatches to ride out
+  // transient /proc races. Stays dormant when the start time is unavailable.
+  const PARENT_LIVENESS_POLL_MS = (() => {
+    const parsed = Number(process.env.OPENCLAW_SERVICE_CHILD_PARENT_POLL_MS);
+    return Number.isSafeInteger(parsed) && parsed >= 5_000 ? parsed : 30_000;
+  })();
+  const parentPid = process.ppid;
+  const parentInstanceStart = getProcessInstanceStartTime(parentPid);
+  let parentLossStreak = 0;
+  const parentLivenessTimer = setInterval(() => {
+    if (parentLost || parentInstanceStart === null) {
+      clearInterval(parentLivenessTimer);
+      return;
+    }
+    const startedAt = getProcessInstanceStartTime(parentPid);
+    if (startedAt === parentInstanceStart) {
+      parentLossStreak = 0;
+      return;
+    }
+    parentLossStreak += 1;
+    if (parentLossStreak < 2) {
+      return;
+    }
+    clearInterval(parentLivenessTimer);
+    notifyParentLoss();
+  }, PARENT_LIVENESS_POLL_MS);
+  parentLivenessTimer.unref?.();
   const forceAnchor = () => {
     if (!anchor || anchorExit || anchor.killed) {
       return;
