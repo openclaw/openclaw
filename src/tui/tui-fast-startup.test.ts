@@ -224,7 +224,7 @@ describe("runTui progressive non-blocking startup", () => {
       messages: [],
       sessionInfo: { key: sessionKey },
     }));
-    const subscription = createDeferredCore<void>();
+    const subscription = createDeferredCore();
     vi.mocked(ctrl.backend.subscribeSessionEvents!).mockReturnValueOnce(subscription.promise);
     ctrl.backend.onConnected?.();
     ctrl.resolveAgents("Molty");
