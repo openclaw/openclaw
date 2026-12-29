@@ -10,15 +10,8 @@ import {
   captureGitCheckoutDiscovery,
   type GitCheckoutDiscovery,
 } from "../infra/git-worker-contract.js";
+import { realpathOrUndefined } from "../infra/realpath-or-undefined.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-
-function physicalPath(value: string) {
-  try {
-    return fs.realpathSync.native(value);
-  } catch {
-    return undefined;
-  }
-}
 
 function discoveryCeilings(value: string | undefined) {
   if (!value) {
@@ -30,7 +23,7 @@ function discoveryCeilings(value: string | undefined) {
     if (!entry) {
       resolveLinks = false;
     } else if (path.isAbsolute(entry)) {
-      const ceiling = resolveLinks ? physicalPath(entry) : path.resolve(entry);
+      const ceiling = resolveLinks ? realpathOrUndefined(entry) : path.resolve(entry);
       if (ceiling) {
         ceilings.add(ceiling);
       }
@@ -59,7 +52,7 @@ function allowsCrossFilesystemDiscovery(value = "") {
 
 function resolveCheckoutLocation(
   { cwd, workspaceRoot }: GitCheckoutLocation,
-  realpath = physicalPath,
+  realpath = realpathOrUndefined,
 ) {
   const directory = realpath(cwd);
   if (!directory) {
@@ -204,7 +197,7 @@ async function probeSessionCheckout(
       return undefined;
     }
   }
-  const selected = physicalPath(normalizeGitPathForFilesystem(lines.join("\n")));
+  const selected = realpathOrUndefined(normalizeGitPathForFilesystem(lines.join("\n")));
   if (!selected || (marker && selected !== readGitMetadataDirectories(marker)?.gitDir)) {
     return undefined;
   }

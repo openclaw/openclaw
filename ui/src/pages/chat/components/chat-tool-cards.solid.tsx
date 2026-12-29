@@ -23,6 +23,7 @@ import { projectSource } from "../../../lib/reactive/projection.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
 import { addressedSession } from "../chat-spawned-subagent.ts";
+import { createToolRowOptions } from "../chat-tool-icon-demand.ts";
 import { DiffStatChips } from "./chat-diff-stat.solid.tsx";
 import { ChatImportBoundary } from "./chat-import-boundary.tsx";
 import { ChatPermissionCard } from "./chat-message-deferred.tsx";
@@ -157,6 +158,7 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
       running={running()}
       icon={
         <ToolIcon
+          placeholder
           name={display().icon}
           tool={{ toolName: display().name, pluginToolIcons: props.options.pluginToolIcons }}
         />
@@ -197,6 +199,7 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
 }
 
 function ToolCardView(props: ToolCardProps & { output?: ToolCardOutput }) {
+  const options = createToolRowOptions(() => props.options);
   let host: HTMLDivElement | undefined;
   const card = createMemo(() => resolveToolCardDisplay(props.card), { equals: false });
   const permission = () =>
@@ -236,7 +239,7 @@ function ToolCardView(props: ToolCardProps & { output?: ToolCardOutput }) {
                   card={props.card}
                   displayCard={card()}
                   output={props.output}
-                  options={props.options}
+                  options={options}
                   hasChildren={props.hasChildren}
                 >
                   {props.children}

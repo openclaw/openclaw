@@ -12,15 +12,21 @@ read_when:
 
 Attributes marked "optional" are missing when unknown. Content attributes appear only with `diagnostics.otel.captureContent: true`; see [Privacy and content capture](/gateway/opentelemetry/privacy-and-trace-context#privacy-and-content-capture). With that setting, run-scoped spans also carry the [session ID](/gateway/opentelemetry/privacy-and-trace-context#session-identity).
 
+When a span references a local parent the exporter cannot find, it starts a new trace with `openclaw.parent_missing=true`. Search for that attribute to distinguish broken links from intentional roots. It does not tell you whether a remote parent reached your collector.
+
 ### Gateway spans
 
+- HTTP server spans use the request method as their name, such as `GET` or `POST`. Unknown methods use `HTTP` and `http.request.method=_OTHER`. Attributes include `http.request.method`, `url.scheme` and, when available, `http.response.status_code`. The span does not include the URL, headers or body.
 - `openclaw.gateway.rpc.dispatch`, `openclaw.gateway.rpc.handler`, `openclaw.gateway.rpc.response`
   - `openclaw.gateway.rpc.method`, `openclaw.gateway.rpc.phase`, `openclaw.gateway.rpc.outcome`
   - Handler spans add `openclaw.gateway.rpc.admission_ms`. Dispatch spans add `openclaw.gateway.rpc.response`.
-  - The dispatch span covers the whole request and is the parent of its phase and SQLite spans.
+  - `chat.history` handler spans add optional `openclaw.gateway.rpc.reply_type` (`page`, `delta`, `reset` or `error`) and `openclaw.gateway.rpc.reply_bytes`
+  - The dispatch span covers the whole request and is the parent of its phase and database spans.
 - `openclaw.diagnostic.phase`
   - `openclaw.phase` (for example `chat.send.persist`), optional `openclaw.phase.cpu_*`, and `openclaw.phase.detail.*`
   - `chat.send` phases carry `openclaw.phase.detail.stage`: `request`, `startup`, `steer` or `queued`. The last three belong to the run's trace.
+  - `session.history.wait_before`, `session.history.read` and `session.history.wait_after` split a traced history read into the wait for the worker, the worker's own time and the wait for the Gateway to pick up the result. `openclaw.phase.detail.read` identifies the read, for example `rpc` (a page), `delta` (changes since the last read) or `transcript-binding` (the ownership check before an older page). `openclaw.phase.detail.outcome` is `ok`, `error` or `unanswered`; an unanswered read has only the `wait_before` span.
+  - For a persisted `progressCard.get` read, `openclaw.phase.detail.read` is `session-progress-card`. For `chat.history`, `pending-input` identifies the pending list and `pending-input-receipts` identifies the separate receipt lookup when the client sends `inputRunIds`.
   - `openclaw.phase.detail.intervalsTruncated=true` marks one total span for a phase that ran too many times to export each
   - `gateway.startup`: one per Gateway start, with `openclaw.phase.detail.restartKind` (`first_start`, `crash`, `update`, `config` or `manual`), `previousExit` and `restartReason` (same prefix). The Gateway log has the same facts in `gateway boot: kind=… previousExit=… reason=…`.
   - `gateway.plugin_reload`: one per plugin hot reload, with `trigger`, `outcome`, `pluginIds`, `generation` and `interruptedCalls` under the same prefix. `gateway.plugin_reload.interrupted_call` marks a plugin call that the reload stopped.
@@ -28,10 +34,32 @@ Attributes marked "optional" are missing when unknown. Content attributes appear
   - `db.system.name` (`sqlite`), `openclaw.sqlite.kind` (`read` or `writer`), `openclaw.sqlite.request_class`
   - Times in milliseconds: `openclaw.sqlite.queue_wait_ms`, `delivery_ms`, `admission_wait_ms`, `lock_wait_ms`, `execute_ms`, `commit_ms`, `native_commit_ms`, `wal_checkpoint_ms`, `wal_checkpoint_overlap_ms`
   - `openclaw.sqlite.lock_holder_operation` names the operation this request waited for
-  - Requests shorter than 1 ms are not exported. SQL text is never exported.
+  - Requests shorter than 1 ms are omitted unless the request carries PostgreSQL trace context. For example, a SQLite agent store can update PostgreSQL shared state. The request stays labeled SQLite, and its PostgreSQL statements appear as child spans. SQL text is never exported.
+- `openclaw.postgresql.request`
+  - `db.system.name` is `postgresql`. The same `openclaw.sqlite.*` attributes describe the shared store worker. Requests with traced queries include sub-millisecond calls. A failed request has error status even if the connection failed before the first query. A successful retry keeps the failed attempt on its own statement span. Session database reads use the `history-page` request class. To identify the operation, find the `openclaw.diagnostic.phase` span with `openclaw.phase=session.history.read` in the same trace. That span carries `openclaw.phase.detail.read`, not the PostgreSQL request span. When callers share a queued read, only the first sampled caller gets its query spans. Shared-state reads, such as `voicewake.get`, use the `state-read` request class and `state.read` phase.
+  - `openclaw.postgresql.store` identifies the store family on each statement, even under a SQLite request. A PostgreSQL request also reports it when the captured statements share one. The request class stays on the parent.
+  - Each query has a client span with `db.system.name=postgresql` and `db.operation.name`. The span name matches `db.query.summary`, for example `SELECT session_nodes`. Recognized agent and state tables appear in `db.collection.name`. Transaction control, unknown targets and ambiguous batches use the operation alone, such as `BEGIN` or `SELECT`. `db.namespace` identifies the store schema when available. It can include your configured schema prefix and store identifier, but neither appears in the span name.
+  - For a batch, durations measure the intervals between command completions reaching the client, not server execution time. Neither SQL text nor parameter values are exported, even with content capture on. A worker request keeps up to 1,024 queries. The diagnostics queue and open RPCs share a limit of 8,192 pending queries so the exporter can send the RPC span first. A request with no queries uses one slot. If a batch does not fit, the queue keeps only its counts and failure status for the RPC. `openclaw.postgresql.statements_dropped` on a database request counts queries omitted by the worker. On the RPC, it counts queries from entire batches that did not fit, including their worker omissions. The RPC also counts omitted requests in `openclaw.postgresql.requests_dropped` and the failed subset in `openclaw.postgresql.failed_requests_dropped`, even if no query ran. These counts exclude losses inside the OpenTelemetry SDK.
+
+To match a slow query to a trace, set `diagnostics.otel.postgresTraceComment: true`. Sampled store queries then start with a `traceparent` comment identifying the enclosing RPC or run span. The comment exposes trace identifiers to database readers and bypasses prepared statement reuse for these queries. Leave it off (the default) to keep reuse.
+
+While a query is running, read the [store session name](/gateway/postgresql#observe-database-work) and trace ID together without returning the SQL text:
+
+```sql
+SELECT pid, application_name,
+       substring(query FROM '^/[*]traceparent=''00-([0-9a-f]{32})-') AS trace_id
+FROM pg_stat_activity
+WHERE state = 'active' AND query LIKE '/*traceparent=%';
+```
+
+`pid` identifies the PostgreSQL backend. In a default name such as `openclaw:agent:4242`, `4242` is the Gateway process ID. Search your trace viewer for `trace_id` to find the request. For completed queries, use PostgreSQL statement logs. `pg_stat_statements` groups executions by query shape, so its representative text is not a per-execution record.
 
 ### Agent and model spans
 
+For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.run` by `openclaw.cron.job_id`. If the job has an explicit `displayName`, you can also filter by `openclaw.cron.job_name`. OpenClaw omits the fallback name because it can contain text from a current or previous prompt. Neither attribute appears on metrics.
+
+- `openclaw.session_observer.run`
+  - A separate trace for each background completion. `openclaw.purpose` distinguishes `session-observer` from `session-activity-summary`. Its `openclaw.model.usage` spans report usage per attempt.
 - `openclaw.message.processed`
   - `openclaw.channel`, `openclaw.outcome`, `openclaw.reason`, optional `openclaw.agent`
   - Content: `input.value`, `output.value`

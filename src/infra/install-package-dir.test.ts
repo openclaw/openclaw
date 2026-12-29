@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { runCommandWithTimeout, type SpawnResult } from "../process/exec.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { expectedNpmCommand } from "../test-utils/npm-command.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
@@ -90,6 +90,41 @@ describe("installPackageDir", () => {
     await fs.mkdir(sourceDir, { recursive: true });
     return { fixtureRoot, sourceDir, targetDir };
   }
+
+  it("preserves install input before creating a nested staging base", async () => {
+    const { sourceDir, fixtureRoot } = await createSourceFixture();
+    const alias = path.join(fixtureRoot, "alias");
+    await fs.symlink(sourceDir, alias, "junction");
+    const result = await installPackageDir(
+      updateOptions(sourceDir, path.join(alias, "new", "demo")),
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("where the install is staged"),
+    });
+    expect(await fs.readdir(sourceDir)).toEqual([]);
+  });
+
+  it.each(["same", "sibling", "dependencies"])(
+    "preserves install input control: %s",
+    async (kind) => {
+      const { targetDir } = await createFixture("control");
+      const source = kind === "sibling" ? targetDir + "-next" : targetDir;
+      const target = kind === "dependencies" ? path.join(targetDir, "node_modules") : targetDir;
+      await fs.mkdir(path.join(source, "node_modules"), { recursive: true });
+      await fs.writeFile(path.join(source, "node_modules", "dep"), "ok");
+      const result = await installPackageDir({
+        ...updateOptions(source, target),
+        publishDependenciesOnly: kind === "dependencies",
+      });
+      expect(result).toEqual({ ok: true });
+      expect(await fs.readFile(path.join(targetDir, "node_modules", "dep"), "utf8")).toBe("ok");
+      expect(await fs.stat(source)).toBeDefined();
+      if (kind !== "sibling") {
+        expect(await fs.readFile(path.join(targetDir, "marker.txt"), "utf8")).toBe("old");
+      }
+    },
+  );
 
   async function writeManifest(
     sourceDir: string,
@@ -252,7 +287,7 @@ describe("installPackageDir", () => {
 
     expect(await installPackageDir(updateOptions(sourceDir, targetDir))).toEqual({
       ok: false,
-      error: `failed to copy plugin: source ${sourceDir} contains ${path.dirname(targetDir)}, where the install is staged`,
+      error: `failed to copy plugin: source ${sourceDir} contains ${path.dirname(targetDir)}, where the install is staged. Copy the package to a separate directory outside the install tree and retry with that source path.`,
     });
     await expectMissingPath(path.join(sourceDir, "state"));
   });
@@ -753,7 +788,7 @@ describe("installPackageDir", () => {
         await expectText(originalBackup, "old");
       });
     } finally {
-      closeOpenClawStateDatabaseForTest();
+      await closeOpenClawStateDatabaseByPathAsync(leaseOptions.path);
     }
   });
 });

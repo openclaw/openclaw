@@ -479,7 +479,11 @@ export async function settleDeliverySettings(
       }
       const restored =
         routeVisible(current.agentId) && restoreRejectedChatDelivery(host, current, options);
-      if (!restored && !setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
+      if (restored) {
+        if (!host.chatError) {
+          setChatError(host, INTERRUPTED_SETTINGS_WAIT_ERROR);
+        }
+      } else if (!setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
         return reportStorageFailure();
       }
       return barrierWriteFailed ? "storage-failed" : "failed";

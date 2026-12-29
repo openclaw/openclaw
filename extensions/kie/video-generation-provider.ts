@@ -404,6 +404,7 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
       if (!taskId) {
         throw new Error("Kie AI video generation response missing taskId.");
       }
+      deadline.label = `Kie AI video generation task ${taskId}`;
       const completed = await pollProviderOperationJson<Record<string, unknown>>({
         url: `${http.baseUrl}/api/v1/jobs/recordInfo?taskId=${encodeURIComponent(taskId)}`,
         headers: http.headers,

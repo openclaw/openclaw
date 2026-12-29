@@ -57,7 +57,13 @@ openclaw automations list --all
 openclaw automations enable <job-id>
 ```
 
-It runs every 30 minutes by default in the agent's main conversation, waits until the agent is idle, and sends results to the owner's DM. Other agents need their own jobs.
+It runs every 30 minutes by default in the agent's main conversation, waits until the agent is idle, and sends results to the owner's DM. Other agents need their own jobs. It skips a run when its notes are empty.
+
+The job uses this prompt until you change its message:
+
+```text
+Review your automation scratch checklist and relevant session context. Do not infer or repeat old tasks from prior conversations. Take useful action only when needed. Use NO_REPLY when there is nothing to tell the user.
+```
 
 ## Configure scheduled checks
 

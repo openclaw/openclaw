@@ -160,6 +160,8 @@ export type TelegramReplyStateSlice = {
   reasoningStepState: TelegramReasoningStepState;
   bufferedFinalSettlement: TelegramBufferedFinalSettlement | undefined;
   sentBlockMediaUrls: Set<string>;
+  failedMediaUrls: Set<string>;
+  sentBlockMediaCopies: Map<string, string[]>;
   splitReasoningOnNextStream: boolean;
 };
 
@@ -172,6 +174,7 @@ export type TelegramDispatchTurn = TelegramDispatchTurnConfig &
     finalDispatchClaimed: boolean;
     finalDeliveryError?: unknown;
     agentRunFailed?: boolean;
+    deferredToActiveRun?: "steer" | "followup";
     sendPolicyDenied?: boolean;
     noVisibleReplyFallbackEligible: boolean;
     suppressSilentReplyFallback: boolean;

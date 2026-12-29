@@ -98,6 +98,25 @@ async function fixture() {
   };
 }
 
+it("offers untouched chats before interrupted selections including refills", async () => {
+  const { service, owner } = await fixture();
+  let sources = ["a", "b", "c"].map((id, i) => ({
+    sessionKey: `agent:main:${id}`,
+    updatedAt: 100 + i,
+  }));
+  const take = (offset: number) => {
+    owner.tool.toolBindings = {
+      knowledge_adaptive_read: true,
+      knowledge_conversation_inventory: () => ({ sources, batchLimit: 1, offset }),
+    };
+    return service.plan_conversations({ sources: [] }, owner);
+  };
+  expect((await take(0)).pending).toEqual(["agent:main:a"]);
+  expect((await take(1)).pending).toEqual(["agent:main:b"]);
+  sources = [...sources];
+  expect((await take(0)).pending).toEqual(["agent:main:c"]);
+});
+
 it("publishes a readable conversation's lessons and checkpoint together, including on replay", async () => {
   const f = await fixture();
   const first = "We chose glass because it is legible underwater.";
@@ -117,12 +136,22 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     ],
   };
   const legacy = { sessionKey: "agent:main:legacy", updatedAt: input.through - 100 };
+  const tabbed = { ...legacy, sessionKey: "agent:main:tabbed" };
+  const colon = { ...legacy, sessionKey: "agent:main:colon" };
+  const period = { ...legacy, sessionKey: "agent:main:period" };
+  const stamp = new Date(legacy.updatedAt).toISOString();
   await f.service.save_page(
     {
       requestId: randomUUID(),
       type: "note",
       title: "Knowledge scribe checkpoint · Learn from conversations",
-      body: "- Session `" + legacy.sessionKey + "` — " + new Date(legacy.updatedAt).toISOString(),
+      body: [
+        `- Session \`${legacy.sessionKey}\` — ${stamp}`,
+        `- Session \`${tabbed.sessionKey}\`\t${stamp}`,
+        `${colon.sessionKey}:\t${stamp}`,
+        `${period.sessionKey}.\t${stamp}`,
+        "x".repeat(9400),
+      ].join("\n"),
     },
     f.owner,
   );
@@ -130,17 +159,21 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   const sources = [{ sessionKey: input.sessionKey, updatedAt }];
   const newerListing = { sources: [{ sessionKey: input.sessionKey, updatedAt: updatedAt + 1 }] };
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt };
-  expect(await f.service.plan_conversations({ sources: [...sources, legacy] }, f.owner)).toEqual({
-    pending: [input.sessionKey],
-    covered: [{ ...legacy, through: legacy.updatedAt }],
-  });
-  expect(
-    await f.service.plan_conversations({ sources: [{ ...legacy, updatedAt }] }, f.owner),
-  ).toEqual({
-    pending: [legacy.sessionKey],
-    covered: [],
-    previousCursors: [{ sessionKey: legacy.sessionKey, through: legacy.updatedAt }],
-  });
+  for (const previous of [legacy, tabbed, colon, period]) {
+    expect(
+      await f.service.plan_conversations({ sources: [...sources, previous] }, f.owner),
+    ).toEqual({
+      pending: [input.sessionKey],
+      covered: [{ ...previous, through: previous.updatedAt }],
+    });
+    expect(
+      await f.service.plan_conversations({ sources: [{ ...previous, updatedAt }] }, f.owner),
+    ).toEqual({
+      pending: [previous.sessionKey],
+      covered: [],
+      previousCursors: [{ sessionKey: previous.sessionKey, through: previous.updatedAt }],
+    });
+  }
   await expect(
     f.service.finish_conversation(
       { ...input, sessionKey: legacy.sessionKey, through: legacy.updatedAt },
@@ -180,10 +213,27 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
       { sessionKey: input.sessionKey, through: input.through, recoverBoundary: true },
     ],
   });
-  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt + 1 };
   const reopened = createKnowledgeService(f.api);
+  const previousCursors = [
+    { sessionKey: input.sessionKey, through: input.through, recoverBoundary: true },
+  ];
+  f.owner.tool.toolBindings = {
+    knowledge_conversation_inventory: () => ({
+      sources: [],
+      outstanding: [input.sessionKey],
+      previousCursors,
+      batchLimit: 7,
+    }),
+  };
+  expect(await reopened.plan_conversations({ sources: [] }, f.owner)).toMatchObject({
+    pending: [input.sessionKey],
+    previousCursors,
+  });
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt + 1 };
   const again = await reopened.finish_conversation({ ...input, lessons: [] }, f.owner);
-  expect(again).toEqual({ ...result, alreadyPublished: true });
+  const { checkpointReceipt, ...replay } = again;
+  expect(replay).toEqual({ ...result, alreadyPublished: true });
+  expect(checkpointReceipt?.items?.map((item) => item.key)).toEqual(["checkpoint"]);
   await expect(
     f.remember([{ kind: "fact", text: "A different claim." }], { requestId: result.requestId }),
   ).rejects.toThrow("different payload");
@@ -192,7 +242,7 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     covered: [{ ...coveredWindow, updatedAt: updatedAt + 1 }],
   });
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => "covered" };
-  expect(await reopened.finish_conversation(input, f.owner)).toEqual(again);
+  expect(await reopened.finish_conversation(input, f.owner)).toEqual(replay);
   await expect(
     reopened.finish_conversation({ ...input, through: input.through + 1 }, f.owner),
   ).rejects.toThrow("No published receipt");
@@ -208,6 +258,35 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   const checkpoint = (await f.record(checkpointId)).record!.body;
   expect(checkpoint).toContain(input.sessionKey);
   expect(checkpoint).toContain("agent:main:quiet");
+  const chats = Array.from({ length: 18 }, (_, i) => ({
+    sessionKey: `agent:main:batch-${i}`,
+    createdAt: updatedAt + i,
+    updatedAt: updatedAt + i,
+  }));
+  for (const [start, end] of [
+    [0, 8],
+    [8, 16],
+    [16, 18],
+  ] as const) {
+    if (start <= 9) {
+      chats[9]!.updatedAt += 100;
+    }
+    const inventory = chats.slice(0, start === 0 ? 17 : 18).toReversed();
+    f.owner.tool.toolBindings = {
+      knowledge_conversation_inventory: () => ({ sources: inventory, batchLimit: 8 }),
+      knowledge_finish_conversation: (key: string) =>
+        inventory.find((row) => row.sessionKey === key)?.updatedAt,
+    };
+    const plan = await reopened.plan_conversations({ sources: [] }, f.owner);
+    expect(plan.pending).toEqual(chats.slice(start, end).map((row) => row.sessionKey));
+    expect(plan.remaining).toBe(inventory.length - end);
+    for (const sessionKey of plan.pending) {
+      await reopened.finish_conversation(
+        { sessionKey, through: input.through, lessons: [] },
+        f.owner,
+      );
+    }
+  }
 });
 
 it.each([
@@ -807,4 +886,53 @@ it("returns the winning duplicate when another writer accepts a planned insert",
   expect(result.items[0]?.status).toBe("duplicate");
   expect(result).toEqual(winner);
   expect(f.files()).toEqual(originalFiles);
+});
+
+it("records truncation metadata in conversation checkpoints while marking the source covered", async () => {
+  const f = await fixture();
+  const sessionKey = "agent:main:oversized-chat";
+  const through = 1_800_000_000_000;
+  const updatedAt = through + 40;
+  const lesson = {
+    kind: "fact" as const,
+    text: "Normal messages in the same chat still publish.",
+    excerpt: "Normal messages in the same chat still publish.",
+  };
+  f.owner.tool.toolBindings = {
+    knowledge_finish_conversation: () => ({ listedAt: updatedAt, truncatedCount: 1 }),
+  };
+  const saved = await f.service.finish_conversation(
+    { sessionKey, through, lessons: [lesson] },
+    f.owner,
+  );
+  expect(saved.state).toBe("published");
+  const checkpointId = saved.items![0]!.id;
+  expect((await f.record(checkpointId)).record?.body).toContain("truncated=1");
+  expect(
+    await f.service.plan_conversations({ sources: [{ sessionKey, updatedAt }] }, f.owner),
+  ).toEqual({
+    pending: [],
+    covered: [{ sessionKey, updatedAt, through, requestId: saved.requestId }],
+  });
+
+  const refreshedAt = updatedAt + 60;
+  f.owner.tool.toolBindings = {
+    knowledge_finish_conversation: () => refreshedAt,
+  };
+  const refreshed = await f.service.finish_conversation(
+    { sessionKey, through, lessons: [] },
+    f.owner,
+  );
+  expect(refreshed.alreadyPublished).toBe(true);
+  expect(refreshed.checkpointReceipt?.state).toBe("published");
+  expect((await f.record(checkpointId)).record?.body).toContain("truncated=1");
+  expect(
+    await f.service.plan_conversations(
+      { sources: [{ sessionKey, updatedAt: refreshedAt }] },
+      f.owner,
+    ),
+  ).toEqual({
+    pending: [],
+    covered: [{ sessionKey, updatedAt: refreshedAt, through, requestId: saved.requestId }],
+  });
 });

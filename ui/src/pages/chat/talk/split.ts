@@ -14,7 +14,7 @@ import {
 export type SplitTalkOptions = {
   silenceTimeoutMs: number;
   speechMethod: "talk.speak" | "tts.speak";
-  sendMessage: (message: string, runId: string) => Promise<ChatSendAck>;
+  sendMessage: (message: string, runId: string) => Promise<ChatSendAck & { agentId?: string }>;
   playback: GatewaySpeechPlayback;
   maxTextLength?: number;
 };
@@ -209,9 +209,10 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
     this.runId = runId;
     const controller = new AbortController();
     this.chatAbort = controller;
-    const waiting = {
+    const waiting: Parameters<typeof waitForChatResult>[0] = {
       client: this.client,
       runId,
+      sessionKey: this.sessionKey,
       timeoutMs: 120_000,
       timeoutMessage: t("chat.voice.replyTimedOut"),
       signal: controller.signal,
@@ -231,6 +232,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
         throw new Error(t("chat.voice.replyFailed"));
       }
       waiting.runId = ack.runId;
+      waiting.agentId = ack.agentId;
       this.runId = ack.runId;
       const result = await answer;
       this.runId = undefined;

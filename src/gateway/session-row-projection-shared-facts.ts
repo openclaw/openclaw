@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import {
   buildAcpDatabaseSessionKey,
   readPublishedAcpSessionRows,
@@ -11,21 +12,26 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import type { OpenClawStateReadResult } from "../state/openclaw-state-read.types.js";
 import type { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
+  hasPendingSessionRowMetadata,
   identity,
   type RetainedSessionRowDatabaseFacts,
   type Row,
 } from "./session-row-projection-record.js";
+
+const projectionWork = channel("openclaw.session.projection");
 
 export function prepareSessionRowSharedFacts({
   rows,
   facts,
   env,
   shared,
+  reusePreparedArchiveAcp,
 }: {
   rows: readonly Row[];
   facts: ReadonlyMap<string, RetainedSessionRowDatabaseFacts>;
   env: NodeJS.ProcessEnv;
   shared: ReturnType<typeof captureOpenClawStateReadWorkerContext>;
+  reusePreparedArchiveAcp?: boolean;
 }) {
   const databasePath = resolveOpenClawStateSqlitePath(env);
   const sharedRows = rows.flatMap((row) => {
@@ -51,6 +57,15 @@ export function prepareSessionRowSharedFacts({
         hasSameSessionRowFactsOwner(retained.entry, prepared.entry)
       ) {
         prepared.acpMeta = retained.acpMeta;
+      } else if (
+        reusePreparedArchiveAcp &&
+        !retained &&
+        row.storedEntry?.archivedAt !== undefined &&
+        row.preparedAcpMeta !== undefined &&
+        !hasPendingSessionRowMetadata(row) &&
+        hasSameSessionRowFactsOwner(row.storedEntry, prepared.entry)
+      ) {
+        prepared.acpMeta = row.preparedAcpMeta;
       }
     }
     if (!prepared.entry?.worktree) {
@@ -67,6 +82,9 @@ export function prepareSessionRowSharedFacts({
   });
   if (!sharedRows.length) {
     return undefined;
+  }
+  if (projectionWork.hasSubscribers) {
+    projectionWork.publish({ sharedRows: sharedRows.length });
   }
   return {
     assertCurrent: () => shared.admission.assertCurrent(),

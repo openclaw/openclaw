@@ -59,7 +59,7 @@ In the Tailscale admin console:
 
 ### Gateway listener security
 
-The gateway port (default `18789`) binds to loopback by default. For Tailnet-only access, set `gateway.bind: "tailnet"` in `~/.openclaw/openclaw.json`, restart the gateway, and keep auth enabled.
+On regular hosts, the gateway port (default `18789`) binds to loopback by default. For Tailnet-only access, set `gateway.bind: "tailnet"` in `~/.openclaw/openclaw.json`, restart the gateway, and keep auth enabled.
 
 <a id="what-advertises" />
 <a id="service-types" />
@@ -81,6 +81,8 @@ Only the gateway advertises. It uses one service type, `_openclaw-gw._tcp`, with
 | `tailnetDns=<magicdns>`       | When resolved: LAN mDNS in full mode; wide-area DNS-SD in every mode. |
 | `sshPort=<port>`              | Full mode only.                                                       |
 | `cliPath=<path>`              | Full mode only.                                                       |
+
+Each TXT entry can use up to 255 bytes, including the key and `=`. OpenClaw shortens long display names at a UTF-8 character boundary. If `cliPath` or `tailnetDns` is too long, OpenClaw omits that hint and still advertises the gateway.
 
 TXT records are **unauthenticated**. If you build a client:
 

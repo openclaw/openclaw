@@ -13,6 +13,7 @@ import {
 } from "./directory-durability.js";
 import { formatErrorMessage } from "./errors.js";
 import { openNodeSqliteDatabase, resolveSqliteFilesystemPath } from "./node-sqlite.js";
+import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 import { copySqliteFile } from "./sqlite-file-copy.js";
 import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.js";
@@ -604,6 +605,7 @@ async function verifyAndPublishSqliteSnapshot(
           readOnly: true,
         });
         try {
+          configureSqliteSnapshotReadCache(source);
           source.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF; BEGIN;");
           try {
             const autoVacuum =
@@ -654,6 +656,7 @@ async function verifyAndPublishSqliteSnapshot(
       }
       const userVersion = readSqliteUserVersion(snapshot);
       snapshot.close();
+      retireSqliteDatabaseAdmissionForPath(stagedPath);
       await syncFile(outputPath);
       stagedIdentity = await fs.lstat(outputPath, { bigint: true });
       const publishedBytes = Number(stagedIdentity.size);
@@ -675,6 +678,7 @@ async function verifyAndPublishSqliteSnapshot(
               readOnly: true,
             });
             try {
+              configureSqliteSnapshotReadCache(published);
               published.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF;");
               options.onStage?.("published-integrity", "start", publishedBytes);
               assertSqliteIntegrity(published, options.targetPath, options.integrity);
@@ -682,6 +686,7 @@ async function verifyAndPublishSqliteSnapshot(
               options.validate?.(published, options.targetPath);
             } finally {
               published.close();
+              retireSqliteDatabaseAdmissionForPath(publishedPath);
             }
           },
         },

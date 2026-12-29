@@ -36,9 +36,7 @@ export function installWarmReloadTranscriptProbe(mode: "reader" | "end" = "end")
         return;
       }
       const viewport = thread.getBoundingClientRect();
-      const rows = [
-        ...inner.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])"),
-      ].map((row) => {
+      const rows = [...inner.querySelectorAll<HTMLElement>(".chat-virtual-row")].map((row) => {
         const rect = row.getBoundingClientRect();
         return {
           key: row.dataset.virtualRowKey ?? "",

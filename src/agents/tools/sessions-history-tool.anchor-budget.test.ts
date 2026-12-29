@@ -1,6 +1,11 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { expect, it } from "vitest";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
+import {
+  resolveToolResultBudget,
+  runWithToolResultDelivery,
+  toolResultFitsBudget,
+} from "../tool-result-limits.js";
 import { createSessionsHistoryTool } from "./sessions-history-tool.js";
 import {
   historyFixture,
@@ -465,6 +470,202 @@ it.each(["narrowed", "clipped", "oversized"])(
         });
       }
       expect(work.check()).toBeUndefined();
+    }
+  },
+);
+
+it.each([
+  { reader: "a 1M model", modelContextWindowTokens: 1_000_000, text: "x" },
+  { reader: "a 128K model", modelContextWindowTokens: 128_000, text: "x" },
+  { reader: "Chinese text", modelContextWindowTokens: 1_000_000, text: "界" },
+  { reader: "Codex", modelContextWindowTokens: 1_000_000, maxBytes: 16_000, text: "x" },
+])(
+  "pages a long chat to what $reader receives",
+  async ({ modelContextWindowTokens, maxBytes, text }) => {
+    const messages = Array.from({ length: 60 }, (_, index) => ({
+      role: index % 2 ? "assistant" : "user",
+      timestamp: index + 1,
+      content: text.repeat(2_000),
+      __openclaw: { id: `row-${index}`, seq: index + 1 },
+    }));
+    const { tool } = historyFixture(
+      (request) => {
+        const { offset = 0, limit = 200 } = request.params as { offset?: number; limit?: number };
+        const start = Math.max(0, messages.length - offset - limit);
+        return {
+          messages: messages.slice(start, messages.length - offset),
+          offset,
+          hasMore: start > 0,
+          ...(start > 0 ? { nextOffset: messages.length - start } : {}),
+        };
+      },
+      {
+        modelContextWindowTokens,
+        ...(maxBytes ? { getToolResultMaxBytes: () => maxBytes } : {}),
+      },
+    );
+    const budget = resolveToolResultBudget(modelContextWindowTokens);
+    const received: unknown[] = [];
+    let offset: number | undefined = 0;
+    while (offset !== undefined) {
+      const result = await tool.execute("page", {
+        sessionKey: "main",
+        conversationOnly: true,
+        offset,
+      });
+      const content = result.content[0];
+      if (content?.type !== "text") {
+        throw new Error("missing history text");
+      }
+      expect(toolResultFitsBudget(content.text, budget)).toBe(true);
+      expect(Buffer.byteLength(content.text)).toBeLessThanOrEqual(maxBytes ?? 80 * 1024);
+      const page = JSON.parse(content.text) as { messages: unknown[]; nextOffset?: number };
+      received.unshift(...page.messages);
+      offset = page.nextOffset;
+    }
+    expect(received).toEqual(messages);
+
+    const value = await runWithToolResultDelivery("value", () =>
+      tool.execute("value", { sessionKey: "main", limit: 12 }),
+    );
+    expect(readHistoryDetails(value).messages).toEqual(messages.slice(-12));
+  },
+);
+
+it("keeps one message whole when only the model limit is exceeded", async () => {
+  const message = { role: "user", timestamp: 1, content: "x".repeat(40_000) };
+  const { tool } = historyFixture(
+    { messages: [message], offset: 0, hasMore: false },
+    { modelContextWindowTokens: 128_000 },
+  );
+  expect(await readHistory(tool, { offset: 0, maxChars: 64_000 })).toMatchObject({
+    messages: [message],
+    droppedMessages: false,
+  });
+});
+
+it.each([0, 4])(
+  "advances conversation checkpoint past an oversized message after limit:1 maxChars:64000 retry (batch=%i)",
+  async (batch) => {
+    const key = "agent:main:oversized";
+    const prompt = [
+      "- Conversations: active only, from any time.",
+      ...(batch > 0 ? [`- Each run: learn up to ${batch} pending conversations.`] : []),
+      "Use knowledge_plan_conversations.",
+    ].join("\n");
+    const work = ConversationScribeWork.fromPrompt("agent:main:scribe", prompt)!;
+    work.observe(
+      "sessions_list",
+      { details: { sessions: [{ key, updatedAt: 3050 }], hasMore: false } },
+      false,
+    );
+    if (batch > 0) {
+      work.inventory();
+    }
+    work.observe(
+      "knowledge_plan_conversations",
+      {
+        details: {
+          pending: [key],
+          covered: [],
+          ...(batch > 0 ? { coveredCount: 0, remaining: 0 } : {}),
+        },
+      },
+      false,
+    );
+    const messages = [
+      { role: "user", timestamp: 1000, content: "older normal message" },
+      { role: "assistant", timestamp: 2000, content: "🦊".repeat(30_000) },
+      { role: "user", timestamp: 3000, content: "newest normal message" },
+    ];
+    const { tool } = historyFixture(
+      (request) => {
+        const { offset = 0, limit = 10 } = request.params as { offset?: number; limit?: number };
+        const end = Math.max(0, messages.length - offset);
+        const start = Math.max(0, end - limit);
+        return {
+          messages: messages.slice(start, end),
+          offset,
+          ...(start > 0 ? { nextOffset: messages.length - start } : {}),
+          hasMore: start > 0,
+          totalMessages: messages.length,
+        };
+      },
+      {
+        historyAfter: (sessionKey, result) => work.historyAfter(sessionKey, result),
+        recoveryExhausted: (sessionKey, offset) => work.recoveryExhausted(sessionKey, offset),
+      },
+    );
+
+    const first = await tool.execute("p0", {
+      sessionKey: key,
+      conversationOnly: true,
+      offset: 0,
+      limit: 1,
+    });
+    work.observe("sessions_history", first, false);
+    expect(readHistoryDetails(first)).toMatchObject({
+      contentTruncated: false,
+      hasMore: true,
+      nextOffset: 1,
+    });
+
+    const clipped = await tool.execute("p1", {
+      sessionKey: key,
+      conversationOnly: true,
+      offset: 1,
+      limit: 2,
+    });
+    work.observe("sessions_history", clipped, false);
+    expect(readHistoryDetails(clipped).contentTruncated).toBe(true);
+    expect(work.check()).toContain("offset 1");
+    expect(work.check()).toContain("maxChars: 64000");
+
+    const retry = await tool.execute("p1-retry", {
+      sessionKey: key,
+      conversationOnly: true,
+      offset: 1,
+      limit: 1,
+      maxChars: 64_000,
+    });
+    work.observe("sessions_history", retry, false);
+    expect(readHistoryDetails(retry)).toMatchObject({
+      contentTruncated: true,
+      hasMore: true,
+      nextOffset: 2,
+    });
+
+    const tail = await tool.execute("p2", {
+      sessionKey: key,
+      conversationOnly: true,
+      offset: 2,
+      limit: 1,
+    });
+    work.observe("sessions_history", tail, false);
+    expect(readHistoryDetails(tail)).toMatchObject({
+      contentTruncated: false,
+      hasMore: false,
+    });
+
+    expect(work.publicationWindow(key, 3000)).toEqual({ listedAt: 3050, truncatedCount: 1 });
+    expect(work.check()).toContain("knowledge_finish_conversation");
+    work.observe(
+      "knowledge_finish_conversation",
+      {
+        details: {
+          state: "published",
+          sessionKey: key,
+          through: 3000,
+          items: [{ key: "checkpoint" }],
+        },
+      },
+      false,
+    );
+    expect(work.check()).toBeUndefined();
+    if (batch > 0) {
+      expect(work.formatReport("Scribe status: on — 1 learned, 0 remaining")).toBe(
+        "Scribe status: on — 1 learned, 0 skipped, 0 incomplete, 0 remaining, 1 truncated",
+      );
     }
   },
 );

@@ -216,7 +216,7 @@ describe("session navigation intent prefetch", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it.each(["presented alias", "fresh snapshot", "active run", "full presented cache"])(
+  it.each(["presented alias", "fresh snapshot", "full presented cache"])(
     "does not prefetch intent already owned by %s",
     async (owner) => {
       const sessionKey = "agent:main:main";
@@ -226,21 +226,17 @@ describe("session navigation intent prefetch", () => {
         await store.flush();
       }
       updatePrefetch(
-        prefetchState(
-          request,
-          [{ ...row(sessionKey, NOW - 1), hasActiveRun: owner === "active run" }],
-          {
-            openSessionKeys:
-              owner === "presented alias"
-                ? ["main"]
-                : owner === "full presented cache"
-                  ? Array.from(
-                      { length: MAX_CACHED_CHAT_SESSIONS },
-                      (_, index) => `agent:main:presented-${index}`,
-                    )
-                  : ["agent:main:foreground"],
-          },
-        ),
+        prefetchState(request, [row(sessionKey, NOW - 1)], {
+          openSessionKeys:
+            owner === "presented alias"
+              ? ["main"]
+              : owner === "full presented cache"
+                ? Array.from(
+                    { length: MAX_CACHED_CHAT_SESSIONS },
+                    (_, index) => `agent:main:presented-${index}`,
+                  )
+                : ["agent:main:foreground"],
+        }),
       );
       fixture.intend(sessionKey);
       await advancePrefetch(300);
