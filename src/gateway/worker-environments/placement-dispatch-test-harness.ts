@@ -47,6 +47,20 @@ import {
 
 type DispatchOptions = Parameters<typeof createWorkerPlacementDispatchService>[0];
 
+export function seedAttachedActivePlacement(
+  database: OpenClawStateDatabase,
+  store: PlacementStore,
+  params: Parameters<typeof seedActivePlacement>[1],
+) {
+  const { environmentId, ownerEpoch } = params;
+  seedAttachedPlacementEnvironment(database, {
+    environmentId,
+    sessionId: REQUEST.sessionId,
+    ownerEpoch,
+  });
+  return seedActivePlacement(store, params);
+}
+
 export async function createHarness(
   database: OpenClawStateDatabase,
   placementStore: PlacementStore,
@@ -198,12 +212,11 @@ export async function createHarness(
     writePlacementEnvironmentFixture(database, environment);
   };
   const seedActive = (ownerEpoch: number, executionMode?: "worker-turn" | "remote-exec") => {
-    seedAttachedPlacementEnvironment(database, {
+    return seedAttachedActivePlacement(database, placementStore, {
       environmentId,
-      sessionId: REQUEST.sessionId,
       ownerEpoch,
+      executionMode,
     });
-    return seedActivePlacement(placementStore, { environmentId, ownerEpoch, executionMode });
   };
   const tunnelHandle = (ownerEpoch: number): WorkerTunnelHandle => ({
     environmentId: ready.environmentId,

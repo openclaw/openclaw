@@ -9,7 +9,7 @@ import {
 import { getSqliteDatabaseAdmissionIdentityForPath } from "../infra/sqlite-database-admission.js";
 import { classifySessionKeyShape, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import { isPromptCacheKeepWarmSessionKey } from "../sessions/prompt-cache-recovery.js";
-import { sessionChanges, type SessionRowChange } from "../sessions/session-row-changes.js";
+import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { CompactionResult } from "./runtime/index.js";
 
@@ -322,12 +322,6 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
   }),
 );
 
-sessionChanges.subscribeFacts((change) => {
-  if (!("all" in change) && change.scope === "transcript") {
-    promptCacheKeepWarmState.held.follow(change);
-  }
-});
-
 export function cancelSummaries(): void {
   for (const summary of promptCacheKeepWarmState.summaries.values()) {
     summary.cancel();
@@ -360,6 +354,9 @@ export function notePromptCacheKeepWarmChange(
 ): number | undefined {
   if ("all" in change) {
     return undefined;
+  }
+  if (change.scope === "transcript") {
+    promptCacheKeepWarmState.held.follow(change);
   }
   const { sessionKey, storePath, facts } = change;
   const agentId = changedAgentId(change);
