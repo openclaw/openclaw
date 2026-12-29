@@ -71,7 +71,6 @@ function itemDependencies(item: TranscriptDependencyItem): readonly unknown[] {
     return [
       item.key,
       item.runId,
-      item.boundaryId,
       item.replyToSender,
       item.replyToMessage?.key,
       item.replyToMessage?.message,
