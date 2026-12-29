@@ -236,6 +236,7 @@ function staysRecent(
     input.reasoning,
     input.compactionStatus,
     input.liveContextHandoff,
+    input.liveContinuation,
     input.subagentWait,
     ...input.streamSegments,
     ...(input.guardianNotices ?? []),
