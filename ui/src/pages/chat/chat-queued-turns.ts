@@ -7,7 +7,7 @@ import { queuedSendThreadMessage } from "./chat-thread-items.ts";
 import { hasDirectSessionRun } from "./run-lifecycle.ts";
 
 type PendingInput = ChatPendingInputView["queuedInputs"][number];
-type Split = { runId?: string | null; rest: unknown[]; held: PendingInput[] };
+type Split = { key: string; rest: unknown[]; held: PendingInput[]; started: Set<string> };
 type QueuedTurns = { runIds: Set<string>; splits: WeakMap<readonly unknown[], Split> };
 
 const queuedTurns = new WeakMap<object, QueuedTurns>();
@@ -81,38 +81,46 @@ export function holdQueuedTurns(
     Boolean(runId) && runId !== owner.runId && turns.runIds.has(runId!);
   const split = <T>(
     list: T[],
-    read: (entry: T) => { runId: string; acceptedAt: number; message: unknown } | false,
-  ): { rest: T[]; held: PendingInput[] } => {
+    key: string,
+    read: (
+      entry: T,
+      started: Set<string>,
+    ) => { runId: string; acceptedAt: number; message: unknown } | false,
+  ): Split & { rest: T[] } => {
     let cached = turns.splits.get(list);
-    if (!cached || cached.runId !== owner.runId) {
+    if (cached?.key !== key) {
       const held: PendingInput[] = [];
+      const started = new Set<string>();
       const rest = list.filter((entry) => {
-        const local = read(entry);
+        const local = read(entry, started);
         if (local) {
           held.push(unconfirmed({ ...local, id: local.runId, state: "queued" }));
         }
         return !local;
       });
-      cached = { runId: owner.runId, held, rest: held.length ? rest : list };
+      cached = { key, held, started, rest: held.length ? rest : list };
       turns.splits.set(list, cached);
     }
-    return cached as { rest: T[]; held: PendingInput[] };
+    return cached as Split & { rest: T[] };
   };
-  const messages = split(display.messages, (message) => {
+  const messages = split(display.messages, owner.runId ?? "", (message, started) => {
     const identity = readSessionMessageIdentity(message);
-    return (
-      identity?.id === null &&
-      identity.sequence === null &&
-      waits(identity.sendId) && {
-        runId: identity.sendId,
-        acceptedAt: (message as { timestamp: number }).timestamp,
-        message,
-      }
-    );
+    if (!waits(identity?.sendId)) {
+      return false;
+    }
+    const runId = identity!.sendId!;
+    if (identity!.id !== null || identity!.sequence !== null) {
+      started.add(runId);
+      return false;
+    }
+    return { runId, acceptedAt: (message as { timestamp: number }).timestamp, message };
   });
-  const queue = split(display.queue, (item) => {
+  const queue = split(display.queue, [owner.runId, ...messages.started].join(" "), (item) => {
     const message =
-      item.sendState === "sending" && waits(item.sendRunId) && queuedSendThreadMessage(item);
+      item.sendState === "sending" &&
+      waits(item.sendRunId) &&
+      !messages.started.has(item.sendRunId) &&
+      queuedSendThreadMessage(item);
     return Boolean(message) && { runId: item.sendRunId!, acceptedAt: item.createdAt, message };
   });
   const local = new Map([...messages.held, ...queue.held].map((input) => [input.runId, input]));

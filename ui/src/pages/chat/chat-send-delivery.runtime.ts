@@ -339,6 +339,7 @@ export async function sendPreparedChatQueueItem(
         agentId: prepared.agentId,
       }));
       if (!sendingItem) {
+        forgetQueuedTurn(host, runId);
         return storageFailed();
       }
       const recoverNativeRuntime =
@@ -376,6 +377,7 @@ export async function sendPreparedChatQueueItem(
       const sendTiming = getControlUiSendTiming(runId);
       try {
         if (options?.canDispatch && !options.canDispatch()) {
+          forgetQueuedTurn(host, runId);
           if (!setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
             sendTiming?.cancel();
             return storageFailed();
@@ -535,7 +537,9 @@ export async function sendPreparedChatQueueItem(
         const completed = ack.status === "ok";
         if (!completed && isVisible()) {
           if (
-            (!host.chatRunId && !steersSessionRun && !waitsForSessionRun) ||
+            (!host.chatRunId &&
+              !steersSessionRun &&
+              (!waitsForSessionRun || ack.messageSeq !== undefined)) ||
             prepared.queueMode === "interrupt"
           ) {
             adoptStartedChatRun(host, ack.runId, startedAt);
