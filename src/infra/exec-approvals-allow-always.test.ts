@@ -390,12 +390,17 @@ it("keeps argument grant precedence and rechecks mutable argv on each call", () 
 
 it("persists empty PowerShell file arguments after dispatch unwrap", async () => {
   const f = fixture();
-  f.exe("env");
+  const wrapper = f.exe("env");
   f.exe("pwsh");
   const script = f.write("script.ps1", "", true);
   const analysis = await f.analyze(["env", "pwsh", "/file", script, ""]);
   const entries = await f.patterns(analysis, "win32");
-  expect(entries).toEqual([{ pattern: script, argPattern: f.hash([script, ""], "win32") }]);
+  const child = { pattern: script, argPattern: f.hash([script, ""], "win32") };
+  expect(entries).toEqual([
+    { pattern: wrapper, argPattern: f.hash(["env", "pwsh", "/file", script, ""], "win32") },
+    child,
+  ]);
+  expect(await f.allowed(analysis, [child], "win32", new Set())).toBe(false);
   expect(await f.allowed(analysis, [...entries], "win32", new Set())).toBe(true);
 });
 
@@ -432,8 +437,11 @@ it("matches persisted shell script paths through dispatch wrappers", async () =>
   }
   const f = scriptFixture();
   const command = "/usr/bin/nice bash scripts/save_crystal.sh";
-  expect((await f.persist(command)).persisted).toEqual([f.script]);
-  await f.expectAllowed(command, [{ pattern: f.script }], true);
+  const { entries, persisted } = await f.persist(command);
+  expect(persisted).toEqual([fs.realpathSync("/usr/bin/nice"), f.script]);
+  await f.expectAllowed(command, [{ pattern: f.script }], false);
+  await f.expectAllowed(command, [...entries], true);
+  await f.expectAllowed("/usr/bin/nice -n 4 bash scripts/save_crystal.sh", [...entries], false);
 });
 
 function systemShellFixture() {
@@ -1339,8 +1347,8 @@ it("matches package-manager exec against the package manager, not the inner exec
     bunx: f.exe("bunx"),
   };
   const tsx = f.exe("tsx");
-  f.exe("env");
-  f.exe("nice");
+  const env = f.exe("env");
+  const nice = f.exe("nice");
   const otherCwd = path.join(f.dir, "other");
   fs.mkdirSync(otherCwd);
   const innerEntries = [
@@ -1365,10 +1373,16 @@ it("matches package-manager exec against the package manager, not the inner exec
     ["npx", "npx npx tsx ./run.ts"],
   ] as const) {
     await f.expectAllowed(command, innerEntries, false);
-    await f.expectAllowed(command, [{ pattern: paths[manager] }], true);
+    const wrappers = command.startsWith("env ") ? [env] : command.startsWith("nice ") ? [nice] : [];
+    const required = [...wrappers, paths[manager]];
+    await f.expectAllowed(
+      command,
+      required.map((pattern) => ({ pattern })),
+      true,
+    );
     await f.expectAllowed(command, [{ pattern: paths[manager], source: "allow-always" }], false);
     const { entries } = await f.persist(command);
-    expect(entries.map((entry) => entry.pattern)).toEqual([paths[manager]]);
+    expect(entries.map((entry) => entry.pattern)).toEqual(required);
     await f.expectAllowed(command, [...entries], true);
     await f.expectAllowed(command.replace("./run.ts", "./other.ts"), [...entries], false);
     await f.expectAllowed("tsx ./run.ts", [...entries], false);

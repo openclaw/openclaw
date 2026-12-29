@@ -740,6 +740,34 @@ struct ExecAllowlistTests {
             resolutions: withDisplay) == ["/usr/bin/printf", "ok"])
     }
 
+    @Test func `private env and sh require both grants and retain the selected launcher`() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            .resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let tool = "/usr/bin/printf"
+        let child = ExecAllowlistEntry(pattern: tool)
+        for name in ["env", "sh"] {
+            let launcher = root.appendingPathComponent(name)
+            let target = root.appendingPathComponent("launcher-\(name)")
+            try Self.makeExecutable(at: target)
+            try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: target)
+            let command = name == "env"
+                ? [launcher.path, "--", "/usr/bin/env", tool, "ok"]
+                : [launcher.path, "-c", "\(tool) ok"]
+            let resolutions = ExecCommandResolution.resolveForAllowlist(
+                command: command, rawCommand: nil, cwd: root.path, env: nil)
+            let wrapper = ExecAllowlistEntry(pattern: target.path)
+            for entries in [[child], [wrapper]] {
+                #expect(ExecAllowlistMatcher.matchAll(entries: entries, resolutions: resolutions).isEmpty)
+            }
+            #expect(ExecAllowlistMatcher.matchAll(entries: [child, wrapper], resolutions: resolutions).count == 2)
+            #expect(ExecCommandResolution.bindForAllowlistExecution(
+                command: command, rawCommand: nil, resolutions: resolutions) == command)
+        }
+    }
+
     @Test func `shell comments and dispatch wrappers cannot receive reusable binding`() {
         let commented = ["/bin/sh", "-c", "/bin/rm /tmp/safe # /tmp/protected"]
         let commentedResolutions = ExecCommandResolution.resolveForAllowlist(

@@ -127,12 +127,19 @@ function replacementForCandidate(params: {
     return { ok: false, reason: "shell quoting required in wrapper payload" };
   }
   if (homeIndex > 0 || segment.resolution?.wrapperChain?.length) {
-    return validatedReplacement(
-      params.command,
-      params.candidate.sourceStep.span,
-      params.candidate.sourceStep.text,
-      plannedArgv.map(renderBareShellToken).join(" "),
-    );
+    const { sourceStep: step, transport } = params.candidate;
+    const rendered = plannedArgv.map(renderBareShellToken);
+    if (transport.kind === "shell-wrapper" && rendered.some((arg, i) => arg !== plannedArgv[i])) {
+      return { ok: false, reason: "shell quoting required in wrapper payload" };
+    }
+    const start = segment.resolution?.dispatch
+      ? step.argvSpans?.[step.argv.length - plannedArgv.length]
+      : step.executableSpan;
+    if (!start || start.startIndex < step.span.startIndex) {
+      return { ok: false, reason: "dispatch source span mismatch" };
+    }
+    const prefix = step.text.slice(0, start.startIndex - step.span.startIndex);
+    return validatedReplacement(params.command, step.span, step.text, prefix + rendered.join(" "));
   }
   const executable = plannedArgv[0];
   if (!executable) {

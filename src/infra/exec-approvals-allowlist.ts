@@ -38,6 +38,7 @@ import {
   type ExecAuthorizationPlan,
 } from "./exec-authorization-plan.js";
 import {
+  type CommandResolution,
   isInstalledGitShell,
   isPosixScriptShell,
   isShellApplet,
@@ -82,7 +83,10 @@ import {
   isAmbiguousShellScriptPath,
   resolvePosixShellScriptOperand,
 } from "./system-run-shell-file-operand.js";
-import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
+import {
+  analyzeWindowsShellCommand,
+  isDirectWindowsShellPayload,
+} from "./windows-shell-command.js";
 
 function hasShellLineContinuation(command: string): boolean {
   return /\\(?:\r\n|\n|\r)/.test(command);
@@ -351,11 +355,56 @@ function resolveSegmentSourceArgv(segment: ExecCommandSegment): string[] {
     : segment.argv;
 }
 
+async function isTransparentEnv(launcher: ExecutableResolution) {
+  return (
+    path.basename(launcher.rawExecutable) === "env" &&
+    path.basename(launcher.resolvedRealPath ?? "") === "env" &&
+    (await isTrustedSystemExecutable(launcher.rawExecutable, launcher))
+  );
+}
+
+async function matchDispatch(resolution: CommandResolution | null, context: ExecAllowlistContext) {
+  const matches = [];
+  for (const launcher of resolution?.dispatch ?? []) {
+    if (await isTransparentEnv(launcher)) {
+      continue;
+    }
+    const remote =
+      context.remoteAbsolutePaths &&
+      !isWindowsPlatform(context.platform) &&
+      process.platform !== "win32" &&
+      path.posix.isAbsolute(launcher.rawExecutable);
+    const target = remote ? launcher.rawExecutable : launcher.resolvedRealPath;
+    if (!target || (await isAmbiguousShellScriptPath(launcher.rawExecutable, context.cwd))) {
+      return null;
+    }
+    const rules = (await isTrustedSystemExecutable(launcher.rawExecutable, launcher))
+      ? context.allowlist
+      : context.allowlist.filter((entry) => entry.pattern === target || entry.pattern === "*");
+    const match = matchAllowlist(
+      rules,
+      remote ? { ...launcher, resolvedPath: target, resolvedRealPath: target } : launcher,
+      launcher.argv,
+      context.platform,
+      context.cwd,
+    );
+    if (!match) {
+      return null;
+    }
+    matches.push({ ...match, resolvedPath: target });
+  }
+  return matches;
+}
+
 async function resolveSegmentAllowlistMatch(params: {
   segment: ExecCommandSegment;
   requireArguments?: boolean;
   context: ExecAllowlistContext;
-}): Promise<SegmentMatchEvaluation> {
+}): Promise<SegmentMatchEvaluation | null> {
+  const dispatch = await matchDispatch(params.segment.resolution, params.context);
+  if (!dispatch) {
+    return null;
+  }
   const effectiveArgv =
     params.segment.resolution?.effectiveArgv && params.segment.resolution.effectiveArgv.length > 0
       ? params.segment.resolution.effectiveArgv
@@ -514,7 +563,7 @@ async function resolveSegmentAllowlistMatch(params: {
     effectiveArgv,
     inlineCommand: powerShellFileScriptArgv || opaquePosixShellWrapper ? null : inlineCommand,
     match: launchers ? match : null,
-    matches: launchers && selected ? [...launchers, selected] : [],
+    matches: launchers && selected ? [...dispatch, ...launchers, selected] : dispatch,
   };
 }
 
@@ -621,10 +670,16 @@ async function evaluateSegments(
       segmentSatisfiedBy.push(null);
       return result;
     }
-    const { effectiveArgv, inlineCommand, match, matches } = await resolveSegmentAllowlistMatch({
+    const evaluation = await resolveSegmentAllowlistMatch({
       segment,
       context: params,
     });
+    if (!evaluation) {
+      segmentAllowlistEntries.push(null);
+      segmentSatisfiedBy.push(null);
+      return result;
+    }
+    const { effectiveArgv, inlineCommand, match, matches } = evaluation;
     allowlistMatches.push(...matches);
     segmentAllowlistEntries.push(match ?? null);
     const by = await resolveSegmentSatisfaction({
@@ -693,6 +748,9 @@ function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlis
   return (
     independent(segment.argv[0]) &&
     independent(argv[0]) &&
+    !segment.resolution?.dispatch?.some(
+      (launcher) => !independent(launcher.rawExecutable, launcher),
+    ) &&
     (!target || independent(target.rawExecutable, target)) &&
     !POWERSHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? "")) &&
     (!isShellWrapperSegment(segment) ||
@@ -781,14 +839,17 @@ async function evaluateAuthorizationPlan(params: {
         context,
         requireArguments: requiresArguments,
       });
-      match = evaluation.match;
-      result.allowlistMatches.push(...evaluation.matches);
+      match = evaluation?.match ?? null;
+      if (evaluation) {
+        result.allowlistMatches.push(...evaluation.matches);
+      }
       const assignment = candidate.sourceStep.assignment;
       if (
-        match ||
-        (!requiresArguments &&
-          (!assignment || assignment === "inert") &&
-          !candidate.reasons.includes("dynamic-assignment"))
+        evaluation &&
+        (match ||
+          (!requiresArguments &&
+            (!assignment || assignment === "inert") &&
+            !candidate.reasons.includes("dynamic-assignment")))
       ) {
         satisfiedBy = await resolveSegmentSatisfaction({
           match,
@@ -805,7 +866,7 @@ async function evaluateAuthorizationPlan(params: {
       isSafeBuiltinSegment({ segment, platform: context.platform })
     ) {
       const explicit = await resolveSegmentAllowlistMatch({ segment, context });
-      if (!explicit.match) {
+      if (explicit && !explicit.match) {
         satisfiedBy = "safeBuiltins";
       }
     }
@@ -1026,13 +1087,8 @@ async function matchRetainedShellLaunchers(
   ) {
     return undefined;
   }
-  const removesWrappers =
-    allowlist &&
-    context.enforcePlannedArgv &&
-    !context.transportArgv &&
-    source.resolution?.wrapperChain?.length;
   const matches = [];
-  for (const execution of removesWrappers ? [] : (launch?.launchers ?? [])) {
+  for (const execution of launch?.launchers ?? []) {
     if (launch?.loginTransport && !path.isAbsolute(execution.rawExecutable)) {
       return undefined;
     }
@@ -1057,7 +1113,13 @@ async function matchRetainedShellLaunchers(
     if (!match) {
       return undefined;
     }
-    matches.push({ ...match, resolvedPath: execution.resolvedRealPath });
+    if (
+      !source.resolution?.dispatch?.some(
+        (launcher) => launcher.resolvedRealPath === execution.resolvedRealPath,
+      )
+    ) {
+      matches.push({ ...match, resolvedPath: execution.resolvedRealPath });
+    }
   }
   return matches;
 }
@@ -1369,18 +1431,33 @@ export async function resolveAllowAlwaysPatternEntries(params: {
 }): Promise<AllowAlwaysPattern[]> {
   const patterns: AllowAlwaysPattern[] = [];
   for (const segment of params.segments) {
-    await collectAllowAlwaysPatterns(segment, params, 0, patterns);
+    const child: AllowAlwaysPattern[] = [];
+    await collectAllowAlwaysPatterns(segment, params, 0, child);
+    if (!child.length) {
+      continue;
+    }
+    for (const launcher of segment.resolution?.dispatch ?? []) {
+      if (await isTransparentEnv(launcher)) {
+        continue;
+      }
+      if (!launcher.resolvedRealPath) {
+        return [];
+      }
+      addAllowAlwaysPattern(
+        patterns,
+        launcher.resolvedRealPath,
+        buildCwdBoundHashedArgPattern(launcher.argv, params.cwd ?? process.cwd(), params.platform),
+      );
+    }
+    for (const entry of child) {
+      addAllowAlwaysPattern(patterns, entry.pattern, entry.argPattern);
+    }
   }
   return patterns;
 }
 
-export async function evaluateShellAllowlistWithAuthorization(
-  params: {
-    command: string;
-    shellArgv?: readonly string[];
-    unknownInheritedEnv?: boolean;
-    env?: NodeJS.ProcessEnv;
-  } & ExecAllowlistContext,
+async function evaluateShellPayload(
+  params: Parameters<typeof evaluateShellAllowlistWithAuthorization>[0],
 ): Promise<ExecAllowlistAnalysis> {
   if (isWindowsPlatform(params.platform)) {
     const analysis = hasShellLineContinuation(params.command)
@@ -1406,8 +1483,62 @@ export async function evaluateShellAllowlistWithAuthorization(
       authorizationPlan,
     };
   }
-  return evaluateAuthorizationPlan({
-    plan: authorizationPlan,
-    context: allowlistContext,
-  });
+  return evaluateAuthorizationPlan({ plan: authorizationPlan, context: allowlistContext });
+}
+
+export async function evaluateShellAllowlistWithAuthorization(
+  params: {
+    command: string;
+    shellArgv?: readonly string[];
+    unknownInheritedEnv?: boolean;
+    env?: NodeJS.ProcessEnv;
+  } & ExecAllowlistContext,
+): Promise<ExecAllowlistAnalysis> {
+  const result = await evaluateShellPayload(params);
+  const argv = params.transportArgv;
+  if (!argv || !isDispatchWrapperExecutable(argv[0] ?? "")) {
+    return result;
+  }
+  const transport = await resolveCommandResolutionFromArgv(
+    argv,
+    params.cwd,
+    params.env,
+    process.platform,
+    { literalArgv: true },
+  );
+  const matches =
+    transport?.dispatch && !transport.policyBlocked && (await matchDispatch(transport, params));
+  if (!matches) {
+    return { ...result, ...emptyExecAllowlistEvaluation() };
+  }
+  if (isWindowsPlatform(params.platform)) {
+    const shell = matchAllowlist(
+      params.allowlist.filter((entry) => entry.argPattern?.trim() || entry.pattern === "*"),
+      transport.execution,
+      transport.effectiveArgv,
+      params.platform,
+      params.cwd,
+    );
+    const payload = result.segments[0]?.resolution;
+    if (
+      !shell ||
+      !transport.execution.resolvedRealPath ||
+      !payload ||
+      !isDirectWindowsShellPayload(params.command) ||
+      ![...(payload.dispatch ?? []), payload.execution].every(
+        (exe) =>
+          exe.resolvedRealPath &&
+          path.isAbsolute(exe.rawExecutable) &&
+          exe.rawExecutable === exe.resolvedPath,
+      )
+    ) {
+      return { ...result, ...emptyExecAllowlistEvaluation() };
+    }
+    matches.push({ ...shell, resolvedPath: transport.execution.resolvedRealPath });
+    result.segments = [
+      { raw: params.command, argv, resolution: transport, inspection: result.segments },
+    ];
+  }
+  result.allowlistMatches.unshift(...matches);
+  return result;
 }

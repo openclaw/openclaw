@@ -25,6 +25,7 @@ import {
   type AllowAlwaysPersistenceDecision,
   type ExecSecurity,
   type SystemRunApprovalPlan,
+  buildCwdBoundHashedArgPattern,
   countObsoleteGeneratedExecApprovalRules,
   evaluateShellAllowlistWithAuthorization,
   hasDurableExecApproval,
@@ -540,16 +541,43 @@ export async function analyzeNodeApprovalRequirement(params: {
   // The prepared shell is transport. Its analyzed payload determines whether
   // the starting directory is trustworthy, including any nested wrappers.
   const transport = buildNodeShellCommand(params.request.command, params.target.platform);
-  const isNodeTransport =
-    preparedShellPayload === params.request.command &&
+  const sameArgv =
     transport.length === params.prepared.argv.length &&
     transport.every((arg, index) => arg === params.prepared.argv[index]);
+  const isNodeTransport = preparedShellPayload === params.request.command && sameArgv;
   const uncertainCwd = isNodeTransport
     ? autoReviewBindingEval.uncertainCwd === true
     : bindingCommandEvals.some((entry) => entry.allowlistEval.uncertainCwd);
   const policyCommandEvals = [...bindingCommandEvals];
   await addCommandEval(policyCommandEvals, params.prepared.plan.commandPreview, approvalCwd);
   await addCommandEval(policyCommandEvals, params.request.command, params.request.workdir);
+  const dispatch = policyCommandEvals.flatMap(({ allowlistEval }) =>
+    allowlistEval.segments.flatMap(({ resolution }) => resolution?.dispatch ?? []),
+  );
+  const transportArgv =
+    resolveShellWrapperTransportArgv(params.prepared.argv) ?? params.prepared.argv;
+  if (
+    !params.target.machine &&
+    !sameArgv &&
+    (dispatch.length || transportArgv.length !== params.prepared.argv.length)
+  ) {
+    throw new Error(
+      "The node changed the requested wrapper command. OpenClaw stopped before execution.",
+    );
+  }
+  const preparedCoverage = params.prepared.allowAlwaysCoverage;
+  const coversDispatch = dispatch.every(
+    ({ argv, rawExecutable }) =>
+      rawExecutable === "/usr/bin/env" ||
+      (approvalCwd &&
+        preparedCoverage?.patterns.some(
+          ({ pattern, argPattern }) =>
+            (path.isAbsolute(rawExecutable)
+              ? pattern === rawExecutable
+              : path.basename(pattern) === path.basename(rawExecutable)) &&
+            argPattern === buildCwdBoundHashedArgPattern(argv, approvalCwd, params.target.platform),
+        )),
+  );
   let analysisOk = baseAllowlistEval.analysisOk;
   let allowlistSatisfied = false;
   let remoteAllowlistSatisfied = false;
@@ -629,6 +657,7 @@ export async function analyzeNodeApprovalRequirement(params: {
             const normalizedCommand = params.prepared.rawCommand.trim();
             if (
               !uncertainCwd &&
+              coversDispatch &&
               normalizedCommand &&
               entry.allowlistEval.segments.length > 0 &&
               hasNodeCommandAllowAlwaysMarker({ allowlist, commandText: normalizedCommand })
@@ -686,8 +715,6 @@ export async function analyzeNodeApprovalRequirement(params: {
       }
     } catch {}
   }
-  const transportArgv =
-    resolveShellWrapperTransportArgv(params.prepared.argv) ?? params.prepared.argv;
   const transportExecutable = normalizeLowercaseStringOrEmpty(
     path.win32.basename(transportArgv[0]?.trim() ?? ""),
   );
@@ -755,7 +782,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       authorizationPlan: baseAllowlistEval.authorizationPlan,
       runtimePayload: inlineEvalHit !== null,
       uncertainCwd,
-      preparedCoverage: params.prepared.allowAlwaysCoverage,
+      preparedCoverage: coversDispatch ? preparedCoverage : undefined,
     }),
     autoReviewArgv,
   };

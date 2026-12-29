@@ -123,6 +123,7 @@ struct ExecCommandResolution {
         // `rawCommand` is caller-supplied display text and may be canonicalized.
         let shell = ExecShellWrapperParser.extractForAllowlist(command: command, rawCommand: rawCommand)
         let commands: [[String]]
+        var resolutions: [ExecCommandResolution] = []
         if shell.isWrapper {
             // Fail closed when env modifiers precede a shell wrapper. This mirrors
             // system-run binding behavior where such invocations must stay bound to
@@ -138,14 +139,29 @@ struct ExecCommandResolution {
                 return []
             }
             commands = segments.map(self.tokenizeShellWords)
+            if command.first.map(ExecCommandToken.basenameLower) == "sh" {
+                guard let launcher = self.resolveInvocation(command, cwd: cwd, env: env) else { return [] }
+                if launcher.resolvedRealPath != "/bin/sh" {
+                    resolutions.append(launcher)
+                }
+            }
         } else {
             commands = [command]
         }
 
-        var resolutions: [ExecCommandResolution] = []
-        resolutions.reserveCapacity(commands.count)
         for command in commands {
-            guard let resolution = resolve(command: command, cwd: cwd, env: env) else { return [] }
+            var current = command
+            for _ in 0..<ExecEnvInvocationUnwrapper.maxWrapperDepth {
+                guard current.first.map(ExecCommandToken.basenameLower) == "env",
+                      let next = ExecEnvInvocationUnwrapper.unwrapWithMetadata(current), !next.usesModifiers,
+                      let launcher = self.resolveInvocation(current, cwd: cwd, env: env)
+                else { break }
+                if launcher.resolvedRealPath != "/usr/bin/env" {
+                    resolutions.append(launcher)
+                }
+                current = next.command
+            }
+            guard let resolution = self.resolveInvocation(current, cwd: cwd, env: env) else { return [] }
             resolutions.append(resolution)
         }
         return resolutions
@@ -182,8 +198,7 @@ struct ExecCommandResolution {
         let shell = ExecShellWrapperParser.extractForAllowlist(
             command: command,
             rawCommand: rawCommand)
-        guard resolutions.count == 1,
-              let resolution = resolutions.first,
+        guard let resolution = resolutions.last,
               let argv = resolution.argv,
               !argv.isEmpty
         else { return nil }
@@ -198,7 +213,25 @@ struct ExecCommandResolution {
               FileManager().isExecutableFile(atPath: realPath)
         else { return nil }
         guard !self.isUnsafeReusableExecutionTarget(resolution) else { return nil }
-        return [realPath] + Array(argv.dropFirst())
+        let child = resolutions.count > 1 ? resolution.resolvedPath ?? realPath : realPath
+        var bound = [child] + Array(argv.dropFirst())
+        for launcher in resolutions.dropLast().reversed() {
+            guard let source = launcher.argv,
+                  let executable = launcher.resolvedPath,
+                  source.first == launcher.rawExecutable,
+                  FileManager().isExecutableFile(atPath: executable)
+            else { return nil }
+            if shell.isWrapper {
+                guard resolutions.count == 2, source == command, argv.first == child else { return nil }
+                return [executable] + source.dropFirst()
+            }
+            guard ExecCommandToken.basenameLower(launcher.rawExecutable) == "env",
+                  let next = ExecEnvInvocationUnwrapper.unwrapWithMetadata(source), !next.usesModifiers,
+                  next.command.count >= bound.count
+            else { return nil }
+            bound = [executable] + source.dropFirst().dropLast(bound.count) + bound
+        }
+        return bound
     }
 
     /// Bind only the static non-login transport. Login startup files execute
@@ -289,6 +322,14 @@ struct ExecCommandResolution {
         env: [String: String]?) -> ExecCommandResolution?
     {
         let effective = ExecEnvInvocationUnwrapper.unwrapDispatchWrappersForResolution(command)
+        return self.resolveInvocation(effective, cwd: cwd, env: env)
+    }
+
+    private static func resolveInvocation(
+        _ effective: [String],
+        cwd: String?,
+        env: [String: String]?) -> ExecCommandResolution?
+    {
         guard let raw = effective.first?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return nil
         }
@@ -339,6 +380,9 @@ struct ExecCommandResolution {
            let envUnwrapped = ExecEnvInvocationUnwrapper.unwrapWithMetadata(command),
            !envUnwrapped.command.isEmpty
         {
+            guard self.resolveInvocation(command, cwd: cwd, env: env)?.resolvedRealPath == "/usr/bin/env" else {
+                return
+            }
             if envUnwrapped.usesModifiers,
                ExecShellWrapperParser.extractForAllowlist(
                    command: envUnwrapped.command, rawCommand: rawCommand).isWrapper
@@ -372,6 +416,11 @@ struct ExecCommandResolution {
             }
             guard let shellCommand = shell.command,
                   let segments = splitShellCommandChain(shellCommand) else { return }
+            if command.first.map(ExecCommandToken.basenameLower) == "sh",
+               self.resolveInvocation(command, cwd: cwd, env: env)?.resolvedRealPath != "/bin/sh"
+            {
+                return
+            }
             children = segments.map(self.tokenizeShellWords)
             childRawCommand = nil
         }

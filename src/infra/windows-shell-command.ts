@@ -112,8 +112,17 @@ const POWERSHELL_INVOKE_PATTERNS = ['"', "'", ""].map((quote) => ({
   pattern: new RegExp(`${POWERSHELL_INVOKE_PREFIX}${quote}(.+)${quote}$`, "is"),
 }));
 
+const POWERSHELL_CALL_OPERATOR = /^&\s+(.+)$/s;
+
+export function isDirectWindowsShellPayload(command: string): boolean {
+  const source = command.trim();
+  return (
+    stripWindowsShellWrapper(source) === (source.match(POWERSHELL_CALL_OPERATOR)?.[1] ?? source)
+  );
+}
+
 function stripWindowsShellWrapperOnce(command: string): string {
-  const psCallMatch = command.match(/^&\s+(.+)$/s);
+  const psCallMatch = command.match(POWERSHELL_CALL_OPERATOR);
   if (psCallMatch?.[1]) {
     return psCallMatch[1];
   }

@@ -343,14 +343,15 @@ In allowlist mode:
 - Shell wrappers such as `bash -c` keep only these environment overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
   `NO_COLOR`, and `FORCE_COLOR`.
 
-`allow-always` can unwrap `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` and
-BusyBox/Toybox shell applets. Approve non-system wrappers by exact path.
-After `-` or `--`, only the selected script counts. Commands like `sh - -x report`
-or those with blank arguments may offer only **Allow once** or **Deny**.
+Approve each wrapper (`flock`, `nice`, `sandbox-exec`) separately, even around safe bins.
+Verified system `env` without modifiers needs only child approval.
+For wrapped Windows shells, approve shell arguments and use absolute paths.
 
-Upgrades can stop unattended jobs without deleting rules. For an unverified
-interpreter such as a private Bash installation, separately approve the exact
-executable, arguments and working directory.
+For unattended jobs, approve private wrappers and interpreters by exact path,
+arguments, and working directory.
+
+After `-` or `--`, only the selected script counts. Commands like `sh - -x report`
+or commands with blank arguments may offer only **Allow once** or **Deny**.
 
 Linux node login startup can change directories, affecting relative launchers,
 `PATH` lookups, scripts after `-` or `--` and `./-x`. Even absolute paths can fail

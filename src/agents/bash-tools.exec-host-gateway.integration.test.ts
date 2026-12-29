@@ -90,18 +90,27 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     });
   }
 
-  it("runs only the enforced script after a full-policy timeout falls back to the allowlist", async () => {
+  it("requires and retains the launcher when a timeout falls back to the allowlist", async () => {
     const cwd = fs.realpathSync(root);
     const script = path.join(cwd, "job.sh");
     const shell = path.join(binDir, "sh");
     fs.symlinkSync("/bin/sh", shell);
     fs.writeFileSync(script, "# inert");
     fs.writeFileSync(path.join(cwd, "nice"), "# inert", { mode: 0o755 });
-    saveExecApprovals({
-      version: 1,
-      defaults: { security: "full", ask: "always", askFallback: "allowlist" },
-      agents: { main: { allowlist: [{ pattern: script, argPattern: "^report$" }] } },
-    });
+    const save = (...launchers: string[]) =>
+      saveExecApprovals({
+        version: 1,
+        defaults: { security: "full", ask: "always", askFallback: "allowlist" },
+        agents: {
+          main: {
+            allowlist: [
+              { pattern: script, argPattern: "^report$" },
+              ...launchers.map((pattern) => ({ pattern })),
+            ],
+          },
+        },
+      });
+    save();
     vi.mocked(callGatewayTool).mockImplementation(async (method) =>
       method === "exec.approval.request"
         ? { status: "accepted", id: "timeout" }
@@ -117,12 +126,15 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       messageProvider: "webchat",
     });
     const run = (arg: string) => tool.execute(arg, { command: `./nice ./bin/sh ./job.sh ${arg}` });
+    expect((await run("report")).details.status).toBe("failed");
+    const launcher = path.join(cwd, "nice");
+    save(launcher);
     expect((await run("changed")).details.status).toBe("failed");
     expect(spawn).not.toHaveBeenCalled();
     expect((await run("report")).details.status).toBe("completed");
     expect(spawn).toHaveBeenCalledOnce();
     expect(spawn.mock.calls[0]?.[0].env?.OPENCLAW_EXEC_SCRIPT).toBe(
-      `${fs.realpathSync(shell)} ./job.sh report`,
+      `${launcher} ${path.basename(fs.realpathSync(shell)) === "sh" ? fs.realpathSync(shell) : shell} ./job.sh report`,
     );
   });
 

@@ -1097,6 +1097,40 @@ it("denies caller allowlist/off misses before dispatch to a permissive node", as
   expect(invokeCount).toBe(0);
 });
 
+it.skipIf(process.platform === "win32")(
+  "checks the prepared wrapper chain before dispatch",
+  async () => {
+    const invoke = rpc.getMockImplementation();
+    if (!invoke) {
+      throw new Error("missing node transport fixture");
+    }
+    const child = { pattern: printfRealPath };
+    const run = (command: string) => execute({ security: "allowlist", ask: "off", command });
+    const nice = "/usr/bin/nice";
+    const command = `${nice} -n 1 ${request.command}`;
+    saveRules([child], { security: "full", ask: "off" });
+    await expect(run(command)).rejects.toThrow("allowlist");
+    expect(invokeCount).toBe(0);
+    expect((await run(`/usr/bin/env ${request.command}`)).details.status).toBe("completed");
+    saveRules([child, { pattern: nice }], { security: "full", ask: "off" });
+    expect((await run(command)).details.status).toBe("completed");
+    rpc.mockImplementation(async (method, options, params) => {
+      const response = await invoke(method, options, params);
+      if (method === "node.invoke" && params.command === "system.run.prepare") {
+        const argv = buildNodeShellCommand(request.command, "darwin");
+        Object.assign(response.payload.plan, {
+          argv,
+          commandText: formatExecCommand(argv),
+          commandPreview: request.command,
+        });
+      }
+      return response;
+    });
+    await expect(run(command)).rejects.toThrow("changed the requested wrapper command");
+    expect(invokeCount).toBe(2);
+  },
+);
+
 it.each([
   { channel: "webchat", decision: "allow-once" },
   { channel: "a2a", decision: "allow-always" },

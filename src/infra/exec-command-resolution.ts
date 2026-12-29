@@ -4,6 +4,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isDispatchWrapperExecutable } from "./dispatch-wrapper-resolution.js";
 import { hasErrnoCode } from "./errno.js";
 import { compileExecAllowlistPattern } from "./exec-allowlist-pattern.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
@@ -37,6 +38,7 @@ export type CommandResolution = {
   policy: ExecutableResolution;
   effectiveArgv?: string[];
   wrapperChain?: string[];
+  dispatch?: ShellLauncher[];
   shellLaunch?: Awaited<ReturnType<typeof resolveExternalLaunchers>>;
   policyBlocked?: boolean;
   blockedWrapper?: string;
@@ -207,6 +209,18 @@ export async function resolveCommandResolutionFromArgv(
   const execution =
     ambiguous ?? (await buildExecutableResolution(rawExecutable, resolutionOptions));
   const policyRawExecutable = plan.policyArgv[0]?.trim();
+  const dispatch: ShellLauncher[] = [];
+  for (const { wrapper, sourceArgv } of plan.wrapperInvocations) {
+    if (dispatch.length || isDispatchWrapperExecutable(wrapper)) {
+      dispatch.push(
+        await resolveExternalLauncher(sourceArgv, {
+          cwd,
+          env,
+          shellCommand: !options?.literalArgv,
+        }),
+      );
+    }
+  }
   return {
     kind: "command",
     execution,
@@ -216,6 +230,7 @@ export async function resolveCommandResolutionFromArgv(
         : execution,
     effectiveArgv,
     wrapperChain: plan.wrapperChain,
+    dispatch: dispatch.length ? dispatch : undefined,
     policyBlocked: plan.policyBlocked || Boolean(ambiguous),
     blockedWrapper: plan.blockedWrapper,
   };

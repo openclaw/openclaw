@@ -59,11 +59,12 @@ export function resolvePlannedSegmentArgv(
     return null;
   }
   const argv = [...baseArgv];
+  const dispatch = segment.resolution?.dispatch;
   const execution = segment.resolution?.execution;
   const realPath = execution?.resolvedRealPath?.trim();
   const lookupPath = execution?.resolvedPath?.trim();
   const resolvedExecutable =
-    (options?.safeBin || (execution && isShellApplet(execution))) &&
+    (dispatch || options?.safeBin || (execution && isShellApplet(execution))) &&
     realPath &&
     lookupPath &&
     path.basename(realPath) !== path.basename(lookupPath)
@@ -72,7 +73,29 @@ export function resolvePlannedSegmentArgv(
   if (resolvedExecutable) {
     argv[0] = resolvedExecutable;
   }
-  return argv;
+  if (!dispatch) {
+    return argv;
+  }
+  const prefix: string[] = [];
+  for (const [index, launcher] of dispatch.entries()) {
+    const invoked = launcher.resolvedPath;
+    const target = launcher.resolvedRealPath;
+    const child = dispatch[index + 1]?.argv ?? baseArgv;
+    const offset = launcher.argv.length - child.length;
+    if (
+      !invoked ||
+      !target ||
+      offset < 1 ||
+      !child.every((arg, i) => launcher.argv[offset + i] === arg)
+    ) {
+      return null;
+    }
+    prefix.push(
+      path.basename(target) === path.basename(invoked) ? target : invoked,
+      ...launcher.argv.slice(1, offset),
+    );
+  }
+  return [...prefix, ...argv];
 }
 
 export function buildEnforcedShellCommand(params: {

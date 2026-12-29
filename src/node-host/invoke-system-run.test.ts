@@ -857,7 +857,12 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           const expectedTrPath = fs.realpathSync(
             fs.existsSync("/usr/bin/tr") ? "/usr/bin/tr" : "/bin/tr",
           );
-          expect(runArgv(transparent.runCommand)).toEqual([expectedTrPath, "a", "b"]);
+          expect(runArgv(transparent.runCommand)).toEqual([
+            fs.realpathSync("/usr/bin/env"),
+            expectedTrPath,
+            "a",
+            "b",
+          ]);
           expectOk(transparent.sendInvokeResult);
         }
 
@@ -1090,12 +1095,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       ) => runLocal({ security: "allowlist", ask: "off", cwd, command, commitExecAuthorization });
       save(script);
       const direct = await invoke(argv);
-      expectOk(direct.sendInvokeResult);
-      expect(runArgv(direct.runCommand)).toEqual([
-        fs.realpathSync("/bin/sh"),
-        "./job.sh",
-        "report",
-      ]);
+      expect(direct.runCommand).not.toHaveBeenCalled();
       const transport = ["/bin/sh", "-c", argv.join(" ")];
       expect((await invoke(transport)).runCommand).not.toHaveBeenCalled();
       for (const keep of [script, launcher]) {
@@ -1108,6 +1108,12 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         expect(revoked.runCommand).not.toHaveBeenCalled();
       }
       save(launcher, script);
+      expect(runArgv((await invoke(argv)).runCommand)).toEqual([
+        launcher.pattern,
+        "/bin/sh",
+        "./job.sh",
+        "report",
+      ]);
       const restored = await invoke(transport);
       expectOk(restored.sendInvokeResult);
       expect(runArgv(restored.runCommand)).toEqual(transport);
@@ -1156,12 +1162,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           cwd,
           command: ["~/bin/nice", "/bin/sh", "./job.sh", "report"],
         });
-        expectOk(direct.sendInvokeResult);
-        expect(runArgv(direct.runCommand)).toEqual([
-          fs.realpathSync("/bin/sh"),
-          "./job.sh",
-          "report",
-        ]);
+        expect(direct.runCommand).not.toHaveBeenCalled();
       });
     },
   );
@@ -1243,6 +1244,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         fs.writeFileSync(path.join(cwd, name), "# inert", { mode: 0o755 });
       }
       const allowlist = names.slice(0, 2).map((name) => ({ pattern: path.join(cwd, name) }));
+      allowlist.push({ pattern: fs.realpathSync("/usr/bin/nice") });
       approvalsStore.saveExecApprovals(allowlistPolicy({ agents: { main: { allowlist } } }));
       const invoke = (command: string[]) =>
         runLocal({ security: "allowlist", ask: "on-miss", cwd, command });
@@ -1388,7 +1390,14 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const pattern = executable(cwd, "job.sh");
       const argPattern = commandResolution.buildCwdBoundHashedArgPattern([pattern, "report"], cwd);
       approvalsStore.saveExecApprovals(
-        policy("allowlist", "off", "deny", { main: { allowlist: [{ pattern, argPattern }] } }),
+        policy("allowlist", "off", "deny", {
+          main: {
+            allowlist: [
+              { pattern, argPattern },
+              ...(launcher.endsWith("nice") ? [{ pattern: launcher }] : []),
+            ],
+          },
+        }),
       );
       const invoke = (args: string[]) =>
         runLocal({ security: "allowlist", ask: "off", cwd, command: [launcher, ...args] });
