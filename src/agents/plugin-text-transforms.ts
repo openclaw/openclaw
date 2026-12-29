@@ -1,4 +1,8 @@
-import { providerRequestObservation, providerSnapshotText } from "@openclaw/ai/internal/shared";
+import {
+  observesOutputTiming,
+  providerRequestObservation,
+  providerSnapshotText,
+} from "@openclaw/ai/internal/shared";
 import {
   type AssistantTextSlice,
   copyAssistantEventTimes,
@@ -1012,7 +1016,7 @@ export function wrapStreamFnTextTransforms(params: {
       : context;
     const output = params.output;
     const observation = providerRequestObservation.get(options);
-    const observeTiming = observation !== undefined && observation.observeOutputTiming !== false;
+    const observeTiming = observesOutputTiming(observation);
     const nextOptions =
       output?.length && observeTiming
         ? providerSnapshotText.withProjection(options ?? {}, (text, partEnds, phase) =>

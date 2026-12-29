@@ -59,6 +59,7 @@ import {
 } from "../src/infra/diagnostic-events.js";
 import { createDiagnosticTraceContext } from "../src/infra/diagnostic-trace-context.js";
 import { createOpenCodeResponsesStreamWrapper } from "../src/llm/providers/stream-wrappers/opencode-responses.js";
+import { createPlainTextToolCallCompatWrapper } from "../src/plugin-sdk/provider-stream-shared.js";
 
 const sdk = installRealOtelSdkTestHarness();
 let enabled: boolean;
@@ -1146,6 +1147,135 @@ it.each([...crossSlotOrders, ...toolSettlement])(
         ? { bound: 60, first: undefined, generation: undefined }
         : { bound: undefined, first: 60, generation: 40 },
     );
+  },
+);
+
+it.each(["item", "response"])("unprojected compacted Responses: %s", async (boundary) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const { model, source, stream, requestObservation } = await observeInterruptedResponses();
+  const block = (text: string) => ({ type: "output_text", text, annotations: [] });
+  const item = { id: "text", type: "message", role: "assistant", content: [block("answer")] };
+  const thought = {
+    id: "reason",
+    type: "reasoning",
+    summary: [{ type: "summary_text", text: "live" }],
+  };
+  async function* wire() {
+    clock.mockReturnValue(start + 20);
+    yield { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } };
+    for (const [index, text] of ["discard", "answer"].entries()) {
+      clock.mockReturnValue(start + 20 + index * 20);
+      yield {
+        type: "response.content_part.added",
+        output_index: 0,
+        item_id: "text",
+        content_index: index,
+        part: block(text),
+      };
+    }
+    clock.mockReturnValue(start + 60);
+    yield {
+      type: "response.output_item.added",
+      output_index: 1,
+      item: { ...thought, summary: [] },
+    };
+    yield {
+      type: "response.reasoning_text.delta",
+      output_index: 1,
+      item_id: "reason",
+      content_index: 0,
+      delta: "live",
+    };
+    clock.mockReturnValue(start + 100);
+    if (boundary === "item") {
+      yield { type: "response.output_item.done", output_index: 0, item };
+    }
+    yield { type: "response.output_item.done", output_index: 1, item: thought };
+    yield {
+      type: "response.completed",
+      response: { id: "resp", status: "completed", output: [item, thought] },
+    };
+  }
+  const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+  const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
+    requestObservation,
+  });
+  source.push({ type: "done", reason: "stop", message }, terminalAt);
+  source.end(message);
+  const deltas = [];
+  for await (const event of stream) {
+    if (event.type === "thinking_delta") {
+      deltas.push(event.delta);
+    }
+  }
+  expect(deltas).toEqual(["live"]);
+  expect((await stream.result()).content).toMatchObject([
+    { type: "text", text: "answer" },
+    { type: "thinking", thinking: "live" },
+  ]);
+  expect(await exportedTiming()).toEqual({ bound: 40, first: undefined, generation: undefined });
+});
+
+it.each(
+  ["sdk", "runner"].flatMap((wrapper) =>
+    [false, true].map((timingEnabled) => ({ wrapper, timingEnabled })),
+  ),
+)(
+  "queued tool timing interest: $wrapper timingEnabled=$timingEnabled",
+  async ({ wrapper, timingEnabled }) => {
+    const source = createAssistantMessageEventStream();
+    const base: StreamFn = () => source;
+    const invoke =
+      wrapper === "sdk"
+        ? createPlainTextToolCallCompatWrapper(base)
+        : wrapStreamFnPromoteStandaloneTextToolCalls(base, new Set(["read"]));
+    const onEndpoint = vi.fn();
+    const options = providerRequestObservation.attach(
+      {},
+      { observeOutputTiming: timingEnabled, onEndpoint },
+    );
+    const stream = await invoke(
+      openRouterModel,
+      {
+        messages: [],
+        tools: [{ name: "read", description: "Read", parameters: { type: "object" } }],
+      },
+      options,
+    );
+    const marker = "<function=read><parameter=path>pending";
+    const tool: ToolCall = {
+      type: "toolCall",
+      id: "actual",
+      name: "read",
+      arguments: { path: "here" },
+    };
+    const message = makeAssistantMessageFixture({
+      stopReason: "toolUse",
+      content: [{ type: "text", text: marker }, tool],
+    });
+    source.push({ type: "text_delta", contentIndex: 0, delta: marker });
+    for (const delta of ['{"path":', '"here"}']) {
+      source.push(
+        { type: "toolcall_delta", contentIndex: 1, partial: message, delta },
+        { toolAcceptance: { confirmed: true } },
+      );
+    }
+    source.push({ type: "done", reason: "toolUse", message });
+    source.end(message);
+    const received = [];
+    for await (const event of stream) {
+      if (event.type === "toolcall_delta") {
+        received.push({
+          delta: event.delta,
+          arrivals: getAssistantEventTimes(event)?.toolArrivals?.length,
+        });
+      }
+    }
+    expect((await stream.result()).content).toEqual([tool]);
+    expect(received).toEqual([
+      { delta: '{"path":"here"}', arrivals: timingEnabled ? 2 : undefined },
+    ]);
   },
 );
 

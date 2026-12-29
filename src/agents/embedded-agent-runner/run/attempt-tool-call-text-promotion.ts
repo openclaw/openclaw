@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { providerRequestObservation, providerSnapshotText } from "@openclaw/ai/internal/shared";
+import {
+  observesOutputTiming,
+  providerRequestObservation,
+  providerSnapshotText,
+} from "@openclaw/ai/internal/shared";
 import { copyAssistantEventTimes, queueToolTiming } from "@openclaw/llm-core/event-stream";
 import {
   createPromotedPlainTextToolCallEvents,
@@ -203,7 +207,7 @@ export function wrapStreamFnPromoteStandaloneTextToolCalls(
       wrapStreamPromoteStandaloneTextToolCalls(
         stream,
         policy,
-        Boolean(providerRequestObservation.get(streamOptions)),
+        observesOutputTiming(providerRequestObservation.get(streamOptions)),
         onResult,
       ),
     );

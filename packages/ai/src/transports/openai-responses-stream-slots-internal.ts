@@ -1039,12 +1039,17 @@ export function createResponsesOutputTracker(
       }
       const reasoning = typeof content === "string";
       const parts = reasoning
-        ? [{ text: content, index: 0, refusal: false }]
+        ? [{ text: content.trim() ? content : "", index: 0, refusal: false }]
         : content.map(sourcePart);
       let trimmed: Map<SnapshotPart, TrimmedSeed> | undefined;
       const project = reasoning ? undefined : options?.projectSnapshotText;
       const original: SnapshotPart[] | undefined =
-        project && "content" in item && Array.isArray(item.content)
+        !reasoning &&
+        "content" in item &&
+        Array.isArray(item.content) &&
+        (project ||
+          item.content.length > parts.length ||
+          entries.some(({ part }) => part && part.index >= parts.length))
           ? sourceParts(item.content, history, parts.length)
           : undefined;
       const alignment = original
@@ -1062,55 +1067,57 @@ export function createResponsesOutputTracker(
           candidates.delete(candidate);
           continue;
         }
-        const indexed = parts[seed.index];
-        if (
-          project &&
-          contentIndex !== undefined &&
-          alignment &&
-          (seed.revision || original?.[seed.index])
-        ) {
-          const at = alignment(seed, seed.text, 0);
-          if (at !== undefined) {
-            includeText(contentIndex, candidate, seed.text, at);
+        if (alignment && (seed.revision || original?.[seed.index])) {
+          let retained = seed.text;
+          let at = alignment(seed, retained, 0);
+          if (at === undefined && project) {
+            trimmed ??= recoverTrimmedSeeds(entries, project);
+            const fragment = trimmed.get(seed);
+            if (fragment) {
+              retained = fragment.text;
+              at = alignment(seed, retained, fragment.inside);
+            }
+          }
+          if (at === undefined) {
+            candidates.delete(candidate);
             continue;
           }
-          trimmed ??= recoverTrimmedSeeds(entries, project);
-          const fragment = trimmed.get(seed);
-          const retainedAt = fragment ? alignment(seed, fragment.text, fragment.inside) : undefined;
-          if (fragment && retainedAt !== undefined) {
-            includeText(contentIndex, candidate, fragment.text, retainedAt);
-          } else {
-            candidates.delete(candidate);
-          }
-          continue;
-        }
-        const part =
-          indexed ?? (candidate.compactable && parts.length === 1 ? parts[0] : undefined);
-        if (!part?.text || part.refusal !== seed.refusal) {
-          candidates.delete(candidate);
-          continue;
-        }
-        let retained = seed.text;
-        if (project && !part.text.includes(retained)) {
-          trimmed ??= recoverTrimmedSeeds(entries, project);
-          retained = trimmed.get(seed)?.text ?? retained;
-        }
-        if (indexed ? !part.text.includes(retained) : part.text !== retained) {
-          candidates.delete(candidate);
-          continue;
-        }
-        if (project) {
-          if (contentIndex !== undefined) {
-            includeText(contentIndex, candidate, part.text, offsets[part.index], retained);
+          if (project) {
+            if (contentIndex !== undefined) {
+              includeText(contentIndex, candidate, retained, at);
+            }
+            continue;
           }
         } else {
-          candidate.confirmed = true;
-          if (!snapshot?.confirmed || candidate.ordinal <= snapshot.ordinal) {
-            snapshot = candidate;
-            if (options?.requestObservation) {
-              const { kind, timestamp, ordinal } = candidate;
-              options.requestObservation.confirmedSnapshot = { kind, timestamp, ordinal };
+          const indexed = parts[seed.index];
+          const part =
+            indexed ?? (candidate.compactable && parts.length === 1 ? parts[0] : undefined);
+          if (!part?.text || part.refusal !== seed.refusal) {
+            candidates.delete(candidate);
+            continue;
+          }
+          let retained = seed.text;
+          if (project && !part.text.includes(retained)) {
+            trimmed ??= recoverTrimmedSeeds(entries, project);
+            retained = trimmed.get(seed)?.text ?? retained;
+          }
+          if (indexed ? !part.text.includes(retained) : part.text !== retained) {
+            candidates.delete(candidate);
+            continue;
+          }
+          if (project) {
+            if (contentIndex !== undefined) {
+              includeText(contentIndex, candidate, part.text, offsets[part.index], retained);
             }
+            continue;
+          }
+        }
+        candidate.confirmed = true;
+        if (!snapshot?.confirmed || candidate.ordinal <= snapshot.ordinal) {
+          snapshot = candidate;
+          if (options?.requestObservation) {
+            const { kind, timestamp, ordinal } = candidate;
+            options.requestObservation.confirmedSnapshot = { kind, timestamp, ordinal };
           }
         }
       }
@@ -1174,6 +1181,13 @@ export function createResponsesOutputTracker(
           item?: ResponsesOutputIdentityItem,
           argumentTiming?: { confirmed?: boolean },
         ) {
+          visibleTextEmitted ||=
+            (event.type === "text_delta" && event.delta.length > 0) ||
+            (event.type === "text_end" && event.content.length > 0);
+          if (!options?.requestObservation) {
+            sink.push(detachPartialSnapshot(event));
+            return;
+          }
           const projectedEnd =
             event.type === "text_end" && observeProjectedEnd(event.contentIndex, event.content);
           const projectedReplay =
@@ -1185,9 +1199,6 @@ export function createResponsesOutputTracker(
             (event.type === "text_delta" && !event.buffered && event.delta.length > 0) ||
             (event.type === "thinking_delta" && event.delta.trim().length > 0) ||
             (event.type === "toolcall_delta" && !event.buffered && event.delta.length > 0);
-          visibleTextEmitted ||=
-            (event.type === "text_delta" && event.delta.length > 0) ||
-            (event.type === "text_end" && event.content.length > 0);
           observedOutput ||=
             visibleTextEmitted ||
             (event.type === "thinking_delta" && event.delta.trim().length > 0) ||
@@ -1195,9 +1206,9 @@ export function createResponsesOutputTracker(
             (event.type === "toolcall_delta" && event.delta.length > 0) ||
             event.type === "toolcall_end";
           const outgoing = detachPartialSnapshot(event);
-          const local = item && options?.projectSnapshotText && options.requestObservation;
+          const local = item && options.projectSnapshotText;
           const selected = local ? byItem.get(item)?.entries[0] : snapshot;
-          if (selected || pendingOutput || (options?.requestObservation && "delta" in event)) {
+          if (selected || pendingOutput || "delta" in event) {
             recordAssistantEventSnapshot(
               outgoing,
               selected?.previewAt === null
@@ -1208,7 +1219,7 @@ export function createResponsesOutputTracker(
               snapshotCount,
               event.type === "text_delta" &&
                 !event.buffered &&
-                Boolean(options?.projectSnapshotText && options.requestObservation),
+                Boolean(options.projectSnapshotText),
             );
           }
           sink.push(outgoing);

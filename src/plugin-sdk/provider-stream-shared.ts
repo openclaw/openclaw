@@ -6,7 +6,7 @@ import {
   resolveOpenAIReasoningEffortMapping,
   type OpenAIResponsesOptions,
 } from "@openclaw/ai/internal/openai";
-import { providerRequestObservation } from "@openclaw/ai/internal/shared";
+import { observesOutputTiming, providerRequestObservation } from "@openclaw/ai/internal/shared";
 import {
   createEmptyTransportUsage,
   resolveOpenAIReasoningEffortMap,
@@ -242,7 +242,7 @@ export function createPlainTextToolCallCompatWrapper(baseStreamFn: StreamFn | un
         stream,
         context,
         model,
-        Boolean(providerRequestObservation.get(options)),
+        observesOutputTiming(providerRequestObservation.get(options)),
       ),
     );
   };

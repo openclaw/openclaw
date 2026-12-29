@@ -242,7 +242,11 @@ function streamContextModelPromptStats(
   };
 }
 
-function observeModelCallTerminalMessage(state: ModelCallObservationState, value: unknown): void {
+function observeModelCallTerminalMessage(
+  state: ModelCallObservationState,
+  value: unknown,
+  observeTiming: boolean,
+): void {
   if (!isRecord(value)) {
     return;
   }
@@ -278,6 +282,7 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
       state.terminalReason = stopReason;
     }
     if (
+      observeTiming &&
       value.role === "assistant" &&
       Array.isArray(value.content) &&
       (stopReason === "length" || (stopReason === "stop" && state.pendingTools))
@@ -357,7 +362,7 @@ function observeOutputMessageContent(
     return;
   }
   if (message !== undefined) {
-    observeModelCallTerminalMessage(state, message);
+    observeModelCallTerminalMessage(state, message, observeTiming);
     if (observeTiming && !state.firstOutput && modelCallResultOutput(message, deferredTools)) {
       state.terminalBoundMs = elapsed;
     }
@@ -540,7 +545,7 @@ function observeModelResponse(
       observeOutputMessageContent(state, value, elapsed, observeTiming, deferredTools);
     }
   } else {
-    observeModelCallTerminalMessage(state, value);
+    observeModelCallTerminalMessage(state, value, observeTiming);
     if (state.contentCapture?.outputMessages && state.outputMessages === undefined) {
       state.outputMessages = [cloneDiagnosticContentValue(value)];
     }
@@ -703,14 +708,15 @@ export function createModelObserver(params: {
       });
     },
     observeFinalResult(eventBase: ModelCallEventBase, startedAt: number, result: unknown) {
+      const observeTiming = request.observeOutputTiming === true;
       const elapsed = observeModelResponse(
         state,
         startedAt,
         result,
         "result",
         params.captureByteStats,
+        observeTiming,
       );
-      const observeTiming = request.observeOutputTiming === true;
       const output = modelCallResultOutput(result, undefined, observeTiming);
       state.resultObserved = true;
       if (observeTiming) {

@@ -13,8 +13,8 @@ import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
 import {
   codeModeToolSurfaceObserver,
+  observesOutputTiming,
   providerRequestObservation,
-  providerSnapshotText,
   reasoningTagTextPolicy,
   type OpenAICompletionsOptions,
 } from "../provider-options.js";
@@ -708,14 +708,18 @@ export function streamOpenAICompletionsRequest(
               ?.applyServiceTierPricing,
             signal: discardCandidate ? undefined : options?.signal,
             bufferedChunkCount: buffered?.bufferedChunkCount,
-            trackTextAppends: Boolean(requestObservation && providerSnapshotText.get(options)),
+            trackTextAppends: providerRequestObservation.tracksTextAppends(options),
             emitReasoning,
             strictReasoningTags: reasoningTagTextPolicy.isStrict(options),
             getDoneAt,
             cacheWriteTtl: readCompletionsCacheWriteTtl(params, getCompat(model)),
           },
         );
-        if (requestObservation && (buffered?.bounded || !params.stream)) {
+        if (
+          requestObservation &&
+          observesOutputTiming(requestObservation) &&
+          (buffered?.bounded || !params.stream)
+        ) {
           requestObservation.snapshot = { kind: "buffered", timestamp: Date.now() };
         }
         if (discardCandidate) {

@@ -70,6 +70,10 @@ export type ProviderRequestObservation = {
   };
 };
 
+export function observesOutputTiming(observation: ProviderRequestObservation | undefined) {
+  return observation !== undefined && observation.observeOutputTiming !== false;
+}
+
 const observationKey = Symbol.for("openclaw.providerRequestObservation");
 const admissionsKey = Symbol.for("openclaw.toolAdmissions");
 type ObservationCarrier = object & {
@@ -79,7 +83,7 @@ type ObservationCarrier = object & {
 
 export const providerRequestObservation = {
   tracksTextAppends(options: (ObservationCarrier & SnapshotTextCarrier) | undefined): boolean {
-    return Boolean(options?.[observationKey] && options[snapshotTextKey]);
+    return observesOutputTiming(options?.[observationKey]) && Boolean(options?.[snapshotTextKey]);
   },
   trackToolAdmissions(
     options: ObservationCarrier,

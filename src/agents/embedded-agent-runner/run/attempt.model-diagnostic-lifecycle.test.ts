@@ -2147,10 +2147,14 @@ describe("model diagnostic lifecycle", () => {
   );
 
   it.each(
-    [false, true].flatMap((enabled) => [false, true].map((withEnd) => ({ enabled, withEnd }))),
+    [false, true].flatMap((enabled) =>
+      [false, true].flatMap((withEnd) =>
+        (["stop", "length"] as const).map((reason) => ({ enabled, withEnd, reason })),
+      ),
+    ),
   )(
-    "avoids timing-only reads during byte accounting: enabled=$enabled withEnd=$withEnd",
-    async ({ enabled, withEnd }) => {
+    "avoids timing-only reads during byte accounting: enabled=$enabled withEnd=$withEnd $reason",
+    async ({ enabled, withEnd, reason }) => {
       resetDiagnosticEventsForTest();
       setDiagnosticsEnabledForProcess(enabled);
       const { ended } = hooks();
@@ -2173,7 +2177,7 @@ describe("model diagnostic lifecycle", () => {
       Object.defineProperty(tail, "previous", { configurable: true, get: reads });
       const readReasoning = vi.fn(() => "c");
       const reply = makeAssistantMessageFixture({
-        stopReason: "stop",
+        stopReason: reason,
         content: [
           {
             type: "thinking",
@@ -2190,7 +2194,7 @@ describe("model diagnostic lifecycle", () => {
           return inspect();
         },
       };
-      const terminal = { type: "done" as const, reason: "stop" as const, message: reply };
+      const terminal = { type: "done" as const, reason, message: reply };
       const source = createAssistantMessageEventStream();
       source.push(text.value);
       source.push({ type: "thinking_delta", contentIndex: 0, delta: "c", partial });
@@ -2201,6 +2205,7 @@ describe("model diagnostic lifecycle", () => {
       source.push(terminal);
       source.end(reply);
       const terminalScans = vi.spyOn(reply.content, "some");
+      const retainedScans = vi.spyOn(reply.content, "entries");
       reads.mockClear();
       inspect.mockClear();
       const stream = await wrap(() => source, { onOutputDelta, onReplyUsage })(responsesModel(), {
@@ -2228,11 +2233,61 @@ describe("model diagnostic lifecycle", () => {
       });
       expect(onOutputDelta.mock.calls).toEqual([["text_delta"], ["thinking_delta"]]);
       expect(onReplyUsage.mock.calls).toEqual([[reply.usage]]);
+      expect(retainedScans).not.toHaveBeenCalled();
       expect({
         scansBeforeResult,
         appendWalks: reads.mock.calls.length,
         redactionReads: inspect.mock.calls.length,
       }).toEqual({ scansBeforeResult: 0, appendWalks: 0, redactionReads: 0 });
+    },
+  );
+
+  it.each(["standalone", "endpoint", "timing"])(
+    "Responses reasoning timing interest: %s",
+    async (mode) => {
+      const seed = vi.fn(() => "initial");
+      const observation: ProviderRequestObservation | undefined =
+        mode === "standalone"
+          ? undefined
+          : { observeOutputTiming: mode === "timing", onEndpoint: vi.fn() };
+      const final = {
+        id: "r",
+        type: "reasoning",
+        summary: [{ type: "summary_text", text: "initial" }],
+      };
+      async function* wire() {
+        yield {
+          type: "response.output_item.added",
+          output_index: 0,
+          item: {
+            ...final,
+            summary: [
+              {
+                type: "summary_text",
+                get text() {
+                  return seed();
+                },
+              },
+            ],
+          },
+        };
+        yield { type: "response.output_item.done", output_index: 0, item: final };
+        yield {
+          type: "response.completed",
+          response: { id: "resp", status: "completed", output: [final] },
+        };
+      }
+      const source = createAssistantMessageEventStream();
+      const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+      await processResponsesStream(wire(), message, source, responsesModel(), {
+        requestObservation: observation,
+      });
+      source.end(message);
+      expect(message.content).toMatchObject([{ type: "thinking", thinking: "initial" }]);
+      expect({
+        inspected: seed.mock.calls.length > 0,
+        observed: observation?.snapshot !== undefined,
+      }).toEqual({ inspected: mode === "timing", observed: mode === "timing" });
     },
   );
 

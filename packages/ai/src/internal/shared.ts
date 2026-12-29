@@ -24,6 +24,7 @@ export * from "../utils/system-prompt-cache-boundary.js";
 export { projectCopilotRequestFacts } from "../providers/github-copilot-request-facts.js";
 
 export {
+  observesOutputTiming,
   preparedRequestSuffix,
   providerRequestObservation,
   type ProviderRequestObservation,

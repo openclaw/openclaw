@@ -5,6 +5,7 @@ import {
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import type { ResponseOutputItem } from "openai/resources/responses/responses.js";
+import { observesOutputTiming } from "../provider-options.js";
 import { CodexApiError } from "../providers/openai-chatgpt-responses-events.js";
 import {
   extendResponsesMessageText,
@@ -119,8 +120,13 @@ export async function processResponsesStream<TApi extends Api>(
   output: AssistantMessage,
   sink: ResponsesEventSink,
   model: Model<TApi>,
-  options?: ResponsesStreamOptions,
+  input?: ResponsesStreamOptions,
 ) {
+  const observeTiming = observesOutputTiming(input?.requestObservation);
+  const options =
+    input?.requestObservation && !observeTiming
+      ? { ...input, requestObservation: undefined, projectSnapshotText: undefined }
+      : input;
   type CompletedToolCall = Extract<ResponseOutputItem, { type: "function_call" }>;
   type StreamingToolCallBlock = ToolCall & { partialJson: string };
   type ArgumentTiming = { live: string; decision: { confirmed?: boolean } };
@@ -436,16 +442,17 @@ export async function processResponsesStream<TApi extends Api>(
       }
       const itemId =
         "item_id" in event && typeof event.item_id === "string" ? event.item_id : undefined;
-      const reasoning = reasoningSnapshot(event);
+      const reasoning = observeTiming ? reasoningSnapshot(event) : undefined;
       if (reasoning) {
         const slot = outputSlots.resolve(event, "thinking");
         if (slot) {
           outputs.observeSnapshot(slot.item, { text: reasoning, index: 0, refusal: false, itemId });
         }
       } else if (
-        event.type === "response.content_part.done" ||
-        event.type === "response.output_text.done" ||
-        event.type === "response.refusal.done"
+        observeTiming &&
+        (event.type === "response.content_part.done" ||
+          event.type === "response.output_text.done" ||
+          event.type === "response.refusal.done")
       ) {
         const slot = outputSlots.resolve(event, "text");
         if (slot) {
@@ -474,11 +481,11 @@ export async function processResponsesStream<TApi extends Api>(
       } else if (event.type === "response.output_item.added") {
         materializeDeferredTextSlots();
         const item = event.item;
-        if (item.type === "message" && Array.isArray(item.content)) {
+        if (observeTiming && item.type === "message" && Array.isArray(item.content)) {
           if (item.content.length) {
             outputs.observeTextSnapshot(item, item.content);
           }
-        } else if (item.type === "reasoning") {
+        } else if (observeTiming && item.type === "reasoning") {
           for (const parts of [item.summary, item.content]) {
             if (Array.isArray(parts)) {
               for (const part of parts) {
@@ -562,12 +569,14 @@ export async function processResponsesStream<TApi extends Api>(
         }
         slot.item.content = slot.item.content || [];
         if (isMessagePart(event.part)) {
-          outputs.observeTextSnapshot(slot.item, slot.item.content, {
-            itemId,
-            index: event.content_index ?? slot.item.content.length,
-            text: snapshotText(event.part) ?? "",
-            refusal: isRefusalPart(event.part),
-          });
+          if (observeTiming) {
+            outputs.observeTextSnapshot(slot.item, slot.item.content, {
+              itemId,
+              index: event.content_index ?? slot.item.content.length,
+              text: snapshotText(event.part) ?? "",
+              refusal: isRefusalPart(event.part),
+            });
+          }
           slot.item.content.push(event.part);
         }
       } else if (event.type === "response.output_text.annotation.added") {
@@ -688,11 +697,9 @@ export async function processResponsesStream<TApi extends Api>(
           const summaryText = item.summary?.map((s) => s.text).join("\n\n") || "";
           const contentText = item.content?.map((c) => c.text).join("\n\n") || "";
           outputSlot.block.thinking = summaryText || contentText || outputSlot.block.thinking;
-          outputs.completeSnapshot(
-            outputSlot.item,
-            item,
-            outputSlot.block.thinking.trim() ? outputSlot.block.thinking : "",
-          );
+          if (observeTiming) {
+            outputs.completeSnapshot(outputSlot.item, item, outputSlot.block.thinking);
+          }
           outputSlot.block.thinkingSignature = JSON.stringify(
             normalizeOpenAIResponsesReasoningReplayItem(item, model.api),
           );
