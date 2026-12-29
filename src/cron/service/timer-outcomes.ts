@@ -104,7 +104,7 @@ export function applyJobResult(
     eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
     scheduleMode?: "advance" | "preserve";
-    triggeredCronRetryAfterMs?: number;
+    pendingTriggeredRetry?: boolean;
     scheduleOwnership?: CronScheduleOwnership;
     scheduleOwnershipAtMs?: number;
     replacedOneShot?: boolean;
@@ -552,21 +552,15 @@ export function applyJobResult(
       const { nextRunAtMs, lastRunAtMs, lastRunIncomplete, forcePreservedNextRunAtMs } =
         previousScheduleState;
       if (
-        opts.triggeredCronRetryAfterMs !== undefined &&
+        opts.pendingTriggeredRetry &&
         (completionStatus === "succeeded" || result.hadPotentialSideEffects)
       ) {
-        const naturalNext =
-          nextRunAtMs === undefined
+        const nextAfterCompletion = computeNaturalNext(true);
+        job.state.nextRunAtMs =
+          nextAfterCompletion === undefined
             ? undefined
-            : computeNaturalNext(true, opts.triggeredCronRetryAfterMs);
-        if (naturalNext !== undefined && nextRunAtMs !== undefined && nextRunAtMs < naturalNext) {
-          const nextAfterCompletion = computeNaturalNext(true);
-          job.state.nextRunAtMs =
-            nextAfterCompletion === undefined
-              ? undefined
-              : Math.max(nextAfterCompletion, result.endedAt + resolveCronTriggerMinIntervalMs());
-          return finish();
-        }
+            : Math.max(nextAfterCompletion, result.endedAt + resolveCronTriggerMinIntervalMs());
+        return finish();
       }
       const naturalNext =
         nextRunAtMs !== undefined &&
@@ -883,6 +877,14 @@ export function applyOutcomeToAuthoritativeJob(
     }
   };
 
+  const pendingTriggeredRetry =
+    triggerOwnership === "current" &&
+    scheduleOwnership === "current" &&
+    opts.triggeredCronRetryAfterMs !== undefined &&
+    job.state.nextRunAtMs !== undefined &&
+    job.state.nextRunAtMs <
+      (computeJobNextRunAtMs(job, opts.triggeredCronRetryAfterMs, { preserveEveryAnchor: true }) ??
+        0);
   if (result.status === "ok" && result.triggerEval && !result.triggerEval.fired) {
     applyTriggerNoFireResult(
       state,
@@ -896,7 +898,7 @@ export function applyOutcomeToAuthoritativeJob(
         scheduleMode:
           scheduleOwnership === "stale"
             ? "stale-preserve"
-            : opts.request?.preserveCadence
+            : opts.request?.preserveCadence && !pendingTriggeredRetry
               ? "immediate-preserve"
               : "advance",
         triggerOwnership,
@@ -934,8 +936,7 @@ export function applyOutcomeToAuthoritativeJob(
         ? "preserve"
         : "advance",
     scheduleOwnership,
-    triggeredCronRetryAfterMs:
-      triggerOwnership === "current" ? opts.triggeredCronRetryAfterMs : undefined,
+    pendingTriggeredRetry,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
     replacedOneShot: result.activeJobMarker?.oneShotMoved === true && job.schedule.kind === "at",
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,

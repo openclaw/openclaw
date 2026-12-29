@@ -368,36 +368,34 @@ export function finalizeCronRunsInWorker(
               job.state.startupCatchupAtMs === undefined &&
               !job.state.restartResume &&
               !job.state.restartRetryConsumed &&
-              job.state.forcePreservedNextRunAtMs === undefined &&
               job.state.lastRunStatus === "error" &&
               checkAt !== undefined &&
-              checkAt > completed.startedAt &&
+              checkAt > completed.request.scheduleOwnershipAtMs &&
+              (job.state.forcePreservedNextRunAtMs === undefined ||
+                job.state.forcePreservedNextRunAtMs === checkAt) &&
               checkAt === completed.job.state.nextRunAtMs &&
               job.state.scheduleActivatedAtMs === completed.job.state.scheduleActivatedAtMs &&
               receipt.configRevision === captureCronJobConfigRevision(job) &&
               receipt.configRevision === captureCronJobConfigRevision(completed.job)
             ) {
-              const previous = executeSqliteQueryTakeFirstSync(
-                db,
-                getNodeSqliteKysely<CronRunReceiptDatabase>(db)
-                  .selectFrom("cron_run_receipts")
-                  .select([
-                    "status",
-                    "request_run_id",
-                    "config_revision",
-                    "started_at_ms",
-                    "finished_at_ms",
-                  ])
-                  .where("store_key", "=", input.storeKey)
-                  .where("job_id", "=", job.id)
-                  .where("receipt_id", "!=", receipt.receiptId)
-                  .where("status", "!=", "running")
-                  .orderBy("cursor_id", "desc")
-                  .limit(1),
-              );
+              const priorRuns = getNodeSqliteKysely<CronRunReceiptDatabase>(db)
+                .selectFrom("cron_run_receipts")
+                .select([
+                  "status",
+                  "request_run_id",
+                  "config_revision",
+                  "started_at_ms",
+                  "finished_at_ms",
+                ])
+                .where("store_key", "=", input.storeKey)
+                .where("job_id", "=", job.id)
+                .where("receipt_id", "!=", receipt.receiptId)
+                .where("status", "!=", "running")
+                .orderBy("cursor_id", "desc")
+                .limit(1);
+              const previous = executeSqliteQueryTakeFirstSync(db, priorRuns);
               if (
                 previous?.status === "error" &&
-                previous.request_run_id === null &&
                 previous.config_revision === receipt.configRevision &&
                 previous.started_at_ms === job.state.lastRunAtMs &&
                 previous.started_at_ms >= (job.state.scheduleActivatedAtMs ?? 0) &&
@@ -406,7 +404,24 @@ export function finalizeCronRunsInWorker(
                 previous.finished_at_ms <= completed.startedAt &&
                 job.updatedAtMs === previous.finished_at_ms
               ) {
-                triggeredCronRetryAfterMs = previous.finished_at_ms;
+                const scheduled =
+                  previous.request_run_id === null
+                    ? previous
+                    : job.state.forcePreservedNextRunAtMs === checkAt
+                      ? executeSqliteQueryTakeFirstSync(
+                          db,
+                          priorRuns.where("request_run_id", "is", null),
+                        )
+                      : undefined;
+                if (
+                  scheduled?.status === "error" &&
+                  scheduled.config_revision === receipt.configRevision &&
+                  scheduled.started_at_ms >= (job.state.scheduleActivatedAtMs ?? 0) &&
+                  scheduled.finished_at_ms !== null &&
+                  scheduled.finished_at_ms <= completed.request.scheduleOwnershipAtMs
+                ) {
+                  triggeredCronRetryAfterMs = scheduled.finished_at_ms;
+                }
               }
             }
             const expiredSlot =

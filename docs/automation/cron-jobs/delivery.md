@@ -36,7 +36,7 @@ See [Automations quick start](/automation/cron-jobs#quick-start) or [Find a miss
 
 - A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`.
 - Execution errors normally send an error event. Trigger script errors and failures to load a replacement runtime before the task starts skip the primary POST, even on the final attempt.
-- OpenClaw holds [failure alerts](#failure-notifications) during quick retries. When retries end, an eligible failure destination can receive an alert, including the same URL if no primary POST was attempted. Without an eligible alert, the receiver may get nothing.
+- For runtime replacement failures, OpenClaw holds [failure alerts](#failure-notifications) during quick retries. When retries end, an eligible failure destination can receive an alert, including the same URL if no primary POST was attempted. Without an eligible alert, the receiver may get nothing.
 - HTTP 2xx records **Delivered**. A rejection records **Not delivered**. Lost or timed-out responses record **Unknown** and are not retried.
 - If a Gateway restart interrupts a script before delivery, OpenClaw tries once to send a `finished` / `error` event. The script is not rerun. Operator cancellation sends no event.
 

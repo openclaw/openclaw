@@ -527,7 +527,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
         rejectedBeforePayload = true;
         return cronRunFailureOutcome(error);
       });
-      if (hadPotentialSideEffects && result.status !== "ok") {
+      if (hadPotentialSideEffects) {
         result.hadPotentialSideEffects = true;
       }
       if (result.status === "error") {

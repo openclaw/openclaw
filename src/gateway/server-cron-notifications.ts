@@ -745,8 +745,15 @@ export function dispatchGatewayCronFinishedNotifications(params: {
           params.evt.summary === OUTSIDE_CRON_ACTIVE_HOURS)
           ? ["The automation’s active hours ended before the task started."]
           : []),
+        ...(params.hadPotentialSideEffects &&
+        params.evt.status === "skipped" &&
+        params.evt.diagnostics?.entries.some(
+          (diagnostic) => diagnostic.source === "model-preflight",
+        )
+          ? ["The local model provider was unreachable. Start it or check its configured endpoint."]
+          : []),
         ...(params.hadPotentialSideEffects && params.sessionConflict && params.runNotStarted
-          ? ["The target conversation changed before the task started."]
+          ? ["The task could not start because the target conversation changed."]
           : []),
         ...(renewal
           ? cronFailureDetailLines(undefined, renewal, {
