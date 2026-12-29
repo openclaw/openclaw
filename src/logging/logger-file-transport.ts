@@ -12,6 +12,7 @@ import { formatConsoleDiagnosticLine } from "./json-console-line.js";
 import {
   executeFileLogIO,
   fileLogBlocks,
+  fileLogRevision,
   installFileLogSync,
   prepareFileLogTarget,
   resolveDefaultFileLogTarget,
@@ -129,10 +130,6 @@ type FileLogQueueEntry = {
   targetPreparation?: FileLogTargetPreparation;
 };
 
-export function fileLogRevision(info: fs.BigIntStats) {
-  return [info.dev, info.ino, info.size, info.mtimeNs].join(":");
-}
-
 type FileLogPrefix = {
   bytes: number;
   revision: string;
@@ -186,7 +183,7 @@ async function cloneFileLogPrefix(file: string, temp: string, prefix: FileLogPre
 }
 
 type FileLogBatch = { file: string; assertCurrent: () => void } & (
-  | { append: Uint8Array }
+  | { append: Uint8Array; expectedRevision?: string }
   | { replace: Iterable<Uint8Array>; prefix?: FileLogPrefix }
 );
 type QueuedWrite =
@@ -197,7 +194,13 @@ async function writeBatch(batch: FileLogBatch) {
   const { file, assertCurrent } = batch;
   if ("append" in batch) {
     assertCurrent();
-    await runFileLogIO({ type: "append", file, payload: batch.append, create: false });
+    await runFileLogIO({
+      type: "append",
+      file,
+      payload: batch.append,
+      create: false,
+      expectedRevision: batch.expectedRevision,
+    });
     return;
   }
   const temp = file + ".tmp";

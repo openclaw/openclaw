@@ -111,11 +111,16 @@ export function resolveDefaultFileLogTarget(file: string, root: DefaultFileLogRo
   return path.join(resolvePreferredOpenClawTmpDir(defaultFileLogRootOptions(root)), file);
 }
 
+export function fileLogRevision(info: fs.BigIntStats) {
+  return [info.dev, info.ino, info.size, info.mtimeNs].join(":");
+}
+
 type FileLogBlock = {
   type: "append";
   file: string;
   payload: Uint8Array;
   create: boolean;
+  expectedRevision?: string;
 };
 
 export function* fileLogBlocks(
@@ -132,14 +137,19 @@ export function* fileLogBlocks(
   }
 }
 
-function writeFileLogBlock({ file, create, payload }: FileLogBlock) {
+function writeFileLogBlock({ file, create, payload, expectedRevision }: FileLogBlock) {
   if (create) {
     ensureLogDirectorySync(path.dirname(file), true, 0o700);
     fs.rmSync(file, { force: true });
   }
-  const fd = fs.openSync(file, create ? "wx" : "r+", 0o600);
+  const flags = expectedRevision ? fs.constants.O_RDWR | fs.constants.O_NOFOLLOW : "r+";
+  const fd = fs.openSync(file, create ? "wx" : flags, 0o600);
   try {
-    const size = create ? 0 : fs.fstatSync(fd).size;
+    const source = expectedRevision ? fs.fstatSync(fd, { bigint: true }) : undefined;
+    if (source && (source.nlink !== 1n || fileLogRevision(source) !== expectedRevision)) {
+      throw new Error("File log changed before append");
+    }
+    const size = create ? 0 : source ? Number(source.size) : fs.fstatSync(fd).size;
     try {
       if (fs.writeSync(fd, payload, 0, payload.byteLength, size) !== payload.byteLength) {
         throw new Error("Incomplete file log write");

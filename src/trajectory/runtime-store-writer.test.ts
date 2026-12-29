@@ -685,31 +685,99 @@ it("rereads a chat's trajectory log only after its own lifecycle change", async 
   });
 });
 
+function rollingFixture({ sessionId, storePath, agentId }: Target, guard: boolean) {
+  const event = (seq: number, runId = "active", ts = "2026-07-03T00:00:00.000Z") => {
+    const row = createTrajectoryEvent({ sessionId, runId, seq, ts, type: "tool.result" });
+    return { ...row, line: JSON.stringify(row) };
+  };
+  const active = Array.from({ length: 32 }, (_, i) => event(10 + i));
+  if (!guard) {
+    active[0] = event(10, "former", "2026-06-01T00:00:00.000Z");
+  }
+  const maxRuntimeBytes = active.reduce((sum, row) => sum + Buffer.byteLength(row.line) + 1, 0);
+  const append = (
+    events: typeof active,
+    windowFacts?: Awaited<ReturnType<typeof appendTrajectoryLog>>,
+  ) =>
+    appendTrajectoryLog(
+      { agentId, path: storePath },
+      { sessionId, maxRuntimeBytes, events, windowFacts },
+      () => ({ trajectoryArchiveGuard: guard }),
+      () => {},
+    );
+  return {
+    active,
+    append,
+    event,
+    file: logs.trajectoryLogPath(storePath, sessionId),
+    maxRuntimeBytes,
+  };
+}
+
+it("appends only to an unchanged, complete guarded log after losing window facts", async () => {
+  await withTrajectoryState("cold-append", async ({ target }) => {
+    const { active, append, event, file } = rollingFixture(target, true);
+    const facts = await append(active);
+    const extra = event(42);
+    expect((await append([extra], facts)).expired).toBeDefined();
+    const expected = [...active.slice(1), extra].map((row) => row.line);
+
+    // Drop the facts and change runs. Appending after an expiry marker would
+    // make the first event visible again, and a torn batch must be discarded.
+    for (const [index, tail] of ["expired", "partial", "complete"].entries()) {
+      if (tail === "partial") {
+        fs.appendFileSync(file, '{"seq":99}\t{}\x1e{"seq":100');
+      }
+      const before = fs.statSync(file);
+      const next = event(43 + index, "new");
+      const committed = await append([next]);
+      expect(fs.statSync(file).ino === before.ino, tail).toBe(
+        tail === "complete" && process.platform !== "win32",
+      );
+      expect(committed.expired).toBeUndefined();
+      expected.push(next.line);
+      const rows = (await logs.readTrajectoryLog(file))?.records;
+      expect(rows?.map(logs.readLogRecord)).toEqual(expected);
+      expect(rows?.map((row) => row.seq)).toEqual(expected.map((_, i) => i + 1));
+      expect(
+        logs
+          .readTrajectoryLogSync(target.storePath, target.sessionId)
+          ?.records.map(logs.readLogRecord),
+      ).toEqual(expected);
+    }
+
+    if (process.platform !== "win32") {
+      const original = fs.readFileSync(file);
+      const write = fileLogTransport.writeBatch;
+      vi.spyOn(fileLogTransport, "writeBatch").mockImplementationOnce((batch) => {
+        fs.copyFileSync(file, file + ".tmp");
+        fs.renameSync(file + ".tmp", file);
+        return write(batch);
+      });
+      await expect(append([event(46, "new")])).rejects.toThrow("File log changed before append");
+      expect(fs.readFileSync(file)).toEqual(original);
+
+      const linked = file + ".original";
+      fs.renameSync(file, linked);
+      fs.symlinkSync(linked, file);
+      const next = event(46, "new");
+      await append([next]);
+      expect(fs.lstatSync(file).isFile()).toBe(true);
+      expect(fs.readFileSync(linked)).toEqual(original);
+      expect((await logs.readTrajectoryLog(file))?.records.map(logs.readLogRecord)).toEqual([
+        ...expected,
+        next.line,
+      ]);
+    }
+  });
+});
+
 it.each([false, true])("appends on roll and hides expired events (guard %s)", async (guard) => {
   await withTrajectoryState("rolling", async ({ target }) => {
     const { sessionId, storePath, agentId } = target;
-    const event = (seq: number, runId = "active", ts = "2026-07-03T00:00:00.000Z") => {
-      const row = createTrajectoryEvent({ sessionId, runId, seq, ts, type: "tool.result" });
-      return { ...row, line: JSON.stringify(row) };
-    };
+    const { active, append, event, file, maxRuntimeBytes } = rollingFixture(target, guard);
     const prior = guard ? Array.from({ length: 32 }, (_, i) => event(i, "prior")) : [];
-    const active = Array.from({ length: 32 }, (_, i) => event(10 + i));
-    if (!guard) {
-      active[0] = event(10, "former", "2026-06-01T00:00:00.000Z");
-    }
-    const maxRuntimeBytes = active.reduce((sum, row) => sum + Buffer.byteLength(row.line) + 1, 0);
-    const append = (
-      events: typeof active,
-      windowFacts?: Awaited<ReturnType<typeof appendTrajectoryLog>>,
-    ) =>
-      appendTrajectoryLog(
-        { agentId, path: storePath },
-        { sessionId, maxRuntimeBytes, events, windowFacts },
-        () => ({ trajectoryArchiveGuard: guard }),
-        () => {},
-      );
     let facts = await append(active, guard ? await append(prior) : undefined);
-    const file = logs.trajectoryLogPath(storePath, sessionId);
     const before = fs.statSync(file);
     for (const seq of [42, 43]) {
       const next = event(seq);
