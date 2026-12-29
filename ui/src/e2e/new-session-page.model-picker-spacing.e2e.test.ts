@@ -70,6 +70,27 @@ suite.define(() => {
       },
     );
   });
+  it.each([1280, 820])("keeps Model still for short Effort labels at %s pixels", async (width) => {
+    await suite.withPage({ viewport: { width, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page, {
+        agentModel: "openai/short",
+        models: [{ id: "short", name: "GPT 5.5", provider: "openai", reasoning: true }],
+      });
+      await page.goto(`${suite.server.baseUrl}new?agent=main`);
+      const composer = page.locator(".new-session-page__composer");
+      const model = composer.locator("[data-chat-model-select]");
+      const label = composer.locator(
+        ".chat-controls__effort-trigger .chat-controls__inline-select-label",
+      );
+      await label.waitFor();
+      const positions = [];
+      for (const text of ["Off", "Low", "High", "Default", "Minimal"]) {
+        await label.evaluate((element, value) => (element.textContent = value), text);
+        positions.push((await model.boundingBox())!.x);
+      }
+      expect(new Set(positions)).toEqual(new Set([positions[0]]));
+    });
+  });
   it.each(
     [1440, 390].flatMap((width) => ["empty", "available"].map((catalog) => ({ width, catalog }))),
   )(
