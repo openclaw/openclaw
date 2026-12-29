@@ -21,9 +21,12 @@ export function recoverCronRunsInWorker(
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
       ensureCronRunReceiptSchema(db);
-      repairStaleSkillMarkerRows(db, input.storeKey);
+      const rows = loadCronRows(db, input.storeKey, undefined, {
+        includeGrantDefinitionProjection: true,
+      });
+      repairStaleSkillMarkerRows(db, input.storeKey, rows);
       const receiptSchema = prepareCronRunReceiptWriteSchema(db);
-      const jobs = loadedCronStoreFromRows(loadCronRows(db, input.storeKey)).store.jobs;
+      const jobs = loadedCronStoreFromRows(rows).store.jobs;
       restoreLegacyTimedEnds(db, input.storeKey, jobs);
       loadCronRuntimeAuthorities({ db, storeKey: input.storeKey, jobs });
       const liveReceiptIds = new Set(input.liveReceiptIds);

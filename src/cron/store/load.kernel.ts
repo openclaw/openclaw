@@ -8,7 +8,6 @@ import {
   fingerprintCronRuntimeRows,
   loadedCronStoreFromRows,
   loadCronRows,
-  repairStaleSkillMarkerRows,
 } from "./row-codec.js";
 import {
   loadCronRuntimeAuthorities,
@@ -55,16 +54,11 @@ export function loadCronStoreFromDatabase(
     }
     rows = loadCronRows(database, storeKey);
   }
-  if (writer) {
-    const repaired = writer.write(
-      (db) => repairStaleSkillMarkerRows(db, storeKey),
-      "cron.stale-skill-marker-repair",
-    );
-    if (repaired > 0) {
-      writer.committed();
-      rows = loadCronRows(database, storeKey);
-    }
-  }
+  // Stale skill-marker repair is migration work owned by startup run
+  // recovery, not by ordinary loads: a mutable load must not open a write
+  // transaction or rescan the store/queue when nothing else needs repair.
+  // Paths that can run before recovery (grant lookup/mint, persist-first,
+  // member import, delivery matching) handle the stale marker themselves.
   const loaded = loadedCronStoreFromRows(rows);
   if (rows.length > 0) {
     const authority = loadCronRuntimeAuthorities({

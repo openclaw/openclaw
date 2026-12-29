@@ -48,7 +48,10 @@ import {
   buildCronExecOperationBinding,
   parseCronExecOperationBinding,
 } from "./operator-approval-standing-grants.js";
-import { mintCronStandingGrantLocked } from "./operator-approval-standing-grants.worker.js";
+import {
+  lookupCronStandingGrantInDatabase,
+  mintCronStandingGrantLocked,
+} from "./operator-approval-standing-grants.worker.js";
 import {
   recoverOperatorApprovalsOnStartup,
   listCronStandingGrants,
@@ -284,7 +287,7 @@ function consume(params: Parameters<typeof grantInput>[0]) {
   return consumeInWorker(params.databaseOptions, { ...grantInput(params), recordUse: true });
 }
 
-async function seedStaleMarkerGrant() {
+async function seedStaleMarkerGrant(opts: { paused?: boolean; grantMintedEnabled?: boolean } = {}) {
   const { databaseOptions, revision: newRevision, database, stateDb } = await seedMintedGrant();
   const job = loadedCronStoreFromRows(loadCronRows(database.db, CRON_STORE_KEY)).store.jobs[0]!;
   const staleMarker = stampSkillReferenceSemantics("the prompt before the downgrade edit");
@@ -299,6 +302,12 @@ async function seedStaleMarkerGrant() {
     ...configDefinition,
     skillReferenceSemantics: staleMarker,
   });
+  const legacyPausedRevision = hashCronJobDefinition({
+    ...configDefinition,
+    enabled: false,
+    skillReferenceSemantics: staleMarker,
+  });
+  const newPausedRevision = resolveCronJobConfigRevision({ ...job, enabled: false });
   const {
     enabled: _enabled,
     state: _grantState,
@@ -318,6 +327,9 @@ async function seedStaleMarkerGrant() {
   ).rows[0]!;
   const definition = JSON.parse(row.job_json) as Record<string, unknown>;
   definition.skillReferenceSemantics = staleMarker;
+  if (opts.paused) {
+    definition.enabled = false;
+  }
   executeSqliteQuerySync(
     database.db,
     stateDb
@@ -325,6 +337,7 @@ async function seedStaleMarkerGrant() {
       .set({
         job_json: JSON.stringify(definition),
         grant_definition_revision: legacyGrantRevision,
+        ...(opts.paused ? { enabled: 0 } : {}),
       })
       .where("job_id", "=", "job-1"),
   );
@@ -332,13 +345,18 @@ async function seedStaleMarkerGrant() {
     database.db,
     stateDb
       .updateTable("operator_approval_standing_grants")
-      .set({ job_config_revision: legacyRevision })
+      .set({
+        job_config_revision:
+          opts.grantMintedEnabled === false ? legacyPausedRevision : legacyRevision,
+      })
       .where("cron_job_id", "=", "job-1"),
   );
   return {
     databaseOptions,
     newRevision,
+    newPausedRevision,
     legacyRevision,
+    legacyPausedRevision,
     legacyGrantRevision,
     database,
     stateDb,
@@ -987,6 +1005,112 @@ describe("cron standing grant consumption", () => {
     ).rows;
     expect(receiptRows.map((row) => row.config_revision)).toContain(newRevision);
     expect((await consume({ databaseOptions, revision: newRevision })).outcome).toBe("consumed");
+  });
+
+  it("preserves an enabled grant when the job is paused during re-upgrade and resumed after repair", async () => {
+    const { databaseOptions, newRevision, database } = await seedStaleMarkerGrant({
+      paused: true,
+    });
+    expect(repairStaleSkillMarkerRows(database.db, CRON_STORE_KEY)).toBe(1);
+    expect(readGrantRows(databaseOptions)?.[0]?.job_config_revision).toBe(newRevision);
+    seedCronJob(databaseOptions, cronJob({ updatedAtMs: NOW_MS + 2_000 }));
+    expect((await consume({ databaseOptions, revision: newRevision })).outcome).toBe("consumed");
+  });
+
+  it("preserves an enabled grant when a paused stale-marker job is resumed before repair", async () => {
+    const { databaseOptions, newRevision, generation, database, stateDb } =
+      await seedStaleMarkerGrant({ paused: true });
+    seedCronJob(databaseOptions, cronJob({ updatedAtMs: NOW_MS + 2_000 }));
+    const row = executeSqliteQuerySync(
+      database.db,
+      stateDb.selectFrom("cron_jobs").selectAll().where("job_id", "=", "job-1"),
+    ).rows[0]!;
+    expect(row.grant_definition_generation).toBe(generation);
+    expect(readGrantRows(databaseOptions)?.[0]?.job_config_revision).toBe(newRevision);
+    expect((await consume({ databaseOptions, revision: newRevision })).outcome).toBe("consumed");
+  });
+
+  it("preserves an enabled grant when a new grant is minted while paused after re-upgrade", async () => {
+    const { databaseOptions, newRevision, newPausedRevision } = await seedStaleMarkerGrant({
+      paused: true,
+    });
+    await mintGrant({
+      databaseOptions,
+      approvalId: "approval-2",
+      jobConfigRevision: newPausedRevision,
+      operationBinding: buildCronExecOperationBinding({
+        command: "echo other",
+        cwd: "/work",
+        env: undefined,
+      }),
+    });
+    expect(
+      readGrantRows(databaseOptions)?.find((row) => row.operation_binding === OPERATION_BINDING)
+        ?.job_config_revision,
+    ).toBe(newRevision);
+    seedCronJob(databaseOptions, cronJob({ updatedAtMs: NOW_MS + 2_000 }));
+    expect((await consume({ databaseOptions, revision: newRevision })).outcome).toBe("consumed");
+  });
+
+  it("migrates a grant minted while paused to the paused stripped revision", async () => {
+    const { databaseOptions, newPausedRevision, database } = await seedStaleMarkerGrant({
+      paused: true,
+      grantMintedEnabled: false,
+    });
+    expect(repairStaleSkillMarkerRows(database.db, CRON_STORE_KEY)).toBe(1);
+    expect(readGrantRows(databaseOptions)?.[0]?.job_config_revision).toBe(newPausedRevision);
+  });
+
+  it("accepts only the matching enabled-state binding on direct lookup while paused", async () => {
+    const { databaseOptions, newRevision, newPausedRevision, legacyRevision, database } =
+      await seedStaleMarkerGrant({ paused: true });
+    const handle = receipts.get(databaseOptions)!;
+    const lookup = (revision: string) => {
+      executeSqliteQuerySync(
+        database.db,
+        getNodeSqliteKysely<{ cron_run_receipts: { config_revision: string; receipt_id: string } }>(
+          database.db,
+        )
+          .updateTable("cron_run_receipts")
+          .set({ config_revision: revision })
+          .where("receipt_id", "=", handle.receiptId),
+      );
+      return lookupCronStandingGrantInDatabase(
+        database.db,
+        {
+          ...grantInput({ databaseOptions, revision }),
+          handle: { ...handle, configRevision: revision },
+        },
+        false,
+      ).outcome;
+    };
+    // Grant was minted while enabled; the paused job still accepts that
+    // binding in both its stripped and legacy forms.
+    expect(lookup(newRevision)).toBe("consumed");
+    expect(lookup(legacyRevision)).toBe("consumed");
+    // The paused-state revision does not match the enabled-minted grant.
+    expect(lookup(newPausedRevision)).toBe("job-revision-changed");
+  });
+
+  it("still invalidates an enabled grant when the prompt really changes while paused", async () => {
+    const { databaseOptions, database, stateDb, generation } = await seedStaleMarkerGrant({
+      paused: true,
+    });
+    const editedRevision = seedCronJob(
+      databaseOptions,
+      cronJob({
+        updatedAtMs: NOW_MS + 2_000,
+        payload: { kind: "agentTurn", message: "run a different backup" },
+      }),
+    );
+    const row = executeSqliteQuerySync(
+      database.db,
+      stateDb.selectFrom("cron_jobs").selectAll().where("job_id", "=", "job-1"),
+    ).rows[0]!;
+    expect(row.grant_definition_generation).not.toBe(generation);
+    expect((await consume({ databaseOptions, revision: editedRevision })).outcome).toBe(
+      "job-revision-changed",
+    );
   });
 
   it("survives a gateway restart and orphan cleanup of pending approvals", async () => {

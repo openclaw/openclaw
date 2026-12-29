@@ -1,4 +1,5 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { loseFirstCronMutationReply } from "../../../test/helpers/cron/runtime-mutation.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
@@ -16,6 +17,7 @@ import {
   resetCronActiveJobs,
 } from "../active-jobs.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { hashCronJobDefinition } from "../definition-hash.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { createCronExecutionId } from "../run-id.js";
@@ -29,11 +31,22 @@ import { markServiceCronJobActive } from "../service/run-receipts.js";
 import { makeCronRecoveryState } from "../service/run-recovery.test-support.js";
 import { runCronRuntimeMutation } from "../service/runtime-mutation.js";
 import { createCronServiceState } from "../service/state.js";
+import { stampSkillReferenceSemantics } from "../skill-reference-semantics.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import type { CronJob, CronJobPatch, CronStoredJob, CronToolsAllowProvenance } from "../types.js";
+import { resolveCronJobGrantDefinitionRevision } from "./job-config-codec.js";
 import { cronStoreKey } from "./key.js";
+import { loadCronStoreFromDatabase } from "./load.kernel.js";
+import {
+  migrateStaleSkillMarkerGrantReferences,
+  projectCronJobThroughStorageCodec,
+  repairStaleSkillMarkerRows,
+} from "./row-codec.js";
 import { recordCronRunInDatabase } from "./run-history.kernel.js";
-import { settleCronDeliveryInDatabase } from "./run-receipt-delivery.js";
+import {
+  resolveCompletedCronDeliveryInDatabase,
+  settleCronDeliveryInDatabase,
+} from "./run-receipt-delivery.js";
 import {
   findActiveCronRunReceiptInDatabase,
   finishCronRunReceiptInDatabase,
@@ -809,4 +822,460 @@ it("corrects only matching runtime delivery while preserving definition and unre
   const invalid = row();
   expect(settle()).toBeUndefined();
   expect(row()).toEqual(invalid);
+});
+
+describe("stale skill marker delivery and load repair", () => {
+  const staleMarker = stampSkillReferenceSemantics("the prompt before the downgrade edit");
+
+  function endedOneShot(overrides: Partial<CronJob> = {}): CronJob {
+    return makeCronJob({
+      enabled: false,
+      schedule: { kind: "at", at: "2027-01-01T00:00:00.000Z" },
+      payload: { kind: "agentTurn", message: "run the backup" },
+      delivery: { mode: "announce", to: "channel:canonical" },
+      state: {
+        lastRunAtMs: 1000,
+        lastRunStatus: "ok",
+        lastDelivered: false,
+        lastDeliveryStatus: "unknown",
+        lastDeliveryError: "Reply lost",
+        oneShotEnded: true,
+        scheduleActivatedAtMs: 500,
+      },
+      ...overrides,
+    });
+  }
+
+  function legacyRevision(job: CronJob, overrides: Partial<CronJob> = {}): string {
+    const projected = projectCronJobThroughStorageCodec({
+      ...job,
+      ...overrides,
+      updatedAtMs: 0,
+      state: {},
+    });
+    const {
+      pendingOwnerProfileId: _offer,
+      updatedAtMs: _updatedAtMs,
+      state: _state,
+      ...definition
+    } = projected;
+    return hashCronJobDefinition({ ...definition, skillReferenceSemantics: staleMarker });
+  }
+
+  async function storeStaleOneShot(job: CronJob) {
+    const { storePath } = await storeJob(job);
+    const storeKey = cronStoreKey(storePath);
+    const db = openOpenClawStateDatabase().db;
+    const row = db
+      .prepare("SELECT job_json FROM cron_jobs WHERE store_key = ? AND job_id = ?")
+      .get(storeKey, job.id) as { job_json: string };
+    const definition = JSON.parse(row.job_json) as Record<string, unknown>;
+    definition.skillReferenceSemantics = staleMarker;
+    db.prepare("UPDATE cron_jobs SET job_json = ? WHERE store_key = ? AND job_id = ?").run(
+      JSON.stringify(definition),
+      storeKey,
+      job.id,
+    );
+    const settle = (receipt: Parameters<typeof settleCronDeliveryInDatabase>[1]) =>
+      runOpenClawStateWriteTransaction(({ db: writer }) =>
+        settleCronDeliveryInDatabase(writer, receipt),
+      );
+    const deliveredState = () =>
+      JSON.parse(
+        String(
+          (
+            db
+              .prepare("SELECT state_json FROM cron_jobs WHERE store_key = ? AND job_id = ?")
+              .get(storeKey, job.id) as { state_json: string }
+          ).state_json,
+        ),
+      ) as Record<string, unknown>;
+    return { storePath, storeKey, db, settle, deliveredState };
+  }
+
+  it("settles an ended one-shot whose report was enqueued while enabled with a stale marker", async () => {
+    const job = endedOneShot();
+    const { storeKey, settle, deliveredState } = await storeStaleOneShot(job);
+    expect(
+      settle({
+        storeKey,
+        jobId: job.id,
+        startedAtMs: 1000,
+        receiptId: "delivery-receipt",
+        configRevision: legacyRevision(job, { enabled: true }),
+        scheduleActivatedAtMs: 500,
+      }),
+    ).toBe(storeKey);
+    expect(deliveredState()).toMatchObject({
+      lastDelivered: true,
+      lastDeliveryStatus: "delivered",
+    });
+    expect(deliveredState()).not.toHaveProperty("lastDeliveryError");
+  });
+
+  it("settles an ended trigger-once job through the canonical target with a stale marker", async () => {
+    const job = endedOneShot({
+      schedule: { kind: "every", everyMs: 60_000 },
+      trigger: { script: "json({ fire: true })", once: true },
+    });
+    const { storeKey, settle } = await storeStaleOneShot(job);
+    expect(
+      settle({
+        storeKey,
+        jobId: job.id,
+        startedAtMs: 1000,
+        receiptId: "delivery-receipt",
+        configRevision: legacyRevision(job, {
+          enabled: true,
+          delivery: { mode: "announce", to: "channel:requested" },
+        }),
+        scheduleActivatedAtMs: 500,
+        resolvedTarget: { requestedTo: "channel:requested", canonicalTo: "channel:canonical" },
+      }),
+    ).toBe(storeKey);
+  });
+
+  it.each([
+    ["run activation mismatch", { scheduleActivatedAtMs: 501 }],
+    [
+      "destination mismatch",
+      {
+        scheduleActivatedAtMs: 500,
+        resolvedTarget: { requestedTo: "channel:requested", canonicalTo: "channel:other" },
+      },
+    ],
+  ])("does not settle an ended one-shot on %s", async (_name, extra) => {
+    const job = endedOneShot();
+    const { storeKey, settle, deliveredState } = await storeStaleOneShot(job);
+    expect(
+      settle({
+        storeKey,
+        jobId: job.id,
+        startedAtMs: 1000,
+        receiptId: "delivery-receipt",
+        configRevision: legacyRevision(job, {
+          enabled: true,
+          delivery: { mode: "announce", to: "channel:requested" },
+        }),
+        ...extra,
+      }),
+    ).toBeUndefined();
+    expect(deliveredState()).toMatchObject({ lastDeliveryStatus: "unknown" });
+  });
+
+  it("does not settle when the prompt really changed after enqueue", async () => {
+    const job = endedOneShot();
+    const { storeKey, settle } = await storeStaleOneShot(job);
+    expect(
+      settle({
+        storeKey,
+        jobId: job.id,
+        startedAtMs: 1000,
+        receiptId: "delivery-receipt",
+        configRevision: legacyRevision(job, {
+          enabled: true,
+          payload: { kind: "agentTurn", message: "a different prompt" },
+        }),
+        scheduleActivatedAtMs: 500,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("settles after the marker is stripped when the run receipt was migrated by identity", async () => {
+    const job = endedOneShot();
+    const { storePath, storeKey, db, settle } = await storeStaleOneShot(job);
+    const handle = claimCronRunReceiptForTest(storePath, { ...job, agentId: "main" }, 1000);
+    db.prepare("UPDATE cron_run_receipts SET config_revision = ? WHERE receipt_id = ?").run(
+      resolveCronJobConfigRevision({ ...job, enabled: true }),
+      handle.receiptId,
+    );
+    const row = db
+      .prepare("SELECT job_json FROM cron_jobs WHERE store_key = ? AND job_id = ?")
+      .get(storeKey, job.id) as { job_json: string };
+    const definition = JSON.parse(row.job_json) as Record<string, unknown>;
+    delete definition.skillReferenceSemantics;
+    db.prepare("UPDATE cron_jobs SET job_json = ? WHERE store_key = ? AND job_id = ?").run(
+      JSON.stringify(definition),
+      storeKey,
+      job.id,
+    );
+    expect(
+      settle({
+        storeKey,
+        jobId: job.id,
+        startedAtMs: 1000,
+        receiptId: handle.receiptId,
+        configRevision: legacyRevision(job, { enabled: true }),
+        scheduleActivatedAtMs: 500,
+      }),
+    ).toBe(storeKey);
+  });
+
+  it("does not open a write transaction on mutable load, with or without a stale marker", async () => {
+    const job = endedOneShot();
+    const { storeKey, db } = await storeStaleOneShot(job);
+    const write = vi.fn(() => {
+      throw new Error("mutable load must not repair");
+    });
+    const loaded = loadCronStoreFromDatabase(db, storeKey, { write, committed: vi.fn() });
+    expect(loaded.store.jobs).toHaveLength(1);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("repairs queue entries by pending identity without rewriting completed history", async () => {
+    const job = endedOneShot();
+    const { storeKey, db } = await storeStaleOneShot(job);
+    const legacy = legacyRevision(job, { enabled: true });
+    const entry = (receiptJobId: string) =>
+      JSON.stringify({
+        id: "x",
+        cronRunReceipt: {
+          receiptId: "delivery-receipt",
+          storeKey,
+          jobId: receiptJobId,
+          startedAtMs: 1000,
+          configRevision: legacy,
+        },
+      });
+    const insert = db.prepare(
+      `INSERT INTO delivery_queue_entries
+         (queue_name, id, status, retry_count, entry_json, enqueued_at, updated_at)
+       VALUES (?, ?, ?, 0, ?, 1, 1)`,
+    );
+    insert.run("outbound-prepared-v1", "pending-match", "pending", entry(job.id));
+    insert.run("outbound-prepared-v1", "pending-other", "pending", entry("other-job"));
+    insert.run("outbound-prepared-v1", "completed-match", "completed", entry(job.id));
+    // The grant-definition projection must look like the older Gateway wrote it
+    // for the repair gate to accept this job.
+    db.prepare(
+      `UPDATE cron_jobs
+          SET grant_definition_revision = ?, grant_definition_updated_at = updated_at
+        WHERE store_key = ? AND job_id = ?`,
+    ).run(resolveCronJobGrantDefinitionRevision(job, { value: staleMarker }), storeKey, job.id);
+    expect(repairStaleSkillMarkerRows(db, storeKey)).toBe(1);
+    const read = (id: string) =>
+      (
+        db.prepare("SELECT entry_json FROM delivery_queue_entries WHERE id = ?").get(id) as {
+          entry_json: string;
+        }
+      ).entry_json;
+    expect(read("pending-match")).toContain(
+      resolveCronJobConfigRevision({ ...job, enabled: true }),
+    );
+    expect(read("pending-other")).toContain(legacy);
+    expect(read("completed-match")).toContain(legacy);
+  });
+
+  it("rewrites only the completed direct-delivery tombstone matching the receipt identity", async () => {
+    const job = endedOneShot({ id: "tombstone-job" });
+    const { storePath, storeKey, db } = await storeStaleOneShot(job);
+    const legacy = legacyRevision(job, { enabled: true });
+    const handle = claimCronRunReceiptForTest(storePath, { ...job, agentId: "main" }, 1000);
+    db.prepare("UPDATE cron_run_receipts SET config_revision = ? WHERE receipt_id = ?").run(
+      legacy,
+      handle.receiptId,
+    );
+    const entry = (receiptId: string, configRevision: string, entryStoreKey = storeKey) =>
+      JSON.stringify({
+        id: "x",
+        cronRunReceipt: {
+          receiptId,
+          storeKey: entryStoreKey,
+          jobId: job.id,
+          startedAtMs: 1000,
+          configRevision,
+        },
+      });
+    const insert = db.prepare(
+      `INSERT INTO delivery_queue_entries
+         (queue_name, id, status, retry_count, entry_json, enqueued_at, updated_at)
+       VALUES (?, ?, ?, 0, ?, 1, 1)`,
+    );
+    const tombstonePrefix = `cron-direct-delivery:v1:cron:${job.id}:1000`;
+    insert.run(
+      "outbound-prepared-v1",
+      `${tombstonePrefix}:direct`,
+      "completed",
+      entry(handle.receiptId, legacy),
+    );
+    insert.run(
+      "outbound-prepared-v1",
+      `${tombstonePrefix}:other-receipt`,
+      "completed",
+      entry("other-receipt", legacy),
+    );
+    insert.run("outbound-prepared-v1", `${tombstonePrefix}:malformed`, "completed", "not-json");
+    insert.run(
+      "outbound-prepared-v1",
+      `${tombstonePrefix}:no-receipt`,
+      "completed",
+      JSON.stringify({ id: "x" }),
+    );
+    insert.run(
+      "outbound-prepared-v1",
+      "pending-unrelated",
+      "pending",
+      entry(handle.receiptId, "unrelated"),
+    );
+    insert.run(
+      "outbound-prepared-v1",
+      "pending-other-store",
+      "pending",
+      entry(handle.receiptId, legacy, "other-store"),
+    );
+    insert.run("outbound-prepared-v1", "pending-malformed", "pending", "not-json");
+    insert.run(
+      "outbound-prepared-v1",
+      "pending-no-receipt",
+      "pending",
+      JSON.stringify({ id: "x" }),
+    );
+    db.prepare(
+      `UPDATE cron_jobs
+          SET grant_definition_revision = ?, grant_definition_updated_at = updated_at
+        WHERE store_key = ? AND job_id = ?`,
+    ).run(resolveCronJobGrantDefinitionRevision(job, { value: staleMarker }), storeKey, job.id);
+    expect(repairStaleSkillMarkerRows(db, storeKey)).toBe(1);
+    const read = (id: string) =>
+      (
+        db.prepare("SELECT entry_json FROM delivery_queue_entries WHERE id = ?").get(id) as {
+          entry_json: string;
+        }
+      ).entry_json;
+    const stripped = resolveCronJobConfigRevision({ ...job, enabled: true });
+    expect(read(`${tombstonePrefix}:direct`)).toContain(stripped);
+    expect(read(`${tombstonePrefix}:direct`)).not.toContain(legacy);
+    expect(read(`${tombstonePrefix}:other-receipt`)).toContain(legacy);
+    expect(read(`${tombstonePrefix}:malformed`)).toBe("not-json");
+    expect(read(`${tombstonePrefix}:no-receipt`)).toBe(JSON.stringify({ id: "x" }));
+    expect(read("pending-unrelated")).toContain("unrelated");
+    expect(read("pending-other-store")).toContain(legacy);
+    expect(read("pending-malformed")).toBe("not-json");
+    expect(read("pending-no-receipt")).toBe(JSON.stringify({ id: "x" }));
+    expect(
+      db
+        .prepare("SELECT config_revision FROM cron_run_receipts WHERE receipt_id = ?")
+        .get(handle.receiptId),
+    ).toEqual({ config_revision: stripped });
+  });
+
+  it("resolves a completed direct delivery for an ended one-shot with a stale marker", async () => {
+    const job = endedOneShot({ id: "completed-delivery-job" });
+    const { storeKey, db } = await storeStaleOneShot(job);
+    const legacy = legacyRevision(job, { enabled: true });
+    db.prepare(
+      `INSERT INTO delivery_queue_entries
+         (queue_name, id, status, retry_count, entry_json, enqueued_at, updated_at)
+       VALUES (?, ?, 'completed', 0, ?, 1, 1)`,
+    ).run(
+      "outbound-prepared-v1",
+      `cron-direct-delivery:v1:cron:${job.id}:1000:direct`,
+      JSON.stringify({
+        id: "x",
+        cronRunReceipt: {
+          receiptId: "delivery-receipt",
+          storeKey,
+          jobId: job.id,
+          startedAtMs: 1000,
+          configRevision: legacy,
+          scheduleActivatedAtMs: 500,
+        },
+      }),
+    );
+    const owner = {
+      receiptId: "delivery-receipt",
+      storeKey,
+      jobId: job.id,
+      startedAtMs: 1000,
+      configRevision: legacy,
+      scheduleActivatedAtMs: 500,
+    };
+    expect(resolveCompletedCronDeliveryInDatabase(db, job, owner)).toEqual({
+      delivered: true,
+      status: "delivered",
+    });
+    // A stored definition that no longer parses gives no marker equivalence.
+    db.prepare("UPDATE cron_jobs SET job_json = 'not-json' WHERE store_key = ? AND job_id = ?").run(
+      storeKey,
+      job.id,
+    );
+    expect(resolveCompletedCronDeliveryInDatabase(db, job, owner)).toEqual({
+      delivered: false,
+      status: "unknown",
+    });
+    // A missing job row likewise cannot prove the queued report.
+    db.prepare("DELETE FROM cron_jobs WHERE store_key = ? AND job_id = ?").run(storeKey, job.id);
+    expect(resolveCompletedCronDeliveryInDatabase(db, job, owner)).toEqual({
+      delivered: false,
+      status: "unknown",
+    });
+  });
+
+  it("settles and repairs without run-receipt or delivery-queue tables", async () => {
+    const job = endedOneShot({ id: "bare-schema-job" });
+    const { storeKey, db } = await storeStaleOneShot(job);
+    const row = db
+      .prepare(
+        `SELECT job_json, state_json, runtime_updated_at_ms, updated_at
+           FROM cron_jobs WHERE store_key = ? AND job_id = ?`,
+      )
+      .get(storeKey, job.id) as {
+      job_json: string;
+      state_json: string;
+      runtime_updated_at_ms: number;
+      updated_at: number;
+    };
+    const bare = new DatabaseSync(":memory:");
+    try {
+      bare.exec(
+        `CREATE TABLE cron_jobs (
+           store_key TEXT NOT NULL,
+           job_id TEXT NOT NULL,
+           job_json TEXT NOT NULL,
+           state_json TEXT NOT NULL,
+           runtime_updated_at_ms INTEGER,
+           updated_at INTEGER
+         )`,
+      );
+      bare
+        .prepare("INSERT INTO cron_jobs VALUES (?, ?, ?, ?, ?, ?)")
+        .run(
+          storeKey,
+          job.id,
+          row.job_json,
+          row.state_json,
+          row.runtime_updated_at_ms,
+          row.updated_at,
+        );
+      expect(
+        settleCronDeliveryInDatabase(bare, {
+          storeKey,
+          jobId: job.id,
+          startedAtMs: 1000,
+          receiptId: "delivery-receipt",
+          configRevision: legacyRevision(job, { enabled: true }),
+          scheduleActivatedAtMs: 500,
+        }),
+      ).toBe(storeKey);
+      // Migration references are a no-op before those tables exist.
+      expect(() =>
+        migrateStaleSkillMarkerGrantReferences(bare, {
+          storeKey,
+          jobId: job.id,
+          plan: {
+            legacyConfigRevision: "legacy",
+            newConfigRevision: "stripped",
+            configRevisionBindings: [
+              { enabled: true, legacyConfigRevision: "legacy", newConfigRevision: "stripped" },
+            ],
+            legacyGrantRevision: "legacy-grant",
+            newGrantRevision: "stripped-grant",
+            generation: 1,
+          },
+        }),
+      ).not.toThrow();
+    } finally {
+      bare.close();
+    }
+  });
 });

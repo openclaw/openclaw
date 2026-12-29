@@ -10,6 +10,10 @@ import {
   executeSqliteQueryTakeFirstSync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
+import {
+  LEGACY_OUTBOUND_DELIVERY_QUEUE_NAME,
+  OUTBOUND_EXECUTABLE_QUEUE_NAMES,
+} from "../../infra/outbound/delivery-queue-namespaces.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { normalizeSqliteNumber as normalizeNumber } from "../../infra/sqlite-number.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
@@ -19,6 +23,7 @@ import {
 } from "../definition-hash.js";
 import { normalizeCronJobInput } from "../normalize.js";
 import { getInvalidPersistedCronJobReason } from "../persisted-shape.js";
+import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../run-id.js";
 import { tryCronScheduleIdentity } from "../schedule-identity.js";
 import {
   normalizeCronToolsAllowExecTarget,
@@ -187,6 +192,12 @@ export function rowToCronJob(
   return job;
 }
 
+export type StaleSkillMarkerConfigRevisionBinding = {
+  enabled: boolean;
+  legacyConfigRevision: string;
+  newConfigRevision: string;
+};
+
 function staleSkillMarkerRevisions(jobJson: Record<string, unknown>, job: CronStoredJob) {
   if (!isStaleSkillReferenceMarker(jobJson) || Object.hasOwn(job, "skillReferenceSemantics")) {
     return null;
@@ -200,36 +211,73 @@ function staleSkillMarkerRevisions(jobJson: Record<string, unknown>, job: CronSt
   });
   const legacyExecutionRevision = hashCronJobConfigRevision(executionProjected, skillMarker);
   const newExecutionRevision = hashCronJobConfigRevision(executionProjected);
-  const legacyProjected = structuredClone(projected) as Record<string, unknown>;
-  const newProjected = structuredClone(projected) as Record<string, unknown>;
-  for (const [candidate, executionRevision] of [
-    [legacyProjected, legacyExecutionRevision],
-    [newProjected, newExecutionRevision],
-  ] as const) {
-    const operatorSource = isRecord(candidate.operatorSource)
-      ? candidate.operatorSource
-      : undefined;
+  // The grant definition excludes `enabled`, but config revisions include it.
+  // A grant or receipt minted while enabled must keep its enabled-state
+  // binding even when the job is paused (or has ended) at re-upgrade, and
+  // vice versa, so both enabled states are bound legacy -> stripped.
+  const configRevisionBindings: StaleSkillMarkerConfigRevisionBinding[] = [];
+  for (const enabled of [true, false]) {
+    const legacyProjected = structuredClone(projected) as Record<string, unknown>;
+    const newProjected = structuredClone(projected) as Record<string, unknown>;
+    legacyProjected.enabled = enabled;
+    newProjected.enabled = enabled;
+    for (const [candidate, executionRevision] of [
+      [legacyProjected, legacyExecutionRevision],
+      [newProjected, newExecutionRevision],
+    ] as const) {
+      const operatorSource = isRecord(candidate.operatorSource)
+        ? candidate.operatorSource
+        : undefined;
+      if (
+        operatorSource?.executionRevision === legacyExecutionRevision ||
+        operatorSource?.executionRevision === newExecutionRevision
+      ) {
+        operatorSource.executionRevision = executionRevision;
+      }
+    }
+    const binding = {
+      enabled,
+      legacyConfigRevision: hashCronJobConfigRevision(legacyProjected, skillMarker),
+      newConfigRevision: hashCronJobConfigRevision(newProjected),
+    };
     if (
-      operatorSource?.executionRevision === legacyExecutionRevision ||
-      operatorSource?.executionRevision === newExecutionRevision
+      !configRevisionBindings.some(
+        (entry) => entry.legacyConfigRevision === binding.legacyConfigRevision,
+      )
     ) {
-      operatorSource.executionRevision = executionRevision;
+      configRevisionBindings.push(binding);
     }
   }
+  const current =
+    configRevisionBindings.find((binding) => binding.enabled === job.enabled) ??
+    configRevisionBindings[0]!;
   return {
     skillMarker,
-    legacyConfigRevision: hashCronJobConfigRevision(legacyProjected, skillMarker),
-    newConfigRevision: hashCronJobConfigRevision(newProjected),
+    configRevisionBindings,
+    legacyConfigRevision: current.legacyConfigRevision,
+    newConfigRevision: current.newConfigRevision,
     legacyExecutionRevision,
     newExecutionRevision,
   };
 }
 
-export function resolveStaleSkillMarkerLegacyConfigRevision(
+// Revision the older Gateway would have sealed for this exact candidate
+// definition (same enabled state, delivery target, and prompt) while the
+// stale marker was still part of the stored definition.
+export function resolveStaleSkillMarkerCandidateRevision(
   jobJson: Record<string, unknown>,
   job: CronStoredJob,
+  candidate: CronStoredJob,
 ): string | null {
-  return staleSkillMarkerRevisions(jobJson, job)?.legacyConfigRevision ?? null;
+  if (!isStaleSkillReferenceMarker(jobJson) || Object.hasOwn(job, "skillReferenceSemantics")) {
+    return null;
+  }
+  const projected = projectCronJobThroughStorageCodec({
+    ...candidate,
+    updatedAtMs: 0,
+    state: {},
+  });
+  return hashCronJobConfigRevision(projected, { value: jobJson.skillReferenceSemantics });
 }
 
 function rewriteStaleSkillMarkerRevisionBindings(
@@ -250,10 +298,13 @@ function rewriteStaleSkillMarkerRevisionBindings(
       executionRevision: revisions.newExecutionRevision,
     };
   }
-  if (review?.configRevision === revisions.legacyConfigRevision) {
+  const reviewBinding = revisions.configRevisionBindings.find(
+    (binding) => binding.legacyConfigRevision === review?.configRevision,
+  );
+  if (review && reviewBinding) {
     job.state = {
       ...job.state,
-      review: { ...review, configRevision: revisions.newConfigRevision },
+      review: { ...review, configRevision: reviewBinding.newConfigRevision },
     };
   }
 }
@@ -280,6 +331,7 @@ export function projectCronJobThroughStorageCodec(job: CronStoredJob): CronStore
 export type StaleSkillMarkerRevisionPlan = {
   legacyConfigRevision: string;
   newConfigRevision: string;
+  configRevisionBindings: readonly StaleSkillMarkerConfigRevisionBinding[];
   legacyGrantRevision: string;
   newGrantRevision: string;
   generation: number;
@@ -328,6 +380,7 @@ export function resolveStaleSkillMarkerRevisionPlan(
   return {
     legacyConfigRevision: revisions.legacyConfigRevision,
     newConfigRevision: revisions.newConfigRevision,
+    configRevisionBindings: revisions.configRevisionBindings,
     legacyGrantRevision,
     newGrantRevision: resolveCronJobGrantDefinitionRevision(job),
     generation: row.grant_definition_generation,
@@ -339,63 +392,83 @@ export function migrateStaleSkillMarkerGrantReferences(
   params: { storeKey: string; jobId: string; plan: StaleSkillMarkerRevisionPlan },
 ): void {
   const { storeKey, jobId, plan } = params;
+  const bindings = plan.configRevisionBindings;
+  // Run identities for completed direct-delivery tombstones, read before the
+  // receipt revisions move so queue entries are found by job/run identity
+  // instead of a leading-wildcard scan over queue history.
+  const receiptIdentities =
+    tableExists(db, "cron_run_receipts") && tableExists(db, "delivery_queue_entries")
+      ? executeSqliteQuerySync(
+          db,
+          getCronStoreKysely(db)
+            .selectFrom("cron_run_receipts")
+            .select(["receipt_id", "started_at_ms", "config_revision"])
+            .where("store_key", "=", storeKey)
+            .where("job_id", "=", jobId)
+            .where(
+              "config_revision",
+              "in",
+              bindings.map((binding) => binding.legacyConfigRevision),
+            ),
+        ).rows
+      : [];
   if (hasStandingGrantGenerationCompanion(db) && tableExists(db, "operator_approvals")) {
     const stateDb = getCronStoreKysely(db);
-    const migrated = executeSqliteQuerySync(
-      db,
-      stateDb
-        .updateTable("operator_approval_standing_grants")
-        .set({ job_config_revision: plan.newConfigRevision })
-        .where("cron_job_id", "=", jobId)
-        .where("job_config_revision", "=", plan.legacyConfigRevision)
-        .where("revoked_at_ms", "is", null)
-        .where((eb) =>
-          eb.or([eb("expires_at_ms", "is", null), eb("expires_at_ms", ">", Date.now())]),
-        )
-        .where(
-          "minted_by_approval_id",
-          "in",
-          stateDb
-            .selectFrom("operator_approvals")
-            .select("approval_id")
-            .where("status", "=", "allowed")
-            .where("decision", "=", "allow-always"),
-        )
-        .where(
-          "grant_id",
-          "in",
-          stateDb
-            .selectFrom("operator_approval_standing_grant_generations")
-            .select("grant_id")
-            .where("job_definition_generation", "=", plan.generation),
-        )
-        .returningAll(),
-    );
-    operatorStandingGrantPublication.stagePostimages(db, migrated.rows);
+    for (const binding of bindings) {
+      const migrated = executeSqliteQuerySync(
+        db,
+        stateDb
+          .updateTable("operator_approval_standing_grants")
+          .set({ job_config_revision: binding.newConfigRevision })
+          .where("cron_job_id", "=", jobId)
+          .where("job_config_revision", "=", binding.legacyConfigRevision)
+          .where("revoked_at_ms", "is", null)
+          .where((eb) =>
+            eb.or([eb("expires_at_ms", "is", null), eb("expires_at_ms", ">", Date.now())]),
+          )
+          .where(
+            "minted_by_approval_id",
+            "in",
+            stateDb
+              .selectFrom("operator_approvals")
+              .select("approval_id")
+              .where("status", "=", "allowed")
+              .where("decision", "=", "allow-always"),
+          )
+          .where(
+            "grant_id",
+            "in",
+            stateDb
+              .selectFrom("operator_approval_standing_grant_generations")
+              .select("grant_id")
+              .where("job_definition_generation", "=", plan.generation),
+          )
+          .returningAll(),
+      );
+      operatorStandingGrantPublication.stagePostimages(db, migrated.rows);
+    }
   }
   if (tableExists(db, "delivery_queue_entries")) {
-    const entries = executeSqliteQuerySync(
-      db,
-      getCronStoreKysely(db)
-        .selectFrom("delivery_queue_entries")
-        .select(["id", "queue_name", "entry_json"])
-        .where("entry_json", "like", `%${plan.legacyConfigRevision}%`),
-    ).rows;
-    for (const entry of entries) {
-      if (!entry.entry_json.includes(plan.legacyConfigRevision)) {
-        continue;
-      }
+    const newRevisionByLegacy = new Map(
+      bindings.map((binding) => [binding.legacyConfigRevision, binding.newConfigRevision]),
+    );
+    const rewriteEntry = (entry: { id: string; queue_name: string; entry_json: string }) => {
       const parsed = safeParseJsonRecord(entry.entry_json);
       const receipt = parsed && isRecord(parsed.cronRunReceipt) ? parsed.cronRunReceipt : undefined;
+      const newRevision =
+        receipt && typeof receipt.configRevision === "string"
+          ? newRevisionByLegacy.get(receipt.configRevision)
+          : undefined;
       if (
         !parsed ||
-        receipt?.jobId !== jobId ||
+        !receipt ||
+        receipt.jobId !== jobId ||
         receipt.storeKey !== storeKey ||
-        receipt.configRevision !== plan.legacyConfigRevision
+        !newRevision
       ) {
-        continue;
+        return;
       }
-      receipt.configRevision = plan.newConfigRevision;
+      receipt.configRevision = newRevision;
       executeSqliteQuerySync(
         db,
         getCronStoreKysely(db)
@@ -404,23 +477,81 @@ export function migrateStaleSkillMarkerGrantReferences(
           .where("queue_name", "=", entry.queue_name)
           .where("id", "=", entry.id),
       );
+    };
+    // Pending reports are bounded by the live queue, not its history: the
+    // (queue_name, status) index serves this read and each entry is matched
+    // on its cronRunReceipt job/store identity.
+    const pending = executeSqliteQuerySync(
+      db,
+      getCronStoreKysely(db)
+        .selectFrom("delivery_queue_entries")
+        .select(["id", "queue_name", "entry_json"])
+        .where("queue_name", "in", [
+          LEGACY_OUTBOUND_DELIVERY_QUEUE_NAME,
+          ...OUTBOUND_EXECUTABLE_QUEUE_NAMES,
+        ])
+        .where("status", "=", "pending"),
+    ).rows;
+    for (const entry of pending) {
+      rewriteEntry(entry);
+    }
+    // Completed direct-delivery tombstones carry the job/run identity in
+    // their id prefix, the same range readCompletedCronDeliveryInDatabase
+    // uses; completed history is never scanned by revision text.
+    for (const identity of receiptIdentities) {
+      const prefix = `${DIRECT_CRON_DELIVERY_COMPLETION_RETENTION.idPrefix}${createCronExecutionId(jobId, identity.started_at_ms)}`;
+      const tombstones = executeSqliteQuerySync(
+        db,
+        getCronStoreKysely(db)
+          .selectFrom("delivery_queue_entries")
+          .select(["id", "queue_name", "entry_json"])
+          .where("queue_name", "in", [...OUTBOUND_EXECUTABLE_QUEUE_NAMES])
+          .where("id", ">=", `${prefix}:`)
+          .where("id", "<", `${prefix};`)
+          .where("status", "=", "completed"),
+      ).rows;
+      for (const entry of tombstones) {
+        const parsed = safeParseJsonRecord(entry.entry_json);
+        const receipt =
+          parsed && isRecord(parsed.cronRunReceipt) ? parsed.cronRunReceipt : undefined;
+        if (
+          receipt?.receiptId === identity.receipt_id &&
+          receipt.startedAtMs === identity.started_at_ms &&
+          receipt.configRevision === identity.config_revision
+        ) {
+          rewriteEntry(entry);
+        }
+      }
     }
   }
   if (tableExists(db, "cron_run_receipts")) {
-    executeSqliteQuerySync(
-      db,
-      getCronStoreKysely(db)
-        .updateTable("cron_run_receipts")
-        .set({ config_revision: plan.newConfigRevision })
-        .where("store_key", "=", storeKey)
-        .where("job_id", "=", jobId)
-        .where("config_revision", "=", plan.legacyConfigRevision),
-    );
+    for (const binding of bindings) {
+      executeSqliteQuerySync(
+        db,
+        getCronStoreKysely(db)
+          .updateTable("cron_run_receipts")
+          .set({ config_revision: binding.newConfigRevision })
+          .where("store_key", "=", storeKey)
+          .where("job_id", "=", jobId)
+          .where("config_revision", "=", binding.legacyConfigRevision),
+      );
+    }
   }
 }
 
-export function repairStaleSkillMarkerRows(db: EngineConnection, storeKey: string): number {
-  const rows = loadCronRows(db, storeKey, undefined, { includeGrantDefinitionProjection: true });
+// Bounded startup/migration repair: callers that already loaded the store
+// rows pass them in so the store is scanned once. Ordinary mutable loads do
+// not call this; run recovery (startup) owns it, and grant lookup/mint,
+// persist-first, member import, and delivery matching cover the paths that
+// can run before startup recovery.
+export function repairStaleSkillMarkerRows(
+  db: EngineConnection,
+  storeKey: string,
+  preloadedRows?: readonly CronJobGenerationReadRow[],
+): number {
+  const rows =
+    preloadedRows ??
+    loadCronRows(db, storeKey, undefined, { includeGrantDefinitionProjection: true });
   let repaired = 0;
   for (const row of rows) {
     const jobJson = safeParseJsonRecord(row.job_json);

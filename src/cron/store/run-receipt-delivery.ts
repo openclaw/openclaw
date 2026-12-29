@@ -10,9 +10,10 @@ import {
   readJsonPredicateScalar,
   scanJsonObjectFields,
 } from "../../state/json-predicate-fields.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
-import type { CronFailureNotificationDelivery, CronJob } from "../types.js";
-import { resolveStaleSkillMarkerLegacyConfigRevision, rowToCronJob } from "./row-codec.js";
+import type { CronFailureNotificationDelivery, CronJob, CronStoredJob } from "../types.js";
+import { resolveStaleSkillMarkerCandidateRevision, rowToCronJob } from "./row-codec.js";
 import type { CronRunReceiptDatabase } from "./run-receipt-read.js";
 import type { CronRunDeliveryReceipt, CronRunReceiptHandle } from "./run-receipt.types.js";
 import { getCronStoreKysely } from "./schema.js";
@@ -20,19 +21,33 @@ import { getCronStoreKysely } from "./schema.js";
 function matchesCronDeliveryRevision(
   job: CronJob,
   receipt: CronRunDeliveryReceipt,
-  legacyConfigRevision?: string | null,
+  definition: Record<string, unknown> | null,
+  authoritativeRevision: string | null,
 ): boolean {
+  // Marker equivalence is evaluated for the exact candidate definition, so
+  // the enabled state and delivery target sealed at enqueue must still
+  // match; a prompt or destination edit after enqueue does not settle.
+  const candidateMatches = (candidate: CronJob) => {
+    const revision = resolveCronJobConfigRevision(candidate);
+    return (
+      revision === receipt.configRevision ||
+      (authoritativeRevision !== null && revision === authoritativeRevision) ||
+      (definition !== null &&
+        resolveStaleSkillMarkerCandidateRevision(
+          definition,
+          job as CronStoredJob,
+          candidate as CronStoredJob,
+        ) === receipt.configRevision)
+    );
+  };
   const matches = (candidate: CronJob) =>
-    resolveCronJobConfigRevision(candidate) === receipt.configRevision ||
-    (legacyConfigRevision !== null &&
-      legacyConfigRevision !== undefined &&
-      receipt.configRevision === legacyConfigRevision) ||
+    candidateMatches(candidate) ||
     ((candidate.schedule.kind === "at" || candidate.trigger?.once === true) &&
       !candidate.enabled &&
       candidate.state.oneShotEnded === true &&
       receipt.scheduleActivatedAtMs !== undefined &&
       (candidate.state.scheduleActivatedAtMs ?? null) === receipt.scheduleActivatedAtMs &&
-      resolveCronJobConfigRevision({ ...candidate, enabled: true }) === receipt.configRevision);
+      candidateMatches({ ...candidate, enabled: true }));
   if (matches(job)) {
     return true;
   }
@@ -44,6 +59,29 @@ function matchesCronDeliveryRevision(
     job.delivery?.to === target.canonicalTo &&
     matches({ ...job, delivery: { ...job.delivery, to: target.requestedTo } }),
   );
+}
+
+// The run receipt row is migrated by job/run identity during stale-marker
+// repair, so it stays authoritative for a queued report even after the
+// marker itself has been stripped from the stored definition.
+function readAuthoritativeReceiptRevision(
+  database: EngineConnection,
+  receipt: CronRunDeliveryReceipt,
+): string | null {
+  if (!tableExists(database, "cron_run_receipts")) {
+    return null;
+  }
+  const row = executeSqliteQueryTakeFirstSync(
+    database,
+    getCronStoreKysely(database)
+      .selectFrom("cron_run_receipts")
+      .select(["config_revision"])
+      .where("receipt_id", "=", receipt.receiptId)
+      .where("store_key", "=", receipt.storeKey)
+      .where("job_id", "=", receipt.jobId)
+      .where("started_at_ms", "=", receipt.startedAtMs),
+  );
+  return row?.config_revision ?? null;
 }
 
 export function resolveCompletedCronDeliveryInDatabase(
@@ -67,11 +105,13 @@ export function resolveCompletedCronDeliveryInDatabase(
       .where("store_key", "=", receipt.storeKey)
       .where("job_id", "=", receipt.jobId),
   );
-  const definition = row ? safeParseJsonRecord(row.job_json) : null;
-  const legacyConfigRevision = definition
-    ? resolveStaleSkillMarkerLegacyConfigRevision(definition, job)
-    : null;
-  const delivered = matchesCronDeliveryRevision(job, proof, legacyConfigRevision);
+  const definition = row ? (safeParseJsonRecord(row.job_json) ?? null) : null;
+  const delivered = matchesCronDeliveryRevision(
+    job,
+    proof,
+    definition,
+    readAuthoritativeReceiptRevision(database, proof),
+  );
   return { delivered, status: delivered ? "delivered" : "unknown" };
 }
 
@@ -115,7 +155,8 @@ export function settleCronDeliveryInDatabase(
     !matchesCronDeliveryRevision(
       job,
       receipt,
-      resolveStaleSkillMarkerLegacyConfigRevision(definition, job),
+      definition ?? null,
+      readAuthoritativeReceiptRevision(database, receipt),
     )
   ) {
     return undefined;

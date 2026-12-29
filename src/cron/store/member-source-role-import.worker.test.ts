@@ -10,6 +10,7 @@ import { operatorStandingGrantPublication } from "../../gateway/operator-approva
 import { createWorkerEnvironmentStore } from "../../gateway/worker-environments/store.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { runWithSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
@@ -24,6 +25,17 @@ import { cronStoreKey } from "../store/key.js";
 import { claimCronRunReceiptForTest } from "../store/run-receipt-store.test-support.js";
 import { makeCronStreamSandboxTarget } from "../stream-sandbox.test-support.js";
 import type { CronStoredJob } from "../types.js";
+import { importLegacyCronMemberSourcesInWorker } from "./member-source-role-import.worker.js";
+
+// The direct worker-entry test below runs in-process, where no retained
+// admission exists; the shared-import tests still exercise the real
+// admission flow in the SQLite worker subprocess.
+const directAdmission = vi.hoisted(() => ({ request: vi.fn(), defer: vi.fn() }));
+vi.mock("../../infra/sqlite-worker-operation-admission.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/sqlite-worker-operation-admission.js")>()),
+  requestSqliteWorkerOperationAdmission: directAdmission.request,
+  deferSqliteWorkerCommitReceipt: directAdmission.defer,
+}));
 
 function legacyJob(id: string): CronStoredJob {
   const job = makeCronJob({ id, agentId: "main", createdAtMs: 1, updatedAtMs: 2 });
@@ -45,7 +57,14 @@ function legacyJob(id: string): CronStoredJob {
 it("migrates shared source owners without SQL on the host, stale inventories, or widened grants", async () => {
   await withOpenClawTestState({ label: "member-source-shared" }, async (state) => {
     const storePath = state.statePath("cron", "jobs.json");
-    const statuses = ["valid", "revoked", "stale-revision", "stale-generation", "reversed"];
+    const statuses = [
+      "valid",
+      "revoked",
+      "stale-revision",
+      "stale-generation",
+      "reversed",
+      "paused",
+    ];
     const jobs = statuses.map(legacyJob);
     jobs.find((job) => job.id === "stale-revision")!.operatorSource!.executionRevision =
       "retained-stale-execution";
@@ -107,6 +126,16 @@ it("migrates shared source owners without SQL on the host, stale inventories, or
         WHERE grant_id IN (SELECT grant_id FROM operator_approval_standing_grants WHERE cron_job_id = 'stale-generation');
       UPDATE operator_approvals SET status = 'denied', decision = 'deny' WHERE approval_id = 'reversed';
     `);
+    // Grant and receipt were minted while enabled; the job is paused before
+    // the import runs, so only the enabled-state binding can preserve them.
+    const pausedRow = database.db
+      .prepare("SELECT job_json FROM cron_jobs WHERE job_id = 'paused'")
+      .get() as { job_json: string };
+    const pausedDefinition = JSON.parse(pausedRow.job_json) as Record<string, unknown>;
+    pausedDefinition.enabled = false;
+    database.db
+      .prepare("UPDATE cron_jobs SET job_json = ?, enabled = 0 WHERE job_id = 'paused'")
+      .run(JSON.stringify(pausedDefinition));
     const grantRows = () =>
       database.db
         .prepare("SELECT * FROM operator_approval_standing_grants ORDER BY cron_job_id")
@@ -200,15 +229,26 @@ it("migrates shared source owners without SQL on the host, stale inventories, or
       );
       expect(grantRows()).toEqual(
         beforeGrants.map((row) =>
-          row.cron_job_id === "valid"
+          row.cron_job_id === "valid" || row.cron_job_id === "paused"
             ? Object.assign({}, row, {
-                job_config_revision: resolveCronJobConfigRevision(
-                  after.jobs.find((job) => job.id === "valid")!,
-                ),
+                job_config_revision: resolveCronJobConfigRevision({
+                  ...after.jobs.find((job) => job.id === row.cron_job_id)!,
+                  enabled: true,
+                }),
               })
             : row,
         ),
       );
+      expect(
+        database.db
+          .prepare("SELECT config_revision FROM cron_run_receipts WHERE job_id = 'paused'")
+          .get(),
+      ).toEqual({
+        config_revision: resolveCronJobConfigRevision({
+          ...after.jobs.find((job) => job.id === "paused")!,
+          enabled: true,
+        }),
+      });
       for (let index = 0; index < jobs.length; index += 1) {
         const job = after.jobs.find((entry) => entry.id === jobs[index]!.id)!;
         const jobRevision = resolveCronJobConfigRevision(job);
@@ -291,5 +331,72 @@ it("refuses stale preparation and leaves unsupported or malformed stored sources
     expect(
       database.db.prepare("SELECT provision_source_json FROM worker_environments").get(),
     ).toEqual({ provision_source_json: '{"kind":"invalid"}' });
+  });
+});
+
+it("preserves enabled grant and receipt bindings when the worker import runs while paused", async () => {
+  await withOpenClawTestState({ label: "member-source-paused-direct" }, async (state) => {
+    const storePath = state.statePath("cron", "jobs.json");
+    const job = legacyJob("paused-direct");
+    await saveCronJobsStore(storePath, { version: 1, jobs: [job] });
+    const database = openOpenClawStateDatabase();
+    claimCronRunReceiptForTest(storePath, job, 10);
+    database.db
+      .prepare(
+        `INSERT INTO operator_approvals (cursor_id, approval_id, resolution_ref, kind, status,
+       presentation_json, reviewer_device_ids_json, audience_session_keys_json, runtime_epoch,
+       created_at_ms, expires_at_ms, updated_at_ms, decision, terminal_reason, resolved_at_ms,
+       resolver_kind) VALUES (1, ?, ?, 'exec', 'allowed', '{}', '[]', '[]', 'epoch',
+       1, 3, 2, 'allow-always', 'user', 2, 'device')`,
+      )
+      .run(job.id, job.id.padEnd(43, "a"));
+    runOpenClawStateWriteTransaction((writer) =>
+      mintCronStandingGrantLocked(writer, {
+        approvalId: job.id,
+        agentId: "main",
+        cronJobId: job.id,
+        operationBinding: "retained-operation",
+        jobConfigRevision: resolveCronJobConfigRevision(job),
+        nowMs: 2,
+        expiresAtMs: null,
+      }),
+    );
+    // Grant and receipt were minted while enabled; pause before the import.
+    const row = database.db
+      .prepare("SELECT job_json FROM cron_jobs WHERE job_id = ?")
+      .get(job.id) as { job_json: string };
+    const definition = JSON.parse(row.job_json) as Record<string, unknown>;
+    definition.enabled = false;
+    database.db
+      .prepare("UPDATE cron_jobs SET job_json = ?, enabled = 0 WHERE job_id = ?")
+      .run(JSON.stringify(definition), job.id);
+    directAdmission.request.mockClear();
+    directAdmission.defer.mockClear();
+    const result = runWithSqliteWorkerStateContext(
+      { environment: { ...process.env, OPENCLAW_STATE_DIR: state.stateDir } },
+      () => importLegacyCronMemberSourcesInWorker(database, { ...memberRoleImport, snapshot: {} }),
+    );
+    expect(result.outcome.storeKeys).toEqual([cronStoreKey(storePath)]);
+    expect(directAdmission.request.mock.calls.map(([request]) => request.stage)).toEqual([
+      "transaction",
+      "commit",
+    ]);
+    expect(directAdmission.defer).toHaveBeenCalledTimes(1);
+    const after = (await loadCronJobsStore(storePath)).jobs.find((entry) => entry.id === job.id)!;
+    expect(after.enabled).toBe(false);
+    expect(after.operatorSource?.source.snapshot.assignedRole).toBe("operator");
+    const enabledRevision = resolveCronJobConfigRevision({ ...after, enabled: true });
+    expect(
+      database.db
+        .prepare(
+          "SELECT job_config_revision FROM operator_approval_standing_grants WHERE cron_job_id = ?",
+        )
+        .get(job.id),
+    ).toEqual({ job_config_revision: enabledRevision });
+    expect(
+      database.db
+        .prepare("SELECT config_revision FROM cron_run_receipts WHERE job_id = ?")
+        .get(job.id),
+    ).toEqual({ config_revision: enabledRevision });
   });
 });

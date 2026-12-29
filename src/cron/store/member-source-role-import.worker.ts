@@ -88,8 +88,6 @@ function importSources(
       });
       row.grant_definition_revision = staleMarkerPlan.newGrantRevision;
     }
-    const previousRevision = resolveCronJobConfigRevision(previous);
-    const nextRevision = resolveCronJobConfigRevision(next);
     const validProjection =
       row.grant_definition_revision === resolveCronJobGrantDefinitionRevision(previous) &&
       row.grant_definition_updated_at === row.updated_at;
@@ -137,15 +135,21 @@ function importSources(
         .where("job_id", "=", row.job_id),
     );
     if (hasReceipts) {
-      executeSqliteQuerySync(
-        db,
-        stateDb
-          .updateTable("cron_run_receipts")
-          .set({ config_revision: nextRevision })
-          .where("store_key", "=", row.store_key)
-          .where("job_id", "=", row.job_id)
-          .where("config_revision", "=", previousRevision),
-      );
+      // Receipts sealed while enabled keep that binding when the import
+      // runs while paused (and vice versa), matching grant migration.
+      for (const enabled of [true, false]) {
+        executeSqliteQuerySync(
+          db,
+          stateDb
+            .updateTable("cron_run_receipts")
+            .set({
+              config_revision: resolveCronJobConfigRevision({ ...next, enabled }),
+            })
+            .where("store_key", "=", row.store_key)
+            .where("job_id", "=", row.job_id)
+            .where("config_revision", "=", resolveCronJobConfigRevision({ ...previous, enabled })),
+        );
+      }
     }
     storeKeys.add(row.store_key);
   }

@@ -117,14 +117,35 @@ function migrateCronStandingGrantReferences(
   if (!tableExists(db, STANDING_GRANT_TABLE) || !tableExists(db, STANDING_GRANT_GENERATION_TABLE)) {
     return;
   }
+  // Config revisions include `enabled` while the grant definition does not:
+  // migrate both enabled-state bindings so a grant minted while enabled
+  // survives an import that runs while the job is paused, and vice versa.
+  for (const enabled of [true, false]) {
+    migrateCronStandingGrantRevisionBinding(
+      db,
+      previous,
+      resolveCronJobConfigRevision({ ...previous, enabled }),
+      resolveCronJobConfigRevision({ ...next, enabled }),
+      generation,
+    );
+  }
+}
+
+function migrateCronStandingGrantRevisionBinding(
+  db: EngineConnection,
+  previous: CronStoredJob,
+  previousRevision: string,
+  nextRevision: string,
+  generation: number,
+): void {
   const stateDb = getNodeSqliteKysely<StandingGrantDatabase>(db);
   const migrated = executeSqliteQuerySync(
     db,
     stateDb
       .updateTable(STANDING_GRANT_TABLE)
-      .set({ job_config_revision: resolveCronJobConfigRevision(next) })
+      .set({ job_config_revision: nextRevision })
       .where("cron_job_id", "=", previous.id)
-      .where("job_config_revision", "=", resolveCronJobConfigRevision(previous))
+      .where("job_config_revision", "=", previousRevision)
       .where("revoked_at_ms", "is", null)
       .where((eb) => eb.or([eb("expires_at_ms", "is", null), eb("expires_at_ms", ">", Date.now())]))
       .where(
@@ -338,11 +359,14 @@ export function lookupCronStandingGrantInDatabase(
     })();
     const legacyRevisionAccepted =
       staleMarkerPlan !== null &&
-      grant.job_config_revision === staleMarkerPlan.legacyConfigRevision &&
-      ((params.jobConfigRevision === staleMarkerPlan.newConfigRevision &&
-        params.handle.configRevision === staleMarkerPlan.newConfigRevision) ||
-        (params.jobConfigRevision === staleMarkerPlan.legacyConfigRevision &&
-          params.handle.configRevision === staleMarkerPlan.legacyConfigRevision));
+      staleMarkerPlan.configRevisionBindings.some(
+        (binding) =>
+          grant.job_config_revision === binding.legacyConfigRevision &&
+          ((params.jobConfigRevision === binding.newConfigRevision &&
+            params.handle.configRevision === binding.newConfigRevision) ||
+            (params.jobConfigRevision === binding.legacyConfigRevision &&
+              params.handle.configRevision === binding.legacyConfigRevision)),
+      );
     if (grant.job_config_revision !== params.jobConfigRevision && !legacyRevisionAccepted) {
       return { outcome: "job-revision-changed" };
     }
