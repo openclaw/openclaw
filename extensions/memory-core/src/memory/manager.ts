@@ -501,7 +501,11 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
             await this.publishedDatabase.closePublicationWorker();
             this.beginSyncProviderGeneration({ forceFtsOnly: keywordOnly });
             try {
-              return await this.runSync(params).then(
+              const synced = this.runSync(params).then(async (syncOutcome) => {
+                await this.labelIndexedSessions();
+                return syncOutcome;
+              });
+              return await synced.then(
                 async (syncOutcome) => {
                   await this.publishedDatabase.closePublicationWorker();
                   return syncOutcome;

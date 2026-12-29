@@ -465,6 +465,21 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
     }
   }
 
+  protected async labelIndexedSessions(): Promise<void> {
+    const meta = this.database.facts.meta;
+    if (
+      !meta ||
+      meta.sources?.includes("sessions") ||
+      (await this.database.readSourceState({ source: "sessions" })).length === 0
+    ) {
+      return;
+    }
+    await this.database.writeMetadata({
+      ...meta,
+      sources: resolveConfiguredSourcesForMeta([...(meta.sources ?? []), "sessions"]),
+    });
+  }
+
   protected markTargetArchiveFilesDirty(targetArchiveFiles?: Iterable<string> | null): boolean {
     for (const file of targetArchiveFiles ?? []) {
       this.sessionsDirtyFiles.add(file);
