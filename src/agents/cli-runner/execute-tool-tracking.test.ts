@@ -542,6 +542,63 @@ describe("CLI message send evidence", () => {
     expect(output.pendingUserReply).toBe(true);
   });
 
+  it.each([false, true])(
+    "keeps an explicitly attributed task answer matching another send (interim: %s)",
+    async (interim) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted(true, createSteerRecorder());
+      send("Done.", true);
+      const live: string[] = [];
+      const parser = createClaudeParser({
+        isDeliveredTaskEcho: tracking.isDeliveredTaskEcho,
+        onCompletedReply: (text) => live.push(text),
+      });
+      const frame = { type: "result", subtype: "success", session_id: "native" };
+      parser.push(
+        joinJsonlFrames(
+          { type: "system", subtype: "init", session_id: "native" },
+          {
+            ...frame,
+            result: "Done.",
+            origin: { kind: "task-notification" },
+            user_message_uuid: "first",
+            openclaw_answers_submitted_input: true,
+            openclaw_current_input_task: true,
+            openclaw_interim_result: interim,
+          },
+          ...(interim ? [{ ...frame, result: "NO_REPLY" }] : []),
+          "",
+        ),
+      );
+      parser.finish();
+      const output = tracking.withExecutionEvidence(parser.getOutput()!);
+      const preparedReply = prepareCliRunTerminalReply(context, output);
+      const result = buildCliRunResult({
+        context,
+        output,
+        preparedReply,
+        usedHistoryPrompt: false,
+        userTurnHandled: true,
+        sessionBindingDisabled: false,
+        preparedContextAgentMeta: {},
+      });
+      expect(result.payloads?.map((p) => p.text)).toEqual(["Done.", "Done."]);
+      const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+      expect(
+        result.payloads?.map((p) => getReplyPayloadMetadata(p)?.independentInputAnswer),
+      ).toEqual([undefined, true]);
+      expect(live).toEqual(interim ? ["Done."] : []);
+      const rows = resolveCliAssistantRows({
+        output,
+        nativeReplies: [],
+        nativeFallbackParts: preparedReply.nativeFallbackParts,
+        finalMessageText: preparedReply.nativeFinalText,
+        sourceReplyWasDelivered: preparedReply.sourceReplyMirror.delivered,
+      });
+      expect(rows.text).toBe("Done.");
+    },
+  );
+
   it("keeps only the WebChat mirror for a matching task close without an interim answer", () => {
     const { context, tracking, send } = startSteeredTurn();
     tracking.onInputSubmitted(true, createSteerRecorder());

@@ -296,6 +296,7 @@ for await (const line of createInterface({input:process.stdin})) {
     expect(results[0]).toMatchObject({
       result: "folded answer",
       openclaw_current_input_task: true,
+      openclaw_answers_submitted_input: true,
       usage: { input_tokens: 10, output_tokens: 2 },
     });
     expect(results[0]).not.toHaveProperty("openclaw_interim_result");

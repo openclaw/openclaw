@@ -231,7 +231,14 @@ it("keeps streamed narration in recoverable history before an unbound final", as
     note,
     answer,
   ]);
-  expect(history[1]).not.toHaveProperty("openclawStreamFallback");
+  expect(history[1]).toMatchObject({
+    openclawStreamFallback: { source: "segment", itemId: expect.stringMatching(/:narration:15$/u) },
+  });
+  const hidden = projectChatDisplayMessagesWithState(messages, { activity: false }).messages;
+  expect(hidden.map((message) => extractAssistantTranscriptSourceText(message))).toEqual([
+    "First answer.",
+    answer,
+  ]);
   expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toMatchObject([
     { content: [{ text: "First answer." }] },
     { content: [{ text: answer }] },

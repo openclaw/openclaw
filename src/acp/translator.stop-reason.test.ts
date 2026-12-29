@@ -659,6 +659,43 @@ it("keeps streamed progress when a reconnected turn ends silently", async () => 
   expect(h.chunks()).toEqual([progress]);
 });
 
+it("restores streamed CLI narration on reconnect without replaying unrelated commentary", async () => {
+  const h = harness({
+    send: () => ({}),
+    wait: () => visibleReply("Second answer."),
+    history: (): unknown => {
+      const runId = h.runIds[0];
+      const assistant = (content: string, itemId?: string) => ({
+        role: "assistant",
+        content,
+        __openclaw: { runId },
+        ...(itemId && { openclawStreamFallback: { source: "segment", itemId } }),
+      });
+      return {
+        messages: [
+          assistant("First answer."),
+          assistant("Other note.", "cli-assistant:another-run:narration:15"),
+          assistant("Reading the file.", `cli-assistant:${runId}:narration:15`),
+          assistant("Second answer."),
+        ],
+      };
+    },
+  });
+  const pending = await start(h);
+  const text = "First answer.\n\nReading the file.";
+  await h.chat(pending.runId, {
+    seq: 1,
+    state: "delta",
+    message: { content: [{ type: "text", text }] },
+  });
+  reconnect(h.agent);
+  await expect(pending.result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual([
+    text,
+    "\n\nSecond answer.",
+  ]);
+});
+
 it("rejects a visible reply whose recovered history lost the streamed prefix", async () => {
   const h = await recoveryHarness(visibleReply("answer"), "");
   await h.chat("Checking the workspace.");

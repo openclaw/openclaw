@@ -494,7 +494,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           ? omitCliPreToolText(candidate, result.text.trim())
           : candidate;
       const taskNotification =
-        isRecord(parsed.origin) && parsed.origin.kind === "task-notification";
+        isRecord(parsed.origin) &&
+        parsed.origin.kind === "task-notification" &&
+        parsed.openclaw_answers_submitted_input !== true;
       const finalMessageText = result.text || finalStreamedMessageText();
       const taskText = taskNotification
         ? prepareAgentRunTerminalReply({

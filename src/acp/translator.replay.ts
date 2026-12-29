@@ -5,15 +5,18 @@ import { GatewayProtocolRequestError } from "../../packages/gateway-client/src/p
 import { CHAT_MESSAGE_MAX_CHARS } from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ChatHistoryCursorResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { missingMessageBoundarySeparator } from "../agents/cli-output-records.js";
+import { cliAssistantItemId } from "../agents/cli-runner/assistant-identity.js";
 import type { GatewayClient } from "../gateway/client.js";
 
 type GatewayTranscriptMessage = {
   __openclaw?: {
     id?: string;
+    runId?: string;
     kind?: string;
     truncated?: boolean;
     truncatedField?: "activity" | "details";
   };
+  openclawStreamFallback?: { source?: string; itemId?: string };
   role?: unknown;
   endTurn?: unknown;
   excludeFromContext?: unknown;
@@ -130,9 +133,42 @@ export async function requestChatHistory<T>(
   }
 }
 
+export async function requestReplayPage(
+  gateway: GatewayClient,
+  params: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<ReplayPage> {
+  const page = await requestChatHistory<ReplayPage>(gateway, params, signal);
+  if (!Array.isArray(page.messages)) {
+    return page;
+  }
+  const messages = page.messages.map((message) => {
+    const runId = message["__openclaw"]?.runId;
+    const fallback = message.openclawStreamFallback;
+    if (
+      message.role !== "assistant" ||
+      !runId ||
+      fallback?.source !== "segment" ||
+      typeof fallback.itemId !== "string"
+    ) {
+      return message;
+    }
+    const prefix = `${cliAssistantItemId(runId)}:narration:`;
+    if (
+      !fallback.itemId.startsWith(prefix) ||
+      !/^\d+$/u.test(fallback.itemId.slice(prefix.length))
+    ) {
+      return message;
+    }
+    const { openclawStreamFallback: _segment, ...row } = message;
+    return { ...row, endTurn: false, excludeFromContext: true };
+  });
+  return { ...page, messages };
+}
+
 export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey: string) {
   const readPage = (window: { cursor?: string; offset?: number } = {}) =>
-    requestChatHistory<ReplayPage>(gateway, { sessionKey, maxChars: 500_000, ...window });
+    requestReplayPage(gateway, { sessionKey, maxChars: 500_000, ...window });
   const first = await readPage();
   let useOffsets = !first.olderCursor;
   const rechecks: (() => Promise<boolean>)[] = [];

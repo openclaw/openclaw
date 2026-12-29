@@ -24,6 +24,28 @@ it("replays user and assistant text without unsupported roles, empty text, or no
   ]);
 });
 
+it("keeps paragraph boundaries for recovered CLI commentary on session load", async () => {
+  const gateway = createAcpGateway(
+    vi.fn().mockResolvedValue({
+      messages: [
+        { role: "assistant", content: "First." },
+        {
+          role: "assistant",
+          content: "Reading.",
+          __openclaw: { runId: "run" },
+          openclawStreamFallback: { source: "segment", itemId: "cli-assistant:run:narration:8" },
+        },
+        { role: "assistant", content: "Last." },
+      ],
+    }),
+  );
+  expect((await readSessionReplayChunks(gateway, "session")).map((chunk) => chunk.text)).toEqual([
+    "First.",
+    "\n\nReading.",
+    "\n\nLast.",
+  ]);
+});
+
 it("replays an oversized legacy preview and the surrounding ID-less messages", async () => {
   const gateway = createAcpGateway(
     vi.fn().mockResolvedValue({

@@ -603,7 +603,11 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       answersSubmittedInput ||
       (notifiedTaskId !== undefined && session.taskOwners.get(notifiedTaskId) === turn.inputUuid);
     if (taskNotification) {
-      projectedMessage = { ...message, openclaw_current_input_task: currentInputTask };
+      projectedMessage = {
+        ...message,
+        openclaw_current_input_task: currentInputTask,
+        openclaw_answers_submitted_input: answersSubmittedInput,
+      };
     }
     priorInputResult = taskNotification && !currentInputTask;
     if (taskNotification && message.subtype === "success" && !failed && notifiedTaskId) {
