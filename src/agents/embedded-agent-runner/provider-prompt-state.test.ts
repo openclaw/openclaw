@@ -79,6 +79,7 @@ function observe(
   recordEvent?: Parameters<typeof wrapStreamFnWithProviderPromptState>[0]["recordEvent"],
   effectiveContextTokenBudget = 128_000,
   getRunAbortDeadlineAtMs?: () => number | undefined,
+  deferRunAbortDeadlineBy?: (ms: number) => void,
 ) {
   return wrapStreamFnWithProviderPromptState({
     state: promptState,
@@ -86,6 +87,7 @@ function observe(
     recordEvent,
     effectiveContextTokenBudget,
     ...(getRunAbortDeadlineAtMs ? { getRunAbortDeadlineAtMs } : {}),
+    ...(deferRunAbortDeadlineBy ? { deferRunAbortDeadlineBy } : {}),
   });
 }
 
@@ -812,6 +814,7 @@ describe("provider prompt worker capacity handling", () => {
       signal?: AbortSignal;
       firstEventTimeoutMs?: number;
       getRunAbortDeadlineAtMs?: () => number | undefined;
+      deferRunAbortDeadlineBy?: (ms: number) => void;
       capacityWaitMs?: number;
     },
   ) {
@@ -824,6 +827,7 @@ describe("provider prompt worker capacity handling", () => {
       undefined,
       undefined,
       opts?.getRunAbortDeadlineAtMs,
+      opts?.deferRunAbortDeadlineBy,
     );
     const turnDeadlineAtMs = opts?.getRunAbortDeadlineAtMs?.();
     const capacityWaitMs =
@@ -834,7 +838,7 @@ describe("provider prompt worker capacity handling", () => {
             (turnDeadlineAtMs === undefined || turnDeadlineAtMs - Date.now() >= 20_000)
           ? SESSION_READ_CAPACITY_WAIT_MS
           : 0);
-    const firstEventDeadlineAtMs =
+    let firstEventDeadlineAtMs =
       opts?.firstEventTimeoutMs === undefined ? undefined : Date.now() + opts.firstEventTimeoutMs;
     return activeFirstEventWatchdog.run(
       {
@@ -842,6 +846,11 @@ describe("provider prompt worker capacity handling", () => {
           return firstEventDeadlineAtMs;
         },
         capacityWaitMs,
+        deferDeadlineBy(ms) {
+          if (firstEventDeadlineAtMs !== undefined) {
+            firstEventDeadlineAtMs += ms;
+          }
+        },
       },
       () =>
         wrapped(model, context, {
@@ -1176,41 +1185,89 @@ describe("provider prompt worker capacity handling", () => {
     }
   });
 
-  it("budgets the provider capacity wait from the live first-event watchdog deadline", async () => {
+  it("refuses the production capacity wait once pre-wrapper work leaves too little of the twenty-second watchdog", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
-    const payload = { input: "watchdog deadline provider", model: model.id };
+    const payload = { input: "live production watchdog provider", model: model.id };
     const capacity = createDeferred();
     const worker = vi
       .spyOn(promptPool(), "run")
       .mockRejectedValue(overloadedError(capacity.promise));
-    // The watchdog starts before the inner stream; work ahead of the prompt
-    // wrapper (such as provider-review-continuation's session-store read)
-    // consumes the same first-event window.
     const preWrapper = createDeferred();
-    setTimeout(() => preWrapper.resolve(), 3_000);
+    setTimeout(() => preWrapper.resolve(), 18_100);
     const guarded = streamWithIdleTimeout(async (_model, _context, options) => {
       await preWrapper.promise;
       return observe(state, async (_m, _c, innerOptions) => {
         await innerOptions?.onPayload?.(payload, model);
         return createResultStream("stop");
       })(model, context, options);
-    }, 5_000);
+    }, 20_000);
 
     try {
       const pending = guarded(model, context, {
-        firstEventTimeoutMs: 5_000,
+        firstEventTimeoutMs: 20_000,
       } as unknown as Parameters<StreamFn>[2]);
       const settled = Promise.allSettled([pending]);
-      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.advanceTimersByTimeAsync(18_100);
       await vi.advanceTimersByTimeAsync(0);
 
       expect(worker).toHaveBeenCalledTimes(1);
       expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
       expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
-      expect(performance.now()).toBeLessThan(5_000);
+      expect(performance.now()).toBe(18_100);
 
-      await vi.advanceTimersByTimeAsync(0);
       await pending;
+      await settled;
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("refunds the granted capacity wait so a provider reply near the twenty-second deadline still lands", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    const payload = { input: "near deadline provider reply", model: model.id };
+    const expected = prepareProviderPrompt({ payload, encode: false });
+    vi.mocked(prepareProviderPrompt).mockClear();
+    const capacity = createDeferred();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValueOnce(overloadedError(capacity.promise))
+      .mockResolvedValue({ kind: "provider", prompt: expected });
+    setTimeout(() => capacity.resolve(), 1_500);
+    const guarded = streamWithIdleTimeout(async (_model, _context, options) => {
+      const response = await observe(state, async (_m, _c, innerOptions) => {
+        await innerOptions?.onPayload?.(payload, model);
+        return createResultStream("stop");
+      })(model, context, options);
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 19_000);
+      });
+      return response;
+    }, 20_000);
+
+    try {
+      const startedAt = performance.now();
+      let completedAt: number | undefined;
+      const pending = Promise.resolve(
+        guarded(model, context, {
+          firstEventTimeoutMs: 20_000,
+        } as unknown as Parameters<StreamFn>[2]),
+      ).then((result) => {
+        completedAt = performance.now() - startedAt;
+        return result;
+      });
+      const settled = Promise.allSettled([pending]);
+      await vi.advanceTimersByTimeAsync(21_000);
+      await pending;
+
+      expect(completedAt).toBe(20_500);
+      expect(worker).toHaveBeenCalledTimes(2);
+      const retryTimeoutMs = worker.mock.calls[1]?.[1]?.timeoutMs;
+      expect(retryTimeoutMs).toBeGreaterThan(0);
+      expect(retryTimeoutMs).toBeLessThanOrEqual(SESSION_READ_CAPACITY_WAIT_MS);
+      expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
+      expect(state.lastAttempt?.digest).toBe(expected.digest);
       await settled;
     } finally {
       capacity.resolve();
@@ -1311,7 +1368,7 @@ describe("provider prompt worker capacity handling", () => {
 
     try {
       const startedAt = performance.now();
-      const turnDeadlineAtMs = Date.now() + 25_000;
+      const turnDeadlineAtMs = Date.now() + 35_000;
       const pending = submitProviderPrompt(payload, {
         firstEventTimeoutMs: 30_000,
         getRunAbortDeadlineAtMs: () => turnDeadlineAtMs,
@@ -1325,9 +1382,87 @@ describe("provider prompt worker capacity handling", () => {
       await pending;
 
       expect(performance.now() - startedAt).toBe(2_000);
-      expect(Date.now()).toBe(turnDeadlineAtMs - 23_000);
+      expect(Date.now()).toBe(turnDeadlineAtMs - 33_000);
       expect(worker).toHaveBeenCalledTimes(1);
       expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
+      await settled;
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("bypasses optional provider capacity waiting when the turn deadline has less than twenty seconds left", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    const payload = { input: "unfunded turn deadline provider", model: model.id };
+    const capacity = createDeferred();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValue(overloadedError(capacity.promise));
+
+    try {
+      const startedAt = performance.now();
+      const turnDeadlineAtMs = Date.now() + 4_000;
+      let done = false;
+      const pending = submitProviderPrompt(payload, {
+        firstEventTimeoutMs: 30_000,
+        capacityWaitMs: SESSION_READ_CAPACITY_WAIT_MS,
+        getRunAbortDeadlineAtMs: () => turnDeadlineAtMs,
+      }).then(() => {
+        done = true;
+      });
+      const settled = Promise.allSettled([pending]);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(done).toBe(true);
+      expect(performance.now() - startedAt).toBe(0);
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
+      expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
+      await settled;
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("returns the granted capacity wait to the parent turn deadline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    const payload = { input: "refunded turn deadline provider", model: model.id };
+    const expected = prepareProviderPrompt({ payload, encode: false });
+    vi.mocked(prepareProviderPrompt).mockClear();
+    const capacity = createDeferred();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValueOnce(overloadedError(capacity.promise))
+      .mockResolvedValue({ kind: "provider", prompt: expected });
+    setTimeout(() => capacity.resolve(), 1_500);
+
+    try {
+      const startedAt = performance.now();
+      let turnDeadlineAtMs = Date.now() + 25_000;
+      const initialTurnDeadlineAtMs = turnDeadlineAtMs;
+      let deferredTurnMs = 0;
+      const pending = submitProviderPrompt(payload, {
+        firstEventTimeoutMs: 30_000,
+        capacityWaitMs: SESSION_READ_CAPACITY_WAIT_MS,
+        getRunAbortDeadlineAtMs: () => turnDeadlineAtMs,
+        deferRunAbortDeadlineBy: (ms) => {
+          deferredTurnMs += ms;
+          turnDeadlineAtMs += ms;
+        },
+      });
+      const settled = Promise.allSettled([pending]);
+      await vi.advanceTimersByTimeAsync(1_500);
+      await pending;
+
+      expect(performance.now() - startedAt).toBe(1_500);
+      expect(deferredTurnMs).toBe(1_500);
+      expect(deferredTurnMs).toBeGreaterThan(0);
+      expect(deferredTurnMs).toBeLessThanOrEqual(SESSION_READ_CAPACITY_WAIT_MS);
+      expect(turnDeadlineAtMs).toBe(initialTurnDeadlineAtMs + deferredTurnMs);
       await settled;
     } finally {
       capacity.resolve();
@@ -2301,9 +2436,10 @@ describe("shared worker pool saturation integration", () => {
         .run(
           {
             get deadlineAtMs() {
-              return undefined;
+              return Date.now() + 30_000;
             },
             capacityWaitMs: SESSION_READ_CAPACITY_WAIT_MS,
+            deferDeadlineBy() {},
           },
           () =>
             wrapped(model, context, {

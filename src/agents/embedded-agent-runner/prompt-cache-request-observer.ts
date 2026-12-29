@@ -68,6 +68,7 @@ export function createPromptCacheRequestObserver(
   > & {
     getSystemPromptSeries?: () => SystemPromptSeriesStatus | undefined;
     prepareHistoryPressure?: boolean;
+    deferTurnDeadlineBy?: (ms: number) => void;
   },
   onObservation: (
     observation: PromptCacheRequestObservation,
@@ -84,7 +85,6 @@ export function createPromptCacheRequestObserver(
       model: Pick<Parameters<StreamFn>[0], "provider" | "id" | "api">,
       context: Pick<Parameters<StreamFn>[1], "systemPrompt" | "tools" | "messages">,
       signal?: AbortSignal,
-      _turnDeadlineAtMs?: number,
       capacityWaitBudgetMs?: number,
     ) => {
       const summary = checkpointSummaryRequest.getStore();
@@ -98,6 +98,7 @@ export function createPromptCacheRequestObserver(
         signal,
         params.prepareHistoryPressure,
         capacityWaitBudgetMs,
+        params.deferTurnDeadlineBy,
       );
       if (request) {
         completePromptCacheObservation(params);

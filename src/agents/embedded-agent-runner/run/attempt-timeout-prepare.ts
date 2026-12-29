@@ -68,6 +68,7 @@ export function prepareEmbeddedAttemptTimeout(input: {
     deadlineChanged.publish();
     deadlineChanged.clear();
   };
+  let extendDeadline = (_ms: number) => {};
   const timeout = {
     ...(oneShotStop && {
       oneShotStopSignal: attempt.abortSignal
@@ -77,6 +78,7 @@ export function prepareEmbeddedAttemptTimeout(input: {
     getRunAbortDeadlineAtMs: () =>
       deadline.kind === "bounded" ? deadline.deadlineAtMs : undefined,
     onRunAbortDeadlineChanged: deadlineChanged.subscribe,
+    deferRunAbortDeadlineBy: (ms: number) => extendDeadline(ms),
     clearTimers,
   };
   if (runAbortSignal.aborted && !isYieldHandoff()) {
@@ -145,6 +147,24 @@ export function prepareEmbeddedAttemptTimeout(input: {
     );
     attempt.onAttemptDeadlineChanged?.({ kind: "bounded", deadlineAtMs: armed.deadlineAtMs });
     deadlineChanged.publish();
+  };
+
+  extendDeadline = (ms: number) => {
+    if (!(ms > 0)) {
+      return;
+    }
+    if (deadline.kind === "paused") {
+      deadline = { ...deadline, remainingMs: deadline.remainingMs + ms };
+      return;
+    }
+    if (deadline.kind !== "bounded") {
+      return;
+    }
+    clearTimeout(abortTimer);
+    scheduleAbortTimer(
+      Math.max(1, deadline.monotonicDeadlineMs - monotonicNow() + ms),
+      deadline.compactionGraceUsed,
+    );
   };
 
   approvalWait.onChange = (pending) => {

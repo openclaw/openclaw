@@ -5,7 +5,10 @@ import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
-import { SESSION_READ_CAPACITY_WAIT_MS } from "../../../infra/worker-task-capacity-wait.js";
+import {
+  SESSION_READ_CAPACITY_WAIT_MS,
+  SESSION_READ_CAPACITY_WAIT_TURN_FLOOR_MS,
+} from "../../../infra/worker-task-capacity-wait.js";
 import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { isRecordedAudioFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
 import { readUnsentTurnRecordings } from "../../../sessions/reply-operation-steered-input.js";
@@ -82,13 +85,11 @@ type PromptActiveSession = (
 
 type TrajectoryRecorder = Awaited<ReturnType<typeof createTrajectoryRuntimeRecorder>>;
 
-// The turn-deadline owner grants optional capacity waiting only when the turn
-// has enough time left that a bounded wait cannot consume the response window.
 function optionalHistoryCapacityWaitMs(turnDeadlineAtMs?: number): number {
   if (
     checkpointSummaryRequest.getStore() === true ||
     turnDeadlineAtMs === undefined ||
-    turnDeadlineAtMs - Date.now() < 20_000
+    turnDeadlineAtMs - Date.now() < SESSION_READ_CAPACITY_WAIT_TURN_FLOOR_MS
   ) {
     return 0;
   }
@@ -136,7 +137,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
     signal?: AbortSignal,
     fixedTokenPressure?: FixedRequestTokenPressure,
     extendsRequest?: MeasuredRequestContext,
-    turnDeadlineAtMs?: number,
     capacityWaitBudgetMs?: number,
   ) => RequestContextObservation | undefined | Promise<RequestContextObservation | undefined>;
   getTurnDeadlineAtMs?: () => number | undefined;
@@ -246,7 +246,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
                 options?.signal,
                 fixedTokenPressure,
                 undefined,
-                input.getTurnDeadlineAtMs?.(),
                 optionalHistoryCapacityWaitMs(input.getTurnDeadlineAtMs?.()),
               )
             : undefined;
@@ -263,7 +262,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
                     compactionOptions?.signal,
                     input.prepareRequestTokenPressure?.(compactionContext),
                     extendsRequest,
-                    input.getTurnDeadlineAtMs?.(),
                     0,
                   );
                   assertRequestCurrent();
@@ -288,7 +286,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
                   options?.signal,
                   input.prepareRequestTokenPressure?.(fitted, model),
                   undefined,
-                  input.getTurnDeadlineAtMs?.(),
                   optionalHistoryCapacityWaitMs(input.getTurnDeadlineAtMs?.()),
                 );
                 declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });

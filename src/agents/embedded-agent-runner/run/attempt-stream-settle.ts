@@ -395,6 +395,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     effectiveContextTokenBudget: number;
     recordEvent?: (type: string, data?: Record<string, unknown>) => void;
     getRunAbortDeadlineAtMs?: () => number | undefined;
+    deferRunAbortDeadlineBy?: (ms: number) => void;
   };
 }) {
   const attempt = input.attempt;
@@ -685,6 +686,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
   session.agent.streamFn = wrapStreamFnWithProviderPromptState({
     streamFn: session.agent.streamFn,
     getRunAbortDeadlineAtMs: input.providerPromptState.getRunAbortDeadlineAtMs,
+    deferRunAbortDeadlineBy: input.providerPromptState.deferRunAbortDeadlineBy,
     ...input.providerPromptState,
     persistent: attempt.thinkLevel === "persistent",
     readBranch: () => session.sessionManager[sessionManagerReadTranscriptBranch](),

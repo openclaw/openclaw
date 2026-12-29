@@ -6,6 +6,7 @@ import type { Worker } from "node:worker_threads";
 import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  checkpointSummaryRequest,
   getProviderPromptState,
   wrapStreamFnWithProviderPromptState,
   type PromptPreparationResult,
@@ -18,6 +19,8 @@ import { createZeroUsageFixture } from "../agents/test-helpers/usage-fixtures.js
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   appendTranscriptMessage,
+  loadSessionEntry,
+  loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
@@ -61,6 +64,98 @@ vi.mock("../agents/embedded-agent-runner/prompt-cache-history.js", async (import
   return { ...actual, fingerprintMessage: vi.fn(actual.fingerprintMessage) };
 });
 
+// Pass-through instrumentation for the actual compaction watchdog and attempt
+// deadline owners, so traces report observed deadlines instead of constants.
+const ownerProbes = vi.hoisted(() => ({
+  summaryWatchdogStarts: [] as Array<{
+    timeoutMs?: number;
+    maxTotalMs?: number;
+    atMs: number;
+    summaryRequest: boolean;
+  }>,
+  watchdogStreams: [] as Array<{
+    firstEventTimeoutMs?: number;
+    timeoutMs?: number;
+    atMs: number;
+  }>,
+  attemptDeadlines: new Map<
+    string,
+    { timeoutMs?: number; deadlineAtMs: number; observedAtMs: number }
+  >(),
+}));
+
+vi.mock("../node-host/with-timeout.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../node-host/with-timeout.js")>();
+  const { checkpointSummaryRequest: summaryRequestStore } = await import(
+    "../agents/embedded-agent-runner/provider-prompt-state.js"
+  );
+  return {
+    ...actual,
+    runAbortableTimeout: ((work, timeoutMs, label, maxTotalMs) => {
+      if (label === "Compaction") {
+        ownerProbes.summaryWatchdogStarts.push({
+          timeoutMs,
+          maxTotalMs,
+          atMs: performance.now(),
+          summaryRequest: summaryRequestStore.getStore() === true,
+        });
+      }
+      return actual.runAbortableTimeout(work, timeoutMs, label, maxTotalMs);
+    }) as typeof actual.runAbortableTimeout,
+  };
+});
+
+vi.mock("../agents/embedded-agent-runner/run/attempt-timeout-prepare.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../agents/embedded-agent-runner/run/attempt-timeout-prepare.js")
+    >();
+  return {
+    ...actual,
+    prepareEmbeddedAttemptTimeout: (
+      input: Parameters<typeof actual.prepareEmbeddedAttemptTimeout>[0],
+    ) => {
+      const timeout = actual.prepareEmbeddedAttemptTimeout(input);
+      const remember = () => {
+        const deadlineAtMs = timeout.getRunAbortDeadlineAtMs();
+        if (deadlineAtMs !== undefined) {
+          ownerProbes.attemptDeadlines.set(input.attempt.runId, {
+            timeoutMs: input.attempt.timeoutMs,
+            deadlineAtMs,
+            observedAtMs: Date.now(),
+          });
+        }
+      };
+      remember();
+      timeout.onRunAbortDeadlineChanged?.(remember);
+      return timeout;
+    },
+  };
+});
+
+vi.mock("../agents/embedded-agent-runner/run/llm-idle-timeout.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../agents/embedded-agent-runner/run/llm-idle-timeout.js")>();
+  return {
+    ...actual,
+    streamWithIdleTimeout: (...args: Parameters<typeof actual.streamWithIdleTimeout>) => {
+      const streamFn = actual.streamWithIdleTimeout(...args);
+      const observed: typeof streamFn = (model, context, options) => {
+        const firstEventTimeoutMs = (
+          options as { firstEventTimeoutMs?: number } | undefined
+        )?.firstEventTimeoutMs;
+        ownerProbes.watchdogStreams.push({
+          firstEventTimeoutMs,
+          timeoutMs: args[1],
+          atMs: performance.now(),
+        });
+        return streamFn(model, context, options);
+      };
+      return observed;
+    },
+  };
+});
+
 type WorkerTaskDiagnostic = {
   worker?: string;
   outcome?: "ok" | "failed";
@@ -80,16 +175,30 @@ const counters = {
   workerFailed: 0,
   inlineProvider: 0,
   inlineHistory: 0,
+  summaryInlineProvider: 0,
+  summaryInlineHistory: 0,
   providerRequests: 0,
   summaryRequests: 0,
 };
 
 type PromptSubmission = {
+  id: number;
   kind: "history" | "provider";
+  summary: boolean;
   inputBytes?: number;
   timeoutMs?: number;
   tMs: number;
+  startedAt: number;
+  outcome: "pending" | "ok" | "failed";
+  errorCode?: string;
 };
+
+const CHECKPOINT_WARM_MARKER = "WARM-COMMIT-4f1c";
+const CHECKPOINT_COLD_MARKER = "COLD-COMMIT-4f1c";
+const K_PROVIDER_ID = "mock-openai-k";
+const K_MODEL_ID = "prompt-worker-capacity-k";
+const K_AGENT_ID = "kprobe";
+const K_MODEL_REF = `${K_PROVIDER_ID}/${K_MODEL_ID}`;
 
 const traceFile = process.env.OPENCLAW_E2E_TRACE_FILE;
 let fixture: ReturnType<typeof createChatFixture>;
@@ -102,17 +211,31 @@ const workerHandles = new Map<number, Worker>();
 const cleanupCallbacks = new Set<() => void>();
 let activeScenario: string | undefined;
 let scenarioStartedAt = 0;
+let scenarioStartedWallMs = 0;
 let providerResponseDelayMs = 0;
 let summaryStartedAt = 0;
 let activeSummaryRunId: string | undefined;
-let compactionWatchdogStartedAt = 0;
+let compactionEventStartedAt = 0;
 let lastProviderRefusalAt = 0;
+let lastSlowProviderRequestAt = 0;
 const summaryDispatchGapsMs: number[] = [];
 const summaryReplyDurationsMs: number[] = [];
 const checkpointCompletionDurationsMs: number[] = [];
 
 function roundedMs(value: number): number {
   return Math.round(value * 10) / 10;
+}
+
+function traceSubmissions() {
+  return promptSubmissions.map((entry) => ({
+    id: entry.id,
+    kind: entry.kind,
+    summary: entry.summary,
+    timeoutMs: entry.timeoutMs,
+    tMs: entry.tMs,
+    outcome: entry.outcome,
+    ...(entry.errorCode ? { errorCode: entry.errorCode } : {}),
+  }));
 }
 
 function traceEvent(event: string, data: Record<string, unknown> = {}) {
@@ -133,6 +256,7 @@ function traceEvent(event: string, data: Record<string, unknown> = {}) {
 function beginScenario(name: string, data: Record<string, unknown> = {}) {
   activeScenario = name;
   scenarioStartedAt = performance.now();
+  scenarioStartedWallMs = Date.now();
   traceEvent("scenario_start", data);
 }
 
@@ -141,12 +265,17 @@ function resetCounters() {
   counters.workerFailed = 0;
   counters.inlineProvider = 0;
   counters.inlineHistory = 0;
+  counters.summaryInlineProvider = 0;
+  counters.summaryInlineHistory = 0;
   counters.providerRequests = 0;
   counters.summaryRequests = 0;
   providerResponseDelayMs = 0;
+  lastSlowProviderRequestAt = 0;
   summaryDispatchGapsMs.length = 0;
   summaryReplyDurationsMs.length = 0;
   checkpointCompletionDurationsMs.length = 0;
+  ownerProbes.summaryWatchdogStarts.length = 0;
+  ownerProbes.watchdogStreams.length = 0;
   workerTaskEvents = [];
   promptSubmissions.length = 0;
 }
@@ -382,21 +511,56 @@ describe("gateway prompt worker capacity behavior", () => {
     await import("../agents/embedded-agent-runner/provider-prompt-state.js");
     const pool = promptHashPool();
     const runPromptTask = pool.run.bind(pool);
+    let submissionSeq = 0;
     pool.run = (input, options) => {
       const kind = typeof input === "function" ? "provider" : "history";
-      const submission = {
+      const submission: PromptSubmission = {
+        id: (submissionSeq += 1),
         kind,
+        summary: checkpointSummaryRequest.getStore() === true,
         inputBytes: options.inputBytes,
         timeoutMs: options.timeoutMs,
         tMs: roundedMs(performance.now() - scenarioStartedAt),
-      } satisfies PromptSubmission;
+        startedAt: performance.now(),
+        outcome: "pending",
+      };
       promptSubmissions.push(submission);
       traceEvent("worker_submission", {
+        id: submission.id,
         kind: submission.kind,
+        summary: submission.summary,
         inputBytes: submission.inputBytes,
         timeoutMs: submission.timeoutMs,
       });
-      return runPromptTask(input, options);
+      const pending = runPromptTask(input, options);
+      void pending.then(
+        () => {
+          submission.outcome = "ok";
+          traceEvent("worker_submission_settled", {
+            id: submission.id,
+            kind: submission.kind,
+            summary: submission.summary,
+            outcome: "ok",
+            elapsedMs: roundedMs(performance.now() - submission.startedAt),
+          });
+        },
+        (error: unknown) => {
+          submission.outcome = "failed";
+          submission.errorCode =
+            typeof (error as { code?: unknown })?.code === "string"
+              ? (error as { code: string }).code
+              : "unknown";
+          traceEvent("worker_submission_settled", {
+            id: submission.id,
+            kind: submission.kind,
+            summary: submission.summary,
+            outcome: "failed",
+            errorCode: submission.errorCode,
+            elapsedMs: roundedMs(performance.now() - submission.startedAt),
+          });
+        },
+      );
+      return pending;
     };
     const { prepareProviderPrompt } =
       await import("../agents/embedded-agent-runner/provider-prompt-serialization.js");
@@ -407,8 +571,15 @@ describe("gateway prompt worker capacity behavior", () => {
     const realProvider = providerSpy.getMockImplementation() ?? prepareProviderPrompt;
     const realHistory = historySpy.getMockImplementation() ?? fingerprintMessage;
     providerSpy.mockImplementation((...args) => {
+      const summary = checkpointSummaryRequest.getStore() === true;
       counters.inlineProvider++;
-      traceEvent("inline_provider_preparation", { count: counters.inlineProvider });
+      if (summary) {
+        counters.summaryInlineProvider++;
+      }
+      traceEvent("inline_provider_preparation", {
+        count: counters.inlineProvider,
+        summary,
+      });
       return realProvider(...args);
     });
     historySpy.mockImplementation((...args) => {
@@ -417,8 +588,15 @@ describe("gateway prompt worker capacity behavior", () => {
       // preparation fallbacks as inline history work.
       const stack = new Error().stack ?? "";
       if (stack.includes("preparePromptCacheHistory")) {
+        const summary = checkpointSummaryRequest.getStore() === true;
         counters.inlineHistory++;
-        traceEvent("inline_history_preparation", { count: counters.inlineHistory });
+        if (summary) {
+          counters.summaryInlineHistory++;
+        }
+        traceEvent("inline_history_preparation", {
+          count: counters.inlineHistory,
+          summary,
+        });
       }
       return realHistory(...args);
     });
@@ -477,21 +655,35 @@ describe("gateway prompt worker capacity behavior", () => {
           return;
         }
         if (payload.data.phase === "start") {
-          compactionWatchdogStartedAt = performance.now();
-          traceEvent("compaction_watchdog_start");
+          compactionEventStartedAt = performance.now();
+          traceEvent("compaction_event_start");
         } else if (
           payload.data.phase === "end" &&
           "completed" in payload.data &&
           payload.data.completed === true
         ) {
-          if (compactionWatchdogStartedAt > 0) {
-            const durationMs = roundedMs(performance.now() - compactionWatchdogStartedAt);
-            checkpointCompletionDurationsMs.push(durationMs);
-            traceEvent("checkpoint_committed", {
-              durationMs,
-              watchdogMs: 1_000,
-            });
-            compactionWatchdogStartedAt = 0;
+          if (compactionEventStartedAt > 0) {
+            const compactionEventDurationMs = roundedMs(
+              performance.now() - compactionEventStartedAt,
+            );
+            const watchdogStart = ownerProbes.summaryWatchdogStarts.findLast(
+              (start) => start.summaryRequest,
+            );
+            if (watchdogStart) {
+              const durationMs = roundedMs(performance.now() - watchdogStart.atMs);
+              checkpointCompletionDurationsMs.push(durationMs);
+              traceEvent("checkpoint_committed", {
+                durationMs,
+                compactionEventDurationMs,
+                watchdogMs: 1_000,
+                watchdogStartOffsetMs: roundedMs(watchdogStart.atMs - scenarioStartedAt),
+              });
+            } else {
+              traceEvent("checkpoint_committed_without_watchdog_probe", {
+                compactionEventDurationMs,
+              });
+            }
+            compactionEventStartedAt = 0;
           }
         }
       },
@@ -499,10 +691,32 @@ describe("gateway prompt worker capacity behavior", () => {
         ...cfg,
         agents: {
           ...cfg.agents,
+          ownership: "explicit" as const,
           defaults: {
             ...cfg.agents?.defaults,
             timeoutSeconds: 30,
             model: { primary: model.modelRef, fallbacks: [] },
+            modelPolicy: { allow: [model.modelRef, K_MODEL_REF] },
+          },
+          entries: {
+            ...cfg.agents?.entries,
+            main: {},
+            [K_AGENT_ID]: { model: { primary: K_MODEL_REF, fallbacks: [] } },
+          },
+        },
+        models: {
+          ...cfg.models,
+          providers: {
+            ...cfg.models?.providers,
+            [K_PROVIDER_ID]: {
+              ...model.config,
+              models: model.config.models.map((entry) => ({
+                ...entry,
+                id: K_MODEL_ID,
+                name: K_MODEL_ID,
+              })),
+              timeoutSeconds: 8,
+            },
           },
         },
       }),
@@ -516,22 +730,39 @@ describe("gateway prompt worker capacity behavior", () => {
           return "Watchdog budget loopback reply.";
         }
         if (body.includes("seven-second-loopback")) {
+          lastSlowProviderRequestAt = performance.now();
           traceEvent("slow_provider_request", { replyDelayMs: 7_000 });
           await new Promise<void>((resolve) => {
             setTimeout(resolve, 7_000);
           });
-          traceEvent("slow_provider_reply", { replyDelayMs: 7_000 });
+          traceEvent("slow_provider_reply", {
+            replyDelayMs: 7_000,
+            replyMs: roundedMs(performance.now() - lastSlowProviderRequestAt),
+          });
           return "Seven second loopback reply.";
         }
         if (body.includes(CHECKPOINT_INSTRUCTION_MARKER)) {
           counters.summaryRequests++;
+          const attemptIndex = counters.summaryRequests;
           summaryStartedAt = performance.now();
           const dispatchGapMs = roundedMs(summaryStartedAt - lastProviderRefusalAt);
           summaryDispatchGapsMs.push(dispatchGapMs);
+          const summaryWatchdogs = ownerProbes.summaryWatchdogStarts.filter(
+            (start) => start.summaryRequest,
+          );
+          const watchdogStart = summaryWatchdogs.at(-1);
+          const sinceWatchdogStartMs = watchdogStart
+            ? roundedMs(summaryStartedAt - watchdogStart.atMs)
+            : undefined;
+          const marker = attemptIndex === 1 ? CHECKPOINT_WARM_MARKER : CHECKPOINT_COLD_MARKER;
           traceEvent("summary_provider_request", {
-            count: counters.summaryRequests,
+            attemptIndex,
+            marker,
             replyDelayMs: 400,
             dispatchGapMs,
+            ...(sinceWatchdogStartMs === undefined ? {} : { sinceWatchdogStartMs }),
+            watchdogProbeCount: summaryWatchdogs.length,
+            watchdogTotalProbeCount: ownerProbes.summaryWatchdogStarts.length,
           });
           await new Promise<void>((resolve) => {
             setTimeout(resolve, 400);
@@ -539,12 +770,13 @@ describe("gateway prompt worker capacity behavior", () => {
           const replyMs = roundedMs(performance.now() - summaryStartedAt);
           summaryReplyDurationsMs.push(replyMs);
           traceEvent("summary_provider_reply", {
-            count: counters.summaryRequests,
+            attemptIndex,
+            marker,
             replyMs,
           });
           return checkpointText({
             Goal: "Answer after maintenance.",
-            Done: "Seeded history was compacted.",
+            Done: `Seeded history was compacted ${marker}.`,
           });
         }
         traceEvent("provider_request", {
@@ -1177,23 +1409,23 @@ describe("gateway prompt worker capacity behavior", () => {
         const guarded = streamWithIdleTimeout(async (m, c, o) => {
           traceEvent("pre_wrapper_start");
           await new Promise<void>((resolve) => {
-            setTimeout(resolve, 3_000);
+            setTimeout(resolve, 18_100);
           });
-          traceEvent("pre_wrapper_done", { elapsedMs: 3_000 });
+          traceEvent("pre_wrapper_done", { elapsedMs: 18_100 });
           return wrapped(m, c, o);
-        }, 5_000);
+        }, 20_000);
 
         resetCounters();
         beginScenario("J", {
-          firstEventTimeoutMs: 5_000,
-          preWrapperMs: 3_000,
+          firstEventTimeoutMs: 20_000,
+          preWrapperMs: 18_100,
           providerReplyDelayMs: 400,
         });
         const blocker = await startBudgetBlocker();
         try {
           const startedAt = performance.now();
           const stream = await guarded(model, context, {
-            firstEventTimeoutMs: 5_000,
+            firstEventTimeoutMs: 20_000,
           } as unknown as Parameters<typeof guarded>[2]);
           await stream.result();
           const elapsed = roundedMs(performance.now() - startedAt);
@@ -1202,13 +1434,10 @@ describe("gateway prompt worker capacity behavior", () => {
             providerRequests: counters.providerRequests,
             inlineProvider: counters.inlineProvider,
             workerFailed: counters.workerFailed,
-            submissions: promptSubmissions.map((entry) => ({
-              kind: entry.kind,
-              timeoutMs: entry.timeoutMs,
-              tMs: entry.tMs,
-            })),
+            submissions: traceSubmissions(),
           });
-          expect(elapsed).toBeLessThan(5_000);
+          expect(elapsed).toBeGreaterThanOrEqual(18_100);
+          expect(elapsed).toBeLessThan(20_000);
           expect(counters.workerFailed).toBe(1);
           expect(counters.inlineProvider).toBe(1);
           expect(counters.providerRequests).toBe(1);
@@ -1227,21 +1456,34 @@ describe("gateway prompt worker capacity behavior", () => {
           timeoutSeconds: 60,
           compactionTimeoutSeconds: 1,
           summaryReplyDelayMs: 400,
+          warmMarker: CHECKPOINT_WARM_MARKER,
+          coldMarker: CHECKPOINT_COLD_MARKER,
         });
         try {
           const blocker = await startBudgetBlocker();
           try {
             const startedAt = performance.now();
-            traceEvent("parent_turn_deadline", {
-              timeoutSeconds: 60,
-              remainingMs: 60_000,
-            });
             const accepted = await fixture.client.request<{ runId: string }>("chat.send", {
               sessionKey: "agent:main:main",
               message: "Answer after maintenance.",
               idempotencyKey: randomUUID(),
             });
             activeSummaryRunId = accepted.runId;
+            await vi.waitFor(
+              () => {
+                expect(ownerProbes.attemptDeadlines.has(accepted.runId)).toBe(true);
+              },
+              { timeout: 10_000 },
+            );
+            const deadlineProbe = ownerProbes.attemptDeadlines.get(accepted.runId)!;
+            traceEvent("parent_turn_deadline", {
+              source: "attempt-timeout-owner",
+              timeoutMs: deadlineProbe.timeoutMs,
+              remainingAtObserveMs: roundedMs(
+                deadlineProbe.deadlineAtMs - deadlineProbe.observedAtMs,
+              ),
+              deadlineOffsetMs: roundedMs(deadlineProbe.deadlineAtMs - scenarioStartedWallMs),
+            });
             const pending = fixture.client.request<{ status: string }>(
               "agent.wait",
               { runId: accepted.runId, timeoutMs: 120_000 },
@@ -1249,16 +1491,64 @@ describe("gateway prompt worker capacity behavior", () => {
             );
             await waitForWorkerTask((event) => event.outcome === "failed");
             const refusedAt = performance.now();
-            traceEvent("summary_history_refused", {
+            traceEvent("history_preparation_refused", {
               elapsedMs: roundedMs(refusedAt - startedAt),
-              submissions: promptSubmissions.map((entry) => ({
-                kind: entry.kind,
-                timeoutMs: entry.timeoutMs,
-                tMs: entry.tMs,
-              })),
+              submissions: traceSubmissions(),
             });
             const completed = await pending;
             expect(completed.status).toBe("ok");
+            const sessionScope = {
+              agentId: "main",
+              sessionKey: "agent:main:main",
+              storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+            };
+            const sessionEntry = loadSessionEntry(sessionScope);
+            expect(sessionEntry?.sessionId).toBeTruthy();
+            const transcriptEvents = sessionEntry
+              ? await loadTranscriptEvents({ ...sessionScope, sessionId: sessionEntry.sessionId })
+              : [];
+            const compactedSummaries = transcriptEvents.flatMap((event) => {
+              if (!event || typeof event !== "object") {
+                return [];
+              }
+              const record = event as { type?: unknown; summary?: unknown };
+              return record.type === "compaction" && typeof record.summary === "string"
+                ? [record.summary]
+                : [];
+            });
+            const committedWarm = compactedSummaries.some((summary) =>
+              summary.includes(CHECKPOINT_WARM_MARKER),
+            );
+            const committedCold = compactedSummaries.some((summary) =>
+              summary.includes(CHECKPOINT_COLD_MARKER),
+            );
+            const summarySubmissions = promptSubmissions.filter((entry) => entry.summary);
+            const summaryProviderRefusals = summarySubmissions.filter(
+              (entry) => entry.kind === "provider" && entry.outcome === "failed",
+            );
+            const historySubmissions = promptSubmissions.filter(
+              (entry) => entry.kind === "history",
+            );
+            const summaryWatchdogStarts = ownerProbes.summaryWatchdogStarts.filter(
+              (start) => start.summaryRequest,
+            );
+            const latestDeadlineProbe = ownerProbes.attemptDeadlines.get(accepted.runId);
+            traceEvent("checkpoint_commit_correlation", {
+              committedWarm,
+              committedCold,
+              summaryCount: compactedSummaries.length,
+              summaryRequests: counters.summaryRequests,
+              summaryWatchdogStarts: summaryWatchdogStarts.length,
+              summaryProviderRefusals: summaryProviderRefusals.length,
+              historyRefusals: historySubmissions.filter(
+                (entry) => entry.outcome === "failed",
+              ).length,
+              inlineHistory: counters.inlineHistory,
+              summaryInlineProvider: counters.summaryInlineProvider,
+              parentDeadlineOffsetMs: latestDeadlineProbe
+                ? roundedMs(latestDeadlineProbe.deadlineAtMs - scenarioStartedWallMs)
+                : undefined,
+            });
             traceEvent("chat_settled", {
               elapsedMs: roundedMs(performance.now() - startedAt),
               status: completed.status,
@@ -1266,34 +1556,54 @@ describe("gateway prompt worker capacity behavior", () => {
               summaryRequests: counters.summaryRequests,
               inlineHistory: counters.inlineHistory,
               inlineProvider: counters.inlineProvider,
+              summaryInlineHistory: counters.summaryInlineHistory,
+              summaryInlineProvider: counters.summaryInlineProvider,
               workerFailed: counters.workerFailed,
+              parentTurnDeadlineOffsetMs: latestDeadlineProbe
+                ? roundedMs(latestDeadlineProbe.deadlineAtMs - scenarioStartedWallMs)
+                : undefined,
+              summaryWatchdogStarts: ownerProbes.summaryWatchdogStarts.map((start) => ({
+                timeoutMs: start.timeoutMs,
+                tMs: roundedMs(start.atMs - scenarioStartedAt),
+                maxTotalMs: start.maxTotalMs,
+                summaryRequest: start.summaryRequest,
+              })),
               summaryDispatchGapsMs,
               summaryReplyDurationsMs,
               checkpointCompletionDurationsMs,
-              submissions: promptSubmissions.map((entry) => ({
-                kind: entry.kind,
-                timeoutMs: entry.timeoutMs,
-                tMs: entry.tMs,
-              })),
+              submissions: traceSubmissions(),
             });
-            expect(counters.summaryRequests).toBeGreaterThanOrEqual(1);
+            // The warm attempt must be the request that commits: a single
+            // summary request armed with real one-second summary watchdogs
+            // (outer compaction guard and its nested request bound), and the
+            // committed transcript carries the warm marker only.
+            expect(counters.summaryRequests).toBe(1);
+            expect(summaryWatchdogStarts.length).toBeGreaterThanOrEqual(1);
+            for (const start of summaryWatchdogStarts) {
+              expect(start.summaryRequest).toBe(true);
+              expect(start.timeoutMs).toBe(1_000);
+              expect(start.atMs - summaryWatchdogStarts[0]!.atMs).toBeLessThan(1_000);
+            }
+            expect(committedWarm).toBe(true);
+            expect(committedCold).toBe(false);
+            expect(compactedSummaries.length).toBeGreaterThanOrEqual(1);
+            expect(summaryProviderRefusals.length).toBeGreaterThanOrEqual(1);
+            expect(counters.summaryInlineProvider).toBeGreaterThanOrEqual(1);
+            expect(historySubmissions.some((entry) => entry.outcome === "failed")).toBe(true);
+            expect(counters.inlineHistory).toBeGreaterThanOrEqual(1);
             expect(summaryDispatchGapsMs).toHaveLength(counters.summaryRequests);
             for (const gapMs of summaryDispatchGapsMs) {
               expect(gapMs).toBeLessThan(500);
             }
             expect(summaryReplyDurationsMs).toHaveLength(counters.summaryRequests);
             for (const replyMs of summaryReplyDurationsMs) {
+              expect(replyMs).toBeGreaterThanOrEqual(350);
               expect(replyMs).toBeLessThan(1_000);
             }
-            // The completed checkpoint event for this run proves the runner
-            // committed the summary before the one-second watchdog discarded it.
             expect(checkpointCompletionDurationsMs.length).toBeGreaterThanOrEqual(1);
             for (const durationMs of checkpointCompletionDurationsMs) {
               expect(durationMs).toBeLessThan(1_000);
             }
-            const historySubmissions = promptSubmissions.filter(
-              (entry) => entry.kind === "history",
-            );
             expect(historySubmissions.length).toBeGreaterThanOrEqual(1);
             expect(historySubmissions[0]!.timeoutMs).toBeUndefined();
           } finally {
@@ -1301,14 +1611,14 @@ describe("gateway prompt worker capacity behavior", () => {
           }
         } finally {
           activeSummaryRunId = undefined;
-          compactionWatchdogStartedAt = 0;
+          compactionEventStartedAt = 0;
           await patchCompactionConfig(undefined);
           await patchAgentTimeoutSeconds(30);
         }
       }, 120_000);
 
-      it("K: configured eight-second provider watchdog preserves a seven-second loopback reply under saturation", async () => {
-        const sessionKey = `agent:main:capacity-k-${randomUUID()}`;
+      it("K: an independently configured eight-second provider watchdog preserves a seven-second loopback reply under saturation", async () => {
+        const sessionKey = `agent:${K_AGENT_ID}:capacity-k-${randomUUID()}`;
         await sendChatAndWait(
           fixture.client,
           sessionKey,
@@ -1316,11 +1626,13 @@ describe("gateway prompt worker capacity behavior", () => {
           60_000,
         );
         resetCounters();
-        await patchAgentTimeoutSeconds(8);
-        beginScenario("K", { timeoutSeconds: 8, providerWatchdogSeconds: 8, replyDelayMs: 7_000 });
+        beginScenario("K", {
+          parentTurnTimeoutSeconds: 30,
+          providerWatchdogSeconds: 8,
+          replyDelayMs: 7_000,
+        });
+        const blocker = await startBudgetBlocker();
         try {
-          const blocker = await startBudgetBlocker();
-          try {
             const startedAt = performance.now();
             const pending = sendChatAndWait(
               fixture.client,
@@ -1332,20 +1644,37 @@ describe("gateway prompt worker capacity behavior", () => {
             const refusedAt = performance.now();
             await pending;
             const elapsed = performance.now() - startedAt;
+            const providerRequestToReplyMs =
+              lastSlowProviderRequestAt > 0
+                ? roundedMs(performance.now() - lastSlowProviderRequestAt)
+                : undefined;
             traceEvent("chat_settled", {
               elapsedMs: roundedMs(elapsed),
               refusedAtMs: roundedMs(refusedAt - startedAt),
+              parentTurnTimeoutSeconds: 30,
+              providerWatchdogMs: 8_000,
+              providerRequestToReplyMs,
+              watchdogStreams: ownerProbes.watchdogStreams.map((stream) => ({
+                firstEventTimeoutMs: stream.firstEventTimeoutMs,
+                timeoutMs: stream.timeoutMs,
+                tMs: roundedMs(stream.atMs - scenarioStartedAt),
+              })),
               providerRequests: counters.providerRequests,
               inlineProvider: counters.inlineProvider,
               workerFailed: counters.workerFailed,
-              submissions: promptSubmissions.map((entry) => ({
-                kind: entry.kind,
-                timeoutMs: entry.timeoutMs,
-                tMs: entry.tMs,
-              })),
+              submissions: traceSubmissions(),
             });
-            expect(elapsed).toBeLessThan(8_000);
+            expect(
+              ownerProbes.watchdogStreams.some(
+                (stream) => stream.firstEventTimeoutMs === 8_000,
+              ),
+            ).toBe(true);
+            expect(elapsed).toBeLessThan(30_000);
+            expect(providerRequestToReplyMs).toBeDefined();
+            expect(providerRequestToReplyMs!).toBeGreaterThanOrEqual(7_000);
+            expect(providerRequestToReplyMs!).toBeLessThan(8_000);
             expect(counters.providerRequests).toBe(1);
+            expect(lastSlowProviderRequestAt).toBeGreaterThan(0);
             expect(counters.inlineProvider).toBeGreaterThanOrEqual(1);
             expect(counters.workerFailed).toBeGreaterThanOrEqual(1);
             const providerSubmissions = promptSubmissions.filter(
@@ -1353,11 +1682,8 @@ describe("gateway prompt worker capacity behavior", () => {
             );
             expect(providerSubmissions).toHaveLength(1);
             expect(providerSubmissions[0]!.timeoutMs).toBeUndefined();
-          } finally {
-            blocker.release();
-          }
         } finally {
-          await patchAgentTimeoutSeconds(30);
+          blocker.release();
         }
       }, 90_000);
     });

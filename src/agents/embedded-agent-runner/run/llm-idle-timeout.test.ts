@@ -33,6 +33,7 @@ import {
 } from "../../../shared/tool-activity-heartbeat.js";
 import { createAgentRunRestartAbortError } from "../../run-termination.js";
 import type { StreamFn } from "../../runtime/index.js";
+import { activeFirstEventWatchdog } from "../provider-prompt-state.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { wrapStreamFnRepairMalformedToolCallArguments } from "./attempt.tool-call-argument-repair.js";
 import { streamWithIdleTimeout } from "./llm-idle-timeout.js";
@@ -278,6 +279,42 @@ describe("streamWithIdleTimeout", () => {
       expect(onIdleTimeout).toHaveBeenCalledOnce();
     },
   );
+
+  it("returns granted capacity wait time to the pending first-event deadline", async () => {
+    const created = createDeferred<AssistantMessageEventStream>();
+    const source = createAssistantMessageEventStream();
+    const onIdleTimeout = vi.fn();
+    let watchdog: ReturnType<typeof activeFirstEventWatchdog.getStore>;
+    const opening = streamWithIdleTimeout(
+      () => {
+        watchdog = activeFirstEventWatchdog.getStore();
+        return created.promise;
+      },
+      20_000,
+      onIdleTimeout,
+    )({} as Parameters<StreamFn>[0], {} as Parameters<StreamFn>[1], {
+      firstEventTimeoutMs: 20_000,
+    } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions);
+    const outcome = Promise.resolve(opening).then(
+      () => "resolved",
+      (error: unknown) => error,
+    );
+    try {
+      expect(watchdog?.capacityWaitMs).toBe(2_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      watchdog?.deferDeadlineBy(500);
+      watchdog?.deferDeadlineBy(5_000);
+      await vi.advanceTimersByTimeAsync(20_999);
+      expect(onIdleTimeout).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onIdleTimeout).toHaveBeenCalledOnce();
+      expect(await outcome).toMatchObject({ name: "LlmIdleTimeoutError" });
+    } finally {
+      created.resolve(source);
+      source.end(makeAgentAssistantMessage({ content: [], stopReason: "aborted" }));
+      await outcome;
+    }
+  });
 
   it("keeps one local creation deadline when an async producer returns before headers", async () => {
     const created = createDeferred<AssistantMessageEventStream>();

@@ -59,9 +59,9 @@ it("observes canonical request prefixes before managed cache consumption and ski
       signal?: AbortSignal,
       _fixedTokenPressure?: unknown,
       _extendsRequest?: unknown,
-      turnDeadlineAtMs?: number,
+      capacityWaitBudgetMs?: number,
     ): Promise<undefined> => {
-      await observer.onModelRequest(model, context, signal, turnDeadlineAtMs);
+      await observer.onModelRequest(model, context, signal, capacityWaitBudgetMs);
     },
   );
   const provider: StreamFn = (model) =>

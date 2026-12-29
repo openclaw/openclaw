@@ -2,11 +2,13 @@ import { getGatewayShutdownCleanupSignal } from "../process/gateway-work-admissi
 import { isWorkerTaskError, WorkerTaskError } from "./worker-task-pool.js";
 
 export const SESSION_READ_CAPACITY_WAIT_MS = 2_000;
+export const SESSION_READ_CAPACITY_WAIT_TURN_FLOOR_MS = 20_000;
 
 export async function runSessionReadWithCapacityWait<T>(
   run: () => Promise<T>,
   waitMs = SESSION_READ_CAPACITY_WAIT_MS,
   signal?: AbortSignal,
+  onRecoveryStart?: () => void,
 ): Promise<T> {
   if (signal?.aborted) {
     signal.throwIfAborted();
@@ -14,6 +16,7 @@ export async function runSessionReadWithCapacityWait<T>(
   // The first submission is ordinary admission and always runs. `waitMs` only
   // bounds recovery waits after a recoverable capacity refusal.
   const deadline = performance.now() + Math.max(0, waitMs);
+  let recoveryStarted = false;
   for (;;) {
     try {
       return await run();
@@ -24,6 +27,12 @@ export async function runSessionReadWithCapacityWait<T>(
         getGatewayShutdownCleanupSignal().aborted
       ) {
         throw error;
+      }
+      if (!recoveryStarted) {
+        recoveryStarted = true;
+        if (waitMs > 0) {
+          onRecoveryStart?.();
+        }
       }
       let blocked = { message: error.message, capacityAvailable: error.capacityAvailable };
       for (;;) {

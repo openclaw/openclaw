@@ -154,6 +154,7 @@ export type EmbeddedRunAttemptInternalParams<
     completionCheck?: EmbeddedRunCompletionCheck;
     prepareContinuationRetryCount?: (workspace: { cwd: string }) => void;
     getRunAbortDeadlineAtMs?: () => number | undefined;
+    deferRunAbortDeadlineBy?: (ms: number) => void;
   };
 
 export type RunEmbeddedAgentParamsWithSessionFile = RunEmbeddedAgentInternalParams & {

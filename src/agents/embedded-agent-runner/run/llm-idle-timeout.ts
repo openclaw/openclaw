@@ -169,9 +169,6 @@ export function streamWithIdleTimeout(
     const trackCleanup = captureAsyncWorkTracker();
     const streamAbortController = new AbortController();
     const firstEventTimeoutMs = clampTimeoutMs(getFirstStreamEventTimeoutMs(options) ?? timeoutMs);
-    // The watchdog owner decides whether spare time outside the response window
-    // can fund an optional capacity wait. Short configured response windows
-    // keep their full budget for inline preparation and provider I/O.
     const capacityWaitMs = firstEventTimeoutMs >= 20_000 ? SESSION_READ_CAPACITY_WAIT_MS : 0;
     let watchdogDeadlineAtMs: number | undefined = Date.now() + firstEventTimeoutMs;
     const endWatchdogRequest = opts?.watchdogAttempt?.beginRequest({
@@ -208,6 +205,7 @@ export function streamWithIdleTimeout(
       | undefined;
     let iterationWatchdogActive = false;
     let requestTimedOut = false;
+    let refundedCapacityWaitMs = 0;
     let requestTimeout: Promise<never> | undefined = new Promise<never>((_, reject) => {
       requestDeadline = {
         timer: startTimer(firstEventTimeoutMs, reject, firstEventTimeoutMs),
@@ -235,7 +233,7 @@ export function streamWithIdleTimeout(
       unsubscribeCreationActivity();
       if (guardIterationGaps && !iterationWatchdogActive) {
         watchdogDeadlineAtMs = Date.now() + timeoutMs;
-        if (firstEventTimeoutMs === timeoutMs) {
+        if (firstEventTimeoutMs === timeoutMs && refundedCapacityWaitMs === 0) {
           requestDeadline.timer.refresh();
         } else {
           clearTimeout(requestDeadline.timer);
@@ -278,6 +276,30 @@ export function streamWithIdleTimeout(
       sourceSignal ? abortable(sourceSignal, promise) : promise;
     const withRequestTimeout = <T>(promise: Promise<T>) =>
       requestTimeout ? Promise.race([promise, requestTimeout]) : promise;
+    const deferFirstEventDeadline = (ms: number) => {
+      if (
+        !(ms > 0) ||
+        requestTimedOut ||
+        iterationWatchdogActive ||
+        !requestDeadline ||
+        requestDeadline.accepted ||
+        watchdogDeadlineAtMs === undefined
+      ) {
+        return;
+      }
+      const refund = Math.min(ms, capacityWaitMs - refundedCapacityWaitMs);
+      if (!(refund > 0)) {
+        return;
+      }
+      refundedCapacityWaitMs += refund;
+      watchdogDeadlineAtMs += refund;
+      clearTimeout(requestDeadline.timer);
+      requestDeadline.timer = startTimer(
+        Math.max(1, watchdogDeadlineAtMs - Date.now()),
+        requestDeadline.reject,
+        firstEventTimeoutMs,
+      );
+    };
 
     let maybeStream: ReturnType<StreamFn>;
     try {
@@ -287,6 +309,7 @@ export function streamWithIdleTimeout(
             return watchdogDeadlineAtMs;
           },
           capacityWaitMs,
+          deferDeadlineBy: deferFirstEventDeadline,
         },
         () =>
           baseFn(
