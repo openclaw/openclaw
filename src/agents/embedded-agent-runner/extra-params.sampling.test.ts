@@ -1,3 +1,4 @@
+import { resolveAnthropicEphemeralCacheControl } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLlmStreamSimpleMock } from "../../../test/helpers/agents/llm-stream-simple-mock.js";
@@ -58,6 +59,54 @@ function sample(
 }
 
 describe("createStreamFnWithExtraParams sampling overrides", () => {
+  it.each([
+    { params: { temperature: 0.5 }, env: "long", ttl: "1h" },
+    { params: { temperature: 0.5 }, env: undefined, ttl: undefined },
+    { params: { temperature: 0.5, cacheRetention: "short" }, env: "long", ttl: undefined },
+    { params: { temperature: 0.5, cacheRetention: "long" }, env: undefined, ttl: "1h" },
+    {
+      params: { temperature: 0.5 },
+      env: "long",
+      ttl: undefined,
+      baseUrl: "https://proxy.example.test",
+    },
+    { params: { temperature: 0.5, cacheRetention: "none" }, env: "long", ttl: undefined },
+    { params: { temperature: 0.5, cacheControlTtl: "1h" }, env: undefined, ttl: "1h" },
+  ])(
+    "keeps Anthropic cache defaults independent of sampling: %j",
+    ({ params, env, ttl, baseUrl }) => {
+      vi.stubEnv("OPENCLAW_CACHE_RETENTION", env);
+      const model = makeProviderModelFixture({
+        id: "claude-sonnet-4-6",
+        api: "anthropic-messages",
+        provider: "anthropic",
+        baseUrl: baseUrl ?? "https://api.anthropic.com",
+      });
+      const cfg: OpenClawConfig = {
+        agents: { ownership: "explicit", defaults: { params }, entries: { alpha: {} } },
+      };
+      const { agent, underlying } = createStreamAgent();
+      applyExtraParamsToAgent(
+        agent,
+        cfg,
+        model.provider,
+        model.id,
+        undefined,
+        undefined,
+        "alpha",
+        undefined,
+        model,
+      );
+      void agent.streamFn(model, { messages: [] });
+      const options = vi.mocked(underlying).mock.calls[0]?.[2];
+      expect(resolveAnthropicEphemeralCacheControl(model.baseUrl, options?.cacheRetention)).toEqual(
+        params.cacheRetention === "none"
+          ? undefined
+          : { type: "ephemeral", ...(ttl ? { ttl } : {}) },
+      );
+    },
+  );
+
   it.each([
     { temperature: 0.4, topP: 0.7, maxTokens: 512 },
     { frequencyPenalty: 0.8, presencePenalty: 0.3, seed: 12345 },

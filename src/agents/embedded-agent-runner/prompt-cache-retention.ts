@@ -1,5 +1,10 @@
-import { isOpenAIResponsesApi, resolveOpenAIPromptCacheKeySupport } from "@openclaw/ai/transports";
+import {
+  isOpenAIResponsesApi,
+  resolveAnthropicEphemeralCacheControl,
+  resolveOpenAIPromptCacheKeySupport,
+} from "@openclaw/ai/transports";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolveAnthropicBaseUrl } from "../../../packages/ai/src/transports/anthropic-endpoint.js";
 import { resolveAnthropicCacheRetentionFamily } from "../../llm/providers/stream-wrappers/anthropic-family-cache-semantics.js";
 import type { OpenAICompletionsCompat } from "../../llm/types.js";
 
@@ -86,5 +91,11 @@ export function resolveCacheRetention(
     return "long";
   }
 
-  return family === "anthropic-direct" ? "short" : undefined;
+  if (family !== "anthropic-direct") {
+    return undefined;
+  }
+  return resolveAnthropicEphemeralCacheControl(resolveAnthropicBaseUrl(baseUrl), undefined)?.ttl ===
+    "1h"
+    ? "long"
+    : "short";
 }
