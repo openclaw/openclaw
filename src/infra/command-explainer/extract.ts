@@ -429,7 +429,7 @@ function parserOwnedCommandSpanRanges(node: TreeSitterNode): CommandSpanSourceRa
   return ranges;
 }
 
-function canRecoverHeredocDash(redirect: TreeSitterNode): boolean {
+function canRecoverHeredocDash(redirect: TreeSitterNode, source: string): boolean {
   const start = redirect.firstNamedChild;
   const end = redirect.lastNamedChild;
   if (
@@ -438,7 +438,16 @@ function canRecoverHeredocDash(redirect: TreeSitterNode): boolean {
     end?.type !== "heredoc_end" ||
     !/^[\w.-]+$/u.test(end.text) ||
     ![end.text, `'${end.text}'`, `"${end.text}"`].includes(start.text) ||
+    (end.endIndex !== source.length && source[end.endIndex] !== "\n") ||
+    (start.text === end.text && /[$`\\]/u.test(source.slice(start.endIndex, end.startIndex))) ||
     redirect.childForFieldName("argument")
+  ) {
+    return false;
+  }
+  const lineStart = source.lastIndexOf("\n", end.startIndex - 1) + 1;
+  if (
+    lineStart !== end.startIndex &&
+    (redirect.firstChild?.type !== "<<-" || !/^\t+$/u.test(source.slice(lineStart, end.startIndex)))
   ) {
     return false;
   }
@@ -475,7 +484,7 @@ function hasAmbiguousTokenSeparator(
       node.type === "redirected_statement" &&
       child.type === "heredoc_redirect" &&
       /^[ \t]+-[ \t]+$/u.test(gap) &&
-      canRecoverHeredocDash(child)
+      canRecoverHeredocDash(child, source)
     ) {
       let command = child.previousSibling;
       while (command?.type === "list" || command?.type === "pipeline") {
