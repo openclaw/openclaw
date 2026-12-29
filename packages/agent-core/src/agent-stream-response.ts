@@ -405,15 +405,21 @@ export async function streamAgentResponse(
           committedContentCount === 0
             ? message
             : { ...message, content: message.content.slice(committedContentCount) };
+        const interruptedDelivery = (message: AssistantMessage) =>
+          (heldNarration || canRecoverToolCalls || message.openclawSplitAnswer) &&
+          (signal?.aborted || message.stopReason === "aborted" || message.stopReason === "error");
         const settleAnswer = (message: AssistantMessage): AssistantMessage => {
-          if (!signal?.aborted) {
+          if (!interruptedDelivery(message)) {
             return message;
           }
-          const pendingText =
-            (heldNarration || canRecoverToolCalls) &&
-            message.stopReason === "stop" &&
-            !message.content.some((block) => block.type === "toolCall");
-          if (!message.openclawSplitAnswer && !pendingText) {
+          if (message.stopReason === "aborted") {
+            return { ...message, content: [{ type: "text", text: "" }] };
+          }
+          if (
+            !signal?.aborted ||
+            message.stopReason === "error" ||
+            message.content.some((block) => block.type === "toolCall")
+          ) {
             return message;
           }
           return prepareAssistantMessage({
@@ -453,7 +459,9 @@ export async function streamAgentResponse(
             type: "message_end",
             message,
             ...(delivery === "prefix" ? { responseContinues: true as const } : {}),
-            ...(delivery || (message.openclawSplitAnswer && message.endTurn === false)
+            ...(delivery ||
+            interruptedDelivery(message) ||
+            (message.openclawSplitAnswer && message.endTurn === false)
               ? { holdForToolSettlement: true as const }
               : {}),
           });
