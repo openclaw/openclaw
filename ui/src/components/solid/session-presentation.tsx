@@ -82,6 +82,19 @@ function SessionAttentionIcon(props: { attention: SidebarSessionAttention; size:
     </Show>
   );
 }
+function TraceQuarter(props: { left: number; top: number; turn: number; delay: number }) {
+  return (
+    <span class="session-glyph__trace-run" style={`left:${props.left}px;top:${props.top}px`}>
+      <svg
+        viewBox="-11 -11 22 22"
+        style={`margin:${-props.top}px 0 0 ${props.left ? -7 : 1}px;rotate:${props.turn}deg;animation-delay:${props.delay}s`}
+      >
+        <circle r="10" pathLength="360" stroke-dasharray="190.8 169.2" stroke-linecap="round" />
+      </svg>
+    </span>
+  );
+}
+
 const PAIR_TRACE_PATH = "M0 -9.165A10 10 0 1 1 0 9.165A10 10 0 1 1 0 -9.165Z";
 export function SessionGlyph(props: {
   content: JSX.Element;
@@ -129,14 +142,20 @@ export function SessionGlyph(props: {
             <svg viewBox="-16 -11 32 22" aria-hidden="true">
               <path class="session-glyph__trace-track" d={PAIR_TRACE_PATH} />
               <Show when={props.queued}>
-                <path class="session-glyph__trace-still" d={PAIR_TRACE_PATH} pathLength="100" />
+                <path
+                  class="session-glyph__trace-run"
+                  d={PAIR_TRACE_PATH}
+                  pathLength="100"
+                  stroke-dasharray="42 58"
+                  stroke-linecap="round"
+                />
               </Show>
             </svg>
             <Show when={!props.queued}>
-              <span class="session-glyph__trace-run" />
-              <span class="session-glyph__trace-run" />
-              <span class="session-glyph__trace-run" />
-              <span class="session-glyph__trace-run" />
+              <TraceQuarter left={16} top={0} turn={-113.578} delay={-0.8647} />
+              <TraceQuarter left={16} top={11} turn={0} delay={-0.3647} />
+              <TraceQuarter left={0} top={11} turn={66.422} delay={-1.8647} />
+              <TraceQuarter left={0} top={0} turn={180} delay={-1.3647} />
             </Show>
           </span>
         </Show>

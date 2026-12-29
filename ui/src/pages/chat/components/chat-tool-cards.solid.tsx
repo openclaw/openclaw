@@ -177,21 +177,9 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
             {}
             <Loading on={props.card}>
               <Errored fallback={() => null}>
-                {operationCopy.label(
-                  props.card,
-                  outcome(),
-                  addressedSession(
-                    props.card,
-                    props.options.subagents?.subagentSessions,
-                    props.options.subagents?.recordedStopNames,
-                  ),
-                )}
-              </Errored>
-            </Loading>
-            <ShimmerLight active={running()}>
-              <Loading on={props.card}>
-                <Errored fallback={() => null}>
-                  {operationCopy.label(
+                <ShimmerText
+                  active={running()}
+                  text={operationCopy.label(
                     props.card,
                     outcome(),
                     addressedSession(
@@ -200,15 +188,14 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
                       props.options.subagents?.recordedStopNames,
                     ),
                   )}
-                </Errored>
-              </Loading>
-            </ShimmerLight>
+                />
+              </Errored>
+            </Loading>
           </span>
         }
       >
         <span class={["chat-tool-row__verb", { "text-shimmer": running() }]}>
-          {verb()}
-          <ShimmerLight active={running()} text={verb()} />
+          <ShimmerText active={running()} text={verb()!} />
         </span>
         <span class="chat-tool-row__target">{pathDisplayName(input().path!)}</span>
         <Show when={stat()}>{(value) => <DiffStatChips stat={value()} />}</Show>

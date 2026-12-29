@@ -413,8 +413,10 @@ function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messa
   const open = () => props.options.isUserMessageExpanded?.(disclosureId()) ?? false;
   const thinking = () => props.options.isStreaming && !props.state().bodyMarkdown;
   const lit = () => thinking() && !open();
-  const firstParagraph = createMemo(() =>
-    lit() ? (props.state().reasoningMarkdown ?? "").trimStart().split(/\n\s*\n/u, 1)[0]! : "",
+  const html = createMemo(() =>
+    toSanitizedMarkdownHtml(props.state().reasoningMarkdown ?? "", {
+      codeBlockInteraction: "interactive",
+    }),
   );
   return (
     <div class="chat-reasoning">
@@ -437,17 +439,9 @@ function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messa
         class={["chat-thinking", { "chat-thinking--closed": !open(), "text-shimmer": lit() }]}
         inert={!open()}
       >
-        <MarkdownText
-          class={open() ? "" : "chat-thinking--preview"}
-          content={toSanitizedMarkdownHtml(props.state().reasoningMarkdown ?? "", {
-            codeBlockInteraction: "interactive",
-          })}
-        />
+        <MarkdownText class={open() ? "" : "chat-thinking--preview"} content={html()} />
         <ShimmerLight active={lit()}>
-          <SanitizedHtml
-            class="chat-thinking--preview"
-            html={toSanitizedMarkdownHtml(firstParagraph())}
-          />
+          <SanitizedHtml class="chat-thinking--preview" html={html().split("</p>", 1)[0]!} />
         </ShimmerLight>
       </div>
     </div>

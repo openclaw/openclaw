@@ -564,7 +564,7 @@ suite.define(() => {
     const runningRow = page.locator(".chat-tool-row--running");
     await runningRow.waitFor();
     const wave = await runningRow.locator(".chat-tool-row__cmd").evaluate((node) => {
-      const text = node.querySelector<HTMLElement>(".shimmer-light__text")!;
+      const text = node.querySelector<HTMLElement>(".shimmer-light [data-text]")!;
       return {
         animations: node
           .getAnimations({ subtree: true })

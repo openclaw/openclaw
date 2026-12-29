@@ -161,7 +161,7 @@ describe.skipIf(!hasBrowserLayout)("sidebar glyph geometry", () => {
       <SessionGlyph content={undefined} running queued ring="pair" />
     ));
     const trace = container.querySelector(".session-glyph__trace")!;
-    expect(trace.querySelector(".session-glyph__trace-still")).not.toBeNull();
+    expect(trace.querySelector(".session-glyph__trace-run")).not.toBeNull();
     expect(trace.getAnimations({ subtree: true })).toEqual([]);
   });
 });

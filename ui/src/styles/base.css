@@ -302,8 +302,6 @@
   --spinner-mask-small: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.75px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/></svg>");
   --spinner-mask-avatar: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.75'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.875px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='42 58' stroke-linecap='round'/></svg>");
   --spinner-mask-large: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.25px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/></svg>");
-  --spinner-trace-stroke: 1.75px;
-  --spinner-mask-trace: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='-11 -11 22 22' fill='none' stroke='%23000' stroke-width='1.75' stroke-linecap='round'><circle r='10' pathLength='360' stroke-dasharray='190.8 169.2'/></svg>");
 
   --scrollbar-size: 12px;
   --scrollbar-size-compact: 8px;
@@ -1106,9 +1104,8 @@ textarea,
   [data-run-motion] {
   &:not(.text-shimmer),
   &.chat-reading-indicator *,
-  & > .session-glyph__trace-run::before,
-  & > .shimmer-light,
-  & > .shimmer-light > .shimmer-light__text,
+  & > .session-glyph__trace-run > svg,
+  & > .shimmer-light *,
   &::before,
   &::after {
     animation-play-state: paused !important;
@@ -1117,7 +1114,7 @@ textarea,
 
 @keyframes text-shimmer {
   to {
-    transform: translateX(calc(var(--shimmer-travel) * 1%));
+    transform: translateX(var(--shimmer-travel));
   }
 }
 
@@ -1132,40 +1129,42 @@ textarea,
   }
 
   .text-shimmer > .shimmer-light {
-    --shimmer-travel: 76.923;
-
     position: absolute;
-    top: 0;
-    bottom: 0;
-    left: -230%;
+    inset: 0;
     display: block;
-    width: 260%;
-    pointer-events: none;
-    user-select: none;
-    -webkit-text-fill-color: var(--text);
-    mask: linear-gradient(
-      90deg,
-      transparent,
-      #000 11.538%,
-      transparent 23.077% 76.923%,
-      #000 88.462%,
-      transparent
-    );
-    animation: text-shimmer var(--text-shimmer-duration) ease-in-out infinite;
-  }
-
-  .shimmer-light__text {
-    --shimmer-travel: -200;
-
-    position: absolute;
-    top: 0;
-    left: 88.462%;
-    box-sizing: border-box;
-    width: 38.462%;
-    height: 100%;
     overflow: hidden;
-    text-overflow: ellipsis;
-    animation: text-shimmer var(--text-shimmer-duration) ease-in-out infinite;
+    -webkit-text-fill-color: var(--text);
+
+    > span,
+    > span > span {
+      position: absolute;
+      left: -230%;
+      width: 260%;
+      height: 100%;
+      animation: text-shimmer var(--text-shimmer-duration) ease-in-out infinite;
+    }
+
+    > span {
+      --shimmer-travel: 76.923%;
+
+      mask: linear-gradient(
+        90deg,
+        transparent,
+        #000 11.538%,
+        transparent 23.077% 76.923%,
+        #000 88.462%,
+        transparent
+      );
+    }
+
+    > span > span {
+      --shimmer-travel: -200%;
+
+      left: 88.462%;
+      width: 38.462%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
   }
 
   .shimmer-light [data-text]::before {

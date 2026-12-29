@@ -361,17 +361,12 @@ openclaw-session-owner-chip .viewer-avatar__initials {
   overflow: hidden;
   transform: translateZ(0);
   pointer-events: none;
+  fill: none;
+  stroke-width: 1.75px;
 }
 
 .session-glyph__trace svg {
   display: block;
-  width: 100%;
-  height: 100%;
-}
-
-.session-glyph__trace path {
-  fill: none;
-  stroke-width: var(--spinner-trace-stroke);
 }
 
 .session-glyph__trace-track {
@@ -379,65 +374,17 @@ openclaw-session-owner-chip .viewer-avatar__initials {
   opacity: 0.2;
 }
 
-.session-glyph__trace-still {
-  stroke: var(--muted);
-  stroke-linecap: round;
-  stroke-dasharray: 42 58;
-}
-
 .session-glyph__trace-run {
-  --trace-start: -113.578deg;
-  --trace-delay: -0.8647s;
-
   position: absolute;
-  top: 0;
-  left: 16px;
   width: 16px;
   height: 11px;
   overflow: hidden;
-}
+  stroke: var(--accent);
 
-.session-glyph__trace-run:nth-of-type(2) {
-  --trace-start: 0deg;
-  --trace-delay: -0.3647s;
-
-  top: 11px;
-}
-
-.session-glyph__trace-run:nth-of-type(3) {
-  --trace-start: 66.422deg;
-  --trace-delay: -1.8647s;
-
-  top: 11px;
-  left: 0;
-}
-
-.session-glyph__trace-run:nth-of-type(4) {
-  --trace-start: 180deg;
-  --trace-delay: -1.3647s;
-
-  left: 0;
-}
-
-.session-glyph__trace-run::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: -7px;
-  width: 22px;
-  height: 22px;
-  background: var(--accent);
-  mask: var(--spinner-mask-trace);
-  animation: session-run-trace 2s linear var(--trace-delay) infinite;
-}
-
-.session-glyph__trace-run:nth-of-type(2)::before,
-.session-glyph__trace-run:nth-of-type(3)::before {
-  top: -11px;
-}
-
-.session-glyph__trace-run:nth-of-type(n + 3)::before {
-  left: 1px;
+  > svg {
+    width: 22px;
+    animation: session-run-trace 2s linear infinite;
+  }
 }
 
 .session-glyph__badge {
@@ -3399,8 +3346,10 @@ openclaw-tooltip:last-child > .refresh-button,
   animation: btn-spinner-spin 1.6s linear infinite;
 }
 
-.session-glyph__ring--queued {
+.session-glyph__ring--queued,
+:where(.session-glyph__trace--queued) .session-glyph__trace-run {
   color: var(--muted);
+  stroke: var(--muted);
   animation: none;
 }
 
@@ -3416,14 +3365,9 @@ openclaw-tooltip:last-child > .refresh-button,
   }
 
   .session-glyph__trace-track,
-  .session-glyph__trace-still {
+  .session-glyph__trace-run {
     forced-color-adjust: none;
     stroke: CanvasText;
-  }
-
-  .session-glyph__trace-run::before {
-    forced-color-adjust: none;
-    background: CanvasText;
   }
 
   .settings-status__dot,
@@ -3435,11 +3379,11 @@ openclaw-tooltip:last-child > .refresh-button,
 
 @keyframes session-run-trace {
   from {
-    transform: rotate(calc(var(--trace-start) - 196.411deg));
+    transform: rotate(-196.411deg);
   }
   69.465%,
   to {
-    transform: rotate(calc(var(--trace-start) + 119.178deg));
+    transform: rotate(119.178deg);
   }
 }
 
@@ -3451,8 +3395,7 @@ openclaw-tooltip:last-child > .refresh-button,
     animation: none;
   }
 
-  .session-glyph__trace-run,
-  .session-glyph__trace-still {
+  .session-glyph__trace-run {
     display: none;
   }
 

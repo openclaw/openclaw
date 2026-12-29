@@ -184,7 +184,7 @@ fixture.describe("Control UI shimmer", () => {
     },
   );
   const light = (text: string) =>
-    `<span class="shimmer-light" aria-hidden="true"><span class="shimmer-light__text" data-text="${text}"></span></span>`;
+    `<span class="shimmer-light" aria-hidden="true" inert><span><span data-text="${text}"></span></span></span>`;
   it("shimmers only running tool narration without moving its layout", async () => {
     const row = (modifier: string, part: string) =>
       `<div><button class="chat-inline-disclosure chat-tool-msg-summary chat-tool-row ${modifier}"><span class="chat-tool-disclosure__content"><span class="${part} ${modifier ? "text-shimmer" : ""}">Search sessions for release notes${modifier ? light("Search sessions for release notes") : ""}</span></span></button></div>`;
@@ -269,7 +269,7 @@ fixture.describe("Control UI shimmer", () => {
               rect(".agent-chat__typing-summary").x - rect(".agent-chat__typing-identities").right,
             width: rect(".agent-chat__typing-identities").width,
             animated: [...document.querySelectorAll(".agent-chat__typing-text[data-typing]")].map(
-              (e) => getComputedStyle(e.querySelector(".shimmer-light")!).animationName,
+              (e) => getComputedStyle(e.querySelector(".shimmer-light > span")!).animationName,
             ),
             draftAnimation: getComputedStyle(element("#draft")).animationName,
             nameDimmed:
@@ -309,6 +309,28 @@ fixture.describe("Control UI shimmer", () => {
       }
     });
   });
+  it("never makes a fitting label measure as overflowing", async () => {
+    await withBrowserPage(fixture.page({ reducedMotion: "no-preference" }), async (page) => {
+      await page.setContent(
+        styleDocument(
+          readStyles("styles/base"),
+          `<div id="text" class="text-shimmer" style="width:160px;overflow:hidden;white-space:nowrap">Working${light("Working")}</div>`,
+        ),
+      );
+      const overflow = await page.evaluate(() => {
+        const text = document.querySelector("#text")!;
+        const sweeps = text.getAnimations({ subtree: true });
+        return [0, 0.25, 0.5, 0.75, 0.99].map((progress) => {
+          for (const sweep of sweeps) {
+            sweep.pause();
+            sweep.currentTime = Number(sweep.effect!.getTiming().duration) * progress;
+          }
+          return text.scrollWidth - text.clientWidth;
+        });
+      });
+      expect(overflow).toEqual([0, 0, 0, 0, 0]);
+    });
+  });
   it("runs both sweeps on compositor properties and stops them in forced colors", async () => {
     await withBrowserPage(fixture.page({ reducedMotion: "no-preference" }), async (page) => {
       await page.setContent(
@@ -333,7 +355,7 @@ fixture.describe("Control UI shimmer", () => {
           ];
           const text = document.querySelector("#text")!;
           const block = document.querySelector("#block")!;
-          const style = getComputedStyle(text.querySelector(".shimmer-light")!);
+          const style = getComputedStyle(text.querySelector(".shimmer-light > span")!);
           const highlight = getComputedStyle(block, "::after");
           return {
             text: style.animationName,

@@ -48,7 +48,7 @@ describe.skipIf(navigator.userAgent.includes("jsdom"))("run animation sync", () 
     await expect.poll(() => animationOf(mark).playState).toBe("paused");
     const title = start("chat-activity-group__label chat-activity-group__label--live text-shimmer");
     title.innerHTML =
-      'Running checks<span class="shimmer-light"><span class="shimmer-light__text" data-text="Running checks"></span></span>';
+      'Running checks<span class="shimmer-light"><span><span data-text="Running checks"></span></span></span>';
     const sweep = () =>
       title
         .getAnimations({ subtree: true })
