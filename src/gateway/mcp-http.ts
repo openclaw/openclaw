@@ -640,13 +640,6 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                 });
               const callerIdentity = createCallerIdentity(scopedTools.agentId, "execution");
               if (callerIdentity) {
-                if (
-                  calledTool?.trim() === "image_generate" &&
-                  imageGrant?.sessionEventSteerEligible &&
-                  captureImageTool().matches()
-                ) {
-                  callerIdentity.sessionEventSteerEligible = true;
-                }
                 callerIdentity.assertToolAllowed = (toolName: string) => {
                   if (!servedToolNames.has(normalizeConcreteToolName(toolName))) {
                     throw new Error(
