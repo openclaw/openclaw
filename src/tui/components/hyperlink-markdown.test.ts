@@ -11,6 +11,7 @@ const coloredTheme = {
   code: (text: string) => `\x1b[33m${text}\x1b[39m`,
   highlightCode: undefined,
 };
+const plainTheme = { ...coloredTheme, code: (text: string) => text };
 const link = (target: string, text = target) => `[${text}](${target})`;
 
 function osc8Links(lines: string[]) {
@@ -31,12 +32,21 @@ function osc8Links(lines: string[]) {
   return links;
 }
 
-function renderLinks(text: string, width: number, hyperlinks: boolean) {
+function linkedText(links: string[]) {
+  const texts = new Map<string, string>();
+  for (const part of links) {
+    const [text = "", target = ""] = part.slice(1, -1).split("](");
+    texts.set(target, (texts.get(target) ?? "") + text);
+  }
+  return [...texts];
+}
+
+function renderLinks(text: string, width: number, hyperlinks: boolean, theme = coloredTheme) {
   const capabilities = getCapabilities();
   setCapabilities({ ...capabilities, hyperlinks });
   try {
-    const lines = new HyperlinkMarkdown(text, 0, 0, coloredTheme).render(width);
-    const unlinked = new Markdown(text, 0, 0, coloredTheme).render(width);
+    const lines = new HyperlinkMarkdown(text, 0, 0, theme).render(width);
+    const unlinked = new Markdown(text, 0, 0, theme).render(width);
     expect(lines.map(stripAnsi)).toEqual(unlinked.map(stripAnsi));
     return osc8Links(lines);
   } finally {
@@ -135,6 +145,7 @@ describe("HyperlinkMarkdown", () => {
     ["a quoted column after the address", 120, fence(`docs,${item},"b"`), [link(item)]],
     ["an escaped ampersand", 120, fence(`curl ${list}?x=1\\&y=2 -O`), [link(`${list}?x=1\\&y=2`)]],
     ["an escape after the address", 120, fence(`printf "${item}\\n"`), [link(item)]],
+    ["an escape in inline code", 120, `\`printf '${item}\\n'\`/c`, [link(item)]],
     ["quoted neighbors", 120, `\`['${list}',f'${item}']\``, [link(list), link(item)]],
     ["a letter before double quotes", 120, fence(`x"${item}"y`), [link(item)]],
     [
@@ -223,6 +234,14 @@ describe("HyperlinkMarkdown", () => {
     ["`https://example.test/a`?page=2", "https://example.test/a?page=2"],
     ["`https://example.test/a`;format=json", "https://example.test/a;format=json"],
     ["`https://example.test/users/`{id}/posts", "https://example.test/users/{id}/posts"],
+    ["`https://example.test/users/{`id}/posts", "https://example.test/users/{id}/posts"],
+    ["`https://example.test/users/`{{id}}/posts", "https://example.test/users/{{id}}/posts"],
+    ["`https://example.test/users/{{id`}}/posts", "https://example.test/users/{{id}}/posts"],
+    ["`https://example.test/users/{{id}`}/posts", "https://example.test/users/{{id}}/posts"],
+    ['`https://example.test/a?q=`"b"&page=2', 'https://example.test/a?q="b"&page=2'],
+    ['`https://example.test/a?q="b`"&page=2', 'https://example.test/a?q="b"&page=2'],
+    [`\`${filter.slice(0, -2)}\`')`, filter],
+    ["`https://example.test/a?q=1`|2", "https://example.test/a?q=1|2"],
     ["`see https://example.test/a?`page=2", "https://example.test/a?page=2"],
     ["`https://example.test/`caf\u00e9", "https://example.test/caf\u00e9"],
     ["`https://example.test/wiki/`\u5317\u4eac", "https://example.test/wiki/\u5317\u4eac"],
@@ -230,7 +249,19 @@ describe("HyperlinkMarkdown", () => {
       "`https://example.test/guide`\u5317\u4eac/index.html",
       "https://example.test/guide\u5317\u4eac/index.html",
     ],
+    [
+      "`https://example.test/guide`\u5317\u4eac/\u6307\u5357",
+      "https://example.test/guide\u5317\u4eac/\u6307\u5357",
+    ],
+    ["`https://example.test/`\u7b2c2\u7ae0/1.5/a", "https://example.test/\u7b2c2\u7ae0/1.5/a"],
+    [
+      "`https://example.test/v1`\u7248\u672c2.0/\u4e0b\u8f7d",
+      "https://example.test/v1\u7248\u672c2.0/\u4e0b\u8f7d",
+    ],
+    ["`https://example.test/guide`\u5317%20\u4eac", "https://example.test/guide\u5317%20\u4eac"],
+    ["`https://example.test/`\u2764\ufe0f/a", "https://example.test/\u2764\ufe0f/a"],
     ["`https://example.test/Rubik`'s_Cube", "https://example.test/Rubik's_Cube"],
+    ["`https://`example.test/docs", "https://example.test/docs"],
   ])("links the whole address that continues after inline code: %s", (text, url) => {
     const markdown = new HyperlinkMarkdown(`Open ${text} now.`, 0, 0, markdownTheme);
 
@@ -271,7 +302,9 @@ describe("HyperlinkMarkdown", () => {
       [link(`${list}/docs`), link(`${list}/docs.`, "Other")],
     ],
     ["other scripts", `\`${list}\`を参照`, [link(list)]],
-    ["a slash between other scripts", `\`${list}\`和/或`, [link(list)]],
+    ["a date after other scripts", `\`${list}\`は12/25に公開`, [link(list)]],
+    ["a percentage after other scripts", `\`${list}\`は10%です`, [link(list)]],
+    ["literal asterisks and other scripts", `**\`${list}\`**и`, [link(list)]],
     ["a word before a link", `\`${list}\`and[1](${path})`, [link(list), link(path, "1")]],
     [
       "a word in another script before a link",
@@ -281,6 +314,11 @@ describe("HyperlinkMarkdown", () => {
     ["a link", `\`${list}\`[1](${path})`, [link(list), link(path, "1")]],
   ])("keeps text after inline code out of the address: %s", (_name, text, links) => {
     expect(renderLinks(text, 120, true)).toEqual(links);
+  });
+
+  it("keeps a label out of an address that ends inside the code before it", () => {
+    const text = `\`See ${list}. Then\` [Other](${path})`;
+    expect(renderLinks(text, 120, false, plainTheme)).toEqual([link(list), link(path)]);
   });
 
   it.each([
@@ -348,6 +386,61 @@ describe("HyperlinkMarkdown", () => {
     [false, list.length, [link(list), link(item, "https://example.test/"), link(item, "a/b")]],
   ])("links code in a label: native hyperlinks=%s at %s columns", (hyperlinks, width, links) => {
     expect(renderLinks(`[See \`${list}\`](${item})`, width, hyperlinks)).toEqual(links);
+  });
+
+  it.each([
+    ["Chinese text after it", list, "\u5317", list],
+    ["Chinese text at its end", `${list}\u5317`, " \u4eac\u4eac x", `${list}\u5317`],
+    ["an emoji at its end", `${list}\u{1f44d}`, " \u4eac\u4eac x", `${list}\u{1f44d}`],
+  ])("keeps the rows of a narrow table with an address in code: %s", (_name, code, after, url) => {
+    const text = `|A|B|\n|---|---|\n|\`${code}\`${after}|x|`;
+    for (const width of [9, 10, 11, 12, 20]) {
+      for (const hyperlinks of [true, false]) {
+        const links = renderLinks(text, width, hyperlinks, plainTheme);
+        expect(linkedText(links)).toEqual([[url, url]]);
+      }
+    }
+  });
+
+  it("links emoji that need two terminal columns", () => {
+    const url = `${list}/\u2764\ufe0f/1\ufe0f\u20e3`;
+    const ending = `${list}?q=\u2764\ufe0f\u2764\ufe0f`;
+    expect(renderLinks(`\`${url}\` or \`${ending}\`.`, 120, true)).toEqual([
+      link(url),
+      link(ending),
+    ]);
+  });
+
+  const hearts = "\u2764\ufe0f".repeat(6);
+  const heartUrl = `${list}/${hearts}`;
+  it.each([
+    ["in a paragraph", `\`${item}\` \`${heartUrl}\` ${hearts} x`, [item, heartUrl]],
+    ["in a code block", fence(`${item} ${heartUrl}b ${hearts} x`), [item, `${heartUrl}b`]],
+  ])("links emoji of an address that wrap onto their own rows: %s", (_name, text, urls) => {
+    for (const hyperlinks of [true, false]) {
+      const links = renderLinks(text, 8, hyperlinks);
+      expect(linkedText(links)).toEqual(urls.map((url) => [url, url]));
+    }
+  });
+
+  it("does not link emoji below a table that ends with an address", () => {
+    const text = `|A|\n|---|\n|\`${heartUrl}\`|\n\n${hearts} x`;
+    for (const hyperlinks of [true, false]) {
+      expect(linkedText(renderLinks(text, 8, hyperlinks))).toEqual([[heartUrl, `${list}/`]]);
+    }
+  });
+
+  it("links every address in a long code block", () => {
+    const urls = Array.from({ length: 1300 }, (_value, index) => `${list}/${index}`);
+    expect(renderLinks(fence(urls.join("\n")), 120, true)).toEqual(urls.map((url) => link(url)));
+  });
+
+  it("does not take a mark in the reply for one of its own", () => {
+    const text = `a\u{e01ef} b\u{e01ef}\u{e0100} \`${list}\u{e01ef}\``;
+    const lines = new HyperlinkMarkdown(text, 0, 0, plainTheme).render(120);
+
+    expect(osc8Links(lines)).toEqual([link(list)]);
+    expect(lines.map((line) => stripAnsi(line).trimEnd())).toEqual([`a b\u{e0100} ${list}`]);
   });
 
   it("renders code with thousands of nested quotes", () => {

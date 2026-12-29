@@ -1,11 +1,15 @@
 import type { DefaultTextStyle, MarkdownOptions, MarkdownTheme } from "@earendil-works/pi-tui";
-import { getCapabilities, Markdown } from "@earendil-works/pi-tui";
+import { Markdown } from "@earendil-works/pi-tui";
 import {
   addOsc8Hyperlinks,
   extractUrls,
+  LINK_MARK,
   linkCodeSuffixes,
   linkCodeUrls,
-  linkLabel,
+  linkInlineCodeUrls,
+  markCodeLinks,
+  separateLabel,
+  textOutsideCodeLinks,
 } from "../osc8-hyperlinks.js";
 import { isolateRtlRenderedLine, sanitizeTerminalControlsAndBinary } from "../tui-formatters.js";
 
@@ -13,7 +17,7 @@ function sanitizeMarkdownDisplayText(text: string): string {
   if (!text) {
     return text;
   }
-  return sanitizeTerminalControlsAndBinary(text) || "(no output)";
+  return sanitizeTerminalControlsAndBinary(text).replaceAll(LINK_MARK, "") || "(no output)";
 }
 
 interface MarkdownToken {
@@ -29,7 +33,7 @@ interface MarkdownToken {
 function sourceOutsideCode(token: MarkdownToken): string {
   const { type, raw, text = "", lang = "", tokens, header = [], rows = [] } = token;
   if (type === "code" || type === "codespan") {
-    return (lang && `${lang}\n`) + (text.includes("://") ? " " : text);
+    return (lang && `${lang}\n`) + (text.includes("://") ? textOutsideCodeLinks(text) : text);
   }
   if (type === "table") {
     return [...header, ...rows.flat()]
@@ -42,6 +46,7 @@ function sourceOutsideCode(token: MarkdownToken): string {
 
 export class HyperlinkMarkdown extends Markdown {
   private urls = new Set<string>();
+  private readonly codeLinks: string[];
   private cachedRender?: { width: number; lines: string[] };
 
   constructor(
@@ -52,13 +57,15 @@ export class HyperlinkMarkdown extends Markdown {
     defaultTextStyle?: DefaultTextStyle,
     options?: MarkdownOptions,
   ) {
+    const codeLinks: string[] = [];
+    const markCode = (code: string) => markCodeLinks(linkCodeUrls(code), codeLinks);
     const linkedTheme: MarkdownTheme = {
       ...theme,
-      code: (code) => theme.code(linkCodeUrls(code)),
+      code: (code) => theme.code(linkInlineCodeUrls(code)),
       highlightCode: (code, lang) =>
-        theme.highlightCode?.(linkCodeUrls(code), lang) ??
-        linkCodeUrls(code).split("\n").map(theme.codeBlock),
-      link: (label) => theme.link(linkLabel(label, getCapabilities().hyperlinks)),
+        theme.highlightCode?.(markCode(code), lang) ??
+        markCode(code).split("\n").map(theme.codeBlock),
+      link: (label) => theme.link(separateLabel(label)),
     };
     super(
       sanitizeMarkdownDisplayText(text),
@@ -68,6 +75,7 @@ export class HyperlinkMarkdown extends Markdown {
       defaultTextStyle,
       options,
     );
+    this.codeLinks = codeLinks;
     // SAFETY: Pi TUI keeps these methods private, but calls them on the instance: renderToken for every block,
     // also in quotes and list items, and renderInlineTokens for every paragraph, heading and table cell.
     const renderer = this as unknown as {
@@ -82,7 +90,16 @@ export class HyperlinkMarkdown extends Markdown {
       return renderToken(token, ...args);
     };
     const renderInlineTokens = renderer.renderInlineTokens.bind(this);
-    renderer.renderInlineTokens = (...args) => linkCodeSuffixes(renderInlineTokens(...args));
+    let depth = 0;
+    renderer.renderInlineTokens = (...args) => {
+      depth += 1;
+      try {
+        const inline = linkCodeSuffixes(renderInlineTokens(...args));
+        return depth > 1 ? inline : markCodeLinks(inline, codeLinks);
+      } finally {
+        depth -= 1;
+      }
+    };
   }
 
   override render(width: number): string[] {
@@ -90,7 +107,10 @@ export class HyperlinkMarkdown extends Markdown {
       return this.cachedRender.lines;
     }
     this.urls.clear();
-    const lines = addOsc8Hyperlinks(super.render(width), this.urls).map(isolateRtlRenderedLine);
+    this.codeLinks.length = 0;
+    const lines = addOsc8Hyperlinks(super.render(width), this.urls, this.codeLinks).map(
+      isolateRtlRenderedLine,
+    );
     this.cachedRender = { width, lines };
     return lines;
   }
