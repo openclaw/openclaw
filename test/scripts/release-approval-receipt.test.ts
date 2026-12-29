@@ -472,7 +472,10 @@ describe("parent authorization wait", () => {
   const parentPath = "actions/runs/10/attempts/2";
   const jobsPath = `${parentPath}/jobs?per_page=100`;
   const authorizationSteps = [
-    ["Authorize exact ClawHub package transactions", "Upload immutable ClawHub parent authorization"],
+    [
+      "Authorize exact ClawHub package transactions",
+      "Upload immutable ClawHub parent authorization",
+    ],
     [
       "Authorize original-byte ClawHub package transactions",
       "Upload original-byte ClawHub parent authorization",
@@ -577,10 +580,7 @@ describe("parent authorization wait", () => {
     ["queued publisher", clawhubJobs({ job: { status: "queued" } })],
     ["unknown steps", clawhubJobs({ job: { steps: null } })],
     ["missing step", clawhubJobs({ job: { steps: knownJob.steps.slice(0, 3) } })],
-    [
-      "duplicate producer",
-      clawhubJobs({ job: { steps: [...knownJob.steps, knownJob.steps[0]] } }),
-    ],
+    ["duplicate producer", clawhubJobs({ job: { steps: [...knownJob.steps, knownJob.steps[0]] } })],
     ["duplicate upload", clawhubJobs({ job: { steps: [...knownJob.steps, knownJob.steps[1]] } })],
     ["active producer", clawhubJobs({ producer: { status: "in_progress" } })],
     ["successful producer", clawhubJobs({ producer: { conclusion: "success" } })],
@@ -592,7 +592,12 @@ describe("parent authorization wait", () => {
     [
       "ambiguous routes",
       clawhubJobs({
-        job: { steps: knownJob.steps.map((entry) => ({ ...entry, conclusion: "failure" })) },
+        job: {
+          steps: [
+            ...knownJob.steps.slice(0, 2),
+            ...clawhubJobs({ route: 1 }).jobs[0]!.steps.slice(2, 4),
+          ],
+        },
       }),
     ],
   ])("does not infer ClawHub denial from %s", async (_name, inventory) => {

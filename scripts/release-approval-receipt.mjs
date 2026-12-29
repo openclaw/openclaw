@@ -477,14 +477,14 @@ function failedClawHubAuthorization({ parentRunId, parentRunAttempt, toolingSha,
       `actions/runs/${parentRunId}/attempts/${parentRunAttempt}/jobs?per_page=100`,
     );
   } catch {
-    return;
+    return undefined;
   }
   if (!Array.isArray(inventory?.jobs) || inventory.total_count !== inventory.jobs.length) {
-    return;
+    return undefined;
   }
   const jobs = inventory.jobs.filter((job) => job?.name === PARENT_APPROVAL_JOB);
   if (jobs.length !== 1) {
-    return;
+    return undefined;
   }
   const [job] = jobs;
   if (
@@ -494,7 +494,7 @@ function failedClawHubAuthorization({ parentRunId, parentRunAttempt, toolingSha,
     !["in_progress", "completed"].includes(job.status) ||
     !Array.isArray(job.steps)
   ) {
-    return;
+    return undefined;
   }
   const routes = [];
   for (const [producerName, uploadName] of CLAWHUB_AUTHORIZATION_STEPS) {
@@ -506,7 +506,7 @@ function failedClawHubAuthorization({ parentRunId, parentRunAttempt, toolingSha,
       producers[0].status !== "completed" ||
       uploads[0].status !== "completed"
     ) {
-      return;
+      return undefined;
     }
     routes.push({ producer: producers[0], upload: uploads[0] });
   }
@@ -518,6 +518,7 @@ function failedClawHubAuthorization({ parentRunId, parentRunAttempt, toolingSha,
   ) {
     return active[0].producer.name;
   }
+  return undefined;
 }
 
 export async function awaitParentAuthorization({
