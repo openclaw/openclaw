@@ -720,6 +720,19 @@ describe("formatAssistantErrorText", () => {
     const field = { type, param: "mode", message: quote };
     for (const padding of ["", "x".repeat(800)]) {
       for (const [detail, reason] of [
+        [{ status: 503, param: "mode", message: 'Invalid value: "ordinary"' }, "format"],
+        [{ status: 503, param: "mode", message: quote }, "format"],
+        [{ status: 503, error: { param: "mode", message: quote } }, "format"],
+        [{ status: 503, param: "mode", message: "Invalid value" }, "server_error"],
+        [
+          { status: 503, error: { param: "mode", message: quote, code: "server_error" } },
+          "server_error",
+        ],
+        [
+          { status: 503, param: "mode", message: quote + ". Service temporarily unavailable" },
+          "overloaded",
+        ],
+        [{ status: 503 }, "server_error"],
         [{ status: 503, ...field }, "format"],
         [{ status: 503, error: field }, "format"],
         [
@@ -750,8 +763,8 @@ describe("formatAssistantErrorText", () => {
         const signal = buildAssistantFailoverSignal(assistant);
         const classification = classifyFailoverSignalCore(signal);
         expect(classification).toMatchObject({ reason });
-        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(reason === "overloaded");
-        expect(isRetryableAssistantError(assistant)).toBe(reason === "overloaded");
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(reason !== "format");
+        expect(isRetryableAssistantError(assistant)).toBe(reason !== "format");
       }
     }
   });

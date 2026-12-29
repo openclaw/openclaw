@@ -32,6 +32,7 @@ function isFailureEnvelope(value: unknown): boolean {
 
 type DiagnosticFilter = {
   rejected?: string[];
+  onRejectedParam?: () => void;
   param?: string;
   timing?: boolean;
   selected?: ApiRejection["rejection"];
@@ -162,6 +163,9 @@ export function withoutRejectedInput(
         !OFFER.test(raw.slice(index + match.length))
       ) {
         return match;
+      }
+      if (param?.trim()) {
+        filter.onRejectedParam?.();
       }
       rejected?.push(match);
       return label + "(omitted)";
@@ -331,7 +335,7 @@ function boundedDetail(text: string, filter: boolean, param?: string) {
 
 export type ProxyDiagnostic = {
   status?: number;
-  hasParam?: boolean;
+  paramEvidence?: "present" | "rejected";
   message?: string;
   code?: string;
   type?: string;
@@ -415,14 +419,22 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
           const headline = readStringField(record, "message");
           const description = readStringField(record, "error");
           const message = nested ?? headline ?? description;
+          let paramEvidence: ProxyDiagnostic["paramEvidence"] =
+            (readStringField(error, "param") ?? readStringField(record, "param"))
+              ? "present"
+              : undefined;
+          const filtered =
+            message &&
+            withoutRejectedInput(message, {
+              param: readStringField(nested ? error : record, "param"),
+              onRejectedParam() {
+                paramEvidence = "rejected";
+              },
+            });
           const diagnostic = Object.freeze({
             status,
-            ...((readStringField(error, "param") ?? readStringField(record, "param")) && {
-              hasParam: true,
-            }),
-            message:
-              message &&
-              boundedDetail(message, true, readStringField(nested ? error : record, "param")),
+            paramEvidence,
+            message: filtered && truncateUtf16Safe(filtered, MAX_DETAIL_CHARS),
             code: code && truncateUtf16Safe(code, 256),
             type: type && truncateUtf16Safe(type, 256),
           });
