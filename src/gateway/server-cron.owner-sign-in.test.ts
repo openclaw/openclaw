@@ -38,11 +38,12 @@ it("runs an automation without a saved sign-in only while its owner can still si
       });
       const accountOnly = ensureOpenClawIdUserProfile({ accountId: "acct", email: null }, {});
       let cfg: OpenClawConfig;
-      const allow = (user: string) => {
+      const allow = (user: string, roles?: NonNullable<OpenClawConfig["gateway"]>["roles"]) => {
         cfg = {
           agents: { entries: { main: { workspace: state.workspaceDir } } },
           gateway: {
             openclawId: { enabled: true },
+            ...(roles ? { roles } : {}),
             auth: {
               mode: "trusted-proxy",
               trustedProxy: { userHeader: "x-forwarded-user", allowUsers: [user] },
@@ -135,6 +136,16 @@ it("runs an automation without a saved sign-in only while its owner can still si
 
         allow("alice@example.test");
         expect((await run(job.id))?.state.lastStatus).toBe("ok");
+
+        allow("alice@example.test", {
+          default: "closed",
+          definitions: { closed: { agents: [], scopes: [], sessions: { others: "none" } } },
+        });
+        for (const purpose of ["followup", "notice"] as const) {
+          await expect(
+            prepareSessionEventTargetForHost(await followup(purpose)),
+          ).rejects.toMatchObject({ refusal: "agent-not-in-role" });
+        }
       } finally {
         await cron.stopAndDrain?.();
       }
