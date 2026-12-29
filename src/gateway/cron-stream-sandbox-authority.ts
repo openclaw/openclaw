@@ -287,7 +287,9 @@ export async function prepareCronStreamSandboxAuthority(params: {
       watcher: true,
     });
     if (!operator) {
-      throw new Error("This automation has no owner. Choose an owner on the Automations page, then turn it on.");
+      throw new Error(
+        "This automation has no owner. Choose an owner on the Automations page, then turn it on.",
+      );
     }
     config = operator.config;
     ownerHasFullAccess = operator.grant.owner;

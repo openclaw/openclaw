@@ -478,7 +478,7 @@ it("suspends only OpenClaw ID people's jobs, revokes grants and requires fresh a
       });
       await expect(cron.update(job.id, { enabled: true })).rejects.toThrow(/reauthorize/i);
       await expect(cron.add({ ...timer, declarationKey: "reset-test" })).rejects.toThrow(
-        /reauthorize/i,
+        "paused because the OpenClaw ID was reset",
       );
       const expectedConfigRevision = resolveCronJobConfigRevision(suspended);
       const enable = (client: typeof original.client, id: string, revision?: string) =>

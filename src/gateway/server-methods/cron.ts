@@ -593,7 +593,9 @@ export const cronHandlers: GatewayRequestHandlers = {
         throw new AutomationEditError("owner");
       }
       if (takingOwnership && saver?.profileId !== transferTo) {
-        throw new TypeError("Only the new owner can accept this automation. Ask them to open it on the Automations page.");
+        throw new TypeError(
+          "Only the new owner can accept this automation. Ask them to open it on the Automations page.",
+        );
       }
       if (
         !sharedOffer &&

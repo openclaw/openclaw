@@ -105,7 +105,9 @@ describe("ordinary session agent turns", () => {
         expect(
           (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
         ).toMatchObject({ ownerProfileId, enabled: false, ownerTransferPending: true });
-        await expect(cron.update(job.id, { enabled: true })).rejects.toThrow("waiting for its new owner");
+        await expect(cron.update(job.id, { enabled: true })).rejects.toThrow(
+          "waiting for its new owner",
+        );
         await cron.run(job.id, "force");
         expect(cron.getJob(job.id)?.state.lastError).toContain("waiting for its new owner");
       }

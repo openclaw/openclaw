@@ -74,7 +74,8 @@ export async function executeJobCore(
   if (job.openClawIdSuspension) {
     return {
       status: "error",
-      error: "This automation is paused because the OpenClaw ID was reset. Open the OpenClaw ID settings, review the paused automations and choose “Turn all back on”.",
+      error:
+        "This automation is paused because the OpenClaw ID was reset. Open the OpenClaw ID settings, review the paused automations and choose “Turn all back on”.",
       executionStarted: false,
     };
   }
