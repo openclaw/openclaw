@@ -3093,6 +3093,7 @@ create_or_update_github_release() { record draft; }
 dispatch_workflow() { record "dispatch:$*"; printf '404\\n'; }
 wait_for_run() {
   record "wait:$1:\${4:-terminal}:\${5:-true}"
+  if [[ "\${6:-false}" == true ]]; then record "drain:$1"; fi
   local result=0
   case "$1" in
     plugin-npm-release.yml) result="\${MOCK_PLUGIN_NPM_RESULT:-0}" ;;
@@ -6844,6 +6845,8 @@ render_github_release_notes() { cp "$2" "$1"; printf '%s\\n' '{"verificationIncl
       const events = fixture.events();
       expect(events).toContain("wait:plugin-clawhub-release.yml:terminal:" + approve);
       expect(events).toContain("wait:plugin-clawhub-new.yml:terminal:" + approve);
+      expect(events.includes("drain:plugin-clawhub-release.yml")).toBe(!approve);
+      expect(events).not.toContain("drain:plugin-clawhub-new.yml");
       expect(events.some((event) => event.includes("openclaw-npm-release.yml"))).toBe(false);
       expect(events.some((event) => event.includes("plugin-npm-release.yml"))).toBe(false);
       expect(events.some((event) => event.startsWith("verify:"))).toBe(false);
