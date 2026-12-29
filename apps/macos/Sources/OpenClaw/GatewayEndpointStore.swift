@@ -103,7 +103,8 @@ actor GatewayEndpointStore {
         let localPort: @Sendable () -> Int
         let localUnavailableReason: @Sendable () -> String?
         let remoteRouteIfRunning: @Sendable (
-            RemotePortTunnel.Configuration?, @escaping @Sendable () async -> Bool) async -> RemoteTunnelManager.Route?
+            RemotePortTunnel.Configuration?, @escaping @Sendable () async -> Bool) async throws -> RemoteTunnelManager
+            .Route?
         let remoteRouteIsCurrent: @Sendable (
             RemoteTunnelManager.Route, RemotePortTunnel.Configuration?, @escaping @Sendable () async -> Bool) async
             -> Bool
@@ -124,8 +125,8 @@ actor GatewayEndpointStore {
             localPort: { GatewayEnvironment.gatewayPort() },
             localUnavailableReason: { GatewayEnvironment.profileGatewayPortConflict() },
             remoteRouteIfRunning: { configuration, admitted in
-                guard let configuration else { return nil }
-                return await RemoteTunnelManager.shared.controlTunnelRouteIfRunning(
+                guard let configuration else { throw CancellationError() }
+                return try await RemoteTunnelManager.shared.controlTunnelRouteIfRunning(
                     matching: configuration, ifCurrent: admitted)
             },
             remoteRouteIsCurrent: { route, configuration, admitted in
@@ -622,7 +623,7 @@ actor GatewayEndpointStore {
                 return
             }
             let endpointBeforeLookup = self.resolvedEndpoint
-            let route = await deps.remoteRouteIfRunning(source.sshConfiguration) {
+            let route = try await deps.remoteRouteIfRunning(source.sshConfiguration) {
                 await self.sourceAdmitsTunnel(source, generation: generation)
             }
             guard await self.sourceIsCurrent(source, generation: generation) else { return }

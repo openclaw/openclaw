@@ -35,6 +35,7 @@ nonisolated(unsafe) var listenerRelease: AsyncStream<Void>?
 
 actor SourceAdmission {
     var current = true
+    var calls = 0
     var refusalRelease: AsyncStream<Void>?
     func revoke(refusalRelease: AsyncStream<Void>? = nil) {
         self.current = false
@@ -42,6 +43,7 @@ actor SourceAdmission {
     }
 
     func permits() async -> Bool {
+        self.calls += 1
         let admitted = self.current
         if !admitted, let refusalRelease = self.refusalRelease {
             for await _ in refusalRelease {
@@ -166,6 +168,9 @@ enum RemoteTunnelManagerFixture {
         await self.quitDuringSandboxStartupEndsBothTunnelsPromptly()
         await self.sourceAdmissionCannotStopASuccessor()
         await self.staleRouteCheckLeavesSuccessorUntouched()
+        await self.refusalIsNotAnAdmittedMissingTunnel()
+        await self.physicalVerificationHasNoProcessEffects()
+        await self.healthyLookupBoundsCanonicalAdmissionWork()
         await self.observationCannotAdoptAnExternallyChangedSelection(successorRunning: false)
         await self.observationCannotAdoptAnExternallyChangedSelection(successorRunning: true)
         await self.refusedObservationLeavesRouteUntouched(entrypoint: "running")
@@ -235,7 +240,7 @@ enum RemoteTunnelManagerFixture {
         if case .success = await retired.result { self.expect(false, "retired creator received a route") }
         self.expect(successor != nil && controlTunnels.count == 1, "admitted joiner failed to publish the creation")
         self.expect(controlTunnels.first?.isRunning == true, "refused creator terminated an admitted joiner's process")
-        let current = await manager.controlTunnelRouteIfRunning()
+        let current = try? await manager.controlTunnelRouteIfRunning()
         self.expect(current == successor, "refused creator retired the successor route")
         creationEntered = nil
         creationRelease = nil
@@ -279,7 +284,7 @@ enum RemoteTunnelManagerFixture {
         completionRelease.continuation.yield(())
         completionRelease.continuation.finish()
         let successor = try? await joined.value
-        let current = await manager.controlTunnelRouteIfRunning()
+        let current = try? await manager.controlTunnelRouteIfRunning()
         if joinerCurrent, !stopBeforePublication {
             self.expect(successor != nil, "admitted joiner failed after creator refused before publication")
             self.expect(current != nil && current == successor, "admitted joiner did not own the current route")
@@ -334,9 +339,11 @@ enum RemoteTunnelManagerFixture {
         if entrypoint == "invalid" {
             configurationFailure = true
             await admission.revoke()
-            let observed = await manager.controlTunnelRouteIfRunning(ifCurrent: { await admission.permits() })
+            await self.expectObservationRefusal {
+                try await manager.controlTunnelRouteIfRunning(ifCurrent: { await admission.permits() })
+            }
             let current = await manager.isCurrentRoute(route, ifCurrent: { await admission.permits() })
-            self.expect(observed == nil && !current, "refused invalid-config observation returned a route")
+            self.expect(!current, "refused invalid-config verification returned a route")
             configurationFailure = false
         } else {
             let entered = AsyncStream<Void>.makeStream()
@@ -347,7 +354,7 @@ enum RemoteTunnelManagerFixture {
                 if entrypoint == "current" {
                     return await manager.isCurrentRoute(route, ifCurrent: { await admission.permits() })
                 }
-                return await manager.controlTunnelRouteIfRunning(ifCurrent: { await admission.permits() }) != nil
+                return try await manager.controlTunnelRouteIfRunning(ifCurrent: { await admission.permits() }) != nil
             }
             for await _ in entered.stream {
                 break
@@ -355,14 +362,23 @@ enum RemoteTunnelManagerFixture {
             await admission.revoke()
             released.continuation.yield(())
             released.continuation.finish()
-            await self.expect(!pending.value, "source retired during the probe still received a route")
+            do {
+                let current = try await pending.value
+                self.expect(
+                    entrypoint == "current" && !current,
+                    "refused observation returned a missing/ready result instead of cancellation")
+            } catch is CancellationError {
+                self.expect(entrypoint == "running", "read-only verification unexpectedly threw")
+            } catch {
+                self.expect(false, "refused observation lost its cancellation identity")
+            }
             listenerEntered = nil
             listenerRelease = nil
         }
         await self.settle()
         self.expect(controlTunnels.first?.isRunning == true, "refused observation retired the selected process")
         self.expect(sandboxForwardAttempts == 0, "refused observation started the selected widget forward")
-        let fresh = await manager.controlTunnelRouteIfRunning()
+        let fresh = try? await manager.controlTunnelRouteIfRunning()
         await self.settle()
         self.expect(fresh == route, "fresh admitted observation lost the route")
         self.expect(sandboxForwardAttempts == 1, "fresh admitted observation lost sandbox retry behavior")
@@ -416,13 +432,14 @@ enum RemoteTunnelManagerFixture {
         let selected = controlTunnels.last
         sandboxPortAvailable = true
         sandboxForwardSucceeds = true
-        let observed = await manager.controlTunnelRouteIfRunning(matching: captured, ifCurrent: { true })
+        await self.expectObservationRefusal {
+            try await manager.controlTunnelRouteIfRunning(matching: captured, ifCurrent: { true })
+        }
         if let selectedRoute {
             let current = await manager.isCurrentRoute(selectedRoute, matching: captured, ifCurrent: { true })
             self.expect(!current, "stale verification adopted the changed canonical selection")
         }
         await self.settle()
-        self.expect(observed == nil, "stale observation adopted the changed canonical selection")
         self.expect(
             selected?.isRunning == true,
             "watcher-delayed observation retired a tunnel without selection admission")
@@ -430,8 +447,94 @@ enum RemoteTunnelManagerFixture {
         let fresh = try? await manager.ensureControlTunnelRoute()
         self.expect(fresh != nil, "fresh request could not resolve the changed selection")
         let currentConfiguration = try? RemotePortTunnel.configuration()
-        let admitted = await manager.controlTunnelRouteIfRunning(matching: currentConfiguration, ifCurrent: { true })
+        let admitted = try? await manager.controlTunnelRouteIfRunning(
+            matching: currentConfiguration,
+            ifCurrent: { true })
         self.expect(admitted != nil && admitted == fresh, "fresh configuration-bound observation lost the route")
+        await manager.shutdown()
+    }
+
+    private static func expectObservationRefusal(
+        _ operation: @Sendable () async throws -> RemoteTunnelManager.Route?) async
+    {
+        do {
+            _ = try await operation()
+            self.expect(false, "refused observation was flattened to an admitted missing tunnel")
+        } catch is CancellationError {
+        } catch {
+            self.expect(false, "refused observation lost cancellation identity")
+        }
+    }
+
+    private static func refusalIsNotAnAdmittedMissingTunnel() async {
+        self.reset()
+        let manager = RemoteTunnelManager()
+        do {
+            let missing = try await manager.controlTunnelRouteIfRunning()
+            self.expect(missing == nil, "admitted empty observation did not report a missing tunnel")
+        } catch {
+            self.expect(false, "admitted missing tunnel was refused")
+        }
+        await self.expectObservationRefusal {
+            try await manager.controlTunnelRouteIfRunning(ifCurrent: { false })
+        }
+        let route = try? await manager.ensureControlTunnelRoute()
+        await self.expectObservationRefusal {
+            try await manager.controlTunnelRouteIfRunning(ifCurrent: { false })
+        }
+        let captured = try? RemotePortTunnel.configuration()
+        configuredRemotePort = 18889
+        await self.expectObservationRefusal {
+            try await manager.controlTunnelRouteIfRunning(matching: captured)
+        }
+        self.expect(controlTunnels.first?.isRunning == true, "refused observation retired the active client route")
+        configuredRemotePort = 18789
+        let fresh = try? await manager.controlTunnelRouteIfRunning()
+        self.expect(route != nil && fresh == route, "fresh observation could not reuse preserved readiness")
+        await manager.shutdown()
+    }
+
+    private static func physicalVerificationHasNoProcessEffects() async {
+        self.reset()
+        let manager = RemoteTunnelManager()
+        guard let route = try? await manager.ensureControlTunnelRoute() else {
+            self.expect(false, "verification fixture could not establish its route")
+            await manager.shutdown()
+            return
+        }
+        sandboxPortAvailable = true
+        sandboxForwardSucceeds = true
+        await self.expect(manager.isCurrentRoute(route), "healthy physical route did not verify")
+        await self.settle()
+        self.expect(sandboxForwardAttempts == 0, "physical verification started a widget forward")
+        configurationFailure = true
+        await self.expect(!manager.isCurrentRoute(route), "invalid current configuration still verified")
+        self.expect(controlTunnels.first?.isRunning == true, "physical verification retired its active process")
+        configurationFailure = false
+        let fresh = try? await manager.controlTunnelRouteIfRunning()
+        await self.settle()
+        self.expect(fresh == route, "verification changed readiness before a fresh observation")
+        self.expect(sandboxForwardAttempts == 1, "admitted observation no longer retries the widget forward")
+        await manager.shutdown()
+    }
+
+    private static func healthyLookupBoundsCanonicalAdmissionWork() async {
+        self.reset()
+        let manager = RemoteTunnelManager()
+        guard let route = try? await manager.ensureControlTunnelRoute() else {
+            self.expect(false, "canonical work fixture failed to establish readiness")
+            await manager.shutdown()
+            return
+        }
+        let observation = SourceAdmission()
+        let observed = try? await manager.controlTunnelRouteIfRunning(ifCurrent: { await observation.permits() })
+        self.expect(observed == route, "healthy observation lost its route")
+        await self.expect(observation.calls == 2, "healthy observation repeated canonical admission before its probe")
+        let verification = SourceAdmission()
+        await self.expect(
+            manager.isCurrentRoute(route, ifCurrent: { await verification.permits() }),
+            "healthy physical verification failed")
+        await self.expect(verification.calls == 1, "physical verification repeated canonical source admission")
         await manager.shutdown()
     }
 
@@ -491,7 +594,7 @@ enum RemoteTunnelManagerFixture {
         await queuedStop.value
         self.expect(original != nil && successor != nil && original != successor, "successor was not installed")
         self.expect(controlTunnels.last?.isRunning == true, "queued admission stopped the successor tunnel")
-        let current = await manager.controlTunnelRouteIfRunning()
+        let current = try? await manager.controlTunnelRouteIfRunning()
         self.expect(current == successor, "queued admission changed the successor route")
         await manager.shutdown()
     }

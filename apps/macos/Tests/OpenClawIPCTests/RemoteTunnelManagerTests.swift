@@ -22,7 +22,9 @@ struct RemoteTunnelManagerTests {
         await manager.shutdown()
         await manager.stopAll()
 
-        #expect(await manager.controlTunnelRouteIfRunning() == nil)
+        await #expect(throws: CancellationError.self) {
+            try await manager.controlTunnelRouteIfRunning()
+        }
         await #expect(throws: CancellationError.self) {
             try await manager.ensureControlTunnelRoute()
         }
