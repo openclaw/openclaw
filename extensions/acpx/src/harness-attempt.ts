@@ -600,6 +600,7 @@ export async function runAcpHarnessAttempt(params: {
     signal.throwIfAborted();
     input.hostCapabilities.assertActive();
   };
+  const promptStop = new AbortController();
   const onPartialReply = input.onPartialReply;
   let pendingPartialText: string | undefined;
   let partialDelivery: Promise<void> | undefined;
@@ -623,6 +624,7 @@ export async function runAcpHarnessAttempt(params: {
       } catch (error) {
         pendingPartialText = undefined;
         partialDeliveryFailure = { error };
+        promptStop.abort(error);
       } finally {
         partialDelivery = undefined;
       }
@@ -1791,7 +1793,6 @@ export async function runAcpHarnessAttempt(params: {
         assertActive();
       },
     });
-    const promptStop = new AbortController();
     const delivered = loopback?.finalSourceReplySignal;
     const stopPrompt = () => promptStop.abort();
     const finishDeliveredPrompt = () => {
@@ -1834,7 +1835,7 @@ export async function runAcpHarnessAttempt(params: {
       turn,
       eventGate: {
         get open() {
-          return !signal.aborted;
+          return !signal.aborted && !partialDeliveryFailure;
         },
       },
       onBeforePrompt: assertActive,
@@ -2049,6 +2050,9 @@ export async function runAcpHarnessAttempt(params: {
       antigravity = refreshed.advertisesAntigravity;
     });
     assertActive();
+    if (partialDeliveryFailure) {
+      throw partialDeliveryFailure.error;
+    }
     finishSegment();
     let backendError = takeBackendError(true);
     let retried = false;

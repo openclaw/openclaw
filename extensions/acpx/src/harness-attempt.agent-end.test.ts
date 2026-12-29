@@ -1373,6 +1373,50 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
     expect((await attempt).assistantTexts).toEqual([final]);
   });
 
+  it("stops the ACP prompt when preview delivery fails while the runtime is idle", async () => {
+    streamMock.consume.mockImplementationOnce(actualStream.consumeAcpTurnStream);
+    const deliveryError = new Error("Preview delivery failed");
+    const terminal = Promise.withResolvers<AcpRuntimeTurnResult>();
+    const promptStopped = vi.fn();
+    const runtime = makeRuntime();
+    runtime.startTurn = ({ requestId, signal }) => {
+      signal?.addEventListener(
+        "abort",
+        () => {
+          promptStopped(signal.reason);
+          terminal.resolve({ status: "cancelled", stopReason: "cancelled" });
+        },
+        { once: true },
+      );
+      return {
+        requestId,
+        promptStarted: Promise.resolve(),
+        events: (async function* (): AsyncGenerator<AcpRuntimeEvent> {
+          yield { type: "text_delta", stream: "output", text: "First sentence." };
+          await terminal.promise;
+        })(),
+        result: terminal.promise,
+        cancel: async () => {},
+        closeStream: async () => {},
+      };
+    };
+    const onPartialReply = vi.fn(async () => {
+      throw deliveryError;
+    });
+    const attempt = runAttempt(makeInput({ onPartialReply }), runtime);
+    try {
+      await vi.waitFor(() => expect(promptStopped).toHaveBeenCalledExactlyOnceWith(deliveryError));
+    } finally {
+      terminal.resolve({ status: "cancelled", stopReason: "cancelled" });
+      await attempt;
+    }
+    expect((await attempt).terminal).toMatchObject({
+      kind: "failed",
+      source: "prompt",
+      error: { message: deliveryError.message },
+    });
+  });
+
   it("does not commit partial assistant output when the model request fails", async () => {
     const agentEnd = installAgentEndHook();
     streamMock.consume.mockImplementationOnce(actualStream.consumeAcpTurnStream);
