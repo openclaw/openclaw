@@ -153,6 +153,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             route: { provider, model: modelId },
             write: trigger === "manual",
             signal: params.abortSignal ?? new AbortController().signal,
+            timeoutMs: compactionTimeoutMs,
             onProgress: () => params.compactionTimeoutReset?.(),
           });
     assertActive();

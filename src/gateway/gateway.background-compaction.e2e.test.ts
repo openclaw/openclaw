@@ -497,6 +497,9 @@ it("uses the smaller window that the chat selected", async () => {
   const signal = AbortSignal.timeout(60_000);
   expect(await startEarlySummary(candidate, signal)).toBeUndefined();
   await patchSessionEntryCore(candidate, () => ({ contextTokens: 120_000 }));
+  const fallback = { provider: "other", model: "fallback" };
+  expect(await startEarlySummary(candidate, signal, fallback)).toBeUndefined();
+  expect(requests).toEqual(["answer"]);
   expect(await startEarlySummary(candidate, signal)).toBe(0);
   expect(requests).toEqual(["answer", "summary"]);
 }, 180_000);
@@ -1427,13 +1430,14 @@ it("compacts on request after the cached summary failed", async () => {
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
-it("does not queue a requested compaction behind another chat's summary", async () => {
+it("compacts on request within its timeout while another chat's summary is running", async () => {
+  timeoutSeconds = 9;
   await start();
-  await fill("agent:main:manual-other", ABOVE_EARLY_MARK);
-  await until(() => expect(held).toHaveLength(1));
   const key = "agent:main:manual-queued";
   await fill(key, 100_000);
   await waitForSessionMaintenance(key);
+  await fill("agent:main:manual-other", ABOVE_EARLY_MARK);
+  await until(() => expect(held).toHaveLength(1));
   summaries = "write";
   expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
   expect(held).toHaveLength(1);

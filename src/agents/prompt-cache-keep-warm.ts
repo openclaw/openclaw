@@ -168,6 +168,9 @@ const MAX_NOTED_SKIPS = 256;
 
 type Route = { provider: string; model: string };
 
+const sameRoute = (left: Route, right: Route) =>
+  left.provider === right.provider && left.model === right.model;
+
 type Series = {
   anchorEntryId: string;
   route: Route;
@@ -822,6 +825,7 @@ async function summarizeIdleSession(params: {
   owner?: string;
   /** Runs when an attempt is queued, and again once its model call starts. */
   onAttempt?: (sent: boolean) => void;
+  onProgress?: () => void;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const manager = await SessionManager.openModelContextAsync(source, {
@@ -922,6 +926,7 @@ async function summarizeIdleSession(params: {
       const stall = new AbortController();
       let stallTimer: NodeJS.Timeout | undefined;
       const noteProgress = () => {
+        params.onProgress?.();
         deadlineAt ??= compactionDeadlineAt(stallMs);
         clearTimeout(stallTimer);
         stallTimer = setTimeout(
@@ -1305,6 +1310,7 @@ async function processCandidate(
         expiresAt,
         signal: writing ? AbortSignal.any([signal, writing.signal]) : signal,
         onAttempt: (sent) => writing?.onAttempt(sent ? source.entryId : undefined),
+        onProgress: writing?.onProgress,
       })
     : await ping();
   if (
@@ -1484,6 +1490,11 @@ function trackIdleSummary(key: string) {
         trackSummaryRequest(summary.early, throughEntryId);
       }
     },
+    onProgress: () => {
+      if (summary.early) {
+        summary.early.progressedAt = Date.now();
+      }
+    },
     [Symbol.dispose]: () => {
       state.idleSummaries.delete(key);
       resolve();
@@ -1497,6 +1508,7 @@ async function writeEarlySummary(
   session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>,
   signal: AbortSignal,
   onAttempt: (throughEntryId: string, sent: boolean) => void,
+  onProgress: () => void,
 ): Promise<boolean> {
   const { key, entry, target } = session;
   const held = restoreCandidateSummary(cfg, candidate, session);
@@ -1548,6 +1560,7 @@ async function writeEarlySummary(
     signal,
     owner: EARLY_SUMMARY_OWNER,
     onAttempt: (sent) => onAttempt(source.entryId, sent),
+    onProgress,
   });
   if (!outcome.ok) {
     if (!outcome.cancelled) {
@@ -1626,8 +1639,8 @@ async function writeEarlySummary(
 export async function startEarlySummary(
   candidate: Omit<Candidate, "dueAtMs">,
   signal: AbortSignal,
-  /** Writes it at any fill level, for a compaction that is about to run. */
-  requested = false,
+  /** The model of a compaction that is about to run, which wants a summary at any fill level. */
+  compactingRoute?: Route,
 ): Promise<number | undefined> {
   const cfg = getRuntimeConfig();
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
@@ -1653,7 +1666,7 @@ export async function startEarlySummary(
     contextWindow,
   );
   if (
-    !requested &&
+    !compactingRoute &&
     promptTokens <
       resolveCompactionTrigger(contextWindow, reserveTokens) -
         resolveEarlySummaryLead(contextWindow)
@@ -1665,7 +1678,7 @@ export async function startEarlySummary(
     agentId: candidate.agentId,
     entry: session.entry,
   });
-  if (!model) {
+  if (!model || (compactingRoute && !sameRoute(model, compactingRoute))) {
     return undefined;
   }
   if (
@@ -1691,10 +1704,19 @@ export async function startEarlySummary(
           : await readCandidateSession(source, work);
       }
       return latest
-        ? await writeEarlySummary(cfg, source, latest, work, (entryId, sent) => {
-            throughEntryId = entryId;
-            trackSummaryRequest(early, sent ? entryId : undefined);
-          })
+        ? await writeEarlySummary(
+            cfg,
+            source,
+            latest,
+            work,
+            (entryId, sent) => {
+              throughEntryId = entryId;
+              trackSummaryRequest(early, sent ? entryId : undefined);
+            },
+            () => {
+              early.progressedAt = Date.now();
+            },
+          )
         : false;
     },
     "early-compaction-summary",
@@ -1757,6 +1779,8 @@ export async function takeCompactionSummary(params: {
   route: Route;
   write: boolean;
   signal: AbortSignal;
+  /** The caller gives up after this long without `onProgress`. */
+  timeoutMs: number;
   onProgress: () => void;
 }): Promise<PromptCacheIdleCompaction | undefined> {
   const { route, signal } = params;
@@ -1766,15 +1790,13 @@ export async function takeCompactionSummary(params: {
   if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
     return undefined;
   }
-  const answers = (other: Route) =>
-    other.provider === route.provider && other.model === route.model;
   const readHeld = async () => {
     const session = await readCandidateSession(candidate, signal);
     const idle = session && restoreCandidateSummary(cfg, candidate, session);
     if (
       !idle ||
       idle.applicationAttempted ||
-      !answers(idle.route) ||
+      !sameRoute(idle.route, route) ||
       !coversCompactionTrigger(idle, resolveFreshSessionTotalTokens(session.entry) ?? 0)
     ) {
       return undefined;
@@ -1790,27 +1812,43 @@ export async function takeCompactionSummary(params: {
     return held;
   }
   const early = state.early.get(key);
-  if (early && !answers(early.route)) {
+  if (early && !sameRoute(early.route, route)) {
     early.cancel();
     return undefined;
   }
   if (!early && !params.write) {
     return undefined;
   }
-  // A summary can queue behind another chat's. Sending the history again beats waiting for that.
-  const watch = setInterval(() => {
-    const running = state.early.get(key);
-    if (running && !running.sent) {
-      running.cancel();
-    } else {
-      params.onProgress();
-    }
-  }, EARLY_SUMMARY_RECHECK_MS);
+  // The caller's own timeout keeps running, so the wait ends in time for an ordinary compaction:
+  // at the first check when the summary is still queued behind another chat's, and after half the
+  // timeout without progress from the provider.
+  const stop = new AbortController();
+  const waiting = AbortSignal.any([signal, stop.signal]);
+  let progressedAt = 0;
+  let quietSince = Date.now();
+  const watch = setInterval(
+    () => {
+      const running = state.early.get(key);
+      if (running && (running.progressedAt ?? 0) > progressedAt) {
+        progressedAt = running.progressedAt!;
+        quietSince = Date.now();
+        params.onProgress();
+      } else if ((running && !running.sent) || Date.now() - quietSince >= params.timeoutMs / 2) {
+        running?.cancel();
+        stop.abort();
+      }
+    },
+    Math.min(EARLY_SUMMARY_RECHECK_MS, params.timeoutMs / 3),
+  );
   try {
     await racePromiseWithAbortSignal(
-      early?.done ?? startEarlySummary(params.candidate, signal, true),
-      signal,
+      early?.done ?? startEarlySummary(params.candidate, waiting, route),
+      waiting,
     );
+  } catch (error) {
+    if (signal.aborted || !stop.signal.aborted) {
+      throw error;
+    }
   } finally {
     clearInterval(watch);
   }
