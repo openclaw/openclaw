@@ -6,6 +6,7 @@ import type {
   SimpleStreamOptions,
   StreamFn,
 } from "@openclaw/llm-core";
+import { setStreamTimingInterest } from "@openclaw/llm-core/event-stream";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type OpenAI from "openai";
 import type { ChatCompletion, ChatCompletionChunk } from "openai/resources/chat/completions.js";
@@ -481,6 +482,9 @@ export function streamOpenAICompletionsRequest(
               };
             })();
       const requestObservation = providerRequestObservation.get(options);
+      if (requestObservation?.observeOutputTiming !== undefined) {
+        setStreamTimingInterest(stream, requestObservation.observeOutputTiming);
+      }
       requestObservation?.onEndpoint?.(client.baseURL);
       const builtParams = buildOpenAICompletionsRequest(model, requestContext, options, policy);
       let params = builtParams;

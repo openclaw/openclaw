@@ -1,8 +1,5 @@
 import { observeAsyncIterator } from "@openclaw/llm-core";
-import {
-  observeStreamToolPreviews,
-  withToolPreviewInterest,
-} from "@openclaw/llm-core/event-stream";
+import { setStreamTimingInterest, withStreamTimingInterest } from "@openclaw/llm-core/event-stream";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
@@ -115,9 +112,7 @@ function observeModelCallStream(
   stream: MutableAssistantMessageEventStream,
   lifecycle: ModelCallLifecycle,
 ): MutableAssistantMessageEventStream {
-  if (lifecycle.observeCompletion) {
-    observeStreamToolPreviews(stream);
-  }
+  setStreamTimingInterest(stream, lifecycle.observeCompletion);
   const observedResult = createSharedResultObserver(stream, lifecycle);
   const observedIterator = () => {
     try {
@@ -167,12 +162,9 @@ export function wrapStreamFnWithDiagnosticModelCallEvents(
         }),
     });
 
-    if (lifecycle.observeCompletion) {
-      lifecycle.observer.request.observeToolStream = observeStreamToolPreviews;
-    }
     try {
       const result = lifecycle.runInTransportContext(() =>
-        withToolPreviewInterest(lifecycle.observeCompletion, () =>
+        withStreamTimingInterest(lifecycle.observeCompletion, () =>
           streamFn(model, streamContext, lifecycle.propagatedOptions),
         ),
       );

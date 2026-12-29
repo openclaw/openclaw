@@ -8,7 +8,7 @@ import type {
 } from "@openclaw/llm-core";
 import {
   appendAssistantThinking,
-  hasStreamTimingInterest,
+  getStreamTimingInterest,
   recordAssistantEventSnapshot,
 } from "@openclaw/llm-core/event-stream";
 import {
@@ -193,6 +193,8 @@ export async function processCompletionsStream(
     import("../utils/reasoning-tag-text-partitioner.js"));
   const MAX_POST_TOOL_CALL_BUFFER_BYTES = 256_000;
   const directMode = options?.mode === "direct";
+  const interest = getStreamTimingInterest(stream);
+  const trackTiming = options?.trackTextAppends ?? interest;
   const emitReasoning = options?.emitReasoning ?? true;
   const openAIModel = model as OpenAIModeModel;
   const compat = getCompat(openAIModel);
@@ -247,19 +249,18 @@ export async function processCompletionsStream(
       event.buffered = true;
     }
     const outgoing = detachPartialSnapshot(event);
-    if (outgoing.type === "toolcall_delta") {
+    if (interest !== false && outgoing.type === "toolcall_delta") {
       recordAssistantEventSnapshot(
         outgoing,
         recoveredAt,
         true,
         recoveredAt === undefined ? nativeToolAcceptance : recoveredToolAcceptance,
       );
-    } else if (recoveredAt !== undefined) {
+    } else if (interest !== false && recoveredAt !== undefined) {
       recordAssistantEventSnapshot(outgoing, recoveredAt);
     } else if (outgoing.type === "text_delta") {
       const mixed = !bufferedOutput && held > 0 && held < outgoing.delta.length;
-      const trackTiming = options?.trackTextAppends ?? hasStreamTimingInterest(stream);
-      if (mixed || ((!directMode || held > 0) && options?.trackTextAppends !== false)) {
+      if (mixed || ((!directMode || held > 0) && trackTiming !== false)) {
         recordAssistantEventSnapshot(
           outgoing,
           undefined,

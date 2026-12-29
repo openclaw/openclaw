@@ -26,23 +26,25 @@ export function readAssistantThinkingAppend(
 }
 
 const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
-const observedToolStreams = new WeakSet<object>();
-let toolInterest: import("node:async_hooks").AsyncLocalStorage<boolean> | undefined;
+const streamInterest = new WeakMap<object, boolean>();
+let timingScope: import("node:async_hooks").AsyncLocalStorage<boolean> | undefined;
 
-export function withToolPreviewInterest<T>(enabled: boolean, run: () => T): T {
-  if (enabled && !toolInterest && typeof process !== "undefined") {
+export function withStreamTimingInterest<T>(enabled: boolean, run: () => T): T {
+  if (!timingScope && typeof process !== "undefined") {
     const hooks = process.getBuiltinModule?.("node:async_hooks");
     if (hooks) {
-      toolInterest = new hooks.AsyncLocalStorage<boolean>();
+      timingScope = new hooks.AsyncLocalStorage<boolean>();
     }
   }
-  return toolInterest ? toolInterest.run(enabled, run) : run();
+  return timingScope ? timingScope.run(enabled, run) : run();
 }
-export function observeStreamToolPreviews(stream: object) {
-  observedToolStreams.add(stream);
+
+export function setStreamTimingInterest(stream: object, enabled: boolean) {
+  streamInterest.set(stream, enabled);
 }
-export function hasStreamTimingInterest(stream: object): boolean {
-  return observedToolStreams.has(stream) || toolInterest?.getStore() === true;
+
+export function getStreamTimingInterest(stream: object) {
+  return streamInterest.get(stream) ?? timingScope?.getStore();
 }
 
 function captureToolPreview(
@@ -1002,8 +1004,12 @@ export class AssistantMessageEventStream
       (event.type === "toolcall_start" ||
         event.type === "toolcall_delta" ||
         event.type === "toolcall_end");
-    const interested = toolEvent && hasStreamTimingInterest(this);
-    if (!this.done && !assistantEventTimes.has(event)) {
+    const interested = getStreamTimingInterest(this);
+    const deliveryOnly =
+      typeof timing === "object" &&
+      "trackTextAppends" in timing &&
+      typeof timing.trackTextAppends === "object";
+    if (!this.done && (interested !== false || deliveryOnly) && !assistantEventTimes.has(event)) {
       if (typeof timing === "object" && "trackTextAppends" in timing) {
         recordAssistantEventSnapshot(
           event,
@@ -1030,7 +1036,7 @@ export class AssistantMessageEventStream
         });
       }
     }
-    if (toolEvent) {
+    if (toolEvent && interested !== false) {
       const observed = assistantEventTimes.get(event);
       if (observed && observed.toolPreview === undefined) {
         assistantEventTimes.set(event, {
@@ -1049,11 +1055,27 @@ export class AssistantMessageEventStream
         previous.contentIndex === event.contentIndex
       ) {
         const first = previous.delta ? previous : event;
-        const start = assistantEventTimes.get(first);
-        const end = assistantEventTimes.get(event);
+        let start = assistantEventTimes.get(first);
+        let end = assistantEventTimes.get(event);
         const combined = { ...event, delta: previous.delta + event.delta };
         if (first.buffered) {
           markBuffered(combined);
+        }
+        if (
+          (!start || !end) &&
+          (start?.textAppends ||
+            end?.textAppends ||
+            Boolean(first.buffered) !== Boolean(event.buffered))
+        ) {
+          const now = Date.now();
+          const boundary = {
+            first: now,
+            last: now,
+            order: ++arrivalOrder,
+            unverifiedText: true as const,
+          };
+          start ??= boundary;
+          end ??= boundary;
         }
         if (start && end) {
           assistantEventTimes.set(
@@ -1118,8 +1140,9 @@ export class AssistantMessageEventStream
         throw new Error("Unexpected event type for final result");
       },
     );
-    if (toolInterest?.getStore()) {
-      observeStreamToolPreviews(this);
+    const interest = timingScope?.getStore();
+    if (interest !== undefined) {
+      setStreamTimingInterest(this, interest);
     }
   }
 }

@@ -4,7 +4,7 @@ import type { AssistantMessageEvent } from "../types.js";
 import {
   copyAssistantEventTimes,
   getAssistantEventTimes,
-  observeStreamToolPreviews,
+  setStreamTimingInterest,
 } from "./event-stream.js";
 import { assistantStream } from "./stream.test-support.js";
 
@@ -68,7 +68,7 @@ describe("queued assistant text appends", () => {
       for (const [i, event] of copies.entries()) {
         const { stream } = fixture();
         if (observed || i > 0) {
-          observeStreamToolPreviews(stream);
+          setStreamTimingInterest(stream, true);
         }
         stream.push(event);
         stream.end(message);

@@ -659,7 +659,12 @@ export async function* normalizePlainTextToolCallStreamEvents(
     if (record && projectionSource && record !== projectionSource) {
       const original = auxiliarySources?.get(record);
       if (original) {
-        options.projectEventTiming?.(original.first, record, false, original);
+        options.projectEventTiming?.(
+          original.first,
+          record,
+          false,
+          options.queueToolTiming ? original : undefined,
+        );
       } else {
         options.projectEventTiming?.(projectionSource, record, replayed);
       }

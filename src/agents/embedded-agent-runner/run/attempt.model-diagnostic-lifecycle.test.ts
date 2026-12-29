@@ -1914,6 +1914,79 @@ describe("model diagnostic lifecycle", () => {
     expect(JSON.stringify(events)).not.toContain("private preparation fixture");
   });
 
+  it.each(["disabled", "hook", "traced"])(
+    "queues 1000 deltas with producer work only for a timing consumer: %s",
+    async (mode) => {
+      resetDiagnosticEventsForTest();
+      const traced = mode === "traced";
+      setDiagnosticsEnabledForProcess(mode !== "disabled");
+      const hook = mode === "hook" ? hooks() : undefined;
+      if (traced) {
+        onInternalDiagnosticEvent(() => {}, { include: ["model.call.completed"] });
+      }
+      const text = "x".repeat(1000);
+      const reply = makeAssistantMessageFixture({
+        stopReason: "stop",
+        content: [{ type: "text", text }],
+      });
+      const model = makeProviderModelFixture({
+        provider: "synthetic",
+        api: "openai-completions",
+        id: "test",
+        baseUrl: "https://example.test/v1",
+      });
+      const produce = vi.fn(() => createAssistantMessageEventStream());
+      const stream = await wrap(produce)(model, { messages: [] });
+      const source = produce.mock.results[0]?.value;
+      if (!source) {
+        throw new Error("missing producer");
+      }
+      const clock = vi.spyOn(Date, "now");
+      const writes = vi.spyOn(WeakMap.prototype, "set");
+      let counts;
+      try {
+        for (let i = 0; i < text.length; i++) {
+          clock.mockReturnValue(1000 + i);
+          source.push({ type: "text_delta", contentIndex: 0, delta: "x" });
+        }
+        counts = {
+          clocks: clock.mock.calls.length,
+          writes: writes.mock.calls.filter(
+            ([event]) =>
+              typeof event === "object" && "type" in event && event.type === "text_delta",
+          ).length,
+        };
+      } finally {
+        writes.mockRestore();
+        clock.mockRestore();
+      }
+      source.push({ type: "done", reason: "stop", message: reply });
+      const events = await collectStream(stream);
+      expect(events).toEqual([
+        { type: "text_delta", contentIndex: 0, delta: text },
+        { type: "done", reason: "stop", message: reply },
+      ]);
+      expect(await stream.result()).toBe(reply);
+      const first = events[0];
+      if (!first) {
+        throw new Error("missing combined text");
+      }
+      if (hook) {
+        await waitForDiagnosticEventsDrained();
+        expect(hook.ended.mock.calls[0]?.[0]).toMatchObject({
+          responseStreamBytes: 1000 + Buffer.byteLength(JSON.stringify(events[1])),
+          timeToFirstByteMs: expect.any(Number),
+        });
+      }
+      expect(counts).toEqual(traced ? { clocks: 1000, writes: 1999 } : { clocks: 0, writes: 0 });
+      if (traced) {
+        expect(getAssistantEventTimes(first)).toMatchObject({ first: 1000, last: 1999 });
+      } else {
+        expect(getAssistantEventTimes(first)).toBeUndefined();
+      }
+    },
+  );
+
   it.each(
     ["disabled", "unobserved", "unrelated"].flatMap((mode) =>
       [false, true].map((explicit) => ({ mode, explicit })),

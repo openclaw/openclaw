@@ -6,6 +6,7 @@ import {
   createAssistantMessageEventStream,
   getAssistantEventTimes,
   recordAssistantEventSnapshot,
+  setStreamTimingInterest,
 } from "@openclaw/llm-core/event-stream";
 import { APIConnectionError, APIError, APIUserAbortError } from "openai/core/error";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -60,6 +61,27 @@ import {
 import { createDiagnosticTraceContext } from "../src/infra/diagnostic-trace-context.js";
 import { createOpenCodeResponsesStreamWrapper } from "../src/llm/providers/stream-wrappers/opencode-responses.js";
 import { createPlainTextToolCallCompatWrapper } from "../src/plugin-sdk/provider-stream-shared.js";
+
+const start = 1_800_000_000_000;
+
+function producerClock() {
+  return vi.spyOn(Date, "now").mockReturnValue(start);
+}
+
+function callContext(
+  model: Pick<Parameters<StreamFn>[0], "provider" | "id" | "api">,
+  runId: string,
+  callId = runId,
+) {
+  return {
+    runId,
+    provider: model.provider,
+    model: model.id,
+    api: model.api,
+    trace: createDiagnosticTraceContext(),
+    nextCallId: () => callId,
+  };
+}
 
 const sdk = installRealOtelSdkTestHarness();
 let enabled: boolean;
@@ -679,24 +701,23 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
   ),
 );
 
-async function exportedTiming(disabled = false) {
+async function exportedTimings() {
   await waitForDiagnosticEventsDrained();
   await sdk.provider.forceFlush();
-  const spans = sdk.exporter
+  return sdk.exporter
     .getFinishedSpans()
-    .filter((span) => span.name === "openclaw.model.call");
+    .filter((span) => span.name === "openclaw.model.call")
+    .map(({ attributes }) => ({
+      bound: attributes["openclaw.model_call.time_to_first_token_upper_bound_ms"],
+      first: attributes["openclaw.model_call.time_to_first_token_ms"],
+      generation: attributes["openclaw.model_call.generation_duration_ms"],
+    }));
+}
 
-  if (disabled) {
-    expect(spans).toHaveLength(0);
-    return undefined;
-  }
-  expect(spans).toHaveLength(1);
-  const attrs = spans[0]?.attributes;
-  return {
-    bound: attrs?.["openclaw.model_call.time_to_first_token_upper_bound_ms"],
-    first: attrs?.["openclaw.model_call.time_to_first_token_ms"],
-    generation: attrs?.["openclaw.model_call.generation_duration_ms"],
-  };
+async function exportedTiming(disabled = false) {
+  const timings = await exportedTimings();
+  expect(timings).toHaveLength(disabled ? 0 : 1);
+  return timings[0];
 }
 
 const crossSlotOrders = (["text", "reasoning", "tool"] as const).flatMap((seed) =>
@@ -754,7 +775,6 @@ const toolSettlement = (["item", "terminal"] as const).flatMap((boundary) =>
 it.each([...crossSlotOrders, ...toolSettlement])(
   "independent live $live with $seed seed (seed first=$seedFirst, tied=$tied) $toolCase",
   async ({ seed, live, seedFirst, tied, toolCase }) => {
-    const start = 1_800_000_000_000;
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const model = makeProviderModelFixture({
@@ -1021,14 +1041,7 @@ it.each([...crossSlotOrders, ...toolSettlement])(
     };
     const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
       wrapStreamFnTextTransforms({ streamFn: produce, output: toolCase ? [] : [erase] }),
-      {
-        runId: "slots",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "model-call",
-      },
+      callContext(model, "slots", "model-call"),
     );
     const stream = await invoke(model, { messages: [] });
     const accepted = [];
@@ -1160,8 +1173,7 @@ it.each(
     "kind change indexed",
   ].flatMap((mode) => [false, true].map((projected) => ({ mode, projected }))),
 )("Responses rendered part identity: $mode projected=$projected", async ({ mode, projected }) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const { model, source, stream, requestObservation, projectSnapshotText } =
     await observeInterruptedResponses(projected ? "unused" : undefined);
   const block = (text: string) => ({ type: "output_text", text, annotations: [] });
@@ -1263,8 +1275,7 @@ it.each(
     [false, true].map((projected) => ({ mode, projected })),
   ),
 )("Responses repeated index: $mode projected=$projected", async ({ mode, projected }) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const { model, source, stream, requestObservation, projectSnapshotText } =
     await observeInterruptedResponses(projected ? "unused" : undefined);
   const block = (text: string) => ({ type: "output_text", text, annotations: [] });
@@ -1383,8 +1394,7 @@ it.each(
     (mode === "repeated" ? [false] : [false, true]).map((projected) => ({ mode, projected })),
   ),
 )("Responses rendered source: $mode projected=$projected", async ({ mode, projected }) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const reasoning = mode === "reasoning cleared";
   const hideDraft = reasoning && projected;
   const thought = {
@@ -1553,8 +1563,7 @@ it.each(
 )(
   "unprojected compacted Responses: $boundary added=$added $first then $second $history",
   async ({ boundary, added, first, second, history }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const projected = history.endsWith("projected");
     const competing = history.startsWith("competing");
     const cleared = history.startsWith("readded cleared");
@@ -1802,6 +1811,7 @@ it.each(
   "queued tool timing interest: $wrapper timingEnabled=$timingEnabled",
   async ({ wrapper, timingEnabled }) => {
     const source = createAssistantMessageEventStream();
+    setStreamTimingInterest(source, timingEnabled);
     const base: StreamFn = () => source;
     const invoke =
       wrapper === "sdk"
@@ -1845,13 +1855,14 @@ it.each(
       if (event.type === "toolcall_delta") {
         received.push({
           delta: event.delta,
+          buffered: Boolean(event.buffered),
           arrivals: getAssistantEventTimes(event)?.toolArrivals?.length,
         });
       }
     }
     expect((await stream.result()).content).toEqual([tool]);
     expect(received).toEqual([
-      { delta: '{"path":"here"}', arrivals: timingEnabled ? 2 : undefined },
+      { delta: '{"path":"here"}', buffered: false, arrivals: timingEnabled ? 2 : undefined },
     ]);
   },
 );
@@ -1873,14 +1884,7 @@ async function observeInterruptedResponses(remove?: string) {
     remove
       ? wrapStreamFnTextTransforms({ streamFn: produce, output: [{ from: remove, to: "" }] })
       : produce,
-    {
-      runId: "preview",
-      provider: model.provider,
-      model: model.id,
-      api: model.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "model-call",
-    },
+    callContext(model, "preview", "model-call"),
   );
   const stream = await invoke(model, { messages: [] });
   return {
@@ -1911,8 +1915,7 @@ it.each(
     })),
   ),
 )("interrupted Responses snapshot: $seed / $ending", async ({ seed, ending }) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const { model, source, stream, requestObservation } = await observeInterruptedResponses();
   const returning = ending.endsWith("return");
   const tied = ending.startsWith("tied");
@@ -2065,8 +2068,7 @@ it.each(
   "interrupted deferred Responses tool: $ending projected=$projected admitted=$admitted live=$live",
   async ({ ending, projected, admitted, live }) => {
     const controller = new AbortController();
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const { model, source, stream, requestObservation } = await observeInterruptedResponses();
     if (!requestObservation) {
       throw new Error("missing request observer");
@@ -2189,8 +2191,7 @@ it.each(
 )(
   "Responses reader settlement: $producer / $reader / $tool / projected=$projected / raw=$raw",
   async ({ producer, reader, tool, projected, raw }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const { model, source, stream, requestObservation } = await observeInterruptedResponses();
     if (!requestObservation) {
       throw new Error("missing request observer");
@@ -2357,7 +2358,6 @@ it.each(
     })),
   ),
 )("interrupted argument delivery: $ending / $order", async ({ ending, order }) => {
-  const start = 1_800_000_000_000;
   let now = start;
   vi.spyOn(Date, "now").mockImplementation(() => now);
   const { model, source, stream, requestObservation } = await observeInterruptedResponses();
@@ -2592,7 +2592,6 @@ it.each([
           : undefined;
     const malformed = order.includes("null");
     const text = { content: "Answer" };
-    const start = 1_800_000_000_000;
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const content =
@@ -2665,14 +2664,7 @@ it.each([
         }
         return source;
       },
-      {
-        runId: "recovery",
-        provider: openRouterModel.provider,
-        model: openRouterModel.id,
-        api: openRouterModel.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "model-call",
-      },
+      callContext(openRouterModel, "recovery", "model-call"),
     );
     const stream = await invoke(openRouterModel, { messages: [] });
     const accepted = [];
@@ -2739,7 +2731,6 @@ it.each([
   "seed eof",
   "open eof",
 ] as const)("Anthropic settles seed and live tool arguments: %s", async (mode) => {
-  const start = 1_800_000_000_000;
   let now = start;
   vi.spyOn(Date, "now").mockImplementation(() => now);
   const host = getAiTransportHost();
@@ -2790,14 +2781,7 @@ it.each([
   try {
     const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
       createAnthropicMessagesTransportStreamFn(),
-      {
-        runId: "messages",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "model-call",
-      },
+      callContext(model, "messages", "model-call"),
     );
     const stream = await invoke(
       model,
@@ -2866,7 +2850,6 @@ it.each([
   "eof",
   "seed eof",
 ] as const)("Google Interactions settles tool timing at validation: %s", async (outcome) => {
-  const start = 1_800_000_000_000;
   let now = start;
   vi.spyOn(Date, "now").mockImplementation(() => now);
   const model = makeProviderModelFixture<"google-interactions">({
@@ -2919,14 +2902,7 @@ it.each([
           { messages: [{ role: "user", content: "test", timestamp: 1 }] },
           { apiKey: "synthetic" },
         ),
-      {
-        runId: "interactions",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "model-call",
-      },
+      callContext(model, "interactions", "model-call"),
     );
     const stream = await call(model, { messages: [] });
     const args = { q: "ready" };
@@ -3004,7 +2980,6 @@ it.each([
   { finish: "tool_calls", stop: "toolUse", early: true, bound: 60 },
   { finish: "tool_calls", stop: "toolUse", early: true, buffered: true, bound: 60 },
 ] as const)("Mistral settles arguments: $finish / $stop / $buffered / $text", async (row) => {
-  const start = 1_800_000_000_000;
   let now = start;
   vi.spyOn(Date, "now").mockImplementation(() => now);
   const model = makeProviderModelFixture<"mistral-conversations">({
@@ -3039,14 +3014,7 @@ it.each([
   try {
     const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
       () => streamMistral(model, { messages: [] }, { apiKey: "synthetic" }),
-      {
-        runId: "mistral",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "model-call",
-      },
+      callContext(model, "mistral", "model-call"),
     );
     const stream = await invoke(model, { messages: [] });
     const args = { path: "example.md" };
@@ -3138,7 +3106,6 @@ it.each(
   async (row) => {
     const { schedule, buffered, keep } = row;
     const partial = "partial" in row && row.partial;
-    const start = 1_800_000_000_000;
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const source = createAssistantMessageEventStream();
@@ -3147,14 +3114,7 @@ it.each(
         streamFn: () => source,
         output: [{ from: keep ? "absent" : /DRAFT/g, to: "" }],
       }),
-      {
-        runId: "append",
-        provider: openRouterModel.provider,
-        model: openRouterModel.id,
-        api: openRouterModel.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "model-call",
-      },
+      callContext(openRouterModel, "append", "model-call"),
     );
     const stream = await invoke(openRouterModel, { messages: [] });
     const reader = stream[Symbol.asyncIterator]();
@@ -3237,8 +3197,7 @@ it.each([
   "guardrail_intervened",
   "refusal",
 ] as const)("native Bedrock resolves tool previews at validation: %s", async (mode) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const { signal } = new AbortController();
   const times = [20, 30, 60, 80, 100];
   const stopClock = onLlmRequestActivity(signal, () =>
@@ -3281,14 +3240,7 @@ it.each([
     const call = wrapStreamFnWithDiagnosticModelCallEvents(
       (_model, context, options) =>
         streamBedrockForTest(model, context, { ...options, region: "us-east-1" }),
-      {
-        runId: "bedrock",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "model-call",
-      },
+      callContext(model, "bedrock", "model-call"),
     );
     const stream = await call(
       model,
@@ -3339,17 +3291,12 @@ it.each(
 )(
   "unmarked SDK tool preview: seed=$seed accepted=$accepted raw=$raw result=$resultOnly",
   async ({ seed, accepted, raw, resultOnly }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
-    const call = wrapStreamFnWithDiagnosticModelCallEvents(() => source, {
-      runId: "sdk",
-      provider: openRouterModel.provider,
-      model: openRouterModel.id,
-      api: openRouterModel.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "model-call",
-    });
+    const call = wrapStreamFnWithDiagnosticModelCallEvents(
+      () => source,
+      callContext(openRouterModel, "sdk", "model-call"),
+    );
     const stream = await call(openRouterModel, { messages: [] });
     const args = { q: "ready" };
     const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: args };
@@ -3453,8 +3400,7 @@ it.each([
   "mismatched error",
   "text bound",
 ])("tool reply authority: %s", async (mode) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const tool: ToolCall = {
     type: "toolCall",
     id: "call",
@@ -3556,14 +3502,7 @@ it.each([
       source.end(result);
       return { result: readResult, [Symbol.asyncIterator]: () => source[Symbol.asyncIterator]() };
     },
-    {
-      runId: "authority",
-      provider: openRouterModel.provider,
-      model: openRouterModel.id,
-      api: openRouterModel.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "model",
-    },
+    callContext(openRouterModel, "authority", "model"),
   );
   const stream = await invoke(openRouterModel, { messages: [] });
   const ends = [];
@@ -3606,8 +3545,7 @@ it.each([
   "override",
   "override retained",
 ])("implicit tool observation: %s", async (mode) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const draft: ToolCall = {
     type: "toolCall",
     id: "call",
@@ -3703,14 +3641,7 @@ it.each([
           }
         : source;
     },
-    {
-      runId: "tool-observation",
-      provider: openRouterModel.provider,
-      model: openRouterModel.id,
-      api: openRouterModel.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "model",
-    },
+    callContext(openRouterModel, "tool-observation", "model"),
   );
   const stream = await invoke(openRouterModel, { messages: [] });
   if (mode === "bound mutation") {
@@ -3749,8 +3680,7 @@ it.each(
     ].map((ending) => ({ source, ending })),
   ),
 )("read-only tool timing: $source / $ending", async ({ source, ending }) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const tool: ToolCall = {
     type: "toolCall",
     id: "read-id",
@@ -3809,14 +3739,10 @@ it.each(
       }
     },
   });
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(() => readonly, {
-    runId: "readonly",
-    provider: openRouterModel.provider,
-    model: openRouterModel.id,
-    api: openRouterModel.api,
-    trace: createDiagnosticTraceContext(),
-    nextCallId: () => "model",
-  })(openRouterModel, { messages: [] });
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    () => readonly,
+    callContext(openRouterModel, "readonly", "model"),
+  )(openRouterModel, { messages: [] });
   const seen = [];
   for await (const event of stream) {
     seen.push(event.type);
@@ -3850,14 +3776,10 @@ it.each(
 
 it.each(["name", "id"])("SDK retained preview: replaced %s before error", async (field) => {
   const source = createAssistantMessageEventStream();
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(() => source, {
-    runId: "replaced",
-    provider: openRouterModel.provider,
-    model: openRouterModel.id,
-    api: openRouterModel.api,
-    trace: createDiagnosticTraceContext(),
-    nextCallId: () => "sdk",
-  })(openRouterModel, { messages: [] });
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    () => source,
+    callContext(openRouterModel, "replaced", "sdk"),
+  )(openRouterModel, { messages: [] });
   const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: {} };
   const parts = ['{"q":"', 'old"}', '{"q":'];
   for (const [index, delta] of parts.entries()) {
@@ -3948,17 +3870,12 @@ it.each(
 )(
   "SDK retained preview: $reason $mode result=$resultOnly",
   async ({ reason, resultOnly, mode }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(() => source, {
-      runId: "sdk",
-      provider: openRouterModel.provider,
-      model: openRouterModel.id,
-      api: openRouterModel.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "model-call",
-    })(openRouterModel, { messages: [] });
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      () => source,
+      callContext(openRouterModel, "sdk", "model-call"),
+    )(openRouterModel, { messages: [] });
     const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: { q: "ready" } };
     const terminalCase =
       mode.startsWith("timed ") ||
@@ -4225,8 +4142,7 @@ it.each(
 )(
   "GenerateContent tool decision: $profile / $ending / text=$text",
   async ({ profile, ending, text }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const model = makeProviderModelFixture({
       api: "google-generative-ai",
       provider: "google",
@@ -4264,14 +4180,10 @@ it.each(
       stopReason: "stop",
       errorMessage: undefined,
     });
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(() => source, {
-      runId: "generate",
-      provider: model.provider,
-      model: model.id,
-      api: model.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "model-call",
-    });
+    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+      () => source,
+      callContext(model, "generate", "model-call"),
+    );
     const stream = await invoke(model, { messages: [] });
     await consumeGoogleGenerateContentStream({
       chunks: chunks(),
@@ -4324,8 +4236,7 @@ it.each(
 )(
   "local rejection: $api / $outcome / surviving text=$text",
   async ({ api, outcome, error, text }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const host = getAiTransportHost();
     const mistral = makeProviderModelFixture<"mistral-conversations">({
       api: "mistral-conversations",
@@ -4379,14 +4290,7 @@ it.each(
         api === "mistral"
           ? () => streamMistral(mistral, { messages: [] }, { apiKey: "synthetic" })
           : createOpenAICompletionsTransportStreamFn(),
-        {
-          runId: "local-rejection",
-          provider: model.provider,
-          model: model.id,
-          api: model.api,
-          trace: createDiagnosticTraceContext(),
-          nextCallId: () => "rejected",
-        },
+        callContext(model, "local-rejection", "rejected"),
       );
       const stream = await invoke(
         model,
@@ -4520,8 +4424,7 @@ it.each(
 )(
   "parser-held prefix: $parser / $schedule / $mode",
   async ({ model, prefix, suffix, schedule, mode }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const stacked = mode.startsWith("stacked ");
     const innerDependent = mode === "stacked inner lookahead";
@@ -4571,14 +4474,7 @@ it.each(
           ...(mode === "previous" ? [{ from: "DRAFT", to: "" }] : []),
         ],
       }),
-      {
-        runId: "held",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "held",
-      },
+      callContext(model, "held"),
     )(model, { messages: [] });
     const reader = stream[Symbol.asyncIterator]();
     const received: string[] = [];
@@ -4695,6 +4591,64 @@ it.each(
   },
 );
 
+it("keeps managed Completions delivery independent of interleaved timing interest", async () => {
+  const model = makeCompletionsModel();
+  const clock = producerClock();
+  async function* feed(traced: boolean) {
+    for (const [ms, content] of [
+      [20, "header"],
+      [60, "answer"],
+      [100, ""],
+    ] as const) {
+      if (traced) {
+        clock.mockReturnValue(start + ms);
+      }
+      yield content ? makeCompletionsChunk({ content }) : makeCompletionsChunk({}, "stop");
+    }
+  }
+  const run = async (traced: boolean, mixed: boolean) => {
+    setDiagnosticsEnabledForProcess(traced);
+    const base: StreamFn = async (_model, _context, options) => {
+      const source = createAssistantMessageEventStream();
+      const output = createAssistantOutput(model);
+      const terminalAt = await processCompletionsStream(feed(traced), output, model, source, {
+        mode: "managed",
+        bufferedChunkCount: mixed ? 1 : 0,
+        trackTextAppends: providerRequestObservation.tracksTextAppends(options),
+      });
+      finalizeTransportStream({ stream: source, output, terminalAt });
+      return source;
+    };
+    return wrapStreamFnWithDiagnosticModelCallEvents(
+      mixed
+        ? wrapStreamFnTextTransforms({ streamFn: base, output: [{ from: "header", to: "" }] })
+        : base,
+      callContext(model, traced ? "timed" : mixed ? "mixed" : "off"),
+    )(model, { messages: [] });
+  };
+  const streams = await Promise.all([run(false, false), run(false, true), run(true, false)]);
+  for (const [i, stream] of streams.entries()) {
+    const expected = i === 1 ? "answer" : "headeranswer";
+    const received = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        received.push([event.delta, Boolean(event.buffered)]);
+        if (i !== 1) {
+          expect(getAssistantEventTimes(event)?.first).toBe(i === 2 ? start + 20 : undefined);
+        }
+      }
+    }
+    expect(received).toEqual([[expected, false]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+  }
+  const off = { first: undefined, generation: undefined, bound: undefined };
+  expect(await exportedTimings()).toStrictEqual([
+    off,
+    off,
+    { first: 20, generation: 80, bound: undefined },
+  ]);
+});
+
 it.each(
   [
     "direct",
@@ -4712,8 +4666,7 @@ it.each(
     })),
   ),
 )("queued Completions transformation work: $mode / stacked=$stacked", async ({ mode, stacked }) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const model = makeCompletionsModel();
   const source = createAssistantMessageEventStream();
   const output = createAssistantOutput(model);
@@ -4824,8 +4777,7 @@ it.each(
 )(
   "forwarded rewrite keeps delivery independent of timing: tracked=$tracked suffix=$suffix header=$header",
   async ({ tracked, suffix, header }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const model = makeCompletionsModel();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
@@ -4836,14 +4788,7 @@ it.each(
             output: [{ from: "header", to: "" }],
           })
         : () => queue,
-      {
-        runId: "forward",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "forward",
-      },
+      callContext(model, "forward"),
     )(model, { messages: [] });
     if (header !== "none") {
       clock.mockReturnValue(start + 10);
@@ -4908,8 +4853,7 @@ it.each(
 )(
   "mixed delivery after prefix removal: buffered=$buffered traced=$traced count=$count",
   async ({ buffered, traced, count }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
     const transform = wrapStreamFnTextTransforms({
@@ -4917,14 +4861,7 @@ it.each(
       output: [{ from: /^pre/u, to: "" }],
     });
     const invoke = traced
-      ? wrapStreamFnWithDiagnosticModelCallEvents(transform, {
-          runId: "delivery",
-          provider: model.provider,
-          model: model.id,
-          api: model.api,
-          trace: createDiagnosticTraceContext(),
-          nextCallId: () => "delivery",
-        })
+      ? wrapStreamFnWithDiagnosticModelCallEvents(transform, callContext(model, "delivery"))
       : transform;
     const stream = await invoke(model, { messages: [] });
     clock.mockReturnValue(start + 20);
@@ -4976,8 +4913,7 @@ it.each(
     ),
   ),
 )("surviving queued origin: $rewrite tracked=$tracked", async ({ tracked, rewrite }) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const model = makeCompletionsModel();
   const source = createAssistantMessageEventStream();
   const capture = rewrite.endsWith("capture");
@@ -4995,14 +4931,10 @@ it.each(
           : { from: /^header/u, to: "" },
     ],
   });
-  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(transform, {
-    runId: "survivor",
-    provider: model.provider,
-    model: model.id,
-    api: model.api,
-    trace: createDiagnosticTraceContext(),
-    nextCallId: () => "survivor",
-  });
+  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+    transform,
+    callContext(model, "survivor"),
+  );
   const stream = await invoke(model, { messages: [] });
   const chunks = lookahead
     ? ["pre", "fix"]
@@ -5064,8 +4996,7 @@ it.each(
 )(
   "queued origin selection: $delivery / tracked=$tracked / provisional=$provisional / $rewrite",
   async ({ delivery, tracked, provisional, rewrite }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
     const remove = rewrite === "remove header";
@@ -5079,14 +5010,7 @@ it.each(
         streamFn: () => source,
         output: [{ from: erased ? "headeranswer" : remove ? "header" : "unused", to: "" }],
       }),
-      {
-        runId: "origin",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "origin",
-      },
+      callContext(model, "origin"),
     );
     const stream = await invoke(model, { messages: [] });
     if (single) {
@@ -5172,8 +5096,7 @@ it.each([
   "replay pending prefix",
   "replay removed prefix",
 ])("retained queue evidence after transfer: %s", async (mode) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const model = makeCompletionsModel();
   const source = createAssistantMessageEventStream();
   const queue = createAssistantMessageEventStream();
@@ -5206,14 +5129,7 @@ it.each([
       : forward || replay
         ? () => queue
         : transform,
-    {
-      runId: "transfer",
-      provider: model.provider,
-      model: model.id,
-      api: model.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "transfer",
-    },
+    callContext(model, "transfer"),
   );
   const stream = await invoke(model, { messages: [] });
   const chunks = lookahead
@@ -5339,8 +5255,7 @@ it.each(
 )(
   "replay owns only retained snapshots: $mode / $owner / tracked=$tracked",
   async ({ mode, owner, tracked }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const model = makeCompletionsModel();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
@@ -5357,14 +5272,7 @@ it.each(
       wrapStreamFnTextTransforms({ streamFn: () => stream, output: [rewrite] });
     const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
       after ? projecting(queue) : () => queue,
-      {
-        runId: "replay",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "replay",
-      },
+      callContext(model, "replay"),
     )(model, { messages: [] });
     const chunks = deferred || proofAfter ? ["pre", "f", "ix"] : ["header", "tag", "answer"];
     for (const [index, delta] of chunks.entries()) {
@@ -5458,8 +5366,7 @@ it.each(
 )(
   "queue transfer ownership: pending=$pending replay=$replay fresh=$fresh $rewrite",
   async ({ pending, replay, fresh, rewrite }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const model = makeCompletionsModel();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
@@ -5475,14 +5382,7 @@ it.each(
       });
     const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
       replay ? transform(queue) : () => queue,
-      {
-        runId: "transfer",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "transfer",
-      },
+      callContext(model, "transfer"),
     )(model, { messages: [] });
     const delta = (value: string) => ({
       type: "text_delta" as const,
@@ -5561,8 +5461,7 @@ it.each(
 )("pending queue ownership: $delivery held=$held $rewrite", async ({ delivery, held, rewrite }) => {
   const replay = delivery !== "plain";
   const failed = delivery === "replay";
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const source = createAssistantMessageEventStream();
   const queue = createAssistantMessageEventStream();
   const model = makeCompletionsModel();
@@ -5584,14 +5483,7 @@ it.each(
         ...(rewrite === "placeholder" ? [{ from: /^$/u, to: "placeholder" }] : []),
       ],
     }),
-    {
-      runId: "pending",
-      provider: model.provider,
-      model: model.id,
-      api: model.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "pending",
-    },
+    callContext(model, "pending"),
   )(model, { messages: [] });
   for (const [delta, ms, buffered] of [
     ["header", 20, !held],
@@ -5665,8 +5557,7 @@ it.each(
 )(
   "independent arrival records: $mode tracked=$tracked remove=$remove",
   async ({ mode, tracked, remove }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const model = makeCompletionsModel();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
@@ -5677,14 +5568,7 @@ it.each(
     });
     const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
       replay ? () => queue : transform,
-      {
-        runId: "transfer",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "transfer",
-      },
+      callContext(model, "transfer"),
     )(model, { messages: [] });
     clock.mockReturnValue(start + 20);
     const header = {
@@ -5958,20 +5842,12 @@ it.each(
 )(
   "queued source alignment: $name tracking=$tracking",
   async ({ chunks, rules, expected, exact, tracking, tail }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
     const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
       wrapStreamFnTextTransforms({ streamFn: () => source, output: rules }),
-      {
-        runId: "alignment",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "alignment",
-      },
+      callContext(model, "alignment"),
     )(model, { messages: [] });
     for (const [index, delta] of [...chunks, tail].entries()) {
       clock.mockReturnValue(start + 20 * (index + 1));
@@ -6023,8 +5899,7 @@ it.each(
 )(
   "captured delivery: $to held=$held traced=$traced stacked=$stacked",
   async ({ from, to, held, traced, strip, stacked }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
     const remove = strip ? [{ from: strip, to: "" }] : [];
@@ -6036,14 +5911,7 @@ it.each(
       ? wrapStreamFnTextTransforms({ streamFn: first, output: remove })
       : first;
     const invoke = traced
-      ? wrapStreamFnWithDiagnosticModelCallEvents(transform, {
-          runId: "capture",
-          provider: model.provider,
-          model: model.id,
-          api: model.api,
-          trace: createDiagnosticTraceContext(),
-          nextCallId: () => "capture",
-        })
+      ? wrapStreamFnWithDiagnosticModelCallEvents(transform, callContext(model, "capture"))
       : transform;
     const stream = await invoke(model, { messages: [] });
     for (const [ms, delta, buffered] of [
@@ -6088,20 +5956,15 @@ it.each(
 )(
   "forwarded unobserved replay: $rewrite provisional=$provisional",
   async ({ provisional, rewrite }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const replay = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(() => queue, {
-      runId: "forwarded",
-      provider: model.provider,
-      model: model.id,
-      api: model.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "forwarded",
-    })(model, { messages: [] });
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      () => queue,
+      callContext(model, "forwarded"),
+    )(model, { messages: [] });
     clock.mockReturnValue(start + 20);
     source.push({ type: "text_delta", contentIndex: 0, delta: "header" });
     clock.mockReturnValue(start + 40);
@@ -6251,8 +6114,7 @@ it.each(
 )(
   "equivalent output chains: $name / $delivery",
   async ({ head, body, first, next, expected, delivery }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const model = makeCompletionsModel();
     const run = async (stacked: boolean) => {
       clock.mockReturnValue(start);
@@ -6265,14 +6127,7 @@ it.each(
       const id = stacked ? "stacked" : "single";
       const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
         stacked ? wrapStreamFnTextTransforms({ streamFn: inner, output: [next] }) : inner,
-        {
-          runId: id,
-          provider: model.provider,
-          model: model.id,
-          api: model.api,
-          trace: createDiagnosticTraceContext(),
-          nextCallId: () => id,
-        },
+        callContext(model, id),
       )(model, { messages: [] });
       for (const [ms, delta, held] of [
         [20, head, "head held"],
@@ -6354,8 +6209,7 @@ it.each(
 )(
   "verified forwarded prefix: replay=$replay late=$late split=$split",
   async ({ replay, late, split }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const original = createAssistantMessageEventStream();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
@@ -6375,14 +6229,10 @@ it.each(
       streamFn: split ? () => queue : inner,
       output: select,
     });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(outer, {
-      runId: "verified",
-      provider: model.provider,
-      model: model.id,
-      api: model.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "verified",
-    })(model, { messages: [] });
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      outer,
+      callContext(model, "verified"),
+    )(model, { messages: [] });
     for (const [ms, delta] of [
       [20, head],
       [40, ";"],
@@ -6444,22 +6294,14 @@ it.each(
     ["none", "first", "second"].map((keep) => ({ tracked, keep })),
   ),
 )("prefix-limited replay: tracked=$tracked keep=$keep", async ({ tracked, keep }) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const source = createAssistantMessageEventStream();
   const queue = createAssistantMessageEventStream();
   const model = makeCompletionsModel();
   const select = keep === "none" ? /^debug:/u : keep === "first" ? /^#/u : /^#A/u;
   const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
     wrapStreamFnTextTransforms({ streamFn: () => queue, output: [{ from: select, to: "" }] }),
-    {
-      runId: "partial",
-      provider: model.provider,
-      model: model.id,
-      api: model.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "partial",
-    },
+    callContext(model, "partial"),
   )(model, { messages: [] });
   const chunks =
     keep === "none"
@@ -6540,8 +6382,7 @@ it.each(
     const prefix = route === "prefixed" ? "x" : "";
     const atEnd = capture === "end";
     const lookbehind = capture === "lookbehind";
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
@@ -6554,14 +6395,7 @@ it.each(
         streamFn: () => (split ? queue : source),
         output: split ? [remove, ...last] : [copy, remove, ...last],
       }),
-      {
-        runId: "complete",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "complete",
-      },
+      callContext(model, "complete"),
     )(model, { messages: [] });
     for (const [ms, delta] of [
       [20, "HA"],
@@ -6665,8 +6499,7 @@ it.each(["disabled", "endpoint"])(
 it.each(["late middle", "ordered", "replayed", "retained"])(
   "capture dependency chronology: %s",
   async (mode) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const original = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
@@ -6681,14 +6514,7 @@ it.each(["late middle", "ordered", "replayed", "retained"])(
             ]
           : [{ from: /^H(A)B:/u, to: "$1" }],
       }),
-      {
-        runId: "dependency",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "dependency",
-      },
+      callContext(model, "dependency"),
     )(model, { messages: [] });
     const delta = (value: string) => ({
       type: "text_delta" as const,
@@ -6803,8 +6629,7 @@ it.each(["unstamped", "provisional", "confirmed"])(
 it.each(["remove first", "mixed", "replay confirmed", "replay invalid"])(
   "retained evidence on demand: %s",
   async (mode) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
@@ -6820,14 +6645,7 @@ it.each(["remove first", "mixed", "replay confirmed", "replay invalid"])(
     });
     const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
       mode === "mixed" ? () => queue : outer,
-      {
-        runId: "demand",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "demand",
-      },
+      callContext(model, "demand"),
     )(model, { messages: [] });
     for (const [ms, delta] of [
       [20, replay ? "AB" : "header"],
@@ -6887,8 +6705,7 @@ it.each(["remove first", "mixed", "replay confirmed", "replay invalid"])(
 it.each([false, true].flatMap((forward) => [false, true].map((extra) => ({ forward, extra }))))(
   "managed queue before observation: forward=$forward extra=$extra",
   async ({ forward, extra }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
@@ -6935,14 +6752,9 @@ it.each([false, true].flatMap((forward) => [false, true].map((extra) => ({ forwa
     const read = () => queue;
     clock.mockReturnValue(start);
     const stream = forward
-      ? await wrapStreamFnWithDiagnosticModelCallEvents(read, {
-          runId: "later",
-          provider: model.provider,
-          model: model.id,
-          api: model.api,
-          trace: createDiagnosticTraceContext(),
-          nextCallId: () => "later",
-        })(model, { messages: [] })
+      ? await wrapStreamFnWithDiagnosticModelCallEvents(read, callContext(model, "later"))(model, {
+          messages: [],
+        })
       : read();
     clock.mockReturnValue(start + 100);
     const expected = extra ? "answer!?" : "answer!";
@@ -6976,8 +6788,7 @@ it.each(
   const behind = kind === "behind";
   const direct = kind !== "consumed" && !inherited && !behind;
   const lookahead = kind === "lookahead";
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const queue = createAssistantMessageEventStream();
   const model = makeCompletionsModel();
   const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
@@ -7010,14 +6821,7 @@ it.each(
                   ]
                 : [{ from: /^H(A):/u, to: "$1" }],
     }),
-    {
-      runId: "prefix",
-      provider: model.provider,
-      model: model.id,
-      api: model.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "prefix",
-    },
+    callContext(model, "prefix"),
   )(model, { messages: [] });
   const delta = (value: string) => ({
     type: "text_delta" as const,
@@ -7071,8 +6875,7 @@ it.each(
 });
 
 it.each([false, true])("shared sticky output rules: stacked=%s", async (stacked) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const source = createAssistantMessageEventStream();
   const model = makeCompletionsModel();
   const pattern = /./uy;
@@ -7084,14 +6887,7 @@ it.each([false, true])("shared sticky output rules: stacked=%s", async (stacked)
   });
   const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
     stacked ? wrapStreamFnTextTransforms({ streamFn: inner, output: [y] }) : inner,
-    {
-      runId: "sticky",
-      provider: model.provider,
-      model: model.id,
-      api: model.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "sticky",
-    },
+    callContext(model, "sticky"),
   )(model, { messages: [] });
   for (const [ms, delta] of [
     [20, "a"],
@@ -7123,8 +6919,7 @@ it.each([
   "same leading character",
   "different character",
 ])("projected eligibility: %s", async (mode) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const source = createAssistantMessageEventStream();
   const model = makeCompletionsModel();
   const pending = mode === "pending" || mode === "identity";
@@ -7153,14 +6948,10 @@ it.each([
         output: [{ from: /^$/u, to: mode === "empty" ? "A" : "none" }],
       })
     : inner;
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(output, {
-    runId: "eligibility",
-    provider: model.provider,
-    model: model.id,
-    api: model.api,
-    trace: createDiagnosticTraceContext(),
-    nextCallId: () => "eligibility",
-  })(model, { messages: [] });
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    output,
+    callContext(model, "eligibility"),
+  )(model, { messages: [] });
   for (const [ms, delta] of [
     [20, head],
     [40, body],
@@ -7238,8 +7029,7 @@ it("pending whole-capture checks scale with input length", async () => {
 });
 
 it.each(["lookbehind", "repeat", "replay"])("forwarded source requirements: %s", async (mode) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const source = createAssistantMessageEventStream();
   const queue = createAssistantMessageEventStream();
   const model = makeCompletionsModel();
@@ -7255,14 +7045,7 @@ it.each(["lookbehind", "repeat", "replay"])("forwarded source requirements: %s",
         ];
   const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
     wrapStreamFnTextTransforms({ streamFn: () => queue, output: rules }),
-    {
-      runId: "origin",
-      provider: model.provider,
-      model: model.id,
-      api: model.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "origin",
-    },
+    callContext(model, "origin"),
   )(model, { messages: [] });
   const chunks = repeated
     ? ([
@@ -7329,8 +7112,7 @@ it.each(["lookbehind", "repeat", "replay"])("forwarded source requirements: %s",
 });
 
 it.each([false, true])("complete replay of copied owner: needs fresh=%s", async (fresh) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const source = createAssistantMessageEventStream();
   const queue = createAssistantMessageEventStream();
   const model = makeCompletionsModel();
@@ -7339,14 +7121,7 @@ it.each([false, true])("complete replay of copied owner: needs fresh=%s", async 
       streamFn: () => queue,
       output: [{ from: fresh ? /^A(?=AB)/u : /^A/u, to: "" }],
     }),
-    {
-      runId: "duplicate",
-      provider: model.provider,
-      model: model.id,
-      api: model.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "duplicate",
-    },
+    callContext(model, "duplicate"),
   )(model, { messages: [] });
   for (const [ms, delta] of [
     [20, "A"],
@@ -7518,8 +7293,7 @@ it.each(
 )(
   "projected literal slices: $name held=$held stacked=$stacked",
   async ({ first, next, expected, tail, held, stacked, head, body }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
     const inner = wrapStreamFnTextTransforms({
@@ -7528,14 +7302,7 @@ it.each(
     });
     const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
       stacked ? wrapStreamFnTextTransforms({ streamFn: inner, output: [next] }) : inner,
-      {
-        runId: "literal",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "literal",
-      },
+      callContext(model, "literal"),
     )(model, { messages: [] });
     for (const [ms, delta, buffered] of [
       [20, head, !held],
@@ -7574,8 +7341,7 @@ it.each(
 it.each([false, true].flatMap((lookahead) => [false, true].map((fresh) => ({ lookahead, fresh }))))(
   "replay input boundary: lookahead=$lookahead needs fresh=$fresh",
   async ({ lookahead, fresh }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
@@ -7588,14 +7354,7 @@ it.each([false, true].flatMap((lookahead) => [false, true].map((fresh) => ({ loo
         : /^H(answer);/u;
     const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
       wrapStreamFnTextTransforms({ streamFn: () => queue, output: [{ from, to: "$1" }] }),
-      {
-        runId: "delimiter",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "delimiter",
-      },
+      callContext(model, "delimiter"),
     )(model, { messages: [] });
     for (const [ms, delta] of [
       [20, "Hanswer"],
@@ -7637,21 +7396,13 @@ it.each([false, true].flatMap((lookahead) => [false, true].map((fresh) => ({ loo
 it.each([false, true])(
   "independently forwarded duplicate basename: pending=%s",
   async (pending) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
     const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
       wrapStreamFnTextTransforms({ streamFn: () => queue, output: [{ from: /^.*\//u, to: "" }] }),
-      {
-        runId: "basename",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "basename",
-      },
+      callContext(model, "basename"),
     )(model, { messages: [] });
     const delta = (value: string) => ({
       type: "text_delta" as const,
@@ -7698,8 +7449,7 @@ it.each([false, true])(
 it.each(["H", "a longer header"])(
   "forwarded single arrival after rewriting header to %s",
   async (replacement) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
@@ -7708,14 +7458,7 @@ it.each(["H", "a longer header"])(
         streamFn: () => queue,
         output: [{ from: replacement, to: "" }],
       }),
-      {
-        runId: "forward",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "forward",
-      },
+      callContext(model, "forward"),
     )(model, { messages: [] });
     clock.mockReturnValue(start + 20);
     for (const delta of ["", "header"]) {
@@ -7769,8 +7512,7 @@ it.each(
     })),
   ),
 )("standalone capture proof: $schedule / $decoration", async ({ schedule, decoration }) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const source = createAssistantMessageEventStream();
   const model = makeCompletionsModel();
   const literal = decoration === "literal lookahead";
@@ -7803,14 +7545,7 @@ it.each(
               { from: before + "H" + after, to: "" },
             ],
     }),
-    {
-      runId: "capture",
-      provider: model.provider,
-      model: model.id,
-      api: model.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "capture",
-    },
+    callContext(model, "capture"),
   )(model, { messages: [] });
   for (const [ms, delta] of [
     [20, header],
@@ -7852,19 +7587,14 @@ it.each(
 it.each([false, true])(
   "unverified rewrite covers delayed earlier input: replay=$replay",
   async (replay) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(() => queue, {
-      runId: "reverse",
-      provider: model.provider,
-      model: model.id,
-      api: model.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "reverse",
-    })(model, { messages: [] });
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      () => queue,
+      callContext(model, "reverse"),
+    )(model, { messages: [] });
     const delta = (value: string) => ({
       type: "text_delta" as const,
       contentIndex: 0,
@@ -7907,8 +7637,7 @@ it.each([false, true])(
 it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as const)(
   "queued transform preserves only surviving evidence: %s",
   async (mode) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const model = makeCompletionsModel();
     const source = createAssistantMessageEventStream();
     const snapshot = mode.endsWith("snapshot");
@@ -7920,14 +7649,7 @@ it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as con
     });
     const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
       snapshot ? () => queue : transform,
-      {
-        runId: "transfer",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "transfer",
-      },
+      callContext(model, "transfer"),
     )(model, { messages: [] });
     for (const [ms, delta, held] of [
       [20, "_", buffered],
@@ -8275,8 +7997,7 @@ it.each([
     second,
     tail,
   }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const model = makeCompletionsModel();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
@@ -8285,14 +8006,7 @@ it.each([
         streamFn: () => queue,
         output: [{ from: "DRAFT", to: "" }, outer],
       }),
-      {
-        runId: "projection",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "projection",
-      },
+      callContext(model, "projection"),
     )(model, { messages: [] });
     const base = wrapStreamFnTextTransforms({
       streamFn: () => source,
@@ -8519,8 +8233,7 @@ const terminalToolCases = (["anthropic", "anthropic-sdk", "bedrock", "google"] a
 it.each(terminalToolCases)(
   "terminal tool eligibility: $provider / $outcome / surviving text=$text",
   async ({ provider, outcome, text }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const { signal } = new AbortController();
     const host = getAiTransportHost();
     const args = { q: "ready" };
@@ -8713,14 +8426,10 @@ it.each(terminalToolCases)(
                     apiKey: "synthetic",
                   })
               : createAnthropicMessagesTransportStreamFn();
-      const call = wrapStreamFnWithDiagnosticModelCallEvents(source, {
-        runId: "eligibility",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "model-call",
-      });
+      const call = wrapStreamFnWithDiagnosticModelCallEvents(
+        source,
+        callContext(model, "eligibility", "model-call"),
+      );
       const stream = await call(model, context, { apiKey: "synthetic", signal });
       const delivered = [];
       const calls = [];
@@ -8839,8 +8548,7 @@ it.each(
     [false, true].map((reverse) => ({ mode, reverse })),
   ),
 )("same-source timing tie: $mode / reversed=$reverse", async ({ mode, reverse }) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const tool: ToolCall = { type: "toolCall", name: "read", id: "same", arguments: { q: "ready" } };
   const isTool = mode.endsWith(" first");
   const reason = isTool ? "toolUse" : "stop";
@@ -8864,14 +8572,7 @@ it.each(
         }
       },
     }),
-    {
-      runId: "tie",
-      provider: openRouterModel.provider,
-      api: openRouterModel.api,
-      model: openRouterModel.id,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "tie",
-    },
+    callContext(openRouterModel, "tie"),
   )(openRouterModel, { messages: [] });
   clock.mockReturnValue(start + 60);
   if (isTool) {
@@ -8922,8 +8623,7 @@ it.each(
     ),
   ),
 )("output source order: $kind $order reversed=$reverse", async ({ kind, order, reverse }) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const tool: ToolCall = {
     type: "toolCall",
     id: "read-id",
@@ -8975,14 +8675,7 @@ it.each(
         yield { type: "done", reason, message };
       },
     }),
-    {
-      runId: "arrival",
-      provider: openRouterModel.provider,
-      api: openRouterModel.api,
-      model: openRouterModel.id,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "arrival",
-    },
+    callContext(openRouterModel, "arrival"),
   )(openRouterModel, { messages: [] });
   const seen = [];
   for await (const event of stream) {
@@ -9021,8 +8714,7 @@ it.each(
     ].map((mode) => ({ schedule, mode })),
   ),
 )("queued tool repair reasoning: $schedule / $mode", async ({ schedule, mode }) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const source = createAssistantMessageEventStream();
   const model = openRouterModel;
   const unmarked = mode === "unmarked";
@@ -9054,14 +8746,7 @@ it.each(
   };
   const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
     wrapStreamFnPromoteStandaloneTextToolCalls(unmarked ? plain : tracked, new Set(["read"])),
-    {
-      runId: "repair",
-      provider: model.provider,
-      model: model.id,
-      api: model.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "repair",
-    },
+    callContext(model, "repair"),
   )(model, { messages: [] });
   const marker = promoted
     ? "<function=read>\n<parameter=path>\nhere\n</parameter>\n</function>"
@@ -9171,20 +8856,12 @@ it.each(
 it.each([" ", "  ", "\t"].flatMap((space) => [true, false].map((before) => ({ space, before }))))(
   "queued argument whitespace: $space with prefix=$before",
   async ({ space, before }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const model = openRouterModel;
     const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
       wrapStreamFnPromoteStandaloneTextToolCalls(() => source, new Set(["read"])),
-      {
-        runId: "whitespace",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "whitespace",
-      },
+      callContext(model, "whitespace"),
     )(model, { messages: [] });
     const marker = "<function=read><parameter=path>pending";
     const inside = before && space !== "\t";
@@ -9261,8 +8938,7 @@ it.each([
   if (disabled) {
     setDiagnosticsEnabledForProcess(false);
   }
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const source = createAssistantMessageEventStream();
   const gate = Promise.withResolvers<void>();
   const emitExternal = external ? nextTurn() : undefined;
@@ -9271,7 +8947,7 @@ it.each([
       const observation = providerRequestObservation.get(options);
       if (prebuffered) {
         if (!unbound) {
-          observation?.observeToolStream?.(source);
+          setStreamTimingInterest(source, true);
         }
         await gate.promise;
       }
@@ -9284,14 +8960,7 @@ it.each([
   );
   const pending = wrapStreamFnWithDiagnosticModelCallEvents(
     trim ? wrapStreamFnTrimToolCallNames(repair, new Set(["read"])) : repair,
-    {
-      runId: "queued-tool",
-      provider: openRouterModel.provider,
-      api: openRouterModel.api,
-      model: openRouterModel.id,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "queued-tool",
-    },
+    callContext(openRouterModel, "queued-tool"),
   )(openRouterModel, { messages: [] });
   if (!prebuffered) {
     await pending;
@@ -9415,8 +9084,7 @@ it.each([
 });
 
 it.each(["replaced", "renamed", "intermediate"])("runner identity transition: %s", async (mode) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const clock = producerClock();
   const source = createAssistantMessageEventStream();
   const tool: ToolCall = {
     type: "toolCall",
@@ -9442,14 +9110,7 @@ it.each(["replaced", "renamed", "intermediate"])("runner identity transition: %s
       },
       new Set(["read"]),
     ),
-    {
-      runId: "transition",
-      provider: openRouterModel.provider,
-      api: openRouterModel.api,
-      model: openRouterModel.id,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "transition",
-    },
+    callContext(openRouterModel, "transition"),
   )(openRouterModel, { messages: [prior] });
   const reader = stream[Symbol.asyncIterator]();
   const intermediate = mode === "intermediate";
@@ -9558,7 +9219,6 @@ it.each(
     const failed = incomplete || ending !== "limit";
     const eof = ending === "eof" || ending === "connection loss";
     const textSeed = order.endsWith("snapshot");
-    const start = 1_800_000_000_000;
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const model = makeProviderModelFixture({
@@ -9782,14 +9442,7 @@ it.each(
               streamFn: base,
             })
           : base,
-      {
-        runId: "limit",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "model-call",
-      },
+      callContext(model, "limit", "model-call"),
     );
     const delivered: ToolCall[] = [];
     const committed: AssistantHistoryMessage[] = [];
@@ -9940,8 +9593,7 @@ it.each(
 )(
   "Responses retains only the original seed range on a repeated append: $boundary later=$later suffix=$suffix",
   async ({ boundary, later, suffix }) => {
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const model = makeProviderModelFixture({
       provider: "synthetic",
@@ -9961,14 +9613,7 @@ it.each(
           { from: "A", to: "" },
         ],
       }),
-      {
-        runId: "duplicate",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "duplicate",
-      },
+      callContext(model, "duplicate"),
     )(model, { messages: [] });
     const item = (text: string) => ({
       id: "m",
@@ -10940,8 +10585,7 @@ it.each(
   "Responses displaced original: $name / $boundary part=$part",
   async ({ example, boundary, part }) => {
     const { seed, delta, raw, from, visible, bound, prefix, later, trailing, revision } = example;
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const model = makeProviderModelFixture({
       provider: "synthetic",
@@ -10958,14 +10602,7 @@ it.each(
         },
         output: [{ from, to: "" }],
       }),
-      {
-        runId: "displaced",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "displaced",
-      },
+      callContext(model, "displaced"),
     )(model, { messages: [] });
     const block = (text: string) => ({ type: "output_text", text, annotations: [] });
     const item = (text: string | string[]) => ({
@@ -11359,7 +10996,6 @@ const replaySchedules = (["immediate", "queued"] as const).flatMap((schedule) =>
 it.each(replaySchedules)(
   "Responses $prefix / replay=$replay / $boundary / $schedule reader",
   async ({ schedule, prefix, boundary, replay }) => {
-    const start = 1_800_000_000_000;
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const model = makeProviderModelFixture({
@@ -11441,14 +11077,7 @@ it.each(replaySchedules)(
       live && "outer" in live
         ? wrapStreamFnTextTransforms({ streamFn: transformed, output: [...live.outer] })
         : transformed,
-      {
-        runId: "replay",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "model-call",
-      },
+      callContext(model, "replay", "model-call"),
     );
     const stream = await call(model, { messages: [] });
     const reader = stream[Symbol.asyncIterator]();
@@ -11637,7 +11266,6 @@ it.each(matrix)(
     parts,
     refusal,
   }) => {
-    const start = 1_800_000_000_000;
     if (disabled) {
       setDiagnosticsEnabledForProcess(false);
     }
@@ -11862,14 +11490,7 @@ it.each(matrix)(
             output: transforms,
           })
         : produce,
-      {
-        runId: "settlement",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "model-call",
-      },
+      callContext(model, "settlement", "model-call"),
     );
     const stream = await invoke(model, { messages: [] });
     const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
