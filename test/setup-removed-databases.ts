@@ -1,6 +1,10 @@
 import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeEach, vi } from "vitest";
+import { getSqliteRuntimeCapabilities } from "../src/infra/bun-sqlite-library.js";
 import { isPostgresSqlConnection } from "../src/infra/sql-connection.js";
+import type { SqliteWorkerBroker } from "../src/infra/sqlite-worker-broker.js";
 import type { StateDatabaseLifecycle } from "../src/state/openclaw-state-db-cache.types.js";
 import { sqliteTestAgentResources } from "./sqlite-test-close-diagnostic.js";
 import type { TestEnvHandle } from "./test-env.js";
@@ -9,6 +13,7 @@ const AGENT_LIFECYCLE = Symbol.for("openclaw.agentDatabaseLifecycle");
 const STATE_LIFECYCLE = Symbol.for("openclaw.stateDatabaseLifecycle");
 const SQLITE_WORKER_BROKER = Symbol.for("openclaw.sqliteWorkerBroker");
 const RUNNER_DRAINS_DATABASES = Symbol.for("openclaw.testRunnerDrainsDatabases");
+const KEEPALIVE_URL = new URL("./helpers/sqlite-worker-keepalive.mjs", import.meta.url);
 
 type DatabaseCache = ReadonlyMap<unknown, { db: object; path: string }>;
 type AgentLifecycle = Pick<
@@ -113,6 +118,45 @@ async function closeRemovedTestDatabases(): Promise<void> {
 }
 
 let runningTests = 0;
+let warmDir: string | undefined;
+let warmOpening: Promise<void> | undefined;
+let warmStores: { close(): Promise<void> }[] = [];
+let warmSeq = 0;
+async function warmSqliteWorkers(): Promise<void> {
+  const s = globalThis as Record<PropertyKey, unknown>;
+  const broker = s[SQLITE_WORKER_BROKER] as SqliteWorkerBroker | undefined;
+  warmStores = broker ? warmStores.filter((h) => broker.isAvailable(h)) : [];
+  const ok = !vi.isFakeTimers() && broker && Object.hasOwn(s, AGENT_LIFECYCLE);
+  const cap = getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources;
+  if (!ok || warmStores.length >= 2 || !cap) {
+    return;
+  }
+  warmDir ??= fs.mkdtempSync(join(fs.realpathSync.native(tmpdir()), "openclaw-sqlite-keepalive-"));
+  for (let missing = 2 - warmStores.length; missing > 0; missing -= 1) {
+    const databasePath = join(warmDir, `slot-${++warmSeq}.sqlite`);
+    fs.writeFileSync(databasePath, "");
+    const req = { moduleUrl: KEEPALIVE_URL, databasePath, input: undefined };
+    const store = await broker.open(req, undefined, undefined, { databaseEngine: "sqlite" });
+    warmStores.push(...(store ? [store] : []));
+  }
+}
+export async function releaseSqliteWorkerKeepalive(): Promise<void> {
+  await warmOpening?.catch(() => undefined);
+  const closes = await Promise.allSettled(warmStores.splice(0).map((h) => h.close()));
+  if (warmDir) {
+    fs.rmSync(warmDir, { recursive: true, force: true });
+    warmDir = undefined;
+  }
+  const errors = closes.flatMap((close) => (close.status === "rejected" ? [close.reason] : []));
+  if (errors.length > 0) {
+    throw new AggregateError(errors, "Warm SQLite workers did not close");
+  }
+}
+export function keepSqliteWorkersWarm(): void {
+  const clear = () => void (warmOpening = undefined);
+  beforeEach(() => (warmOpening ??= warmSqliteWorkers().finally(clear)));
+  afterAll(releaseSqliteWorkerKeepalive);
+}
 
 export function useRemovedDatabaseCleanup(): void {
   beforeEach(({ onTestFinished }) => {
@@ -134,6 +178,7 @@ export async function drainTestDatabases(
   event: "close" | "shared-state",
   onDrained?: () => void,
 ): Promise<void> {
+  await releaseSqliteWorkerKeepalive();
   const { drainAgentDatabaseResources } = await vi.importActual<
     typeof import("../src/state/openclaw-agent-db-resources.js")
   >("../src/state/openclaw-agent-db-resources.js");
