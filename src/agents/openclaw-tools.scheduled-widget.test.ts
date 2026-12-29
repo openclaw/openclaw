@@ -163,83 +163,24 @@ it.each([undefined, []] as Array<string[] | undefined>)(
 );
 
 it.each([
-  ["withheld for missing inline-widgets", {}, true],
-  [
-    "never built when the canvas host is disabled",
-    { config: { plugins: { entries: { canvas: { config: { host: { enabled: false } } } } } } },
-    false,
-  ],
-])("records show_widget for caps diagnostics only when %s", (_label, options, recorded) => {
-  const clientCapsWithheldToolNames = new Set<string>();
-  const tool = createWidget({ listingClientCaps: [], clientCapsWithheldToolNames, ...options });
-  expect(tool).toBeUndefined();
-  expect(clientCapsWithheldToolNames.has("show_widget")).toBe(recorded);
-});
-
-const OPENCLAW_CANVAS = ["group:openclaw", "canvas"];
-
-it.each([
-  { agentId: "session", run: "telegram:direct:1", listed: true, unknown: "canvas" },
-  { agentId: "cron", unknown: "canvas" },
+  { agentId: "cron-implied", allow: ["group:openclaw", "canvas"], unknown: "canvas" },
   {
     agentId: "cron-literal",
-    allow: [...OPENCLAW_CANVAS, "show_widget"],
+    allow: ["group:openclaw", "canvas", "show_widget"],
     unknown: "canvas, show_widget",
   },
-  {
-    agentId: "cron-host-disabled",
-    config: { plugins: { entries: { canvas: { config: { host: { enabled: false } } } } } },
-    unknown: "canvas, show_widget",
-  },
-  {
-    agentId: "cron-gateway-policy-allows",
-    config: { tools: { gatewayPolicy: { allow: ["session_status", "show_widget"] } } },
-    unknown: "canvas",
-  },
-  {
-    agentId: "cron-gateway-policy-excludes",
-    allow: ["canvas", "docs__search"],
-    config: {
-      mcp: { servers: { docs: { command: "docs" } } },
-      tools: { gatewayPolicy: { allow: [] } },
-    },
-    unknown: "canvas, show_widget",
-  },
-  {
-    agentId: "cron-node-provider",
-    allow: ["canvas", "tts"],
-    options: { messageProvider: "node" },
-    unknown: "canvas, show_widget",
-  },
-  {
-    agentId: "cron-memory-flush",
-    allow: ["canvas"],
-    options: { trigger: "memory" as const, memoryFlushWritePath: "memory/note.md" },
-    unknown: "canvas, show_widget",
-  },
-])(
-  "reports a canvas grant without inline widgets on $agentId as unknown: $unknown",
-  ({
+])("names $unknown as unavailable in a cron run that allows $allow", (testCase) => {
+  const { agentId, allow, unknown } = testCase;
+  const tools = createOpenClawCodingTools({
     agentId,
-    run = "cron:job:run:1",
-    allow = OPENCLAW_CANVAS,
-    config,
-    options,
-    listed = false,
-    unknown,
-  }) => {
-    logWarn.mockClear();
-    const tools = createOpenClawCodingTools({
-      ...options,
-      agentId,
-      sessionKey: `agent:${agentId}:${run}`,
-      config: { ...config, agents: { entries: { [agentId]: { tools: { allow } } } } },
-      toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
-    });
-    expect(widget(tools) !== undefined).toBe(listed);
-    const warnings = logWarn.mock.calls
+    sessionKey: `agent:${agentId}:cron:job:run:1`,
+    config: { agents: { entries: { [agentId]: { tools: { allow } } } } },
+    toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
+  });
+  expect(widget(tools)).toBeUndefined();
+  expect(
+    logWarn.mock.calls
       .map(([message]) => message)
-      .filter((message) => message.includes(`agents.${agentId}.tools.allow`));
-    expect(warnings).toEqual([expect.stringContaining(`entries (${unknown})`)]);
-  },
-);
+      .filter((message) => message.includes(`agents.${agentId}.tools.allow`)),
+  ).toEqual([expect.stringContaining(`entries (${unknown})`)]);
+});

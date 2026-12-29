@@ -107,7 +107,6 @@ export type OpenClawToolsOptions = {
   readDelegationConfig?: () => OpenClawConfig;
   githubPublicationConfigurationAware?: true;
   githubPublicationPreview?: true;
-  clientCapsWithheldToolNames?: Set<string>;
   sandbox?: SandboxContext | null;
   abortSignal?: AbortSignal;
   resolveSessionExec?: () => import("./agent-tools.types.js").AnyAgentTool | undefined;

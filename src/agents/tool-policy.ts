@@ -45,7 +45,6 @@ export type DeclaredToolAllowlistContext = {
   pluginToolNames?: Iterable<string>;
   pluginIds?: Iterable<string>;
   mcpServerNames?: Iterable<string>;
-  clientCapsWithheldToolNames?: Iterable<string>;
 };
 
 export const DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY = "__openclaw_default_plugin_tools__";
@@ -263,6 +262,12 @@ export function analyzeAllowlistByToolType(
   if (normalized.length === 0) {
     return { unknownAllowlist: [] };
   }
+  const configured = new Set(policy.allow.map(normalizeToolPolicyName));
+  const implied = new Set(
+    [...configured]
+      .flatMap((entry) => SHIPPED_PLUGIN_POLICY_FAMILY_CORE_TOOLS.get(entry) ?? [])
+      .filter((tool) => !configured.has(tool)),
+  );
   const pluginIds = new Set(groups.byPlugin.keys());
   for (const value of declaredTools?.pluginIds ?? []) {
     const pluginId = normalizeOptionalLowercaseString(value);
@@ -278,19 +283,9 @@ export function analyzeAllowlistByToolType(
     }
   }
   const mcpToolPrefixes = buildDeclaredMcpToolPrefixes(declaredTools?.mcpServerNames);
-  const configuredEntries = new Set(policy.allow.map(normalizeToolPolicyName));
-  const clientCapsWithheld = new Set(declaredTools?.clientCapsWithheldToolNames);
-  const expectedAbsentFamilyTools = new Set(
-    [...configuredEntries].flatMap(
-      (entry) =>
-        SHIPPED_PLUGIN_POLICY_FAMILY_CORE_TOOLS.get(entry)?.filter(
-          (tool) => clientCapsWithheld.has(tool) && !configuredEntries.has(tool),
-        ) ?? [],
-    ),
-  );
   const unknownAllowlist: string[] = [];
   for (const entry of normalized) {
-    if (entry === "*" || expectedAbsentFamilyTools.has(entry)) {
+    if (entry === "*" || implied.has(entry)) {
       continue;
     }
     const isPluginEntry =

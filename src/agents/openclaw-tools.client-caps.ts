@@ -49,18 +49,11 @@ export function gateToolsByClientCaps(
   tools: AnyAgentTool[],
   executionClientCaps: string[] | undefined,
   narrowListingClientCaps?: string[],
-  onWithheld?: (toolName: string) => void,
 ): AnyAgentTool[] {
   const listed = narrowListingClientCaps && new Set(narrowListingClientCaps);
   const current = new Set(executionClientCaps ?? []);
   return tools
-    .filter((tool) => {
-      if (!listed || !tool.requiredClientCaps?.some((cap) => !listed.has(cap))) {
-        return true;
-      }
-      onWithheld?.(tool.name);
-      return false;
-    })
+    .filter((tool) => !listed || !tool.requiredClientCaps?.some((cap) => !listed.has(cap)))
     .map((tool) =>
       tool.requiredClientCaps?.some((cap) => !current.has(cap))
         ? gateAgentToolExecution(
