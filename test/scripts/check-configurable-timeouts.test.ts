@@ -1,8 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, relative } from "node:path/posix";
+import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import { findNewFixedTimeouts } from "../../scripts/check-configurable-timeouts.mts";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
@@ -1850,6 +1852,43 @@ it("keeps the Bun download connection and transfer limits when only its retry ca
   }
 });
 
+it("fails the timeout check only for a new fixed cap on configurable curl retries", () => {
+  const { root, write, git } = timeoutFixture();
+  const file = "scripts/download.sh";
+  const flags = '--connect-timeout 15 --max-time 30 --retry "${RETRIES:-2}"';
+  write(file, `curl ${flags} target`);
+  git("add", ".");
+  git("commit", "-m", "base");
+  for (const [cap, status, stderr] of [
+    [
+      "60",
+      1,
+      "scripts/download.sh:1 fixed --retry-max-time 60\n" +
+        "Pass the user's timeout through; keep numbers as defaults only. See CONTRIBUTING.md#configurable-timeouts.\n",
+    ],
+    ['"$budget"', 0, ""],
+    ["0", 0, ""],
+  ] as const) {
+    write(file, `curl ${flags} --retry-max-time ${cap} target`);
+    const result = spawnSync(
+      resolveTestNodeExecPath(),
+      [
+        "--import",
+        new URL("../../scripts/tsx.mjs", import.meta.url).href,
+        fileURLToPath(new URL("../../scripts/check-configurable-timeouts.mts", import.meta.url)),
+        "--base",
+        "HEAD",
+      ],
+      { cwd: root, env: createNestedGitEnv(), encoding: "utf8" },
+    );
+    expect.soft({ status: result.status, stderr: result.stderr, stdout: result.stdout }).toEqual({
+      status,
+      stderr,
+      stdout: "",
+    });
+  }
+});
+
 it("counts named shell deadlines by command, option, duration and request", async () => {
   const { root, write, git } = timeoutFixture();
   const budgets = "--connect-timeout 2.5 --expect100-timeout 0.5 --happy-eyeballs-timeout-ms 50";
@@ -1894,7 +1933,30 @@ it("counts named shell deadlines by command, option, duration and request", asyn
       curl("--retry-max-time 2 --max-time 8 --retry 1"),
       ["--retry-max-time 2"],
     ],
-    ["retry-count-configured", "", curl(retry("2", '"$count"')), [], ["--retry-max-time 2"]],
+    ["retry-count-configured", "", curl(retry("2", '"$count"')), ["--retry-max-time 2"]],
+    ["retry-count-only", curl(retry("2")), curl('--retry-max-time=2 --retry="${RETRIES:-2}"')],
+    [
+      "retry-count-cleanup",
+      curl("-m8 --retry=$count --retry-max-time=2"),
+      curl('--retry=$count --retry-max-time="$budget" -m8'),
+    ],
+    [
+      "retry-count-configured-last",
+      "",
+      curl("--retry 0 --retry-max-time=3 --retry=$count"),
+      ["--retry-max-time=3"],
+    ],
+    ["retry-count-disabled-last", "", curl("--retry=$count --retry-max-time=3 --retry 0")],
+    ["retry-count-invalid-last", "", curl("--retry=$count --retry-max-time=3 --retry=bad")],
+    ["retry-count-literal", "", curl("--retry='$count' --retry-max-time=3")],
+    ["retry-count-escaped", "", curl("--retry=\\$count --retry-max-time=3")],
+    [
+      "retry-count-expanded",
+      "",
+      curl('--retry="${RETRIES:-2}" --retry-max-time=3'),
+      ["--retry-max-time=3"],
+    ],
+    ["retry-count-next", "", curl("--retry=$count", "first") + " -: --retry-max-time=3 second"],
     ["retry-not-a-period", "", curl(retry("2m"))],
     ["retry-not-a-count", "", curl(retry("2", "1.5"))],
     [

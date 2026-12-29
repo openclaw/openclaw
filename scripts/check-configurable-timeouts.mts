@@ -953,7 +953,7 @@ function shellDuration(literal: string, format = /^(\d+(?:\.\d*)?|\.\d+)([smhd]?
 type ShellDuration = NonNullable<ReturnType<typeof shellDuration>>;
 type ShellFinding = Omit<TimeoutHit, "line">;
 type ShellArguments = Map<number, ShellFinding[]>;
-type ShellCommandRange = { from: number; to?: number; retries?: boolean | "configured" };
+type ShellCommandRange = { from: number; to?: number; mayRetry?: boolean };
 
 const decimalOption = /^(\d+(?:\.\d+)?)$/u;
 const integerOption = /^(\d+)$/u;
@@ -1246,7 +1246,7 @@ async function shellScanner(resources: DisposableStack) {
               typeof argument === "string" && shellDuration(argument, binding.format);
             const configured = next
               ? typeof argument !== "string"
-              : binding.attached?.includes("$");
+              : typeof identity !== "string" && binding.attached?.includes("$");
             const retryCount = binding.option === "--retry";
             if (duration || configured || retryCount || binding.option === "--retry-max-time") {
               timeoutOperands.set(word, switches);
@@ -1255,9 +1255,7 @@ async function shellScanner(resources: DisposableStack) {
                 index++;
               }
               if (retryCount) {
-                request.retries = configured
-                  ? "configured"
-                  : Boolean(duration && duration.amount !== "0");
+                request.mayRetry = configured || Boolean(duration && duration.amount !== "0");
                 continue;
               }
               let roles: Set<string> | undefined;
@@ -1318,18 +1316,14 @@ async function shellScanner(resources: DisposableStack) {
         }
       }
       for (const [at, { hits, owner, command, roles }] of deadlines) {
-        const retryCap = roles?.has("--retry-max-time") === true;
-        if (roles?.size === 0 || (retryCap && !command.retries)) {
+        if (roles?.size === 0 || (roles?.has("--retry-max-time") && !command.mayRetry)) {
           continue;
         }
         const inputs = words.slice(command.from, command.to);
         const operation = shellOperation(owner, operationWords(inputs));
         for (const hit of hits) {
           hit.consumers = roles
-            ? Array.from(roles, (role) => ({
-                api: operation + role,
-                advisory: retryCap && command.retries === "configured",
-              }))
+            ? Array.from(roles, (role) => ({ api: operation + role, advisory: false }))
             : [{ api: operation, advisory: false }];
         }
         argumentsAt.set(at, hits);
