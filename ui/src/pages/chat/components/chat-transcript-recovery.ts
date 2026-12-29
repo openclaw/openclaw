@@ -3,6 +3,7 @@ import { CHAT_MESSAGE_MAX_CHARS } from "../../../../../packages/gateway-protocol
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
 import { removePrivateChatDisplay } from "../../../lib/chat/private-command-display.ts";
 import {
+  isTruncatedChatMessage,
   messageRecoveryKey,
   resolveCappedMessageId,
   resolveSourceMessageId,
@@ -82,7 +83,7 @@ export function projectTranscriptRecovery(
             );
           })
         : undefined;
-      if (message && source) {
+      if (message && source && !isTruncatedChatMessage(message)) {
         const { openclawResponsesInputReplay: _replay, ...display } = message;
         props.displayFacts?.forRow(messageId)?.write({
           recoveredMessage: {

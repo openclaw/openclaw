@@ -61,6 +61,10 @@ export function resolveSourceMessageId(message: unknown): string | undefined {
       : undefined;
 }
 
+export function isTruncatedChatMessage(message: unknown): boolean {
+  return asNullableRecord(asNullableRecord(message)?.["__openclaw"])?.truncated === true;
+}
+
 export function resolveCappedMessageId(message: unknown, role: string): string | undefined {
   const record = asNullableRecord(message);
   const metadata = asNullableRecord(record?.["__openclaw"]);

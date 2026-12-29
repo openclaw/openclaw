@@ -14,6 +14,7 @@ import {
 } from "../session-message-cache.ts";
 import { createSnapshotRecord, parseSnapshotRecord } from "../session-snapshot-record.ts";
 import { renderChatThread, TranscriptTestHost } from "../test-helpers/chat-transcript-native.tsx";
+import type { MessageActionDetails } from "./chat-message-markdown.types.ts";
 import type { SidebarFullMessageLoader } from "./chat-sidebar-content-types.ts";
 import { toggleTranscriptSearch, type ChatThreadProps } from "./chat-thread-interactions.ts";
 import { createChatTranscript } from "./chat-transcript-controller.ts";
@@ -482,6 +483,54 @@ describe("chat transcript full-message recovery", () => {
     document.body.append(reloaded);
     await shows(reloaded, "USER_PROMPT_END");
     expect(load).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["while the full text loads", () => new Promise<never>(() => {})],
+    ["after the read fails", () => Promise.resolve({ ok: false } as FullMessageResult)],
+    [
+      "when the read is still truncated",
+      () =>
+        Promise.resolve({
+          ok: true,
+          message: {
+            role: "user",
+            content: `${"Long pasted log line.\n".repeat(600)}...(truncated)...`,
+            __openclaw: { truncated: true },
+          },
+        } as FullMessageResult),
+    ],
+  ])("offers no message copy for a capped user message %s", async (_state, read) => {
+    const source = {
+      role: "user",
+      content: `${"Long pasted log line.\n".repeat(400)}\n...(truncated)...`,
+      __openclaw: { id: "user-partial-1", truncated: true },
+      timestamp: 1_000,
+    };
+    const cache: ChatMessageCache = new Map();
+    const host = {
+      assistantAgentId: "work",
+      settings: { gatewayUrl: "wss://cache.example" },
+      client: { recoveryScope: "operator-a", recoveryScopeReady: true },
+    };
+    const target = { sessionKey: "agent:work:main", agentId: "work" };
+    const displayFacts = createChatDisplayFacts(cache, host, target);
+    const load = vi.fn<SidebarFullMessageLoader>().mockImplementation(read);
+    const pane = document.createElement("test-recovery-transcript") as RecoveryTranscriptElement;
+    pane.props = threadProps("recovery-user-partial", target.sessionKey, [source], {
+      fullMessageAgentId: target.agentId,
+      displayFacts,
+      loadFullAssistantMessage: load,
+    });
+    document.body.append(pane);
+    await shows(pane, "Long pasted log line.");
+    await vi.waitFor(() => expect(load).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(pane.querySelector(".chat-group.user .chat-copy-btn")).toBeNull();
+    const actions = (bubble(pane) as { messageActions?: MessageActionDetails | null } | null)
+      ?.messageActions;
+    expect(actions?.copyMarkdown).toBe("");
+    expect(displayFacts?.forRow("user-partial-1")?.read()?.facts?.recoveredMessage).toBeUndefined();
   });
 
   it("renders a recovered user message beyond the inline Markdown limit", async () => {
