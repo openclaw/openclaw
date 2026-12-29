@@ -11,12 +11,17 @@ import {
   getRuntimeConfigSourceSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/config.js";
+import * as sessions from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { claimAgentRunContext, releaseAgentRunContext } from "../../infra/agent-run-registry.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { buildPayloads } from "../embedded-agent-runner/run/payloads.test-helpers.js";
-import { markToolExecutionNotStarted as registerTrustedToolNoStartError } from "../tool-effect-receipt.js";
+import {
+  markToolExecutionNotStarted as registerTrustedToolNoStartError,
+  readToolEffectReceipt,
+} from "../tool-effect-receipt.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { snapshotToolSearchTargetTranscriptResult } from "../tool-search-transcript.js";
 import { createToolTerminalObserver } from "../tool-terminal-outcome.js";
@@ -31,6 +36,13 @@ const config: OpenClawConfig = {
     entries: { main: { model: "openai/gpt-4.1" } },
   },
 };
+const capped: OpenClawConfig = {
+  agents: {
+    ...config.agents,
+    defaults: { subagents: { maxLaunchesPerTask: 1, maxChildrenPerAgent: 2 } },
+  },
+};
+const parent = { agentId: "main", sessionKey: "agent:main:main", sessionId: "parent" };
 const task = { task: "Prepare report", visible: true };
 const child = {
   key: "agent:main:dashboard:child",
@@ -86,19 +98,23 @@ async function withSpawnConfig(cfg: OpenClawConfig, run: () => Promise<void>) {
   }
 }
 
-function observeRecoveredSpawn(result: unknown, mutatingAction: boolean) {
+function observeRecoveredSpawn(result: unknown, mutatingAction: boolean, args = task) {
+  expect(readToolEffectReceipt(result)).toEqual(
+    mutatingAction ? undefined : { state: "not_started" },
+  );
   const observe = createToolTerminalObserver("recovered-spawn");
   const terminal = observe({
     toolCallId: "spawn",
     toolName: "sessions_spawn",
-    arguments: { task: "Prepare report", visible: true },
+    arguments: args,
     result,
     executionStarted: true,
     outcome: "failure",
     failure: { error: "spawn rejected" },
   });
   expect(terminal).toMatchObject({
-    lastToolError: { mutatingAction },
+    executionStarted: mutatingAction,
+    lastToolError: { executionStarted: mutatingAction, mutatingAction },
     sideEffectEvidence: mutatingAction,
     effectReceipt: { state: mutatingAction ? "uncertain" : "not_started" },
   });
@@ -142,6 +158,98 @@ describe("sessions_spawn terminal effects", () => {
     observeRecoveredSpawn(result, false);
     observeRecoveredSpawn(snapshotToolSearchTargetTranscriptResult(result), false);
   });
+
+  it.each([
+    { visible: false, bind: false },
+    { visible: true, bind: false },
+    { visible: false, bind: true },
+    { visible: true, bind: true },
+  ])(
+    "classifies a task limit refusal (visible=$visible, new binding=$bind)",
+    async ({ visible, bind }) => {
+      await withSpawnConfig(capped, async () => {
+        const runId = bind ? "resumed-turn" : "root-turn";
+        const launches = [{ taskId: "root-turn", updatedAt: 1, requests: ["spent"] }];
+        await sessions.upsertSessionEntryCore(parent, {
+          sessionId: parent.sessionId,
+          updatedAt: 1,
+          subagentTaskLaunches: launches,
+        });
+        const read = () => sessions.loadExactSessionEntryReadOnly(parent)?.entry;
+        const before = read();
+        const callGateway = vi.spyOn(inProcessGateway, "callInProcessGatewayTool");
+        const registerRun = vi.fn();
+        const tool = spawnTool({ config: capped, requesterTurnRunId: runId, registerRun });
+        const args = { ...task, visible };
+        const claim = claimAgentRunContext(
+          runId,
+          {
+            ...parent,
+            resumesRunId: bind ? "root-turn" : undefined,
+          },
+          { trackOwner: true },
+        );
+        try {
+          expect(claim).toBeDefined();
+          const result = await tool.execute("spawn", args);
+          expect(result.details).toMatchObject({
+            status: "forbidden",
+            error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+          });
+          expect(isToolResultError(result)).toBe(true);
+          expect(callGateway).not.toHaveBeenCalled();
+          expect(registerRun).not.toHaveBeenCalled();
+          expect(sessions.listSessionEntriesReadOnly({ agentId: parent.agentId })).toHaveLength(1);
+          const after = read();
+          expect(after?.subagentTaskLaunches).toEqual(launches);
+          if (bind) {
+            expect(after?.subagentLaunchTurns).toMatchObject([
+              { runId, origin: { taskId: "root-turn" } },
+            ]);
+          } else {
+            expect(after).toEqual(before);
+          }
+          observeRecoveredSpawn(result, bind, args);
+          observeRecoveredSpawn(snapshotToolSearchTargetTranscriptResult(result), bind, args);
+        } finally {
+          releaseAgentRunContext(runId, claim);
+        }
+      });
+    },
+  );
+
+  it("keeps an unresolved task owner conservative", async () => {
+    await withSpawnConfig(capped, async () => {
+      const result = await spawnTool({ config: capped }).execute("spawn", task);
+      expect(result.details).toMatchObject({
+        status: "forbidden",
+        error: expect.stringContaining("could not verify"),
+      });
+      observeRecoveredSpawn(result, true);
+    });
+  });
+
+  it.each([false, true])(
+    "keeps a task store failure conservative (visible=%s)",
+    async (visible) => {
+      await withSpawnConfig(capped, async () => {
+        await sessions.upsertSessionEntryCore(parent, {
+          sessionId: parent.sessionId,
+          updatedAt: 1,
+        });
+        const failure = registerTrustedToolNoStartError(
+          new Error("reservation write outcome unknown"),
+        );
+        vi.spyOn(sessions, "patchSessionEntryCore").mockRejectedValueOnce(failure);
+        const args = { ...task, visible };
+        const error = await spawnTool({ config: capped, requesterTurnRunId: "root-turn" })
+          .execute("spawn", args)
+          .catch((cause: unknown) => cause);
+        expect(error).toBe(failure);
+        observeRecoveredSpawn(error, true, args);
+      });
+    },
+  );
 
   it("classifies an internal argument exception as not started", async () => {
     const tool = createSessionsSpawnTool({ config, countActiveRuns: () => 0 });

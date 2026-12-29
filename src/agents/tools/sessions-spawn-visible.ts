@@ -28,7 +28,7 @@ import { resolveUserPath } from "../../utils.js";
 import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
 import { listAgentIds, resolveSessionAgentId } from "../agent-scope.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
-import { reserveChildAdmissionSlot } from "../child-admission.js";
+import { deferTaskLaunchEffects, reserveChildAdmissionSlot } from "../child-admission.js";
 import { prepareNativeDelegatedToolPolicy } from "../delegated-tool-policy.js";
 import { resolveRunEntryCliRuntime } from "../embedded-agent-runner/run-entry-runtime.js";
 import { resolveAgentIdentity } from "../identity.js";
@@ -404,12 +404,13 @@ export async function maybeSpawnVisibleSession(
   let taskLaunch: TaskLaunch | undefined;
   let confirmedNonStart = false;
   try {
-    params.options?.onSpawnEffectsStart?.();
     const limit = cfg.agents?.defaults?.subagents?.maxLaunchesPerTask;
     if (limit !== undefined && params.runtime === "subagent" && !independent) {
+      using effects = deferTaskLaunchEffects(params.options?.onSpawnEffectsStart);
       const { reserveTaskLaunch } = await import("../subagents/spawn/subagent-launch-budget.js");
       const hold = await reserveTaskLaunch({
         limit,
+        effects,
         agentId: requesterAgentId,
         sessionKey: requesterKey,
         entry: requesterEntry,
@@ -422,6 +423,8 @@ export async function maybeSpawnVisibleSession(
       }
       taskLaunch = hold;
       assertActive();
+    } else {
+      params.options?.onSpawnEffectsStart?.();
     }
     const caller = getGatewayToolCallerIdentity();
     const childSessionPublication = readChildSessionPublication(caller?.operationalRunInstance);

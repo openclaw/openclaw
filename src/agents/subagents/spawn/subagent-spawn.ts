@@ -9,6 +9,7 @@ import { listRegisteredPluginAgentPromptGuidance } from "../../../plugins/comman
 import { getCanonicalGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { hasDeliveryTargetFields } from "../../../utils/delivery-context.shared.js";
 import { runWithAgentToolSourceExecutionScope } from "../../agent-tool-source-execution-guard.js";
+import { deferTaskLaunchEffects } from "../../child-admission.js";
 import { prepareNativeDelegatedToolPolicy } from "../../delegated-tool-policy.js";
 import { runSpawnPipeline, type SpawnBackendAdapter } from "../../spawn-pipeline.js";
 import { withGatewayToolOperatorContinuation } from "../../tools/gateway-caller-context.js";
@@ -86,6 +87,10 @@ export async function spawnSubagentDirect(
   if (!requestResolution.ok) {
     return requestResolution.result;
   }
+  using effects =
+    requestResolution.resolved.taskLimit === undefined
+      ? undefined
+      : deferTaskLaunchEffects(ctx.onSpawnEffectsStart);
   const { gatewayContextResolver, operatorAuthority, requester, creatorProfileId } =
     requestResolution.resolved.gateway;
   const withOperatorAuthority = bindSubagentSpawnOperatorAuthority(
@@ -116,6 +121,7 @@ export async function spawnSubagentDirect(
     resolveAdmission,
     admission,
     admissionReservation,
+    taskLimit,
     childDepth,
     maxSpawnDepth,
     childIdem,
@@ -173,10 +179,10 @@ export async function spawnSubagentDirect(
     if (!childPlan.ok) {
       return childPlan.result;
     }
-    const limit = cfg.agents?.defaults?.subagents?.maxLaunchesPerTask;
-    if (limit !== undefined && !params.collect) {
+    if (taskLimit !== undefined) {
       const hold = await reserveTaskLaunch({
-        limit,
+        limit: taskLimit,
+        effects,
         sessionKey: requesterInternalKey,
         agentId: requesterAgentId,
         entry: requestResolution.resolved.requesterEntry,

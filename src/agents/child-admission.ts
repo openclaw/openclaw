@@ -80,6 +80,24 @@ const rejectChildAdmission = (
   error: string,
 ): ChildAdmissionResult => ({ ok: false, governingCap, error });
 
+export function deferTaskLaunchEffects(onStart: (() => void) | undefined) {
+  let pending = onStart;
+  const start = () => {
+    const notify = pending;
+    pending = undefined;
+    notify?.();
+  };
+  return {
+    start,
+    confirmNoWrite() {
+      pending = undefined;
+    },
+    [Symbol.dispose]: start,
+  };
+}
+
+export type TaskLaunchEffects = ReturnType<typeof deferTaskLaunchEffects>;
+
 export function resolveTaskLaunchAdmission(
   requests: readonly string[],
   request: string,

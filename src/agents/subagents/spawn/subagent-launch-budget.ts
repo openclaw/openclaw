@@ -14,7 +14,7 @@ import {
 import { forEachRpcSource } from "../../../sessions/session-controller.rpc-sources.js";
 import type { SessionTarget } from "../../../sessions/session-controller.target.js";
 import { getOwnedExecYieldWait, hasOwnedExecYieldWait } from "../../bash-process-registry.js";
-import { resolveTaskLaunchAdmission } from "../../child-admission.js";
+import { resolveTaskLaunchAdmission, type TaskLaunchEffects } from "../../child-admission.js";
 import { hasOutstandingSubagentCompletion } from "../registry/subagent-delivery-state.js";
 import {
   getSubagentRunsForChildSession,
@@ -541,6 +541,7 @@ function digest(parts: string[]) {
 
 export async function reserveTaskLaunch(params: {
   limit: number;
+  effects?: TaskLaunchEffects;
   sessionKey: string;
   agentId: string;
   entry?: LaunchEntry;
@@ -556,6 +557,9 @@ export async function reserveTaskLaunch(params: {
   }
   const turn = { agentId, sessionKey, sessionId, runId: turnId, storePath: params.storePath };
   const resolved = resolveLaunchTask(entry, turn);
+  if (resolved.unboundPredecessor) {
+    params.effects?.start();
+  }
   if (resolved.untracked) {
     if (resolved.unboundPredecessor) {
       await writeTurnBinding(null, turn, "continuation", resolved.unboundPredecessor);
@@ -584,6 +588,7 @@ export async function reserveTaskLaunch(params: {
   }
   const request = digest([agentId, sessionKey, sessionId, turnId, params.requestId]);
   let denial: string | undefined = missingTask;
+  let refusedBeforeWrite = false;
   const written = await patchLaunchEntry(scope, (current, target) => {
     const tasks = current.subagentTaskLaunches ?? [];
     const task = tasks.find((row) => row.taskId === origin.taskId);
@@ -601,13 +606,20 @@ export async function reserveTaskLaunch(params: {
     const admission = resolveTaskLaunchAdmission(requests, request, limit);
     if (!admission.ok) {
       denial = admission.error;
+      refusedBeforeWrite = !resolved.unboundPredecessor;
       return null;
     }
     const patch = taskHistoryPatch(current, origin, [...requests, request], target);
     denial = patch ? undefined : historyFull;
+    if (patch) {
+      params.effects?.start();
+    }
     return patch;
   });
   if (denial || !written) {
+    if (refusedBeforeWrite) {
+      params.effects?.confirmNoWrite();
+    }
     return { error: denial ?? missingTask };
   }
   let dispatched = false;

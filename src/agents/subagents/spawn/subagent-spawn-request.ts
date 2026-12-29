@@ -397,9 +397,6 @@ export async function resolveSubagentSpawnRequest(
             resolveAdmission,
           });
       const admission = admissionReservation ?? resolveAdmission();
-      if (admissionReservation?.ok) {
-        ctx.onSpawnEffectsStart?.();
-      }
       if (!admission.ok) {
         return rejectSubagentSpawnRequest(
           "forbidden",
@@ -407,6 +404,12 @@ export async function resolveSubagentSpawnRequest(
             ? `tools.swarm.defaultAgentId is unavailable: ${admission.error}`
             : admission.error,
         );
+      }
+      const taskLimit = admissionReservation
+        ? cfg.agents?.defaults?.subagents?.maxLaunchesPerTask
+        : undefined;
+      if (admissionReservation && taskLimit === undefined) {
+        ctx.onSpawnEffectsStart?.();
       }
       const childDepth = admission.childSessionPatch?.spawnDepth ?? 1;
       const maxSpawnDepth = admission.maxSpawnDepth ?? childDepth;
@@ -446,6 +449,7 @@ export async function resolveSubagentSpawnRequest(
           resolveAdmission,
           admission,
           admissionReservation: admissionReservation?.ok ? admissionReservation : undefined,
+          taskLimit,
           childDepth,
           maxSpawnDepth,
           childIdem,
