@@ -123,6 +123,8 @@ describe("scheduled plugin command requester", () => {
       admitted.release();
 
       setUserProfileRole(profile.id, "writer");
+      (await commandStart(fixture)).release();
+      setUserProfileRole(profile.id, "reader");
       await expect(commandStart(fixture)).rejects.toMatchObject({ refusal: "role-denies" });
 
       setUserProfileRole(profile.id, "scheduler");
