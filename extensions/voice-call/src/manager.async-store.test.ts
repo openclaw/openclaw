@@ -380,6 +380,72 @@ it("does not reserve or overwrite a retained completed call from a late TwiML", 
   expect(record?.metadata?.rejectionReason).toBeUndefined();
 });
 
+it("re-admits a stored inbound-policy refusal under the current policy", async () => {
+  const { manager, config, persist, read } = await createDelayedStore();
+  config.inboundPolicy = "open";
+  await persist("retained-policy-provider", "retained-policy-provider", {
+    direction: "inbound",
+    state: "hangup-bot",
+    from: "+15550004444",
+    startedAt: 1_700_000_000_000,
+    endedAt: 1_700_000_001_000,
+    endReason: "hangup-bot",
+    processedEventIds: ["evt-legacy-policy"],
+    metadata: { rejectionReason: "inbound-policy" },
+  });
+  expect(
+    await manager.admitInboundCall("retained-policy-provider", {
+      from: "+15550004444",
+      to: "+15550000000",
+    }),
+  ).toBe(true);
+  manager.releaseInboundCallAdmission("retained-policy-provider");
+  const record = await read("retained-policy-provider");
+  expect(record).toMatchObject({
+    startedAt: 1_700_000_000_000,
+    endedAt: 1_700_000_001_000,
+    metadata: { rejectionReason: "inbound-policy" },
+  });
+});
+
+it("records a capacity refusal when an allowed stored policy refusal finds the limit full", async () => {
+  const { manager, config, persist, read } = await createDelayedStore();
+  config.inboundPolicy = "open";
+  await persist("retained-policy-full", "retained-policy-full", {
+    direction: "inbound",
+    state: "hangup-bot",
+    from: "+15550004444",
+    startedAt: 1_700_000_000_000,
+    endedAt: 1_700_000_001_000,
+    endReason: "hangup-bot",
+    processedEventIds: ["evt-legacy-policy"],
+    metadata: { rejectionReason: "inbound-policy" },
+  });
+  await manager.processEvent({
+    id: "evt-fill-capacity",
+    type: "call.initiated",
+    callId: "filled-capacity-provider",
+    providerCallId: "filled-capacity-provider",
+    direction: "inbound",
+    from: "+15550005555",
+    to: "+15550000000",
+    timestamp: Date.now(),
+  });
+  expect(
+    await manager.admitInboundCall("retained-policy-full", {
+      from: "+15550004444",
+      to: "+15550000000",
+    }),
+  ).toBe(false);
+  const record = await read("retained-policy-full");
+  expect(record).toMatchObject({
+    startedAt: 1_700_000_000_000,
+    endedAt: 1_700_000_001_000,
+    processedEventIds: ["evt-legacy-policy"],
+    metadata: { rejectionReason: "max-concurrent-calls" },
+  });
+});
+
 it("keeps a registration-owned reservation when transport cleanup releases it", async () => {
   const { manager, config, holdNextWrite } = await createDelayedStore();
   config.inboundPolicy = "open";

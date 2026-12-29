@@ -576,6 +576,7 @@ export async function createVoiceCallRuntime(params: {
     const realtimeHandler = webhookServer.getRealtimeHandler();
     if (realtimeHandler) {
       manager.streamSessionIssuer = (request) => realtimeHandler.tryIssueStreamSession(request);
+      manager.releaseStreamSession = (token) => realtimeHandler.releaseStreamSession(token);
       manager.setInboundStreamContinuationProbe((callId) =>
         realtimeHandler.hasUsableInboundStreamForCall(callId),
       );

@@ -28,10 +28,11 @@ describe("acceptRealtimeInboundRequest", () => {
       parseWebhookEvent: () => ({ events: [event] }),
     };
     const registered = new Set<string>();
+    const admitInbound = vi.fn(async () => true);
     const manager = {
       getCallByProviderCallId: (providerCallId: string) =>
         registered.has(providerCallId) ? { callId: providerCallId } : undefined,
-      admitInboundCall: async () => true,
+      admitInboundCall: admitInbound,
     };
     const processEvents = vi.fn(async (events: NormalizedEvent[]) => {
       registered.add(events[0]?.providerCallId ?? "");
@@ -55,6 +56,7 @@ describe("acceptRealtimeInboundRequest", () => {
       }),
     ).resolves.toBe(true);
     expect(processEvents).toHaveBeenCalledWith([event]);
+    expect(admitInbound).not.toHaveBeenCalled();
   });
 
   it("rejects inbound requests when the manager reports no remaining call capacity", async () => {

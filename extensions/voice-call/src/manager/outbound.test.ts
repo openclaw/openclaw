@@ -509,6 +509,53 @@ it("fails Telnyx realtime placement when stream issuance is unavailable", async 
   expect(ctx.activeCalls.size).toBe(0);
 });
 
+it("releases the issued Telnyx stream credential when placement is definitively rejected", async () => {
+  const { ctx, initiateProviderCall } = dial({ realtime: { enabled: true } }, "telnyx");
+  const credentials = {
+    token: "token-definitive-failure",
+    streamUrl: "wss://example.test/voice/stream/realtime/token-definitive-failure",
+  };
+  const releaseStreamSession = vi.fn();
+  initiateProviderCall.mockRejectedValueOnce(new Error("Telnyx API error: 422 rejected"));
+  const result = await initiateCall(
+    {
+      ...ctx,
+      streamSessionIssuer: vi.fn(() => credentials),
+      releaseStreamSession,
+    } as never,
+    "+14155550123",
+  );
+  expect(result.success).toBe(false);
+  expect(result.error).toContain("Telnyx API error: 422");
+  expect(releaseStreamSession).toHaveBeenCalledExactlyOnceWith(credentials.token);
+  expect(ctx.activeCalls.size).toBe(0);
+});
+
+it("keeps the issued Telnyx stream credential when placement outcome is unresolved", async () => {
+  const { ctx, initiateProviderCall } = dial({ realtime: { enabled: true } }, "telnyx");
+  const credentials = {
+    token: "token-unresolved-placement",
+    streamUrl: "wss://example.test/voice/stream/realtime/token-unresolved-placement",
+  };
+  const releaseStreamSession = vi.fn();
+  persist
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error("call record write failed"))
+    .mockResolvedValue(undefined);
+  const result = await initiateCall(
+    {
+      ...ctx,
+      streamSessionIssuer: vi.fn(() => credentials),
+      releaseStreamSession,
+    } as never,
+    "+14155550123",
+  );
+  expect(initiateProviderCall).toHaveBeenCalledOnce();
+  expect(result.success).toBe(false);
+  expect(result.error).toContain("call record write failed");
+  expect(releaseStreamSession).not.toHaveBeenCalled();
+});
+
 it("keeps Telnyx carrier-played notify calls when stream issuance is unavailable", async () => {
   const { ctx, initiateProviderCall } = dial({ realtime: { enabled: true } }, "telnyx");
   const streamSessionIssuer = vi.fn(() => undefined);

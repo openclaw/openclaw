@@ -194,6 +194,8 @@ export async function initiateCall(
     ctx.pendingCallAdmissions.delete(callId);
   }
 
+  let issuedStreamSession: { token: string; streamUrl: string } | undefined;
+  let placementFailed = false;
   try {
     if (ctx.isStopping()) {
       throw new Error("Voice Call manager is stopping");
@@ -223,6 +225,7 @@ export async function initiateCall(
             direction: "outbound",
           })
         : undefined;
+    issuedStreamSession = streamSession;
     if (
       ctx.config.realtime?.enabled &&
       ctx.provider.name === "telnyx" &&
@@ -235,18 +238,26 @@ export async function initiateCall(
       );
     }
 
-    const result = await ctx.provider.initiateCall({
-      callId,
-      from,
-      to,
-      webhookUrl: ctx.webhookUrl,
-      inlineTwiml,
-      preConnectTwiml,
-      ...(ctx.config.voicemail?.detection === "twilio" ? { voicemail: ctx.config.voicemail } : {}),
-      ...(streamSession
-        ? { streamUrl: streamSession.streamUrl, streamAuthToken: streamSession.token }
-        : {}),
-    });
+    let result: Awaited<ReturnType<typeof ctx.provider.initiateCall>>;
+    try {
+      result = await ctx.provider.initiateCall({
+        callId,
+        from,
+        to,
+        webhookUrl: ctx.webhookUrl,
+        inlineTwiml,
+        preConnectTwiml,
+        ...(ctx.config.voicemail?.detection === "twilio"
+          ? { voicemail: ctx.config.voicemail }
+          : {}),
+        ...(streamSession
+          ? { streamUrl: streamSession.streamUrl, streamAuthToken: streamSession.token }
+          : {}),
+      });
+    } catch (error) {
+      placementFailed = true;
+      throw error;
+    }
 
     await ctx.mutationQueue.enqueue("state", async () => {
       if (!isCurrentCall(ctx, callRecord) || callRecord.providerCallId) {
@@ -264,6 +275,9 @@ export async function initiateCall(
 
     return { callId, success: true };
   } catch (err) {
+    if (placementFailed && issuedStreamSession) {
+      ctx.releaseStreamSession?.(issuedStreamSession.token);
+    }
     await ctx.mutationQueue.enqueue("state", () =>
       finalizeCall({
         ctx,

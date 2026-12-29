@@ -9,6 +9,7 @@ import {
   isCallAdmitted,
   processEvent as processManagerEvent,
   type ProcessEventResult,
+  resolveRetainedInboundRefusal,
 } from "./manager/events.js";
 import { getCallByProviderCallId as getCallByProviderCallIdFromMaps } from "./manager/lookup.js";
 import {
@@ -214,6 +215,7 @@ export class CallManager {
   }
 
   streamSessionIssuer: StreamSessionIssuer | undefined;
+  releaseStreamSession: ((token: string) => void) | undefined;
 
   constructor(
     private readonly config: VoiceCallConfig,
@@ -566,6 +568,7 @@ export class CallManager {
       onCallerSpeech: (call) => this.invalidateAutoResponse(call),
       onCallAnswered: (call) => this.maybeSpeakInitialMessageOnAnswered(call),
       streamSessionIssuer: this.streamSessionIssuer,
+      releaseStreamSession: this.releaseStreamSession,
     };
   }
 
@@ -721,7 +724,18 @@ export class CallManager {
       return true;
     }
     if (retained) {
-      return false;
+      const retainedReason = retained.metadata?.rejectionReason;
+      if (retainedReason !== "inbound-policy" && retainedReason !== "max-concurrent-calls") {
+        return false;
+      }
+      if (
+        resolveRetainedInboundRefusal(this.config, retained, {
+          from: details?.from,
+          isCallback: false,
+        }) !== undefined
+      ) {
+        return false;
+      }
     }
     if (!this.hasCallCapacity()) {
       if (details) {
@@ -760,6 +774,17 @@ export class CallManager {
       this.mutationQueue.enqueue("state", async () => {
         const retained = await findCallInStore(this.storePath, providerCallId, this.stateRuntime);
         if (retained) {
+          if (
+            retained.metadata?.rejectionReason === "inbound-policy" &&
+            resolveRetainedInboundRefusal(this.config, retained, {
+              from: params.from,
+              isCallback: false,
+            }) === undefined
+          ) {
+            const record = copyCallRecord(retained);
+            record.metadata = { ...record.metadata, rejectionReason: "max-concurrent-calls" };
+            await persistCallRecord(this.storePath, record, this.stateRuntime);
+          }
           return;
         }
         const now = params.timestamp ?? Date.now();

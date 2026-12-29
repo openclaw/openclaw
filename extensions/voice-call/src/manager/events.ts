@@ -76,6 +76,27 @@ export function isCallAdmitted(
   }
 }
 
+export function resolveRetainedInboundRefusal(
+  config: CallManagerContext["config"],
+  retained: Pick<CallRecord, "from" | "metadata">,
+  options: { from?: string; isCallback: boolean },
+): "max-concurrent-calls" | "inbound-policy" | undefined {
+  const reason = retained.metadata?.rejectionReason;
+  if (reason === "max-concurrent-calls") {
+    return reason;
+  }
+  if (reason !== "inbound-policy") {
+    return undefined;
+  }
+  return isCallAdmitted(config, {
+    direction: "inbound",
+    from: options.from ?? retained.from,
+    isCallback: options.isCallback,
+  })
+    ? undefined
+    : "inbound-policy";
+}
+
 async function endDetectedCall(
   ctx: CallManagerContext,
   callId: string,
@@ -282,9 +303,14 @@ async function processEventInQueue(
       from: event.from,
       isCallback: callback !== undefined,
     });
-    const retainedCapacityRejected =
-      event.direction === "inbound" &&
-      retained?.metadata?.rejectionReason === "max-concurrent-calls";
+    const retainedRefusal =
+      event.direction === "inbound" && retained
+        ? resolveRetainedInboundRefusal(ctx.config, retained, {
+            from: event.from,
+            isCallback: callback !== undefined,
+          })
+        : undefined;
+    const retainedCapacityRejected = retainedRefusal === "max-concurrent-calls";
     const reservedSlot = pendingAdmissionKey !== undefined;
     const admissionCount =
       ctx.activeCalls.size + ctx.pendingCallAdmissions.size - (reservedSlot ? 1 : 0);
@@ -319,25 +345,28 @@ async function processEventInQueue(
       rememberManagerReplayKey(ctx.rejectedProviderCallIds, pid);
       ctx.registerInboundRefusalSettlement?.(pid, settlement.promise);
       try {
-        await persistCallRecord(
-          ctx.storePath,
-          {
-            callId: event.callId || pid,
-            providerCallId: pid,
-            provider: ctx.provider.name,
-            direction: "inbound",
-            state: "hangup-bot",
-            from: event.from || "unknown",
-            to: event.to || ctx.config.fromNumber || "unknown",
-            startedAt: event.timestamp || now,
-            endedAt: now,
-            endReason: "hangup-bot",
-            transcript: [],
-            processedEventIds,
-            metadata: { rejectionReason },
-          },
-          ctx.stateRuntime,
-        );
+        const record: CallRecord = retained
+          ? copyCallRecord(retained)
+          : {
+              callId: event.callId ?? pid,
+              providerCallId: pid,
+              provider: ctx.provider.name,
+              direction: "inbound" as const,
+              state: "hangup-bot" as const,
+              from: event.from || "unknown",
+              to: event.to || ctx.config.fromNumber || "unknown",
+              startedAt: event.timestamp || now,
+              endedAt: now,
+              endReason: "hangup-bot" as const,
+              transcript: [],
+              processedEventIds,
+              metadata: { rejectionReason },
+            };
+        if (retained) {
+          record.processedEventIds = processedEventIds;
+          record.metadata = { ...record.metadata, rejectionReason };
+        }
+        await persistCallRecord(ctx.storePath, record, ctx.stateRuntime);
       } catch (error) {
         ctx.rejectedProviderCallIds.delete(pid);
         settlement.reject(error);

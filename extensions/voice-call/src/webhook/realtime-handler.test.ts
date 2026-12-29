@@ -571,6 +571,48 @@ describe("RealtimeCallHandler path routing", () => {
     }
   });
 
+  it("releases an unused outbound stream credential and restores pending capacity", () => {
+    const { handler } = makeCallHarness(
+      {},
+      {
+        deps: {
+          manager: {
+            getMaxConcurrentCalls: () => 1,
+          },
+        },
+      },
+    );
+    const issued = handler.issueStreamSession({
+      providerName: "telnyx",
+      callId: "call-outbound-placement",
+      direction: "outbound",
+    });
+    for (let index = 1; index < 10; index++) {
+      handler.issueStreamSession({
+        providerName: "telnyx",
+        callId: `call-outbound-fill-${index}`,
+        direction: "outbound",
+      });
+    }
+    expect(
+      handler.tryIssueStreamSession({
+        providerName: "telnyx",
+        callId: "call-outbound-blocked",
+        direction: "outbound",
+      }),
+    ).toBeUndefined();
+
+    handler.releaseStreamSession(issued.token);
+
+    expect(
+      handler.tryIssueStreamSession({
+        providerName: "telnyx",
+        callId: "call-outbound-after-release",
+        direction: "outbound",
+      }),
+    ).toBeDefined();
+  });
+
   it("keeps an inbound admission while another stream credential remains usable", () => {
     vi.useFakeTimers();
     try {
