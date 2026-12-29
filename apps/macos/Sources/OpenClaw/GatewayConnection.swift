@@ -756,28 +756,31 @@ extension GatewayConnection {
 
     func cancelWizardSessionWithReceipt(
         _ sessionID: String,
-        on lease: ServerLease) async -> (outcome: WizardCancellationOutcome, desktopOutcome: String?)
+        on lease: ServerLease,
+        timeoutMs: Double = 10000,
+        reconnectTimeoutMs: Double = 5000) async -> (outcome: WizardCancellationOutcome, desktopOutcome: String?)
     {
-        let initial = await self.sendWizardCancellation(sessionID, on: lease)
+        let initial = await self.sendWizardCancellation(sessionID, on: lease, timeoutMs: timeoutMs)
         if initial.outcome != .unresolved {
             return initial
         }
         guard let replacement = try? await acquireServerLease(
             ifSameRouteAs: lease,
-            timeoutMs: 5000)
+            timeoutMs: reconnectTimeoutMs)
         else { return (.unresolved, nil) }
-        return await self.sendWizardCancellation(sessionID, on: replacement)
+        return await self.sendWizardCancellation(sessionID, on: replacement, timeoutMs: timeoutMs)
     }
 
     private func sendWizardCancellation(
         _ sessionID: String,
-        on lease: ServerLease) async -> (outcome: WizardCancellationOutcome, desktopOutcome: String?)
+        on lease: ServerLease,
+        timeoutMs: Double) async -> (outcome: WizardCancellationOutcome, desktopOutcome: String?)
     {
         do {
             let data = try await lease.client.request(
                 method: "wizard.cancel",
                 params: ["sessionId": AnyCodable(sessionID)],
-                timeoutMs: 10000,
+                timeoutMs: timeoutMs,
                 ifCurrentConnectionGeneration: lease.socketGeneration)
             let status = try decoder.decode(WizardCancellationStatus.self, from: data)
             return switch status.status {

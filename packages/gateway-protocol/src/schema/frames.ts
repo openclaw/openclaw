@@ -99,6 +99,10 @@ export const ConnectParamsSchema = closedObject({
 
 const HelloFeatureCatalogRevisionSchema = Type.String({ pattern: "^[A-Za-z0-9_-]{43}$" });
 
+const DesktopOnboardingTimeout = Type.Optional(
+  Type.Integer({ minimum: 1, maximum: 2_147_000_000 }),
+);
+
 export const HelloOkSchema = closedObject({
   type: Type.Literal("hello-ok"),
   protocol: Type.Integer({ minimum: 1 }),
@@ -186,6 +190,16 @@ export const HelloOkSchema = closedObject({
     maxPayload: Type.Integer({ minimum: 1 }),
     maxBufferedBytes: Type.Integer({ minimum: 1 }),
     tickIntervalMs: Type.Integer({ minimum: 1 }),
+    desktopOnboardingTimeouts: Type.Optional(
+      closedObject({
+        "desktop.mac-onboarding-status": DesktopOnboardingTimeout,
+        "desktop.mac-onboarding-reconnect": DesktopOnboardingTimeout,
+        "desktop.mac-onboarding-start": DesktopOnboardingTimeout,
+        "desktop.mac-onboarding-next": DesktopOnboardingTimeout,
+        "desktop.mac-onboarding-cancel": DesktopOnboardingTimeout,
+        "desktop.mac-onboarding-cancel-reconnect": DesktopOnboardingTimeout,
+      }),
+    ),
     attachments: Type.Optional(
       closedObject({
         maxBytes: Type.Integer({ minimum: 1 }),

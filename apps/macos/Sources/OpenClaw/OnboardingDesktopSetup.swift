@@ -4,7 +4,35 @@ import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
 
+struct DesktopOnboardingTimeouts: Sendable {
+    let status: Double
+    let reconnect: Double
+    let start: Double
+    let next: Double
+    let cancel: Double
+    let cancelReconnect: Double
+
+    init(_ policy: AnyCodable? = nil) {
+        let values = policy?.value as? [String: AnyCodable]
+        func milliseconds(_ key: String, _ fallback: Double) -> Double {
+            guard let ms = values?[key]?.value as? Int, (1...2_147_000_000).contains(ms) else { return fallback }
+            return Double(ms)
+        }
+        self.status = milliseconds("desktop.mac-onboarding-status", 5000)
+        self.reconnect = milliseconds("desktop.mac-onboarding-reconnect", 5000)
+        self.start = milliseconds("desktop.mac-onboarding-start", 1_200_000)
+        self.next = milliseconds("desktop.mac-onboarding-next", 1_200_000)
+        self.cancel = milliseconds("desktop.mac-onboarding-cancel", 10_000)
+        self.cancelReconnect = milliseconds("desktop.mac-onboarding-cancel-reconnect", 5000)
+    }
+}
+
 extension GatewayConnection {
+    func desktopSetupTimeouts(on lease: ServerLease) async -> DesktopOnboardingTimeouts? {
+        guard await self.supportsDesktopSetup(on: lease) else { return nil }
+        return DesktopOnboardingTimeouts(self.lastSnapshot?.policy["desktopOnboardingTimeouts"])
+    }
+
     func supportsDesktopSetup(on lease: ServerLease) async -> Bool {
         guard await self.isCurrentServerLease(lease), self.grantsScope("operator.admin"),
               let capabilities = self.lastSnapshot?.features["capabilities"]?.value as? [AnyCodable]
@@ -57,6 +85,7 @@ final class OnboardingDesktopSetup {
 
     private let gateway: GatewayConnection
     private var lease: GatewayConnection.ServerLease
+    private(set) var timeouts = DesktopOnboardingTimeouts()
     private var sessionID: String?
     private var terminalReceipt: String?
     private var turningOff = false
@@ -87,11 +116,13 @@ final class OnboardingDesktopSetup {
     }
 
     private func readStatus() async throws -> Desktop? {
-        guard !self.closed, await self.gateway.supportsDesktopSetup(on: self.lease), !self.closed else { return nil }
+        guard !self.closed, let timeouts = await self.gateway.desktopSetupTimeouts(on: self.lease),
+              !self.closed else { return nil }
+        self.timeouts = timeouts
         let data = try await self.gateway.request(
             method: "computer.status",
             params: ["probe": AnyCodable(false), "includeDesktop": AnyCodable(true)],
-            timeoutMs: 5000,
+            timeoutMs: timeouts.status,
             ifCurrentServerLease: self.lease)
         return try JSONDecoder().decode(Status.self, from: data).desktop
     }
@@ -158,12 +189,12 @@ final class OnboardingDesktopSetup {
                 let data = try await self.gateway.request(
                     method: method,
                     params: params,
-                    timeoutMs: OnboardingAISetupModel.providerAuthRequestTimeoutMs,
+                    timeoutMs: method == "wizard.start" ? self.timeouts.start : self.timeouts.next,
                     ifCurrentServerLease: self.lease)
                 let reply = try JSONDecoder().decode(Reply.self, from: data)
                 guard !self.closed, self.generation == attempt else {
                     if method == "wizard.start", !reply.done, let id = reply.sessionId {
-                        await self.gateway.cancelWizardSession(id, on: self.lease)
+                        _ = await self.cancelSession(id)
                     }
                     return
                 }
@@ -193,6 +224,12 @@ final class OnboardingDesktopSetup {
         }
     }
 
+    private func cancelSession(_ id: String) async -> String? {
+        let result = await self.gateway.cancelWizardSessionWithReceipt(
+            id, on: self.lease, timeoutMs: self.timeouts.cancel, reconnectTimeoutMs: self.timeouts.cancelReconnect)
+        return result.desktopOutcome
+    }
+
     func cancel() async {
         await self.cancel(failed: false)
     }
@@ -208,8 +245,7 @@ final class OnboardingDesktopSetup {
         self.step = nil
         if let id = self.sessionID {
             self.sessionID = nil
-            let result = await self.gateway.cancelWizardSessionWithReceipt(id, on: self.lease)
-            self.terminalReceipt = result.desktopOutcome
+            self.terminalReceipt = await self.cancelSession(id)
         }
         await self.reconcile()
     }
@@ -234,7 +270,8 @@ final class OnboardingDesktopSetup {
     private func reconcile(refreshing: Bool = false) async {
         let attempt = self.generation
         if !self.closed, await !(self.gateway.isCurrentServerLease(self.lease)),
-           let replacement = try? await self.gateway.acquireServerLease(ifSameRouteAs: self.lease, timeoutMs: 5000)
+           let replacement = try? await self.gateway.acquireServerLease(
+               ifSameRouteAs: self.lease, timeoutMs: self.timeouts.reconnect)
         {
             self.lease = replacement
         }
@@ -281,7 +318,7 @@ final class OnboardingDesktopSetup {
         self.closed = true
         if let id = self.sessionID {
             self.sessionID = nil
-            Task { await self.gateway.cancelWizardSession(id, on: self.lease) }
+            Task { _ = await self.cancelSession(id) }
         }
     }
 }

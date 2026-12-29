@@ -217,6 +217,9 @@ The table lists the suffix after `desktop.` and the default in milliseconds.
 | Windows account, console and worker login checks                                  | `windows-identity` 10000, `windows-console` 10000, `windows-login` 60000 |
 | Windows pipe connection and acceptance                                            | `windows-connect` 10000, `windows-accept` 20000                          |
 | Windows output drain, worker exit and scheduled task cleanup                      | `windows-drain` 10000, `windows-exit` 5000, `windows-cleanup` 10000      |
+| Mac onboarding status and same-Gateway reconnect                                  | `mac-onboarding-status` 5000, `mac-onboarding-reconnect` 5000            |
+| Mac onboarding wizard start and each next step                                    | `mac-onboarding-start` 1200000, `mac-onboarding-next` 1200000            |
+| Mac onboarding cancellation and its reconnect                                     | `mac-onboarding-cancel` 10000, `mac-onboarding-cancel-reconnect` 5000    |
 | Mac release feed, download and archive verification                               | `mac-feed` 15000, `mac-download` 300000, `mac-archive` 60000             |
 | Mac helper copy or extraction, each verification command and running-helper check | `mac-install` 120000, `mac-signature` 60000, `mac-process-check` 5000    |
 | Mac permission flow, individual check and prompt                                  | `mac-permissions` 180000, `mac-check` 20000, `mac-prompt` 120000         |
@@ -224,8 +227,12 @@ The table lists the suffix after `desktop.` and the default in milliseconds.
 
 Permission retries share the Mac permission budget. The temporary test window has
 five extra seconds to close. Cleanup can outlast a request. A timeout does not prove
-the worker stopped or make it safe to start a replacement. The native Mac onboarding
-client still waits five seconds for status and five seconds to reacquire its connection.
+the worker stopped or make it safe to start a replacement.
+
+The Mac app receives onboarding waits when it connects to the local Gateway as an
+administrator. Reconnect after changing them. If the first status request fails or
+times out, onboarding continues without offering Computer Control. You can set it
+up later in **Settings → Gateway → Computer Control**.
 
 ### Desktop audio
 

@@ -435,6 +435,61 @@ struct OnboardingDashboardHandoffTests {
         try await self.freshActivation(utility: scenario == "cancel", scenario: scenario)
     }
 
+    @Test(arguments: [false, true])
+    func `desktop waits come from the leased hello before cancellable status`(configured: Bool) async throws {
+        let requested = OnboardingRequestGate()
+        let methods = OnboardingMethodRecorder()
+        let session = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { task, message, index in
+                guard index > 0, let id = GatewayWebSocketTestSupport.requestID(from: message),
+                      let method = onboardingRequestMethod(from: message) else { return }
+                await methods.record(method)
+                if respondToOnboardingHealth(task: task, id: id, method: method) { return }
+                if method == "computer.status" { await requested.release() }
+            }, receiveHook: { task, index in
+                if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                let data = GatewayWebSocketTestSupport.connectOkData(
+                    id: task.snapshotConnectRequestID() ?? "connect",
+                    capabilities: ["computer-desktop-setup-v1"],
+                    scopes: ["operator.admin"])
+                guard configured else { return .data(data) }
+                var frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                var payload = try #require(frame["payload"] as? [String: Any])
+                var policy = try #require(payload["policy"] as? [String: Any])
+                policy["desktopOnboardingTimeouts"] = [
+                    "desktop.mac-onboarding-status": 4000,
+                    "desktop.mac-onboarding-reconnect": 16000,
+                    "desktop.mac-onboarding-start": 50000,
+                    "desktop.mac-onboarding-next": 1_400_000,
+                    "desktop.mac-onboarding-cancel": 15000,
+                    "desktop.mac-onboarding-cancel-reconnect": 2000,
+                ]
+                payload["policy"] = policy
+                frame["payload"] = payload
+                return .data(try JSONSerialization.data(withJSONObject: frame))
+            })
+        })
+        let url = try #require(URL(string: "ws://localhost:18789"))
+        let gateway = GatewayConnection(
+            configProvider: { (url: url, token: nil, password: nil) },
+            sessionBox: WebSocketSessionBox(session: session))
+        let lease = try await gateway.acquireServerLease()
+        let setup = OnboardingDesktopSetup(gateway: gateway, lease: lease)
+        let attempt = Task { await setup.begin() }
+        await requested.wait()
+        attempt.cancel()
+        let offered = await attempt.value
+        #expect(!offered)
+        #expect(await methods.snapshot() == ["health", "computer.status"])
+        #expect(setup.timeouts.status == (configured ? 4000 : 5000))
+        #expect(setup.timeouts.reconnect == (configured ? 16000 : 5000))
+        #expect(setup.timeouts.start == (configured ? 50000 : 1_200_000))
+        #expect(setup.timeouts.next == (configured ? 1_400_000 : 1_200_000))
+        #expect(setup.timeouts.cancel == (configured ? 15000 : 10000))
+        #expect(setup.timeouts.cancelReconnect == (configured ? 2000 : 5000))
+        await gateway.shutdown()
+    }
+
     @Test func `first run only offers an unset signed-in desktop with a server setup action`() {
         func eligible(
             target: String = "interactive",
