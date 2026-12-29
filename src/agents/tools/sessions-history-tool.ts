@@ -871,7 +871,7 @@ export function createSessionsHistoryTool(opts?: {
           let firstPageOffset: number | undefined;
           let skippedCoveredPages = 0;
           const tracked = read && !view && !cursor ? conversationReadActivity.get(read) : undefined;
-          const projectionMaxChars = Math.max(
+          let projectionMaxChars = Math.max(
             DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
             maxChars ?? 0,
             readOffset ? (tracked?.history?.replay?.maxChars ?? 0) : 0,
@@ -946,6 +946,22 @@ export function createSessionsHistoryTool(opts?: {
                     0,
                   )
                 : await readPage(pageLimit, cursor);
+            if (
+              history?.replay &&
+              readOffset &&
+              pageLimit === 1 &&
+              maxChars === 64_000 &&
+              !response.windowReset &&
+              response.offset === 0 &&
+              response.totalMessages === history.total &&
+              response.hasMore &&
+              response.nextOffset === response.messages.length &&
+              response.messages.length <= readOffset &&
+              projectionMaxChars / 2 > history.replay.maxChars
+            ) {
+              projectionMaxChars /= 2;
+              continue;
+            }
             let page =
               tracked && readOffset
                 ? await continueConversationPage(
@@ -1089,6 +1105,7 @@ export function createSessionsHistoryTool(opts?: {
                 conversationOnly &&
                 pageLimit === 1 &&
                 maxChars === 64_000 &&
+                projectionMaxChars === maxChars &&
                 pageOffset !== undefined
               ) {
                 opts?.recoveryExhausted?.(displayKey, pageOffset);

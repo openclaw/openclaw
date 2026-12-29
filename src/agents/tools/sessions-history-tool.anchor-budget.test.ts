@@ -5,6 +5,7 @@ import {
   decodeChatHistoryPageCursor,
   resolveChatHistoryPageCursors,
 } from "../../gateway/chat-history-page-cursor.js";
+import { prepareChatHistoryResponsePage } from "../../gateway/chat-history-response-page.js";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { scheduledKnowledgeScribeBindings } from "../knowledge-scribe-scope.js";
 import {
@@ -603,14 +604,11 @@ it("keeps ordinary paging when the tail identity exceeds the cursor budget", () 
   expect(decodeChatHistoryPageCursor(olderCursor)?.messageId).toBe("first");
 });
 
-it.each([true, false])("bounds retries per chat (cursors: %s)", async (cursors) => {
-  const busy = "agent:main:editing";
-  const other = "agent:main:stable";
+function plannedWork(pending: string[]) {
   const work = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
     "- Conversations: active only, from any time.\n- Each run: learn up to 2 pending conversations.\nUse knowledge_plan_conversations.",
   )!;
-  const pending = [busy, other];
   work.observe(
     "sessions_list",
     { details: { sessions: pending.map((key) => ({ key, updatedAt: 3 })), hasMore: false } },
@@ -622,6 +620,96 @@ it.each([true, false])("bounds retries per chat (cursors: %s)", async (cursors) 
     { details: { pending, covered: [], coveredCount: 0, remaining: 0 } },
     false,
   );
+  return work;
+}
+
+it.each(["complete", "changed", "clipped"])(
+  "validates cursor-free recovery under the Gateway byte cap: %s",
+  async (scenario) => {
+    const sessionKey = "agent:main:editing";
+    const work = plannedWork([sessionKey]);
+    const target = "x".repeat(scenario === "clipped" ? 55_000 : 9000);
+    const rows = [
+      { role: "user", timestamp: 1, content: target, __openclaw: { seq: 1 } },
+      ...Array.from({ length: 10 }, (_, i) => ({
+        role: "assistant",
+        timestamp: 3,
+        __openclaw: { seq: i + 2 },
+        content: [
+          { type: "thinking", thinking: "r".repeat(60000) },
+          { type: "text", text: `answer ${i}` },
+        ],
+      })),
+    ];
+    const { tool } = historyFixture(
+      ({ params }) => {
+        const {
+          limit,
+          maxChars,
+          offset = 0,
+        } = params as { limit: number; maxChars: number; offset?: number };
+        const messages = rows
+          .slice(Math.max(0, rows.length - offset - limit), rows.length - offset)
+          .map((row) => sanitizeChatHistoryMessage(row, maxChars).message);
+        if (scenario === "changed" && maxChars === 64_000) {
+          rows[10] = {
+            role: "assistant",
+            timestamp: 3,
+            content: "replacement",
+            __openclaw: { seq: 11 },
+          };
+        }
+        return {
+          ...prepareChatHistoryResponsePage(
+            {
+              messages,
+              pagination: { offset, totalMessages: rows.length, rawPageMessages: messages.length },
+            },
+            { entry: undefined, maxHistoryBytes: 512 * 1024, messageId: undefined },
+          ),
+          offset,
+          totalMessages: rows.length,
+        };
+      },
+      {
+        agentSessionKey: sessionKey,
+        historyAfter: work.historyAfter.bind(work),
+        recoveryExhausted: work.recoveryExhausted.bind(work),
+      },
+    );
+    const read = async (offset: number, maxChars = 8000) => {
+      const result = await tool.execute("read", {
+        sessionKey,
+        offset,
+        limit: 1,
+        maxChars,
+        conversationOnly: true,
+      });
+      work.observe("sessions_history", result, false);
+      return readHistoryDetails(result);
+    };
+    for (let offset = 0; offset < 10; offset++) {
+      expect(await read(offset)).toMatchObject({ nextOffset: offset + 1, contentTruncated: false });
+    }
+    expect(await read(10)).toMatchObject({ contentTruncated: true });
+    const recovered = await read(10, 64000);
+    if (scenario !== "complete") {
+      expect(recovered).toMatchObject(
+        scenario === "changed" ? { windowReset: true, messages: [] } : { contentTruncated: true },
+      );
+      expect(() => work.publicationWindow(sessionKey, 3)).toThrow("No complete read");
+      return;
+    }
+    expect(work.publicationWindow(sessionKey, 3)).toBe(3);
+    expect(recovered).toMatchObject({ offset: 10, contentTruncated: false, hasMore: false });
+    expect(recovered.messages).toMatchObject([{ content: target }]);
+  },
+);
+
+it.each([true, false])("bounds retries per chat (cursors: %s)", async (cursors) => {
+  const busy = "agent:main:editing";
+  const other = "agent:main:stable";
+  const work = plannedWork([busy, other]);
   const long = "x".repeat(9000);
   const read = async (
     sessionKey: string,
