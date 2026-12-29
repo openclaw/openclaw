@@ -3,14 +3,8 @@ import {
   type assembleHarnessContextEngine,
   estimateRenderedLlmBoundaryTokenPressure,
   isTranscriptOnlyOpenClawAssistantMessage,
-  prepareAgentRunTerminalReply,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
-import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import {
-  sanitizeAssistantVisibleText,
-  stripInlineDirectiveTagsForDelivery,
-} from "openclaw/plugin-sdk/text-chunking";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { projectCodexModelHistory } from "./codex-model-history.js";
 import {
@@ -104,49 +98,19 @@ function appendHistoryItems(items: JsonValue[], text: string, images?: ImageCont
   }
 }
 
-function hasVisibleAnswer(message: Extract<AgentMessage, { role: "assistant" }>) {
+function isFinishedTurn(message: Extract<AgentMessage, { role: "assistant" }>) {
   const phase = Reflect.get(message, "phase");
-  if (
-    message.stopReason !== "stop" ||
-    message.errorMessage ||
-    message.provider === "openclaw" ||
-    isTranscriptOnlyOpenClawAssistantMessage(message) ||
-    (phase !== undefined && phase !== "final_answer") ||
-    Reflect.get(message, "endTurn") === false ||
-    Reflect.get(message, "openclawStreamFallback") !== undefined ||
-    Reflect.get(message, "openclawAsyncDelivery") !== undefined
-  ) {
-    return false;
-  }
-  const display = Reflect.get(message, "openclawDisplayContent");
-  const content: readonly unknown[] = Array.isArray(display) ? display : message.content;
-  const unphased: string[] = [];
-  let final: string[] | undefined;
-  for (const block of content) {
-    const part = asOptionalRecord(block);
-    if (part?.type !== "text" || typeof part.text !== "string") {
-      continue;
-    }
-    if (typeof part.textSignature === "string" && part.textSignature.startsWith("{")) {
-      try {
-        const signature = asOptionalRecord(JSON.parse(part.textSignature));
-        if (signature?.phase || signature?.anthropicProgressUpdate) {
-          final ??= [];
-          if (signature.phase === "final_answer") {
-            final.push(part.text);
-          }
-          continue;
-        }
-      } catch {
-        return false;
-      }
-    }
-    unphased.push(part.text);
-  }
-  const text = (final ?? unphased).join("");
-  const rawText = stripInlineDirectiveTagsForDelivery(sanitizeAssistantVisibleText(text)).text;
-  const { terminalReply } = prepareAgentRunTerminalReply({ rawText });
-  return terminalReply.disposition === "visible" && terminalReply.text !== "HEARTBEAT_OK";
+  return (
+    message.stopReason === "stop" &&
+    !message.errorMessage &&
+    message.provider !== "openclaw" &&
+    !isTranscriptOnlyOpenClawAssistantMessage(message) &&
+    (phase === undefined || phase === "final_answer") &&
+    Reflect.get(message, "endTurn") !== false &&
+    Reflect.get(message, "openclawStreamFallback") === undefined &&
+    Reflect.get(message, "openclawAsyncDelivery") === undefined &&
+    message.content.some((part) => part.type === "text" && part.text.trim().length > 0)
+  );
 }
 
 export function shortenFinishedToolResults(messages: AgentMessage[]): AgentMessage[] | undefined {
@@ -176,7 +140,7 @@ export function shortenFinishedToolResults(messages: AgentMessage[]): AgentMessa
           pending.add(part.id);
         }
       }
-      if (candidates.size && !pending.size && hasVisibleAnswer(message)) {
+      if (candidates.size && !pending.size && isFinishedTurn(message)) {
         replay ??= messages.slice();
         for (const [position, shortened] of candidates) {
           replay[position] = shortened;
