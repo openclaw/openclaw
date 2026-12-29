@@ -55,6 +55,8 @@ class ChatWorkedSummaryTest {
         listOf(activity.copy(status = "blocked")) to mapOf(WorkedToolOutcome.Blocked to 1),
         listOf(activity.copy(status = "skipped")) to mapOf(WorkedToolOutcome.Skipped to 1),
         listOf(activity.copy(status = null)) to mapOf(WorkedToolOutcome.Unknown to 1),
+        listOf(activity.copy(status = null, unpairedCall = true)) to emptyMap(),
+        listOf(activity.copy(status = null, unpairedCall = true, summary = "Outcome unknown")) to mapOf(WorkedToolOutcome.Unknown to 1),
         listOf(activity.copy(status = "completed")) to emptyMap(),
         listOf(activity.copy(hideFromChannelProgress = true)) to emptyMap(),
         listOf(activity.copy(suppressChannelProgress = true)) to emptyMap(),

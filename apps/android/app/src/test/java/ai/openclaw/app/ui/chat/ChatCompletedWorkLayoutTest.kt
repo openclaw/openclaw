@@ -568,6 +568,29 @@ class ChatCompletedWorkLayoutTest {
       if (!isCommand) composeRule.onNodeWithText(nativeString("$"), useUnmergedTree = true).assertDoesNotExist()
       details.performClick()
     }
+    resetLiveTools()
+    val scriptId = "mixed-script"
+    val unpaired = """[{"itemId":"tool:$scriptId","toolCallId":"$scriptId","name":"exec","kind":"tool","phase":"end","title":"Exec","unpairedCall":true}]"""
+    val missing = JsonObject(toolResult("mixed-missing", "exec", "aborted", true, toolCallId = scriptId) + ("details" to Json.parseToJsonElement("""{"openclawSyntheticMissingToolResult":true,"reason":"missing_tool_result"}""")))
+    val mixedHistory = listOf(source[0].jsonObject, source[1].jsonObject, toolCall(scriptId, "exec", """{"input":"1 + 1"}"""), missing, source[4].jsonObject)
+    showToolResults(mixedHistory, preparedActivity("$scriptId-start" to unpaired, "mixed-missing" to unpaired))
+    val stored = model.chatMessages.value.toList()
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:$scriptId","toolCallId":"$scriptId","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed"}}""")
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == scriptId && it.activity?.status == "completed" } } }
+    worked.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
+    capture("mixed-provisional-collapsed")
+    assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("1 tool outcome unknown")).assertDoesNotExist() }
+    worked.performClick()
+    toolGroup().assert(hasText("Ran commands")).performClick()
+    composeRule.onNode(hasText(nativeString("Ran a script")) and hasClickAction()).performClick()
+    composeRule.onNodeWithText("aborted").assertIsDisplayed()
+    composeRule.onNodeWithText(EARLIER).assertIsDisplayed()
+    composeRule.onNodeWithText(FINAL).assertIsDisplayed()
+    capture("mixed-provisional-expanded")
+    assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("1 tool outcome unknown")).assertDoesNotExist() }
+    assertEquals(stored, model.chatMessages.value)
   }
 
   @Test
