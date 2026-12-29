@@ -160,7 +160,7 @@ describe("question custody", () => {
       const followupRun = createQueueTestRun({ prompt: text, messageId: sessionCtx.MessageSid });
       followupRun.run.sessionKey = key;
       followupRun.turnAdoptionLifecycle = opts?.turnAdoptionLifecycle;
-      bindReplySourceToFollowup(opts, followupRun);
+      expect(bindReplySourceToFollowup(opts, followupRun)).toBeDefined();
       const result = await runReplyQuestionInput({
         commandBody: text,
         followupRun,
@@ -351,17 +351,21 @@ describe("question custody", () => {
       };
       const question = fixture.register({ questionId, questions, gatewayCall, answer });
       // Telegram aborts an abandoned turn, dropping the notice, and replays its update.
+      const onAdopted = vi.fn(async () => {});
+      const onSettled = vi.fn();
       const onAbandoned = vi.fn();
       const answerQuestion = (text: string, messageId: string) =>
         fixture.dispatch({
           ctx: { ...fixture.ctx, agentText: text, MessageSid: messageId },
           replyOptions: {
             sourceReplyDeliveryMode: "message_tool_only",
-            turnAdoptionLifecycle: { onAdopted: async () => {}, onAbandoned },
+            turnAdoptionLifecycle: { onAdopted, onSettled, onAbandoned },
           },
         });
       try {
         await answerQuestion("Lisbon", "incomplete-answer");
+        expect(onAdopted).toHaveBeenCalledOnce();
+        expect(onSettled).toHaveBeenCalledOnce();
         expect(onAbandoned).not.toHaveBeenCalled();
         expect(dispatcher.sendFinalReply).toHaveBeenCalledOnce();
         fixture.expectError(
