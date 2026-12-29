@@ -565,13 +565,13 @@ enter_worktree() {
   state=$(pr_worktree_state "$dir" "" entry) || return $?
   resolved_dir=$(printf '%s\n' "$state" | jq -r '.path') || return $?
   registration=$(worktree_registration_state "$resolved_dir") || return $?
-  if [ -n "$expected_review_state" ] && { [ "$state" != "$expected_review_state" ] ||
-    [ "$registration" != registered ]; }; then
-    echo "Existing-only review setup refused: PR #$pr worktree changed after qualification. Inspect the checkout and operation state." >&2
-    return 1
-  fi
-
-  if [ "$registration" != registered ] ||
+  if [ -n "$expected_review_state" ]; then
+    if [ "$state" != "$expected_review_state" ] || [ "$registration" != registered ] ||
+      ! printf '%s\n' "$state" | jq -e '.present' >/dev/null; then
+      echo "Existing-only review setup refused: PR #$pr worktree changed after qualification. Inspect the checkout and operation state." >&2
+      return 1
+    fi
+  elif [ "$registration" != registered ] ||
     ! printf '%s\n' "$state" | jq -e '.present' >/dev/null; then
     case "$existing_only" in
       review)

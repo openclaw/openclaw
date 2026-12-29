@@ -1232,6 +1232,41 @@ ${readFileSync(gitShim, "utf8")}
     expect(f.events().filter((event) => event.kind === "main-fetch")).toEqual([]);
   });
 
+  it("refuses warm review checkout when the locked presence check fails", () => {
+    const f = fixture();
+    const reviewPath = join(f.local, "review.json");
+    const before = readFileSync(reviewPath, "utf8");
+    const probe = join(f.root, "present-probe");
+    f.env.FIXTURE_JQ = execFileSync("which", ["jq"], { encoding: "utf8" }).trim();
+    f.env.FIXTURE_PRESENT_PROBE = probe;
+    writeFileSync(
+      join(f.root, "bin", "jq"),
+      `#!/bin/sh
+if [ "$#" -eq 2 ] && [ "$1" = -e ] && [ "$2" = .present ]; then
+  if [ -f "$FIXTURE_PRESENT_PROBE" ]; then
+    echo refused >> "$FIXTURE_PRESENT_PROBE"
+    exit 2
+  fi
+  echo checked > "$FIXTURE_PRESENT_PROBE"
+fi
+exec "$FIXTURE_JQ" "$@"
+`,
+      { mode: 0o755 },
+    );
+
+    const setup = f.run(["review-setup", "42", "--existing-only"]);
+
+    expect(readFileSync(probe, "utf8")).toBe("checked\nrefused\n");
+    expect(setup.status).toBe(1);
+    expect(setup.stderr).toContain("worktree changed after qualification");
+    expect(setup.stdout).not.toContain("Removing exact stale PR worktree");
+    expect(f.events().filter((event) => event.kind === "main-fetch")).toEqual([]);
+    expect(f.git(f.canonical, "for-each-ref", "refs/heads/temp/pr-42")).toBe("");
+    expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(f.head);
+    expect(readFileSync(reviewPath, "utf8")).toBe(before);
+    expectWorkflowBinding(f, f.main);
+  });
+
   it("refuses to stamp a candidate that changes during review setup checkout", () => {
     const f = fixture();
     const reviewPath = join(f.local, "review.json");
