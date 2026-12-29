@@ -374,6 +374,22 @@ export async function uninstallPluginWithPolicy(
                   if (!current.ok) {
                     throw new Error(current.error);
                   }
+                  if (removal.additionalTargets?.length) {
+                    const stillEligible = new Set(
+                      current.directoryRemoval?.additionalTargets ?? [],
+                    );
+                    for (
+                      let index = removal.additionalTargets.length - 1;
+                      index >= 0;
+                      index -= 1
+                    ) {
+                      const target = removal.additionalTargets[index]!;
+                      if (!stillEligible.has(target)) {
+                        removal.additionalTargets.splice(index, 1);
+                        (removal.retainedTargets ??= []).push(target);
+                      }
+                    }
+                  }
                   return current.actions.loadPath;
                 },
               },
@@ -383,11 +399,18 @@ export async function uninstallPluginWithPolicy(
           for (const warning of directoryResult.warnings) {
             params.onWarning?.(warning);
           }
-          if (
-            initialPlan.directoryRemoval &&
+          const failedTargets = [
+            ...(initialPlan.directoryRemoval &&
             pathMayExistSync(initialPlan.directoryRemoval.target)
-          ) {
-            const message = `Failed to remove plugin directory ${cli ? shortenHomePath(initialPlan.directoryRemoval.target) : initialPlan.directoryRemoval.target}; the plugin remains disabled and tracked so uninstall can be retried.`;
+              ? [initialPlan.directoryRemoval.target]
+              : []),
+            ...(directoryResult.failedAdditionalTargets ?? []),
+          ];
+          if (failedTargets.length > 0) {
+            const displayTargets = failedTargets
+              .map((target) => (cli ? shortenHomePath(target) : target))
+              .join(", ");
+            const message = `Failed to remove plugin directory ${displayTargets}; the plugin remains disabled and tracked so uninstall can be retried.`;
             throw cli
               ? new Error(message)
               : new ManagedPluginLifecycleError(message, { kind: "unavailable" });

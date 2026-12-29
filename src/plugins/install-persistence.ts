@@ -176,6 +176,7 @@ function resolveReplacedManagedInstallRemoval(params: {
         } as OpenClawConfig,
         pluginId: params.pluginId,
         deleteFiles: true,
+        includeLeftoverProjectDirs: false,
       },
       { runtimePluginIds: [] },
     ),

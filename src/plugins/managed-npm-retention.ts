@@ -91,7 +91,6 @@ export function hasRetainedManagedNpmKeepFilesMarker(packageDir: string): boolea
   try {
     return markerPreservesPackageFiles(info.markerPath);
   } catch {
-    // An unreadable marker cannot prove the files may be deleted.
     return true;
   }
 }

@@ -4,8 +4,10 @@ import path from "node:path";
 import { root } from "@openclaw/fs-safe/root";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { visitConfigValueTree } from "../config/value-tree.js";
 import { isMissingPathError } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { resolveUserPath } from "../infra/home-dir.js";
 import { runInstallCommand } from "../infra/install-command.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { readOpenClawManagedNpmRootOverrides } from "../infra/npm-managed-root.js";
@@ -86,6 +88,7 @@ export type PluginUninstallDirectoryRemoval = {
   target: string;
   additionalTargets?: string[];
   retainedTargets?: string[];
+  warnings?: string[];
   cleanup?:
     | {
         kind: "npm";
@@ -114,7 +117,7 @@ function resolveSiblingManagedNpmProjectDirs(params: {
   npmRoot: string;
   packageName: string;
   referencedPaths: readonly string[];
-}): { additionalTargets: string[]; retainedTargets: string[] } {
+}): { additionalTargets: string[]; retainedTargets: string[]; warnings: string[] } {
   const projectsDir = path.dirname(path.resolve(params.npmRoot));
   const npmDir = path.dirname(projectsDir);
   const candidates = new Set<string>([
@@ -127,8 +130,17 @@ function resolveSiblingManagedNpmProjectDirs(params: {
         candidates.add(path.join(projectsDir, entry.name));
       }
     }
-  } catch {
-    return { additionalTargets: [], retainedTargets: [] };
+  } catch (error) {
+    if (isMissingPathError(error)) {
+      return { additionalTargets: [], retainedTargets: [], warnings: [] };
+    }
+    return {
+      additionalTargets: [],
+      retainedTargets: [],
+      warnings: [
+        `Could not inspect older plugin project folders in ${projectsDir}: ${formatErrorMessage(error)}. Leftover folders may remain; fix the filesystem problem and run uninstall again to retry cleanup.`,
+      ],
+    };
   }
   const additionalTargets: string[] = [];
   const retainedTargets: string[] = [];
@@ -154,7 +166,7 @@ function resolveSiblingManagedNpmProjectDirs(params: {
       additionalTargets.push(candidate);
     }
   }
-  return { additionalTargets, retainedTargets };
+  return { additionalTargets, retainedTargets, warnings: [] };
 }
 
 function resolveUninstallDirectoryRemoval(params: {
@@ -163,6 +175,7 @@ function resolveUninstallDirectoryRemoval(params: {
   installRecord?: PluginInstallRecord;
   extensionsDir?: string;
   referencedPaths?: readonly string[];
+  includeLeftoverProjectDirs?: boolean;
 }): PluginUninstallDirectoryRemoval | null {
   if (!params.hasInstall || isLinkedPathInstallRecord(params.installRecord)) {
     return null;
@@ -175,19 +188,20 @@ function resolveUninstallDirectoryRemoval(params: {
   if (npmManagedInstall) {
     const { installPath, ...cleanup } = npmManagedInstall;
     const siblings =
-      cleanup.rootKind === "isolated-project"
+      cleanup.rootKind === "isolated-project" && params.includeLeftoverProjectDirs !== false
         ? resolveSiblingManagedNpmProjectDirs({
             npmRoot: cleanup.npmRoot,
             packageName: cleanup.packageName,
             referencedPaths: params.referencedPaths ?? [],
           })
-        : { additionalTargets: [], retainedTargets: [] };
+        : { additionalTargets: [], retainedTargets: [], warnings: [] };
     return {
       target: installPath,
       ...(siblings.additionalTargets.length
         ? { additionalTargets: siblings.additionalTargets }
         : {}),
       ...(siblings.retainedTargets.length ? { retainedTargets: siblings.retainedTargets } : {}),
+      ...(siblings.warnings.length ? { warnings: siblings.warnings } : {}),
       cleanup: { kind: "npm", ...cleanup },
     };
   }
@@ -414,7 +428,22 @@ type UninstallPluginParams = {
   channelIds?: string[];
   deleteFiles?: boolean;
   extensionsDir?: string;
+  includeLeftoverProjectDirs?: boolean;
 };
+
+function collectConfiguredPaths(config: OpenClawConfig): string[] {
+  const configuredPaths: string[] = [];
+  visitConfigValueTree(config, (value) => {
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (path.isAbsolute(trimmed) || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+        configuredPaths.push(resolveUserPath(trimmed));
+      }
+    }
+    return true;
+  });
+  return configuredPaths;
+}
 
 export function planPluginUninstall(params: UninstallPluginParams): PluginUninstallPlanResult {
   const { config, pluginId, channelIds, deleteFiles = true, extensionsDir } = params;
@@ -477,7 +506,10 @@ export function planPluginUninstall(params: UninstallPluginParams): PluginUninst
               installId !== pluginId && record.installPath ? [record.installPath] : [],
             ),
             ...(config.plugins?.load?.paths ?? []),
+            ...(packagePlan?.runtimeLoadPaths ?? []),
+            ...collectConfiguredPaths(config),
           ],
+          includeLeftoverProjectDirs: params.includeLeftoverProjectDirs,
         })
       : null,
   };
@@ -694,12 +726,21 @@ async function applySinglePluginUninstallDirectoryRemoval(
 export async function applyPluginUninstallDirectoryRemoval(
   removal: PluginUninstallDirectoryRemoval | null,
   beforePersistentApply?: () => void,
-): Promise<{ directoryRemoved: boolean; warnings: string[] }> {
+): Promise<{
+  directoryRemoved: boolean;
+  warnings: string[];
+  failedAdditionalTargets?: string[];
+}> {
   const primary = await applySinglePluginUninstallDirectoryRemoval(removal, beforePersistentApply);
-  if (!removal?.additionalTargets?.length && !removal?.retainedTargets?.length) {
+  if (
+    !removal?.additionalTargets?.length &&
+    !removal?.retainedTargets?.length &&
+    !removal?.warnings?.length
+  ) {
     return primary;
   }
-  const warnings = [...primary.warnings];
+  const warnings = [...primary.warnings, ...(removal.warnings ?? [])];
+  const failedAdditionalTargets: string[] = [];
   let directoryRemoved = primary.directoryRemoved;
   if (removal.cleanup?.kind === "npm") {
     for (const target of removal.additionalTargets ?? []) {
@@ -728,6 +769,9 @@ export async function applyPluginUninstallDirectoryRemoval(
       );
       warnings.push(...sibling.warnings);
       directoryRemoved = directoryRemoved || sibling.directoryRemoved;
+      if (pathMayExistSync(target)) {
+        failedAdditionalTargets.push(target);
+      }
     }
   }
   for (const target of removal.retainedTargets ?? []) {
@@ -735,5 +779,9 @@ export async function applyPluginUninstallDirectoryRemoval(
       `Retained leftover plugin directory ${target}: it is still referenced or marked to keep its files, so cleanup must wait until that reference is removed.`,
     );
   }
-  return { directoryRemoved, warnings };
+  return {
+    directoryRemoved,
+    warnings,
+    ...(failedAdditionalTargets.length ? { failedAdditionalTargets } : {}),
+  };
 }
