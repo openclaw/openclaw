@@ -1,33 +1,61 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, expect, it } from "vitest";
-import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
+import { expect, it, vi } from "vitest";
+import { hasUnjoinedWork } from "../../scripts/lib/managed-child-process.mts";
+import {
+  createFixtureLifetime,
+  type FixtureAcquisitionRollback,
+} from "../../test/helpers/fixture-lifetime.js";
+import {
+  closeHttpServer,
+  listenLoopback,
+  readRequestText,
+} from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { stopTaskExecProcesses } from "../agents/bash-process-control.js";
+import {
+  listExecSessionsForCancellation,
+  listRunningSessions,
+  waitForExecSession,
+  type ProcessSession,
+} from "../agents/bash-process-registry.js";
 import { nodeCommand } from "../agents/bash-tools.lifecycle.test-support.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import {
   getSubagentRunByRunId,
   resetSubagentRegistryForTests,
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
+import * as mediaFetch from "../media/fetch.js";
+import {
+  withStoreRemoteFixture,
+  wrapStoreSaveRemoteMedia,
+} from "../media/store-network.test-support.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { GatewayClient } from "./client.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
+import {
+  requireAttachmentIdFromUrl,
+  requireManagedOriginalPath,
+} from "./managed-image-attachments.test-support.js";
 import {
   createSubagentModelConfig,
   findSubagentSpawnReceipt,
   type SpawnReceipt,
 } from "./server.subagent-stop-settlement.product.test-support.js";
+import { GatewayStartupCleanupError } from "./server-shutdown.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 
 const rootPrompt = "Delegate the long check to a child and report its result.";
-const childTask = "Child: start the long check in the background, fetch the artifact, then wait.";
+const childTask = "Child: fetch the artifact, start the long check in the background, then wait.";
+const imagePrompt = "Fetch the artifact and show it here.";
 const WATCHER_EXIT = "WATCHER-EXIT-3f9a";
 const CHILD_DONE = "CHILD-DONE-8c21";
-const ARTIFACT_PATH = "/artifact.png";
 // A 1x1 transparent PNG, so the fetched artifact is real displayable media.
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
@@ -66,6 +94,20 @@ function toolOutput(body: unknown, name: string): string | undefined {
   return output === undefined ? undefined : promptStrings(output).join("");
 }
 
+function expectArtifactFetched(body: unknown) {
+  const items = inputItems(body);
+  const calls = items.filter(
+    (item) => item.type === "function_call" && item.name === "fetch_artifact",
+  );
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.call_id).toBeTypeOf("string");
+  const outputs = items.filter(
+    (item) => item.type === "function_call_output" && item.call_id === calls[0]?.call_id,
+  );
+  expect(outputs).toHaveLength(1);
+  expect(promptStrings(outputs[0]?.output).join("")).toBe("Fetched the artifact.");
+}
+
 function textAfterToolOutput(body: unknown, name: string): string {
   const items = inputItems(body);
   const call = items.findLast((item) => item?.type === "function_call" && item.name === name);
@@ -75,19 +117,26 @@ function textAfterToolOutput(body: unknown, name: string): string {
   return outputIndex < 0 ? "" : promptStrings(items.slice(outputIndex + 1)).join("\n");
 }
 
-async function startModelServer(fetchesMedia: boolean) {
+async function startModelServer(fetchesMedia: boolean, workspaceDir: string) {
   const rootSettlements: string[] = [];
   const rootDone = createDeferred<string>();
   const spawned = createDeferred<SpawnReceipt>();
-  const childYielded = createDeferred<string>();
   const childRequests: string[] = [];
+  const watcherCommand = nodeCommand(
+    'const fs = require("node:fs");' +
+      "const timer = setInterval(() => {" +
+      'if (fs.existsSync("release-watcher")) { clearInterval(timer); console.log("' +
+      WATCHER_EXIT +
+      '"); }' +
+      "}, 50);",
+  );
+  let watcherAtYield:
+    | { session: ProcessSession; id: string; runId?: string; sessionKey?: string; cwd?: string }
+    | undefined;
+  const ownsWatcher = (session: ProcessSession) =>
+    session.command === watcherCommand && session.cwd === workspaceDir;
   const trace: string[] = [];
   async function handleRequest(request: IncomingMessage, response: ServerResponse) {
-    if (request.method === "GET" && request.url === ARTIFACT_PATH) {
-      response.writeHead(200, { "content-type": "image/png", "content-length": PNG.length });
-      response.end(PNG);
-      return;
-    }
     const raw = await readRequestText(request);
     const body = JSON.parse(raw) as unknown;
     const reply = (text: string, id: string) =>
@@ -126,6 +175,15 @@ async function startModelServer(fetchesMedia: boolean) {
       reply("Waiting for the child.", "root_waiting");
       return;
     }
+    if (raw.includes(imagePrompt)) {
+      if (calls.includes("fetch_artifact")) {
+        expectArtifactFetched(body);
+        reply("Here is the artifact.", "image_done");
+      } else {
+        writeToolCall(response, "fetch_artifact", {});
+      }
+      return;
+    }
     if (raw.includes(childTask)) {
       childRequests.push(raw);
       trace.push(
@@ -134,33 +192,52 @@ async function startModelServer(fetchesMedia: boolean) {
           " yield=" +
           (toolOutput(body, "sessions_yield") ?? "").slice(0, 400),
       );
+      if (fetchesMedia && !calls.includes("fetch_artifact")) {
+        writeToolCall(response, "fetch_artifact", {});
+        return;
+      }
       if (!calls.includes("exec")) {
+        if (fetchesMedia) {
+          expectArtifactFetched(body);
+          trace.push("child accepted artifact before exec");
+        }
         // The watcher exits only when the test releases it, like a CI wait.
         writeToolCall(response, "exec", {
-          command: nodeCommand(
-            'const fs = require("node:fs");' +
-              "const timer = setInterval(() => {" +
-              'if (fs.existsSync("release-watcher")) { clearInterval(timer); console.log("' +
-              WATCHER_EXIT +
-              '"); }' +
-              "}, 50);",
-          ),
+          command: watcherCommand,
           yieldMs: 10,
           timeoutSeconds: 120,
         });
         return;
       }
-      if (fetchesMedia && !calls.includes("fetch_artifact")) {
-        writeToolCall(response, "fetch_artifact", {});
-        return;
-      }
       if (!calls.includes("sessions_yield")) {
+        const watchers = listRunningSessions().filter(ownsWatcher);
+        expect(watchers).toHaveLength(1);
+        expect(watcherAtYield).toBeUndefined();
+        const session = watchers[0]!;
+        expect(session.exited).toBe(false);
+        expect(session.startedByRunId).toBeTypeOf("string");
+        expect(session.sessionKey).toBeTypeOf("string");
+        watcherAtYield = {
+          session,
+          id: session.id,
+          runId: session.startedByRunId,
+          sessionKey: session.sessionKey,
+          cwd: session.cwd,
+        };
+        trace.push(
+          "watcher at yield=" +
+            JSON.stringify({
+              id: session.id,
+              runId: session.startedByRunId,
+              sessionKey: session.sessionKey,
+              cwd: session.cwd,
+            }),
+        );
         // The live failure: a bare yield with no text and no arguments.
         writeToolCall(response, "sessions_yield", {});
         return;
       }
       const afterYield = textAfterToolOutput(body, "sessions_yield");
-      childYielded.resolve(toolOutput(body, "sessions_yield") ?? "");
       if (afterYield.includes(WATCHER_EXIT)) {
         reply(CHILD_DONE, "child_done");
         return;
@@ -182,12 +259,62 @@ async function startModelServer(fetchesMedia: boolean) {
     },
   });
   return {
-    baseUrl: server.baseUrl,
     url: server.baseUrl + "/v1",
     rootSettlements,
     rootDone: rootDone.promise,
     spawned: spawned.promise,
     childRequests,
+    expectRunningWatcher: (child: SpawnReceipt) => {
+      expect(watcherAtYield).toBeDefined();
+      const captured = watcherAtYield!;
+      expect(captured).toMatchObject({
+        id: captured.session.id,
+        runId: child.runId,
+        sessionKey: child.childSessionKey,
+        cwd: workspaceDir,
+      });
+      const watchers = listRunningSessions().filter(ownsWatcher);
+      expect(watchers).toHaveLength(1);
+      expect(watchers[0]).toBe(captured.session);
+      expect(captured.session).toMatchObject({
+        id: captured.id,
+        startedByRunId: captured.runId,
+        sessionKey: captured.sessionKey,
+        cwd: captured.cwd,
+        backgrounded: true,
+        exited: false,
+      });
+    },
+    stopWatcher: async () => {
+      const sessions = listExecSessionsForCancellation().filter(ownsWatcher);
+      const failures: unknown[] = [];
+      // The unique fixture cwd and exact command own these processes even if setup
+      // fails before the child spawn receipt reaches the test.
+      try {
+        await stopTaskExecProcesses(ownsWatcher, () => undefined);
+      } catch (error) {
+        failures.push(error);
+      }
+      const joined = await Promise.allSettled(
+        sessions.map(async (session) => {
+          if (!session.exited) {
+            throw new Error(`Fixture watcher ${session.id} did not stop`);
+          }
+          await waitForExecSession(session);
+          if (session.cleanupUncertain || session.finalizationFailed) {
+            throw new Error(`Fixture watcher ${session.id} cleanup is unconfirmed`);
+          }
+        }),
+      );
+      for (const result of joined) {
+        if (result.status === "rejected") {
+          failures.push(result.reason);
+        }
+      }
+      if (failures.length > 0) {
+        throw new AggregateError(failures, "Fixture watcher cleanup failed");
+      }
+    },
     trace,
     close: server.close,
   };
@@ -230,6 +357,66 @@ async function writeArtifactPlugin(dir: string) {
   );
 }
 
+// Serves the PNG on its own loopback origin; the store fixture admits only that exact URL.
+// The scope is entered per save because the Gateway handles requests outside the test's async scope.
+async function startArtifactServer() {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "image/png", "content-length": PNG.length });
+    response.end(PNG);
+  });
+  let restore: (() => void) | undefined;
+  const close = async () => {
+    try {
+      restore?.();
+    } finally {
+      if (server.listening) {
+        await closeHttpServer(server);
+      }
+    }
+  };
+  try {
+    const url = (await listenLoopback(server)) + "/artifact.png";
+    const save = wrapStoreSaveRemoteMedia(mediaFetch.saveRemoteMedia);
+    const saveSpy = vi.spyOn(mediaFetch, "saveRemoteMedia");
+    restore = () => saveSpy.mockRestore();
+    saveSpy.mockImplementation((options) => withStoreRemoteFixture({ url }, () => save(options)));
+    return { url, close };
+  } catch (error) {
+    try {
+      await close();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], "Artifact server setup rollback failed");
+    }
+    throw error;
+  }
+}
+
+// An ordinary completed reply must keep the plugin's image as a managed, readable PNG.
+async function expectManagedArtifact(client: GatewayClient, stateDir: string) {
+  const sessionKey = "agent:main:artifact-check";
+  const { runId } = await client.request<{ runId: string }>("chat.send", {
+    sessionKey,
+    message: imagePrompt,
+    idempotencyKey: "artifact-check-" + randomUUID(),
+    deliver: false,
+  });
+  expect(await waitForRun(client, runId)).toMatchObject({ status: "ok" });
+  const { messages } = await client.request<{
+    messages: { role?: string; content?: unknown }[];
+  }>("chat.history", { sessionKey });
+  const blocks = messages
+    .filter((message) => message.role === "assistant" && Array.isArray(message.content))
+    .flatMap((message) => message.content as { type?: string; url?: string }[]);
+  const images = blocks.filter((block) => block.type === "image");
+  expect(
+    blocks.filter((block) => block.type === "attachment_error"),
+    JSON.stringify(blocks),
+  ).toEqual([]);
+  expect(images, JSON.stringify(blocks)).toHaveLength(1);
+  const attachmentId = requireAttachmentIdFromUrl(images[0]?.url);
+  expect(await fs.readFile(await requireManagedOriginalPath(stateDir, attachmentId))).toEqual(PNG);
+}
+
 function waitForRun(client: GatewayClient, runId: string) {
   return client.request("agent.wait", { runId, timeoutMs: 30_000 }, { timeoutMs: 35_000 });
 }
@@ -248,18 +435,68 @@ async function within<T>(promise: Promise<T>, ms: number, describe: () => string
   }
 }
 
-afterEach(() => resetSubagentRegistryForTests({ persist: false }));
-
-it.each([
-  ["after fetching tool media", true],
-  ["with no tool media", false],
-] as const)(
-  "keeps a subagent yielded on its background exec pending %s, then resumes it and wakes the parent",
-  { timeout: 120_000 },
-  async (_label, fetchesMedia) => {
-    const model = await startModelServer(fetchesMedia);
-    const state = await createOpenClawTestState({ label: "subagent-yield-exec-wake" });
-    const pluginDir = path.join(state.stateDir ?? state.workspaceDir, "artifact-proof-plugin");
+async function createYieldFixture(
+  fetchesMedia: boolean,
+  rejectAfterCleanup: FixtureAcquisitionRollback,
+) {
+  let state: Awaited<ReturnType<typeof createOpenClawTestState>> | undefined;
+  let model: Awaited<ReturnType<typeof startModelServer>> | undefined;
+  let artifact: Awaited<ReturnType<typeof startArtifactServer>> | undefined;
+  let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
+  let retainState = false;
+  const cleanup = async () => {
+    const failures: unknown[] = [];
+    if (retainState) {
+      failures.push(new Error("Failed setup still owns fixture state"));
+    }
+    let stopped = false;
+    try {
+      await model?.stopWatcher();
+      stopped = true;
+    } catch (error) {
+      failures.push(error);
+    }
+    let gatewayClosed = !gateway;
+    // FixtureLifetime drains independent resources concurrently. The command
+    // must be joined before its Gateway and workspace owners can be released.
+    if (stopped && gateway) {
+      try {
+        await disconnectGatewayClient(gateway.client);
+      } catch (error) {
+        failures.push(error);
+      }
+      try {
+        await gateway.server.close({ reason: "subagent yield exec wake proof complete" });
+        gatewayClosed = true;
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    const servers = await Promise.allSettled([model?.close(), artifact?.close()]);
+    for (const result of servers) {
+      if (result.status === "rejected") {
+        failures.push(result.reason);
+      }
+    }
+    if (stopped && gatewayClosed && !retainState) {
+      try {
+        await state?.cleanup();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length > 0) {
+      throw new AggregateError(
+        failures,
+        `Fixture cleanup unverified for ${state?.root ?? "setup"}`,
+      );
+    }
+  };
+  try {
+    state = await createOpenClawTestState({ label: "subagent-yield-exec-wake" });
+    model = await startModelServer(fetchesMedia, state.workspaceDir);
+    artifact = await startArtifactServer();
+    const pluginDir = path.join(state.stateDir, "artifact-proof-plugin");
     await writeArtifactPlugin(pluginDir);
     const base = createSubagentModelConfig(state.workspaceDir, {
       baseUrl: model.url,
@@ -267,7 +504,7 @@ it.each([
       name: "Yield exec wake",
       runtime: true,
     });
-    const gateway = await startGatewayWithClient({
+    gateway = await startGatewayWithClient({
       cfg: {
         ...base,
         plugins: {
@@ -275,7 +512,7 @@ it.each([
           load: { paths: [pluginDir] },
           slots: { memory: "none" },
           entries: {
-            "artifact-proof": { enabled: true, config: { url: model.baseUrl + ARTIFACT_PATH } },
+            "artifact-proof": { enabled: true, config: { url: artifact.url } },
           },
         },
         tools: {
@@ -288,8 +525,37 @@ it.each([
       configPath: state.configPath,
       token: "yield-exec-wake-token",
     });
+    return { state, model, gateway, cleanup };
+  } catch (error) {
+    retainState =
+      hasUnjoinedWork(error) ||
+      collectNestedErrorCandidates(error).some(
+        (candidate) => candidate instanceof GatewayStartupCleanupError,
+      );
+    return await rejectAfterCleanup(error, cleanup);
+  }
+}
+
+// A rejected cleanup blocks the next case from reusing live run or process state.
+let previousCleanup = Promise.resolve();
+
+it.each([
+  ["after fetching tool media", true],
+  ["with no tool media", false],
+] as const)(
+  "keeps a subagent yielded on its background exec pending %s, then resumes it and wakes the parent",
+  { timeout: 120_000 },
+  async (_label, fetchesMedia) => {
+    await previousCleanup;
+    const lifetime = createFixtureLifetime();
     try {
+      const { model, state, gateway } = await lifetime.acquire((rejectAfterCleanup) =>
+        createYieldFixture(fetchesMedia, rejectAfterCleanup),
+      );
       await gateway.server.startupSettled;
+      if (fetchesMedia) {
+        await expectManagedArtifact(gateway.client, state.stateDir);
+      }
       // The parent is a WebChat-style chat.send turn, like the Control UI.
       const accepted = await gateway.client.request<{ runId: string }>("chat.send", {
         sessionKey: "main",
@@ -318,7 +584,13 @@ it.each([
         });
       };
       await expect
-        .poll(isPaused, { timeout: 30_000 })
+        .poll(
+          () => {
+            model.expectRunningWatcher(child);
+            return isPaused();
+          },
+          { timeout: 30_000 },
+        )
         .toBe(true)
         .catch((error: unknown) => {
           throw new Error("child never parked on its yield: " + describeChild(), { cause: error });
@@ -331,6 +603,7 @@ it.each([
       expect(model.childRequests.length).toBe(requestsAtPause);
       expect(model.rootSettlements).toEqual([]);
       expect(isPaused()).toBe(true);
+      model.expectRunningWatcher(child);
 
       // The watcher exits; its wake alone resumes the child, and (4) the child's
       // real completion wakes the parent with no further user input.
@@ -343,15 +616,23 @@ it.each([
           JSON.stringify(model.rootSettlements),
       );
       expect(settlement).toContain(CHILD_DONE);
+      await expect
+        .poll(
+          () =>
+            [...subagentRuns.values()].find((row) => row.childSessionKey === child.childSessionKey)
+              ?.delivery?.status,
+          { timeout: 30_000 },
+        )
+        .toBe("delivered");
       expect(model.rootSettlements).toHaveLength(1);
       expect(settlement).not.toMatch(/final media has no owning|status: failed/);
       // The parent hears the child's real completion: ok, carrying its answer.
       expect(settlement).toMatch(/status: ok\b/);
     } finally {
-      await disconnectGatewayClient(gateway.client);
-      await gateway.server.close({ reason: "subagent yield exec wake proof complete" });
-      await model.close();
-      await state.cleanup();
+      previousCleanup = lifetime.cleanup().then(async () => {
+        await resetSubagentRegistryForTests({ persist: false });
+      });
+      await previousCleanup;
     }
   },
 );
