@@ -434,9 +434,13 @@ describe("prepareEmbeddedAttemptClientTools", () => {
     expect(result.trustedLocalMediaToolNames).toEqual(new Set());
   });
 
-  it.each([true, false])(
-    "restores a saved Knowledge name when client direct=%s",
-    async (direct) => {
+  it.each([
+    { direct: true, dispatch: true },
+    { direct: false, dispatch: true },
+    { direct: true, dispatch: false },
+  ])(
+    "restores a saved Knowledge name when client direct=$direct and dispatch=$dispatch",
+    async ({ direct, dispatch }) => {
       const { prepareSessionToolSurface, createToolResultPromptProjectionState } =
         await import("../session-prompt-state.js");
       const config = {
@@ -458,7 +462,7 @@ describe("prepareEmbeddedAttemptClientTools", () => {
       const controls = [
         createStubTool("tool_search"),
         createStubTool("tool_describe"),
-        createStubTool("dispatch_action"),
+        ...(dispatch ? [createStubTool("dispatch_action")] : []),
       ];
       catalogRef.clientToolNames = new Set([record.name]);
       catalogRef.hasSessionToolListing = true;
@@ -476,7 +480,7 @@ describe("prepareEmbeddedAttemptClientTools", () => {
         entries: [],
       };
       prepareSessionToolSurface({ ...pin, tools: [...controls, record] });
-      const clientTools = [clientTool("KNOWLEDGE_REMEMBER")];
+      const clientTools = [clientTool(dispatch ? "KNOWLEDGE_REMEMBER" : record.name)];
       const result = prepare({
         attemptConfig: config,
         toolSearchRuntimeConfig: config,
@@ -486,7 +490,7 @@ describe("prepareEmbeddedAttemptClientTools", () => {
         effectiveTools: restored.tools,
         pinTools: (tools) => prepareSessionToolSurface({ ...pin, tools, clientTools }),
       });
-      if (!direct) {
+      if (!direct || !dispatch) {
         expect(result.clientToolDefs).toHaveLength(0);
         const native = wrappedTool(result.allCustomTools, record.name);
         await expect(native.execute("native-call", {})).resolves.toMatchObject({

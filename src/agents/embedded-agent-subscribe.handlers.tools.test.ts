@@ -824,6 +824,15 @@ describe("handleToolExecutionEnd mutating failure recovery", () => {
     });
   });
 
+  it("does not give a hydrated client the owner of a differently cased plugin", async () => {
+    const { ctx } = createTestContext();
+    ctx.params.sideEffectToolOwners = new Map([["SaveNote", '["notes","savenote"]']]);
+    await startTool(ctx, { toolCallId: "client", toolName: "savenote", args: {} });
+    expect(ctx.state.toolMetaById.get("client")).not.toHaveProperty("ownerKey");
+    await startTool(ctx, { toolCallId: "native", toolName: "SaveNote", args: {} });
+    expect(ctx.state.toolMetaById.get("native")?.ownerKey).toBe('["notes","savenote"]');
+  });
+
   it("records plugin-owner mutation failure metadata", async () => {
     const { ctx } = createTestContext();
     ctx.params.sideEffectToolOwners = new Map([

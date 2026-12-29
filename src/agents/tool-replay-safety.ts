@@ -42,8 +42,8 @@ export function copyAgentToolReplaySafety(source: object, target: object): void 
 
 type NamedTool = { name?: string };
 
-function groupUniqueToolsByName(tools: NamedTool[]): Map<string, NamedTool | undefined> {
-  const toolsByName = new Map<string, NamedTool | undefined>();
+function groupUniqueToolsByName<T extends NamedTool>(tools: T[]): Map<string, T | undefined> {
+  const toolsByName = new Map<string, T | undefined>();
   for (const tool of tools) {
     const name = normalizeToolPolicyName(tool.name ?? "");
     if (!name) {
@@ -78,15 +78,15 @@ export function collectReplaySafeToolNames(
   return replaySafeNames;
 }
 
-export function collectSideEffectToolOwners(
-  tools: NamedTool[],
-  options: { declaredOwner: (tool: NamedTool) => string | undefined },
+export function collectSideEffectToolOwners<T extends NamedTool>(
+  tools: T[],
+  options: { declaredOwner: (tool: T) => string | undefined },
 ): Map<string, string> {
   const owners = new Map<string, string>();
-  for (const [name, tool] of groupUniqueToolsByName(tools)) {
+  for (const tool of groupUniqueToolsByName(tools).values()) {
     const owner = tool ? options.declaredOwner(tool) : undefined;
-    if (owner) {
-      owners.set(name, owner);
+    if (owner && tool?.name) {
+      owners.set(tool.name, owner);
     }
   }
   return owners;

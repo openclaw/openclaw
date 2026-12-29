@@ -385,7 +385,7 @@ export function handleToolExecutionStart(
       instanceReplaySafe,
       evt.lifecycleProvenance === "nested"
         ? nestedSideEffectOwnerKey
-        : ctx.params.sideEffectToolOwners?.get(toolName),
+        : ctx.params.sideEffectToolOwners?.get(rawToolName),
       false,
     );
     ctx.state.toolMetaById.set(toolCallId, callSummary);

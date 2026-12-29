@@ -56,7 +56,7 @@ describe("agent tool replay safety", () => {
   });
 
   it("retains canonical owners only for unique side-effecting tool names", () => {
-    const memoryStore = { name: "memory_store" };
+    const memoryStore = { name: "Memory_Store" };
     const unrelatedStore = { name: "vendor_store" };
     const shadowedStore = { name: "memory_store" };
     const options = {
@@ -67,7 +67,7 @@ describe("agent tool replay safety", () => {
       collectSideEffectToolOwners([memoryStore, unrelatedStore, shadowedStore], options),
     ).toEqual(new Map());
     expect(collectSideEffectToolOwners([memoryStore, unrelatedStore], options)).toEqual(
-      new Map([["memory_store", '["memory-lancedb","memory_store"]']]),
+      new Map([["Memory_Store", '["memory-lancedb","memory_store"]']]),
     );
   });
 });

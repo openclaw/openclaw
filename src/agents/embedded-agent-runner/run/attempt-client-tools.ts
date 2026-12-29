@@ -167,13 +167,19 @@ export function prepareEmbeddedAttemptClientTools(params: {
       selection: params.codeModeControlsEnabledForRun ? undefined : search,
     });
     clientToolDefs = clientToolSearch.tools;
+    const catalog = params.toolSearchCatalogRef;
+    if (clientToolDefs.length && catalog?.hasSessionToolListing && catalog.clientToolNames?.size) {
+      const restored = new Set(
+        catalog.current?.entries
+          .filter((entry) => entry.directVisible && isRoutineKnowledgeTool(entry.tool))
+          .map((entry) => entry.name),
+      );
+      clientToolDefs = clientToolDefs.filter((tool) => !restored.has(tool.name));
+    }
     const sideEffectToolOwners = collectSideEffectToolOwners(
       [...params.uncompactedEffectiveTools, ...clientToolDefs],
       {
-        declaredOwner: (tool) =>
-          getPluginToolSideEffectOwnerKey(
-            tool as Parameters<typeof getPluginToolSideEffectOwnerKey>[0],
-          ),
+        declaredOwner: getPluginToolSideEffectOwnerKey,
       },
     );
     if (clientToolSearch.compacted && !clientToolSearch.catalogReused) {

@@ -738,6 +738,11 @@ export function applyToolCatalogCompaction(
     catalogsTool,
     isVisibleCatalogTool: params.isVisibleCatalogTool,
   });
+  const canDispatch =
+    controlToolNames.has(TOOL_CALL_RAW_TOOL_NAME) &&
+    tools.some(
+      (tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME && isAgentToolExecutionAvailable(tool),
+    );
   const shadowedByClient = (tool: AnyAgentTool) =>
     params.selectDirectTools !== undefined &&
     catalogRef.clientToolNames?.has(normalizeToolPolicyName(tool.name)) === true &&
@@ -773,7 +778,8 @@ export function applyToolCatalogCompaction(
       const directVisible =
         (defaultDirect && !catalogRef.hasSessionToolListing) ||
         (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
-          (!shadowedByClient(tool) ||
+          (!canDispatch ||
+            !shadowedByClient(tool) ||
             (params.selection?.mode === "tools" &&
               selected({ source: "client", name: tool.name }))) &&
           !controlToolNames.has(tool.name) &&

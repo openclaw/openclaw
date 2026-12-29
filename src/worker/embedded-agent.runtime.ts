@@ -60,10 +60,11 @@ import { SettingsManager } from "../agents/sessions/settings-manager.js";
 import { resolveRuntimeShell } from "../agents/shell-utils.js";
 import { resolveSystemPromptRepoRoot } from "../agents/system-prompt-params.js";
 import { completeSystemPromptRuntime } from "../agents/system-prompt-runtime.js";
+import { collectSideEffectToolOwners } from "../agents/tool-replay-safety.js";
 import { wrapToolWithGatewayCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { getMachineDisplayName } from "../infra/machine-name.js";
 import { resolveRuntimeOsLabel } from "../infra/os-summary.js";
-import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { getPluginToolSideEffectOwnerKey, setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { toAgentStoreSessionKey } from "../routing/session-key.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { materializeSkillResources } from "../skills/runtime/resources.js";
@@ -417,6 +418,7 @@ export async function runWorkerEmbeddedTurn(
       : turnLifetime.signal;
     let computerCleanup: ((reason: string) => Promise<void>) | undefined;
     const liveRuntime = createWorkerLiveRuntime(params.live);
+    let sideEffectToolOwners: Map<string, string> | undefined;
     let toolSurfaceRuntime:
       | ReturnType<typeof createPreparedAgentHarnessToolSurfaceRuntime>
       | undefined;
@@ -556,6 +558,9 @@ export async function runWorkerEmbeddedTurn(
             prepared: { abortSignal: toolSignal, preserveToolNames: [] },
           })
           .promptToolPolicy.apply();
+        sideEffectToolOwners = collectSideEffectToolOwners(projected.tools, {
+          declaredOwner: getPluginToolSideEffectOwnerKey,
+        });
         logWorkerStartupPhase("tool-surface-ready");
         session.replaceCustomTools(
           toToolDefinitions(projected.tools),
@@ -601,6 +606,7 @@ export async function runWorkerEmbeddedTurn(
 
     const completion = subscribeEmbeddedAgentSession({
       session,
+      sideEffectToolOwners,
       runId: params.runId,
       sessionKey: params.sessionKey,
       terminalLifecyclePhase: "finishing",
