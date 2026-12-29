@@ -89,20 +89,10 @@ function convertExecParameterNames(args: unknown): { args: unknown; note?: strin
     const matches = typeof cwd === "string" && (converted.workdir ?? cwd) === cwd;
     converted[matches ? "workdir" : "cwd"] = cwd;
   }
-  if (timeout === undefined || converted.timeoutSeconds !== undefined) {
-    return { args: converted };
-  }
-  const numeric =
-    typeof timeout === "number" ||
-    (typeof timeout === "string" && /^\s*\d+(?:\.\d+)?\s*$/.test(timeout));
-  const value = numeric ? Number(timeout) : Number.NaN;
-  if (!((value >= 0 && value < 1_000) || (value >= 10_000 && value % 1_000 === 0))) {
-    return { args: { ...converted, timeout } };
-  }
-  const seconds = value < 1_000 ? value : value / 1_000;
+  const ignored = timeout !== undefined && converted.timeoutSeconds === undefined;
   return {
-    args: { ...converted, timeoutSeconds: seconds },
-    note: `timeout ${value} was read as ${seconds} s; use timeoutSeconds.`,
+    args: converted,
+    note: ignored ? "timeout was ignored; use timeoutSeconds (in seconds)." : undefined,
   };
 }
 
