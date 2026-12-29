@@ -422,6 +422,7 @@ it.each<[string, object, Partial<PluginInstallRecord>, object | undefined]>([
     const previousDir = createArtifactFixture({ [file]: bundle });
     const stagedDir = createArtifactFixture({ [file]: { ...bundle, ...nextFields } });
     const consent = createConsent({
+      updatingPluginIds: [],
       previousRecords: {
         bundle: {
           ...acceptedRecord(previousDir, "sha512-previous"),
@@ -449,12 +450,11 @@ it.each<[string, object, Partial<PluginInstallRecord>, object | undefined]>([
   },
 );
 
-it("leaves the review for later when a disabled bundle with unapproved MCP servers updates", async () => {
+it("keeps the review of unapproved MCP servers when a disabled bundle is updated or reinstalled", async () => {
   const files = { ".claude-plugin/plugin.json": { name: "bundle", ...bundleMcpServers } };
   const previousDir = createArtifactFixture(files);
-  const consent = createConsent({
+  const options = {
     config: { plugins: { entries: { bundle: { enabled: false } } } },
-    updatingPluginIds: ["bundle"],
     previousRecords: {
       bundle: {
         ...acceptedRecord(previousDir, "sha512-previous"),
@@ -462,13 +462,16 @@ it("leaves the review for later when a disabled bundle with unapproved MCP serve
         acceptedSurfaceAt: "2026-12-07T10:00:00.000Z",
       },
     },
-  });
-  await consent.onBeforePluginArtifactCommit(
-    makeArtifact(createArtifactFixture(files), "bundle", "update"),
-  );
+  };
+  const artifact = makeArtifact(createArtifactFixture(files), "bundle", "update");
+  const update = createConsent({ ...options, updatingPluginIds: ["bundle"] });
+  await update.onBeforePluginArtifactCommit(artifact);
   expect(
-    consent.applyAcceptedSurface<PluginInstallRecord>("bundle", { source: "npm" }),
+    update.applyAcceptedSurface<PluginInstallRecord>("bundle", { source: "npm" }),
   ).not.toHaveProperty("acceptedSurface");
+  await expect(createConsent(options).onBeforePluginArtifactCommit(artifact)).rejects.toMatchObject(
+    { capabilityConsent: { pluginId: "bundle" } },
+  );
 });
 
 it.each([
@@ -478,6 +481,7 @@ it.each([
   const previousDir = createArtifactFixture(pluginFiles("plugin", bundleMcpServers));
   const stagedDir = createArtifactFixture(next);
   const consent = createConsent({
+    updatingPluginIds: [],
     previousRecords: {
       plugin: {
         ...acceptedRecord(previousDir, "sha512-previous"),
