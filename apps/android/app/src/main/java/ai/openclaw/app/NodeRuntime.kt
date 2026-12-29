@@ -3806,6 +3806,7 @@ class NodeRuntime internal constructor(
     val connection = activeGatewayConnection ?: return null
     if (connection.attempt == null || connection.attempt !== acceptedConnectAttempt.value || connection.bootstrapHandoff?.completed == false) return null
     val candidate = rediscoveredGateway(connectedEndpoint ?: return null) ?: return null
+    if (operatorSession.isReady() || nodeSession.isReady()) return null
     synchronized(gatewayStatusLock) {
       if (operatorConnected || _nodeConnected.value || operatorConnectionProblem?.pauseReconnect == true || nodeConnectionProblem?.pauseReconnect == true) return null
     }
@@ -5140,17 +5141,23 @@ class NodeRuntime internal constructor(
       }
       tlsProbeJob =
         scope.launch {
-          val tlsProbe =
+          val (probedEndpoint, tlsProbe) =
             try {
               val target = rediscovered ?: endpoint
-              tlsProbeRunner.probe(target.host, target.port) {
-                synchronized(gatewayLifecycleIntentLock) {
-                  if (!isCurrentConnectAttempt(connectAttemptId)) throw CancellationException("Gateway request superseded")
-                  // Actual TLS probing has its own network deadline. Keep this operation's
-                  // admission budget for the lifecycle queue after the probe returns.
-                  intent.waitingForAdmission = false
-                  setStandaloneGatewayStatus("Verify gateway TLS fingerprint…", operation = intent)
+              val probe =
+                tlsProbeRunner.probe(target.host, target.port) {
+                  synchronized(gatewayLifecycleIntentLock) {
+                    if (!isCurrentConnectAttempt(connectAttemptId)) throw CancellationException("Gateway request superseded")
+                    // Actual TLS probing has its own network deadline. Keep this operation's
+                    // admission budget for the lifecycle queue after the probe returns.
+                    intent.waitingForAdmission = false
+                    setStandaloneGatewayStatus("Verify gateway TLS fingerprint…", operation = intent)
+                  }
                 }
+              if (rediscovered != null && !probe.matchesPin(storedFingerprint)) {
+                endpoint to tlsProbeRunner.probe(endpoint.host, endpoint.port)
+              } else {
+                target to probe
               }
             } catch (error: Throwable) {
               synchronized(gatewayLifecycleIntentLock) {
@@ -5168,11 +5175,6 @@ class NodeRuntime internal constructor(
           launchGatewayLifecycle({ isCurrentConnectAttempt(connectAttemptId) }) {
             finishGatewayConnectionOperation(intent)
             if (!isCurrentConnectAttempt(connectAttemptId)) return@launchGatewayLifecycle
-            if (rediscovered != null) {
-              val target = if (tlsProbe.matchesPin(storedFingerprint) && rediscoveredGateway(endpoint) == rediscovered) rediscovered else endpoint
-              connectAfterTlsCheckLocked(target, auth, connectAttemptId)
-              return@launchGatewayLifecycle
-            }
             val decision =
               if (browserTarget != null && storedFingerprint != null && tlsProbe.fingerprintSha256 == null) {
                 GatewayTlsTrustDecision.Failed(tlsProbe.failure ?: GatewayTlsProbeFailure.TLS_UNAVAILABLE)
@@ -5195,7 +5197,7 @@ class NodeRuntime internal constructor(
               }
 
               is GatewayTlsTrustDecision.PinnedTrust -> {
-                connectAfterTlsCheckLocked(endpoint = endpoint, auth = auth, connectAttemptId = connectAttemptId)
+                connectAfterTlsCheckLocked(endpoint = probedEndpoint, auth = auth, connectAttemptId = connectAttemptId)
               }
 
               is GatewayTlsTrustDecision.PromptRequired -> {
