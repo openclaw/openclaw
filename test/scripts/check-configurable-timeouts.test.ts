@@ -5984,3 +5984,122 @@ it("selects native HTTP options per address alternative and preserves a shared p
   expect.soft(hits).toEqual(expected(true));
   expect(advisories).toEqual(expected(false));
 });
+
+it("uses Node parameter roles and separates only disconnected cancellation paths", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const request = (args: string) =>
+    `const req = get(${args}); req.once("timeout", () => req.destroy());`;
+  const url = 'new URL("/health", base)';
+  const choice = `ms == null ? {timeout:5000} : ${url}`;
+  const arm = "setTimeout(() => c.abort(), 5000);";
+  const use = "await pipe(stages, {signal:c.signal});";
+  const fetch = "await fetch(endpoint, {signal:c.signal});";
+  const failure = 'throw new Error("skipped");';
+  const cases = [
+    [
+      "dynamic-endpoint",
+      request("endpoint, flag ? {signal:AbortSignal.timeout(5000)} : undefined, cb"),
+      "AbortSignal.timeout",
+      true,
+    ],
+    [
+      "computed-endpoint",
+      "const address = (): string => endpoint; " +
+        request("address(), flag ? {signal:AbortSignal.timeout(5000)} : undefined, cb"),
+      "AbortSignal.timeout",
+      true,
+    ],
+    ["object-base", request(`flag ? ${url} : {timeout:5000}`), "timeout", true],
+    [
+      "runtime-base",
+      request('flag ? new URL("/health", endpoint) : {timeout:5000}'),
+      "timeout",
+      true,
+    ],
+    [
+      "wrong-static-scheme",
+      request('flag ? new URL("https://example.test", endpoint) : {timeout:5000}'),
+      "timeout",
+      false,
+    ],
+    ["paired-callback", request(`${choice}, ms == null ? cb : {timeout:ms}, cb`), "timeout", false],
+    ["independent-callback", request(`${choice}, flag ? cb : {timeout:ms}, cb`), "timeout", true],
+    ["wrong-setting", request(`${choice}, ms == null ? cb : {timeout:other}, cb`), "timeout", true],
+    [
+      "data-not-callback",
+      request(`${choice}, ms == null ? {headers:{}} : {timeout:ms}, cb`),
+      "timeout",
+      false,
+    ],
+    [
+      "callback-slot-data",
+      request("endpoint, {}, {signal:AbortSignal.timeout(5000)}"),
+      "AbortSignal.timeout",
+      false,
+    ],
+    ["tuple", `${arm} ${use}`, "setTimeout", true],
+    [
+      "conditional-pipeline",
+      `${arm} const opts = flag ? {signal:c.signal} : {}; await pipe(source, sink, opts);`,
+      "setTimeout",
+      true,
+    ],
+    ["short-tuple", `${arm} await pipe(single, {signal:c.signal});`, "setTimeout", false],
+    ["optional-stage", `${arm} await pipe(optional, {signal:c.signal});`, "setTimeout", false],
+    ["unknown-arity", `${arm} await pipe(list, {signal:c.signal});`, "setTimeout", false],
+    [
+      "stream-data-alternative",
+      `${arm} await pipe(source, sink, flag ? {signal:c.signal} : stream);`,
+      "setTimeout",
+      false,
+    ],
+    ["throw-before-use", `if (flag) { ${arm} ${failure} } ${fetch}`, "setTimeout", false],
+    ["throw-before-timer", `if (flag) { ${fetch} ${failure} } ${arm}`, "setTimeout", false],
+    [
+      "caught-throw",
+      `try { if (flag) { ${arm} ${failure} } } catch {} ${fetch}`,
+      "setTimeout",
+      true,
+    ],
+    [
+      "finally-use",
+      `try { if (flag) { ${arm} ${failure} } } finally { ${fetch} }`,
+      "setTimeout",
+      true,
+    ],
+    ["same-path", `if (flag) { ${arm} ${fetch} ${failure} }`, "setTimeout", true],
+    [
+      "fresh-loop-owner",
+      `for (const side of sides) { const c = new AbortController(); try { if (side) { ${arm} ${failure} } ${fetch} } catch {} }`,
+      "setTimeout",
+      false,
+    ],
+    [
+      "shared-loop-owner",
+      `for (const side of sides) { try { if (side) { ${arm} ${failure} } ${fetch} } catch {} }`,
+      "setTimeout",
+      true,
+    ],
+  ] as const;
+  for (const [name, body] of cases) {
+    write(
+      `src/${name}.ts`,
+      [
+        'import {get} from "node:http"; import {pipeline as pipe} from "node:stream/promises"; import type {Readable, Writable} from "node:stream";',
+        "type Stages = readonly [Readable, Writable];",
+        "async function run(endpoint: string, cb: () => void, flag: boolean, ms: number | undefined, stages: Stages, single: [Readable], optional: [Readable, Writable?], list: Readable[]) {",
+        `const base = new URL("http://example.test"), c = new AbortController(); ${body} }`,
+      ].join("\n"),
+    );
+  }
+  const advisories: string[] = [];
+  const hits = await findNewFixedTimeouts(root, ["--base", "HEAD"], (s) => advisories.push(s));
+  const expected = (blocking: boolean) =>
+    cases
+      .filter((row) => row[3] === blocking)
+      .map(([name, , label]) => `src/${name}.ts:4 fixed ${label}: 5000`)
+      .toSorted();
+  expect.soft(hits.toSorted()).toEqual(expected(true));
+  expect(advisories.toSorted()).toEqual(expected(false));
+});

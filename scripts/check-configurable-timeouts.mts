@@ -5,7 +5,7 @@ import { dirname, extname, join, posix, resolve } from "node:path";
 import * as ts from "typescript/ast";
 import { createFileSystem, createFileSystemWithLib } from "typescript/fs";
 import { JsxEmit, ModuleDetectionKind } from "typescript/proto";
-import { API, type Checker, isUnionType, TypeFlags } from "typescript/sync";
+import { API, type Checker, ElementFlags, isUnionType, TypeFlags } from "typescript/sync";
 import { splitPromptArgs } from "../src/utils/shell-argv.ts";
 import { isConfigurableTimeoutSource } from "./lib/changed-path-facts.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
@@ -2993,7 +2993,7 @@ function fixedTimeouts(
           Boolean(opposite && contains(opposite, later)) ||
           Boolean(
             last &&
-            ts.isReturnStatement(last) &&
+            (ts.isReturnStatement(last) || ts.isThrowStatement(last)) &&
             later.pos >= parent.end &&
             (ts.isBlock(parent.parent) || ts.isSourceFile(parent.parent)) &&
             contains(parent.parent, later),
@@ -3126,7 +3126,13 @@ function fixedTimeouts(
   }
   function callbackArgument(argument: ts.Expression | undefined) {
     const handler = callbackIdentity(argument);
-    return handler && typeof handler !== "string" && ts.isFunctionLikeDeclaration(handler);
+    return (
+      handler &&
+      typeof handler !== "string" &&
+      (ts.isFunctionLikeDeclaration(handler) ||
+        (ts.isIdentifier(handler) &&
+          checker.getTypeAtLocation(handler).getCallSignatures().length > 0))
+    );
   }
   function callbackIdentity(callback: ts.Expression | undefined) {
     if (!callback) {
@@ -3743,19 +3749,25 @@ function fixedTimeouts(
       : undefined;
   }
   function requestAddress(input: ts.Expression, api: string) {
-    const constructed = ts.isNewExpression(input) && globalBuiltin(input.expression, "URL");
-    const address =
-      constructed && input.arguments?.[0] ? reference(input.arguments[0], true, true).value : input;
-    if (!ts.isStringLiteralLikeNode(address)) {
-      return constructed;
+    const protocol = api.startsWith("https.") ? "https:" : "http:";
+    if (ts.isStringLiteralLikeNode(input)) {
+      return URL.parse(input.text)?.protocol === protocol;
     }
-    const base =
-      constructed && input.arguments?.[1] && reference(input.arguments[1], true, true).value;
-    return (
-      (!base || ts.isStringLiteralLikeNode(base)) &&
-      URL.parse(address.text, base ? base.text : undefined)?.protocol ===
-        (api.startsWith("https.") ? "https:" : "http:")
-    );
+    if (ts.isNewExpression(input) && globalBuiltin(input.expression, "URL")) {
+      const [path, base] = input.arguments ?? [];
+      if (!path) {
+        return false;
+      }
+      const value = reference(path, true, true).value;
+      if (!ts.isStringLiteralLikeNode(value)) {
+        return true;
+      }
+      const origin = base && reference(base, true, true).value;
+      const literalBase = origin && ts.isStringLiteralLikeNode(origin) ? origin.text : undefined;
+      const known = URL.parse(value.text, literalBase);
+      return known ? known.protocol === protocol : Boolean(origin && literalBase === undefined);
+    }
+    return Boolean(checker.getTypeAtLocation(input).flags & TypeFlags.String);
   }
   function sharedRequestChoice(args: readonly ts.Expression[], api: string) {
     if (args.length < 2 || args.length > 3) {
@@ -3782,6 +3794,20 @@ function fixedTimeouts(
       return { condition: first.condition, whenTrue: first.whenTrue, whenFalse: no };
     }
     return undefined;
+  }
+  function pipelineStages(input: ts.Expression) {
+    const list = boundValue(input);
+    if (ts.isArrayLiteralExpression(list)) {
+      return (
+        !list.elements.some(ts.isOmittedExpression) &&
+        list.elements.filter((stage) => !ts.isSpreadElement(stage)).length >= 2
+      );
+    }
+    const type = checker.getTypeAtLocation(list);
+    return (
+      type.isTupleType() &&
+      type.getTarget().elementFlags.filter((flag) => flag === ElementFlags.Required).length >= 2
+    );
   }
   function optionsFor(
     node: ts.CallExpression | ts.NewExpression,
@@ -3810,24 +3836,24 @@ function fixedTimeouts(
     if (api === "stream/promises.pipeline") {
       const args = node.arguments;
       const last = args.at(-1);
-      const bag = last && reference(last, true, true).value;
-      const list = args[0] && boundValue(args[0]);
       if (
-        bag &&
-        ts.isObjectLiteralExpression(bag) &&
-        bag.properties.every(
-          (p) => !ts.isSpreadAssignment(p) && ["signal", "end"].includes(optionName(p.name) ?? ""),
-        ) &&
-        !args.some(ts.isSpreadElement) &&
-        (args.length > 2 ||
-          (args.length === 2 &&
-            list &&
-            ts.isArrayLiteralExpression(list) &&
-            list.elements.length >= 2))
+        !last ||
+        args.some(ts.isSpreadElement) ||
+        !(args.length > 2 || (args.length === 2 && pipelineStages(args[0]!)))
       ) {
-        return { slots: [args.length - 1], signal: "signal", fields: [] };
+        return undefined;
       }
-      return undefined;
+      const options = [...reachableChoices(last).keys()].every((choice) => {
+        const bag = reference(choice, true, true).value;
+        return (
+          ts.isObjectLiteralExpression(bag) &&
+          bag.properties.every(
+            (p) =>
+              !ts.isSpreadAssignment(p) && ["signal", "end"].includes(optionName(p.name) ?? ""),
+          )
+        );
+      });
+      return options ? { slots: [args.length - 1], signal: "signal", fields: [] } : undefined;
     }
     if (nativeFetch(callee) || api === "undici.fetch") {
       return {
