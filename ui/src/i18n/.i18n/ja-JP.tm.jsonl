@@ -13469,7 +13469,7 @@
 ["updates.failureReasons.alreadyCurrent","The requested version is already installed.","指定されたバージョンはすでにインストールされています。","2026-12-21T04:33:12.181Z"]
 ["updates.failureReasons.buildDirty","Git reported changes after the build.","ビルド後にGitが変更を検出しました。","2026-12-18T04:31:33.893Z"]
 ["updates.failureReasons.buildFailed","Couldn’t build the update. Fix the build error and retry.","更新をビルドできませんでした。ビルドエラーを修正して、再試行してください。","2026-11-04T16:20:38.134Z"]
-["updates.failureReasons.confirmDowngrade","This update may install an older version. Rerun the original command in a terminal with the same target and profile to review and confirm the downgrade.","この更新では、古いバージョンがインストールされる可能性があります。ターミナルで同じターゲットとプロファイルを指定して元のコマンドを再実行し、ダウングレードの内容を確認して承認してください。","2026-12-21T04:33:12.181Z"]
+["updates.failureReasons.confirmDowngrade","This may be a downgrade to an older version, so nothing was changed. To do it on purpose, run the update in a terminal with the same target and profile, then confirm it. If a command was recorded, it is under Step details in the update window.","古いバージョンへのダウングレードの可能性があるため、変更は行われませんでした。意図的にダウングレードする場合は、同じターゲットとプロファイルを指定してターミナルで更新を実行し、確認を求められたら承認してください。コマンドが記録されている場合は、更新ウィンドウの「Step details」で確認できます。","2026-12-29T05:36:24.500Z"]
 ["updates.failureReasons.default","Open Step details to review the recorded update output.","「ステップの詳細」を開き、記録された更新の出力を確認してください。","2026-12-21T04:33:12.181Z"]
 ["updates.failureReasons.depsInstallFailed","Couldn’t install dependencies. Fix the install error and retry.","依存関係をインストールできませんでした。インストールエラーを修正して、再試行してください。","2026-11-04T16:20:38.134Z"]
 ["updates.failureReasons.dirty","Git couldn’t confirm a clean checkout.","Gitでチェックアウトに未コミットの変更がないことを確認できませんでした。","2026-12-18T04:31:33.893Z"]

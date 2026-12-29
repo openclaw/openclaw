@@ -13444,7 +13444,7 @@
 ["updates.failureReasons.alreadyCurrent","The requested version is already installed.","已安装所请求的版本。","2026-12-21T04:31:15.879Z"]
 ["updates.failureReasons.buildDirty","Git reported changes after the build.","Git 报告构建后存在更改。","2026-12-18T04:28:37.214Z"]
 ["updates.failureReasons.buildFailed","Couldn’t build the update. Fix the build error and retry.","无法构建更新。请修复构建错误后重试。","2026-11-04T16:11:07.983Z"]
-["updates.failureReasons.confirmDowngrade","This update may install an older version. Rerun the original command in a terminal with the same target and profile to review and confirm the downgrade.","此次更新可能会安装较旧的版本。请在终端中使用相同的目标和配置重新运行原始命令，以查看并确认降级。","2026-12-21T04:31:15.879Z"]
+["updates.failureReasons.confirmDowngrade","This may be a downgrade to an older version, so nothing was changed. To do it on purpose, run the update in a terminal with the same target and profile, then confirm it. If a command was recorded, it is under Step details in the update window.","这可能会降级到旧版本，因此未做任何更改。如果确实要降级，请在终端中使用相同的目标和配置文件运行更新，然后确认。如果记录了命令，可在更新窗口的步骤详情中查看。","2026-12-29T05:36:13.076Z"]
 ["updates.failureReasons.default","Open Step details to review the recorded update output.","打开“步骤详情”以查看记录的更新输出。","2026-12-21T04:31:15.879Z"]
 ["updates.failureReasons.depsInstallFailed","Couldn’t install dependencies. Fix the install error and retry.","无法安装依赖项。请修复安装错误后重试。","2026-11-04T16:11:07.983Z"]
 ["updates.failureReasons.dirty","Git couldn’t confirm a clean checkout.","Git 无法确认工作区是否干净。","2026-12-18T04:28:37.214Z"]
