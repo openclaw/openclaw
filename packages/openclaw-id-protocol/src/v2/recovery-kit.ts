@@ -200,8 +200,8 @@ export function clientRecoveryKitLines(kit: ClientRecoveryKitDocument): string[]
 export function clientRecoveryKitSubject(text: string) {
   const trimmed = typeof text === "string" ? text.slice(0, MAX_TEXT).trim() : "";
   let subject: { accountId?: unknown; clawId?: unknown } = {
-    accountId: /^Account ID: (\S+)$/m.exec(trimmed)?.[1],
-    clawId: /^Claw ID: (\S+)$/m.exec(trimmed)?.[1],
+    accountId: /^Account ID: (.+)$/m.exec(trimmed)?.[1],
+    clawId: /^Claw ID: (.+)$/m.exec(trimmed)?.[1],
   };
   if (trimmed.startsWith("{")) {
     try {

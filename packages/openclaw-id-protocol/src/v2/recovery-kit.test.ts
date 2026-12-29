@@ -65,6 +65,17 @@ describe("v2 client recovery kits", () => {
     expect(clientRecoveryKitSubject(code)).toBeNull();
   });
 
+  it("preserves spaces in account and claw IDs when reading a formatted recovery kit", async () => {
+    const subject = { accountId: "account a", clawId: "claw b" };
+    const document = clientRecoveryKitLines({
+      ...subject,
+      code: await issueClientRecoveryKit({ ...owner, ...subject }),
+      hostname: "claw.example",
+      createdAt: new Date("2026-12-21T00:00:00Z"),
+    }).join("\r\n");
+    expect(clientRecoveryKitSubject(document)).toEqual(subject);
+  });
+
   it("explains wrong-version, wrong-role, mistyped and ambiguous codes", async () => {
     const consume = vi.fn();
     const code = await encodeKitCode("owner", synthetic);
