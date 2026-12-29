@@ -44,9 +44,7 @@ export function buildWaitingStatusPayload(params: {
       ? "I’m continuing this work and will send the result when it is ready."
       : params.steeredInputUnanswered
         ? STEERED_INPUT_WAITING_STATUS_TEXT
-        : params.yielded &&
-            !params.hasToolWarning &&
-            listOwnedYieldWaits(params.runId).length > 0
+        : params.yielded && !params.hasToolWarning && listOwnedYieldWaits(params.runId).length > 0
           ? COMMAND_WAITING_STATUS_TEXT
           : undefined);
   if (
