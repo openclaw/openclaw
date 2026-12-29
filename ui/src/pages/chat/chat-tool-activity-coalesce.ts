@@ -304,7 +304,7 @@ function coalesceTurn(items: ChatItem[], turnKey: string | null): ChatItem[] {
   }
   const rows = new Map<number, ProjectedItem[]>();
   const bundles = new Map<string, { item: ProjectedItem; index: number; inputs: unknown[] }>();
-  const memoInputs = new Map<ChatItem, { part: ProjectedItem; owner: object; inputs: unknown[] }>();
+  const memoInputs = new Map<ProjectedItem, { owner: object; inputs: unknown[] }>();
   const unchanged = new Set(
     [...sources.values()].filter(({ remaining }) => remaining.length === 0),
   );
@@ -453,7 +453,7 @@ function coalesceTurn(items: ChatItem[], turnKey: string | null): ChatItem[] {
       },
     };
     bundles.set(bundleKey, { item, index, inputs });
-    memoInputs.set(item, { part: item, owner: owner.source.originalMessage, inputs });
+    memoInputs.set(item, { owner: owner.source.originalMessage, inputs });
   }
   for (const { item, index } of bundles.values()) {
     const row = rows.get(index) ?? [];
@@ -489,7 +489,6 @@ function coalesceTurn(items: ChatItem[], turnKey: string | null): ChatItem[] {
         },
       };
       memoInputs.set(projected, {
-        part: projected,
         owner: source.originalMessage,
         inputs: [source.originalMessage, source.originalMessage.content],
       });
@@ -528,25 +527,8 @@ function coalesceTurn(items: ChatItem[], turnKey: string | null): ChatItem[] {
     flushProse();
     return [...ordered, ...unplaced];
   });
-  const startedSources = new Set<object>();
-  for (const item of result) {
-    const memo = memoInputs.get(item);
-    if (!memo || !chatItemStartsDisplayTurn(item)) {
-      continue;
-    }
-    const continuesTurn = startedSources.has(memo.owner);
-    startedSources.add(memo.owner);
-    memo.inputs.push(continuesTurn);
-    if (continuesTurn) {
-      memo.part.startsTurn = undefined;
-      memo.part.message["__openclaw"] = {
-        ...asRecord(memo.part.message["__openclaw"]),
-        turnBoundary: undefined,
-      };
-    }
-  }
   const nextBySource = new Map<object, Map<string, CachedBundle>>();
-  for (const { part: item, owner, inputs } of memoInputs.values()) {
+  for (const [item, { owner, inputs }] of memoInputs) {
     inputs.push(item.message.content.length);
     for (const block of item.message.content) {
       const raw = asRecord(block);

@@ -5,7 +5,6 @@ import type { ChatItem } from "../../lib/chat/chat-types.ts";
 import { readPreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
-import { chatItemStartsDisplayTurn } from "./chat-turn-boundary.ts";
 
 type Fields = Record<string, unknown>;
 function result(id: string) {
@@ -44,29 +43,6 @@ it("coalesces a new projected boundary's invocation without borrowing from the p
   expect(rows[0]).toBe(previous);
   expect(extractToolCardsCached(rows[1])[0]).toMatchObject({ callId: "call", completed: true });
 });
-const note = { type: "text", text: "Checking." };
-const inlineView = {
-  type: "plugin_view",
-  pluginId: "incidents",
-  viewId: "incident",
-  toolCallId: "done",
-  toolName: "custom",
-  summary: "Showing the incident",
-  version: 1,
-  payload: {},
-};
-it.each([
-  ["a note and a tool call", [note, toolCall("done")], {}],
-  ["finished and unfinished tool calls", [toolCall("done"), toolCall("running")], {}],
-  ["a tool call that opens a view", [note, toolCall("done")], { pluginView: inlineView }],
-])("starts one turn when its first message has %s", (_label, content, details) => {
-  const rows = coalesceToolActivityMessages([
-    item(assistant(content, { __openclaw: { id: "first", turnBoundary: true } }), "first"),
-    item({ role: "toolResult", content: [{ ...result("done"), details }] }, "result"),
-  ]);
-  expect(rows.map(chatItemStartsDisplayTurn)).toEqual([true, false]);
-});
-
 it("invalidates replaced blocks and messages without rebuilding unrelated bundles", () => {
   const first = invocation("first");
   const second = invocation("second");

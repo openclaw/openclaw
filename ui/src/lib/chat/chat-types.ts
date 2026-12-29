@@ -398,6 +398,7 @@ export function accumulatedStreamText(
 export type MessageGroup = {
   compaction?: ChatCompaction;
   startsActivityGroup?: true;
+  continuesTurn?: true;
   kind: "group";
   key: string;
   role: string;

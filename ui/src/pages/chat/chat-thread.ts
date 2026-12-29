@@ -139,6 +139,7 @@ function sameMessageGroup(previous: MessageGroup, next: MessageGroup): boolean {
     previous.isStreaming === next.isStreaming &&
     previous.visibleContent === next.visibleContent &&
     previous.startsActivityGroup === next.startsActivityGroup &&
+    previous.continuesTurn === next.continuesTurn &&
     previous.runId === next.runId &&
     sameFields(previous.compaction, next.compaction, CHAT_ITEM_FIELDS.compaction) &&
     previous.messages.length === next.messages.length &&
