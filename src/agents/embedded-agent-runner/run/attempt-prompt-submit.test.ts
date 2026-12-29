@@ -193,7 +193,7 @@ describe("submitEmbeddedAttemptPrompt", () => {
     },
   );
 
-  it("refreshes review source authority before continuing a model request and refuses revocation", async () => {
+  it.each(["review", "summary"])("refreshes %s requests and refuses revocation", async (kind) => {
     const { activeSession } = createSession();
     let revision = 0;
     let validatedRevision = 0;
@@ -232,6 +232,18 @@ describe("submitEmbeddedAttemptPrompt", () => {
     try {
       await submitEmbeddedAttemptPrompt({
         ...createBaseInput(),
+        ...(kind === "summary"
+          ? {
+              attempt: {
+                sessionId,
+                sessionForkRequest: { cachedReply: true, ownOutputLimit: false },
+              },
+              onModelRequest: () => {
+                revision += 1;
+                return undefined;
+              },
+            }
+          : {}),
         activeSession,
         assertHostActive,
         promptActiveSession: async (_prompt, options) => {

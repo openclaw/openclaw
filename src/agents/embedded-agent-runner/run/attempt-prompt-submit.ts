@@ -85,6 +85,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     EmbeddedRunAttemptParams,
     | "promptCacheKey"
     | "replayCurrentTranscript"
+    | "sessionForkRequest"
     | "sessionId"
     | "sessionKey"
     | "skipPreparedUserTurnMessage"
@@ -268,82 +269,90 @@ export async function submitEmbeddedAttemptPrompt(input: {
               ? measureRequestBoundaryCompaction(compact)
               : compact());
           }
-          assertRequestCurrent();
-          input.assertHostActive?.();
-          const sent =
-            foregroundRequest && !attemptDispatched
-              ? projectionRecorder?.getPersistedMessage?.()
-              : undefined;
-          const capture = projectionRecorder?.captureModelPromptProjection;
-          if (sent && capture && readModelPromptProjection(sent) === undefined) {
-            const projectionStartedAt = measure ? Date.now() : undefined;
-            const text =
-              typeof sent.content === "string"
-                ? sent.content
-                : (sent.content.find(isTextContentBlock)?.text ?? "");
-            const freeze = () => capture(text, assertRequestCurrent);
-            await (input.withTranscriptWrite ? input.withTranscriptWrite(freeze) : freeze());
-            if (projectionStartedAt !== undefined) {
-              recordPrepWait?.("model-dispatch.prompt-projection-fallback", projectionStartedAt);
-            }
+          const dispatch = async () => {
             assertRequestCurrent();
-          }
-          let requestOptions = options;
-          if (foregroundRequest) {
-            if (!attemptDispatched && input.contextHandoff) {
-              emitContextHandoff({
-                ...input.contextHandoff,
-                sessionKey: attempt.sessionKey,
-                provider: model.provider,
-                model: model.id,
+            input.assertHostActive?.();
+            const sent =
+              foregroundRequest && !attemptDispatched
+                ? projectionRecorder?.getPersistedMessage?.()
+                : undefined;
+            const capture = projectionRecorder?.captureModelPromptProjection;
+            if (sent && capture && readModelPromptProjection(sent) === undefined) {
+              const projectionStartedAt = measure ? Date.now() : undefined;
+              const text =
+                typeof sent.content === "string"
+                  ? sent.content
+                  : (sent.content.find(isTextContentBlock)?.text ?? "");
+              const freeze = () => capture(text, assertRequestCurrent);
+              await (input.withTranscriptWrite ? input.withTranscriptWrite(freeze) : freeze());
+              if (projectionStartedAt !== undefined) {
+                recordPrepWait?.("model-dispatch.prompt-projection-fallback", projectionStartedAt);
+              }
+              assertRequestCurrent();
+            }
+            let requestOptions = options;
+            if (foregroundRequest) {
+              if (!attemptDispatched && input.contextHandoff) {
+                emitContextHandoff({
+                  ...input.contextHandoff,
+                  sessionKey: attempt.sessionKey,
+                  provider: model.provider,
+                  model: model.id,
+                });
+              }
+              attemptDispatched = true;
+              const recordings = readUnsentTurnRecordings(
+                attempt.replyOperation,
+                projectionRecorder,
+              );
+              if (!recordings.some(({ recorder }) => recorder === projectionRecorder)) {
+                projectionRecorder?.markSentToProvider?.();
+              }
+              const submitted = recordings.filter(({ recorder }) => {
+                const key = persistedUserTurnKey(recorder);
+                return (
+                  key &&
+                  requestContext.messages.some(
+                    (message) =>
+                      message.role === "user" &&
+                      "idempotencyKey" in message &&
+                      message.idempotencyKey === key &&
+                      readPersistedMediaFacts(message)?.some(isRecordedAudioFact),
+                  )
+                );
               });
-            }
-            attemptDispatched = true;
-            const recordings = readUnsentTurnRecordings(attempt.replyOperation, projectionRecorder);
-            if (!recordings.some(({ recorder }) => recorder === projectionRecorder)) {
-              projectionRecorder?.markSentToProvider?.();
-            }
-            const submitted = recordings.filter(({ recorder }) => {
-              const key = persistedUserTurnKey(recorder);
-              return (
-                key &&
-                requestContext.messages.some(
-                  (message) =>
-                    message.role === "user" &&
-                    "idempotencyKey" in message &&
-                    message.idempotencyKey === key &&
-                    readPersistedMediaFacts(message)?.some(isRecordedAudioFact),
-                )
-              );
-            });
-            if (submitted.length) {
-              const confirm = async () => {
-                for (const { recorder } of submitted) {
-                  recorder.markSentToProvider?.(assertRequestCurrent);
-                  await recorder.waitForRuntimePersistence();
-                }
-              };
-              requestOptions = withProviderAcceptanceObserver<NonNullable<typeof options>>(
-                {
-                  ...options,
-                  onResponse: async (response, responseModel) => {
-                    await confirm();
-                    return options?.onResponse?.(response, responseModel);
+              if (submitted.length) {
+                const confirm = async () => {
+                  for (const { recorder } of submitted) {
+                    recorder.markSentToProvider?.(assertRequestCurrent);
+                    await recorder.waitForRuntimePersistence();
+                  }
+                };
+                requestOptions = withProviderAcceptanceObserver<NonNullable<typeof options>>(
+                  {
+                    ...options,
+                    onResponse: async (response, responseModel) => {
+                      await confirm();
+                      return options?.onResponse?.(response, responseModel);
+                    },
                   },
-                },
-                ({ kind }) => (kind === "provider_stream_opened" ? confirm() : undefined),
-              );
+                  ({ kind }) => (kind === "provider_stream_opened" ? confirm() : undefined),
+                );
+              }
             }
-          }
-          input.startProviderRequestPreparation?.();
-          const stream = await baseStreamFn(model, requestContext, requestOptions);
-          const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
-          if (handoff) {
-            // Later turns of this model's run keep the view only when its replies record it.
-            const result = stream.result.bind(stream);
-            stream.result = async () => withContextHandoff(await result(), handoff);
-          }
-          return stream;
+            input.startProviderRequestPreparation?.();
+            const stream = await baseStreamFn(model, requestContext, requestOptions);
+            const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
+            if (handoff) {
+              // Later turns of this model's run keep the view only when its replies record it.
+              const result = stream.result.bind(stream);
+              stream.result = async () => withContextHandoff(await result(), handoff);
+            }
+            return stream;
+          };
+          return attempt.sessionForkRequest?.cachedReply
+            ? runWithSessionSourceScope(input.assertHostActive, dispatch, { checkAfter: false })
+            : dispatch();
         },
         { checkAfter: false },
       );
