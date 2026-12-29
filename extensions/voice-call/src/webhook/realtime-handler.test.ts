@@ -613,6 +613,57 @@ describe("RealtimeCallHandler path routing", () => {
     ).toBeDefined();
   });
 
+  it("retires pending stream credentials when their call finalizes", () => {
+    const { handler } = makeCallHarness(
+      {},
+      {
+        deps: {
+          manager: {
+            getMaxConcurrentCalls: () => 1,
+          },
+        },
+      },
+    );
+    const inbound = handler.issueStreamSession({
+      providerName: "twilio",
+      callId: "CA-finalized",
+      direction: "inbound",
+    });
+    const outbound = handler.issueStreamSession({
+      providerName: "telnyx",
+      callId: "call-finalized-uuid",
+      direction: "outbound",
+    });
+    for (let index = 0; index < 8; index++) {
+      handler.issueStreamSession({
+        providerName: "telnyx",
+        callId: `call-finalized-fill-${index}`,
+        direction: "outbound",
+      });
+    }
+    expect(
+      handler.tryIssueStreamSession({
+        providerName: "telnyx",
+        callId: "call-finalized-blocked",
+        direction: "outbound",
+      }),
+    ).toBeUndefined();
+
+    handler.releaseStreamSessionsForCall("call-finalized-uuid", "CA-finalized");
+
+    const pendingTokens = (handler as unknown as { pendingStreamTokens: Map<string, unknown> })
+      .pendingStreamTokens;
+    expect(pendingTokens.has(inbound.token)).toBe(false);
+    expect(pendingTokens.has(outbound.token)).toBe(false);
+    expect(
+      handler.tryIssueStreamSession({
+        providerName: "telnyx",
+        callId: "call-finalized-after-release",
+        direction: "outbound",
+      }),
+    ).toBeDefined();
+  });
+
   it("keeps an inbound admission while another stream credential remains usable", () => {
     vi.useFakeTimers();
     try {

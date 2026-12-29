@@ -570,6 +570,18 @@ it("resolves the newest carrier identity record without changing internal-id pre
   expect(await findCall(storePath, "CA-legacy-refusal")).toEqual(legacyRefusal);
 });
 
+it("falls back to a legacy internal ID in the same carrier lookup", async () => {
+  const legacy = await saveCall("CA-legacy-fallback", { providerCallId: undefined });
+  expect(
+    await findCallByProviderCallId(
+      storePath,
+      "CA-legacy-fallback",
+      undefined,
+      "CA-legacy-fallback",
+    ),
+  ).toEqual(legacy);
+});
+
 it("keeps restore order when the host clock steps backward mid-call", async () => {
   vi.useFakeTimers({ now: new Date("2027-01-15T18:59:15.153Z") });
   const listening = await saveCall("call-clock-step", { state: "listening" });

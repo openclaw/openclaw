@@ -22,6 +22,7 @@ import { verifyTelnyxWebhook } from "../webhook-security.js";
 import {
   assertVoiceCallProviderSetting,
   CallNeedsHangupError,
+  ProviderHttpError,
   type VoiceCallProvider,
 } from "./base.js";
 import { createCarrierApi } from "./shared/carrier-api.js";
@@ -235,6 +236,10 @@ export class TelnyxProvider implements VoiceCallProvider {
       providerCallId: result.data.call_control_id,
       status: "initiated",
     };
+  }
+
+  isDefinitiveCallPlacementFailure(error: unknown): boolean {
+    return error instanceof ProviderHttpError && error.status >= 400 && error.status < 500;
   }
 
   async hangupCall(input: HangupCallInput): Promise<void> {

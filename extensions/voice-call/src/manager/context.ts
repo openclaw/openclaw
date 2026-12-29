@@ -50,6 +50,7 @@ export type CallManagerContext = {
   onCallerSpeech?: (call: CallRecord) => void;
   streamSessionIssuer?: StreamSessionIssuer;
   releaseStreamSession?: (token: string) => void;
+  releaseStreamSessionsForCall?: (callId: string, providerCallId?: string) => void;
 };
 
 export type StreamSessionIssuer = (request: {

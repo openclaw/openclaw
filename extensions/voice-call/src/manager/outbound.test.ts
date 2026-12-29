@@ -90,7 +90,12 @@ function dial<T extends object>(config: T, name = "twilio", providerCallId = "pr
       ...config,
     },
     webhookUrl: "https://example.com/webhook",
-    provider: { name, initiateCall: initiateProviderCall },
+    provider: {
+      name,
+      initiateCall: initiateProviderCall,
+      isDefinitiveCallPlacementFailure: (error: unknown) =>
+        error instanceof ProviderHttpError && error.status >= 400 && error.status < 500,
+    },
   };
   return {
     ctx,
@@ -554,6 +559,30 @@ it("keeps the issued Telnyx stream credential when the carrier response is unrea
   );
   expect(result.success).toBe(false);
   expect(result.error).toContain("malformed JSON response");
+  expect(releaseStreamSession).not.toHaveBeenCalled();
+  expect(ctx.activeCalls.size).toBe(0);
+});
+
+it("keeps the issued Telnyx stream credential after an inconclusive gateway timeout", async () => {
+  const { ctx, initiateProviderCall } = dial({ realtime: { enabled: true } }, "telnyx");
+  const credentials = {
+    token: "token-gateway-timeout",
+    streamUrl: "wss://example.test/voice/stream/realtime/token-gateway-timeout",
+  };
+  const releaseStreamSession = vi.fn();
+  initiateProviderCall.mockRejectedValueOnce(
+    new ProviderHttpError(504, "Telnyx API error: 504 gateway timeout"),
+  );
+  const result = await initiateCall(
+    {
+      ...ctx,
+      streamSessionIssuer: vi.fn(() => credentials),
+      releaseStreamSession,
+    } as never,
+    "+14155550123",
+  );
+  expect(result.success).toBe(false);
+  expect(result.error).toContain("504 gateway timeout");
   expect(releaseStreamSession).not.toHaveBeenCalled();
   expect(ctx.activeCalls.size).toBe(0);
 });

@@ -18,6 +18,7 @@ export async function finalizeCall(params: {
     | "transcriptWaiters"
     | "maxDurationTimers"
     | "notifyHangupTimers"
+    | "releaseStreamSessionsForCall"
   >;
   call: CallRecord;
   preparedCall?: CallRecord;
@@ -57,5 +58,6 @@ export async function finalizeCall(params: {
   if (call.providerCallId && ctx.providerCallIdMap.get(call.providerCallId) === call.callId) {
     ctx.providerCallIdMap.delete(call.providerCallId);
   }
+  ctx.releaseStreamSessionsForCall?.(call.callId, call.providerCallId);
   void ctx.onCallUpdated?.(call);
 }

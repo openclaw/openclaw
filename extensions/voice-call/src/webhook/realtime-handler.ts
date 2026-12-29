@@ -691,6 +691,18 @@ export class RealtimeCallHandler {
     }
   }
 
+  releaseStreamSessionsForCall(callId: string, providerCallId?: string): void {
+    for (const [token, entry] of this.pendingStreamTokens) {
+      if (entry.callId !== callId && (!providerCallId || entry.callId !== providerCallId)) {
+        continue;
+      }
+      this.pendingStreamTokens.delete(token);
+      if (entry.direction === "inbound") {
+        this.releaseInboundAdmissionIfUnstreamed(entry.callId);
+      }
+    }
+  }
+
   private async reportMissingMedia(callId: string): Promise<void> {
     await this.manager.processEvent({
       id: randomUUID(),

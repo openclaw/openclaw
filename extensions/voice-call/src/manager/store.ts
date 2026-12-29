@@ -368,11 +368,6 @@ export async function loadActiveCallsFromStore(
   return { activeCalls, interruptedDeliveries, processedEventIds };
 }
 
-/**
- * Resolve an internal call ID or retained provider alias to its newest logical
- * call snapshot. Exact internal-ID matches take precedence for explicit
- * internal lookups; carrier lookups use findCallByProviderCallIdInStore.
- */
 export async function findCallInStore(
   storePath: string,
   callId: string,
@@ -385,18 +380,16 @@ export async function findCallInStore(
   return match ? calls.findLast((call) => call.callId === match.callId) : undefined;
 }
 
-/**
- * Resolve a carrier provider-call ID to its newest logical call snapshot. This
- * prioritizes providerCallId so a legacy record whose internal callId equals
- * the carrier ID cannot shadow a newer record for the same carrier call.
- */
 export async function findCallByProviderCallIdInStore(
   storePath: string,
   providerCallId: string,
   stateRuntime?: VoiceCallStateRuntime["state"],
+  fallbackCallId?: string,
 ): Promise<CallRecord | undefined> {
   const calls = await readCallRecordEvents(createCallRecordStateStores(storePath, stateRuntime));
-  const match = calls.findLast((call) => call.providerCallId === providerCallId);
+  const match =
+    calls.findLast((call) => call.providerCallId === providerCallId) ??
+    (fallbackCallId ? calls.findLast((call) => call.callId === fallbackCallId) : undefined);
   return match ? calls.findLast((call) => call.callId === match.callId) : undefined;
 }
 

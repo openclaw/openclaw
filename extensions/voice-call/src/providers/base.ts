@@ -43,6 +43,8 @@ export interface VoiceCallProvider {
 
   initiateCall(input: InitiateCallInput): Promise<InitiateCallResult>;
 
+  isDefinitiveCallPlacementFailure?(error: unknown): boolean;
+
   answerCall?: (input: AnswerCallInput) => Promise<void>;
 
   hangupCall(input: HangupCallInput): Promise<void>;

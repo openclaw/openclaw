@@ -577,6 +577,8 @@ export async function createVoiceCallRuntime(params: {
     if (realtimeHandler) {
       manager.streamSessionIssuer = (request) => realtimeHandler.tryIssueStreamSession(request);
       manager.releaseStreamSession = (token) => realtimeHandler.releaseStreamSession(token);
+      manager.releaseStreamSessionsForCall = (callId, providerCallId) =>
+        realtimeHandler.releaseStreamSessionsForCall(callId, providerCallId);
       manager.setInboundStreamContinuationProbe((callId) =>
         realtimeHandler.hasUsableInboundStreamForCall(callId),
       );

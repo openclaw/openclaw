@@ -234,6 +234,19 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
     expect(String(error)).toContain("malformed JSON response");
   });
 
+  it("classifies only provider 4xx responses as definitive placement failures", () => {
+    const provider = new TelnyxProvider(PROVIDER_CONFIG);
+    expect(provider.isDefinitiveCallPlacementFailure(new ProviderHttpError(422, "rejected"))).toBe(
+      true,
+    );
+    expect(provider.isDefinitiveCallPlacementFailure(new ProviderHttpError(504, "timeout"))).toBe(
+      false,
+    );
+    expect(provider.isDefinitiveCallPlacementFailure(new Error("malformed JSON response"))).toBe(
+      false,
+    );
+  });
+
   it("omits streaming fields from the dial payload when streamUrl is absent", async () => {
     mockResponse({ call_control_id: "call-control-1" });
     const provider = new TelnyxProvider(PROVIDER_CONFIG);

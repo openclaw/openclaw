@@ -218,6 +218,7 @@ export class CallManager {
 
   streamSessionIssuer: StreamSessionIssuer | undefined;
   releaseStreamSession: ((token: string) => void) | undefined;
+  releaseStreamSessionsForCall: ((callId: string, providerCallId?: string) => void) | undefined;
 
   constructor(
     private readonly config: VoiceCallConfig,
@@ -573,6 +574,7 @@ export class CallManager {
       onCallAnswered: (call) => this.maybeSpeakInitialMessageOnAnswered(call),
       streamSessionIssuer: this.streamSessionIssuer,
       releaseStreamSession: this.releaseStreamSession,
+      releaseStreamSessionsForCall: this.releaseStreamSessionsForCall,
     };
   }
 
