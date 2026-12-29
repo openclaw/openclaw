@@ -864,13 +864,33 @@ describe("TwilioProvider", () => {
         digits: "ww123#",
       }),
     ).resolves.toBeUndefined();
+    await expect(
+      provider.sendDtmf({
+        callId: "call-dtmf",
+        providerCallId: "CA-dtmf",
+        digits: "4",
+      }),
+    ).resolves.toBeUndefined();
 
-    expect(apiRequest).toHaveBeenCalledTimes(1);
+    expect(apiRequest).toHaveBeenCalledTimes(2);
     const [endpoint, params] = expectDefined(apiRequest.mock.calls[0], "Twilio API call");
+    const [, secondParams] = expectDefined(apiRequest.mock.calls[1], "Second Twilio API call");
     expect(endpoint).toBe("/Calls/CA-dtmf.json");
     expect(params.Twiml).toContain('<Play digits="ww123#"');
     expect(params.Twiml).toContain("<Redirect");
-    expect(params.Twiml).toContain("https://example.ngrok.app/voice/twilio");
+    const redirectUrls = [params, secondParams].map((callParams) => {
+      const match = String(callParams.Twiml).match(
+        /<Redirect method="POST">([^<]+)<\/Redirect>/,
+      );
+      return new URL(expectDefined(match?.[1], "DTMF redirect URL"));
+    });
+    expect(redirectUrls[0]?.origin).toBe("https://example.ngrok.app");
+    expect(redirectUrls[0]?.pathname).toBe("/voice/twilio");
+    expect(redirectUrls[0]?.searchParams.get("dtmfToken")).toBeTruthy();
+    expect(redirectUrls[1]?.searchParams.get("dtmfToken")).toBeTruthy();
+    expect(redirectUrls[1]?.searchParams.get("dtmfToken")).not.toBe(
+      redirectUrls[0]?.searchParams.get("dtmfToken"),
+    );
   });
 
   it("ignores stale stream unregister requests that do not match current stream SID", () => {
