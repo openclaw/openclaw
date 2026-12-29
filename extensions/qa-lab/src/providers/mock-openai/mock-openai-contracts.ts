@@ -177,13 +177,18 @@ export type MockOpenAiRequestSnapshot = QaMockRequestSnapshot & {
   rawByteLength: number;
   plannedToolItemId?: string;
   plannedWireToolName?: string;
+  plannedExecDigest?: string;
   plannedToolArgs?: Record<string, unknown>;
 };
 
 type MockCallIdentity = Pick<MockOpenAiRequestSnapshot, "plannedToolCallId" | "plannedToolItemId">;
 export type MockToolPlan = MockCallIdentity & { completed?: true } & Pick<
     MockOpenAiRequestSnapshot,
-    "plannedToolName" | "plannedToolArgs" | "plannedWireToolName" | "toolOutputCallId"
+    | "plannedToolName"
+    | "plannedToolArgs"
+    | "plannedWireToolName"
+    | "plannedExecDigest"
+    | "toolOutputCallId"
   >;
 
 export function matchesMockCall(id: string, callId: unknown, itemId: unknown) {

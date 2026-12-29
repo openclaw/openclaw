@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -139,6 +140,15 @@ function readGeneratedCodeModeExecSource(toolCall: ResponsesInputItem | undefine
   }
   const code = toolCall ? parseToolCallArguments(toolCall)?.code : undefined;
   return typeof code === "string" ? code : undefined;
+}
+
+// The target marker alone cannot distinguish scripts for different checkpoints.
+// Bind the wire form and issued program without copying it into the debug log.
+function execSourceDigest(source: string, native: boolean) {
+  return createHash("sha256")
+    .update(native ? "custom:" : "function:")
+    .update(source.trim())
+    .digest("hex");
 }
 
 function isGeneratedCodeModeExecCall(toolCall: ResponsesInputItem | undefined) {
@@ -461,13 +471,20 @@ function conflictsWithToolPlan(
     ) {
       return true;
     }
-    if (
-      call.name === "exec" &&
-      (!target.args ||
-        readGeneratedCodeModeExecSource(call)?.trim() !==
-          buildCodeModeExecSource(target.name, target.args, call.type === "custom_tool_call"))
-    ) {
-      return true;
+    if (call.name === "exec") {
+      const source = readGeneratedCodeModeExecSource(call);
+      const native = call.type === "custom_tool_call";
+      if (!source || !target.args) {
+        return true;
+      }
+      // Only a cold replay lacks an issued program. Then only the canonical
+      // wrapper can be verified from the decoded tool and arguments.
+      const matches = expected.plannedExecDigest
+        ? execSourceDigest(source, native) === expected.plannedExecDigest
+        : source.trim() === buildCodeModeExecSource(target.name, target.args, native);
+      if (!matches) {
+        return true;
+      }
     }
     return (
       (expected.plannedToolName === "write" || expected.plannedToolArgs !== undefined) &&
@@ -919,6 +936,12 @@ export function extractScenarioPlannedTool(events: StreamEvent[]) {
   }
   const target = decodeCodeModeTarget(source);
   return target
-    ? { name: target.name, args: target.args, wireName, ...identity }
+    ? {
+        name: target.name,
+        args: target.args,
+        wireName,
+        execDigest: execSourceDigest(source, typeof wireArgs?.input === "string"),
+        ...identity,
+      }
     : { name: wireName, args: wireArgs, wireName, ...identity };
 }

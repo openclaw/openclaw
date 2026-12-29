@@ -37,6 +37,7 @@ import {
   hasCompactionOutputRecoveryMarker,
 } from "./mock-openai-compaction-summaries.js";
 import {
+  type ResponsesInputItem,
   type StreamEvent,
   type MockOpenAiRequestKind,
   type MockCompactionSummaryFaultMode,
@@ -2156,6 +2157,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         ? { plannedWireToolName: plannedTool.wireName }
         : {}),
       plannedToolArgs: plannedTool.args,
+      ...(plannedTool.execDigest ? { plannedExecDigest: plannedTool.execDigest } : {}),
     };
     const recorded = requestLog.record({
       ...requestSnapshotBase,

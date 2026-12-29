@@ -2785,6 +2785,25 @@ describe("qa mock openai server", () => {
     },
   );
 
+  it("accepts only the issued restart checkpoint when the target marker is unchanged", async () => {
+    const server = await startMockServer();
+    const instruction = "Code Mode restart wait QA check. Also run sleep 30 in the foreground.";
+    const options = { tools: CODE_MODE_TOOLS };
+    const exec = findToolCall(await respondOpenAi(server, instruction, options), "exec");
+    const args = callArgs(exec);
+    const code = String(args.code);
+    expect(code).toContain("sleep 30");
+    expect(code).toContain("CHECKPOINT-1");
+    const changed = {
+      ...exec,
+      arguments: JSON.stringify({ ...args, code: code.replace("CHECKPOINT-1", "CHECKPOINT-2") }),
+    };
+    const pending = toolResult(callIdOf(exec, "exec"), '{"status":"waiting","runId":"first"}');
+    expectNoTool(await respondOpenAi(server, userInputs(instruction, changed, pending), options));
+    const valid = await respondOpenAi(server, userInputs(instruction, exec, pending), options);
+    expect(callArgs(findToolCall(valid, "wait"))).toEqual({ runId: "first" });
+  });
+
   it.each(["sessions_yield", "exec"])(
     "rejects changed arguments on an issued yield (%s)",
     async (name) => {
@@ -4022,15 +4041,15 @@ describe("qa mock openai server", () => {
     for (let i = (await cursor()) - limit; i < issued; i++) {
       await send(limit + i);
     }
-    for (const { instruction, history, receipt, opts, retired } of ordinary) {
+    for (const { instruction, history, receipt: initial, opts, retired } of ordinary) {
       if (!retired) {
         const first = findToolCall(await respondOpenAi(server, history, opts), "wait");
-        const poll = { ...receipt, call_id: callIdOf(first, "wait") };
+        const poll = { ...initial, call_id: callIdOf(first, "wait") };
         const wrong = { ...poll, output: JSON.stringify({ status: "waiting", runId: "other" }) };
         expectNoTool(await respondOpenAi(server, [wrong], opts));
         findToolCall(await respondOpenAi(server, [poll], opts), "wait");
         const next = findToolCall(await respondOpenAi(server, instruction, opts), "exec");
-        expect(callIdOf(next, "exec")).not.toBe(receipt.call_id);
+        expect(callIdOf(next, "exec")).not.toBe(initial.call_id);
         expectNoTool(await respondOpenAi(server, [poll], opts));
       }
       expectNoTool(await respondOpenAi(server, history, opts));
