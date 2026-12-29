@@ -92,7 +92,7 @@ beforeEach(() => {
 
 afterEach(() => resetMcpStartupBackoff());
 
-async function requestWithChallenge(challenge: string, strictScope: boolean) {
+async function requestWithChallenge(challenge: string, strictScope: boolean, scope = policy.scope) {
   const fetchFn = vi.fn<FetchLike>().mockResolvedValue(
     new Response(null, {
       status: 401,
@@ -103,7 +103,7 @@ async function requestWithChallenge(challenge: string, strictScope: boolean) {
     fetchFn,
     authFetchFn: fetchFn,
     identity: operator,
-    config: { ...policy, strictScope },
+    config: { scope, strictScope },
   });
   await request(serverUrl);
 }
@@ -130,6 +130,30 @@ describe("MCP OAuth challenge policy", () => {
     },
   );
 
+  it("keeps first sign-in available for an unnamed challenge with only offline_access allowed", async () => {
+    await expect(
+      requestWithChallenge('error="insufficient_scope"', true, "offline_access"),
+    ).rejects.toThrow("requires additional OAuth authorization");
+    expect(mocks.mutateStore).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+      kind: "authorizationChallenge",
+      resourceMetadataUrl: discoveryUrl,
+      scope: undefined,
+      requiresAuthorization: true,
+    });
+    expect(mocks.auth).not.toHaveBeenCalled();
+  });
+
+  it("reports that the saved sign-in already covers an unnamed challenge with a confirmed grant", async () => {
+    mocks.readStore.mockResolvedValue({
+      tokens: { ...tokens, scope: "offline_access" },
+    } satisfies McpOAuthStore);
+    await expect(
+      requestWithChallenge('error="insufficient_scope"', true, "offline_access"),
+    ).rejects.toThrow("The saved sign-in already has every scope it can get");
+    expect(mocks.mutateStore).not.toHaveBeenCalled();
+    expect(mocks.auth).not.toHaveBeenCalled();
+  });
+
   it.each([
     {
       strictScope: false,
@@ -155,6 +179,22 @@ describe("MCP OAuth challenge policy", () => {
       expect(mocks.auth).not.toHaveBeenCalled();
     },
   );
+});
+
+it("returns no optional bearer and requires sign-in for a saved grant without recorded scope", async () => {
+  mocks.readStore.mockResolvedValue({
+    tokens: { ...tokens, scope: undefined },
+  } satisfies McpOAuthStore);
+  const fetchFn = vi.fn<FetchLike>();
+  const params = { identity: operator, config: policy, fetchFn };
+
+  await expect(resolveMcpOAuthAccessToken(params)).rejects.toThrow("requires a new sign-in");
+  await expect(
+    resolveMcpOAuthAccessToken({ ...params, allowMissingToken: true }),
+  ).resolves.toBeUndefined();
+  expect(fetchFn).not.toHaveBeenCalled();
+  expect(mocks.auth).not.toHaveBeenCalled();
+  expect(mocks.mutateStore).not.toHaveBeenCalled();
 });
 
 describe("MCP OAuth startup renewal observation", () => {

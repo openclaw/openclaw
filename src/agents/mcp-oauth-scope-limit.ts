@@ -128,7 +128,10 @@ export function assertMcpOAuthScopeChallengeAllowed(params: {
   }
   const granted = scopeNames(params.granted);
   const needed = requested.length > 0 ? requested : limit.filter((name) => name !== OFFLINE_ACCESS);
-  if (needed.every((name) => granted.includes(name))) {
+  if (
+    isWithinMcpOAuthScopeLimit(limit, params.granted) &&
+    needed.every((name) => granted.includes(name))
+  ) {
     throw new McpOAuthScopeLimitError(
       `MCP server "${params.identity.serverName}" refused this request for insufficient OAuth scope. The saved sign-in already has every scope it can get under \`oauth.strictScope\`, so signing in again would not change this. ${nextStep(params.identity, "An operator can change the allowed scopes in `oauth.scope`.", "Ask an operator to review which scopes are allowed.")}`,
     );

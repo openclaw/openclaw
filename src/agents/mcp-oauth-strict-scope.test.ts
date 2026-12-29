@@ -710,7 +710,11 @@ it.each([
     config: READ_ONLY,
     allowMissingToken: true,
   });
-  await expect(unused).rejects.toThrow("requires a new sign-in");
+  if (scope === undefined) {
+    await expect(unused).resolves.toBeUndefined();
+  } else {
+    await expect(unused).rejects.toThrow("requires a new sign-in");
+  }
   expect(await statusOf(READ_ONLY)).toBe("requires-authorization");
   expect(await readMcpOAuthCredentialsStatuses([{ ...operator(), oauth: READ_ONLY }])).toEqual([
     { state: "requires-authorization" },
