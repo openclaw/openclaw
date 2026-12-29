@@ -411,7 +411,11 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
     });
   });
 
-  it("ends a browser sign-in when the Gateway stays offline", async () => {
+  it.each([
+    { mode: "refuses connections", hello: false, ends: true },
+    { mode: "never answers", hello: false, ends: true },
+    { mode: "is busy", hello: true, ends: false },
+  ])("limits a browser sign-in to 45 s without contact: $mode", async ({ mode, hello, ends }) => {
     vi.useFakeTimers();
     try {
       const call = vi.fn(async (options: CallGatewayCliOptions): Promise<unknown> => {
@@ -423,9 +427,17 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
             step: { id: "code", type: "text", externalUrl: "https://example.test/authorize" },
           };
         }
+        if (hello) {
+          options.onHelloOk?.(gatewayHello("boot"));
+        }
+        if (mode !== "refuses connections") {
+          await new Promise((resolve) => {
+            setTimeout(resolve, options.timeoutMs);
+          });
+        }
         throw Object.assign(new Error("connection dropped"), {
           name: "GatewayTransportError",
-          kind: "closed",
+          kind: mode === "refuses connections" ? "closed" : "timeout",
           connectionDetails: {},
         });
       });
@@ -439,8 +451,9 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
             }),
         ),
       });
+      const stop = new AbortController();
       let failure: unknown;
-      void runWithGatewayMocks({
+      const finished = runWithGatewayMocks({
         callGateway: asGatewayCall(call),
         runGuidedOnboarding: async (_options, runtime, deps) => {
           await deps?.activate?.({
@@ -449,19 +462,27 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
             surface: "cli",
             runtime,
             prompter,
+            signal: stop.signal,
           });
         },
       }).catch((error: unknown) => {
         failure = error;
       });
-      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(40_000);
       expect(failure).toBeUndefined();
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(failure).toMatchObject({
-        errors: expect.arrayContaining([
-          expect.objectContaining({ message: "connection dropped" }),
-        ]),
-      });
+      await vi.advanceTimersByTimeAsync(ends ? 15_000 : 300_000);
+      if (ends) {
+        expect(failure).toMatchObject({
+          errors: expect.arrayContaining([
+            expect.objectContaining({ message: "connection dropped" }),
+          ]),
+        });
+      } else {
+        expect(failure).toBeUndefined();
+        stop.abort(new Error("test finished"));
+        await vi.advanceTimersByTimeAsync(300_000);
+      }
+      await finished;
     } finally {
       vi.useRealTimers();
     }

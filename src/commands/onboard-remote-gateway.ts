@@ -35,6 +35,8 @@ const GATEWAY_CODEX_SETUP_ACTIVATE_TIMEOUT_MS = 480_000;
 const GATEWAY_SETUP_VERIFY_TIMEOUT_MS = 30_000;
 const GATEWAY_SYSTEM_AGENT_CHAT_TIMEOUT_MS = 190_000;
 const GATEWAY_RESTART_WAIT_TIMEOUT_MS = 45_000;
+const GATEWAY_SIGN_IN_POLL_TIMEOUT_MS = 30_000;
+const GATEWAY_OFFLINE_CANCEL_TIMEOUT_MS = 5_000;
 const GATEWAY_RESTART_IDENTITY_ERROR =
   "Inference settings were saved, but the Gateway did not provide a boot identity. Update and restart the remote Gateway, then run onboarding again.";
 
@@ -126,6 +128,7 @@ export async function runRemoteGatewayInferenceOnboarding(
       params.prompter ?? (await import("../wizard/clack-prompter.js")).createClackPrompter();
     let result: WizardNextResult | undefined;
     let shownDeviceCode: string | undefined;
+    let gatewayOffline = false;
     try {
       // The Gateway starts a new provider sign-in through its own method; the other one refuses it.
       const signIn = params.kind === "provider-auth";
@@ -173,25 +176,38 @@ export async function runRemoteGatewayInferenceOnboarding(
             await prompter.note(step.message ?? shownDeviceCode, step.title ?? "Device code");
           }
           if (step.type === "text" && step.externalUrl) {
-            let offlineSince: number | undefined;
+            let lastContact = performance.now();
             result = await completeGatewayBrowserStep({
               step,
               signal: params.signal,
               prompt: async (signal) => await answerGatewayWizardStep(step, prompter, { signal }),
               poll: async () => {
+                const remainingMs = () =>
+                  lastContact + GATEWAY_RESTART_WAIT_TIMEOUT_MS - performance.now();
                 try {
-                  const current = await next();
-                  offlineSince = undefined;
+                  const current = await request<WizardNextResult>({
+                    method: "wizard.next",
+                    params: { sessionId },
+                    signal: params.signal,
+                    timeoutMs: Math.max(
+                      1,
+                      Math.min(GATEWAY_SIGN_IN_POLL_TIMEOUT_MS, remainingMs()),
+                    ),
+                    onHelloOk: () => {
+                      lastContact = performance.now();
+                    },
+                  });
+                  lastContact = performance.now();
                   return current;
                 } catch (error) {
-                  offlineSince ??= performance.now();
-                  if (
-                    isGatewayTransportError(error) &&
-                    performance.now() - offlineSince < GATEWAY_RESTART_WAIT_TIMEOUT_MS
-                  ) {
-                    return undefined;
+                  if (!isGatewayTransportError(error)) {
+                    throw error;
                   }
-                  throw error;
+                  gatewayOffline = remainingMs() <= 0;
+                  if (gatewayOffline) {
+                    throw error;
+                  }
+                  return undefined;
                 }
               },
               submit: next,
@@ -214,7 +230,9 @@ export async function runRemoteGatewayInferenceOnboarding(
           await request({
             method: "wizard.cancel",
             params: { sessionId, closeInput: true },
-            timeoutMs: activationTimeoutMs(params.kind),
+            timeoutMs: gatewayOffline
+              ? GATEWAY_OFFLINE_CANCEL_TIMEOUT_MS
+              : activationTimeoutMs(params.kind),
           });
         } catch (cancelError) {
           throw new AggregateError(
