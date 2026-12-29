@@ -142,14 +142,16 @@ async function warmSqliteWorkers(): Promise<void> {
 }
 export async function releaseSqliteWorkerKeepalive(): Promise<void> {
   await warmOpening?.catch(() => undefined);
-  const closes = await Promise.allSettled(warmStores.splice(0).map((h) => h.close()));
+  const stores = warmStores;
+  const closes = await Promise.allSettled(stores.map((store) => store.close()));
+  warmStores = stores.filter((_, index) => closes[index]?.status === "rejected");
+  const errors = closes.flatMap((close) => (close.status === "rejected" ? [close.reason] : []));
+  if (errors.length > 0) {
+    throw new AggregateError(errors, `Warm SQLite workers did not close, kept ${warmDir}`);
+  }
   if (warmDir) {
     fs.rmSync(warmDir, { recursive: true, force: true });
     warmDir = undefined;
-  }
-  const errors = closes.flatMap((close) => (close.status === "rejected" ? [close.reason] : []));
-  if (errors.length > 0) {
-    throw new AggregateError(errors, "Warm SQLite workers did not close");
   }
 }
 export function keepSqliteWorkersWarm(): void {
@@ -178,7 +180,18 @@ export async function drainTestDatabases(
   event: "close" | "shared-state",
   onDrained?: () => void,
 ): Promise<void> {
-  await releaseSqliteWorkerKeepalive();
+  const failures: unknown[] = [];
+  await releaseSqliteWorkerKeepalive().catch((error: unknown) => failures.push(error));
+  await drainOpenTestDatabases(event, onDrained).catch((error: unknown) => failures.push(error));
+  if (failures.length > 0) {
+    throw failures.length === 1 ? failures[0] : new AggregateError(failures, "Test cleanup failed");
+  }
+}
+
+async function drainOpenTestDatabases(
+  event: "close" | "shared-state",
+  onDrained?: () => void,
+): Promise<void> {
   const { drainAgentDatabaseResources } = await vi.importActual<
     typeof import("../src/state/openclaw-agent-db-resources.js")
   >("../src/state/openclaw-agent-db-resources.js");
