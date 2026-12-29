@@ -43,7 +43,12 @@ import type {
   SessionRefreshOptions,
 } from "./session-types.ts";
 
-export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
+export function createSessionRosterRefresh(
+  host: SessionRosterRefreshHost & { initialRosterVisible?: boolean },
+) {
+  const navigation = {};
+  const consumers = new Set<object>(host.initialRosterVisible === false ? [] : [navigation]);
+  const demanded = () => consumers.size > 0;
   let gatewayAvailable = isGatewayAvailable(host.snapshot());
   let requestRevision = 0;
   let foregroundPublicationGeneration = 0;
@@ -53,6 +58,12 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
   const observesPageLifecycle =
     typeof document !== "undefined" && typeof globalThis.addEventListener === "function";
   let pageActive = !observesPageLifecycle || document.visibilityState !== "hidden";
+  // A native window behind another app reports itself hidden while its unread badge stays
+  // on screen. Only the lists behind that badge keep refreshing; the rest wait for the page.
+  // The primary list has no managed entry, so it is recorded as undefined.
+  let backgroundLists: ReadonlySet<string | undefined> = new Set();
+  const isPageActive = (entry?: ManagedSessionList) =>
+    pageActive || backgroundLists.has(entry?.key);
   const managedLists = new Map<string, ManagedSessionList>();
   const observations = createSessionRosterObservations(host, managedLists);
   const retireForegroundRefresh = () => {
@@ -89,7 +100,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
           options.readAt > (entry.snapshot.result?.ts ?? 0) &&
           entry.scope.unreadAgentsOnly &&
           !entry.pending &&
-          pageActive &&
+          isPageActive(entry) &&
           entry.listeners.size
         ) {
           entry.coordinator.absorb();
@@ -97,7 +108,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         } else if (
           options.foreground &&
           !entry.scope.backgroundOnly &&
-          pageActive &&
+          isPageActive(entry) &&
           entry.listeners.size > 0
         ) {
           void refreshManagedList(entry, { append: false, invalidated: true });
@@ -137,10 +148,11 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     release: primaryWindows.release,
     observations,
     nextRevision: () => ++requestRevision,
-    isPageActive: () => pageActive,
+    isPageActive,
     publishPrimary: (result) =>
       host.publish({ ...host.readState(), result: host.decorate(result, primaryList) }),
     primary: {
+      demanded,
       prepare: (read, options, bootstrap, isErrorCurrent) =>
         preparePrimary(read, options, bootstrap, isErrorCurrent),
       retirePublication: () => {
@@ -340,25 +352,54 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     requests.refreshPrimary(options).then(() => undefined);
 
   const eventRefreshCoordinator = createSessionEventRefreshCoordinator({
-    active: pageActive,
+    active: isPageActive() && demanded(),
     refresh: (isCurrent) =>
-      host.background(eventRefreshCoordinator, () => {
-        if (!pageActive) {
+      host.background(eventRefreshCoordinator, async () => {
+        if (!isPageActive() || !demanded()) {
           eventRefreshCoordinator.setActive(false, true);
-          return Promise.resolve();
+          return;
         }
-        return requests.refreshEvent(isCurrent);
+        if (!(await requests.refreshEvent(isCurrent))) {
+          eventRefreshCoordinator.schedule();
+        }
       }),
   });
 
-  const handlePageLifecycle = (event: Event) => {
-    const markDirty = event.type === "pagehide";
+  const setPrimaryDemand = (consumer: object, active: boolean) => {
+    const before = demanded();
+    if (active) {
+      consumers.add(consumer);
+    } else {
+      consumers.delete(consumer);
+    }
+    if (before !== demanded()) {
+      eventRefreshCoordinator.setActive(isPageActive() && demanded());
+      requests.primaryDemandChanged();
+    }
+  };
+
+  const handlePageLifecycle = (event?: Event) => {
+    const markDirty = event?.type === "pagehide";
     pageActive = !markDirty && document.visibilityState !== "hidden";
-    eventRefreshCoordinator.setActive(pageActive, markDirty || requests.primaryPending !== null);
+    eventRefreshCoordinator.setActive(
+      isPageActive() && demanded(),
+      markDirty || requests.primaryPending !== null,
+    );
     for (const entry of managedLists.values()) {
       if (entry.listeners.size > 0) {
-        entry.coordinator.setActive(pageActive, markDirty || entry.pending !== null);
+        entry.coordinator.setActive(isPageActive(entry), markDirty || entry.pending !== null);
       }
+    }
+  };
+
+  const setBackgroundLists = (scopes: readonly SessionListScope[]) => {
+    backgroundLists = new Set(
+      scopes.map((scope) =>
+        isPrimarySessionListQuery(scope) ? undefined : sessionListQueryKey(scope),
+      ),
+    );
+    if (!pageActive) {
+      handlePageLifecycle();
     }
   };
 
@@ -385,6 +426,9 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     read: listReader.reconcile,
   });
   return {
+    setPrimaryDemand,
+    setBackgroundLists,
+    setNavigationRosterVisible: (visible: boolean) => setPrimaryDemand(navigation, visible),
     observeGateway(snapshot: SessionGateway["snapshot"], connectionChanged: boolean) {
       const available = isGatewayAvailable(snapshot);
       if (available && !gatewayAvailable && !connectionChanged) {
@@ -421,7 +465,8 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     list: listReader.list,
     listSnapshot: primaryWindows.snapshot,
     subscribeList(scope: SessionListScope, listener: (snapshot: SessionListSnapshot) => void) {
-      return primaryWindows.subscribe(managedList(scope), listener, pageActive);
+      const entry = managedList(scope);
+      return primaryWindows.subscribe(entry, listener, isPageActive(entry));
     },
     observeList: (
       scope: SessionListScope,
@@ -433,13 +478,18 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         entry.snapshot = prefix;
         entry.receivedKeys = new Set(prefix.result.sessions.map(({ key }) => key));
       }
-      return primaryWindows.observe(entry, listener, pageActive, host.connection, (coverPending) =>
-        refreshManagedList(
-          entry,
-          coverPending || entry.snapshot.result
-            ? { append: false, invalidated: true }
-            : { append: false },
-        ),
+      return primaryWindows.observe(
+        entry,
+        listener,
+        isPageActive(entry),
+        host.connection,
+        (coverPending) =>
+          refreshManagedList(
+            entry,
+            coverPending || entry.snapshot.result
+              ? { append: false, invalidated: true }
+              : { append: false },
+          ),
       );
     },
     refreshList(this: void, options: SessionRefreshOptions = {}): Promise<void> {
@@ -488,10 +538,10 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         true,
         undefined,
         "automatic",
-        foreground,
+        { foreground, requiresRoster: true },
       ),
     refreshAutomatic: (options: SessionRefreshOptions) =>
-      requests.refreshPrimary(options, false, undefined, "automatic"),
+      requests.refreshPrimary(options, false, undefined, "automatic", { requiresRoster: true }),
     refreshReplacement: () =>
       requests
         .refreshPrimary(replacementOptions(), false, undefined, "automatic")
@@ -505,7 +555,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         false,
         undefined,
         selectedAgent,
-        foreground,
+        { foreground, requiresRoster: true },
       );
     },
     reconcileMutation,

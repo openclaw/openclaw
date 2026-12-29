@@ -124,6 +124,13 @@ async function restoreEmptyPredecessorTables(client: pg.Client, previousVersion:
     "Registered historical shared-state schema",
   );
   const eager = expectDefined(source.postgres, "Historical PostgreSQL DDL");
+  for (const name of ["idx_state_leases_expiry", "idx_meeting_transcript_sessions_id"]) {
+    const index = expectDefined(
+      eager.match(new RegExp('CREATE INDEX "' + name + '" [^;]+;', "u"))?.[0],
+      name,
+    );
+    await client.query(index);
+  }
   for (const table of [
     "operator_approvals",
     "worker_environments",
@@ -194,9 +201,10 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       const directory = tempDirs.make("state-worker-reconnect-postgres-");
       const pathname = path.join(directory, "state.sqlite");
       const options = { path: pathname, env: { ...process.env, OPENCLAW_STATE_DIR: directory } };
-      const applicationName = path.basename(directory);
+      const label = path.basename(directory);
+      const applicationName = `${label}:state:${process.pid}`;
       const workerConnection = new URL(connection!);
-      workerConnection.searchParams.set("application_name", applicationName);
+      workerConnection.searchParams.set("application_name", label);
       installPostgresStateFixture(workerConnection.href, "state_worker_reconnect");
       const client = new pg.Client({ connectionString: connection });
       await client.connect();
@@ -288,6 +296,147 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       }
     },
   );
+
+  it("keeps a guest hold across worker store reopen and settles its receipt once", async () => {
+    const directory = tempDirs.make("guest-ticket-postgres-");
+    const pathname = path.join(directory, "state.sqlite");
+    const options = { path: pathname, env: { ...process.env, OPENCLAW_STATE_DIR: directory } };
+    const client = new pg.Client({ connectionString: connection });
+    await client.connect();
+    installPostgresStateFixture(connection!, "guest_ticket");
+    let namespace: string | undefined;
+    let store: Awaited<ReturnType<typeof createWorkerEnvironmentStore>> | undefined;
+    try {
+      const database = withEngineStoreAdmission(() => openOpenClawStateDatabase(options));
+      namespace = expectDefined(
+        getPostgresPhysicalFacts(database.db),
+        "PostgreSQL fixture",
+      ).namespace;
+      let nowMs = 1_000;
+      const openStore = () => createWorkerEnvironmentStore({ database, now: () => nowMs });
+      store = await openStore();
+      const job = {
+        operationId: "1000:held",
+        principalId: "guest",
+        chatDigest: "a".repeat(64),
+        intentDigest: "b".repeat(64),
+      };
+      const limits = { slots: 1, queueSeconds: 60, leaseSeconds: 30, dailySeconds: 30 };
+      const admit = () => {};
+      const ticketTable = async () =>
+        (
+          await client.query("SELECT to_regclass($1) AS name", [
+            namespace + ".worker_guest_tickets",
+          ])
+        ).rows[0].name;
+      expect(await ticketTable()).toBeNull();
+      expect(await store.readGuestTicket(job)).toBeUndefined();
+      expect(await ticketTable()).toBeNull();
+      await store.guestTicket({ kind: "submit", job, queueSeconds: limits.queueSeconds }, admit);
+      await store.guestTicket({ kind: "grant", operationId: job.operationId, limits }, admit);
+      await store.close();
+      store = await openStore();
+      expect((await store.sweepGuestTickets(undefined, admit)).active).toMatchObject([
+        { operationId: job.operationId, heldSeconds: 30, outcome: null },
+      ]);
+      const stop = { kind: "cancel", job } as const;
+      const [requested] = await store.guestTicket(stop, admit);
+      expect(requested).toMatchObject({
+        changed: true,
+        stopRequested: true,
+        heldSeconds: 30,
+        outcome: null,
+      });
+      const [replayed] = await store.guestTicket(stop, admit);
+      expect(replayed).not.toHaveProperty("changed");
+      expect(replayed).toMatchObject({ stopRequested: true, heldSeconds: 30, outcome: null });
+      const receipt = {
+        operationId: job.operationId,
+        receiptId: "done",
+        outcome: "destroyed",
+        chargedSeconds: 12,
+      } as const;
+      const [settled] = await store.guestTicket({ kind: "settle", receipt }, admit);
+      expect(settled).toMatchObject({ changed: true, heldSeconds: 0, chargedSeconds: 12 });
+      const [settledReplay] = await store.guestTicket({ kind: "settle", receipt }, admit);
+      expect(settledReplay).not.toHaveProperty("changed");
+      expect(
+        (
+          await client.query(
+            `SELECT operation_id, held_seconds::int, charged_seconds::int, receipt_id FROM "${namespace}".worker_guest_tickets`,
+          )
+        ).rows,
+      ).toEqual([
+        { operation_id: job.operationId, held_seconds: 0, charged_seconds: 12, receipt_id: "done" },
+      ]);
+      const waiting = Array.from({ length: 130 }, (_, index) => ({
+        ...job,
+        operationId: "1000:wait-" + index,
+        principalId: "waiter-" + index,
+      }));
+      for (const waiter of waiting) {
+        await store.guestTicket({ kind: "submit", job: waiter, queueSeconds: 60 }, admit);
+      }
+      const first = await store.sweepGuestTickets(undefined, admit);
+      const second = await store.sweepGuestTickets(first.nextBefore, admit);
+      expect(first.nextBefore).toBeDefined();
+      expect(second.nextBefore).toBeUndefined();
+      const ids = (tickets: readonly { operationId: string }[]) =>
+        tickets.map((t) => t.operationId);
+      expect(ids(first.head)).toEqual(ids(waiting.slice(0, 64)));
+      expect(ids(await store.guestTicket({ kind: "head" }, admit))).toEqual(ids(first.head));
+      expect(ids(second.head)).toEqual(ids(first.head));
+      expect(ids([...first.backlog, ...second.backlog])).toEqual(
+        ids(waiting.slice(64).toReversed()),
+      );
+      nowMs = 60_000;
+      const follower = { ...job, operationId: "60000:later", principalId: "later" };
+      const submit = (request: typeof job) =>
+        store!.guestTicket({ kind: "submit", job: request, queueSeconds: 60 }, admit);
+      await submit(follower);
+      nowMs = 61_000;
+      const storedRows = async () =>
+        (
+          await client.query(
+            `SELECT xmin::text, * FROM "${namespace}".worker_guest_tickets ORDER BY sequence`,
+          )
+        ).rows;
+      const beforeStatus = await storedRows();
+      expect(await store.readGuestTicket(waiting[0]!)).toMatchObject({
+        outcome: null,
+        heldSeconds: 0,
+      });
+      expect(await store.readGuestTicket({ ...job, principalId: "other" })).toBeUndefined();
+      expect(await storedRows()).toEqual(beforeStatus);
+      const [replay] = await submit(follower);
+      expect(replay).toMatchObject({ outcome: null, grantedAtMs: null });
+      expect(replay).not.toHaveProperty("changed");
+      await expect(submit({ ...follower, operationId: "61000:other" })).rejects.toThrow(
+        /outstanding/,
+      );
+      const expiredCount = async () =>
+        (
+          await client.query(
+            `SELECT count(*)::int AS n FROM "${namespace}".worker_guest_tickets WHERE outcome = 'expired'`,
+          )
+        ).rows[0].n;
+      expect(await expiredCount()).toBe(0);
+      const [expired] = await submit(waiting[0]!);
+      expect(expired).toMatchObject({ outcome: "expired", changed: true, chargedSeconds: 0 });
+      expect((await submit(waiting[0]!))[0]).not.toHaveProperty("changed");
+      const [replacement] = await submit({ ...waiting[1]!, operationId: "61000:replacement" });
+      expect(replacement).toMatchObject({ outcome: null, changed: true });
+      expect((await submit(waiting[1]!))[0]).toMatchObject({
+        outcome: "expired",
+        chargedSeconds: 0,
+      });
+      expect(await expiredCount()).toBe(2);
+    } finally {
+      await store?.close();
+      await closeOpenClawStateDatabaseAsync();
+      await cleanupPostgresStateFixture(client, pathname, namespace);
+    }
+  });
 
   it("prunes worker history with bounded UTF-8 ordering and placement protection", async () => {
     const directory = tempDirs.make("state-worker-retention-postgres-");

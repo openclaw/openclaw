@@ -28,6 +28,7 @@ import {
   createOptimisticRowField,
   createOptimisticPinPatches,
   createOptimisticSettingsPatches,
+  optimisticSessionRowFields,
   resolvePendingConversation,
   resolvePendingRowTarget,
   resolvePredecessorRowTarget,
@@ -93,7 +94,8 @@ export function createSessionMutations(host: SessionMutationsHost) {
     rowPatches,
     identity: (row) => pendingRowIdentity(host.snapshot(), row),
   };
-  const hasPendingRowPatches = () => rowPatches.some((owner) => owner.hasPending());
+  const hasPendingRowPatches = (identity?: string) =>
+    rowPatches.some((owner) => owner.hasPending(identity));
   const applyPendingRow = (
     row: GatewaySessionRow,
     sourceAgentId?: string | null,
@@ -479,14 +481,17 @@ export function createSessionMutations(host: SessionMutationsHost) {
       applyPendingRow(archiveState.applyRow(row), sourceAgentId),
     observePendingFields(
       row: GatewaySessionRow,
-      names: readonly string[],
-      sourceAgentId?: string | null,
+      sourceAgentId: string | null | undefined,
+      fields?: readonly string[],
     ) {
       if (!hasPendingRowPatches()) {
         return;
       }
       const snapshot = host.snapshot();
       const identity = pendingRowIdentity(snapshot, row, sourceAgentId);
+      if (!identity || !hasPendingRowPatches(identity)) {
+        return;
+      }
       const current = host.findRow(
         (candidate, agentId) =>
           candidate.sessionId === row.sessionId &&
@@ -499,6 +504,11 @@ export function createSessionMutations(host: SessionMutationsHost) {
       ) {
         return;
       }
+      const names =
+        fields ??
+        (row.rowMode
+          ? optimisticSessionRowFields.filter((field) => Object.hasOwn(row, field))
+          : optimisticSessionRowFields);
       for (const owner of rowPatches) {
         owner.observe(row, names, identity);
       }
@@ -539,6 +549,18 @@ export function createSessionMutations(host: SessionMutationsHost) {
     },
     beginArchive: archiveState.beginPending,
     isPreparedWorkSession: (key: string) => preparedWorkSessionKeys.has(key.trim()),
+    /**
+     * Every fact archiveVisibility(), isPreparedWorkSession() and sidebarRootPreview() read
+     * besides the row.
+     */
+    sidebarFacts: () => [
+      ...archiveState.facts(),
+      ...optimisticArchive
+        .current()
+        .map(([identity, next]) => `optimistic\0${identity}\0${String(next.archived)}`),
+      ...[...preparedWorkSessionKeys].map((key) => `prepared\0${key}`),
+      ...(placement.roots?.facts() ?? []),
+    ],
     settlePrepared(result: SessionsListResult | null) {
       for (const row of result?.sessions ?? []) {
         modelOverrides.settleCreated(row);

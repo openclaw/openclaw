@@ -7,6 +7,7 @@ import {
   classifyAgentDatabaseFailure,
   createAgentDatabaseInspectionRefusal,
 } from "../../state/agent-database-admission.js";
+import { OpenClawDatabaseSchemaPreflightError } from "../../state/openclaw-database-preflight.messages.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { resolveGatewayStartupFailureExitCode } from "./startup-maintenance.js";
 import { prepareSystemdGatewayActivation } from "./systemd-activation.js";
@@ -127,6 +128,37 @@ describe("prepareSystemdGatewayActivation", () => {
       "gamma inspection timed out",
     );
     expect(findStartupMaintenanceRequiredError(failure)?.message).not.toContain("beta");
+  });
+
+  it("leaves a newer database schema to ordinary startup admission", async () => {
+    const newer = new OpenClawDatabaseSchemaPreflightError(
+      [
+        {
+          kind: "agent",
+          agentId: "main",
+          path: "/synthetic/main/openclaw-agent.sqlite",
+          foundVersion: 49,
+          supportedVersion: 48,
+        },
+      ],
+      { operation: "doctor" },
+    );
+    mocks.preflight.mockRejectedValue(newer);
+
+    await expect(activate()).resolves.toBeUndefined();
+    expect(mocks.begin).not.toHaveBeenCalled();
+
+    // Maintenance for older stores still refuses a newer store under custody.
+    mocks.preflight
+      .mockResolvedValueOnce({ indeterminate: [], pendingMigrations: [{ path: "/synthetic/a" }] })
+      .mockRejectedValueOnce(newer);
+    mocks.begin.mockResolvedValue({
+      run: async (operation: () => Promise<void>) => await operation(),
+      release: vi.fn(async () => {}),
+    });
+    const failure = await activate().catch((error: unknown) => error);
+    expect(findStartupMaintenanceRequiredError(failure)?.message).toContain("uses schema 49");
+    expect(resolveGatewayStartupFailureExitCode(failure)).toBe(78);
   });
 
   it("waits for a transient state holder, then enters maintenance", async () => {

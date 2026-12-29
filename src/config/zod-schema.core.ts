@@ -107,10 +107,10 @@ const EgressProxyExactHostSchema = z
   .superRefine((host, ctx) => {
     try {
       normalizeExactAllowedHost(host);
-    } catch (error) {
+    } catch {
       ctx.addIssue({
         code: "custom",
-        message: error instanceof Error ? error.message : "Invalid allowed host",
+        message: "must be one exact hostname without a scheme, path, wildcard, or port",
       });
     }
   });
@@ -251,6 +251,7 @@ const ModelDefinitionSchema = z.strictObject({
       output: z.number().optional(),
       cacheRead: z.number().optional(),
       cacheWrite: z.number().optional(),
+      unpriced: z.array(z.enum(["input", "output", "cacheRead", "cacheWrite"])).optional(),
       tieredPricing: z
         .array(
           z.strictObject({

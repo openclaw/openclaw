@@ -42,7 +42,7 @@ type Layout = "managed" | "registered";
 
 function createPeerPlugin(
   state: OpenClawTestState,
-  layout: Layout = "managed",
+  layout: Layout,
   contents: "missing-modules" | "stale-link" | "package-copy" = "stale-link",
 ) {
   const packageDir =

@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { GatewayClient } from "../gateway/client.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { withGatewayNativeApprovalRuntime } from "./approval-gateway-runtime-context.js";
 import type { GatewayNativeApprovalRuntime } from "./approval-gateway-runtime.types.js";
 import {
@@ -178,10 +179,7 @@ beforeEach(() => {
   }));
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 beforeAll(async () => {
   ({ createExecApprovalChannelRuntime, ExecApprovalChannelRuntimeTerminalStartError } =

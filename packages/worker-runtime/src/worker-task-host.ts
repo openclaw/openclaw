@@ -70,7 +70,7 @@ export type WorkerTaskHost = {
     pool: object,
     maxWorkers: number,
     options: Pick<WorkerTaskPoolOptions<unknown>, "idleTimeoutMs" | "burstIdleTimeoutMs">,
-    owner: Pick<WorkerTaskPoolOwnerOptions, "retainOneIdleWorker">,
+    owner: Pick<WorkerTaskPoolOwnerOptions, "retainOneIdleWorker" | "stalledTasks">,
   ): void;
   workerRetiring(worker: WorkerLifecycle, reason: WorkerRetirementReason): void;
   workerStopped?(worker: WorkerLifecycle): void | Promise<void>;

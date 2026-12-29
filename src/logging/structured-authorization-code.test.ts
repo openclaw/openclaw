@@ -9,4 +9,17 @@ describe("structured authorization code redaction", () => {
       oauth: { code: "***" },
     });
   });
+
+  it.each(["invalid_api_key", "api_key_expired"])(
+    "masks %s outside provider error objects",
+    (code) => {
+      expect(
+        redactSecrets({ oauth: { code }, cause: [{ code }], request: { errorBody: { code } } }),
+      ).toEqual({
+        oauth: { code: "***" },
+        cause: [{ code: "***" }],
+        request: { errorBody: { code: "***" } },
+      });
+    },
+  );
 });

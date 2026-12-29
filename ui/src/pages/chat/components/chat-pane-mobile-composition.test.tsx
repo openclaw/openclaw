@@ -33,7 +33,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mountHeader(patch: Partial<ChatPaneHeaderProps> = {}) {
+function mountHeader(patch: Partial<ChatPaneHeaderProps>) {
   return mountChatPaneHeader(containers, patch);
 }
 

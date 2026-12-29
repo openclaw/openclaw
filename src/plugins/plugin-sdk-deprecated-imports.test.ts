@@ -128,25 +128,32 @@ it("attributes resolved deprecated imports to their plugin", async () => {
   expect(stdout.trim()).toBe("deprecated imports attributed once");
 });
 
-it("loads externally installed diagnostics-prometheus without deprecated SDK imports", async () => {
-  const root = fs.realpathSync(temp.make("plugin-deprecated-prometheus-"));
+it.each(["diagnostics-prometheus", "opencode"])(
+  "loads externally installed %s without deprecated SDK imports",
+  expectCurrentSdkImports,
+  60_000,
+);
+
+async function expectCurrentSdkImports(pluginId: string) {
+  const root = fs.realpathSync(temp.make("plugin-deprecated-"));
   const homeDir = path.join(root, "home");
   const stateDir = path.join(root, "state");
-  const pluginDir = path.join(stateDir, "extensions", "diagnostics-prometheus");
-  const sourceDir = path.resolve("extensions/diagnostics-prometheus");
+  const pluginDir = path.join(stateDir, "extensions", pluginId);
+  const sourceDir = path.resolve("extensions", pluginId);
   fs.mkdirSync(homeDir);
-  fs.mkdirSync(pluginDir, { recursive: true });
-  for (const name of ["index.ts", "api.ts", "openclaw.plugin.json", "package.json"]) {
-    fs.copyFileSync(path.join(sourceDir, name), path.join(pluginDir, name));
-  }
-  fs.cpSync(path.join(sourceDir, "src"), path.join(pluginDir, "src"), {
+  fs.cpSync(sourceDir, pluginDir, {
     recursive: true,
     filter: (source) => {
       const name = path.basename(source);
       if (name === "dist" || name === "node_modules" || /\.test[.-]/u.test(name)) {
         return false;
       }
-      return name.endsWith(".ts") || fs.statSync(source).isDirectory();
+      return (
+        name === "package.json" ||
+        name === "openclaw.plugin.json" ||
+        name.endsWith(".ts") ||
+        fs.statSync(source).isDirectory()
+      );
     },
   });
 
@@ -185,7 +192,7 @@ it("loads externally installed diagnostics-prometheus without deprecated SDK imp
     `const { buildPluginCompatibilityNotices, withPluginDiagnosticsReportForInspection } = await import(${JSON.stringify(moduleUrl("src/plugins/status.ts"))});
        const { getPluginSdkDeprecationUsage } = await import(${JSON.stringify(moduleUrl("src/plugins/sdk-deprecation-usage.ts"))});
        const root = ${JSON.stringify(root)};
-       const pluginId = "diagnostics-prometheus";
+       const pluginId = ${JSON.stringify(pluginId)};
        const config = {
          diagnostics: { enabled: true },
          plugins: { allow: [pluginId], entries: { [pluginId]: { enabled: true } } },
@@ -212,4 +219,4 @@ it("loads externally installed diagnostics-prometheus without deprecated SDK imp
   expect(parsed.origin).toBe("global");
   expect(parsed.usage).toEqual([]);
   expect(parsed.compatibility).toEqual([]);
-}, 60_000);
+}

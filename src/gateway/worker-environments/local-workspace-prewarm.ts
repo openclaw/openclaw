@@ -13,7 +13,7 @@ type RequestedDependencyTemplate = {
   repoRoot: string;
   templateRoot: string;
   baseCommit: string;
-  identityKey: string;
+  identityKey?: string;
   usedAt: number;
 };
 
@@ -57,7 +57,10 @@ export async function prewarmLocalWorkspaceTemplates(params: {
     await import("../../agents/worktrees/run-end-lifecycle.js");
   const { prewarmRecentManagedTemplates } =
     await import("../../agents/worktrees/template-prewarm.js");
-  const managedBases = await prewarmRecentManagedTemplates(params);
+  const managedBases = await prewarmRecentManagedTemplates({
+    ...params,
+    restoreRecentSources: true,
+  });
   const recipes = [...recentWorktreeTemplates(env).values()].filter(
     (recipe) => recipe.request.sourceOnly,
   );
@@ -160,7 +163,8 @@ export async function prewarmLocalWorkspaceTemplates(params: {
         if (await params.shouldDefer?.()) {
           return;
         }
-        if (identity.key !== request.identityKey || (await prepare(request))) {
+        const replaced = request.identityKey !== undefined && request.identityKey !== identity.key;
+        if (replaced || (await prepare(request))) {
           requestedTemplates.delete(key);
         }
       }

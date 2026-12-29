@@ -38,7 +38,10 @@ import { CollectorContinuationError } from "../subagents/collector-input-contrac
 import { visibleParentInputProvenance } from "../subagents/spawn/subagent-capabilities.js";
 import { isSubagentSessionFromEntry } from "../subagents/spawn/subagent-depth-policy.js";
 import { ToolInputError } from "../tool-input-error.js";
-import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
+import {
+  callAgentToolGatewayRequest,
+  getInProcessGatewayToolContext,
+} from "./in-process-gateway.js";
 import {
   resolveSessionToolTargetAgentId,
   runWithScopedSessionAccess,
@@ -53,7 +56,10 @@ import {
   resolveSessionToolContext,
   resolveVisibleSessionReference,
 } from "./sessions-helpers.js";
-import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
+import {
+  prepareSessionsSendCommunication,
+  THREAD_TARGET_REFUSAL,
+} from "./sessions-send-communication.js";
 import { dispatchSessionsSendFollowup } from "./sessions-send-followup.js";
 import { sendFailure } from "./sessions-send-helpers.js";
 import {
@@ -91,11 +97,13 @@ export async function executeSessionsSend(
     mode,
     timeoutSeconds,
     onAdmissionComplete,
+    onSteerPending,
   }: {
     params: Record<string, unknown>;
     mode: ReturnType<typeof readSessionsSendMode>;
     timeoutSeconds: number;
     onAdmissionComplete: () => void;
+    onSteerPending: (sessionKey: string | undefined) => void;
   },
   retain?: ReturnType<typeof createSelfHeldSendRetainer>,
 ) {
@@ -382,11 +390,7 @@ export async function executeSessionsSend(
     cfg.tools?.sessions?.allowThreadTargets !== true &&
     resolveSessionThreadInfo(resolvedKey).threadId
   ) {
-    return sendFailure(
-      "error",
-      "sessions_send cannot target a thread session for inter-agent coordination. Use the parent channel session key instead, or enable tools.sessions.allowThreadTargets.",
-      unresolvedDisplayKey,
-    );
+    return sendFailure("error", THREAD_TARGET_REFUSAL, unresolvedDisplayKey, runId);
   }
   const authorizationTargetKey =
     isLiteralUnscopedMainTarget &&
@@ -517,10 +521,16 @@ export async function executeSessionsSend(
       // policy, so they use the sender session's stored mode, as worker spawns do.
       const senderMode =
         opts?.sessionPermissionPolicy?.mode ?? requesterSessionEntry?.permissionMode;
-      // A child's report to its completion owner keeps its own delivery and carries no ceiling.
+      // A child's report to its completion owner keeps its own delivery and carries no ceiling,
+      // unless it is sent as the owner.
+      // Neither does another agent's request to the agent trusted at Gateway startup to act as
+      // the owner. That agent's own sends still limit its workers, even ones on the same agent.
       const senderCeiling =
+        (targetAgentId !== requesterAgentId &&
+          getInProcessGatewayToolContext()?.isSessionOrchestrator?.(targetAgentId)) ||
         targetSessionEntry?.spawnedBy === requesterSession.canonicalKey ||
-        requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey ||
+        (requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey &&
+          !getInProcessGatewayToolContext()?.isSessionOrchestrator?.(requesterAgentId)) ||
         mode === "resume"
           ? undefined
           : resolveSenderPermissionCeiling(senderMode, targetSessionEntry?.permissionMode);
@@ -616,6 +626,7 @@ export async function executeSessionsSend(
           targetAcpMeta,
         );
         const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
+        const nativeChild = targetIsSubagent && !targetAcpMeta;
         // Notify stays passive (labeled context for the next turn); steer runs as its own turn.
         const deliveryMode = senderCeiling && mode === "steer" ? "followup" : mode;
         if (deliveryMode === "notify") {
@@ -641,11 +652,13 @@ export async function executeSessionsSend(
           agentId: targetAgentId,
           sessionKey: deliveryKey,
           idempotencyKey: runId,
-          nativeChild: targetIsSubagent && !targetAcpMeta,
+          nativeChild,
           inputProvenance,
           replyDestination: opts.replyDestination,
         });
-        if (requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey) {
+        const fromOwnChild =
+          requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey;
+        if (!workerMessageOwner && fromOwnChild) {
           return await recordSessionsSendForRequester({
             cfg,
             callGateway: communication.callGateway,
@@ -655,6 +668,7 @@ export async function executeSessionsSend(
             sessionStoreTarget: targetSession,
             preparedTargetSessionId: targetSessionEntry?.sessionId,
             assertSendCurrent: communication.assertCurrent,
+            onSteerPending: (pending) => onSteerPending(pending ? displayKey : undefined),
             displayKey,
           });
         }
@@ -696,6 +710,9 @@ export async function executeSessionsSend(
           ...(senderCeiling ? { senderPermissionMode: senderMode } : {}),
           sendParams,
           workerMessageOwner,
+          workerMessageAuthority: communication.workerMessageAuthority,
+          mayCutStep: fromOwnChild || sameSession,
+          targetSessionEntry,
           sourceOrigin: sameSession ? requesterOrigin : undefined,
           currentConversationOrigin: opts.currentConversationOrigin,
           sessionKey: deliveryKey,
@@ -706,6 +723,7 @@ export async function executeSessionsSend(
           ...targetScope,
           preparedTargetSessionId: targetSessionEntry?.sessionId,
           assertSendCurrent: communication.assertCurrent,
+          onSteerPending: (pending) => onSteerPending(pending ? receiptKey : undefined),
           prepareFallback: async (fallbackSessionKey) => {
             const fallback = await readSession(fallbackSessionKey, targetAgentId);
             return prepareSessionsSendCommunication({
@@ -789,7 +807,7 @@ export async function executeSessionsSend(
             message,
             ownChild,
             persistentChildAccess,
-            nativeChild: !targetAcpMeta,
+            nativeChild,
             requesterSessionKey: requesterSession.canonicalKey,
             requesterAgentId,
             requesterTurnRunId: opts?.requesterTurnRunId,

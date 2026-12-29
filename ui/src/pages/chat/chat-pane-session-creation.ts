@@ -6,6 +6,7 @@ import { isArchiveHeld, undoHeldArchive } from "../../components/session-archive
 import { t } from "../../i18n/index.ts";
 import { registerSessionNavigationEnglish } from "../../i18n/locales/en-session-navigation.ts";
 import { registerSessionOrganizationSharedEnglish } from "../../i18n/locales/en-session-organization-shared.ts";
+import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   readSessionMethodAccess,
@@ -29,7 +30,6 @@ import { canContinueBillingFailure } from "./chat-billing-recovery.ts";
 import { readFailedReply } from "./chat-failed-reply-loader.ts";
 import { isExpiredIncognitoSession, setChatError } from "./chat-history-state.ts";
 import { createChatModelSetupBanner } from "./chat-model-setup.ts";
-import { resolveChatPaneParentSession } from "./chat-pane-header-identity.ts";
 import { ChatPaneRetainedPresentation } from "./chat-pane-retained-presentation.ts";
 import type { bindChatPaneRunRecovery } from "./chat-pane-run-recovery.ts";
 import { beginChatSending } from "./chat-send-state.ts";
@@ -141,6 +141,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     selectedSessionArchived: boolean;
     selectedSessionId: string | undefined;
     selectedSession: GatewaySessionRow | undefined;
+    parentSessionTitle: string | undefined;
     sessionKey: string;
     unarchiveAccess: SessionMethodAccess;
     cached?: boolean;
@@ -150,17 +151,13 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
       isSubagentSessionKey(params.sessionKey)
     ) {
       const parentKey = resolveUiSessionNavigationParentKey(params.selectedSession);
-      const parent = resolveChatPaneParentSession(
-        params.selectedSession,
-        this.state?.sessionsResult?.sessions ?? [],
-      );
       return {
         kind: "composer-replacement" as const,
         presentation: this.subagentReader ? ("hidden" as const) : ("compact" as const),
         icon: "eye" as const,
         title: t("chat.subagentViewOnly"),
         text: t("chat.subagentSessionDisabled", {
-          parent: parent?.title ?? t("chat.parentSession"),
+          parent: params.parentSessionTitle ?? t("chat.parentSession"),
         }),
         tone: "neutral" as const,
         actionLabel: t("chat.openParentSession"),
@@ -292,7 +289,11 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     };
   }
 
-  protected readonly createSession = async (harnessUpdateSummary?: string): Promise<boolean> => {
+  protected readonly createSession = async (
+    harnessUpdateSummary?: string,
+    newCommandText?: string,
+    newCommandAttachments?: readonly ChatAttachment[],
+  ): Promise<boolean> => {
     const state = this.state;
     if (
       !state ||
@@ -364,6 +365,8 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
         preservesBoard,
         createParams,
         harnessUpdateSummary,
+        newCommandText,
+        newCommandAttachments,
         readCreateAccess,
         signal,
         isCurrent,

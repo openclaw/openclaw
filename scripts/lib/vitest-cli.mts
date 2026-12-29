@@ -1,6 +1,9 @@
 import { VITEST_SUBCOMMANDS } from "./vitest-cli-mode.mts";
 
-function nativeHelpRequested(args: string[], parseCLI: typeof import("vitest/node").parseCLI) {
+export function nativeHelpRequested(
+  args: string[],
+  parseCLI: typeof import("vitest/node").parseCLI,
+) {
   const controls: string[] = [];
   for (const [index, original] of args.entries()) {
     if (original === "--") {

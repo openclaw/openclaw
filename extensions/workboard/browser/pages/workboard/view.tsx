@@ -20,8 +20,9 @@ import {
   WORKBOARD_PRIORITIES,
   type WorkboardCard,
   type WorkboardStatus,
+  type WorkboardUiState,
 } from "../../lib/workboard/types.ts";
-import { agentDisplayName, buildAgentFilterOptions } from "./agent-filter.ts";
+import { buildAgentScopeOptions, buildAgentFilterOptions } from "./agent-filter.ts";
 import { buildBoardFilterOptions, WORKBOARD_ALL_BOARDS_FILTER } from "./board-filter.ts";
 import { CardDetailsPanel, getVisibleDetailCard } from "./view-card-details.tsx";
 import { WorkboardCardMenus } from "./view-card-menu.tsx";
@@ -136,8 +137,45 @@ function WorkboardColumns(props: {
   );
 }
 
+export function workboardCardFilters(current: WorkboardUiState, props: WorkboardProps) {
+  const unfilteredCards = cardsWithPendingDrops(current);
+  const scopedCards = unfilteredCards
+    .filter((card) => matchesWorkboardArchiveFilter(current, card))
+    .filter((card) => matchesWorkboardCardScope(props, card))
+    .filter((card) => matchesCardQuery(card, current.query));
+  const now = Date.now();
+  const cardsForFilters = (ignore?: "status" | "priority" | "attention") => {
+    const sessions = props.sessions;
+    const { statusFilter, priorityFilter, attentionFilter, donePeriod } = current;
+    return scopedCards.filter((card) => {
+      if (ignore !== "status" && statusFilter.size && !statusFilter.has(card.status)) {
+        return false;
+      }
+      if (ignore !== "priority" && priorityFilter.size && !priorityFilter.has(card.priority)) {
+        return false;
+      }
+      if (
+        ignore !== "attention" &&
+        attentionFilter.size &&
+        ![...attentionFilter].some((key) => workboardCardMatchesHealthKey(card, key, sessions))
+      ) {
+        return false;
+      }
+      return (
+        donePeriod === "all" ||
+        card.status !== "done" ||
+        (card.completedAt ?? card.updatedAt) >= now - WORKBOARD_RECENT_DONE_WINDOW_MS
+      );
+    });
+  };
+  return { unfilteredCards, cardsForFilters };
+}
+
 export function WorkboardView(
-  props: WorkboardProps & { onRefresh: () => void; onFocusTarget?: (element: HTMLElement) => void },
+  props: WorkboardProps & {
+    onRefresh: () => void;
+    onFocusTarget?: (element: HTMLElement) => void;
+  },
 ) {
   let filterTrigger: HTMLButtonElement | undefined;
   let filterClose: HTMLButtonElement | undefined;
@@ -154,36 +192,7 @@ export function WorkboardView(
       !current.nextCursor,
     );
     const activeBoardFilter = current.boardFilter;
-    const unfilteredCards = cardsWithPendingDrops(current);
-    const scopedCards = unfilteredCards
-      .filter((card) => matchesWorkboardArchiveFilter(current, card))
-      .filter((card) => matchesWorkboardCardScope(props, card))
-      .filter((card) => matchesCardQuery(card, current.query));
-    const now = Date.now();
-    const cardsForFilters = (ignore?: "status" | "priority" | "attention") => {
-      const sessions = props.sessions;
-      const { statusFilter, priorityFilter, attentionFilter, donePeriod } = current;
-      return scopedCards.filter((card) => {
-        if (ignore !== "status" && statusFilter.size && !statusFilter.has(card.status)) {
-          return false;
-        }
-        if (ignore !== "priority" && priorityFilter.size && !priorityFilter.has(card.priority)) {
-          return false;
-        }
-        if (
-          ignore !== "attention" &&
-          attentionFilter.size &&
-          ![...attentionFilter].some((key) => workboardCardMatchesHealthKey(card, key, sessions))
-        ) {
-          return false;
-        }
-        return (
-          donePeriod === "all" ||
-          card.status !== "done" ||
-          (card.completedAt ?? card.updatedAt) >= now - WORKBOARD_RECENT_DONE_WINDOW_MS
-        );
-      });
-    };
+    const { unfilteredCards, cardsForFilters } = workboardCardFilters(current, props);
     const filtered = cardsForFilters();
     const selectedCards = current.cards.filter((card) => current.selectedCardIds.has(card.id));
     const byStatus = groupWorkboardCardsByStatus(filtered, current.statuses);
@@ -287,16 +296,11 @@ export function WorkboardView(
         listSelectableAgents(props.agentsList?.agents ?? []).length > 1);
     const activeAgent =
       props.scopeAgentId || (props.showAgentFilter === false ? "all" : current.agentFilter);
-    const agentSummary =
-      activeAgent === "all"
-        ? t("workboard.allAgents")
-        : activeAgent === "default"
-          ? (agentOptions.find((option) => option.id === "default")?.label ??
-            t("workboard.defaultAgent"))
-          : agentDisplayName(
-              props.agentsList?.agents.find((agent) => agent.id === activeAgent),
-              activeAgent,
-            );
+    const agentSummary = props.scopeAgentId
+      ? buildAgentScopeOptions(props.agentsList?.agents ?? []).find(
+          (option) => option.value === activeAgent,
+        )?.label
+      : agentOptions.find((option) => option.id === activeAgent)?.label;
     const clearAgentFilter = props.scopeAgentId
       ? props.onClearAgentScope
       : props.showAgentFilter !== false
@@ -304,12 +308,12 @@ export function WorkboardView(
             state().agentFilter = "all";
           }
         : undefined;
-    if (activeAgent !== "all" && clearAgentFilter) {
+    if ((props.scopeAgentId || activeAgent !== "all") && clearAgentFilter) {
       activeFilters.push({
         id: "agent",
         label: t("workboard.filterChipValue", {
           field: t("workboard.fieldAgent"),
-          value: agentSummary,
+          value: agentSummary ?? activeAgent,
         }),
         clear: clearAgentFilter,
         mobileOnly: true,

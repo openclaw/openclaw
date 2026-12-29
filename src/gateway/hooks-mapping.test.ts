@@ -27,13 +27,13 @@ const baseUrl = new URL("http://127.0.0.1:18789/hooks/gmail");
 type Mapping = NonNullable<
   NonNullable<Parameters<typeof resolveHookMappings>[0]>["mappings"]
 >[number];
-const agentMapping = (overrides: Partial<Mapping> = {}): Mapping => ({
+const agentMapping = (overrides: Partial<Mapping>): Mapping => ({
   match: { path: "gmail" },
   action: "agent",
   messageTemplate: "Subject: {{messages[0].subject}}",
   ...overrides,
 });
-const mappingContext = (hookPath = "gmail", payload: Record<string, unknown> = {}) => ({
+const mappingContext = (hookPath: string, payload: Record<string, unknown> = {}) => ({
   path: hookPath,
   payload,
   headers: {},

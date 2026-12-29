@@ -13,7 +13,7 @@
     "test/vitest/vitest.node-base.ts": "873155c45c2d7fd4e7035725abeaa73cf70a78cba130dc991d78923cfd91a812",
     "test/vitest/vitest.shared.config.ts": "af6319d093970b3d862210a5c0b427e238d282c6258cd4a28d122091b4d1265e",
     "test/vitest/vitest.timeouts.ts": "82465558c77ce00d1e892a4ba06be6df5d4e449eecffb5383d1c45ce8ad7d073",
-    "test/vitest/vitest.unit-fast.config.ts": "e6603c190b5a8dcbfca9945d1782d88a34375a6901f5d55d207e3fecc12c85c3",
+    "test/vitest/vitest.unit-fast.config.ts": "eeb98cf7ae83b1825ad823e397d83116c850bc3bbe78df0e02557692d9399ea4",
     "tsconfig.json": "cc8276888a14d7c92c647f0d4ad8a922bd31fb0864bc50fda3240b4df6ff4c95"
   },
   "tests": {

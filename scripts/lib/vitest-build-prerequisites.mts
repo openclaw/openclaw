@@ -572,7 +572,8 @@ export async function prepareVitestControlUi(
         doctorUiConsumers.some(({ file, configs: consumerConfigs }) =>
           selectsFile(file, consumerConfigs),
         ) ||
-        (!(isE2eBuildSkipped(env) || env.OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY === "1") &&
+        // The prebuilt QA runtime does not include the separately built Control UI.
+        (env.OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY !== "1" &&
           (realGatewayFiles ??= getUiE2eRealGatewayTestFiles()).some((file) =>
             selectsFile(file, [CONTROL_UI_E2E_CONFIG]),
           ))

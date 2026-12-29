@@ -408,7 +408,8 @@ describe.each(anthropicTransports)("guarded Anthropic $name observations", (tran
             receipts += 1;
             request.socket.once("close", () => peerClosed.resolve());
             if (scenario === "421 replay" && receipts === 1) {
-              response.writeHead(421);
+              // Finish the empty response at headers before Undici cancels it to replay.
+              response.writeHead(421, { "content-length": "0" });
               response.end();
               return;
             }

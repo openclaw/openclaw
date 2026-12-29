@@ -8,7 +8,7 @@ import { onAgentEvent } from "../infra/agent-events.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import * as logger from "../logger.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool as createExecToolImpl } from "./bash-tools.exec-run.js";
@@ -134,8 +134,8 @@ beforeEach(() => {
   reviewerRuntime.complete.mockReset();
 });
 
-afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
+afterEach(async () => {
+  await closeStateDatabaseForTest();
   envSnapshot.restore();
   if (tempRoot) {
     fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
@@ -182,6 +182,21 @@ it.each([false, true])("honors ask overrides only for trusted callers (%s)", asy
     expectOutput(result, "gog-ok tasks add tasklist --title test");
     expect(callGatewayTool).not.toHaveBeenCalled();
   }
+});
+
+it.skipIf(process.platform === "win32").each([
+  ["sh -c 'ls'", "failed", "ask-fallback-deny: execution-plan-miss"],
+  ["echo '<<x'", "completed", "<<x"],
+])("applies off/deny without prompting for %s", async (command, status, output) => {
+  saveExecApprovals({
+    version: 1,
+    defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+    agents: { main: { allowlist: [{ pattern: "ls" }, { pattern: "echo" }] } },
+  });
+  const calls = mockApprovalGateway("deny");
+  const result = await run({ host: "gateway", security: "allowlist", ask: "off" }, command);
+  expectOutput(result, output, { status });
+  expect(calls).toEqual([]);
 });
 
 it("ignores model-supplied full security when configured security is deny", async () => {

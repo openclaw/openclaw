@@ -119,6 +119,7 @@ export async function withInterruptedTurn(
     partialText?: string;
     toolProgress?: boolean;
     settledPrefix?: boolean;
+    longPrefix?: boolean;
     oversizedMetadata?: boolean;
     compactedInput?: boolean;
     selectedOwner?: boolean;
@@ -166,7 +167,9 @@ export async function withInterruptedTurn(
       const seed = await SessionManager.openAsync(target, state.workspaceDir);
       await seed.appendMessageAsync({
         role: "user",
-        content: "Earlier settled question",
+        content: options.longPrefix
+          ? "Earlier settled question. ".repeat(8192)
+          : "Earlier settled question",
         timestamp: 1,
         idempotencyKey: `${runId}:earlier`,
       } as never);

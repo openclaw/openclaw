@@ -175,8 +175,6 @@ describe("createDiscordOpusPlaybackStream child stream errors", () => {
     const error = await errorSeen;
     const stderrText = error.message.replace(/^ffmpeg exited with code 1: /, "");
     expect(stderrText).toBe("é".repeat(4095));
-    expect(Buffer.byteLength(stderrText)).toBeLessThanOrEqual(8192);
-    expect(stderrText).not.toContain("\uFFFD");
   });
 });
 

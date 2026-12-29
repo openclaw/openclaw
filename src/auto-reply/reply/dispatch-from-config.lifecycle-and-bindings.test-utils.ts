@@ -53,6 +53,7 @@ import {
   installThreadingTestPlugin,
   messageAuditEvents,
 } from "./dispatch-from-config.test-support.js";
+import { dispatchTestReply } from "./dispatch-from-config.test-utils.js";
 import { withDispatchProcessedOutcomeSink } from "./dispatch-processed-outcome.js";
 import { finalizeInboundContextForSdk } from "./inbound-context.js";
 import {
@@ -140,7 +141,7 @@ describe("dispatchReplyFromConfig", () => {
     });
     const replyResolver = vi.fn(async () => ({ text: "core reply" }) satisfies ReplyPayload);
 
-    const result = await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    const result = await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(result).toEqual({ queuedFinal: true, counts: { tool: 0, block: 0, final: 0 } });
     expect(hookMocks.runner.runInboundClaim).not.toHaveBeenCalled();
@@ -190,7 +191,7 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     const createHookCall = firstMockCall(
       internalHookMocks.createInternalHookEvent,
@@ -232,7 +233,7 @@ describe("dispatchReplyFromConfig", () => {
     (ctx as MsgContext).SessionKey = undefined;
 
     const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(internalHookMocks.createInternalHookEvent).not.toHaveBeenCalled();
     expect(internalHookMocks.triggerInternalHook).not.toHaveBeenCalled();
@@ -251,7 +252,7 @@ describe("dispatchReplyFromConfig", () => {
     (ctx as MsgContext).CommandTargetSessionKey = "agent:main:discord:guild:123";
 
     const replyResolver = async () => ({ text: "reply" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     const createHookCall = firstMockCall(
       internalHookMocks.createInternalHookEvent,
@@ -293,7 +294,7 @@ describe("dispatchReplyFromConfig", () => {
       });
 
       const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-      await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+      await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
       expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
       expect(mocks.routeReply).toHaveBeenCalledTimes(1);
@@ -390,15 +391,15 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("correlates inbound processing with the generated agent run", async () => {
-    await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ Provider: "slack", Surface: "slack" }),
-      cfg: emptyConfig,
-      dispatcher: createDispatcher(),
-      replyResolver: async (_ctx, options) => {
+    await dispatchTestReply(
+      buildTestCtx({ Provider: "slack", Surface: "slack" }),
+      emptyConfig,
+      createDispatcher(),
+      async (_ctx, options) => {
         options?.onAgentRunStart?.("generated-run-audit-1");
         return { text: "hi" } satisfies ReplyPayload;
       },
-    });
+    );
 
     expect(messageAuditEvents()[0]).toEqual(
       expect.objectContaining({ runId: "generated-run-audit-1" }),
@@ -437,12 +438,12 @@ describe("dispatchReplyFromConfig", () => {
   it("skips inbound audit attribution work when no listener is registered", async () => {
     messageAuditMocks.enabled = false;
 
-    await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ Provider: "slack", Surface: "slack" }),
-      cfg: emptyConfig,
-      dispatcher: createDispatcher(),
-      replyResolver: async () => ({ text: "hi" }) satisfies ReplyPayload,
-    });
+    await dispatchTestReply(
+      buildTestCtx({ Provider: "slack", Surface: "slack" }),
+      emptyConfig,
+      createDispatcher(),
+      async () => ({ text: "hi" }) satisfies ReplyPayload,
+    );
 
     expect(messageAuditMocks.emitTrustedMessageAuditEvent).not.toHaveBeenCalled();
   });
@@ -453,12 +454,12 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     await expect(
-      dispatchReplyFromConfig({
-        ctx: buildTestCtx({ Provider: "slack", Surface: "slack" }),
-        cfg: emptyConfig,
-        dispatcher: createDispatcher(),
-        replyResolver: async () => ({ text: "hi" }) satisfies ReplyPayload,
-      }),
+      dispatchTestReply(
+        buildTestCtx({ Provider: "slack", Surface: "slack" }),
+        emptyConfig,
+        createDispatcher(),
+        async () => ({ text: "hi" }) satisfies ReplyPayload,
+      ),
     ).resolves.toMatchObject({ counts: expect.any(Object) });
   });
 
@@ -468,8 +469,8 @@ describe("dispatchReplyFromConfig", () => {
     const privateSenderName = "Private Sender Name 7ca58b";
     const privateSenderUsername = "private-sender-7ca58b";
 
-    await dispatchReplyFromConfig({
-      ctx: buildTestCtx({
+    await dispatchTestReply(
+      buildTestCtx({
         Provider: "slack",
         Surface: "slack",
         AccountId: "acc-private",
@@ -483,10 +484,10 @@ describe("dispatchReplyFromConfig", () => {
         SenderName: privateSenderName,
         SenderUsername: privateSenderUsername,
       }),
-      cfg: emptyConfig,
-      dispatcher: createDispatcher(),
-      replyResolver: async () => ({ text: "hi" }) satisfies ReplyPayload,
-    });
+      emptyConfig,
+      createDispatcher(),
+      async () => ({ text: "hi" }) satisfies ReplyPayload,
+    );
 
     expect(messageAuditMocks.emitTrustedMessageAuditEvent).toHaveBeenCalledTimes(1);
     const event = messageAuditEvents()[0];
@@ -508,16 +509,16 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("records the routing channel id ahead of surface and provider", async () => {
-    await dispatchReplyFromConfig({
-      ctx: buildTestCtx({
+    await dispatchTestReply(
+      buildTestCtx({
         OriginatingChannel: "clickclack",
         AccountId: "acc-plugin",
         MessageSid: "msg-audit-plugin-channel",
       }),
-      cfg: emptyConfig,
-      dispatcher: createDispatcher(),
-      replyResolver: async () => ({ text: "hi" }) satisfies ReplyPayload,
-    });
+      emptyConfig,
+      createDispatcher(),
+      async () => ({ text: "hi" }) satisfies ReplyPayload,
+    );
 
     expect(messageAuditMocks.emitTrustedMessageAuditEvent).toHaveBeenCalledTimes(1);
     expect(messageAuditEvents()[0]).toEqual(
@@ -534,7 +535,7 @@ describe("dispatchReplyFromConfig", () => {
     const ctx = createDiagnosticSlackContext();
 
     const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(diagnosticMocks.logMessageDispatchStarted).toHaveBeenCalledWith({
       channel: "slack",
@@ -573,7 +574,7 @@ describe("dispatchReplyFromConfig", () => {
     const ctx = createDiagnosticSlackContext();
 
     const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(diagnosticMocks.logMessageQueued).toHaveBeenCalledTimes(1);
     expect(diagnosticMocks.logMessageQueued).toHaveBeenCalledWith(
@@ -607,7 +608,7 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(diagnosticMocks.logMessageQueued).toHaveBeenCalledTimes(1);
     const queued = diagnosticMocks.logMessageQueued.mock.calls[0]?.[0] as
@@ -744,7 +745,7 @@ describe("dispatchReplyFromConfig", () => {
     });
     const replyResolver = vi.fn(async () => ({ text: "should not run" }) satisfies ReplyPayload);
 
-    const result = await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    const result = await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(result).toEqual({ queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } });
     expect(sessionBindingMocks.touch).toHaveBeenCalledWith(
@@ -825,12 +826,7 @@ describe("dispatchReplyFromConfig", () => {
     });
     const replyResolver = vi.fn(async () => ({ text: "should not run" }) satisfies ReplyPayload);
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-    });
+    const result = await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
 
     expect(result).toEqual({ queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } });
     expect(resolveInboundConversation).toHaveBeenCalledTimes(1);
@@ -884,7 +880,7 @@ describe("dispatchReplyFromConfig", () => {
     });
     const replyResolver = vi.fn(async () => ({ text: "must not run" }) satisfies ReplyPayload);
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
 
     expect(sessionBindingMocks.resolveByConversation).toHaveBeenCalledWith({
       channel: "slack",
@@ -1099,7 +1095,7 @@ describe("dispatchReplyFromConfig", () => {
       Body: "hold this claim",
     });
     const replyResolver = vi.fn(async () => ({ text: "must not run" }) satisfies ReplyPayload);
-    const dispatch = dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    const dispatch = dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
     await vi.waitFor(() => {
       expect(hookMocks.runner.runInboundClaimForPluginOutcome).toHaveBeenCalledOnce();
     });
@@ -1178,12 +1174,8 @@ describe("dispatchReplyFromConfig", () => {
       Body: "hold this overlapping claim",
     });
     const replyResolver = vi.fn(async () => ({ text: "must not run" }) satisfies ReplyPayload);
-    const dispatch = dispatchReplyFromConfig({
-      ctx,
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: { abortSignal: abort.signal },
+    const dispatch = dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver, {
+      abortSignal: abort.signal,
     });
     await vi.waitFor(() => {
       expect(hookMocks.runner.runInboundClaimForPluginOutcome).toHaveBeenCalledOnce();
@@ -1258,8 +1250,8 @@ describe("dispatchReplyFromConfig", () => {
     const ownerOperation = ownerAdmission.operation;
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => ({ text: "must not run" }) satisfies ReplyPayload);
-    const dispatch = dispatchReplyFromConfig({
-      ctx: buildTestCtx({
+    const dispatch = dispatchTestReply(
+      buildTestCtx({
         Provider: "discord",
         Surface: "discord",
         To: "discord:channel:owner-mutation-race",
@@ -1267,10 +1259,10 @@ describe("dispatchReplyFromConfig", () => {
         SessionKey: sessionKey,
         Body: "borrow the active lane",
       }),
-      cfg: emptyConfig,
+      emptyConfig,
       dispatcher,
       replyResolver,
-    });
+    );
     await vi.waitFor(() => {
       expect(hookMocks.runner.runInboundClaimForPluginOutcome).toHaveBeenCalledOnce();
     });
@@ -1338,8 +1330,8 @@ describe("dispatchReplyFromConfig", () => {
     );
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => ({ text: "must not run" }) satisfies ReplyPayload);
-    const dispatch = dispatchReplyFromConfig({
-      ctx: buildTestCtx({
+    const dispatch = dispatchTestReply(
+      buildTestCtx({
         Provider: "discord",
         Surface: "discord",
         OriginatingChannel: "telegram",
@@ -1349,10 +1341,10 @@ describe("dispatchReplyFromConfig", () => {
         SessionKey: sessionKey,
         Body: "fall back",
       }),
-      cfg: emptyConfig,
+      emptyConfig,
       dispatcher,
       replyResolver,
-    });
+    );
     await vi.waitFor(() => {
       expect(mocks.routeReply).toHaveBeenCalledOnce();
     });
@@ -1465,7 +1457,7 @@ describe("dispatchReplyFromConfig", () => {
     );
     const replyResolver = vi.fn(async () => ({ text: "should not run" }) satisfies ReplyPayload);
 
-    const result = await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    const result = await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(result).toEqual({ queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } });
     expect(order).toEqual(["stage", "claim"]);
@@ -1501,7 +1493,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "agent reply" } satisfies ReplyPayload;
     });
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(replyResolver).toHaveBeenCalledTimes(1);
     expect(stageSandboxMediaMocks.stageSandboxMedia).not.toHaveBeenCalled();
@@ -1532,7 +1524,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "agent reply" } satisfies ReplyPayload;
     });
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     const [event] = firstMockCall(hookMocks.runner.runMessageReceived, "message received hook") as
       | [
@@ -1659,12 +1651,7 @@ describe("dispatchReplyFromConfig", () => {
     });
     const replyResolver = vi.fn(async () => ({ text: "should not run" }) satisfies ReplyPayload);
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-    });
+    const result = await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
 
     expect(result).toEqual({ queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } });
     expect(sessionBindingMocks.resolveByConversation).toHaveBeenCalledWith(
@@ -1771,7 +1758,7 @@ describe("dispatchReplyFromConfig", () => {
       ),
     ).toBe(false);
 
-    const result = await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    const result = await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(result).toEqual({ queuedFinal: true, counts: { tool: 0, block: 0, final: 0 } });
     expect(sessionBindingMocks.touch).toHaveBeenCalledWith(
@@ -1803,7 +1790,7 @@ describe("dispatchReplyFromConfig", () => {
     });
     const replyResolver = vi.fn(async () => ({ text: "should not run" }) satisfies ReplyPayload);
 
-    const result = await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    const result = await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(result).toEqual({ queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } });
     expect(sessionBindingMocks.touch).toHaveBeenCalledWith(

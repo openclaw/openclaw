@@ -19,3 +19,10 @@ export function readCallToolPolicyCeilingSessionKey(
     readSessionKey(call.metadata?.requesterSessionKey)
   );
 }
+
+/** Call metadata can restrict a turn, never grant owner authority. */
+export function readCallOwnerCeiling(
+  call: Pick<CallRecord, "direction" | "metadata">,
+): false | undefined {
+  return call.direction === "inbound" || call.metadata?.senderIsOwner === false ? false : undefined;
+}

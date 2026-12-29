@@ -281,10 +281,11 @@ export const actions: Route[] = commandData.map(([action, summary, flagText]) =>
   if (action === "adapter workspace create") {
     flags.push("runtime", "ttl-seconds", "idle-timeout-seconds");
   }
-  const keys = flags.filter((f) => !["json", "all"].includes(f)).map((f) => renamed[f] || f);
-  if (runRefs.has(action)) {
-    keys.splice(keys.indexOf("id"), 1, "runId");
-  }
+  const runRef = runRefs.has(action);
+  const idField = runRef ? "runId" : "id";
+  const keys = flags
+    .filter((f) => !["json", "all"].includes(f))
+    .map((f) => (f === "id" ? idField : renamed[f] || f));
   if (action === "extend") {
     keys.push("id");
   }
@@ -311,9 +312,9 @@ export const actions: Route[] = commandData.map(([action, summary, flagText]) =>
   }
   const required = keys.filter(
     (k) =>
-      (k === "id" && (workspace || requiredIds.has(action) || action.startsWith("desktop "))) ||
+      (k === idField &&
+        (runRef || workspace || requiredIds.has(action) || action.startsWith("desktop "))) ||
       k === "adapter" ||
-      k === "runId" ||
       k === "job" ||
       (k === "provider" && positionProvider.has(action)) ||
       (k === "command" &&
@@ -406,7 +407,13 @@ export const consoleTools = [
     ["recent", "get", "cancel"],
     ["operationId", "offset", "limit", "preview"],
   ),
-  tool("overview", "Overview", "Show a native read-only lease overview in chat.", ["overview"], []),
+  tool(
+    "overview",
+    "Overview",
+    "Show a native read-only lease overview in chat. Optionally filter by provider.",
+    ["overview"],
+    ["provider"],
+  ),
 ];
 export function docsFor(action: string) {
   const head = describeAction(action).action.split(" ")[0] ?? "";

@@ -6,17 +6,21 @@ import type {
   SessionPlacementAdmissionProvider,
   SessionPlacementSandboxParams,
 } from "../../agents/session-placement-admission.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
   composeSessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js";
 import { markDiagnosticRunProgress } from "../../logging/diagnostic-run-activity.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { WORKER_ADMISSION_DEADLINE_MS } from "../../worker/worker-connection-contract.js";
 import { StaleWorkerBuildError } from "./admission.js";
+import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
+import { requiredSandboxDevicePlacementError } from "./placement-destination.js";
 import { assertMigratedPlacement } from "./placement-migration-guard.js";
 import { isCurrentPlacementTurnClaim } from "./placement-record.js";
 import type { WorkerSessionPlacementRecord, WorkerSessionTurnClaim } from "./placement-store.js";
@@ -143,13 +147,51 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
             readRunOperatorAuthority(inputTurn)?.participationCeiling,
           );
           let identity = resolvePlacementIdentity(claim, current);
-          const reportProvisioning = () =>
+          const reader = getReplyOperationSessionReader(inputTurn.replyOperation);
+          const placementEntry = await readSessionEntryReadOnlyInWorker(
+            {
+              ...identity,
+              storePath: reader?.database.path ?? resolveSessionStorePathForScope(identity),
+            },
+            assertCurrent,
+            reader,
+          );
+          if (placementEntry?.sessionId !== identity.sessionId) {
+            throw new Error("Worker turn session source is unavailable; retry.");
+          }
+          const reportProvisioning = (waitingForDevice = false) =>
             emitAgentRunStatusEvent({
               runId: claim.runId,
               phase: "provisioning_environment",
+              ...(waitingForDevice ? { reason: "device" as const } : {}),
               sessionKey: identity.sessionKey,
               agentId: identity.agentId,
             });
+          const waitForSetup = async <T>(setup: () => Promise<T>): Promise<T> => {
+            const watchdog = inputTurn.replyOperation?.watchdog;
+            let deviceWait: ReturnType<NonNullable<typeof watchdog>["beginWait"]> | undefined;
+            const stopObserving = options.observeDeviceWait?.(identity.sessionId, (waiting) => {
+              deviceWait?.close();
+              deviceWait = undefined;
+              if (inputTurn.abortSignal?.aborted === true) {
+                return;
+              }
+              if (waiting) {
+                deviceWait = watchdog?.beginWait({
+                  kind: "runtime_owned",
+                  releaseStartsSemanticWindow: true,
+                  isCurrent: () => inputTurn.abortSignal?.aborted !== true,
+                });
+              }
+              reportProvisioning(waiting);
+            });
+            try {
+              return await setup();
+            } finally {
+              stopObserving?.();
+              deviceWait?.close();
+            }
+          };
           let initialSetup: Awaited<ReturnType<typeof waitForInitialWorkerPlacement>> | undefined;
           await using _ = { [Symbol.asyncDispose]: async () => initialSetup?.release() };
           const initialSetupSource = createDynamicSessionSourceAssertion(
@@ -198,17 +240,34 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               }
               reportProvisioning();
               preparedResultPending = undefined;
-              const ready = await waitForInitialWorkerPlacement({
-                placements: options.placements,
-                placement: routablePlacement,
-                turn,
-                wait: options.waitForInitialPlacement,
-                assertRunCurrent,
-              });
+              const waitForInitialPlacement = options.waitForInitialPlacement;
+              const setupPlacement = routablePlacement;
+              const ready = await waitForSetup(() =>
+                waitForInitialWorkerPlacement({
+                  placements: options.placements,
+                  placement: setupPlacement,
+                  turn,
+                  wait: waitForInitialPlacement,
+                  assertRunCurrent,
+                }),
+              );
               routablePlacement = ready.placement;
               const previousSetup = initialSetup;
               initialSetup = ready;
               await previousSetup?.release();
+            }
+            const sandboxError = requiredSandboxDevicePlacementError(
+              placementEntry.sandbox,
+              Boolean(
+                placementEntry.sandbox === "required" &&
+                routablePlacement.environmentId &&
+                options.environments.get(routablePlacement.environmentId)?.providerId ===
+                  DEVICE_WORKER_PROVIDER_ID,
+              ),
+              inputTurn.config?.cloudWorkers?.requiredProfile,
+            );
+            if (sandboxError) {
+              throw new Error(sandboxError);
             }
             if (
               routablePlacement.state === "reclaimed" ||
@@ -217,10 +276,13 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               assertMigratedPlacement(routablePlacement);
               reportProvisioning();
               preparedResultPending = undefined;
-              routablePlacement = await options.redispatchPlacement(routablePlacement, {
-                assertCurrent: assertAdmissionCurrent,
-                signal: inputTurn.abortSignal,
-              });
+              const stoppedPlacement = routablePlacement;
+              routablePlacement = await waitForSetup(() =>
+                options.redispatchPlacement(stoppedPlacement, {
+                  assertCurrent: assertAdmissionCurrent,
+                  signal: inputTurn.abortSignal,
+                }),
+              );
               assertAdmissionCurrent();
               identity = resolvePlacementIdentity(
                 { ...claim, agentId: identity.agentId, sessionKey: identity.sessionKey },
@@ -234,6 +296,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
             if (resultPending) {
               await waitForPendingWorkerResult({
                 placements: options.placements,
+                environments: options.environments,
                 sessionId: identity.sessionId,
                 ...(turn.abortSignal ? { signal: turn.abortSignal } : {}),
               });
@@ -314,6 +377,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 }
                 await waitForPendingWorkerResult({
                   placements: options.placements,
+                  environments: options.environments,
                   sessionId: identity.sessionId,
                   ...(turn.abortSignal ? { signal: turn.abortSignal } : {}),
                 });
@@ -439,6 +503,12 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 error instanceof WorkerRuntimeRefreshPendingError ||
                 disconnectedBeforeHandoff
               ) {
+                const matchesRecoveryPlacement = (
+                  candidate: WorkerSessionPlacementRecord | undefined,
+                ) =>
+                  candidate?.sessionKey === identity.sessionKey &&
+                  candidate.agentId === identity.agentId &&
+                  candidate.executionMode === placement.executionMode;
                 const pendingResults = await options.placements.listPendingWorkspaceResultsAsync(
                   placement.sessionId,
                 );
@@ -496,9 +566,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                             if (
                               !matchesWorkerPlacementTarget(waitingPlacement, placement) ||
                               waitingPlacement?.turnClaim ||
-                              waitingPlacement?.sessionKey !== identity.sessionKey ||
-                              waitingPlacement?.agentId !== identity.agentId ||
-                              waitingPlacement?.executionMode !== placement.executionMode ||
+                              !matchesRecoveryPlacement(waitingPlacement) ||
                               admissionFacts.pendingResult
                             ) {
                               throw new Error(
@@ -540,9 +608,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                   canRecoverAdmission &&
                   !admissionRecovery.recovered &&
                   (refreshedInPlace || reclaimedSameOwner) &&
-                  reconciled.executionMode === placement.executionMode &&
-                  reconciled.agentId === identity.agentId &&
-                  reconciled.sessionKey === identity.sessionKey
+                  matchesRecoveryPlacement(reconciled)
                 ) {
                   assertAdmissionCurrent();
                   admissionRecovery.recovered = true;

@@ -1,4 +1,5 @@
 import type { GatewayClientId } from "../../packages/gateway-protocol/src/client-info.js";
+import type { ErrorCode } from "../../packages/gateway-protocol/src/gateway-error-codes.js";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/schema/sessions-list.js";
 
 export type SessionEventRowsResetCause =
@@ -9,6 +10,16 @@ export type SessionEventRowsResetCause =
   | "projection";
 
 export type SessionsListBaseMissReason = "unknown-base" | "all-rows-changed";
+export type ChatHistoryResetReason =
+  | "transcript-edit"
+  | "invalid-cursor"
+  | "missing-transcript"
+  | "unsupported"
+  | "too-large"
+  | "history-marker"
+  | "display-refresh"
+  | "pending-error"
+  | "unknown";
 
 type SessionsListAttribution = {
   clientKind: GatewayClientId;
@@ -46,6 +57,7 @@ type DiagnosticGatewayRpcFields = {
       phase: "response";
       outcome: "ok" | "error" | "unavailable" | "suppressed";
       durationMs: number;
+      errorCode?: ErrorCode | "other";
       firstResponse?: boolean;
       responseBytes?: number;
       sessionsList?: SessionsListAttribution & {
@@ -58,6 +70,7 @@ type DiagnosticGatewayRpcFields = {
         shape: "cursor" | "older" | "pending" | "receipt" | "anchor" | "tail";
         limitBucket: "<=20" | "<=80" | "<=200" | ">200";
         outcome: "delta" | "reset" | "page";
+        resetReason?: ChatHistoryResetReason;
       };
     }
   | {
@@ -66,6 +79,8 @@ type DiagnosticGatewayRpcFields = {
       durationMs: number;
       admissionMs: number;
       heapDeltaBytes?: number;
+      /** chat.history only: what was sent before the handler returned. */
+      reply?: { type: "delta" | "reset" | "page" | "error"; bytes?: number };
     }
   | {
       phase: "dispatch";

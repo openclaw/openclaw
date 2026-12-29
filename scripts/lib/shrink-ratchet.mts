@@ -432,7 +432,7 @@ export function runPerFileCountRatchet(
       : null;
     const current = options.collectCurrent({ staged: args.staged });
 
-    if (args.prune && !args.staged && baseBaseline === null) {
+    if (args.prune && baseBaseline === null && !fs.existsSync(path.join(root, baselinePath))) {
       writeBaseline(current);
       console.log(
         `Initialized ${baselinePath}: ${current.size} files, ${totalCount(current)} ${messages.countNoun}.`,
@@ -463,53 +463,55 @@ export function runPerFileCountRatchet(
         }
       }
     }
-    const advisory = reportsMainRatchets(args);
+    const saved = compareRatchetCounts(current, baseline);
+    if (reportsMainRatchets(args)) {
+      const expanded = allowedBaseline ? collectRatchetDeltas(baseline, allowedBaseline, true) : [];
+      reportRatchetWarnings(baselinePath, [
+        { entries: formatDeltas(saved.increased, ">"), title: messages.increaseTitle },
+        { entries: formatDeltas(expanded, ">"), title: messages.expansionTitle },
+        { entries: formatDeltas(saved.decreased, "<"), title: "Unused baseline allowances" },
+      ]);
+    }
+
     const currentAllowance =
-      !advisory && baseRef && baseBaseline
+      baseRef && baseBaseline
         ? allowanceWithExistingBaseCounts(baseRef, current, baseline, options.countAtRef)
         : baseline;
     const expansionAllowance =
-      !advisory && baseRef && allowedBaseline
+      baseRef && allowedBaseline
         ? allowanceWithExistingBaseCounts(baseRef, baseline, allowedBaseline, options.countAtRef)
         : allowedBaseline;
-    const { increased: increases, decreased: unused } = compareRatchetCounts(
-      current,
-      currentAllowance,
-    );
+    const increases = collectRatchetDeltas(current, currentAllowance, true);
     const expanded = expansionAllowance
-      ? compareRatchetCounts(baseline, expansionAllowance).increased
+      ? collectRatchetDeltas(baseline, expansionAllowance, true)
       : [];
-
     const findings = [
       { entries: formatDeltas(increases, ">"), title: messages.increaseTitle },
       { entries: formatDeltas(expanded, ">"), title: messages.expansionTitle },
     ];
-    if (advisory) {
-      reportRatchetWarnings(baselinePath, [
-        ...findings,
-        { title: "Unused baseline allowances", entries: formatDeltas(unused, "<") },
-      ]);
-      return 0;
-    }
     if (reportRatchetFailures(findings, messages.guidance)) {
       return 1;
     }
 
     if (args.prune) {
-      const oldFiles = baseline.size;
-      const oldCount = totalCount(baseline);
-      writeBaseline(current);
+      const pruned = new Map<string, number>();
+      for (const [file, limit] of baseline) {
+        const count = Math.min(limit, current.get(file) ?? 0);
+        if (count > 0) {
+          pruned.set(file, count);
+        }
+      }
+      writeBaseline(pruned);
       console.log(
-        `Pruned ${baselinePath}: ${oldFiles} -> ${current.size} files; ${oldCount} -> ${totalCount(current)} ${messages.countNoun}.`,
+        `Pruned ${baselinePath}: ${baseline.size} -> ${pruned.size} files; ${totalCount(baseline)} -> ${totalCount(pruned)} ${messages.countNoun}.`,
       );
       return 0;
     }
 
-    const stale = compareRatchetCounts(current, baseline).decreased;
     if (
       reportRatchetFailures([
         {
-          entries: formatDeltas(stale, "<"),
+          entries: formatDeltas(saved.decreased, "<"),
           title: `Shrink ${baselinePath} entries (or run with --prune):`,
         },
       ])

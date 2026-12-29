@@ -357,5 +357,6 @@ it("keeps a later run's source cards when an earlier run's reply stays visible",
     },
   ]);
   expect(container.textContent).toContain("Child A finished.");
+  await vi.dynamicImportSettled();
   await waitForSolid(() => expect(container.querySelector(".chat-source-card")).not.toBeNull());
 });

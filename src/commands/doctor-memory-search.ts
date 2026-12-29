@@ -17,7 +17,7 @@ import {
   resolveEnvApiKey,
   resolveUsableCustomProviderApiKey,
 } from "../agents/model-auth.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveCommandSecretRefsViaGateway } from "../cli/command-secret-gateway.js";
 import { getMemoryEmbeddingCommandSecretTargetIds } from "../cli/command-secret-targets.js";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
@@ -39,6 +39,7 @@ import {
   getActiveMemoryProviderCore,
   resolveActiveMemoryBackendConfig,
 } from "../plugins/memory-runtime.js";
+import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import { loadPluginRegistrySnapshot } from "../plugins/plugin-registry-snapshot.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../plugins/plugin-registry.js";
 import {
@@ -231,7 +232,7 @@ export async function noteMemorySearchHealth(
     Object.values(cfg.agents?.entries ?? {}).some((agent) => agent.workspaceFileMode)
   ) {
     note(
-      "Dreaming was retired. Bundled memory no longer uses workspaceFileMode. New session imports are private (0600). Existing settings and file permissions are unchanged.",
+      "Bundled memory no longer uses workspaceFileMode. New session imports are private (0600). Existing files keep their permissions.",
       "Memory file permissions",
     );
   }
@@ -500,7 +501,7 @@ async function inspectMemorySearchHealthForAgent(
     const setupFix = setup?.fixHint?.trim();
     const updateFix =
       !ownerPolicyBlock && !inspectSetup
-        ? `Fix: Update the installed plugin: ${formatCliCommand(`openclaw plugins update ${installedOwner.id}`)}`
+        ? `Fix: Update the installed plugin. ${formatOfflinePluginUpdateHint([installedOwner.id], { env })}`
         : null;
     const policyBlock = ownerPolicyBlock
       ? resolveLocalProviderPolicyBlockGuidance(ownerPolicyBlock, installedOwner.id)
@@ -628,10 +629,10 @@ async function inspectMemorySearchHealthForAgent(
       "",
       "Fix (pick one):",
       `- Set ${envVar} in your environment`,
-      `- Configure credentials: ${formatCliCommand("openclaw configure --section model")}`,
-      `- For keyword-only recall without a key, set memory.search.provider to "none" for this agent (including any agent override), then run ${formatCliCommand(`openclaw memory index --force --agent ${agentId}`)}`,
+      `- Configure credentials: ${formatRecoveryCommand("openclaw configure --section model", opts.env)}`,
+      `- For keyword-only recall without a key, set memory.search.provider to "none" for this agent (including any agent override), then run ${formatRecoveryCommand(`openclaw memory index --force --agent ${agentId}`, opts.env)}`,
       "",
-      `Then rerun: ${formatCliCommand("openclaw doctor")}`,
+      `Then rerun: ${formatRecoveryCommand("openclaw doctor", opts.env)}`,
     ].join("\n"),
   );
 }

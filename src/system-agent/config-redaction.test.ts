@@ -199,6 +199,7 @@ describe("configuration approval evidence", () => {
     });
     expect(configSet("secrets.providers.local", { source: "exec", ...service })).toEqual({
       unavailable: true,
+      retry: "provider",
     });
   });
 
@@ -1392,8 +1393,16 @@ describe("configuration approval evidence", () => {
     { source: "exec" as const, provider: "vault", id: "123:synthetic-credential" },
     { source: "file" as const, provider: "mounted", id: "/synthetic/credential" },
   ])("requires privileged inspection of $source identity", (ref) => {
-    expect(configSet("models.providers.openai.apiKey", ref)).toEqual({ unavailable: true });
-    expect(configSet("models.providers.openai", { apiKey: ref })).toEqual({ unavailable: true });
+    const expected = { unavailable: true, retry: "provider" };
+    expect(configSet("models.providers.openai.apiKey", ref)).toEqual(expected);
+    expect(configSet("models.providers.openai", { apiKey: ref })).toEqual(expected);
+    expect(
+      describeSystemAgentConfigApproval({
+        kind: "config-set-ref",
+        path: "models.providers.openai.headers",
+        ...ref,
+      }),
+    ).toEqual({ unavailable: true });
     const invalid = { description: 'set config messages.responsePrefix to "<redacted>"' };
     expect(configSet("messages.responsePrefix", ref)).toEqual(invalid);
     expect(isSystemAgentSensitiveConfigValueImpl("messages.responsePrefix", ref)).toBe(true);
@@ -1410,7 +1419,7 @@ describe("configuration approval evidence", () => {
         path: "models.providers.openai.apiKey",
         ...ref,
       }),
-    ).toEqual({ unavailable: true });
+    ).toEqual(expected);
   });
 
   it("describes new store entries without inventing their final identity", () => {
@@ -1586,6 +1595,7 @@ describe("redactSystemAgentConfig", () => {
           channelConfigs: {
             proofchat: {
               ...(id === "plus" ? { preferOver: ["core"] } : {}),
+              label: id,
               schema: {
                 type: "object",
                 properties: { core: { type: "string" }, plus: { type: "string" } },
@@ -1608,11 +1618,20 @@ describe("redactSystemAgentConfig", () => {
         () => {
           const configs =
             first === "plus" ? ([preferred, fallback] as const) : ([fallback, preferred] as const);
-          for (const config of [...configs, configs[0]]) {
+          const schemas = new Map<string, ReturnType<typeof resolveSystemAgentConfigSchema>>();
+          for (const source of [...configs, ...configs]) {
+            const config = structuredClone(source);
             setRuntimeConfigSnapshot(config, config);
             expect(redactSystemAgentConfigImpl(config, { config })).toMatchObject({
               channels: { proofchat: { plus: "<redacted>", core: "<redacted>" } },
             });
+            const selected = source === preferred ? "plus" : "core";
+            const schema = resolveSystemAgentConfigSchema();
+            expect(schema.uiHints["channels.proofchat"]?.label).toBe(selected);
+            if (schemas.has(selected)) {
+              expect(schema === schemas.get(selected)).toBe(true);
+            }
+            schemas.set(selected, schema);
             for (const owner of ["core", "plus"]) {
               expect(
                 isSystemAgentSensitiveConfigValueImpl(`channels.proofchat.${owner}`, "synthetic"),

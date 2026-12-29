@@ -5,6 +5,7 @@ import { WorkerProviderError } from "../../plugins/capability-provider.types.js"
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createWorkerNodeEnrollmentManager } from "./node-enrollment.js";
+import { create } from "./provider-lifecycle.test-support.js";
 import * as support from "./service.test-support.js";
 import { createWorkerBootstrapArtifactTransferService } from "./worker-bootstrap-artifact-transfer-service.js";
 
@@ -16,12 +17,7 @@ function createRequest(
   controller?: AbortController,
   executionMode?: "worker-turn",
 ) {
-  return service.createWithRequest({
-    profileId: "development",
-    idempotencyKey,
-    signal: controller?.signal,
-    executionMode,
-  });
+  return create(service, idempotencyKey, { signal: controller?.signal, executionMode });
 }
 
 function trackSettlement<T>(operation: Promise<T>) {
@@ -602,14 +598,10 @@ describe("worker provisioning cancellation ownership", () => {
       }),
       { prepareNodeEnrollment: async () => enrollment, closeNodeEnrollment },
     );
-    const creation = service
-      .createWithRequest({
-        profileId: "development",
-        idempotencyKey: "enrollment-cancel",
-        executionMode: "worker-turn",
-        signal: controller.signal,
-      })
-      .catch((error: unknown) => error);
+    const creation = create(service, "enrollment-cancel", {
+      executionMode: "worker-turn",
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
     await waiting.promise;
     controller.abort(new Error("Stop enrollment"));
     await creation;

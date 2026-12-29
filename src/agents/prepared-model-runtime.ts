@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { materializeErrorStack, throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
+import { runOutsidePluginCache } from "../plugins/plugin-cache.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
 import { registerRuntimeAuthProfileStoreMutationListener } from "./auth-profiles/runtime-snapshots.js";
@@ -18,7 +19,9 @@ import {
   configuredOwnersAreRequestVisible,
   bindPreparedRuntimeAuthMaterializationPublisher,
 } from "./prepared-model-runtime-materializations.js";
+import { createPreparedModelRuntimeOAuthRenewal } from "./prepared-model-runtime-oauth-renewal.js";
 import * as configuredRefresh from "./prepared-model-runtime.configured-refresh.js";
+import { PreparedModelRuntimePluginGenerationRetiredError } from "./prepared-model-runtime.errors.js";
 import {
   capturePreparedModelRuntimeLifetime,
   closePreparedModelRuntimeSnapshots,
@@ -582,10 +585,9 @@ export function refreshPreparedModelRuntimeSnapshots(
       retainedGatewayRunOwners.clear(owners);
       // The queue retains isPublicationCurrent. Keep the batch local to this task so a
       // surviving owner cannot pin its retired siblings after publication.
-      const configuredOwners = await configuredRefresh.refreshPreparedModelRuntimeSnapshotsNow(
-        currentConfig,
-        { ...options, agentIds: publicationAgentIds },
-        {
+      let refreshOptions = { ...options, agentIds: publicationAgentIds };
+      const prepare = () =>
+        configuredRefresh.refreshPreparedModelRuntimeSnapshotsNow(currentConfig, refreshOptions, {
           owners,
           agentBuildCompletions,
           gatewayLifecycleActive: isPreparedModelRuntimeGatewayLifecycleActive(),
@@ -594,15 +596,31 @@ export function refreshPreparedModelRuntimeSnapshots(
           progress: startup?.progress,
           acquisitionSignal,
           onPluginGenerationRetired: modelRuntimeRecovery.recoverPlugin,
-        },
-      );
+        });
+      const configuredOwners = await prepare().catch((error: unknown) => {
+        if (
+          !options.retryRetiredPluginGeneration ||
+          !(error instanceof PreparedModelRuntimePluginGenerationRetiredError) ||
+          !isPublicationCurrent() ||
+          acquisitionSignal.aborted
+        ) {
+          throw error;
+        }
+        refreshOptions = {
+          ...refreshOptions,
+          preservePluginGenerations: false,
+          pluginMetadataSnapshot: undefined,
+        };
+        // Leave the retired operation scope; the process owns the current cache.
+        return runOutsidePluginCache(prepare);
+      });
       if (!isPublicationCurrent()) {
         return;
       }
       const drain = () =>
         drainPendingAuthMutations(
           () => commitReplacement(configuredOwners),
-          options.pluginMetadataSnapshot,
+          refreshOptions.pluginMetadataSnapshot,
         );
       if (replacement?.degraded) {
         await publicationQueue.enqueue(drain);
@@ -658,6 +676,21 @@ async function drainPendingAuthMutations(
       log.warn(`auth-triggered model runtime refresh failed: ${String(refreshError)}`);
     },
   });
+}
+
+const renewOwnersForOAuth = createPreparedModelRuntimeOAuthRenewal({
+  owners,
+  track: publicationQueue.track,
+  replace: remoteCatalogPublication.replaceOwnersAfterOAuthRenewal,
+  invalidate: invalidateForAuthMutation,
+});
+
+function handleAuthMutation(event: PreparedModelRuntimeAuthMutation): void {
+  if (event.oauthRenewal === "settled") {
+    renewOwnersForOAuth(event);
+  } else if (!event.oauthRenewal) {
+    invalidateForAuthMutation(event);
+  }
 }
 
 function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): void {
@@ -719,7 +752,7 @@ function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): voi
   });
 }
 
-registerRuntimeAuthProfileStoreMutationListener(invalidateForAuthMutation);
+registerRuntimeAuthProfileStoreMutationListener(handleAuthMutation);
 bindPreparedRuntimeAuthMaterializationPublisher(owners, notifyPreparedModelRuntimePublication);
 
 async function resetPreparedModelRuntimeSnapshotsForTest(): Promise<void> {

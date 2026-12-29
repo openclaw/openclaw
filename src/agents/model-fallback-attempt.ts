@@ -22,7 +22,10 @@ import {
 } from "./failover-error.js";
 import type { MODEL_MEMORY_FAILURE_NOTICE } from "./failover/assistant-request-failure-copy.js";
 import { isLikelyContextOverflowError } from "./failover/classify.js";
-import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "./failover/error.js";
+import {
+  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+} from "./failover/error.js";
 import {
   AgentHarnessToolPolicyError,
   MissingAgentHarnessError,
@@ -85,6 +88,7 @@ export type ModelFallbackProbeOptions = {
 };
 
 export type ModelFallbackRunOptions = ModelFallbackProbeOptions & {
+  previousAttempts?: readonly FallbackAttempt[];
   isFinalFallbackAttempt?: boolean;
   configuredFallbackProfileId?: string;
   modelRoutingProvenance: ModelFallbackAttemptProvenance;
@@ -427,12 +431,14 @@ export function resolveHarnessPreflightFallbackIndex(params: {
   return undefined;
 }
 
-export async function resolveModelFallbackCandidateHarnessAuthPrecheck(
-  params: ModelFallbackRuntimeContext & ModelCandidate & { skipAuthProfileRuntime?: boolean },
-): Promise<{ skipsProviderAuthCooldown: boolean; agentHarnessRuntimeOverride?: string }> {
+type CandidateAuthContext = ModelFallbackRuntimeContext &
+  ModelCandidate & { skipAuthProfileRuntime?: boolean };
+
+export function planFallbackCandidateHarnessAuth(params: CandidateAuthContext) {
   const { agentHarnessRuntimeOverride, explicitAgentRuntime, runtime, runtimeSource } =
     resolveModelFallbackCandidateAgentRuntime(params);
-  const result = (skipsProviderAuthCooldown: boolean) => ({
+  const result = (skipsProviderAuthCooldown: boolean, requiredRuntime?: string) => ({
+    requiredRuntime,
     skipsProviderAuthCooldown,
     agentHarnessRuntimeOverride,
   });
@@ -452,17 +458,28 @@ export async function resolveModelFallbackCandidateHarnessAuthPrecheck(
   ) {
     return result(false);
   }
+  return result(true, runtime);
+}
+
+export async function resolveModelFallbackCandidateHarnessAuthPrecheck(
+  params: CandidateAuthContext,
+): Promise<{ skipsProviderAuthCooldown: boolean; agentHarnessRuntimeOverride?: string }> {
+  const { requiredRuntime: runtime, ...result } = planFallbackCandidateHarnessAuth(params);
+  if (!runtime) {
+    return result;
+  }
+  const { agentHarnessRuntimeOverride } = result;
   await params.prepareAgentHarnessRuntime?.({
     provider: params.provider,
     model: params.model,
     agentHarnessRuntimeOverride,
   });
   if (getRegisteredAgentHarness(runtime)) {
-    return result(true);
+    return result;
   }
   const cliRuntime = normalizeOptionalString(runtime);
   if (cliRuntime && (isCliRuntimeAlias(cliRuntime) || isCliProvider(cliRuntime, params.cfg))) {
-    return result(true);
+    return result;
   }
   throw new MissingAgentHarnessError(runtime);
 }
@@ -525,6 +542,11 @@ function buildFailedCandidateAttempt(
     reason: described.reason ?? "unknown",
     timeout: described.timeout,
     cliTimeout: described.cliTimeout,
+    ...(described.reason === "rate_limit" &&
+      described.provider &&
+      described.provider !== candidate.provider && {
+        rateLimitProvider: described.provider,
+      }),
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
     ...(authProfileReason ? { authProfileReason } : {}),
     rateLimitResetAt: described.rateLimitResetAt,
@@ -635,6 +657,7 @@ export function throwFallbackFailureSummary(params: {
   soonestCooldownExpiry?: number | null;
   rateLimitAccounts?: FailoverError["rateLimitAccounts"];
   attribution?: FailoverAttribution;
+  onCliSlotSuspension?: (suspension: SessionSuspensionParams) => void;
   cfg?: OpenClawConfig;
   agentId?: string;
   agentDir?: string;
@@ -646,7 +669,7 @@ export function throwFallbackFailureSummary(params: {
       : toErrorObject(error, "Non-Error thrown");
   }
   if (params.attribution?.sessionId) {
-    void suspendSession({
+    const suspension: SessionSuspensionParams = {
       cfg: params.cfg,
       agentId: params.agentId,
       agentDir: params.agentDir,
@@ -654,7 +677,19 @@ export function throwFallbackFailureSummary(params: {
       reason: "circuit_open",
       failedProvider: params.attempts.at(-1)?.provider ?? "unknown",
       failedModel: params.attempts.at(-1)?.model ?? "unknown",
-    });
+    };
+    if (
+      params.onCliSlotSuspension &&
+      params.attempts.some(({ code }) => code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE) &&
+      params.attempts.every(
+        ({ code }) =>
+          code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE || code === MODEL_FALLBACK_SKIPPED_CODE,
+      )
+    ) {
+      params.onCliSlotSuspension(suspension);
+    } else {
+      void suspendSession(suspension);
+    }
   }
   const summary =
     params.attempts.length > 0 ? params.attempts.map(params.formatAttempt).join(" | ") : "unknown";

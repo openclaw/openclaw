@@ -22,7 +22,10 @@ const suite = createControlUiE2eSuite({
     fixture = await startProviderBrowserLoginFixture({
       firstRun: true,
       agents: {
-        defaults: { modelPolicy: { allow: [`${loginProvider}/*`] } },
+        defaults: {
+          model: `${loginProvider}/ready`,
+          modelPolicy: { allow: [`${loginProvider}/*`] },
+        },
         entries: {
           main: { identity: { name: "Atlas" } },
           research: { identity: { name: "Research" } },

@@ -25,7 +25,7 @@ import {
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { isIncognitoSessionKey, normalizeAgentId } from "../routing/session-key.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import { resolveAgentCreationClaimAgentId } from "./agent-creation-claim.js";
@@ -68,6 +68,7 @@ export function createAgentDatabaseAdmissionErrorShape(
 }
 
 const log = createSubsystemLogger("state/agent-database");
+const reportedKept = new Set<string>();
 const refusalCauses = new WeakMap<AgentDatabaseAdmissionRefusal, unknown>();
 const corruptRefusalStates = new WeakMap<AgentDatabaseAdmissionRefusal, string>();
 const corruptByAgent = new Map<string, Set<AgentDatabaseAdmissionError>>();
@@ -770,6 +771,24 @@ export function listAgentDatabaseAdmissionRefusals(
   return [...agentIds].flatMap((agentId) => currentAdmissionRefusal(key, agentId) ?? []);
 }
 
+export function findRefusalHidingSessions(cfg: OpenClawConfig) {
+  const configured = new Set(listAgentIds(cfg));
+  return listAgentDatabaseAdmissionRefusals().find(({ agentId, code }) =>
+    code === "agent-database-held" ? configured.has(agentId) : code !== "agent-deletion",
+  );
+}
+
+export function keepForHiddenSession(cfg: OpenClawConfig, kept: string, sessionKey: string) {
+  const refused = isIncognitoSessionKey(sessionKey) ? undefined : findRefusalHidingSessions(cfg);
+  if (refused && !reportedKept.has(`${kept}:${refused.agentId}`)) {
+    reportedKept.add(`${kept}:${refused.agentId}`);
+    log.warn(
+      `Kept ${kept} whose chats were not found: the database of agent ${refused.agentId} is unavailable (${refused.reason}). Run openclaw doctor.`,
+    );
+  }
+  return refused !== undefined;
+}
+
 export class AgentDatabaseAdmissionError extends Error {
   constructor(readonly refusal: AgentDatabaseAdmissionRefusal) {
     super(
@@ -825,16 +844,14 @@ export async function evaluateAgentDatabaseAdmissions(
   options: AdmissionOptions = {},
 ): Promise<AgentDatabaseAdmissionRefusal[]> {
   const { preflightOpenClawDatabaseSchemas } = await import("./openclaw-database-preflight.js");
-  const { resolveConfiguredAgentDatabaseCandidatePaths } =
+  const { resolveConfiguredAgentDatabaseCandidates } =
     await import("../config/sessions/targets.js");
   const env = options.env ?? process.env;
   const result = await preflightOpenClawDatabaseSchemas(
     {
       env,
       configuredAgentDatabaseTargets: [],
-      configuredAgentDatabaseCandidatePaths: resolveConfiguredAgentDatabaseCandidatePaths(config, {
-        env,
-      }),
+      ...resolveConfiguredAgentDatabaseCandidates(config, { env }),
       agentAdmissionConfig: config,
       skipCorruptAgentStores: true,
     },

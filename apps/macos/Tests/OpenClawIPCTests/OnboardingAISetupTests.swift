@@ -3883,6 +3883,8 @@ struct OnboardingAISetupTests {
         let gateway = makeAISetupGateway(url: url, token: "route-token", session: session)
         let appState = AppState(preview: true)
         appState.connectionMode = .local
+        // Returning setup: the handoff must not depend on onboarding state left by other tests.
+        appState.onboardingSeen = true
         var handoffs: [OnboardingDashboardHandoff] = []
         let view = OnboardingView(
             state: appState,

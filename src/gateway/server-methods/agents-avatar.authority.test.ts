@@ -9,6 +9,7 @@ import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.j
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createGardenKeeperDesign } from "../avatar-design.test-support.js";
 import { agentAvatarGenerateHandler } from "./agents-avatar.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
 
 const utility = vi.hoisted(() => ({ prepare: vi.fn(), provider: vi.fn(), route: vi.fn() }));
@@ -128,24 +129,15 @@ it.each(["device", "model"] as const)(
     });
     const respond = await generate(access.authority, () => deviceCurrent);
     if (kind === "device") {
-      expect(respond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: "UNAVAILABLE" }),
-      );
+      expectRpcError(respond, { code: "UNAVAILABLE" });
       expect(dispatch).not.toHaveBeenCalled();
     } else {
-      expect(respond).toHaveBeenCalledWith(
-        true,
+      expectRpcResult(
+        respond,
         expect.objectContaining({ name: "Garden Keeper", svg: expect.stringContaining("<svg") }),
-        undefined,
       );
       expect(dispatch).toHaveBeenCalledOnce();
-      expect(await generate(access.authority)).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: "FORBIDDEN" }),
-      );
+      expectRpcError(await generate(access.authority), { code: "FORBIDDEN" });
       expect(dispatch).toHaveBeenCalledOnce();
     }
   },
@@ -171,10 +163,6 @@ it("does not retry or publish after device authority is revoked during the first
     },
   });
   const respond = await generate(access.authority, () => deviceCurrent);
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ code: "UNAVAILABLE" }),
-  );
+  expectRpcError(respond, { code: "UNAVAILABLE" });
   expect(dispatch).toHaveBeenCalledOnce();
 });

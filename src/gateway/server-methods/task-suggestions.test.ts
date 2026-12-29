@@ -15,6 +15,7 @@ import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-d
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import {
   abandonTaskSuggestionAcceptance,
   beginTaskSuggestionAcceptance,
@@ -40,18 +41,11 @@ import type { GatewayClient, GatewayRequestHandlerOptions, RespondFn } from "./t
 const mocks = vi.hoisted(() => ({ handleChatSend: vi.fn() }));
 type TaskOperatorRole = "none" | "view" | "suggest" | "restricted";
 const taskRoleConfig = (role: TaskOperatorRole): OpenClawConfig => ({
-  gateway: {
-    roles: {
-      default: "guest",
-      definitions: {
-        guest: {
-          sessions: { others: role === "restricted" ? "write" : role },
-          agents: role === "restricted" ? ["allowed"] : "*",
-          scopes: ["operator.read", "operator.write"],
-        },
-      },
-    },
-  },
+  gateway: gatewayWithRole("guest", {
+    sessions: { others: role === "restricted" ? "write" : role },
+    agents: role === "restricted" ? ["allowed"] : "*",
+    scopes: ["operator.read", "operator.write"],
+  }),
 });
 
 function taskRoleClient(profileId: string, admin = false): GatewayClient {

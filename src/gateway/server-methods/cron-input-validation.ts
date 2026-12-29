@@ -23,6 +23,7 @@ import { resolveCronDeliveryDefaultsScope } from "../../cron/delivery-defaults.j
 import {
   resolveCronDeliveryAccountRoute,
   resolveCronDeliveryPlan,
+  withKnownLastChannel,
 } from "../../cron/delivery-plan.js";
 import { assertCronDeliveryInputNonBlankFields } from "../../cron/delivery-target-validation.js";
 import {
@@ -40,7 +41,7 @@ import {
   authorizeCronScriptTools,
 } from "../../cron/script-activation.js";
 import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
-import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
+import { resolveFailureAlert, retargetFailureDelivery } from "../../cron/service/failure-alerts.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
@@ -48,7 +49,10 @@ import {
   resolveCronDeliverySessionKey,
   resolveCronSessionTargetSessionKey,
 } from "../../cron/session-target.js";
-import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
+import {
+  cronJobNeedsCreatorReauthorization,
+  cronJobUsesToolRuntime,
+} from "../../cron/tools-allow.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -156,6 +160,7 @@ export async function assertValidCronUpdatePatch(params: {
   defaultAgentId?: string;
   currentJob: CronStoredJob;
   patch: CronJobPatch;
+  lastChannel?: string;
   adoptPersonalOwner?: CronStoredJob["owner"];
   toolOptions?: Pick<CronUpdateOptions, "scheduledToolPolicy" | "toolsAllowExecTarget">;
 }) {
@@ -171,27 +176,16 @@ export async function assertValidCronUpdatePatch(params: {
   const alertDeps = {
     deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId },
   };
+  const previousJob = withKnownLastChannel(params.currentJob, nextJob, params.lastChannel);
   if (params.patch.delivery) {
     clearRetargetedCronDeliveryAccount(
       nextJob.delivery,
       params.patch.delivery,
-      resolveCronDeliveryAccountRoute(params.currentJob),
+      resolveCronDeliveryAccountRoute(previousJob),
       resolveCronDeliveryAccountRoute(nextJob),
     );
-    const failureDestination = nextJob.delivery?.failureDestination;
-    if (
-      failureDestination &&
-      params.patch.delivery.failureDestination &&
-      clearRetargetedCronDeliveryAccount(
-        failureDestination,
-        params.patch.delivery.failureDestination,
-        resolveFailureAlert(alertDeps, { ...params.currentJob, failureAlert: {} }),
-        resolveFailureAlert(alertDeps, { ...nextJob, failureAlert: {} }),
-      )
-    ) {
-      failureDestination.accountId = undefined;
-    }
   }
+  retargetFailureDelivery(alertDeps, previousJob, nextJob, params.patch);
   if (
     "agentId" in params.patch ||
     "sessionTarget" in params.patch ||
@@ -235,12 +229,6 @@ export async function assertValidCronUpdatePatch(params: {
     alertNewlyEnabled ||
     (alertRouteChanged && (params.patch.delivery !== undefined || failureAlertPatch === null))
   ) {
-    clearRetargetedCronDeliveryAccount(
-      nextJob.failureAlert,
-      failureAlertPatch,
-      currentAlert,
-      nextAlert,
-    );
     await assertValidCronFailureAlert({
       cfg: params.cfg,
       failureAlert: nextJob.failureAlert,
@@ -317,7 +305,15 @@ export async function assertValidCronSessionTarget(
 
 export async function captureCronCreatorSession(
   job: CronJobCreate &
-    Pick<CronStoredJob, "operatorSource" | "streamOperatorSource" | "requiresOperatorSource">,
+    Pick<
+      CronStoredJob,
+      | "operatorSource"
+      | "streamOperatorSource"
+      | "requiresOperatorSource"
+      | "openClawIdSuspension"
+      | "scheduledToolPolicy"
+      | "toolsAllowProvenance"
+    >,
   callerScope: CronCallerScope | undefined,
   caller: Pick<
     GatewayRequestHandlerOptions,
@@ -411,6 +407,20 @@ export async function captureCronCreatorSession(
       });
     }
     const operatorAuthority = captured?.authority ?? inheritedAuthority;
+    if (
+      independent &&
+      !scriptCopy &&
+      !job.openClawIdSuspension &&
+      job.payload.kind === "agentTurn" &&
+      job.operatorSource?.source.kind === "gateway" &&
+      operatorAuthority?.channelOwner &&
+      !operatorAuthority.recoverySnapshot &&
+      cronJobNeedsCreatorReauthorization({ job })
+    ) {
+      throw new TypeError(
+        operatorRefusalText("automation-channel-and-gateway", "renew this automation"),
+      );
+    }
     if (scriptCopy && !caller.retainExecutionSource) {
       const profileId = caller.client?.authenticatedUserProfile?.profileId;
       if (

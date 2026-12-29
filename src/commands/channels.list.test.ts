@@ -79,6 +79,7 @@ vi.mock("../plugins/official-external-plugin-repair-hints.js", () => ({
     mocks.resolveMissingOfficialExternalChannelPluginRepairHints,
 }));
 
+import { expectText } from "../test-utils/text-assertions.js";
 import { channelsListCommand } from "./channels/list.js";
 
 function createMockChannelPlugin(overrides: {
@@ -199,11 +200,8 @@ describe("channels list", () => {
     await channelsListCommand({}, textRuntime);
 
     const textOutput = loggedText(textRuntime);
-    expect(textOutput).not.toContain("\u001B");
-    expect(textOutput).not.toContain("\nforged-row");
-    expect(textOutput).toContain("Telegram 🦞\\r\\nAdmin");
-    expect(textOutput).toContain("\\nforged-row");
-    expect(textOutput).toContain("Primary\\tAccount");
+    expectText(textOutput, [], ["\u001B", "\nforged-row"]);
+    expectText(textOutput, ["Telegram 🦞\\r\\nAdmin", "\\nforged-row", "Primary\\tAccount"]);
 
     const jsonRuntime = createTestRuntime();
     await channelsListCommand({ json: true }, jsonRuntime);
@@ -224,8 +222,7 @@ describe("channels list", () => {
     await channelsListCommand({ all: true }, textRuntime);
 
     const textOutput = loggedText(textRuntime);
-    expect(textOutput).not.toContain("\u001B");
-    expect(textOutput).not.toContain("\nAdmin");
+    expectText(textOutput, [], ["\u001B", "\nAdmin"]);
     expect(textOutput).toContain("QQ Bot\\r\\nAdmin\\tgroup");
     expect(textOutput.replaceAll("\n", "")).not.toMatch(/\p{Cc}/u);
 
@@ -267,9 +264,7 @@ describe("channels list", () => {
     expect(accountLines).toHaveLength(2);
     expect(accountLines[0]).toContain("Discord default (clawsweeper):");
     expect(accountLines[1]).toContain("Discord ops (operator):");
-    expect(output).toContain("token=env");
-    expect(output).not.toContain("not configured");
-    expect(output).not.toContain("token=none");
+    expectText(output, ["token=env"], ["not configured", "token=none"]);
   });
 
   it("falls back to command-local account snapshots when gateway status is unavailable", async () => {
@@ -278,9 +273,7 @@ describe("channels list", () => {
     await channelsListCommand({ all: true }, runtime);
 
     const output = stripAnsi(loggedText(runtime));
-    expect(output).toContain("Discord default:");
-    expect(output).toContain("not configured");
-    expect(output).toContain("token=none");
+    expectText(output, ["Discord default:", "not configured", "token=none"]);
 
     runtime.log.mockClear();
     const scope = new AsyncWorkScope();
@@ -304,8 +297,7 @@ describe("channels list", () => {
     await channelsListCommand({ all: true }, runtime);
 
     const output = stripAnsi(loggedText(runtime));
-    expect(output).toContain("configured");
-    expect(output).toContain("token=config-unavailable");
+    expectText(output, ["configured", "token=config-unavailable"]);
   });
 
   it("default output shows recovery for a missing plugin with env credentials", async () => {
@@ -351,10 +343,7 @@ describe("channels list", () => {
     runtime.log.mockClear();
     await channelsListCommand({ all: true }, runtime);
     const allOutput = stripAnsi(loggedText(runtime));
-    expect(allOutput).toContain("Discord default:");
-    expect(allOutput).toContain("installed");
-    expect(allOutput).toContain("not configured");
-    expect(allOutput).toContain("disabled");
+    expectText(allOutput, ["Discord default:", "installed", "not configured", "disabled"]);
   });
 
   it("--all JSON exposes 'origin' tag (configured / available / installable)", async () => {

@@ -7,6 +7,18 @@ scenario:
       - slack.native-approvals
     secondary:
       - channels.channel-native-approval-prompts
+  plugins: [codex]
+  gatewayConfigPatch:
+    plugins:
+      entries:
+        codex:
+          enabled: true
+          config:
+            appServer:
+              mode: guardian
+    tools:
+      exec:
+        mode: ask
   execution:
     kind: flow
     channel: slack

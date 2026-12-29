@@ -216,12 +216,17 @@ enum RemoteGatewayProbe {
                 seconds: timeoutMs / 1000,
                 onTimeout: { RemoteGatewayProbeTimeout(timeoutMs: timeoutMs) },
                 operation: {
-                    _ = try await connection.request(
-                        method: GatewayConnection.Method.health.rawValue,
-                        params: nil,
-                        timeoutMs: 0,
-                        retryTransportFailures: false)
-                    return await connection.authSource()
+                    do {
+                        _ = try await connection.request(
+                            method: GatewayConnection.Method.health.rawValue,
+                            params: nil,
+                            timeoutMs: 0,
+                            retryTransportFailures: false)
+                        return await connection.authSource()
+                    } catch let route as GatewayConnection.BrowserOnly {
+                        try await route.probe(on: connection)
+                        return nil
+                    }
                 })
             return .ready(RemoteGatewayProbeSuccess(authSource: authSource))
         } catch {

@@ -9,23 +9,35 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { createNativeSessionBindingAuthority } from "../agents/harness/native-session/binding-authority.js";
+import {
+  createNativeSessionBindingAuthority,
+  createNativeSessionBindingScope,
+} from "../agents/harness/native-session/binding-authority.js";
+import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { recordChannelFeedbackEvent } from "../channels/feedback-reflection.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import {
+  stageSessionPendingInput,
+  type SessionPendingInputReceipt,
+} from "../config/sessions/session-accessor.pending-inputs.js";
 import {
   replaceSessionEntry,
   loadSessionEntryReadOnly,
 } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.sqlite-read.js";
+import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.sqlite-transcript-reports.js";
 import { withTranscriptWriteLock } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.transcript-turn.js";
 import { captureSessionEntryCurrentRead } from "../config/sessions/session-entry-current-runtime.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { createUserPendingInput } from "../config/sessions/session-pending-input.test-support.js";
 import {
   composeSessionSourceAssertion,
   type PreparedSessionSourceAuthority,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import * as turnGroup from "../config/sessions/session-turn-group.js";
 import {
   SessionTranscriptWriterClaimReboundError,
   withSessionTranscriptWriteAssertion,
@@ -39,8 +51,10 @@ import {
   closeOpenClawAgentDatabaseByPathAsync,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
+import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
+  appendCodexSessionTranscriptMirrorBatch,
   withCodexSessionTranscriptMirrorWrite,
   withCodexSessionTranscriptMirrorWriteLock,
 } from "./codex-session-transcript-runtime.js";
@@ -197,6 +211,263 @@ it("rechecks the Codex prepared guard at the worker commit grant", async () => {
       sql.restore();
     }
     expect(messageIds(scope)).toEqual([]);
+  });
+});
+
+it("commits a mirror batch and its replay in one worker transaction each", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    setRuntimeConfigSnapshot({});
+    const scope = await seed(env);
+    const message = (key: string) => ({ role: "assistant", content: key, idempotencyKey: key });
+    let commits = 0;
+    let current = true;
+    using _ = probe.admission(admission, (request, grant, authorize) => {
+      const publication = isRecord(request.facts) ? request.facts.publication : undefined;
+      if (
+        request.stage === "commit" &&
+        isRecord(publication) &&
+        publication.kind === "session-entry-patch-committed"
+      ) {
+        commits++;
+      }
+      authorize(request, grant);
+    });
+    const append = async (keys: string[], target: typeof scope = scope) => {
+      const receipts: unknown[] = [];
+      commits = 0;
+      const accepted = await appendCodexSessionTranscriptMirrorBatch({
+        ...target,
+        assertCurrent: composeSessionTranscriptWriteAssertion([
+          createNativeSessionBindingScope(() => {
+            if (!current) {
+              throw new Error("checkpoint retired");
+            }
+          }).assertLegacyCurrent,
+        ]),
+        messages: keys.map(message),
+        onPublishError: (error) => assert.fail(String(error)),
+        onCommitted(receipt) {
+          receipts.push([receipt.message, receipt.appended, receipt.messageSeq]);
+          return { messageId: receipt.messageId, message: receipt.message };
+        },
+      });
+      return { accepted, commits, receipts };
+    };
+    const updates: unknown[] = [];
+    const off = onInternalSessionTranscriptUpdate((update) => updates.push(update.message));
+    const sql = observeHostDataSql();
+    try {
+      expect(await append(["a", "b", "c"])).toEqual({
+        accepted: true,
+        commits: 1,
+        receipts: [
+          [message("a"), true, 1],
+          [message("b"), true, 2],
+          [message("c"), true, 3],
+        ],
+      });
+      expect(updates).toEqual(["a", "b", "c"].map(message));
+      expect(await append(["b", "c", "d"])).toMatchObject({
+        accepted: true,
+        commits: 1,
+        receipts: [[message("d"), true, 4]],
+      });
+      expect(await append(["other"], { ...scope, sessionId: "replaced-session" })).toMatchObject({
+        accepted: false,
+        receipts: [],
+      });
+      current = false;
+      await expect(append(["late"])).rejects.toThrow("checkpoint retired");
+      expect(sql.queries).toEqual([]);
+    } finally {
+      sql.restore();
+      off();
+    }
+    expect(
+      loadTranscriptEventsSync(scope).flatMap((event) =>
+        isRecord(event) && isRecord(event.message) ? [event.message.content] : [],
+      ),
+    ).toEqual(["a", "b", "c", "d"]);
+  });
+});
+
+it("groups waiting mirror batches of separate chats and isolates a failing chat", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    setRuntimeConfigSnapshot({});
+    const first = await seed(env);
+    const inputs = new Map<string, SessionPendingInputReceipt>();
+    const chat = async (name: string) => {
+      const target = { ...first, sessionId: `${name}-session`, sessionKey: `agent:main:${name}` };
+      await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
+      const input = await stageSessionPendingInput(
+        target,
+        createUserPendingInput(name, `${name}-input`, `${name}:user`),
+      );
+      assert(input);
+      inputs.set(target.sessionKey, input);
+      return target;
+    };
+    const chats = {
+      a: await chat("a"),
+      b: await chat("b"),
+      c: await chat("c"),
+      d: await chat("d"),
+    };
+    let commits = 0;
+    using _ = probe.admission(admission, (request, grant, authorize) => {
+      const publication = isRecord(request.facts) ? request.facts.publication : undefined;
+      if (
+        request.stage === "commit" &&
+        isRecord(publication) &&
+        publication.kind === "session-entry-patch-committed"
+      ) {
+        commits++;
+      }
+      authorize(request, grant);
+    });
+    const saveMessage = (
+      target: typeof first,
+      message: { role: "assistant" | "user"; content: string; idempotencyKey: string },
+      assertCurrent: () => void = () => {},
+    ) => {
+      const append = () =>
+        appendCodexSessionTranscriptMirrorBatch({
+          ...target,
+          assertCurrent: composeSessionTranscriptWriteAssertion([
+            createNativeSessionBindingScope(assertCurrent).assertLegacyCurrent,
+          ]),
+          messages: [message],
+          onPublishError: (error) => assert.fail(String(error)),
+          onCommitted: ({ message: saved, messageId }) => ({ messageId, message: saved }),
+        });
+      const input = inputs.get(target.sessionKey);
+      return input ? input.run(append) : append();
+    };
+    const save = (
+      target: typeof first,
+      key: string,
+      content = key,
+      assertCurrent: () => void = () => {},
+    ) => saveMessage(target, { role: "assistant", content, idempotencyKey: key }, assertCurrent);
+    const contents = (target: typeof first) =>
+      loadTranscriptEventsSync(target).flatMap((event) =>
+        isRecord(event) && isRecord(event.message) ? [event.message.content] : [],
+      );
+    const updates: unknown[] = [];
+    let joinOrder: string[] = [];
+    const off = onInternalSessionTranscriptUpdate((update) => updates.push(update.sessionKey));
+    const whileWaiting = async (start: () => Promise<unknown>[], onJoined?: () => void) => {
+      const held = createDeferred();
+      const holder = runOpenClawAgentWriteAdmission(
+        { ...first, path: first.storePath },
+        () => held.promise,
+      );
+      const joined = vi.spyOn(turnGroup, "commitSessionTurnInGroup");
+      const outcomes = start();
+      const waiting = Promise.allSettled(outcomes);
+      try {
+        await vi.waitFor(() => expect(joined).toHaveBeenCalledTimes(outcomes.length));
+        onJoined?.();
+      } finally {
+        joinOrder = joined.mock.calls.map(([, request]) => request.plan.sessionKey);
+        joined.mockRestore();
+        commits = 0;
+        held.resolve();
+      }
+      await holder;
+      return waiting;
+    };
+    try {
+      const saved = await whileWaiting(() => [
+        save(chats.a, "a1"),
+        save(chats.b, "b1"),
+        save(chats.c, "c1"),
+        save({ ...chats.d, sessionId: "replaced-session" }, "d1"),
+      ]);
+      expect(saved).toEqual([
+        { status: "fulfilled", value: true },
+        { status: "fulfilled", value: true },
+        { status: "fulfilled", value: true },
+        { status: "fulfilled", value: false },
+      ]);
+      expect(commits).toBe(1);
+      expect(updates).toEqual(joinOrder.filter((key) => key !== chats.d.sessionKey));
+      expect(updates).toHaveLength(3);
+
+      let retired = false;
+      const isolated = await whileWaiting(
+        () => [
+          save(chats.a, "a1", "changed payload"),
+          save(chats.b, "b2"),
+          save(chats.c, "c2", "c2", () => {
+            if (retired) {
+              throw new Error("checkpoint retired");
+            }
+          }),
+        ],
+        () => {
+          retired = true;
+        },
+      );
+      expect(isolated).toMatchObject([
+        { status: "fulfilled", value: true },
+        { status: "fulfilled", value: true },
+        { status: "rejected", reason: { message: "checkpoint retired" } },
+      ]);
+
+      let later: Promise<unknown>[] = [];
+      await whileWaiting(
+        () => [
+          save(chats.a, "a2"),
+          save(chats.b, "b3"),
+          save(first, "queued-1"),
+          save(first, "queued-2"),
+          save(chats.d, "d1"),
+        ],
+        () => {
+          const message = (content: string) => ({ message: { role: "assistant", content } });
+          later = [
+            persistSessionTranscriptTurn(chats.a, { messages: [message("a3")] }),
+            persistSessionTranscriptTurn(chats.b, {
+              expectedSessionId: chats.b.sessionId,
+              messages: [message("b4")],
+            }),
+            appendSessionTranscriptReport(chats.d, {
+              kind: "assistant",
+              message: {
+                ...makeAgentAssistantMessage({ content: [{ type: "text", text: "d-report" }] }),
+                responseId: "d-report",
+              },
+            }),
+            recordChannelFeedbackEvent({
+              cfg: { session: { store: first.storePath } },
+              agentId: first.agentId,
+              sessionKey: chats.d.sessionKey,
+              event: { type: "feedback", id: "after-group", value: "negative" },
+            }),
+          ];
+        },
+      );
+      await Promise.all(later);
+      await saveMessage(chats.c, {
+        role: "user",
+        content: "c-input",
+        idempotencyKey: "c:user",
+      });
+    } finally {
+      off();
+    }
+    expect(Object.values(chats).map(contents)).toEqual([
+      ["a1", "a2", "a3"],
+      ["b1", "b2", "b3", "b4"],
+      ["c1", "c-input"],
+      ["d1", [{ type: "text", text: "d-report" }]],
+    ]);
+    expect(inputs.get(chats.c.sessionKey)?.state).toBe("consumed");
+    expect(inputs.get(chats.a.sessionKey)?.state).toBe("queued");
+    inputs.forEach((input) => input.relinquish());
+    const last = loadTranscriptEventsSync(chats.d).slice(-2);
+    expect(last).toContainEqual(expect.objectContaining({ id: "after-group" }));
   });
 });
 
@@ -735,6 +1006,42 @@ it.each(["worker", "released sync callback"] as const)(
     });
   },
 );
+
+it("publishes committed Codex updates immediately while keeping callback updates deferred", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    setRuntimeConfigSnapshot({});
+    const scope = await seed(env);
+    const updates: unknown[] = [];
+    const off = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    let publishLater: SessionTranscriptWriteLockContext["publishUpdate"] | undefined;
+    try {
+      await expect(
+        withCodexSessionTranscriptMirrorWrite(scope, async (transcript) => {
+          await transcript.appendMessageWithMessageSequence({
+            eventId: "committed",
+            message: { role: "assistant", content: "first" },
+          });
+          await transcript.publishUpdate({ messageId: "deferred" });
+          publishLater = transcript.publishCommittedUpdate;
+          await transcript.publishCommittedUpdate({ messageId: "committed" });
+          expect(updates).toMatchObject([
+            {
+              messageId: "committed",
+              target: { sessionKey: scope.sessionKey, sessionId: scope.sessionId },
+            },
+          ]);
+          throw new Error("Later operation failed");
+        }),
+      ).rejects.toThrow("Later operation failed");
+      assert(publishLater);
+      await expect(publishLater({ messageId: "late" })).rejects.toThrow("context is closed");
+      expect(messageIds(scope)).toEqual(["committed"]);
+      expect(updates).toHaveLength(1);
+    } finally {
+      off();
+    }
+  });
+});
 
 it("retains a committed append but suppresses queued publication when its callback fails", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {

@@ -210,7 +210,6 @@ it.each(["close", "disconnect"] as const)(
     const host = getAppSidebarOwner(sidebar.hostElement)!;
     const menus = createSidebarMenus({
       host,
-      element: sidebar.hostElement,
       commit: async () => true,
     });
     const session = {

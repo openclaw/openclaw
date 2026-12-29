@@ -9,6 +9,7 @@ import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.te
 import { setDisplayName, setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import { projectSessionMemberPermissions } from "./sessions-sharing-permissions.js";
 import { createSharingState, seedSharingSession } from "./sessions-sharing-state.test-support.js";
@@ -36,18 +37,11 @@ it("indexes the first bounded grant per profile in one pass", () =>
     const sessionKey = "agent:main:bounded-index";
     const permissions = projectSessionMemberPermissions({
       cfg: {
-        gateway: {
-          roles: {
-            default: "guest",
-            definitions: {
-              guest: {
-                scopes: ["operator.read", "operator.write"],
-                agents: "*",
-                sessions: { others: "invited", maxInvitedAccess: "send" },
-              },
-            },
-          },
-        },
+        gateway: gatewayWithRole("guest", {
+          scopes: ["operator.read", "operator.write"],
+          agents: "*",
+          sessions: { others: "invited", maxInvitedAccess: "send" },
+        }),
       },
       client: identifiedClient("owner"),
       target: {

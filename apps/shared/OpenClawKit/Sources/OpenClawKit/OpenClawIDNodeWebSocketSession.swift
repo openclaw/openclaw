@@ -105,7 +105,6 @@ actor OpenClawIDNodeWebSocketIO {
                     guard response.selectedProtocol == nil else {
                         throw OpenClawIDNodeTransportError.invalidHead
                     }
-                    await tunnel.received()
                 }
                 return reader
             } catch {
@@ -208,7 +207,6 @@ actor OpenClawIDNodeWebSocketIO {
         guard let frame = try await reader.next(limit: OpenClawIDNodeTunnelProtocol.maximumFrameBytes) else {
             throw OpenClawIDNodeTransportError.closed
         }
-        await self.tunnel.received()
         do {
             switch try OpenClawIDNodeTunnelCodec.decodeMessage(frame) {
             case let .text(text): return .string(text)
@@ -225,7 +223,7 @@ actor OpenClawIDNodeWebSocketIO {
 
     func ping() async throws {
         _ = try await self.open()
-        try await self.tunnel.checkLiveness()
+        try await self.tunnel.ping()
     }
 
     func close(code: UInt16?, reason: String) async {

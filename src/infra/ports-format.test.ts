@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { renderGatewayPortHealthDiagnostics } from "../cli/daemon-cli/restart-health-diagnostics.js";
 import {
   buildPortHints,
   classifyPortListener,
@@ -35,6 +36,8 @@ function writeScript(entry: string, directory: string): string {
 }
 
 describe("ports-format", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it.each([
     [{ commandLine: "ssh -N -L 18789:127.0.0.1:18789 user@host" }, "ssh"],
     [
@@ -178,5 +181,59 @@ describe("ports-format", () => {
     expect(lines).toContain("- pid 123 alice: ssh -N -L 18789:127.0.0.1:18789");
     const sshTunnelHints = lines.filter((line) => line.includes("SSH tunnel"));
     expect(sshTunnelHints.length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["linux", "server run --token fixture-value --port 18789", "server run --token *** ..."],
+    ["linux", "server run --token=fixture-value --port 18789", "server run --token=*** ..."],
+    ["linux", "server --password fixture value -with spaces", "server --password *** ..."],
+    ["linux", "server --password *** fixture-tail", "server --password *** ..."],
+    ["linux", "env API_KEY=fixture-value server", "env API_KEY=*** ..."],
+    ["linux", 'server "--token fixture-value', "server --token *** ..."],
+    [
+      "linux",
+      'server --label 12" --password fixture-head fixture-tail --label 14"',
+      "server --label 12 --password *** ...",
+    ],
+    ["linux", 'sh -c API_KEY="fixture-head fixture-tail" server', "sh -c API_KEY=*** ..."],
+    [
+      "linux",
+      'sh -c curl -H "Authorization: Bearer fixture-value" localhost',
+      'sh -c curl -H "Authorization: Bearer ***" localhost',
+    ],
+    ["linux", 'server --label 12" --port 18789', 'server --label 12" --port 18789'],
+    [
+      "win32",
+      '"C:\\Program Files\\app\\server.exe" --token "fixture-value" --port 18789',
+      "C:\\Program Files\\app\\server.exe --token *** --port 18789",
+    ],
+    ["win32", '"C:\\Program Files\\server.exe --token fixture-value', "server"],
+    [
+      "win32",
+      'server.exe --dir "C:\\my data\\\\" --token fixture-value --port 18789',
+      "server.exe --dir C:\\my data\\ --token *** --port 18789",
+    ],
+    [
+      "win32",
+      'server.exe password="fixture-head fixture-tail" --dir "C:\\my data" --port 18789',
+      "server.exe *** --dir C:\\my data --port 18789",
+    ],
+    [
+      "win32",
+      'server.exe --dir "C:\\my data\\\\" --port 18789',
+      'server.exe --dir "C:\\my data\\\\" --port 18789',
+    ],
+  ] as const)("masks secret arguments on %s: %s", (platform, commandLine, expected) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+    const [, listener] = renderGatewayPortHealthDiagnostics({
+      healthy: false,
+      portUsage: {
+        port: 18789,
+        status: "busy",
+        listeners: [{ pid: 123, command: "server", commandLine }],
+        hints: [],
+      },
+    });
+    expect(listener).toBe(`- pid 123: ${expected}`);
   });
 });

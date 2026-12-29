@@ -77,6 +77,7 @@ export type Fixture = {
   userInputs: (sessionId?: string) => Promise<unknown[]>;
   assistantOutputs: (sessionId?: string) => Promise<unknown[]>;
   restrictParentTools: () => Promise<unknown>;
+  ownerProfileId: string;
   revokeOwner: () => void;
   demoteOwner: () => void;
   removeOwner: () => void;
@@ -92,6 +93,7 @@ export type Fixture = {
   resetParent: () => Promise<unknown>;
   reloadPlugin: () => Promise<void>;
   onExecutionStarted?: (info: CronAgentExecutionStarted) => void;
+  onScheduledResult?: () => void;
 };
 
 export async function withCommandPlugin(
@@ -235,6 +237,7 @@ export async function withCommandPlugin(
             },
           });
           scheduledResults.push(result);
+          fixtureRef?.onScheduledResult?.();
           return result;
         },
       });
@@ -337,6 +340,7 @@ export async function withCommandPlugin(
             { toolOverrides: { webSearch: false }, updatedAt: Date.now() },
           ),
         readJobs: async () => (await loadCronStore(cronStorePath)).jobs,
+        ownerProfileId: admins[0]!.profile.id,
         revokeOwner: () => setUserProfileRole(admins[0]!.profile.id, "member"),
         removeOwner: () => {
           unlinkUserChannelIdentity(admins[0]!.profile.id, admins[0]!.identity);

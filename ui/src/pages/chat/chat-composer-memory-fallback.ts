@@ -183,15 +183,6 @@ export function captureChatComposerMemoryFallbackOwnership(
     : undefined;
 }
 
-export function ownsChatComposerMemoryFallback(
-  state: Pick<ChatPageHost, "chatComposerFallbackByScope">,
-  ownership: ChatComposerMemoryFallbackOwnership,
-): boolean {
-  return Object.values(state.chatComposerFallbackByScope).some(
-    (fallback) => fallback.sequence === ownership.sequence,
-  );
-}
-
 export function clearChatComposerMemoryFallback(
   state: Pick<ChatPageHost, "chatComposerFallbackByScope">,
   ownership: ChatComposerMemoryFallbackOwnership | undefined,

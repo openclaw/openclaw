@@ -3,12 +3,14 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { satisfies } from "semver";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import {
   captureTargetDatabaseSchemaContext,
   checkTargetDatabaseSchemasForContexts,
   formatSchemaRefusalLines,
   hasSchemaRefusal,
 } from "../cli/update-cli/schema-preflight.js";
+import { projectLegacyConfigForUpdateAdmission } from "../commands/doctor-automatic-heartbeat-repair.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { resolveBunRuntimeInfo } from "../daemon/runtime-paths.js";
 import { findPinnedGatewayReleaseEntry } from "../daemon/service-layout.js";
@@ -16,12 +18,14 @@ import { resolveServiceAccountName } from "../daemon/systemd-service-account-com
 import { readSystemdServiceCommandLocation } from "../daemon/systemd-service-files.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import type { NodeNpm } from "../infra/node-npm.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { shellEscape } from "../shared/shell-quote.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
@@ -54,15 +58,12 @@ export async function checkNodeEngine(
     : `The new release requires Node ${engine ?? "(unavailable)"}; the service uses ${version || node}. Upgrade the service's Node and retry.`;
 }
 
-export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutMs: number) {
-  const command = [npm, "--version"];
+export async function checkNodeNpm(npm: NodeNpm, env: NodeJS.ProcessEnv, timeoutMs: number) {
+  const argv = [npm.command, "--version"];
   let detail: string;
   try {
-    const result = await runCommandWithTimeout(command, {
-      baseEnv: { ...env, PATH: `${path.dirname(npm)}${path.delimiter}${env.PATH ?? ""}` },
-      timeoutMs,
-      killProcessTree: true,
-    });
+    const baseEnv = withNodeRuntimePath(env, npm.node);
+    const result = await runCommandWithTimeout(argv, { baseEnv, timeoutMs, killProcessTree: true });
     if (result.code === 0) {
       return null;
     }
@@ -71,8 +72,8 @@ export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutM
     detail = formatErrorMessage(error);
   }
   return {
-    message: `The updater could not run npm at ${npm}. Install npm alongside the Node.js used by the Gateway, then retry.`,
-    detail: `${command.join(" ")}: ${detail}`,
+    message: `The updater could not run npm at ${npm.command}. Install npm alongside the Node.js used by the Gateway or on the PATH this update runs with, then retry.`,
+    detail: `${argv.join(" ")}: ${detail}`,
   };
 }
 
@@ -101,6 +102,7 @@ export async function preflight(params: {
   prefix: string;
   node?: string;
   env?: NodeJS.ProcessEnv;
+  onStep?: (status: "in_progress" | "completed" | "failed", detail?: string) => Promise<void>;
   statfs?: (file: string) => Promise<{ bavail: number | bigint; bsize: number | bigint }>;
 }): Promise<PreflightResult> {
   const env = params.env ?? process.env;
@@ -123,18 +125,15 @@ export async function preflight(params: {
     await fs.access(ancestor, constants.W_OK);
     const node = params.node ?? process.execPath;
     const bun = runsOnBun(node);
-    if (params.target.kind === "git" || bun) {
+    if (bun && params.target.kind === "package") {
       reason = "missing-tool";
-      const tool = params.target.kind === "git" ? "git" : "npm";
-      const result = await runCommandWithTimeout(
-        tool === "npm" ? resolveNpmCommand(["--version"]) : [tool, "--version"],
-        { env, timeoutMs: 10_000, killProcessTree: true },
-      );
-      if (result.code !== 0) {
-        return refuse(
-          reason,
-          `Required tool ${tool} is unavailable. Install it and retry the update.`,
-        );
+      const npm = await runCommandWithTimeout(resolveNpmCommand(["--version"]), {
+        env,
+        timeoutMs: 10_000,
+        killProcessTree: true,
+      });
+      if (npm.code !== 0) {
+        return refuse(reason, "Required tool npm is unavailable. Install it and retry the update.");
       }
     }
     if (params.target.kind === "git") {
@@ -180,21 +179,35 @@ export async function preflight(params: {
         return refuse(reason, mismatch);
       }
     }
-    if (params.target.schemaVersions) {
+    const versions = params.target.schemaVersions;
+    if (versions) {
       reason = "database-schema-preflight";
-      const schemas = await checkTargetDatabaseSchemasForContexts(params.target.schemaVersions, [
-        await captureTargetDatabaseSchemaContext(env),
-      ]);
+      await params.onStep?.("in_progress");
+      let checked = 0;
+      const progress = async (total: number) => {
+        if (++checked % Math.ceil(total / 10) === 0) {
+          await params.onStep?.("in_progress", `${checked} checked`);
+        }
+      };
+      const context = await withArtifactPreservingStateReads(() =>
+        captureTargetDatabaseSchemaContext(env, {
+          validateConfigForAdmission: (config) =>
+            projectLegacyConfigForUpdateAdmission(config, env, false),
+        }),
+      );
+      const schemas = await checkTargetDatabaseSchemasForContexts(versions, [context], progress);
       if (hasSchemaRefusal(schemas)) {
+        await params.onStep?.("failed");
         return refuse(reason, formatSchemaRefusalLines(schemas).join("\n"));
       }
+      await params.onStep?.("completed", checked ? `${checked} checked` : undefined);
     }
     reason = "disk-space-unavailable";
     const stat = await (params.statfs ?? fs.statfs)(ancestor);
     if (BigInt(stat.bavail) * BigInt(stat.bsize) < 2n * 700n * 1024n * 1024n) {
       return refuse(
         "insufficient-install-space",
-        "The update needs at least 1.4 GB free on the installation filesystem.",
+        "The update needs at least 1.5 GB free on the installation filesystem.",
       );
     }
     return { ok: true };
@@ -210,24 +223,16 @@ export async function preflight(params: {
         if (hasErrnoCode(error, "EROFS")) {
           message = `'${ancestor}' is on a read-only filesystem.`;
         } else if (process.platform !== "win32") {
-          const owner = await fs.stat(ancestor);
+          const { uid } = await fs.stat(ancestor);
           const user = os.userInfo();
-          if (owner.uid === user.uid) {
-            message = `'${ancestor}' is owned by you but not writable; check its permissions or read-only filesystem.`;
-          } else if (user.uid !== 0 && owner.uid !== 0) {
-            const account = await resolveServiceAccountName(String(owner.uid)).catch(
-              () => `uid ${owner.uid}`,
-            );
-            message = `'${ancestor}' is owned by ${account}; update as that user, or run sudo openclaw update.`;
-          } else if (user.uid !== 0) {
+          if (user.uid !== 0 && uid !== user.uid) {
             const home = await fs.realpath(user.homedir).catch(() => null);
-            const relative =
-              home && home !== path.parse(home).root && path.relative(home, ancestor);
-            const outsideHome =
-              !relative || relative === ".." || relative.startsWith(`..${path.sep}`);
-            message = outsideHome
-              ? `The installation at '${ancestor}' is owned by root. Run: sudo openclaw update`
-              : `Files in '${ancestor}' are not writable by ${user.username}. Fix ownership with: sudo chown -R ${shellEscape(user.username)} ${shellEscape(ancestor)}. Then retry the update.`;
+            if (uid === 0 && ancestor.startsWith(`${home}${path.sep}`)) {
+              message = `Files in '${ancestor}' are not writable by ${user.username}. Fix ownership with: sudo chown -R ${shellEscape(user.username)} ${shellEscape(ancestor)}. Then retry the update.`;
+            } else {
+              const owner = await resolveServiceAccountName(String(uid)).catch(() => `uid ${uid}`);
+              message = `'${ancestor}' is owned by ${owner}. Retry the same update from the account that runs OpenClaw, or ask an administrator to give ${user.username} write access.`;
+            }
           }
         }
         return refuse("prefix-not-writable", message);

@@ -6,6 +6,7 @@ import {
   createChannelIngressQueueForTests,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createDeferred as deferred } from "openclaw/plugin-sdk/extension-shared";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createIMessageDurableIngress } from "./ingress.js";
 
@@ -65,12 +66,16 @@ async function expectDeadLetter(id: string) {
 }
 
 afterEach(async () => {
-  for (const ingress of ingresses.toReversed()) {
-    await ingress.stop();
+  try {
+    for (const ingress of ingresses.toReversed()) {
+      await ingress.stop();
+    }
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+    await fs.rm(stateDir, { recursive: true, force: true });
+  } finally {
+    vi.restoreAllMocks();
   }
-  closeOpenClawStateDatabaseForTest();
-  await fs.rm(stateDir, { recursive: true, force: true });
-  vi.restoreAllMocks();
 });
 
 describe("iMessage durable ingress", () => {

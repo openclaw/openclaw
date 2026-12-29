@@ -4,6 +4,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ManagedWorktreeService } from "../../agents/worktrees/service.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   loadSessionEntry,
@@ -12,8 +13,10 @@ import {
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { initializeRepository } from "../server.sessions.create.projects.test-support.js";
+import { sessionDispatchHandlers } from "./sessions-dispatch.js";
 import {
   call,
+  configuredCloudContext,
   dismissPendingTaskSuggestions,
   operatorClient,
   requirePayload,
@@ -61,8 +64,38 @@ async function sourceSuggestion(cwd: string, prompt: string, operator = false) {
     cwd,
     sessionKey: SOURCE_SESSION_KEY,
   });
-  return { request, taskId: (requirePayload(created) as { taskId: string }).taskId };
+  return {
+    request,
+    context: options.context,
+    taskId: (requirePayload(created) as { taskId: string }).taskId,
+  };
 }
+
+it("isolates a cloud suggestion without requesting host setup", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ root }) => {
+    const cwd = await initializeRepository(root, "cloud-project");
+    const { taskId, context } = await sourceSuggestion(cwd, "Review the service", true);
+    const operator = operatorClient();
+    operator.connect.client.id = "cli";
+    operator.connect.client.mode = "cli";
+    using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
+    using dispatch = vi.spyOn(sessionDispatchHandlers, "sessions.dispatch");
+    dispatch.mockImplementation(async ({ params, respond }) =>
+      respond(true, { key: params.key, ok: true }, undefined),
+    );
+    const accepted = await call(
+      "taskSuggestions.accept",
+      { taskId, mode: "cloud", cloudProfileId: "primary" },
+      vi.fn(),
+      {
+        client: { ...operator, connId: "cloud-operator" },
+        context: { ...context, ...configuredCloudContext() },
+      },
+    );
+    expect(accepted.response?.[2]).toBeUndefined();
+    expect(requirePayload(accepted)).toMatchObject({ taskId });
+    expect(checkout).toHaveBeenCalledWith(expect.objectContaining({ runSetupScript: false }));
+  }));
 
 it("keeps an unborn-repository suggestion retryable and starts it once from the corrected repository", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ root, workspaceDir }) => {
