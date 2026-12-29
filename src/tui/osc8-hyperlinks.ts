@@ -159,38 +159,43 @@ export function textOutsideCodeLinks(code: string): string {
   return linkCodeUrls(code).replace(CODE_LINK_RE, " ").replaceAll(CODE_LINK_END, "");
 }
 
-export const LINK_MARK = "\u{E01EF}";
 const LINK_MARK_DIGIT = 0xe0100;
-const LINK_MARK_RE = /(\u{E01EF}+)([\u{E0100}-\u{E0123}]+)/gu;
+const LINK_MARKS = Array.from({ length: 204 }, (_value, index) =>
+  String.fromCodePoint(LINK_MARK_DIGIT + 36 + index),
+);
 
-function canCarryMark(grapheme: string): boolean {
-  return /^[!-~]$/.test(grapheme) || visibleWidth(grapheme + LINK_MARK) === visibleWidth(grapheme);
+export interface CodeLinks {
+  mark: string;
+  targets: { url: string; standsFor?: string }[];
 }
 
-function markGraphemes(text: string, linkIndex: number): string {
-  const digits = Array.from(linkIndex.toString(36), (digit) =>
-    String.fromCodePoint(LINK_MARK_DIGIT + Number.parseInt(digit, 36)),
-  ).join("");
-  let result = "";
-  let marks = LINK_MARK;
-  for (const grapheme of splitGraphemes(text).toReversed()) {
-    if (canCarryMark(grapheme)) {
-      result = grapheme + marks + digits + result;
-      marks = LINK_MARK;
-    } else {
-      result = grapheme + result;
-      marks += LINK_MARK;
-    }
-  }
-  return result;
+export function findUnusedLinkMark(text: string): string {
+  return LINK_MARKS.find((mark) => !text.includes(mark)) ?? "";
 }
 
-export function markCodeLinks(styled: string, links: string[]): string {
+export function markCodeLinks(styled: string, { mark, targets }: CodeLinks): string {
+  const markNumber = (index: number) =>
+    mark +
+    Array.from(index.toString(36), (digit) =>
+      String.fromCodePoint(LINK_MARK_DIGIT + Number.parseInt(digit, 36)),
+    ).join("") +
+    mark;
   return styled
     .replace(CODE_LINK_RE, (_match, url: string, text: string) => {
-      const linkIndex = links.push(url) - 1;
+      if (!mark) {
+        return text;
+      }
+      const linkMark = markNumber(targets.push({ url }) - 1);
+      const markGrapheme = (grapheme: string) => {
+        const width = visibleWidth(grapheme);
+        if (/^[!-~]$/.test(grapheme) || visibleWidth(grapheme + linkMark) === width) {
+          return grapheme + linkMark;
+        }
+        const standIn = width === 1 ? "x" : "\u{1f517}";
+        return standIn + markNumber(targets.push({ url, standsFor: grapheme }) - 1);
+      };
       return text.replace(SGR_OR_TEXT_RE, (part) =>
-        part.startsWith("\x1b") ? part : markGraphemes(part, linkIndex),
+        part.startsWith("\x1b") ? part : splitGraphemes(part).map(markGrapheme).join(""),
       );
     })
     .replaceAll(CODE_LINK_END, "")
@@ -203,73 +208,68 @@ interface UrlRange {
   url: string;
 }
 
-function takeUnmarked(text: string, count: number): string[] {
-  const graphemes = count > 0 ? splitGraphemes(text).slice(0, count) : [];
-  const end = graphemes.findIndex(canCarryMark);
-  return end < 0 ? graphemes : graphemes.slice(0, end);
-}
-
-function findMarkedLinks(lines: readonly string[], links: readonly string[]): UrlRange[][] {
-  let wrapped = { count: 0, url: "" };
-  return lines.map((line) => {
-    const text = stripAnsi(line);
-    const ranges: UrlRange[] = [];
-    const lineStart = text.length - text.trimStart().length;
-    const lineRest = takeUnmarked(text.slice(lineStart), wrapped.count);
-    if (lineRest.length > 0) {
-      const end = lineStart + lineRest.join("").length;
-      ranges.push({ start: lineStart, end, url: wrapped.url });
-      wrapped.count -= lineRest.length;
-    } else {
-      wrapped.count = 0;
+export function takeCodeLinks(line: string, { mark, targets }: CodeLinks) {
+  const ranges: UrlRange[] = [];
+  if (!mark || !line.includes(mark)) {
+    return { line, ranges };
+  }
+  let unmarked = "";
+  let end = 0;
+  for (const segment of iterateAnsiSegments(line)) {
+    if (segment.kind === "ansi") {
+      unmarked += segment.value;
+      continue;
     }
-    let current: { digits: string; range: UrlRange } | undefined;
-    let textStart = 0;
-    let marksLength = 0;
-    for (const { 0: mark, 1: marks = "", 2: digits = "", index } of text.matchAll(LINK_MARK_RE)) {
-      const end = index - marksLength;
-      if (digits !== current?.digits) {
-        const linkIndex = Array.from(digits, (digit) =>
-          (digit.codePointAt(0)! - LINK_MARK_DIGIT).toString(36),
-        ).join("");
-        const url = expectDefined(links[Number.parseInt(linkIndex, 36)], "marked code link");
-        const first = expectDefined(
-          splitGraphemes(text.slice(textStart, index)).at(-1),
-          "first character of a marked code link",
-        );
-        current = { digits, range: { start: end - first.length, end, url } };
-        ranges.push(current.range);
+    const parts = segment.value.split(mark);
+    for (let index = 0; index < parts.length; index += 2) {
+      const text = expectDefined(parts[index], "text before a link mark");
+      const digits = parts[index + 1];
+      if (digits === undefined) {
+        unmarked += text;
+        end += text.length;
+        break;
       }
-      textStart = index + mark.length;
-      marksLength += mark.length;
-      const unmarked = marks.length / LINK_MARK.length - 1;
-      const rest = takeUnmarked(text.slice(textStart), unmarked);
-      current.range.end = end + rest.join("").length;
-      wrapped = { count: unmarked - rest.length, url: current.range.url };
+      const targetIndex = Array.from(digits, (digit) =>
+        (digit.codePointAt(0)! - LINK_MARK_DIGIT).toString(36),
+      ).join("");
+      const { url, standsFor } = expectDefined(
+        targets[Number.parseInt(targetIndex, 36)],
+        "marked code link",
+      );
+      const marked =
+        text.length > 1 ? expectDefined(splitGraphemes(text).at(-1), "marked character") : text;
+      const visible = standsFor ?? marked;
+      unmarked += text.slice(0, text.length - marked.length) + visible;
+      const start = end + text.length - marked.length;
+      end = start + visible.length;
+      const previous = ranges.at(-1);
+      if (previous?.end === start && previous.url === url) {
+        previous.end = end;
+      } else {
+        ranges.push({ start, end, url });
+      }
     }
-    return ranges;
-  });
+  }
+  return { line: unmarked, ranges };
 }
 
 export function addOsc8Hyperlinks(
   lines: string[],
   urls: ReadonlySet<string>,
-  codeLinks: readonly string[] = [],
+  codeRanges: readonly UrlRange[][] = [],
 ): string[] {
-  if (urls.size === 0 && codeLinks.length === 0) {
+  if (urls.size === 0 && codeRanges.every((ranges) => ranges.length === 0)) {
     return lines;
   }
-  const codeRanges = findMarkedLinks(lines, codeLinks);
-  const rows = lines.map((line) => line.replace(LINK_MARK_RE, ""));
-  const visibleLines = rows.map((line, index) =>
-    expectDefined(codeRanges[index], "code ranges entry at index").reduce(
+  const visibleLines = lines.map((line, index) =>
+    (codeRanges[index] ?? []).reduce(
       (text, { start, end }) => text.slice(0, start) + ">".repeat(end - start) + text.slice(end),
       stripAnsi(line),
     ),
   );
   let pending: { url: string; consumed: number } | null = null;
 
-  return rows.map((line, index) => {
+  return lines.map((line, index) => {
     const visibleText = expectDefined(visibleLines[index], "visible lines entry at index");
     const nextVisibleText = visibleLines[index + 1];
     const ranges: UrlRange[] = [];
@@ -365,7 +365,7 @@ export function addOsc8Hyperlinks(
     }
 
     pending = newPending;
-    ranges.push(...expectDefined(codeRanges[index], "code ranges entry at index"));
+    ranges.push(...(codeRanges[index] ?? []));
     ranges.sort((a, b) => a.start - b.start);
     if (ranges.length === 0) {
       return line;

@@ -402,6 +402,15 @@ describe("HyperlinkMarkdown", () => {
     }
   });
 
+  it("links every address in a table with too many columns for the terminal", () => {
+    const cells = [`\`${item}\``, `\`curl "${list}"\``, `${list}/c`, `[Docs](${path})`, "x"];
+    const text = `| A | B | C | D | E |\n|---|---|---|---|---|\n| ${cells.join(" | ")} |`;
+    for (const hyperlinks of [true, false]) {
+      const links = renderLinks(text, 20, hyperlinks);
+      expect(linkedText(links)).toEqual([item, list, `${list}/c`, path].map((url) => [url, url]));
+    }
+  });
+
   it("links emoji that need two terminal columns", () => {
     const url = `${list}/\u2764\ufe0f/1\ufe0f\u20e3`;
     const ending = `${list}?q=\u2764\ufe0f\u2764\ufe0f`;
@@ -411,22 +420,28 @@ describe("HyperlinkMarkdown", () => {
     ]);
   });
 
+  it.each([
+    ["a combining mark after inline code", `\`${list}/\u0915\`\u0903/b`, `${list}/\u0915\u0903/b`],
+    ["a number sign", `\`${list}/\u{110bd}1/b\``, `${list}/\u{110bd}1/b`],
+  ])("links all characters of an address: %s", (_name, text, url) => {
+    for (const width of [17, 21, 22, 23, 24, 120]) {
+      expect(linkedText(renderLinks(text, width, true))).toEqual([[url, url]]);
+    }
+  });
+
   const hearts = "\u2764\ufe0f".repeat(6);
   const heartUrl = `${list}/${hearts}`;
   it.each([
     ["in a paragraph", `\`${item}\` \`${heartUrl}\` ${hearts} x`, [item, heartUrl]],
     ["in a code block", fence(`${item} ${heartUrl}b ${hearts} x`), [item, `${heartUrl}b`]],
+    ["in a table", `|A|\n|---|\n|\`${heartUrl}\`|\n\n${hearts} x`, [heartUrl]],
+    ["in a quote", `> \`${heartUrl}\` ${hearts}\n\n${hearts}`, [heartUrl]],
+    ["in a quoted list", `> - \`${item}\` ${hearts}\n> - \`${heartUrl}\``, [item, heartUrl]],
+    ["in a quoted block", `> ${fence(heartUrl).replaceAll("\n", "\n> ")}`, [heartUrl]],
   ])("links emoji of an address that wrap onto their own rows: %s", (_name, text, urls) => {
     for (const hyperlinks of [true, false]) {
       const links = renderLinks(text, 8, hyperlinks);
       expect(linkedText(links)).toEqual(urls.map((url) => [url, url]));
-    }
-  });
-
-  it("does not link emoji below a table that ends with an address", () => {
-    const text = `|A|\n|---|\n|\`${heartUrl}\`|\n\n${hearts} x`;
-    for (const hyperlinks of [true, false]) {
-      expect(linkedText(renderLinks(text, 8, hyperlinks))).toEqual([[heartUrl, `${list}/`]]);
     }
   });
 
@@ -435,12 +450,26 @@ describe("HyperlinkMarkdown", () => {
     expect(renderLinks(fence(urls.join("\n")), 120, true)).toEqual(urls.map((url) => link(url)));
   });
 
-  it("does not take a mark in the reply for one of its own", () => {
-    const text = `a\u{e01ef} b\u{e01ef}\u{e0100} \`${list}\u{e01ef}\``;
-    const lines = new HyperlinkMarkdown(text, 0, 0, plainTheme).render(120);
+  const selectors = Array.from({ length: 240 }, (_value, index) =>
+    String.fromCodePoint(0xe0100 + index),
+  );
+  it.each([
+    ["one that no mark uses", "\u{e01ef}"],
+    ["the first mark", "\u{e0124}"],
+    ["a whole mark", "\u{e0124}\u{e0100}\u{e0124}"],
+    ["all but one", selectors.slice(0, -1).join("")],
+  ])("keeps variation selectors in the reply: %s", (_name, selector) => {
+    const url = `${list}/\u845b${selector}`;
+    const text = `\u845b${selector} \`${url}\` \u845b${selector}\n\n${fence(`"${url}"`)}`;
+    for (const hyperlinks of [true, false]) {
+      expect(renderLinks(text, 120, hyperlinks)).toEqual([link(url), link(url)]);
+      expect(linkedText(renderLinks(text, 20, hyperlinks))).toEqual([[url, `${url}${url}`]]);
+    }
+  });
 
-    expect(osc8Links(lines)).toEqual([link(list)]);
-    expect(lines.map((line) => stripAnsi(line).trimEnd())).toEqual([`a b\u{e0100} ${list}`]);
+  it("still links an address when the reply contains every variation selector", () => {
+    const text = `\u845b${selectors.join("")} ${fence(item)}\n\n${fence(item)}`;
+    expect(renderLinks(text, 120, true).at(-1)).toEqual(link(item));
   });
 
   it("renders code with thousands of nested quotes", () => {
@@ -453,6 +482,11 @@ describe("HyperlinkMarkdown", () => {
     markdown.setText(item);
 
     expect(osc8Links(markdown.render(list.length))).toEqual([link(item, list), link(item, "/b")]);
+
+    markdown.setText(`\u845b\u{e0124} \`${item}\``);
+    const lines = markdown.render(120);
+    expect(osc8Links(lines)).toEqual([link(item)]);
+    expect(lines.map((line) => stripAnsi(line).trimEnd())).toEqual([`\u845b\u{e0124} ${item}`]);
   });
 
   it("sanitizes constructor and updated markdown before rendering", () => {

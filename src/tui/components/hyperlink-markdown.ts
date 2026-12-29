@@ -2,13 +2,15 @@ import type { DefaultTextStyle, MarkdownOptions, MarkdownTheme } from "@earendil
 import { Markdown } from "@earendil-works/pi-tui";
 import {
   addOsc8Hyperlinks,
+  type CodeLinks,
   extractUrls,
-  LINK_MARK,
+  findUnusedLinkMark,
   linkCodeSuffixes,
   linkCodeUrls,
   linkInlineCodeUrls,
   markCodeLinks,
   separateLabel,
+  takeCodeLinks,
   textOutsideCodeLinks,
 } from "../osc8-hyperlinks.js";
 import { isolateRtlRenderedLine, sanitizeTerminalControlsAndBinary } from "../tui-formatters.js";
@@ -17,7 +19,7 @@ function sanitizeMarkdownDisplayText(text: string): string {
   if (!text) {
     return text;
   }
-  return sanitizeTerminalControlsAndBinary(text).replaceAll(LINK_MARK, "") || "(no output)";
+  return sanitizeTerminalControlsAndBinary(text) || "(no output)";
 }
 
 interface MarkdownToken {
@@ -46,7 +48,7 @@ function sourceOutsideCode(token: MarkdownToken): string {
 
 export class HyperlinkMarkdown extends Markdown {
   private urls = new Set<string>();
-  private readonly codeLinks: string[];
+  private readonly codeLinks: CodeLinks;
   private cachedRender?: { width: number; lines: string[] };
 
   constructor(
@@ -57,7 +59,8 @@ export class HyperlinkMarkdown extends Markdown {
     defaultTextStyle?: DefaultTextStyle,
     options?: MarkdownOptions,
   ) {
-    const codeLinks: string[] = [];
+    const displayText = sanitizeMarkdownDisplayText(text);
+    const codeLinks: CodeLinks = { mark: findUnusedLinkMark(displayText), targets: [] };
     const markCode = (code: string) => markCodeLinks(linkCodeUrls(code), codeLinks);
     const linkedTheme: MarkdownTheme = {
       ...theme,
@@ -67,14 +70,7 @@ export class HyperlinkMarkdown extends Markdown {
         markCode(code).split("\n").map(theme.codeBlock),
       link: (label) => theme.link(separateLabel(label)),
     };
-    super(
-      sanitizeMarkdownDisplayText(text),
-      paddingX,
-      paddingY,
-      linkedTheme,
-      defaultTextStyle,
-      options,
-    );
+    super(displayText, paddingX, paddingY, linkedTheme, defaultTextStyle, options);
     this.codeLinks = codeLinks;
     // SAFETY: Pi TUI keeps these methods private, but calls them on the instance: renderToken for every block,
     // also in quotes and list items, and renderInlineTokens for every paragraph, heading and table cell.
@@ -85,9 +81,19 @@ export class HyperlinkMarkdown extends Markdown {
     const renderToken = renderer.renderToken.bind(this);
     renderer.renderToken = (token, ...args) => {
       if (token.type !== "list" && token.type !== "blockquote") {
-        extractUrls(sourceOutsideCode(token)).forEach((url) => this.urls.add(url));
+        const source = codeLinks.mark ? sourceOutsideCode(token) : token.raw;
+        extractUrls(source).forEach((url) => this.urls.add(url));
       }
-      return renderToken(token, ...args);
+      if (token.type !== "table") {
+        return renderToken(token, ...args);
+      }
+      const table: MarkdownToken = {
+        ...token,
+        get raw() {
+          return markCode(token.raw);
+        },
+      };
+      return renderToken(table, ...args);
     };
     const renderInlineTokens = renderer.renderInlineTokens.bind(this);
     let depth = 0;
@@ -107,16 +113,21 @@ export class HyperlinkMarkdown extends Markdown {
       return this.cachedRender.lines;
     }
     this.urls.clear();
-    this.codeLinks.length = 0;
-    const lines = addOsc8Hyperlinks(super.render(width), this.urls, this.codeLinks).map(
-      isolateRtlRenderedLine,
-    );
+    this.codeLinks.targets.length = 0;
+    const rows = super.render(width).map((line) => takeCodeLinks(line, this.codeLinks));
+    const lines = addOsc8Hyperlinks(
+      rows.map(({ line }) => line),
+      this.urls,
+      rows.map(({ ranges }) => ranges),
+    ).map(isolateRtlRenderedLine);
     this.cachedRender = { width, lines };
     return lines;
   }
 
   override setText(text: string): void {
-    super.setText(sanitizeMarkdownDisplayText(text));
+    const displayText = sanitizeMarkdownDisplayText(text);
+    super.setText(displayText);
+    this.codeLinks.mark = findUnusedLinkMark(displayText);
   }
 
   override invalidate(): void {
