@@ -210,6 +210,7 @@ export function createOperatorApprovalSessionEventRuntime(params: {
           [...params.clients].some(
             (client) =>
               client.connect.device?.id?.trim() === scope.reviewerDeviceId &&
+              canReviewOperatorApproval(client) &&
               isRemoteApprovalRequester(event.record.id, client),
           ))
       ) {

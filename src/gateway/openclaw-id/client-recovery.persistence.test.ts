@@ -4099,9 +4099,8 @@ async function checkMemberAndNodeGrants(
         guard,
       );
       expect(session.isCurrent()).toBe(false);
-      await vi.waitFor(() => expect(deletePushSubscriptions).toHaveBeenCalled());
+      await vi.waitFor(() => expect(removedWhenDeleted).toEqual([true]));
       expect(deletePushSubscriptions.mock.calls).toEqual([[[peer(20)]]]);
-      expect(removedWhenDeleted).toEqual([true]);
       await vi.waitFor(() => expect(closeConnections).toHaveBeenCalledWith(["member-run"]));
       if (action !== "endMember") {
         expect(admitRecordedOpenClawIdPrincipal(saved)).toEqual(saved);
