@@ -222,20 +222,11 @@ function withoutUnroutableWebhook<T extends { mode?: string; to?: string; accoun
 
 export function decideFailureAlertTargets(
   deps: Parameters<typeof resolveFailureAlert>[0]["deps"],
-  runs: readonly {
-    job: Parameters<typeof resolveFailureAlert>[1];
-    resolvedPrimary?: CronDeliveryTrace["resolved"];
-    primaryWebhookReportsRun?: boolean;
-  }[],
+  jobs: readonly Parameters<typeof resolveFailureAlert>[1][],
 ): FailureAlertTargetMatches {
   const failureAlertTargetMatches: FailureAlertTargetMatches = {};
-  for (const run of runs) {
-    resolveFailureAlert(
-      { deps, failureAlertTargetMatches },
-      run.job,
-      run.resolvedPrimary,
-      run.primaryWebhookReportsRun,
-    );
+  for (const job of jobs) {
+    resolveFailureAlert({ deps, failureAlertTargetMatches }, job);
   }
   return failureAlertTargetMatches;
 }

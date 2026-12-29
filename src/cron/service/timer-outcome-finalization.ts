@@ -51,8 +51,8 @@ async function retryContendedFinalization<T>(
     } catch (error) {
       if (
         classifyGatewayStorageFailure(error) === undefined ||
-        hasStorageWorkerMemoryFailure(error) ||
-        !canRetry()
+        !canRetry() ||
+        hasStorageWorkerMemoryFailure(error)
       ) {
         throw error;
       }
@@ -213,13 +213,7 @@ export async function finalizeCompletedCronRunOutcomes(
             { cronConfig: state.deps.cronConfig, defaultAgentId },
             outcomes.flatMap((outcome) => {
               const current = state.store?.jobs.find((job) => job.id === outcome.jobId);
-              return [outcome.job, ...(current && current !== outcome.job ? [current] : [])].map(
-                (job) => ({
-                  job,
-                  resolvedPrimary: outcome.delivery?.resolved,
-                  primaryWebhookReportsRun: outcome.triggerEval?.fired !== false,
-                }),
-              );
+              return current && current !== outcome.job ? [outcome.job, current] : [outcome.job];
             }),
           ),
           outcomes: outcomes.map(
