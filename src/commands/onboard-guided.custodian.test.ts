@@ -84,7 +84,7 @@ describe("runGuidedOnboarding", () => {
         expect(deps.runBrowserHandoff).not.toHaveBeenCalled();
       } else {
         expect(deps.runBrowserHandoff).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ sessionKey }),
+          expect.objectContaining({ sessionKey, continuesInTerminal: true }),
         );
       }
       expect(deps.launchHatchTui).toHaveBeenCalledExactlyOnceWith({

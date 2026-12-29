@@ -349,6 +349,8 @@ export const zh_TW = {
       applyFailedFallback: "套用設定時發生問題：{detail}\n我們改為在聊天中一起完成吧。",
       browserHandoffContinuing: "儀表板已連線 — 請在瀏覽器中繼續。",
       browserHandoffCopy: "請在瀏覽器中開啟此 URL：\n\n{url}\n\n正在等待儀表板連線…",
+      browserHandoffCopyTerminal:
+        "請在瀏覽器中開啟此 URL：\n\n{url}\n\n最多等待儀表板 {duration}，之後設定將在此終端機中繼續。",
       browserHandoffOpening: "正在開啟 Control UI 儀表板並等待連線…",
       browserHandoffReady: "瀏覽器已準備好 — 之後可以在設定中找到我。",
       browserHandoffTitle: "在瀏覽器中繼續",
