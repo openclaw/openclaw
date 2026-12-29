@@ -1,6 +1,8 @@
 import { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { isCrustaceanSlug } from "../../agents/session-slug.js";
+import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../../auto-reply/heartbeat.js";
 import {
   appendReplyMediaFailures,
   setReplyPayloadMetadata,
@@ -14,11 +16,14 @@ import {
   loadSessionEntry,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import * as entryReader from "../../config/sessions/session-entry-read-runtime.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { captureGatewayRootWorkReleaseObserver } from "../../process/gateway-work-admission.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import * as skills from "../../skills/discovery/chat-commands.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import {
   withOpenClawTestState,
@@ -27,6 +32,7 @@ import {
 import { generateWorktreeSessionTitle } from "../dashboard-session-title.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { sessionTitleRequests } from "../session-title-state.js";
+import * as transcript from "../session-transcript-title-reader.js";
 import { scheduleChatDashboardSessionTitle } from "./chat-send-background.js";
 import type { DeliveredChatSendReply } from "./chat-send-command-replies.js";
 import { createReplyDispatch } from "./chat-send-reply-dispatch.test-support.js";
@@ -387,6 +393,57 @@ it.each([
   });
 });
 
+it("keeps the link excerpt when the model finishes at the scheduled opening title deadline", async () => {
+  await withTitle(
+    {
+      cfg: {
+        agents: { defaults: { model: "openai/gpt-5.6-sol" } },
+        timeouts: { "session-title": 1_000 },
+      },
+    },
+    async ({ scope, append, waiting, reply, start, finish }) => {
+      const link = "https://example.test/release";
+      await append(link);
+      const delivered = await reply("The release checklist is ready");
+      const turn = createDeferredCore<readonly DeliveredChatSendReply[]>();
+      const prepared = createDeferredCore();
+      const read = transcript.readSessionTitleFieldsFromTranscriptAsync;
+      using reader = vi.spyOn(transcript, "readSessionTitleFieldsFromTranscriptAsync");
+      reader.mockImplementation(async (...args) => {
+        const result = await read(...args);
+        prepared.resolve();
+        return result;
+      });
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      const ready = waiting();
+      const started = start(link, turn.promise);
+      try {
+        await ready;
+        await prepared.promise;
+        await vi.advanceTimersByTimeAsync(900);
+        expect(loadSessionEntry(scope)?.titleFallbackReady).toBe(true);
+        expect(generate).not.toHaveBeenCalled();
+        turn.resolve(delivered);
+        await started;
+        await vi.advanceTimersByTimeAsync(100);
+        await finish("Late model title");
+        expect.soft(loadSessionEntry(scope)?.displayName).toBeUndefined();
+        expect(generate).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            userMessage: `User: ${link}\nAssistant: The release checklist is ready`,
+            timeoutMs: 100,
+            deadline: 1_000,
+          }),
+        );
+        expect(loadSessionEntry(scope)?.titleFallbackReady).toBe(true);
+      } finally {
+        turn.resolve(delivered);
+        vi.useRealTimers();
+      }
+    },
+  );
+});
+
 it.each([undefined, "Review original"])(
   "uses the committed rewrite for a deferred title (worktree: %s)",
   async (titleSource) => {
@@ -448,6 +505,129 @@ it("names a confirmed audio-only opening from the visible reply", async () => {
   });
 });
 
+const preparationStages = ["recording first row", "skill commands", "transcript"] as const;
+it.each([
+  ...preparationStages.flatMap((stage) =>
+    ([999, 1_000, 1_001] as const).map((elapsed) => [stage, elapsed, "matched"] as const),
+  ),
+  ["recording first row", 999, "ID only"],
+  ["recording first row", 999, "replaced"],
+  ["recording first row", 999, "empty delivery"],
+  ["transcript", 999, "empty delivery"],
+] as const)(
+  "names a native opening only for a timely visible reply (%s, %i ms, %s)",
+  async (stage, elapsed, occurrence) => {
+    const recording = stage === "recording first row";
+    await withTitle(
+      {
+        sessionKey: "agent:main:ios-recording",
+        cfg: {
+          agents: { defaults: { model: "openai/gpt-5.6-sol" } },
+          timeouts: { "session-title": 1_000 },
+        },
+        titleSource:
+          recording || occurrence === "empty delivery" ? "Unrelated worktree request" : undefined,
+      },
+      async ({ cfg, context, scope, append, reply }) => {
+        const rawMessage = recording ? "" : INTERNAL_WAKE_TRANSCRIPT_PROMPTS.cron;
+        const anchor = await append(rawMessage);
+        const admitted = loadSessionEntry(scope)!;
+        const delivered = await reply(
+          "The recording covers release planning.",
+          occurrence === "empty delivery",
+        );
+        const turn = createDeferredCore<readonly DeliveredChatSendReply[]>();
+        const paused = createDeferredCore();
+        const resume = createDeferredCore();
+        const released = createDeferredCore();
+        const pause = async () => {
+          const observe = captureGatewayRootWorkReleaseObserver();
+          if (!observe) {
+            throw new Error("Missing title work owner");
+          }
+          observe(() => released.resolve());
+          paused.resolve();
+          await resume.promise;
+        };
+        const read = entryReader.readSessionEntryReadOnlyInWorker;
+        using first = vi.spyOn(entryReader, "readSessionEntryReadOnlyInWorker");
+        using discovery = vi.spyOn(skills, "prepareSkillCommandsForWorkspace");
+        using history = vi.spyOn(transcript, "readSessionTitleFieldsFromTranscriptAsync");
+        using write = vi.spyOn(sessionAccessor, "patchSessionEntryCore");
+        if (recording) {
+          first.mockImplementationOnce(async (...args) => {
+            await pause();
+            return read(...args);
+          });
+        } else if (stage === "skill commands") {
+          discovery.mockImplementationOnce(async () => {
+            await pause();
+            return [];
+          });
+        } else {
+          history.mockImplementationOnce(async () => {
+            await pause();
+            return { firstUserMessage: "Late transcript", lastMessagePreview: null };
+          });
+        }
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+        try {
+          scheduleChatDashboardSessionTitle(
+            {
+              ...scope,
+              cfg,
+              context,
+              admittedSessionId: scope.sessionId,
+              admittedOccurrence: occurrence === "ID only" ? undefined : admitted,
+              recordedInputStorePath: scope.storePath,
+              confirmedRecording: true,
+              request: { rawMessage, normalizedAttachments: [] },
+            },
+            turn.promise,
+            anchor,
+          );
+          const pending = sessionTitleRequests.get(scope);
+          expect(pending).toBeDefined();
+          await paused.promise;
+          clock.mockReturnValue(elapsed);
+          turn.resolve(delivered);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(generate).not.toHaveBeenCalled();
+          expect(write).not.toHaveBeenCalled();
+          clock.mockReturnValue(Math.max(1_000, elapsed));
+          await vi.advanceTimersByTimeAsync(1_000);
+          await pending;
+          expect(sessionTitleRequests.get(scope)).toBeUndefined();
+          if (occurrence === "replaced") {
+            await replaceSessionEntry(scope, { ...admitted, lifecycleRevision: "new-opening" });
+          }
+          resume.resolve();
+          await released.promise;
+          const current = loadSessionEntry(scope);
+          const eligible = elapsed < 1_000 && occurrence === "matched";
+          expect(write).toHaveBeenCalledTimes(eligible ? 1 : 0);
+          if (eligible) {
+            expect(isCrustaceanSlug(current?.displayName ?? "")).toBe(true);
+          } else {
+            expect(current?.displayName).toBeUndefined();
+          }
+          expect(current?.titleFallbackReady).toBeUndefined();
+          expect(current?.updatedAt).toBe(admitted.updatedAt);
+          expect(first).toHaveBeenCalledOnce();
+          expect(discovery).toHaveBeenCalledTimes(recording ? 0 : 1);
+          expect(history).toHaveBeenCalledTimes(stage === "transcript" ? 1 : 0);
+          expect(generate).not.toHaveBeenCalled();
+        } finally {
+          resume.resolve();
+          turn.resolve(delivered);
+          vi.useRealTimers();
+        }
+      },
+    );
+  },
+);
+
 it("uses the start of a streamed answer when there is no final delivery", async () => {
   await withTitle({}, async ({ append, start, finish }) => {
     await append("Review this");
@@ -472,6 +652,128 @@ it("uses the start of a streamed answer when there is no final delivery", async 
     );
     await finish();
   });
+});
+
+it.each([
+  ["ios-topic", "model response", 999],
+  ["ios-topic", "model failure", 1_000],
+  ["node-device", "model response", 1_250],
+  ["node-device", "store read", 1_000],
+] as const)("names a scheduled %s chat with a %s at %i ms", async (target, stage, elapsed) => {
+  await withTitle(
+    {
+      sessionKey: `agent:main:${target}`,
+      cfg: {
+        agents: { defaults: { model: "openai/gpt-5.6-sol" } },
+        timeouts: { "session-title": 1_000 },
+      },
+    },
+    async ({ scope, start, fail, finish }) => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      const patch = sessionAccessor.patchSessionEntryCore;
+      using write = vi.spyOn(sessionAccessor, "patchSessionEntryCore");
+      write.mockImplementation((...args) => {
+        if (stage === "store read") {
+          vi.advanceTimersByTime(1);
+        }
+        return patch(...args);
+      });
+      try {
+        await start("Plan the next release", Promise.resolve());
+        vi.advanceTimersByTime(stage === "store read" ? elapsed - 1 : elapsed);
+        if (stage === "model failure") {
+          await fail();
+        } else {
+          await finish("Release planning");
+        }
+        const entry = loadSessionEntry(scope);
+        if (elapsed < 1_000) {
+          expect(entry?.displayName).toBe("Release planning");
+        } else {
+          expect(isCrustaceanSlug(entry?.displayName ?? "")).toBe(true);
+        }
+        expect(entry?.titleFallbackReady).toBeUndefined();
+        expect(entry?.updatedAt).toBe(1);
+        expect(generate).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ timeoutMs: 1_000, deadline: 1_000 }),
+        );
+        expect(write).toHaveBeenCalledOnce();
+        expect(sessionTitleRequests.get(scope)).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+});
+
+it.each(["reply", "transcript"])("names an iOS opening at %s expiry", async (stage) => {
+  await withTitle(
+    {
+      sessionKey: "agent:main:ios-first-chat",
+      cfg: {
+        agents: { defaults: { model: "openai/gpt-5.6-sol" } },
+        timeouts: { "session-title": 1_000 },
+      },
+    },
+    async ({ scope, cfg, context, append, reply }) => {
+      const message = "Review this";
+      const anchor = await append(message);
+      const delivered = await reply("The release checklist is ready");
+      const turn = createDeferredCore<readonly DeliveredChatSendReply[]>();
+      const prepared = createDeferredCore();
+      const release = createDeferredCore();
+      const read = transcript.readSessionTitleFieldsFromTranscriptAsync;
+      using reader = vi.spyOn(transcript, "readSessionTitleFieldsFromTranscriptAsync");
+      reader.mockImplementation(async (...args) => {
+        const result = await read(...args);
+        prepared.resolve();
+        if (stage === "transcript") {
+          await release.promise;
+        }
+        return result;
+      });
+      using write = vi.spyOn(sessionAccessor, "patchSessionEntryCore");
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      try {
+        scheduleChatDashboardSessionTitle(
+          {
+            ...scope,
+            admittedSessionId: scope.sessionId,
+            cfg,
+            context,
+            request: { rawMessage: message, normalizedAttachments: [] },
+          },
+          turn.promise,
+          anchor,
+        );
+        const pending = sessionTitleRequests.get(scope);
+        expect(pending).toBeDefined();
+        await prepared.promise;
+        await vi.advanceTimersByTimeAsync(999);
+        expect(write).not.toHaveBeenCalled();
+        expect(generate).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await pending;
+        const name = loadSessionEntry(scope)?.displayName;
+        expect.soft(isCrustaceanSlug(name ?? "")).toBe(true);
+        await vi.advanceTimersByTimeAsync(250);
+        release.resolve();
+        turn.resolve(delivered);
+        await vi.advanceTimersByTimeAsync(0);
+        const current = loadSessionEntry(scope);
+        expect(current?.displayName).toBe(name);
+        expect(current?.titleFallbackReady).toBeUndefined();
+        expect(current?.updatedAt).toBe(1);
+        expect(generate).not.toHaveBeenCalled();
+        expect(reader).toHaveBeenCalledOnce();
+        expect(write).toHaveBeenCalledOnce();
+      } finally {
+        release.resolve();
+        turn.resolve(delivered);
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 
 it("still infers a native title from the opening after a failed turn", async () => {
