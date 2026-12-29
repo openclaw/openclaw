@@ -298,8 +298,9 @@ export async function processMessage(params: {
     senderE164: sender.e164 ?? undefined,
     normalizeE164,
   });
-  const shouldCheckCommandAuth = shouldComputeCommandAuthorized(commandBody, params.cfg);
-  const isTextCommand = isControlCommandMessage(commandBody, params.cfg);
+  const shouldCheckCommandAuth =
+    !params.msg.forwarded && shouldComputeCommandAuthorized(commandBody, params.cfg);
+  const isTextCommand = !params.msg.forwarded && isControlCommandMessage(commandBody, params.cfg);
   const commandAuthorized = shouldCheckCommandAuth
     ? await resolveWhatsAppCommandAuthorized({
         cfg: params.cfg,

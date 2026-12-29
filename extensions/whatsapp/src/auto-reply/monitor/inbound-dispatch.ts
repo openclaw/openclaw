@@ -315,6 +315,7 @@ export async function prepareWhatsAppInboundContext(params: {
     access: mentions || commands ? { mentions, commands } : undefined,
     command: params.command,
     extra: {
+      CommandInterpretationSuppressed: params.msg.forwarded,
       Transcript: params.transcript,
       GroupSubject: params.msg.group?.subject ?? undefined,
       GroupMembers: formatGroupMembers({

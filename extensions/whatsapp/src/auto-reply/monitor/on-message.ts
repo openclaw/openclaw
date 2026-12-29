@@ -530,7 +530,7 @@ export function createWebOnMessageHandler(params: {
             commandBody = commandBody.replace(pattern, " ");
           }
         }
-        commandBody = commandBody.replace(/\s+/g, " ").trim();
+        commandBody = msg.forwarded ? "" : commandBody.replace(/\s+/g, " ").trim();
         const activationCommand = parseActivationCommand(commandBody);
         const ownerSender = normalizeWhatsAppIngressPhone(
           getSenderIdentity(msg, account.authDir).e164 ?? "",
