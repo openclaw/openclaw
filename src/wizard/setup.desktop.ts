@@ -167,9 +167,11 @@ async function readDesktopTarget(
       assertCurrent();
     },
   };
+  let receipt: Promise<boolean | undefined> | undefined;
   return {
     current,
     effects,
+    approvalCommitted: () => receipt,
     save: async (next: OpenClawConfig, binding: string | null, cleanupOnly = false) => {
       const { saveComputerConsent } = await import("../gateway/desktop/computer-consent.js");
       const saved = await saveComputerConsent(
@@ -178,7 +180,10 @@ async function readDesktopTarget(
         {
           signal,
           assertCurrent: assertSetupCurrent,
-          onCommitting: (result) => scope?.onDesktopCommit?.(result, binding !== null, recovery),
+          onCommitting: (result) => {
+            receipt = result;
+            scope?.onDesktopCommit?.(result, binding !== null, recovery);
+          },
         },
         async (computer, beforeCommit) => {
           effects.assertCurrent();
@@ -450,7 +455,16 @@ export async function setupGatewayDesktop(params: {
       effects.assertCurrent();
       const confirmed = await isApproved();
       effects.assertCurrent();
-      const saved = confirmed ? current : await save(plugin.config, binding);
+      const reportSaved = async (error: unknown): Promise<never> => {
+        if (!scope?.onDesktopCommit && (await target.approvalCommitted())) {
+          await prompter.note(
+            `Gateway desktop access was saved. Run ${resume} on ${host} and choose Turn off Gateway desktop control to revoke it.`,
+            title,
+          );
+        }
+        throw error;
+      };
+      const saved = confirmed ? current : await save(plugin.config, binding).catch(reportSaved);
       const message = [
         `Desktop test passed on ${host}.`,
         process.platform === "linux"
@@ -465,12 +479,19 @@ export async function setupGatewayDesktop(params: {
       ]
         .filter(Boolean)
         .join(" ");
-      if (!confirmed && scope?.onDesktopCommit) {
-        const action = await prompter.select({
-          message: "Gateway desktop access was saved. " + message,
-          initialValue: "continue",
-          options: [{ value: "continue", label: "Continue setup" }, offOption],
-        });
+      if (confirmed || !scope?.onDesktopCommit) {
+        await prompter.note(message, title).catch(reportSaved);
+      }
+      if (!confirmed) {
+        const action = await prompter
+          .select({
+            message: scope?.onDesktopCommit
+              ? "Gateway desktop access was saved. " + message
+              : "Gateway desktop access was saved.",
+            initialValue: "continue",
+            options: [{ value: "continue", label: "Continue setup" }, offOption],
+          })
+          .catch(reportSaved);
         if (action === "off") {
           const updated = await readDesktopTarget(params.configPath, saved, resume, scope);
           if (!updated) {
@@ -483,8 +504,6 @@ export async function setupGatewayDesktop(params: {
           );
           return disabled;
         }
-      } else {
-        await prompter.note(message, title);
       }
       return saved;
     }

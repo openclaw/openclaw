@@ -24,6 +24,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { getOpenClawStateWorkerOwner } from "../state/openclaw-state-worker-owner.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import { WizardCancelledError } from "../wizard/prompts.js";
 import { setupGatewayDesktop } from "../wizard/setup.desktop.js";
 import * as shared from "../wizard/setup.shared.js";
 import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
@@ -557,7 +558,13 @@ it("keeps skip inert, retries with one consent and saves only verified access, t
       expect.stringContaining("primary display"),
       expect.stringContaining("Gateway desktop"),
     );
-    expect(prompts.select).toHaveBeenCalledTimes(2);
+    expect(prompts.select).toHaveBeenCalledTimes(3);
+    expect(prompts.select).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        initialValue: "continue",
+        message: expect.stringContaining("access was saved"),
+      }),
+    );
     if (process.platform === "linux") {
       expect(prompts.note).toHaveBeenCalledWith(
         expect.stringContaining("keyboard events were not tested"),
@@ -600,7 +607,16 @@ it.each([
       const first = await attempt([manual ? "test" : "allow"]);
       const saved = await read();
       expect(await hasComputerConsent(saved.desktop!.computer!)).toBe(true);
-      expect(first.select).toHaveBeenCalledOnce();
+      expect(first.select).toHaveBeenCalledTimes(2);
+      expect(first.select).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          initialValue: "continue",
+          options: [
+            { value: "continue", label: "Continue setup" },
+            { value: "off", label: "Turn off Gateway desktop control" },
+          ],
+        }),
+      );
       expect(first.note).toHaveBeenCalledWith(
         expect.stringMatching(
           disabled
@@ -868,27 +884,61 @@ it("preserves the original opt-in when a retest is cancelled", async () => {
   });
 });
 
-it("turns off a just-saved desktop approval from the hosted success step", async () => {
-  await fixture(vision, async ({ attempt, check, read }) => {
-    check.mockResolvedValue(checked);
-    const receipts: Promise<boolean | undefined>[] = [];
-    const prompts = await attempt(["allow", "off"], {
-      signal: new AbortController().signal,
-      assertCurrent: () => {},
-      onDesktopCommit: (result) => {
-        receipts.push(result);
-      },
+it.each(["local", "hosted"])(
+  "turns off a just-saved desktop approval from the %s success step",
+  async (flow) => {
+    await fixture(vision, async ({ attempt, check, read }) => {
+      check.mockResolvedValue(checked);
+      const receipts: Promise<boolean | undefined>[] = [];
+      const prompts = await attempt(
+        ["allow", "off"],
+        flow === "hosted"
+          ? {
+              signal: new AbortController().signal,
+              assertCurrent: () => {},
+              onDesktopCommit: (result) => {
+                receipts.push(result);
+              },
+            }
+          : undefined,
+      );
+      expect(prompts.select).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining("access was saved"),
+          options: expect.arrayContaining([expect.objectContaining({ value: "off" })]),
+        }),
+      );
+      expect(await Promise.all(receipts)).toEqual(flow === "hosted" ? [true, true] : []);
+      await closeOpenClawStateDatabaseAsync();
+      expect((await read()).desktop?.computer).toBe("off");
+      expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
     });
-    expect(prompts.select).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        message: expect.stringContaining("access was saved"),
-        options: expect.arrayContaining([expect.objectContaining({ value: "off" })]),
-      }),
+  },
+);
+
+it("reports the saved local grant and profile-specific recovery on cancellation", async () => {
+  await fixture(vision, async ({ read, check }) => {
+    vi.stubEnv("OPENCLAW_PROFILE", "example");
+    check.mockResolvedValue(checked);
+    const prompter = createWizardPrompter({}, { selectValues: ["allow"] });
+    const select = prompter.select;
+    prompter.select = async (params) => {
+      if (params.initialValue === "continue") {
+        throw new WizardCancelledError();
+      }
+      return select(params);
+    };
+    await expect(
+      setupGatewayDesktop({ config: await read(), configPath: resolveConfigPath(), prompter }),
+    ).rejects.toBeInstanceOf(WizardCancelledError);
+    expect(prompter.note).toHaveBeenLastCalledWith(
+      expect.stringMatching(
+        /access was saved.*--profile example configure --section desktop.*Turn off/,
+      ),
+      expect.any(String),
     );
-    expect(await Promise.all(receipts)).toEqual([true, true]);
     await closeOpenClawStateDatabaseAsync();
-    expect((await read()).desktop?.computer).toBe("off");
-    expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
+    expect(await hasComputerConsent((await read()).desktop!.computer!)).toBe(true);
   });
 });
 
