@@ -139,6 +139,24 @@ function projectionSource(snapshot: unknown) {
   return { error, response, nestedError, bodyValue };
 }
 
+export function providerTimingBody(snapshot: unknown) {
+  const { error, bodyValue } = projectionSource(snapshot);
+  // A display preview can omit the SDK's typed status. Include only the
+  // matching error's details from the bounded snapshot, never another body.
+  const sdk = asOptionalRecord(error?.error);
+  const preview = asOptionalRecord(bodyValue);
+  if (
+    sdk &&
+    sdk !== preview &&
+    typeof sdk.message === "string" &&
+    sdk.message === preview?.message &&
+    Array.isArray(sdk.details)
+  ) {
+    return [bodyValue, sdk.details];
+  }
+  return bodyValue ?? snapshot;
+}
+
 function buildProjection(snapshot: unknown, signal?: AbortSignal) {
   const { error, response, nestedError, bodyValue } = projectionSource(snapshot);
   const status = [error?.status, error?.statusCode, response?.status, response?.statusCode].find(
@@ -260,7 +278,7 @@ export function projectProviderError(
       return { ...replay, stopReason: signal?.aborted ? "aborted" : replay.stopReason };
     }
     let localSnapshot = projectDiagnosticValue(error);
-    const timingBody = projectionSource(localSnapshot).bodyValue ?? localSnapshot;
+    const timingBody = providerTimingBody(localSnapshot);
     const ownedErrorCodes = new Set([
       LOCAL_SERVICE_ERROR_CODE,
       "openclaw.provider_headers_timeout",

@@ -1,3 +1,4 @@
+import { projectDiagnosticValue } from "@openclaw/ai/diagnostics";
 import {
   RETRY_AFTER_TEXT_RE,
   nestedRetryInfoSeconds,
@@ -7,7 +8,9 @@ import {
 } from "@openclaw/ai/internal/retry-after";
 import { extractBalancedJsonFragments } from "@openclaw/normalization-core";
 import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { providerTimingBody } from "../../../packages/ai/src/utils/provider-error.js";
 import {
+  captureApiRejection,
   PROVIDER_TRUNCATION_SUFFIX,
   retryTimingText,
   withoutRejectedInput,
@@ -182,7 +185,7 @@ function claudeResetSeconds(message: string | undefined, nowMs: number): number 
   return undefined;
 }
 
-function diagnosticRetryDelaySeconds(value: unknown) {
+function diagnosticRetryDelaySeconds(value: unknown, filter = retryTimingText) {
   if (typeof value === "string" && stripRetryTiming(value).endsWith(PROVIDER_TRUNCATION_SUFFIX)) {
     if (!value.includes('"retryDelay"')) {
       return undefined;
@@ -195,7 +198,7 @@ function diagnosticRetryDelaySeconds(value: unknown) {
     }
     return floor;
   }
-  return parseGoogleRetryDelaySeconds(value, retryTimingText);
+  return parseGoogleRetryDelaySeconds(value, filter);
 }
 
 function retryTextSeconds(raw: string | undefined, nowMs: number): number | undefined {
@@ -214,11 +217,25 @@ export function resolveRetryAfterMs(
 ): number | undefined {
   const body = typeof errorBody === "string" ? safeParseJsonRecord(errorBody) : errorBody;
   const headers = parseRetryAfterErrorTiming(body, nowMs);
+  // A thrown SDK error and its assistant projection must use the same
+  // rejection context, even when the caller already filtered the headline.
+  const snapshot =
+    errorBody && typeof errorBody === "object" ? projectDiagnosticValue(errorBody) : undefined;
+  const headline =
+    snapshot &&
+    typeof snapshot === "object" &&
+    "message" in snapshot &&
+    typeof snapshot.message === "string"
+      ? snapshot.message
+      : message;
+  const selected = snapshot ? captureApiRejection(headline, snapshot).rejection : undefined;
+  const filter = (text: string) => retryTimingText(text, selected);
   const seconds =
     maxDefined(
       headers?.explicitSeconds,
-      retryTextSeconds(message, nowMs),
-      diagnosticRetryDelaySeconds(errorBody),
+      retryTextSeconds(message && selected ? filter(message) : message, nowMs),
+      diagnosticRetryDelaySeconds(errorBody, filter),
+      nestedRetryInfoSeconds(providerTimingBody(snapshot)),
     ) ?? headers?.resetSeconds;
   return seconds === undefined ? undefined : Math.ceil(seconds * 1000);
 }

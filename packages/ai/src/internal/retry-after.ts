@@ -381,11 +381,13 @@ type FilterRetryText = (text: string) => string;
 
 export function providerErrorBody(error: unknown) {
   const response = ownDataValue(error, "response");
+  const present = (value: unknown) =>
+    typeof value === "string" && !value.trim() ? undefined : value;
   return (
-    ownDataValue(error, "errorBody") ??
-    ownDataValue(error, "body") ??
-    ownDataValue(response, "body") ??
-    ownDataValue(response, "data")
+    present(ownDataValue(error, "errorBody")) ??
+    present(ownDataValue(error, "body")) ??
+    present(ownDataValue(response, "body")) ??
+    present(ownDataValue(response, "data"))
   );
 }
 

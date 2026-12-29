@@ -734,6 +734,12 @@ describe("formatAssistantErrorText", () => {
         ['HTTP 503: {"attempts":[{"status":503}]} via proxy', "format"],
         ['HTTP 503: {"message":"Dependency incident." via proxy', "format"],
         ['HTTP 503: {"code":"unknown_parameter"} via proxy', "format"],
+        ['HTTP 503: [upstream] [{"status":503},{"status":422}]', "format"],
+        ['HTTP 503: [{"status":503},{"status":422}] [upstream]', "format"],
+        ['HTTP 503: [upstream] [{"status":503},', "format"],
+        ['HTTP 503: [upstream] {"error":{"code":"unknown_parameter"}}', "format"],
+        ['HTTP 503: [upstream] {"message":"Dependency incident."}', "server_error"],
+        ['HTTP 503: [0] {"message":"Dependency incident."}', "format"],
         ["HTTP 503: [0, 1]", "format"],
         ['HTTP 503: [true, {"status":503}]', "format"],
         ["HTTP 503: [Service Unavailable]", "overloaded"],
@@ -1586,6 +1592,27 @@ describe("formatAssistantErrorText", () => {
       expect(classification).toMatchObject({ reason: rejected ? "format" : "server_error" });
       expect(shouldRetryFailoverSignal({ signal, classification })).toBe(!rejected);
       expect(isRetryableAssistantError(assistant)).toBe(!rejected);
+    }
+  });
+
+  it("uses the same delay for thrown SDK errors and assistant projections", () => {
+    const headers = { "retry-after": "2" };
+    const info = { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" };
+    const status = { details: [info] };
+    const sdk = (fields: object) => new APIError(429, fields, undefined, new Headers(headers));
+    const message = "Too many requests";
+    const error = { status: 429, headers, message };
+    for (const [failure, expected] of [
+      [sdk({ param: "mode", message: 'Invalid value: {"retryDelay":"75s"}' }), 2000],
+      [sdk({ message, attempts: [{}, { details: { error: status } }] }), 75000],
+      [sdk({ message, attempts: [{ details: { error: status } }, {}] }), 2000],
+      [{ ...error, body: { detail: info } }, 75000],
+      [{ ...error, errorBody: "", body: status }, 75000],
+      [{ ...error, errorBody: { message }, error: { message, ...status } }, 75000],
+      [{ ...error, errorBody: { message }, body: status }, 2000],
+    ] as const) {
+      expect(projectProviderError(failure).retryAfterMs).toBe(expected);
+      expect(resolveRetryAfterMs(failure.message, 0, failure)).toBe(expected);
     }
   });
 

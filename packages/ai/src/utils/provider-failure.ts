@@ -352,8 +352,16 @@ export function startsJsonDiagnostic(text: string) {
   );
 }
 
-function independentHttpBody(raw: string) {
-  const body = stripRetryTiming(raw);
+export function independentHttpBody(raw: string) {
+  let body = stripRetryTiming(raw);
+  // A proxy label can precede a body too. Expose the JSON before deciding
+  // whether this is one outage, a clipped response or competing attempts.
+  if (body.startsWith("[") && !startsJsonDiagnostic(body)) {
+    const rest = body.slice(body.indexOf("]") + 1).trimStart();
+    if (startsJsonDiagnostic(rest)) {
+      body = rest;
+    }
+  }
   const first = startsJsonDiagnostic(body) && extractBalancedJsonPrefix(body);
   if (!first) {
     return body;
