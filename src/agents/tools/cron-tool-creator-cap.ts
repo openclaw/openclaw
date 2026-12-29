@@ -288,6 +288,15 @@ function createCronCreatorToolSelector(tools: NormalizedCronCreatorTool[]) {
   };
 }
 
+function assertNoMissingNativeStreamTool(
+  payload: Record<string, unknown> | undefined,
+  creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined,
+): void {
+  if (classifyExplicitToolsAllow(payload) === "finite") {
+    explicitFiniteToolsNeedResolution(payload, creatorToolAllowlist);
+  }
+}
+
 function explicitFiniteToolsNeedResolution(
   payload: Record<string, unknown> | undefined,
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined,
@@ -358,10 +367,11 @@ export function cronCreateRequiresCreatorAuthority(
   if (!isRecord(value)) {
     return false;
   }
+  const payload = isRecord(value.payload) ? value.payload : undefined;
   if (cronCreateRequiresStreamExecAuthority(value)) {
+    assertNoMissingNativeStreamTool(payload, creatorToolAllowlist);
     return true;
   }
-  const payload = isRecord(value.payload) ? value.payload : undefined;
   const explicitToolsAllow = classifyExplicitToolsAllow(payload);
   if (explicitToolsAllow === "empty") {
     return false;
@@ -476,6 +486,7 @@ export function planCronJobUpdatePatch(params: {
     params.currentJob &&
     cronUpdateRequiresStreamExecAuthority(patch, params.currentJob)
   ) {
+    assertNoMissingNativeStreamTool(payload, params.creatorToolAllowlist);
     return { kind: "needs-creator-authority" };
   }
   const explicitPayloadKind = readCronPayloadKind(payload);

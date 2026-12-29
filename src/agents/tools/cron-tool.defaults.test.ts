@@ -138,6 +138,32 @@ it.each(["add", "update"] as const)(
   },
 );
 
+describe.each(["add", "update"] as const)("stream %s authority", (action) => {
+  it.each([
+    {
+      toolsAllow: ["read", "exec", "process"],
+      reason: 'Requested automation tool "process" cannot be carried',
+    },
+    { toolsAllow: ["read", "exec"], reason: "Configured MCP authority is unavailable" },
+    { toolsAllow: ["process", "notes__read"], reason: "Configured MCP authority is unavailable" },
+  ])("checks the selection before saving $toolsAllow", async ({ toolsAllow, reason }) => {
+    if (action === "update") {
+      callGatewayMock.mockResolvedValueOnce(job(["read"]));
+    }
+    const schedule = { kind: "stream", command: ["node", "events.mjs"] };
+    await expect(
+      executeCron(
+        { action, id: "routine", job: { ...job(toolsAllow), schedule } },
+        { creatorToolAllowlist: ["read", "exec"], creatorToolAllowlistCaptureRef: {} },
+      ),
+    ).rejects.toThrow(reason);
+    expect(callGatewayMock).toHaveBeenCalledTimes(action === "update" ? 1 : 0);
+    if (action === "update") {
+      expect(readGatewayCall().method).toBe("cron.get");
+    }
+  });
+});
+
 describe.each([
   { name: "process", tools: [{ name: "notes_lookup", pluginId: "process" }] },
   { name: "write", tools: ["apply_patch"] },
