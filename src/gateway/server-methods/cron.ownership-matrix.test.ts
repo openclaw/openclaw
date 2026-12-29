@@ -26,7 +26,10 @@ import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { createPluginRuntimeCapabilityLease } from "../../plugins/capability-lease.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
+import { createPluginServiceCronGetter } from "../../plugins/service-cron.js";
+import { createServiceCronHost } from "../../plugins/services.test-support.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
@@ -542,6 +545,24 @@ describe("cron ownership access matrix", () => {
         expect((await run(personal, client))?.[0]).toBe(true);
       }
       expect((await run(jobFor("openai:shared"), agentFor("teammate")))?.[0]).toBe(true);
+      const inChat: CronStoredJob = { ...personal, sessionTarget: `session:${chat}` };
+      expect((await run(inChat, agentFor("teammate")))?.[0]).toBe(true);
+      const host = createServiceCronHost();
+      vi.mocked(host.readJob).mockResolvedValue(inChat);
+      vi.mocked(host.enqueueRun).mockResolvedValue({ ok: true, enqueued: true, runId: "nudge" });
+      const service = createPluginServiceCronGetter({
+        getCron: () => host,
+        lease: createPluginRuntimeCapabilityLease("workboard"),
+        isStopping: () => false,
+        pluginId: "workboard",
+      })();
+      await expect(service?.enqueueRun?.(inChat.id, "if-enabled")).resolves.toMatchObject({
+        enqueued: true,
+      });
+      vi.mocked(host.readJob).mockResolvedValue(personal);
+      await expect(service?.enqueueRun?.(personal.id, "if-enabled")).rejects.toThrow(
+        "owner's personal account",
+      );
     });
   });
 
