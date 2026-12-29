@@ -48,9 +48,6 @@ async function moveFolderBack(env: NodeJS.ProcessEnv, log: (message: string) => 
   if (agentEngineInput() || lost.length === 0) {
     return false;
   }
-  const { createConfigIO } = await import("../io.js");
-  const snapshot = await createConfigIO({ env, observe: false }).readConfigFileSnapshot();
-  const cfg = snapshot.config;
   const root = path.resolve(dirOf("main"), "../..");
   const found: Array<{ agentId: string; db: string; folder: string }> = [];
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
@@ -63,13 +60,19 @@ async function moveFolderBack(env: NodeJS.ProcessEnv, log: (message: string) => 
       }
     }
   }
-  const [{ agentId, db, folder } = { agentId: "", db: "", folder: "" }] = found;
+  const [moved] = found;
+  if (!moved || found.length > 1) {
+    return false;
+  }
+  const { agentId, db, folder } = moved;
+  const { createConfigIO } = await import("../io.js");
+  const snapshot = await createConfigIO({ env, observe: false }).readConfigFileSnapshot();
+  const cfg = snapshot.config;
   const name = path.basename(folder);
   const leases = await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env });
   if (
     !snapshot.valid ||
     cfg.session?.store ||
-    found.length !== 1 ||
     !listAgentIds(cfg).includes(agentId) ||
     listGatewayOwnedAgentIds(cfg).includes(normalizeAgentId(name)) ||
     resolveEffectiveAgentDir(cfg, agentId, { env }) !== dirOf(agentId) ||

@@ -147,7 +147,10 @@ it("does not describe a separate backup as the live agent folder", async () => {
 });
 
 function writeConfig(stateDir: string, cfg: OpenClawConfig) {
-  fs.writeFileSync(path.join(stateDir, "openclaw.json"), JSON.stringify(cfg));
+  fs.writeFileSync(
+    path.join(stateDir, "openclaw.json"),
+    JSON.stringify({ ...cfg, agents: { ownership: "explicit", ...cfg.agents } }),
+  );
 }
 
 it("moves a renamed agent folder back once and keeps its chat", async () => {
