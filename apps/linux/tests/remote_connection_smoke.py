@@ -140,9 +140,12 @@ def config_checks(config_path, original, credential, values):
     raw = config_path.read_text()
     current = json.loads(raw)
     expected_remote = original["gateway"]["remote"]
-    remote = current.get("gateway", {}).get("remote", {})
+    gateway = current.get("gateway") if isinstance(current, dict) else None
+    remote = gateway.get("remote") if isinstance(gateway, dict) else None
     return {
-        "reference_retained": remote.get(credential) == expected_remote[credential],
+        "reference_retained": (
+            isinstance(remote, dict) and remote.get(credential) == expected_remote[credential]
+        ),
         "resolved_bytes_absent": all(value not in raw for value in values),
         "config_unchanged": current == original,
     }
@@ -290,18 +293,19 @@ class FixtureHandler(QuickChatHandler):
         # An accepted hello can refresh the dashboard. Answer its replacement
         # page as well, without letting a later pass erase a failed observation.
         with launch.lock:
-            if launch.result is None or not result["passed"]:
+            if launch.result is None or (launch.result["passed"] and not result["passed"]):
                 launch.result = result
             result = launch.result
         self.reply(200, json.dumps(result).encode(), "application/json")
         launch.completed.set()
 
 
-def wait_heading(app, label, Atspi, GLib):
+def wait_heading(app, launch, Atspi, GLib):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         if app.poll() is not None:
             raise SmokeFailure("Native app exited before fixture proof was visible")
+        result = launch.result
         try:
             desktop = Atspi.get_desktop(0)
             for index in range(desktop.get_child_count()):
@@ -320,10 +324,10 @@ def wait_heading(app, label, Atspi, GLib):
                     # Match semantic controls, not unstable WebKit numeric roles.
                     if (
                         node.get_localized_role_name() == "heading"
-                        and node.get_name() == label
+                        and node.get_name() == result["heading"]
                         and node.get_state_set().contains(Atspi.StateType.VISIBLE)
                     ):
-                        return
+                        return result
                     pending.extend(
                         node.get_child_at_index(child)
                         for child in range(node.get_child_count())
@@ -427,19 +431,29 @@ def drive(binary, source, credential, label, artifacts):
                         raise SmokeFailure("Native app exited before auth bootstrap")
                     if time.monotonic() >= deadline:
                         raise SmokeFailure("Native auth bootstrap did not reach HTTP fixture")
-                result = launch.result
-                wait_heading(app, result["heading"], Atspi, GLib)
+                # A refresh can change a pass to a failure once, even while
+                # WebKit paints. Publish only the matching heading and image.
+                image = Path.home() / "reconnect.png"
+                while True:
+                    result = wait_heading(app, launch, Atspi, GLib)
+                    capture(image)
+                    if result is launch.result:
+                        break
                 screenshot = f"{stem}-{phase}-{'passed' if result['passed'] else 'failed'}.png"
-                capture(artifacts / screenshot)
+                shutil.copyfile(image, artifacts / screenshot)
+                report["phases"].append({**result, "screenshot": screenshot})
+                print(json.dumps(result), flush=True)
             finally:
                 stop_app(app)
             # Also catch a write during native shutdown, before rotating.
-            final = launch.config_checks()
-            result = launch.result
-            report["phases"].append({
-                **result, "screenshot": screenshot, "config_after_shutdown": final,
-            })
-            print(json.dumps(result), flush=True)
+            try:
+                final = launch.config_checks()
+            except (OSError, ValueError) as error:
+                raise SmokeFailure("Cannot read saved config after native shutdown") from error
+            report["phases"][-1]["config_after_shutdown"] = final
+            if result is not launch.result:
+                report["phases"][-1]["after_capture"] = launch.result
+                raise SmokeFailure(launch.result["code"])
             if not result["passed"]:
                 raise SmokeFailure(result["code"])
             if not all(final.values()):
