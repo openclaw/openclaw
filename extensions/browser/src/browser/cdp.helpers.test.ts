@@ -713,6 +713,42 @@ it("preserves query auth tokens on /devtools/page when the server accepts the fi
   expect(requestedUrls).toEqual(["/devtools/page/PAGE1?token=secret"]);
 });
 
+it("retains the original query-authenticated URL after a failed queryless fallback on transient HTTP 500", async () => {
+  const trace: Array<{ url: string; status: number }> = [];
+  let sawFirstTokenRequest = false;
+  const server = await startWsServer({
+    verifyClient: (info, callback) => {
+      const reqUrl = info.req.url ?? "";
+      if (reqUrl === "/devtools/page/PAGE1?token=valid") {
+        if (!sawFirstTokenRequest) {
+          sawFirstTokenRequest = true;
+          trace.push({ url: reqUrl, status: 500 });
+          callback(false, 500, "Internal Server Error");
+          return;
+        }
+        trace.push({ url: reqUrl, status: 101 });
+        callback(true);
+        return;
+      }
+      trace.push({ url: reqUrl, status: 401 });
+      callback(false, 401, "Unauthorized");
+    },
+  });
+  onCommand(server, (message, socket) => {
+    socket.send(JSON.stringify({ id: message.id, result: { recovered: true } }));
+  });
+  await expect(
+    withCdpSocket(new URL("/devtools/page/PAGE1?token=valid", wsUrl(server)).toString(), (send) =>
+      send("Test.ping"),
+    ),
+  ).resolves.toEqual({ recovered: true });
+  expect(trace).toEqual([
+    { url: "/devtools/page/PAGE1?token=valid", status: 500 },
+    { url: "/devtools/page/PAGE1", status: 401 },
+    { url: "/devtools/page/PAGE1?token=valid", status: 101 },
+  ]);
+});
+
 it("does not strip query strings from /devtools/page on HTTP 401 auth rejection", async () => {
   const requestedUrls: string[] = [];
   const server = await startWsServer({

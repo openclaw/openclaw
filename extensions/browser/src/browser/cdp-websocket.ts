@@ -369,10 +369,13 @@ export async function withCdpSocket<T>(
   opts?: CdpSocketOptions,
 ): Promise<T> {
   const maxHandshakeRetries = opts?.handshakeRetries ?? 2;
+  const querylessFallbackUrl = stripNativePageCdpWsQuery(wsUrl);
   let activeWsUrl = wsUrl;
-  let strippedPageQuery = false;
+  let triedQuerylessFallback = false;
+  let fallbackOriginErr: unknown;
   for (let attempt = 0; ; attempt += 1) {
     opts?.signal?.throwIfAborted();
+    const usingFallback = activeWsUrl !== wsUrl;
     const ws = openCdpWebSocket(activeWsUrl, opts);
     const { send, closeWithError } = createCdpSender(ws, opts);
 
@@ -396,17 +399,26 @@ export async function withCdpSocket<T>(
       } catch (err) {
         closeWithError(toStringifiedError(err));
         opts?.signal?.throwIfAborted();
-        if (!strippedPageQuery && isCdpHttp500HandshakeError(err)) {
-          const fallbackWsUrl = stripNativePageCdpWsQuery(activeWsUrl);
-          if (fallbackWsUrl) {
-            strippedPageQuery = true;
-            activeWsUrl = fallbackWsUrl;
-            attempt -= 1;
-            continue;
-          }
+        if (
+          !usingFallback &&
+          !triedQuerylessFallback &&
+          querylessFallbackUrl &&
+          isCdpHttp500HandshakeError(err)
+        ) {
+          triedQuerylessFallback = true;
+          fallbackOriginErr = err;
+          activeWsUrl = querylessFallbackUrl;
+          attempt -= 1;
+          continue;
         }
-        if (attempt >= maxHandshakeRetries || !shouldRetryCdpHandshakeError(err)) {
-          throw err;
+        let retryErr = err;
+        if (usingFallback) {
+          activeWsUrl = wsUrl;
+          retryErr = fallbackOriginErr;
+          fallbackOriginErr = undefined;
+        }
+        if (attempt >= maxHandshakeRetries || !shouldRetryCdpHandshakeError(retryErr)) {
+          throw retryErr;
         }
         await sleepWithAbort(200 * 2 ** attempt, opts?.signal).catch((error: unknown) => {
           opts?.signal?.throwIfAborted();
