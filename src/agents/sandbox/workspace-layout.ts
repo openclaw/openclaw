@@ -18,6 +18,7 @@ import { ensureSandboxWorkspace } from "../workspace.js";
 import { sandboxDockerUserForWorkspaceOwner } from "./docker-user.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
+import { SandboxWorkspaceRecoveryError } from "./provisioning-error.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { resolveSandboxSession } from "./session-selection.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
@@ -41,59 +42,67 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
     params.guard?.assertHost?.();
   };
   assertCurrent();
-  const existing = await fs.lstat(params.workspaceDir).catch((error: unknown) => {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
-  });
-  if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) {
-    throw new Error(
-      `Managed sandbox workspace ${params.workspaceDir} must be a real directory. Fix the path or choose another sandbox workspace root.`,
-    );
-  }
-  if (params.shared) {
-    const { config, agentWorkspaceDir } = params.shared;
-    const leaf = resolveSandboxHostPathViaExistingAncestor(params.workspaceDir);
-    const agentWorkspaces = config
-      ? listAgentIds(config).map((agentId) => resolveAgentWorkspaceDir(config, agentId))
-      : [];
-    if (
-      [agentWorkspaceDir, ...agentWorkspaces].some((workspace) =>
-        isPathInside(leaf, resolveSandboxHostPathViaExistingAncestor(workspace)),
-      )
-    ) {
-      throw new Error(
-        `Managed shared workspace ${params.workspaceDir} overlaps an agent workspace. Choose another sandbox workspace root.`,
-      );
-    }
-  }
-  if (!existing && params.create !== false) {
-    await runWorkspaceFilesystemOperation({ kind: "mkdir", dir: params.rootDir }, params.guard);
-    assertCurrent();
-    const root = await openFsSafeRoot(params.rootDir, {
-      mutationSymlinks: "reject",
-      assertBeforeMutation: assertCurrent,
+  try {
+    const existing = await fs.lstat(params.workspaceDir).catch((error: unknown) => {
+      if (hasErrnoCode(error, "ENOENT")) {
+        return undefined;
+      }
+      throw error;
     });
-    await root.mkdir(path.relative(params.rootDir, params.workspaceDir));
-  }
-  const sandbox = params.shared?.sandbox;
-  if (
-    params.create !== false &&
-    sandbox &&
-    (sandbox.backend === "docker" || sandbox.backend === "podman") &&
-    !sandbox.docker.user?.trim()
-  ) {
-    const workspace = existing ?? (await fs.lstat(params.workspaceDir));
-    const parent = await fs.stat(params.rootDir);
-    if (
-      sandboxDockerUserForWorkspaceOwner(sandbox.backend, workspace) !==
-      sandboxDockerUserForWorkspaceOwner(sandbox.backend, parent)
-    ) {
+    if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) {
       throw new Error(
-        `Shared sandbox workspace ${params.workspaceDir} would change the container user. Set its owner and group to match ${params.rootDir}, or set agents.defaults.sandbox.docker.user and give that account access to the workspace.`,
+        `Managed sandbox workspace ${params.workspaceDir} must be a real directory. Fix the path or choose another sandbox workspace root.`,
       );
     }
+    if (params.shared) {
+      const { config, agentWorkspaceDir } = params.shared;
+      const leaf = resolveSandboxHostPathViaExistingAncestor(params.workspaceDir);
+      const agentWorkspaces = config
+        ? listAgentIds(config).map((agentId) => resolveAgentWorkspaceDir(config, agentId))
+        : [];
+      if (
+        [agentWorkspaceDir, ...agentWorkspaces].some((workspace) =>
+          isPathInside(leaf, resolveSandboxHostPathViaExistingAncestor(workspace)),
+        )
+      ) {
+        throw new Error(
+          `Managed shared workspace ${params.workspaceDir} overlaps an agent workspace. Choose another sandbox workspace root.`,
+        );
+      }
+    }
+    if (!existing && params.create !== false) {
+      await runWorkspaceFilesystemOperation({ kind: "mkdir", dir: params.rootDir }, params.guard);
+      assertCurrent();
+      const root = await openFsSafeRoot(params.rootDir, {
+        mutationSymlinks: "reject",
+        assertBeforeMutation: assertCurrent,
+      });
+      await root.mkdir(path.relative(params.rootDir, params.workspaceDir));
+    }
+    const sandbox = params.shared?.sandbox;
+    if (
+      params.create !== false &&
+      sandbox &&
+      (sandbox.backend === "docker" || sandbox.backend === "podman") &&
+      !sandbox.docker.user?.trim()
+    ) {
+      const workspace = existing ?? (await fs.lstat(params.workspaceDir));
+      const parent = await fs.stat(params.rootDir);
+      if (
+        sandboxDockerUserForWorkspaceOwner(sandbox.backend, workspace) !==
+        sandboxDockerUserForWorkspaceOwner(sandbox.backend, parent)
+      ) {
+        throw new Error(
+          `Shared sandbox workspace ${params.workspaceDir} would change the container user. Set its owner and group to match ${params.rootDir}, or set agents.defaults.sandbox.docker.user and give that account access to the workspace.`,
+        );
+      }
+    }
+  } catch (error) {
+    assertCurrent();
+    if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
+      throw error;
+    }
+    throw new SandboxWorkspaceRecoveryError(error);
   }
   assertCurrent();
 }

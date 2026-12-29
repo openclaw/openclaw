@@ -23,9 +23,11 @@ import {
 } from "../../config/sessions/session-sharing-store.native.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import * as checkoutDiff from "../../sessions/session-diff.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { errorShapeFromError } from "../error-shape.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { startExactAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
@@ -138,6 +140,16 @@ it("keeps real guest file requests in their session's private sandbox", async ()
       };
       const error = async (...args: Parameters<typeof request>) =>
         expectError(await request(...args));
+      const expectStorageFailure = async (
+        pending: Promise<unknown>,
+        code: string,
+        retryable: boolean,
+      ) => {
+        const cause: unknown = await pending.catch((failure: unknown) => failure);
+        const wire = JSON.stringify(errorShapeFromError("UNAVAILABLE", cause, { retryable: true }));
+        expect(JSON.parse(wire)).toMatchObject({ details: { code }, retryable });
+        expect(wire).not.toContain("private database path");
+      };
       const expectContent = async (
         file: string,
         content: string,
@@ -192,18 +204,26 @@ it("keeps real guest file requests in their session's private sandbox", async ()
               },
             },
           ),
-        ).rejects.toThrow("Ask a Gateway administrator to open Files for recovery details.");
+        ).rejects.toThrow(
+          "Ask a Gateway administrator to check Files or the Gateway log for recovery details.",
+        );
         vi.mocked(engine.execContainer).mockRejectedValueOnce(new Error(recovery));
         await expect(request("list")).rejects.toThrow(
-          "Ask a Gateway administrator to open Files for recovery details.",
+          "Ask a Gateway administrator to check Files or the Gateway log for recovery details.",
         );
+        vi.mocked(engine.execContainer).mockRejectedValueOnce(
+          new SqliteWorkerError("private database path", "outcome-unknown"),
+        );
+        await expectStorageFailure(request("list"), "session_actor_reconciliation", false);
         vi.mocked(engine.execContainer).mockRejectedValueOnce(new Error(recovery));
         try {
           await expect(
             request("list", {}, owner, () => {
               owner.connect.scopes = ["operator.admin"];
             }),
-          ).rejects.toThrow("Ask a Gateway administrator to open Files for recovery details.");
+          ).rejects.toThrow(
+            "Ask a Gateway administrator to check Files or the Gateway log for recovery details.",
+          );
         } finally {
           owner.connect.scopes = ["operator.sessions.write"];
         }
@@ -540,7 +560,15 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           });
           diffInventory.mockRejectedValueOnce(new Error(recovery));
           await expect(request("diff", { sessionKey: guestManagedKey }, viewer)).rejects.toThrow(
-            "Ask a Gateway administrator to open Files for recovery details.",
+            "Ask a Gateway administrator to check Files or the Gateway log for recovery details.",
+          );
+          diffInventory.mockRejectedValueOnce(
+            new SqliteWorkerError("private database path", "unavailable"),
+          );
+          await expectStorageFailure(
+            request("diff", { sessionKey: guestManagedKey }, viewer),
+            "unavailable",
+            true,
           );
         });
         await expectContent("README.md", "base\n", viewer, guestManagedKey);

@@ -20,7 +20,7 @@ import {
   dockerSandboxBackendManager,
   podmanSandboxBackendManager,
 } from "./docker-backend.js";
-import { SandboxRuntimeRetiredError } from "./provisioning-error.js";
+import { SandboxRuntimeRetiredError, SandboxWorkspaceRecoveryError } from "./provisioning-error.js";
 import {
   assertSandboxRegistryEntryCurrent,
   completeSandboxRegistryReservation,
@@ -267,7 +267,7 @@ export async function createSandboxBackend(
             reservation.workspaceDir !== params.workspaceDir &&
             (!sharedAgentWorkspace || reservation.configHash !== sharedAgentWorkspace)
           ) {
-            throw new Error(
+            throw new SandboxWorkspaceRecoveryError(
               `Shared sandbox ${reservation.containerName} uses its previous workspace. Open its original agent workspace if it was shared read-write, or save any remote work, stop the Gateway, and run openclaw sandbox recreate --runtime ${reservation.containerName} before retrying.`,
             );
           }

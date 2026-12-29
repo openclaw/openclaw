@@ -1,4 +1,5 @@
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import type { SqliteWorkerCommand } from "../../infra/sqlite-worker-contract.js";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
@@ -16,6 +17,7 @@ import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-work
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import type { SandboxWorkspaceAdmissionConfig } from "./config.js";
 import type { SandboxContainerEngine } from "./container-engine.js";
+import { SandboxWorkspaceRecoveryError } from "./provisioning-error.js";
 import { withSandboxRegistryPublication } from "./registry-publication.js";
 import type { SandboxRegistryCleanupOperations } from "./registry.kernel.js";
 import type { SandboxRegistryEntry } from "./registry.types.js";
@@ -205,7 +207,15 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
               );
             } catch (error) {
               assertCheckCurrent();
-              return { error };
+              if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
+                throw error;
+              }
+              return {
+                error:
+                  error instanceof SandboxWorkspaceRecoveryError
+                    ? error
+                    : new SandboxWorkspaceRecoveryError(error),
+              };
             }
             assertCheckCurrent();
             for (const engine of engines) {
@@ -230,9 +240,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
           void result.then(
             (failure) => {
               privatePrune.resolve(failure ? undefined : true);
-              if (gatewayOwned && maintenance && failure) {
-                log.error(`Sandbox recovery failed: ${String(failure.error)}`);
-              }
             },
             (error: unknown) => privatePrune.resolve({ error }),
           );
@@ -250,11 +257,26 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
           }
           return "pending";
         }
-        const failure = await racePromiseWithAbortSignal(workspaceCheck.result, signal);
+        const check = workspaceCheck;
+        let failure: { error: unknown } | undefined;
+        try {
+          failure = await racePromiseWithAbortSignal(check.result, signal);
+        } catch (error) {
+          signal?.throwIfAborted();
+          assertCurrent();
+          check.assertCurrent();
+          if (
+            maintenance ||
+            hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED") ||
+            error instanceof SandboxWorkspaceRecoveryError
+          ) {
+            throw error;
+          }
+          throw new SandboxWorkspaceRecoveryError(error);
+        }
         assertCurrent();
         if (failure) {
           if (maintenance) {
-            log.error(`Sandbox recovery failed: ${String(failure.error)}`);
             return "pending";
           }
           throw failure.error;

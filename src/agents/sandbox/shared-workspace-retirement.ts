@@ -24,6 +24,7 @@ import {
   resolvePodmanSandboxRuntimeInfo,
   validateSandboxContainerEngineTarget,
 } from "./podman-runtime.js";
+import { SandboxWorkspaceRecoveryError } from "./provisioning-error.js";
 import { withSandboxRuntimePrune } from "./registry-lifecycle.js";
 import {
   assertSandboxRegistryRetirementCurrent,
@@ -434,6 +435,7 @@ export async function retireLegacySharedSandboxes(
   };
   const engines = new Map<string, Engine>();
   const unpinned: Runtime[] = [];
+  const unpinnedCurrent = new Map<string, Runtime>();
   const add = (engine: SandboxContainerEngine, target: SandboxContainerEngineTarget) => {
     const key = JSON.stringify([engine.id, target.key]);
     let selected = engines.get(key);
@@ -505,6 +507,9 @@ export async function retireLegacySharedSandboxes(
     }
     const backend = backendFor(runtime);
     const target = runtime.kind === "container" ? runtime.entry.backendTarget : undefined;
+    if (backend === "docker" && !target) {
+      unpinnedCurrent.set(runtime.entry.containerName, runtime);
+    }
     const selected = target
       ? engines.get(JSON.stringify([backend, target.key]))
       : backend === "docker"
@@ -515,13 +520,20 @@ export async function retireLegacySharedSandboxes(
   const retireOnEngine = async (selected: Engine) => {
     assertCurrent();
     let listed = await readInventory(selected);
+    const isDocker = selected.engine.id === "docker";
+    const knownOwner = (name: string) =>
+      selected.owners.get(name) ?? (isDocker ? unpinnedCurrent.get(name) : undefined);
     for (const { id, name, current, configHash } of listed) {
-      const owner = selected.owners.get(name);
+      const owner = knownOwner(name);
       if (current || !owner) {
         continue;
       }
       try {
-        if (!owner.entry.configHash || owner.entry.configHash !== configHash) {
+        if (
+          !selected.owners.has(name) ||
+          !owner.entry.configHash ||
+          owner.entry.configHash !== configHash
+        ) {
           throw new Error("The runtime does not match its registered owner.");
         }
         await stopLegacy(selected, owner, id, assertCurrent, signal);
@@ -529,7 +541,6 @@ export async function retireLegacySharedSandboxes(
         retainFailure(recovery(owner, error));
       }
     }
-    const isDocker = selected.engine.id === "docker";
     const containerName = buildSandboxContainerName(
       isDocker
         ? config.containerPrefix
@@ -539,8 +550,10 @@ export async function retireLegacySharedSandboxes(
     const browserName = isDocker
       ? buildSandboxContainerName(config.browserPrefix, "shared")
       : undefined;
-    const registeredIds = new Set(
-      listed.filter(({ name }) => selected.owners.has(name)).map(({ id }) => id),
+    const previousParentIds = new Set(
+      listed
+        .filter(({ name, current }) => !current && knownOwner(name)?.kind === "container")
+        .map(({ id }) => id),
     );
     const streamScope =
       isDocker &&
@@ -555,12 +568,12 @@ export async function retireLegacySharedSandboxes(
       streamScope !== undefined && row.streamStore === streamScope;
     const unregistered = (row: (typeof listed)[number]) =>
       !row.current &&
-      !selected.owners.has(row.name) &&
+      !knownOwner(row.name) &&
       !(isDocker && unpinned.some(({ entry }) => entry.containerName === row.name)) &&
       (row.name === containerName ||
         row.name === browserName ||
         ownStream(row) ||
-        (row.streamParent !== undefined && registeredIds.has(row.streamParent)));
+        (row.streamParent !== undefined && previousParentIds.has(row.streamParent)));
     const streams = listed.filter((row) => unregistered(row) && ownStream(row));
     const stream = streams[0];
     if (
@@ -622,12 +635,14 @@ export async function retireLegacySharedSandboxes(
   }
   assertCurrent();
   if (failure) {
-    throw failure.error;
+    throw new SandboxWorkspaceRecoveryError(failure.error);
   }
   if (unpinned[0]) {
-    throw recovery(
-      unpinned[0],
-      new Error("Confirm the original daemon's ID from docker info --format '{{.ID}}'."),
+    throw new SandboxWorkspaceRecoveryError(
+      recovery(
+        unpinned[0],
+        new Error("Confirm the original daemon's ID from docker info --format '{{.ID}}'."),
+      ),
     );
   }
 }

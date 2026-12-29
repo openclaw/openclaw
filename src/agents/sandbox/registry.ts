@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { settleWithCleanup } from "../../infra/error-graph-internal.js";
 import { FILE_LOCK_TIMEOUT_ERROR_CODE } from "../../infra/file-lock.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
@@ -12,6 +14,7 @@ import {
 } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
+import { SandboxWorkspaceRecoveryError } from "./provisioning-error.js";
 import {
   assertSandboxRegistryFactsCurrent,
   captureSandboxRegistryFacts,
@@ -156,13 +159,24 @@ export async function reserveSandboxRegistryEntry(
 ): Promise<SandboxRegistryEntry> {
   const context = captureOpenClawStateWorkerContext();
   const install = captureSandboxRegistryFacts(context);
-  const entry = await executeRegistry(
-    { type: "sandboxRegistry.reserve", input: candidate },
-    guard,
-    undefined,
-    context,
-  );
-  return install("container", [entry])[0]!;
+  try {
+    const entry = await executeRegistry(
+      { type: "sandboxRegistry.reserve", input: candidate },
+      guard,
+      undefined,
+      context,
+    );
+    return install("container", [entry])[0]!;
+  } catch (error) {
+    if (
+      collectNestedErrorCandidates(error).some((nested) =>
+        hasErrnoCode(nested, "SANDBOX_WORKSPACE_RECOVERY"),
+      )
+    ) {
+      throw new SandboxWorkspaceRecoveryError(error);
+    }
+    throw error;
+  }
 }
 
 export function assertSandboxRegistryEntryCurrent(entry: SandboxRegistryEntry): void {

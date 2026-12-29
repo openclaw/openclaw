@@ -4,7 +4,10 @@ import {
   resolveSandboxWorkspaceAdmissionConfig,
 } from "../agents/sandbox/config.js";
 import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "../agents/sandbox/constants.js";
-import { toSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
+import {
+  SandboxWorkspaceRecoveryError,
+  toSandboxProvisioningError,
+} from "../agents/sandbox/provisioning-error.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { resolveSandboxSession } from "../agents/sandbox/session-selection.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
@@ -211,19 +214,21 @@ export async function prepareSessionFileWorkspace(
                   : {}),
               });
             }
-            return;
           } catch (error) {
             if (error instanceof SessionMutationAuthorizationChangedError) {
               throw error;
             }
             assertCurrent();
             if (administrator) {
-              throw toSandboxProvisioningError(error, selected.sandbox.backend);
+              throw toSandboxProvisioningError(
+                error instanceof SandboxWorkspaceRecoveryError ? error.administratorError : error,
+                selected.sandbox.backend,
+              );
             }
+            throw error instanceof SandboxWorkspaceRecoveryError
+              ? error
+              : new SandboxWorkspaceRecoveryError(error);
           }
-          throw new Error(
-            "This sandbox workspace needs attention. Ask a Gateway administrator to open Files for recovery details.",
-          );
         }
       : undefined,
     unscopedHostRoot: isUnscopedSessionHostWorkspace(

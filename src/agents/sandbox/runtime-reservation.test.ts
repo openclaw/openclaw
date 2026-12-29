@@ -33,7 +33,11 @@ import { SandboxRuntimeRetiredError } from "./provisioning-error.js";
 import { maybePruneSandboxes } from "./prune.js";
 import * as registry from "./registry.js";
 import { readRegistry, readRegistryEntry, updateRegistry } from "./registry.js";
-import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
+import {
+  acquireSandboxGatewayOwner,
+  expectSandboxWorkspaceRecovery,
+  useSandboxRegistryState,
+} from "./registry.test-support.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 
 vi.mock("../../skills/loading/workspace-skill-sync.runtime.js", () => ({
@@ -442,7 +446,7 @@ describe("durable sandbox runtime generations", () => {
         runtimeState: "ready" as const,
       };
       await updateRegistry(legacy);
-      await expect(resolve()).rejects.toThrow(/legacy-runtime.*recreate/u);
+      await expectSandboxWorkspaceRecovery(resolve(), /legacy-runtime.*recreate/u);
       expect(factory).not.toHaveBeenCalled();
       await expectRuntime("legacy-runtime", legacy);
       if (access === "rw") {
@@ -472,7 +476,10 @@ describe("durable sandbox runtime generations", () => {
       runtimeState: "ready" as const,
     };
     await updateRegistry(entry);
-    await expect(resolve()).rejects.toThrow(/legacy-runtime.*no recorded workspace.*recreate/u);
+    await expectSandboxWorkspaceRecovery(
+      resolve(),
+      /legacy-runtime.*no recorded workspace.*recreate/u,
+    );
     expect(factory).not.toHaveBeenCalled();
     await expectRuntime("legacy-runtime", entry);
     const previous = await readRegistryEntry("legacy-runtime");

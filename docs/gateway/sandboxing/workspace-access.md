@@ -53,8 +53,9 @@ you need from their writable layers before pruning. If they already qualify, sav
 upgrading.
 
 If OpenClaw can't identify or stop a previous shared sandbox, Files and sandboxed chats may
-wait for recovery. An administrator can see the runtime name and recovery instructions in the
-Gateway log or in **Files** or **Changes** when the view needs the affected workspace. OpenClaw
+wait for recovery. Chat replies ask for administrator help, including when verbose output is on.
+An administrator can see the runtime name and recovery instructions in the Gateway log or in
+**Files** or **Changes** when the view needs the affected workspace. OpenClaw
 continues stopping other previous shared runtimes whose ownership it can verify. It
 retains shared Docker and Podman runtimes until the check succeeds. Their registrations can identify
 other runtimes that still use the old workspace. Private sandboxes remain eligible for ordinary
@@ -69,8 +70,11 @@ for a browser. Save any needed files from the runtime before recreating it.
 
 If several Gateways share an engine, give each one distinct Docker and browser container prefixes
 and nonoverlapping workspace roots. Before changing engines or prefixes, retire any unregistered
-shared sandboxes through the original engine. Stop the Gateway before restoring old containers or
-changing the selected engine connection.
+shared sandboxes through the original engine. Do the same before removing the last registration
+for an earlier engine. Stop the Gateway before restoring old containers or changing the selected
+engine connection. Restore containers with their original identities, names, and labels. Retire
+previous shared containers that you recreated, renamed, or relabeled outside OpenClaw through
+their original engine.
 If a registered Podman sandbox is missing, restore the original Podman
 account and storage configuration before running the recovery command. Use separate,
 nonoverlapping directories for managed sandboxes and agent workspaces. Files inside an

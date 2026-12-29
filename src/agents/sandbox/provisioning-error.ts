@@ -1,11 +1,51 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { POSTGRES_QUERY_CANCELED_ERROR_NAME } from "../../infra/postgres-sync/protocol.js";
+import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
+import {
+  hasSqliteWorkerErrorCode,
+  retainSqliteWorkerErrorCode,
+} from "../../infra/sqlite-worker-error.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   isTrustedSecretSurfaceUnavailableError,
   SECRET_DEGRADATION_RETRY_HINT,
 } from "../../secrets/runtime-degraded-state.js";
+import { AgentRunTerminalNoticeError } from "../agent-run-terminal-notice-error.js";
 
 const SANDBOX_PROVISIONING_ERROR_CODE = "sandbox_provisioning";
+const log = createSubsystemLogger("sandbox");
+const SANDBOX_WORKSPACE_RECOVERY_NOTICE =
+  "This sandbox workspace needs attention. Ask a Gateway administrator to check Files or the Gateway log for recovery details.";
+
+export class SandboxWorkspaceRecoveryError extends AgentRunTerminalNoticeError {
+  readonly #administratorError: unknown;
+
+  constructor(administratorError: unknown) {
+    super(SANDBOX_WORKSPACE_RECOVERY_NOTICE);
+    this.#administratorError = administratorError;
+    const uncertain = collectNestedErrorCandidates(administratorError).find((candidate) =>
+      hasSqliteWorkerErrorCode(candidate, "outcome-unknown"),
+    );
+    if (uncertain) {
+      retainSqliteWorkerErrorCode(this, uncertain);
+    } else {
+      const storage = classifyGatewayStorageFailure(administratorError);
+      if (storage) {
+        Object.assign(this, {
+          code: storage,
+          ...(storage === "unavailable" ? { errorType: "SqliteWorkerError" } : {}),
+          ...(storage === "57014" ? { errorType: POSTGRES_QUERY_CANCELED_ERROR_NAME } : {}),
+        });
+      }
+    }
+    log.error(`Sandbox recovery failed: ${formatErrorMessage(administratorError)}`);
+  }
+
+  get administratorError(): unknown {
+    return this.#administratorError;
+  }
+}
 
 export class SandboxRuntimeRetiredError extends Error {
   constructor(readonly runtimeId: string) {
