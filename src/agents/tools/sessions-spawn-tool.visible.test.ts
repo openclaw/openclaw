@@ -427,9 +427,21 @@ describe("sessions_spawn visible work receipts", () => {
             });
           },
         });
-        await expect(call.execute("first", { task: "review", visible: true })).rejects.toThrow(
-          "outcome is unknown",
-        );
+        const first = call.execute("first", { task: "review", visible: true });
+        if (lost) {
+          await expect(first).rejects.toThrow("outcome is unknown");
+        } else {
+          const details = {
+            status: "error",
+            initialTaskStatus: "not-sent",
+            error: "initial turn refused",
+          };
+          await expect(first).resolves.toStrictEqual({
+            content: [{ type: "text", text: JSON.stringify(details) }],
+            details,
+          });
+        }
+        expect(options.registerRun).not.toHaveBeenCalled();
         hoisted.inProcessCreationMock.mockResolvedValue({
           key: child,
           sessionId: "worker",
