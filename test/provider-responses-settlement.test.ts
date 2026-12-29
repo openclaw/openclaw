@@ -1155,22 +1155,30 @@ it.each(
   ["item", "response"].flatMap((boundary) =>
     [[], ["footer"], ["extra", "footer"]].flatMap((added) =>
       partFrames.flatMap((first) =>
-        partFrames.map((second) => ({ boundary, added, first, second })),
+        partFrames.flatMap((second) => {
+          const histories = added.length ? ["original"] : ["original", "empty", "reversed"];
+          if (!added.length && first === "content_part.added" && second === first) {
+            histories.push("interleaved");
+          }
+          return histories.map((history) => ({ boundary, added, first, second, history }));
+        }),
       ),
     ),
   ),
 )(
-  "unprojected compacted Responses: $boundary added=$added $first then $second",
-  async ({ boundary, added, first, second }) => {
+  "unprojected compacted Responses: $boundary added=$added $first then $second $history",
+  async ({ boundary, added, first, second, history }) => {
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     const { model, source, stream, requestObservation } = await observeInterruptedResponses();
     const block = (text: string) => ({ type: "output_text", text, annotations: [] });
+    const interleaved = history === "interleaved";
+    const liveText = "A answer, B answer";
     const item = {
       id: "text",
       type: "message",
       role: "assistant",
-      content: [block("answer"), ...added.map(block)],
+      content: [...(interleaved ? [block(liveText)] : []), block("answer"), ...added.map(block)],
     };
     const thought = {
       id: "reason",
@@ -1180,8 +1188,10 @@ it.each(
     async function* wire() {
       clock.mockReturnValue(start + 20);
       yield { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } };
-      for (const [index, text] of ["discard", "answer"].entries()) {
-        clock.mockReturnValue(start + 20 + index * 20);
+      const order = history === "reversed" ? [1, 0] : [0, 1];
+      for (const [arrival, index] of order.entries()) {
+        const text = index === 1 ? "answer" : history === "empty" || interleaved ? "" : "discard";
+        clock.mockReturnValue(start + 20 + arrival * 20);
         const frame = index === 0 ? first : second;
         yield {
           type: "response." + frame,
@@ -1189,6 +1199,16 @@ it.each(
           item_id: "text",
           content_index: index,
           ...(frame === "output_text.done" ? { text } : { part: block(text) }),
+        };
+      }
+      if (interleaved) {
+        clock.mockReturnValue(start + 55);
+        yield {
+          type: "response.output_text.delta",
+          item_id: "text",
+          output_index: 0,
+          content_index: 0,
+          delta: liveText,
         };
       }
       clock.mockReturnValue(start + 60);
@@ -1221,17 +1241,28 @@ it.each(
     source.push({ type: "done", reason: "stop", message }, terminalAt);
     source.end(message);
     const deltas = [];
+    const textDeltas: string[] = [];
     for await (const event of stream) {
+      if (event.type === "text_delta") {
+        textDeltas.push(event.delta);
+      }
       if (event.type === "thinking_delta") {
         deltas.push(event.delta);
       }
     }
     expect(deltas).toEqual(["live"]);
+    if (interleaved) {
+      expect(textDeltas).toContain(liveText);
+    }
     expect((await stream.result()).content).toMatchObject([
-      { type: "text", text: "answer" + added.join("") },
+      { type: "text", text: (interleaved ? liveText : "") + "answer" + added.join("") },
       { type: "thinking", thinking: "live" },
     ]);
-    expect(await exportedTiming()).toEqual({ bound: 40, first: undefined, generation: undefined });
+    expect(await exportedTiming()).toEqual({
+      bound: history === "reversed" ? 20 : 40,
+      first: undefined,
+      generation: undefined,
+    });
   },
 );
 

@@ -114,34 +114,26 @@ type SnapshotHistory = {
   entries: Snapshot[];
   cleared?: Set<number>;
   addedParts?: Map<number, SnapshotPart>;
-  interleaved?: SnapshotPart[];
+  interleaved?: { length: number; parts: Map<number, SnapshotPart> };
 };
 
-function sourceParts(content: readonly unknown[], history?: SnapshotHistory, terminalCount = 0) {
-  const parts: SnapshotPart[] = [];
-  const observed = content.length + (history?.entries.length ?? 0) + (history?.cleared?.size ?? 0);
-  const limit = Math.max(observed, terminalCount);
+function sourceParts(content: readonly unknown[], history?: SnapshotHistory) {
+  const parts = new Map<number, SnapshotPart>();
   for (const [arrival, part] of content.entries()) {
     const initial = history?.addedParts?.get(arrival);
     const index = initial?.index ?? arrival;
-    if (index >= limit) {
-      continue;
-    }
-    while (parts.length < index) {
-      parts.push(sourcePart(undefined, parts.length));
-    }
-    const prior = parts[index];
+    const prior = parts.get(index);
     const next = history?.cleared?.has(index)
       ? sourcePart(undefined, index)
-      : (history?.interleaved?.[index] ?? sourcePart(part, index));
+      : (history?.interleaved?.parts.get(index) ?? sourcePart(part, index));
     if (
       prior?.text &&
       prior.refusal === next.refusal &&
       !(initial?.text ?? next.text).startsWith(prior.text)
     ) {
-      parts[index] = { index, refusal: prior.refusal, text: prior.text + next.text };
+      parts.set(index, { index, refusal: prior.refusal, text: prior.text + next.text });
     } else {
-      parts[index] = next;
+      parts.set(index, next);
     }
   }
   return parts;
@@ -152,7 +144,7 @@ function latestTextParts(
   content: readonly unknown[] = [],
   history?: SnapshotHistory,
 ) {
-  const parts = new Map(sourceParts(content, history).entries());
+  const parts = sourceParts(content, history);
   for (const { part } of entries) {
     if (part) {
       parts.set(part.index, part);
@@ -599,12 +591,12 @@ function alignTextParts(input: SnapshotPart[], after: SnapshotPart[]) {
 }
 
 function alignTextSnapshots(
-  original: SnapshotPart[],
+  original: ReadonlyMap<number, SnapshotPart>,
   entries: Snapshot[],
   parts: SnapshotPart[],
   itemId: string | null | undefined,
 ) {
-  const settled = original.slice();
+  const settled = new Map(original);
   const revisions = new Map<
     SnapshotPart,
     { next: SnapshotPart; align: ReturnType<typeof alignTextParts> }
@@ -614,24 +606,30 @@ function alignTextSnapshots(
       !part?.revision ||
       !sameIdentity(part.itemId, itemId) ||
       !Number.isSafeInteger(part.index) ||
-      part.index < 0 ||
-      (part.index > settled.length && part.index >= parts.length)
+      part.index < 0
     ) {
       continue;
     }
-    while (settled.length < part.index) {
-      settled.push(sourcePart(undefined, settled.length));
-    }
-    const prior = settled[part.index];
+    const prior = settled.get(part.index);
     if (prior) {
       revisions.set(prior, { next: part, align: alignTextParts([prior], [part]) });
     }
-    settled[part.index] = part;
+    settled.set(part.index, part);
   }
-  const terminal = alignTextParts(settled, parts);
+  const ordered: SnapshotPart[] = [];
+  const slots = new Map<number, number>();
+  for (const part of [...settled.values()].toSorted((a, b) => a.index - b.index)) {
+    while (ordered.length < part.index && ordered.length < parts.length) {
+      ordered.push(sourcePart(undefined, ordered.length));
+    }
+    slots.set(part.index, ordered.length);
+    ordered.push(part);
+  }
+  const terminal = alignTextParts(ordered, parts);
   return (seed: SnapshotPart, fragment: string, inside: number) => {
-    let source = seed.revision ? seed : original[seed.index];
-    if (!source || inside < 0) {
+    let source = seed.revision ? seed : original.get(seed.index);
+    const slot = slots.get(seed.index);
+    if (!source || inside < 0 || slot === undefined) {
       return undefined;
     }
     const offset = snapshotOffset(source, seed);
@@ -639,7 +637,7 @@ function alignTextSnapshots(
       return undefined;
     }
     let at = offset + inside;
-    while (source !== settled[seed.index]) {
+    while (source !== settled.get(seed.index)) {
       const revision = revisions.get(source);
       if (!revision) {
         return undefined;
@@ -651,7 +649,7 @@ function alignTextSnapshots(
       source = revision.next;
       at = next;
     }
-    return terminal(seed.index, fragment, at);
+    return terminal(slot, fragment, at);
   };
 }
 
@@ -853,21 +851,18 @@ export function createResponsesOutputTracker(
       event: { type: string; delta: string; content_index?: number },
     ) {
       const project = options?.projectSnapshotText;
-      if (!project || !options?.requestObservation) {
+      if (!options?.requestObservation) {
         return;
       }
       const history = byItem.get(item);
       if (history) {
         const last = history.addedParts?.get(content.length - 1)?.index ?? content.length - 1;
         const index = event.content_index ?? last;
-        if (
-          history.interleaved ||
-          (index !== last && Number.isSafeInteger(index) && index >= 0 && index < content.length)
-        ) {
+        if (history.interleaved || (index !== last && Number.isSafeInteger(index) && index >= 0)) {
           if (!history.interleaved || history.interleaved.length < content.length) {
-            history.interleaved = sourceParts(content, history);
+            history.interleaved = { length: content.length, parts: sourceParts(content, history) };
           }
-          const part = history.interleaved[index];
+          const part = history.interleaved.parts.get(index);
           if (part && part.refusal === (event.type === "response.refusal.delta")) {
             part.text += event.delta;
           }
@@ -875,7 +870,7 @@ export function createResponsesOutputTracker(
       }
       const entries = history?.entries;
       const owner = entries?.[0];
-      if (!entries || !owner?.projected || owner.previewAt !== undefined) {
+      if (!project || !entries || !owner?.projected || owner.previewAt !== undefined) {
         return;
       }
       const { parts, ordered } = latestTextParts(entries, content, history);
@@ -1044,12 +1039,12 @@ export function createResponsesOutputTracker(
         : content.map(sourcePart);
       let trimmed: Map<SnapshotPart, TrimmedSeed> | undefined;
       const project = reasoning ? undefined : options?.projectSnapshotText;
-      const original: SnapshotPart[] | undefined =
+      const original =
         !reasoning &&
         "content" in item &&
         Array.isArray(item.content) &&
         (project || item.content.length > 1 || entries.some(({ part }) => part && part.index > 0))
-          ? sourceParts(item.content, history, parts.length)
+          ? sourceParts(item.content, history)
           : undefined;
       const alignment = original
         ? alignTextSnapshots(original, entries, parts, completed.id)
@@ -1066,7 +1061,7 @@ export function createResponsesOutputTracker(
           candidates.delete(candidate);
           continue;
         }
-        if (alignment && (seed.revision || original?.[seed.index])) {
+        if (alignment && (seed.revision || original?.has(seed.index))) {
           let retained = seed.text;
           let at = alignment(seed, retained, 0);
           if (at === undefined && project) {
