@@ -20,6 +20,25 @@ import { createScriptTestHarness } from "./test-helpers.js";
 
 const { createTempDir } = createScriptTestHarness();
 
+it.skipIf(process.platform === "win32")(
+  "runs the pinned standalone Git owner without a checkout supervisor or installed packages",
+  () => {
+    const root = realpathSync(createTempDir("openclaw-posix-git-"));
+    execFileSync("/bin/bash", ["test/scripts/fixtures/posix-git-owner.sh", root], {
+      env: {
+        HOME: root,
+        PATH: process.env.PATH,
+        TMPDIR: process.env.TMPDIR,
+        FIXTURE_NODE: resolveTestNodeExecPath(),
+        FIXTURE_GIT: resolveGitOutsideFixtures(),
+      },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+  },
+  35_000,
+);
+
 function stageLauncher(root: string) {
   const entry = "scripts/lib/bounded-command.mts";
   for (const file of [

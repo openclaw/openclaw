@@ -3,7 +3,6 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runtimeProcessEntrypoints } from "../../src/infra/runtime-process-entrypoints.ts";
-import { createCompactModuleLabelsPlugin } from "./compact-module-labels.mts";
 import { createFsSafeWindowsHelperAssetPlugin } from "./fs-safe-windows-helper-asset.mts";
 import { createManagedHandoffBuildConfigs } from "./managed-handoff-build-config.mts";
 import { vitestWorkerRuntimeAssets } from "./package-root-modules.mts";
@@ -448,12 +447,7 @@ async function compileVitestWorkerArtifacts(
   const compileShared = async () => {
     await build({
       ...config,
-      ...(preset === "tooling"
-        ? {}
-        : {
-            minify: getSharedRuntimeProcessMinify(),
-            plugins: [createCompactModuleLabelsPlugin(), config.plugins],
-          }),
+      ...(preset === "tooling" ? {} : { minify: getSharedRuntimeProcessMinify() }),
       outputOptions: { chunkFileNames: sharedRuntimeChunkFileNames },
     });
     reportPhase("shared entries compiled");
