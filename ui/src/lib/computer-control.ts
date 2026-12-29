@@ -73,11 +73,7 @@ export class ComputerControlSession {
         return;
       }
       this.desktop = result.desktop;
-      if (
-        this.saved &&
-        this.desktop?.selection === "off" &&
-        !this.desktop.actions.includes("off")
-      ) {
+      if (this.saved && this.desktop?.selection === "off") {
         this.saved = false;
         this.message = "off";
       }
@@ -99,12 +95,34 @@ export class ComputerControlSession {
   }
 
   get status() {
-    if (this.saved && this.desktop?.selection !== "on") {
+    if (
+      (this.saved && this.desktop?.selection !== "on") ||
+      (this.message === "off" && this.desktop?.selection !== "off")
+    ) {
       return undefined;
     }
     return this.desktop;
   }
+  get offState() {
+    const status = this.status;
+    if (status?.selection !== "off") {
+      return this.message === "off" ? "unconfirmed" : undefined;
+    }
+    if (status.actions.includes("off")) {
+      return "incomplete";
+    }
+    if (status.target === "managed") {
+      return "managedOff";
+    }
+    if (status.target !== "none") {
+      return "restart";
+    }
+    return status.availability === "unavailable" ? "off" : "unconfirmed";
+  }
   get actions(): readonly Action[] {
+    if (this.message === "off" && !this.status) {
+      return this.desktop?.actions.includes("off") ? ["off"] : [];
+    }
     if (this.saved && (this.message || !this.status?.actions.includes("off"))) {
       return ["off"];
     }

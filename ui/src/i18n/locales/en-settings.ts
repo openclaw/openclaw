@@ -961,6 +961,7 @@ const enSettings = {
       repair: "Repair",
       off: "Turn off",
       revoke: "Turn off Gateway desktop control",
+      finish: "Finish clearing approval",
       skip: "Skip for now",
       continue: "Continue",
       selection: { on: "On", off: "Off", unset: "Not set up" },
@@ -993,6 +994,12 @@ const enSettings = {
       result: {
         saved: "Access saved.",
         off: "Gateway desktop control is off.",
+        restart:
+          "Off was saved, but access may still be active. Restart the Gateway to finish turning off control.",
+        managedOff: "Off was saved. This desktop is managed separately and may still be active.",
+        incomplete: "Off was saved, but the previous approval still needs to be cleared.",
+        unconfirmed:
+          "Off was saved. Couldn’t confirm that control stopped. Refresh to check access.",
         unchanged: "No change to access.",
         unknown: "The result is uncertain. Check the current status before trying again.",
         busy: "Another setup is running. Finish it before trying again.",

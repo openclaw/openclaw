@@ -303,6 +303,84 @@ it.each(["stale", "failed", "pending", "cancelled", "revoked", "replacement", "o
   },
 );
 
+it.each(["manual", "managed", "failed", "pending", "stale", "applied", "incomplete"])(
+  "checks effective access after an Off receipt: %s",
+  async (state) => {
+    const manual = {
+      desktop: {
+        ...desktopStatus.desktop,
+        target: "manual",
+        availability: "available",
+        actions: ["off"],
+      },
+    };
+    const applied = { desktop: { ...desktopStatus.desktop, selection: "off" } };
+    const pending = deferred<typeof applied>();
+    const readStatus = vi.fn().mockResolvedValueOnce(manual).mockResolvedValue(applied);
+    if (state === "failed") {
+      readStatus.mockRejectedValueOnce(new Error("offline"));
+    }
+    if (state === "pending") {
+      readStatus.mockReturnValueOnce(pending.promise);
+    }
+    if (state === "stale") {
+      readStatus.mockResolvedValueOnce(manual);
+    }
+    if (state === "manual" || state === "managed") {
+      readStatus.mockResolvedValueOnce({
+        desktop: { ...applied.desktop, target: state, availability: "available" },
+      });
+    }
+    if (state === "incomplete") {
+      readStatus.mockResolvedValueOnce({ desktop: { ...applied.desktop, actions: ["off"] } });
+    }
+    const current = source(
+      createTestGatewayClient(async (method: string) => {
+        if (method === "computer.status") {
+          return readStatus();
+        }
+        if (method === "wizard.start") {
+          return {
+            sessionId: "stop",
+            done: false,
+            step: { id: "off", type: "confirm", message: "Disable Studio?" },
+          };
+        }
+        if (method === "wizard.next") {
+          return { done: true, desktopOutcome: "off" };
+        }
+        return deviceSystemInfo;
+      }),
+    );
+    publish(current, { hello: desktopHello("operator.admin") });
+    const { page } = await mount(current.gateway);
+    await waitForPage(() => expect(findButton(page, "Turn off")).toBeDefined());
+    findButton(page, "Turn off")!.click();
+    await waitForPage(() => expect(findButton(page, "Yes")).toBeDefined());
+    findButton(page, "Yes")!.click();
+    const success = "Gateway desktop control is off.";
+    if (state !== "applied") {
+      const guidance =
+        state === "manual"
+          ? "Restart the Gateway"
+          : state === "managed"
+            ? "managed separately"
+            : state === "incomplete"
+              ? "Finish clearing approval"
+              : "Couldn’t confirm";
+      await waitForPage(() => expect(page.textContent).toContain(guidance));
+      expect(page.textContent).not.toContain(success);
+      expect(page.textContent).not.toContain("Off · Available");
+      if (state === "pending") {
+        pending.resolve(applied);
+      } else {
+        findButton(page, "Refresh Computer Control")!.click();
+      }
+    }
+    await waitForPage(() => expect(page.textContent).toContain(success));
+  },
+);
+
 it("retires Computer Control consent when admin access is revoked on the same connection", async () => {
   const request = vi.fn(async (method: string) => {
     if (method === "computer.status") {

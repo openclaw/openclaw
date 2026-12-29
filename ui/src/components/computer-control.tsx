@@ -69,11 +69,14 @@ export function ComputerControl(props: { onContinue?: () => void }) {
   const loaded = () => current() && (desktop() || current()?.hostName || !current()?.reading);
   const running = () => current()?.running;
   const message = () => current()?.message;
+  const offState = () => current()?.offState;
   const saved = () => current()?.saved;
   const actions = createMemo(
     () =>
       current()?.actions.filter(
-        (action) => !props.onContinue || (saved() ? action === "off" : action === "setup"),
+        (action) =>
+          !props.onContinue ||
+          (saved() || offState() === "incomplete" ? action === "off" : action === "setup"),
       ) ?? [],
   );
   const missing = () =>
@@ -87,29 +90,38 @@ export function ComputerControl(props: { onContinue?: () => void }) {
       <Show when={!current()?.step?.title && (desktop()?.hostName ?? current()?.hostName)}>
         {(host) => <strong>{t("connection.computer.host", { host: host() })}</strong>}
       </Show>
+      <Show when={!running() && offState()}>
+        {(key) => <p role="status">{t(`connection.computer.result.${key()}`)}</p>}
+      </Show>
       <Show when={desktop()}>
         {(status) => (
           <>
             <Show when={!running() && (!props.onContinue || saved() || status().lastTest)}>
-              <p>
-                {status().selection === "on" && status().approval !== "valid"
-                  ? t(
-                      status().approval === "missing"
-                        ? "connection.computer.approvalMissing"
-                        : "connection.computer.approvalUnknown",
-                    )
-                  : t(`connection.computer.selection.${status().selection}`)}
-                <Show
-                  when={
-                    status().target !== "none" &&
-                    (status().selection !== "on" || status().approval === "valid")
-                  }
-                >
-                  {" · "}
-                  {t(`connection.computer.availability.${status().availability}`)}
-                </Show>
-              </p>
-              <Show when={status().target === "managed" || status().target === "manual"}>
+              <Show when={status().selection !== "off"}>
+                <p>
+                  {status().selection === "on" && status().approval !== "valid"
+                    ? t(
+                        status().approval === "missing"
+                          ? "connection.computer.approvalMissing"
+                          : "connection.computer.approvalUnknown",
+                      )
+                    : t(`connection.computer.selection.${status().selection}`)}
+                  <Show
+                    when={
+                      status().target !== "none" &&
+                      (status().selection !== "on" || status().approval === "valid")
+                    }
+                  >
+                    {" · "}
+                    {t(`connection.computer.availability.${status().availability}`)}
+                  </Show>
+                </p>
+              </Show>
+              <Show
+                when={
+                  (status().target === "managed" && !offState()) || status().target === "manual"
+                }
+              >
                 <p>{t(`connection.computer.${status().target}`)}</p>
               </Show>
 
@@ -172,7 +184,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
           </Show>
         </div>
       </Show>
-      <Show when={message()}>
+      <Show when={message() !== "off" && message()}>
         {(key) => <p role="status">{t(`connection.computer.result.${key()}`)}</p>}
       </Show>
       <Show when={current()?.step} keyed>
@@ -233,6 +245,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
               when={
                 (!props.onContinue && !saved()) ||
                 (saved() && message() !== "saved") ||
+                message() === "off" ||
                 (current() && !desktop() && (saved() || !current()?.reading))
               }
             >
@@ -256,9 +269,11 @@ export function ComputerControl(props: { onContinue?: () => void }) {
                       onClick={() => void owner.start(action)}
                     >
                       {t(
-                        action === "off" && saved()
-                          ? "connection.computer.revoke"
-                          : `connection.computer.${action}`,
+                        action === "off" && offState() === "incomplete"
+                          ? "connection.computer.finish"
+                          : action === "off" && saved()
+                            ? "connection.computer.revoke"
+                            : `connection.computer.${action}`,
                       )}
                     </button>
                   )}
