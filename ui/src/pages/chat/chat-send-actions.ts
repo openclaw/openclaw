@@ -285,8 +285,12 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
       host.currentSessionId === item.sessionId &&
       visibleSessionMatches(host, route, located.scope.agentId);
     try {
+      if (!current()) {
+        return;
+      }
+      const predecessor = owner.admissions.deliveryBarrier(host, located.scope, item, false);
       if (
-        !current() ||
+        predecessor === "unverified" ||
         (host.chatLoading && !(await waitForQueuedChatHistory(host, item, host.sessionKey)))
       ) {
         return;
@@ -294,7 +298,15 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
       const { retryStoppedChatDelivery } = await retryControlUiImport(
         () => import("./chat-outbox-readiness.ts"),
       );
-      await retryStoppedChatDelivery(host, item, located.scope, owner, current, decision.signal);
+      await retryStoppedChatDelivery(
+        host,
+        item,
+        located.scope,
+        owner,
+        current,
+        decision.signal,
+        predecessor !== undefined,
+      );
     } finally {
       decision.release();
     }

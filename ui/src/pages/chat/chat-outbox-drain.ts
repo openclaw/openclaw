@@ -84,9 +84,10 @@ export type QueuedChatSendResult = "sent" | "pending" | "failed" | "storage-fail
 export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
+  userInitiated?: boolean;
   submitSteer?: boolean;
   explicitSteer?: ChatQueueItem;
-  userInitiated?: boolean;
+  stoppedRetry?: ChatQueueItem;
   refreshTarget?: ChatRefreshSendTarget;
   precedingRunIds?: readonly string[];
   queueModePendingHistory?: boolean;
@@ -405,7 +406,14 @@ async function drainStoredChatOutbox(
     const readLaneItem = (pane: ChatHost) =>
       readChatOutboxLane(pane, scope)?.queue.find((entry) => entry.id === item.id);
     const pendingOptions = lane.pendingOptions.get(item.id);
-    if (isStaleExplicitSteer(host, scope, item, located?.durable, pendingOptions)) {
+    const retry = pendingOptions?.stoppedRetry;
+    if (
+      (retry &&
+        (!located?.durable ||
+          !sameQueuedDeliveryVersion(item, retry) ||
+          !sameQueuedDeliveryVersion(located.durable, retry))) ||
+      isStaleExplicitSteer(host, scope, item, located?.durable, pendingOptions)
+    ) {
       lane.freshAdmissions.delete(item.id);
       lane.pendingOptions.delete(item.id);
       blockRoute();

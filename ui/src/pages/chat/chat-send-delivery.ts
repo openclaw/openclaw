@@ -45,6 +45,8 @@ import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 
+export { settleDeliverySettings };
+
 export async function sendQueuedChatMessage(
   host: ChatHost,
   id: string,

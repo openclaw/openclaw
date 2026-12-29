@@ -1550,17 +1550,37 @@ it.for(["single PDF", "PDF Steer", "paused companion", "tied submissions"] as co
   },
 );
 
-it.for(["retry", "opaque route", "Stop", "changed route", "changed row", "automatic"] as const)(
+it.for([
+  "retry",
+  "opaque route",
+  "Stop",
+  "changed route",
+  "changed row",
+  "automatic",
+  "reply then idle",
+  "reply then opaque idle",
+  "reply then Stop",
+  "reply then disconnect",
+  "reply then changed row",
+  "reply then detach",
+  "reply then changed route",
+  "reply without consent",
+] as const)(
   "keeps a stopped offline Retry behind a resumed PDF save: %s",
   async (scenario, { signal }) => {
+    const succeeds = scenario.startsWith("reply");
     const route =
-      scenario === "retry"
+      scenario === "retry" || scenario === "reply then idle"
         ? "agent:main"
         : "agent:main:matrix:direct:@alice:example.test:thread:$Ab";
     const retryAbortedAttempt = crypto.randomUUID();
     const send = vi.fn((params: unknown) => {
-      const { idempotencyKey: runId, retryAbortedAttempt: retry } = requireRecord(params, "send");
-      return retry
+      const {
+        idempotencyKey: runId,
+        retryAbortedAttempt: retry,
+        message,
+      } = requireRecord(params, "send");
+      return retry || message === "First PDF"
         ? { runId, status: "started" }
         : {
             runId,
@@ -1582,20 +1602,23 @@ it.for(["retry", "opaque route", "Stop", "changed route", "changed row", "automa
       requestHandlers: { "chat.send": send, "sessions.abort": { status: "aborted" } },
     });
     host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
-    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    const owner = chatOutboxOwner(host);
+    const detach = owner.subscribe(host);
     const stop = () => handleAbortChat(host, { scope: "session", preserveDraft: true });
     const drain = () =>
       withinTest(resumeStoredChatOutboxes(host, chatOutboxDrainDependencies), signal);
-    const gate = holdPayloadWrite(true);
+    const gate = holdPayloadWrite(!succeeds);
     const saving = handleSendChat(host);
     const pending: Promise<unknown>[] = [saving];
     onTestFinished(async () => {
       gate.release.resolve();
+      detach();
       await Promise.all(pending);
     });
     await enteredBeforeSettling(gate.entered.promise, saving);
     await stop();
     expect(parkedChatQueueRows(host)?.size).toBe(1);
+    const pdf = expectDefined([...owner.admissions.waitingRows()][0], "saving PDF");
     host.chatRunId = null;
     host.connected = false;
     expect(await withinTest(handleSendChat(host, "Offline follow-up"), signal)).toBe(true);
@@ -1624,7 +1647,7 @@ it.for(["retry", "opaque route", "Stop", "changed route", "changed row", "automa
     const retry = retryQueuedChatMessage(
       host,
       offline.id,
-      scenario === "automatic"
+      scenario === "automatic" || scenario === "reply without consent"
         ? { source: "automatic", canDispatch: () => true }
         : { source: "user" },
     );
@@ -1632,6 +1655,62 @@ it.for(["retry", "opaque route", "Stop", "changed route", "changed row", "automa
     await vi.dynamicImportSettled();
     await drain();
     expect(send).toHaveBeenCalledOnce();
+    if (succeeds) {
+      handleChatDraftChange(host, "Keep drafting");
+      gate.release.resolve();
+      expect(await withinTest(saving, signal)).toBe(true);
+      await drain();
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1]?.[0]).toMatchObject({
+        sessionKey: route,
+        message: "First PDF",
+        idempotencyKey: pdf.sendRunId,
+        attachments: [{ fileName: "brief.pdf", content: "JVBERi0xLjQK" }],
+      });
+      expect(host.chatRunId).toBe(pdf.sendRunId);
+      expect(host.chatQueue[0]).toMatchObject(held);
+      if (scenario === "reply then Stop") {
+        await stop();
+        await withinTest(retry, signal);
+      } else if (scenario === "reply then detach") {
+        detach();
+        await withinTest(retry, signal);
+      } else if (scenario === "reply then disconnect") {
+        host.connected = false;
+        host.connectionEpoch += 1;
+        host.connected = true;
+      } else if (scenario === "reply then changed row") {
+        expect(
+          updateQueuedMessage(host, offline.id, (row) => ({ ...row, text: "Replacement" })),
+        ).toBeTruthy();
+      } else if (scenario === "reply then changed route") {
+        host.sessionKey = route.toLowerCase();
+      }
+      host.chatRunId = null;
+      const idle = () =>
+        resumeStoredChatOutboxes(host, chatOutboxDrainDependencies, {
+          type: "event",
+          event: "sessions.changed",
+          payload: { sessionKey: route, hasActiveRun: false },
+        });
+      await withinTest(Promise.all([idle(), idle(), retry]), signal);
+      host.sessionKey = route;
+      await idle();
+      if (scenario === "reply then idle" || scenario === "reply then opaque idle") {
+        expect(send.mock.calls.slice(2)).toEqual([
+          [{ ...requireRecord(original, "original"), retryAbortedAttempt }],
+        ]);
+        expect(listStoredChatOutboxes(host)).toEqual([]);
+      } else {
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({
+          ...held,
+          text: scenario === "reply then changed row" ? "Replacement" : "Offline follow-up",
+        });
+      }
+      expect(host.chatMessage).toBe("Keep drafting");
+      return;
+    }
     if (scenario === "Stop") {
       await stop();
       await withinTest(retry, signal);

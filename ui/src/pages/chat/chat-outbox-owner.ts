@@ -1,4 +1,5 @@
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type {
@@ -137,6 +138,7 @@ class ChatOutboxGatewayOwner {
   private readonly hosts = new Map<Host, HostProjection>();
   private readonly panes = new Set<Host>();
   private readonly pendingSends = new Set<PendingSend>();
+  private deliveryProgress?: Deferred;
   private readonly live = new Map<string, Map<string, LiveProjection>>();
   private readonly volatile = new Map<string, VolatileInput>();
   private readonly staged = new WeakMap<ChatQueueItem, { active: boolean }>();
@@ -911,7 +913,12 @@ class ChatOutboxGatewayOwner {
   findPane(matches: (host: Host) => boolean) {
     return [...this.panes].find(matches);
   }
+  waitForDeliveryProgress() {
+    return (this.deliveryProgress ??= createDeferredCore()).promise;
+  }
   syncSending(host: Host): void {
+    this.deliveryProgress?.resolve();
+    this.deliveryProgress = undefined;
     if (typeof host.chatSending !== "boolean" || outboxOwnerKey(host) !== this.ownerGatewayKey) {
       return;
     }

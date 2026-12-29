@@ -30,6 +30,7 @@ import { generateUUID } from "../../lib/uuid.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { reviewedChatRetryMatches, setChatError } from "./chat-history-state.ts";
 import {
+  chatOutboxItemWaits,
   scheduleStoredChatOutboxDrain,
   type QueuedChatSendOptions,
   type StoredChatOutboxReadiness,
@@ -161,10 +162,15 @@ export async function retryStoppedChatDelivery(
   owner: ReturnType<typeof chatOutboxOwner>,
   current: () => boolean,
   signal: AbortSignal,
+  ordered: boolean,
 ) {
   while (current()) {
     const latest = owner.locate(host, item.id);
+    const displayed = host.chatQueue.find((row) => row.id === item.id);
     if (
+      host.gatewayWorkPaused ||
+      !displayed ||
+      !sameQueuedDeliveryVersion(displayed, item) ||
       !latest?.durable ||
       !sameQueuedDeliveryVersion(latest.item, item) ||
       (latest.item !== latest.durable && !sameQueuedDeliveryVersion(latest.durable, item))
@@ -172,20 +178,26 @@ export async function retryStoppedChatDelivery(
       return;
     }
     const predecessor = owner.admissions.deliveryBarrier(host, scope, item, false);
-    if (!predecessor) {
+    if (predecessor === "unverified") {
+      return;
+    }
+    const waiting: Promise<unknown> | undefined =
+      predecessor?.settled.promise ??
+      (ordered && chatOutboxItemWaits(host, scope, item)
+        ? owner.waitForDeliveryProgress()
+        : undefined);
+    if (!waiting) {
       await scheduleStoredChatOutboxDrain(host, scope, chatOutboxDrainDependencies, item.id, {
         routingSessionKey: host.sessionKey,
         userInitiated: true,
         canDispatch: current,
+        stoppedRetry: item,
         retryAbortedAttempt: item.retryAbortedAttempt,
       });
       return;
     }
-    if (predecessor === "unverified") {
-      return;
-    }
     try {
-      await racePromiseWithAbortSignal(predecessor.settled.promise, signal);
+      await racePromiseWithAbortSignal(waiting, signal);
     } catch (error) {
       if (signal.aborted) {
         return;
