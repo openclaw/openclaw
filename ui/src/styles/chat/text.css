@@ -413,8 +413,8 @@
 
   :where(th) {
     border-bottom-color: var(--border-strong);
-    color: color-mix(in srgb, currentColor 78%, transparent);
-    font-weight: 500;
+    color: var(--text-strong);
+    font-weight: 600;
   }
 
   :where(tbody tr) {
@@ -1502,7 +1502,17 @@
   margin-block-end: calc(var(--chat-block-gap) * 0.4);
 }
 
+.chat-text :where(p, li, blockquote) {
+  text-wrap: pretty;
+}
+
+.chat-text :where(strong, b) {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
 .chat-text :where(h1, h2, h3, h4, h5, h6) {
+  color: var(--text-strong);
   font-weight: 650;
   line-height: 1.3;
   text-wrap: pretty;
