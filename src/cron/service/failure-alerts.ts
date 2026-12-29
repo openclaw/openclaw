@@ -620,7 +620,7 @@ function buildFailureAlertPayload(params: {
   errorReason?: FailoverReason;
   terminalAuthRecovery?: CronAuthRecovery;
   failureNotificationDetail?: CronFailureNotificationDetail;
-  privateRenewalAfterWrite?: boolean;
+  hadPotentialSideEffects?: boolean;
   consecutiveErrors: number;
   delivery?: CronDeliveryTrace;
   route: ResolvedFailureAlert;
@@ -698,8 +698,10 @@ function buildFailureAlertPayload(params: {
     params.consecutiveErrors > 1
       ? `Automation "${safeJobName}" ${statusVerb} ${params.consecutiveErrors} times in a row`
       : `Automation "${safeJobName}" ${statusVerb}`,
-    ...(params.privateRenewalAfterWrite
-      ? ["This run may have made changes. Check Automation history before taking further action."]
+    ...(params.hadPotentialSideEffects
+      ? [
+          "This run may have made changes, so it was not retried. Check Automation history before taking further action.",
+        ]
       : []),
     ...detailLines,
     ...(params.endedOneTime && signInFailure && !refusal && params.route.mode !== "webhook"
@@ -1150,8 +1152,7 @@ function maybeEmitFailureAlert(
       errorReason: params.errorReason,
       terminalAuthRecovery: params.terminalAuthRecovery,
       failureNotificationDetail: params.failureNotificationDetail,
-      privateRenewalAfterWrite:
-        route === AGENT_SESSION_NOTICE && missingCreatorChannel && params.hadPotentialSideEffects,
+      hadPotentialSideEffects: params.hadPotentialSideEffects,
       consecutiveErrors: consecutiveCount,
       delivery: params.delivery,
       route,
@@ -1197,9 +1198,6 @@ function maybeEmitFailureAlert(
       }),
     });
     return;
-  }
-  if (params.hadPotentialSideEffects) {
-    alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
   }
   params.deferredNotifications.push(alert);
 }

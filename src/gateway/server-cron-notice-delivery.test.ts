@@ -574,7 +574,7 @@ function blockedRenewalRun() {
   } as const;
 }
 
-it.each(["inherited report", "rejected webhook"])(
+it.each(["inherited report", "rejected webhook", "rejected chat"])(
   "keeps renewal private after a trigger write: %s",
   async (route) => {
     const url = "https://example.invalid/alert";
@@ -590,18 +590,33 @@ it.each(["inherited report", "rejected webhook"])(
       },
     });
     const rejected = route === "rejected webhook";
-    if (!rejected) {
+    if (route === "rejected chat") {
+      send.mockImplementation(({ onDeliverySettled }) =>
+        onDeliverySettled({
+          delivered: false,
+          status: "not-delivered",
+          error: "channel unavailable",
+        }),
+      );
+    } else if (!rejected) {
       send.mockResolvedValue(undefined);
     }
     await context.cron.update(job.id, {
       trigger: { script: "return {fire:true};" },
       delivery: { mode: "announce", channel: "telegram", to: "report" },
-      failureAlert: rejected ? { after: 1, mode: "webhook", to: url } : { after: 1 },
+      failureAlert:
+        route === "rejected chat"
+          ? { after: 1, mode: "announce", channel: "telegram", to: "alert" }
+          : rejected
+            ? { after: 1, mode: "webhook", to: url }
+            : { after: 1 },
     });
     await context.cron.run(job.id, "force");
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
     await waitForGatewayRootWorkIdle({});
-    expect(send).toHaveBeenCalledTimes(rejected ? 1 : 0);
+    expect(send).toHaveBeenCalledTimes(route === "inherited report" ? 0 : 1);
     expect(webhook).toHaveBeenCalledTimes(rejected ? 1 : 0);
+    expect(enqueue.mock.calls[0]?.[0]).not.toMatch(/run it again/i);
     expect(enqueue).toHaveBeenCalledExactlyOnceWith(
       expect.stringMatching(
         /may have made changes.*Check Automation history.*\nThe creator's channel is missing/u,
