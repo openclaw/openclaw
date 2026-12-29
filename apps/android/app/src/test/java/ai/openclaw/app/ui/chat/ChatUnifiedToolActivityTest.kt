@@ -61,6 +61,7 @@ class ChatUnifiedToolActivityTest {
 
     for ((historyName, historyArguments, command) in listOf(
       Triple("mcp_openclaw_tool_call", null, "printf ready"),
+      Triple("tool", null, "printf ready"),
       Triple("exec", JsonObject(emptyMap()), "printf ready"),
       Triple("mcp__openclaw__exec", JsonObject(emptyMap()), "printf ready"),
       Triple("exec", Json.parseToJsonElement("""{"command":"printf durable"}""").jsonObject, "printf durable"),
@@ -69,14 +70,15 @@ class ChatUnifiedToolActivityTest {
       val retained = history.copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = original)))
       val projected = timeline(listOf(user, retained), listOf(call)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
       val resolved = projected.tools.single().activity
-      assertEquals(if (historyName == "mcp_openclaw_tool_call") "exec" else historyName, resolved.name)
+      assertEquals(if (historyName == "mcp_openclaw_tool_call" || historyName == "tool") "exec" else historyName, resolved.name)
+      assertEquals(CompletedToolKind.Command, completedToolKind(resolved.name))
       assertEquals(command, completedCommandText(resolved))
       assertEquals("ready", resolved.result)
       assertEquals(group.tools.single().identity, projected.tools.single().identity)
       assertEquals(original, retained.content.single().toolActivity)
     }
     for (name in listOf("progress_card", "mcp_openclaw_progress_card", "mcp__openclaw__progress_card", "update_plan")) {
-      val clear = ChatToolActivity("read", name, null, "Progress card cleared", false, JsonObject(emptyMap()))
+      val clear = ChatToolActivity("read", if (name == "progress_card") "tool" else name, null, "Progress card cleared", false, JsonObject(emptyMap()))
       val retained = history.copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = clear)))
       val note = call.copy(name = name, args = Json.parseToJsonElement("""{"markdown":"Earlier progress"}""").jsonObject)
       val projected = timeline(listOf(user, retained), listOf(note)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()

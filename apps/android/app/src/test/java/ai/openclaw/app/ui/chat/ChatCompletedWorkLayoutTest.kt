@@ -856,6 +856,34 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNodeWithText("visible-after-clears").assertIsDisplayed()
     commandRow.performClick()
     detailsGroup.performClick()
+
+    val ordinary = listOf("read", "edit", "exec")
+    val unknown = "explicit-unknown"
+    val unknownItems = """[{"itemId":"tool:$unknown","toolCallId":"$unknown","name":"exec","kind":"tool","phase":"end","title":"Exec","summary":"Outcome unknown","commandBearing":true}]"""
+    val unknownResult = JsonObject(toolResult("$unknown-result", "exec", "Retained uncertain output.", false, toolCallId = unknown) + ("details" to Json.parseToJsonElement("""{"status":"completed","exitCode":143,"persistedDetailsTruncated":true,"originalDetailKeys":["exitReason"]}""")))
+    val activities = ordinary.map { name -> "ordinary-$name" to """[{"itemId":"tool:ordinary-$name","toolCallId":"ordinary-$name","name":"$name","kind":"tool","phase":"end","title":"$name","status":"completed"}]""" } + listOf("$unknown-start" to unknownItems, "$unknown-result" to unknownItems)
+    showToolResults(
+      ordinary.map { name -> toolResult("ordinary-$name", name, "Completed ordinary work.", false) } + listOf(toolCall(unknown, "exec", """{"command":"printf outcome-check"}"""), unknownResult),
+      preparedActivity(*activities.toTypedArray()),
+    )
+    val warningGroup = toolGroup()
+    if (warningGroup.fetchSemanticsNode().config[SemanticsProperties.StateDescription] == nativeString("Expanded")) warningGroup.performClick()
+    val summary = "Read files, Changed files, Ran commands, Outcome unknown"
+    val warning = composeRule.onNodeWithText(summary, useUnmergedTree = true).assertIsDisplayed()
+    val layouts = mutableListOf<TextLayoutResult>()
+    warning.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> assertTrue(action(layouts)) }
+    capture("explicit-unknown-collapsed")
+    assertions.checkSucceeds {
+      val layout = layouts.single()
+      assertTrue("The explicit outcome must remain readable", (0 until layout.lineCount).none(layout::isLineEllipsized))
+      assertTrue("The explicit outcome must fit its laid-out text", !layout.hasVisualOverflow)
+    }
+    warningGroup.performClick()
+    val uncertain = composeRule.onNode(hasText("printf outcome-check") and hasClickAction())
+    assertions.checkSucceeds { uncertain.assert(hasText("Outcome unknown")) }
+    uncertain.performClick()
+    composeRule.onNodeWithText("Retained uncertain output.").assertIsDisplayed()
+    capture("explicit-unknown-output")
   }
 
   private fun resetLiveTools() {

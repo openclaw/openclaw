@@ -4,6 +4,7 @@ import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.dispatcherNames
+import ai.openclaw.app.chat.normalizedToolName
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.nonBlankString
 import kotlinx.serialization.json.JsonArray
@@ -14,21 +15,14 @@ internal enum class CompletedToolKind { Command, Read, Edit, Write, Search, Fetc
 private val summaryToolKinds =
   listOf(CompletedToolKind.Read, CompletedToolKind.Edit, CompletedToolKind.Command, CompletedToolKind.Search, CompletedToolKind.Fetch)
 
-internal fun normalizedToolName(name: String): String =
-  name
-    .trim()
-    .lowercase()
-    .removePrefix("mcp__openclaw__")
-    .removePrefix("mcp_openclaw_")
-
-private fun normalizedToolName(tool: ChatToolActivity): String =
+private fun summaryToolName(tool: ChatToolActivity): String =
   tool.activity
     ?.name
     ?.let(::normalizedToolName)
     ?.takeUnless { it.isEmpty() || it == "tool" || it in dispatcherNames }
     ?: normalizedToolName(tool.name)
 
-internal fun summaryToolKind(tool: ChatToolActivity): CompletedToolKind = summaryToolKind(tool, normalizedToolName(tool))
+internal fun summaryToolKind(tool: ChatToolActivity): CompletedToolKind = summaryToolKind(tool, summaryToolName(tool))
 
 private fun summaryToolKind(
   tool: ChatToolActivity,
@@ -190,7 +184,7 @@ internal fun completedToolGroupSummary(
   for (entry in tools) {
     val tool = entry.activity
     if (!(tool.activity?.isVisible ?: !tool.activityPrepared)) continue
-    val name = normalizedToolName(tool)
+    val name = summaryToolName(tool)
     val kind = summaryToolKind(tool, name)
     val visible =
       when (kind) {
@@ -324,10 +318,24 @@ internal fun completedToolResultPresentation(tool: ChatToolActivity): CompletedT
     outputLabel = if (isError) nativeString("Tool error") else null,
     outcome =
       when {
-        tool.activity?.status == "skipped" -> nativeString("Skipped")
-        tool.activity?.status == "blocked" -> nativeString("Blocked")
-        isError -> nativeString("Failed")
-        else -> null
+        tool.activity?.status == "skipped" -> {
+          nativeString("Skipped")
+        }
+
+        tool.activity?.status == "blocked" -> {
+          nativeString("Blocked")
+        }
+
+        isError -> {
+          nativeString("Failed")
+        }
+
+        else -> {
+          tool.activity
+            ?.takeIf { it.phase == "end" && it.status == null && !it.unpairedCall && it.isVisible }
+            ?.summary
+            ?.takeIf { it.isNotBlank() }
+        }
       },
   )
 }

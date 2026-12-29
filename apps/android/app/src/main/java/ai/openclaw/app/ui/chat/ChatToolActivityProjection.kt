@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.dispatcherNames
+import ai.openclaw.app.chat.normalizedToolName
 import ai.openclaw.app.chat.unwrapToolCallForDisplay
 
 /** A presentation-only bridge: history remains the owner of output and reconnect recovery. */
@@ -85,12 +86,19 @@ internal fun PreparedChatHistory.projectToolActivity(
     val entry = tools[index]
     val tool = entry.activity
     val name = normalizedToolName(tool.name)
+    val resolvedName =
+      if (name == "tool" || name in dispatcherNames) {
+        normalizedToolName(displayCall.name).takeUnless { it.isEmpty() || it == "tool" || it in dispatcherNames }
+      } else {
+        null
+      }
+    val argumentName = resolvedName ?: name
     tools[index] =
       entry.copy(
         activity =
           tool.copy(
-            name = if (name in dispatcherNames && normalizedToolName(displayCall.name) !in dispatcherNames) displayCall.name else tool.name,
-            arguments = tool.arguments?.takeUnless { it.isEmpty() && name != "progress_card" && name != "update_plan" } ?: displayCall.args,
+            name = if (resolvedName != null) displayCall.name else tool.name,
+            arguments = tool.arguments?.takeUnless { it.isEmpty() && argumentName != "progress_card" && argumentName != "update_plan" } ?: displayCall.args,
             isError = tool.isError || call.isError == true,
             activityPrepared = tool.activityPrepared || call.activity != null,
             activity =
