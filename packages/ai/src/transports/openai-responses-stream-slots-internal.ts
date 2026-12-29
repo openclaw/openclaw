@@ -270,14 +270,37 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
           run.offset <= at &&
           at + length <= run.offset + run.text.length,
       );
+    const indexed = after[seed.index];
+    const target = targetOffsets[seed.index];
+    if (embedded !== undefined) {
+      const at = embedded + start;
+      const samePart =
+        indexed &&
+        target !== undefined &&
+        target <= at &&
+        at + length <= target + indexed.text.length;
+      if (raw.length > length || samePart) {
+        return fits(at) ? at : undefined;
+      }
+    }
+    const context = text.text.slice(inside);
+    if (
+      context.length > length &&
+      raw.indexOf(fragment) >= base &&
+      raw.lastIndexOf(fragment) + length <= base + text.text.length &&
+      uniquePosition(raw, context) === start
+    ) {
+      const at = uniquePosition(final, context);
+      if (at !== undefined && fits(at)) {
+        return at;
+      }
+    }
     const aligned =
-      embedded !== undefined && raw.length > length
-        ? embedded + start
-        : start + length <= prefix
-          ? start
-          : start >= raw.length - suffix && raw.length > length
-            ? start + final.length - raw.length
-            : undefined;
+      start + length <= prefix
+        ? start
+        : start >= raw.length - suffix && raw.length > length
+          ? start + final.length - raw.length
+          : undefined;
     if (aligned !== undefined) {
       return fits(aligned) ? aligned : undefined;
     }
@@ -286,15 +309,6 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     }
     const available = (at: number) =>
       at >= prefix && at + length <= final.length - suffix && fits(at);
-    const context = text.text.slice(inside);
-    if (context.length > length && uniquePosition(raw, context) === start) {
-      const at = uniquePosition(final, context);
-      if (at !== undefined && available(at)) {
-        return at;
-      }
-    }
-    const indexed = after[seed.index];
-    const target = targetOffsets[seed.index];
     if (indexed?.refusal === seed.refusal && target !== undefined && available(target)) {
       const retained = sharedPrefixLength(context, indexed.text);
       if (retained >= length && uniquePosition(raw, context.slice(0, retained)) === start) {
@@ -670,19 +684,17 @@ export function createResponsesOutputTracker(
             includeText(contentIndex, candidate, seed.text, at);
             continue;
           }
-          if (accumulated.text.length > seed.text.length) {
-            trimmed ??= recoverTrimmedSeeds(entries, project);
-            const fragment = trimmed.get(seed);
-            const retainedAt = fragment
-              ? alignment(seed, fragment, seed.text.indexOf(fragment))
-              : undefined;
-            if (fragment && retainedAt !== undefined) {
-              includeText(contentIndex, candidate, fragment, retainedAt);
-            } else {
-              candidates.delete(candidate);
-            }
-            continue;
+          trimmed ??= recoverTrimmedSeeds(entries, project);
+          const fragment = trimmed.get(seed);
+          const retainedAt = fragment
+            ? alignment(seed, fragment, seed.text.indexOf(fragment))
+            : undefined;
+          if (fragment && retainedAt !== undefined) {
+            includeText(contentIndex, candidate, fragment, retainedAt);
+          } else {
+            candidates.delete(candidate);
           }
+          continue;
         }
         const part =
           indexed ?? (candidate.compactable && parts.length === 1 ? parts[0] : undefined);
