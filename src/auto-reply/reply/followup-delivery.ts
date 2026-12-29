@@ -654,6 +654,7 @@ export async function deliverFollowupDecision(params: {
       const toolProgress =
         kind === "tool" &&
         payload.channelData?.openclawToolProgressId &&
+        payload.channelData?.openclawToolActivity &&
         !requiresDurableToolResultDelivery(payload)
           ? turn.queuedToolProgress
           : undefined;

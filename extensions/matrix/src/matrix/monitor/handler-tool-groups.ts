@@ -98,7 +98,7 @@ export function createMatrixToolGroups(
       }
       const { id, name, outcome } = activity;
       let call = calls.get(id);
-      if (call ? !call.group.eventId : finalDelivered) {
+      if (finalDelivered && !call?.group.eventId) {
         return "suppressed" as const;
       }
       if (!call) {

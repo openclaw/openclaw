@@ -224,10 +224,15 @@ describe("matrix monitor handler reply presentation", () => {
     await tool("f", "lookup", "running");
     await dispatcher.deliverReply({ text: "Still checking." }, { kind: "tool" });
     await tool("f", "lookup", "done");
-    expect(sendSingleTextMessageMatrixMock).toHaveBeenCalledTimes(5);
+    expect(sendSingleTextMessageMatrixMock).toHaveBeenCalledTimes(6);
     expect(
       sendSingleTextMessageMatrixMock.mock.calls.some(([, text]) =>
         /Search.*× 1 · 1 done/i.test(text),
+      ),
+    ).toBe(true);
+    expect(
+      sendSingleTextMessageMatrixMock.mock.calls.some(([, text]) =>
+        /Lookup.*× 1 · 1 done/i.test(text),
       ),
     ).toBe(true);
     expect(redactEvent).toHaveBeenCalledWith(ctx.roomId, "$draft1");

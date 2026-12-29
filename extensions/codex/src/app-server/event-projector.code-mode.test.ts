@@ -1,3 +1,4 @@
+import { codeModeScriptUsesTools } from "./event-projector-code-mode.js";
 import * as fixture from "./event-projector.compact.test-support.js";
 import {
   describe,
@@ -191,6 +192,80 @@ describe("Codex Code Mode transcript projection", () => {
       ["tool:detail", "done"],
     ]);
     expect(payloads.map((p) => p.text).join("\n")).toContain("separate cell diagnostic");
+  });
+
+  it("ignores local data named tools when classifying standalone cells", () => {
+    expect(codeModeScriptUsesTools("const summary = { tools: 3 }; text(summary.tools);")).toBe(
+      false,
+    );
+    expect(codeModeScriptUsesTools("const summary = { tools }; text(summary.tools);")).toBe(true);
+    expect(codeModeScriptUsesTools("const summary = { [tools]: 3 }; text(summary);")).toBe(true);
+    expect(codeModeScriptUsesTools("text(await tools.lookup({}))")).toBe(true);
+  });
+
+  it("reports standalone cells whose only tools name is local data", async () => {
+    const onToolResult = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      messageChannel: "matrix",
+      verboseLevel: "on",
+      groupedToolProgress: true,
+      onToolResult,
+    });
+    await fixture.notify(projector, "rawResponseItem/completed", {
+      item: {
+        type: "custom_tool_call",
+        call_id: "standalone-local-tools",
+        name: "exec",
+        input: "const summary = { tools: 3 }; text(summary.tools);",
+      },
+    });
+    expect(
+      onToolResult.mock.calls.map(([p]) => [
+        p.channelData?.openclawToolProgressId,
+        p.channelData?.openclawToolActivity?.outcome,
+      ]),
+    ).toEqual([["tool:standalone-local-tools", "running"]]);
+  });
+
+  it("associates re-yielding Wait updates with the original Exec cell", async () => {
+    const onToolResult = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      messageChannel: "matrix",
+      verboseLevel: "on",
+      groupedToolProgress: true,
+      onToolResult,
+    });
+    const yielded = [
+      {
+        type: "input_text",
+        text: "Script running with cell ID 7\nWall time 10.0 seconds\nOutput:\n",
+      },
+    ];
+    await startCell(projector, "call_first");
+    runShell(projector, nestedId(0), "printf late");
+    await raw(projector, {
+      type: "custom_tool_call_output",
+      call_id: "call_first",
+      output: yielded,
+    });
+    await raw(projector, {
+      type: "function_call",
+      call_id: "call_wait",
+      name: "wait",
+      arguments: JSON.stringify({ cell_id: "7" }),
+    });
+    await raw(projector, {
+      type: "function_call_output",
+      call_id: "call_wait",
+      output: yielded,
+    });
+    expect(
+      onToolResult.mock.calls.some(
+        ([p]) => p.channelData?.openclawToolProgressId === "tool:call_wait",
+      ),
+    ).toBe(false);
   });
 
   it("reports standalone Code Mode cells while they run before any result arrives", async () => {

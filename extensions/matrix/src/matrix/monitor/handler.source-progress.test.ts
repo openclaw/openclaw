@@ -1,5 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { runChannelInboundEvent } from "openclaw/plugin-sdk/channel-inbound";
 import {
@@ -32,8 +31,8 @@ import {
   createMatrixTextMessageEvent,
 } from "./handler.test-helpers.js";
 
-function writeCodexHarnessFixturePlugin() {
-  const dir = mkdtempSync(path.join(tmpdir(), "matrix-codex-harness-"));
+function writeCodexHarnessFixturePlugin(baseDir: string) {
+  const dir = path.join(baseDir, "codex-harness-fixture");
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     path.join(dir, "openclaw.plugin.json"),
@@ -71,7 +70,7 @@ it.each([
     const grouped = dm && !hook;
     const state = await createOpenClawTestState({ label: "matrix-source-progress" });
     cleanup = () => state.cleanup();
-    const harnessFixtureDir = writeCodexHarnessFixturePlugin();
+    const harnessFixtureDir = writeCodexHarnessFixturePlugin(state.root);
     const cfg: OpenClawConfig = {
       session: { store: state.path("sessions.json") },
       agents: {

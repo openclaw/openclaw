@@ -336,7 +336,17 @@ describe("follow-up delivery channel boundary", () => {
       close: vi.fn(),
       isFinalDelivered: () => finalDelivered,
     };
-    const summary = { text: "Bash", channelData: { openclawToolProgressId: "tool:1" } };
+    const summary = {
+      text: "Bash",
+      channelData: {
+        openclawToolProgressId: "tool:1",
+        openclawToolActivity: { name: "Bash", outcome: "running" },
+      },
+    };
+    const diagnostic = {
+      text: "Bash: full diagnostic",
+      channelData: { openclawToolProgressId: "tool:1" },
+    };
     const media = { mediaUrl: "https://example.org/file.png" };
     const prompt = { text: "Approve?", channelData: { execApproval: { id: "ask" } } };
     const observed = vi.fn();
@@ -359,6 +369,9 @@ describe("follow-up delivery channel boundary", () => {
     await sendToOrigin(turn, [summary, summary], options);
     expect(render).toHaveBeenCalledTimes(5);
     expect(channelState.deliver).toHaveBeenCalledTimes(5);
+    await sendToOrigin(turn, [diagnostic], options);
+    expect(render).toHaveBeenCalledTimes(5);
+    expect(channelState.deliver).toHaveBeenCalledTimes(6);
     render.mockRejectedValueOnce(new Error("Edit failed"));
     await expect(sendToOrigin(turn, [summary], options)).rejects.toThrow("Edit failed");
     expect(release).toHaveBeenCalledTimes(6);

@@ -357,14 +357,16 @@ export class CodexToolTranscriptProjection {
     } else {
       this.runningCodeModeCellIds.delete(callId);
     }
-    let waitSettledCellId: string | undefined;
-    if (rawCall?.name === "wait" && !yieldedCell) {
+    let waitOwnerCellId: string | undefined;
+    if (rawCall?.name === "wait") {
       const waitedCell = readCodeModeWaitCellId(rawCall.arguments);
-      const settled = waitedCell && this.yieldedCodeModeCallIdsByCell.get(waitedCell);
-      if (settled) {
-        this.yieldedCodeModeCallIdsByCell.delete(waitedCell);
-        this.runningCodeModeCellIds.delete(settled);
-        waitSettledCellId = settled;
+      const owner = waitedCell ? this.yieldedCodeModeCallIdsByCell.get(waitedCell) : undefined;
+      if (waitedCell && owner) {
+        waitOwnerCellId = owner;
+        if (!yieldedCell) {
+          this.yieldedCodeModeCallIdsByCell.delete(waitedCell);
+          this.runningCodeModeCellIds.delete(owner);
+        }
       }
     }
     if (codeModeCall && !codeModeCall.nativeItemObserved) {
@@ -422,14 +424,14 @@ export class CodexToolTranscriptProjection {
           name,
           arguments: args,
           codeModeWrapper: codeModeWrapperKind(name, responseText, execution),
-          ...(waitSettledCellId ? { codeModeWrapperOwnerId: waitSettledCellId } : {}),
+          ...(waitOwnerCellId ? { codeModeWrapperOwnerId: waitOwnerCellId } : {}),
         });
         this.recordToolResult({
           id: callId,
           name,
           text,
           codeModeWrapper: codeModeWrapperKind(name, responseText, execution),
-          ...(waitSettledCellId ? { codeModeWrapperOwnerId: waitSettledCellId } : {}),
+          ...(waitOwnerCellId ? { codeModeWrapperOwnerId: waitOwnerCellId } : {}),
           isError: commandWorkspaceRejected || execution?.[1]?.toLowerCase() === "failed",
           ...(!execution && !commandWorkspaceRejected ? { outcomeUnknown: true } : {}),
         });

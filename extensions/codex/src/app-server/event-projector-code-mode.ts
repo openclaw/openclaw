@@ -103,7 +103,6 @@ export function readCodeModeNativeCall(source: unknown): CodeModeNativeCall | un
   return undefined;
 }
 
-/** Whether a Code Mode script could invoke nested tools and therefore needs deferred grouping. */
 export function codeModeScriptUsesTools(source: unknown): boolean {
   if (typeof source !== "string") {
     return true;
@@ -111,26 +110,35 @@ export function codeModeScriptUsesTools(source: unknown): boolean {
   try {
     const ast = parse(`"use strict"; (async () => {\n${source}\n});`, { ecmaVersion: "latest" });
     let usesTools = false;
-    const visit = (node: unknown): void => {
+    const isNonReference = (
+      parent: Record<string, unknown> | undefined,
+      key: string | undefined,
+    ): boolean => {
+      if (parent?.type === "Property" && key === "key" && !parent.computed && !parent.shorthand) {
+        return true;
+      }
+      return parent?.type === "MemberExpression" && key === "property" && !parent.computed;
+    };
+    const visit = (node: unknown, parent?: Record<string, unknown>, key?: string): void => {
       if (usesTools || !node || typeof node !== "object") {
         return;
       }
       if (Array.isArray(node)) {
         for (const child of node) {
-          visit(child);
+          visit(child, parent, key);
         }
         return;
       }
-      const record = node as { type?: unknown; name?: unknown };
-      if (record.type === "Identifier" && record.name === "tools") {
+      const record = node as Record<string, unknown> & { type?: unknown; name?: unknown };
+      if (record.type === "Identifier" && record.name === "tools" && !isNonReference(parent, key)) {
         usesTools = true;
         return;
       }
-      for (const [key, value] of Object.entries(record)) {
-        if (key === "start" || key === "end" || key === "loc") {
+      for (const [childKey, value] of Object.entries(record)) {
+        if (childKey === "start" || childKey === "end" || childKey === "loc") {
           continue;
         }
-        visit(value);
+        visit(value, record, childKey);
       }
     };
     visit(ast);
