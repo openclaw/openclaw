@@ -263,30 +263,33 @@ export async function resolveSlackThreadContextData(params: {
 
   const includeRoomBotRoot = params.historyLimit !== undefined && includeBotStarterAsRootContext;
   if (shouldLoadInitialThreadHistory && (threadInitialHistoryLimit > 0 || includeRoomBotRoot)) {
+    const threadTs = params.threadTs;
     const currentBotRootTs = starter?.ts ?? params.threadTs;
     let historyOmitted = false;
-    const threadHistory = await resolveSlackThreadHistory({
-      channelId: params.message.channel,
-      threadTs: params.threadTs,
-      client: params.eventScope?.client ?? params.ctx.app.client,
-      currentMessageTs: params.message.ts,
-      limit: threadInitialHistoryLimit,
-      excludedMessageIds: params.excludedMessageIds,
-      assertCurrent: params.assertHistoryCurrent,
-      onOmission: (reason) => {
-        historyOmitted = true;
-        params.ctx.logger.warn(
-          {
-            channelId: params.message.channel,
-            threadTs: params.threadTs,
-            teamId: params.eventScope?.teamId ?? params.ctx.teamId,
-            accountId: params.account.accountId,
-            reason,
-          },
-          "Slack automatic thread history omitted",
-        );
-      },
-    });
+    const readThreadHistory = (assertCurrent = params.assertHistoryCurrent) =>
+      resolveSlackThreadHistory({
+        channelId: params.message.channel,
+        threadTs,
+        client: params.eventScope?.client ?? params.ctx.app.client,
+        currentMessageTs: params.message.ts,
+        limit: threadInitialHistoryLimit,
+        excludedMessageIds: params.excludedMessageIds,
+        assertCurrent,
+        onOmission: (reason) => {
+          historyOmitted = true;
+          params.ctx.logger.warn(
+            {
+              channelId: params.message.channel,
+              threadTs: params.threadTs,
+              teamId: params.eventScope?.teamId ?? params.ctx.teamId,
+              accountId: params.account.accountId,
+              reason,
+            },
+            "Slack automatic thread history omitted",
+          );
+        },
+      });
+    const threadHistory = await readThreadHistory();
     if (historyOmitted && !includeRoomBotRoot) {
       return readThreadContextData();
     }
@@ -425,11 +428,11 @@ export async function resolveSlackThreadContextData(params: {
 
       const historyParts: Array<{
         body: string;
-        messageId: string | undefined;
+        entry: SlackThreadStarter;
+        format: (body: string) => string;
         retained: boolean;
         hasMedia: boolean;
       }> = [];
-      let formatStarter: ((body: string) => string) | undefined;
       const resolveHistoryMedia =
         params.historyLimit !== undefined &&
         params.ctx.threadHistoryScope === "thread" &&
@@ -468,10 +471,7 @@ export async function resolveSlackThreadContextData(params: {
         );
         const excluded = excludedBotRootTs !== undefined && historyMsg.ts === excludedBotRootTs;
         const retained = !excluded && Boolean(hasMedia || remainingMessageIds?.has(historyMsg.ts));
-        historyParts.push({ body: formatted, messageId: historyMsg.ts, retained, hasMedia });
-        if (!excluded && historyMsg.ts === params.threadTs) {
-          formatStarter = format;
-        }
+        historyParts.push({ body: formatted, entry: historyMsg, format, retained, hasMedia });
       }
       if (historyParts.length > 0) {
         threadHistoryBody = historyParts.map((part) => part.body).join("\n\n");
@@ -483,33 +483,41 @@ export async function resolveSlackThreadContextData(params: {
         }
         if (params.forceInitialHistory) {
           renderQueuedHistory = async (text, signal) => {
-            const remaining = await filterAnsweredHistory(visibleThreadHistory, (entry) =>
-              entry.ts === params.threadTs && typeof text === "string" ? text : historyBody(entry),
-            ).catch(() => undefined);
+            const latestHistory = visibleThreadHistory.some((entry) => entry.ts !== params.threadTs)
+              ? await readThreadHistory(() => signal.throwIfAborted())
+              : [];
+            const latestById = new Map(latestHistory.map((entry) => [entry.ts, entry]));
+            const readBody = (entry: SlackThreadStarter) => {
+              if (entry.ts === params.threadTs) {
+                return typeof text === "string" ? text : historyBody(entry);
+              }
+              const latest = latestById.get(entry.ts);
+              return latest && latest.userId === entry.userId && latest.botId === entry.botId
+                ? latest.text
+                : historyBody(entry);
+            };
+            const remaining = await filterAnsweredHistory(visibleThreadHistory, readBody).catch(
+              () => undefined,
+            );
             signal.throwIfAborted();
             const remainingIds = remaining && new Set(remaining.map((entry) => entry.messageId));
             return (
               historyParts
                 .flatMap((part) => {
-                  if (part.messageId === params.threadTs && formatStarter) {
-                    const edited = typeof text === "string" && text !== starter?.text;
-                    if (
-                      text === null ||
-                      (!part.retained && !edited) ||
-                      (!part.hasMedia && remainingIds?.has(part.messageId) === false)
-                    ) {
-                      return [];
-                    }
-                    return [
-                      text === undefined || text === starter?.text
-                        ? part.body
-                        : formatStarter(text),
-                    ];
+                  const isStarter = part.entry.ts === params.threadTs;
+                  const body = readBody(part.entry);
+                  const edited = isStarter
+                    ? typeof text === "string" && text !== starter?.text
+                    : body !== historyBody(part.entry);
+                  if (
+                    (excludedBotRootTs !== undefined && part.entry.ts === excludedBotRootTs) ||
+                    (isStarter && text === null) ||
+                    (!part.retained && !edited) ||
+                    (!part.hasMedia && remainingIds?.has(part.entry.ts) === false)
+                  ) {
+                    return [];
                   }
-                  return part.retained &&
-                    (part.hasMedia || remainingIds?.has(part.messageId) !== false)
-                    ? [part.body]
-                    : [];
+                  return [edited ? part.format(body) : part.body];
                 })
                 .join("\n\n") || null
             );

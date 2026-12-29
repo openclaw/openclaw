@@ -1839,9 +1839,17 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     ["after an answered batch", true, true, 715, undefined],
     ["when the initial opener lookup fails", false, false, 717, "initial"],
     ["when the queued opener lookup fails", false, false, 718, "queued"],
+    ["when an answered reply is edited", true, false, 719, undefined, true],
   ] as const)(
     "refreshes selected DM history %s",
-    async (_timing, answeredBeforeQueue, batched, threadNumber, lookupFailure) => {
+    async (
+      _timing,
+      answeredBeforeQueue,
+      batched,
+      threadNumber,
+      lookupFailure,
+      editReply: boolean = false,
+    ) => {
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
       const target = {
@@ -1859,11 +1867,15 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       });
 
       const root = {
-        text: "the service uses port 3000",
+        text: editReply ? "Let us discuss the deployment" : "the service uses port 3000",
         user: "U1",
         ts: `${threadNumber}.000`,
       };
-      const sibling = { text: "also check metrics", user: "U1", ts: `${threadNumber}.100` };
+      const sibling = {
+        text: editReply ? "Use port 3000" : "also check metrics",
+        user: "U1",
+        ts: `${threadNumber}.100`,
+      };
       const replyTs = `${threadNumber + 1}.000`;
       await appendSessionTranscriptMessageByIdentity({
         ...target,
@@ -1890,6 +1902,18 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           },
         });
       if (answeredBeforeQueue) {
+        await answer();
+      }
+      if (editReply) {
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: {
+            role: "user",
+            content: sibling.text,
+            timestamp: now + 1,
+            __openclaw: { transport: { channel: "slack", messageId: sibling.ts } },
+          },
+        });
         await answer();
       }
       const history = [
@@ -1929,14 +1953,14 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         return latest === undefined ? captured : latest.body;
       };
       const { invalidateSlackThreadStarter } = await import("../thread.js");
-      const invalidate = () =>
+      const invalidate = (messageTs = root.ts) =>
         invalidateSlackThreadStarter({
           channelId: "D123",
-          threadTs: root.ts,
+          threadTs: messageTs,
           workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
         });
       if (answeredBeforeQueue) {
-        if (batched) {
+        if (batched || editReply) {
           expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toEqual({
             sessionKey: target.sessionKey,
             body: "",
@@ -1969,28 +1993,38 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       if (lookupFailure === "initial") {
         return;
       }
-      await invalidate();
-      replies.mockResolvedValue(slackReply([{ ...root, text: "the service uses port 4000" }]));
+      const editedMessage = editReply ? sibling : root;
+      const editedText = editReply ? "Use port 4000" : "the service uses port 4000";
+      const editedEntry = { ...editedMessage, text: editedText };
+      await invalidate(editedMessage.ts);
+      replies.mockImplementation(async (params: { limit?: number }) =>
+        slackReply(
+          (params.limit === 1 ? [root] : history).map((entry) =>
+            entry.ts === editedMessage.ts ? editedEntry : entry,
+          ),
+        ),
+      );
       const filter =
-        (answeredBeforeQueue && !batched) || (!answeredBeforeQueue && !lookupFailure)
+        !editReply &&
+        ((answeredBeforeQueue && !batched) || (!answeredBeforeQueue && !lookupFailure))
           ? vi.spyOn(
               await import("openclaw/plugin-sdk/session-transcript-runtime"),
               "filterAnsweredChannelHistory",
             )
           : undefined;
       try {
-        if (answeredBeforeQueue && !batched) {
+        if (answeredBeforeQueue && !batched && !editReply) {
           filter?.mockRejectedValue(new Error("transcript history unavailable"));
         }
         const edited = await refreshedBody();
-        if (answeredBeforeQueue && !batched) {
+        if (answeredBeforeQueue && !batched && !editReply) {
           expect(edited).toBe(
             prepared.ctxPayload.ThreadHistoryBody?.replace("port 3000", "port 4000"),
           );
         } else {
-          expect(edited).toContain("the service uses port 4000");
+          expect(edited).toContain(editedText);
           expect(edited).not.toContain("port 3000");
-          expect(edited).not.toContain(sibling.text);
+          expect(edited).not.toContain(editReply ? root.text : sibling.text);
         }
         if (!answeredBeforeQueue && !lookupFailure) {
           filter?.mockRejectedValue(new Error("transcript history unavailable"));
