@@ -12,8 +12,7 @@ it("runs shell calls that use common alternative parameter names", async () => {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-exec-names-")));
   const calls: Array<[string, Record<string, unknown>]> = [
     ["exec", { command: "pwd", cwd: dir, timeout: "120000" }],
-    ["exec", { command: "sleep 30", awaitResults: true, timeout: 1 }],
-    ["exec", { command: "echo ambiguous-ran", timeout: 10_800 }],
+    ["exec", { command: "sleep 3 && echo finished-$((40 + 2))", awaitResults: true, timeout: 1 }],
   ];
   const pending = [...calls];
   const fixture = createChatFixture("exec-parameter-names", {
@@ -49,13 +48,12 @@ it("runs shell calls that use common alternative parameter names", async () => {
       .filter((item) => item.type === "function_call_output")
       .map((item) => JSON.stringify(item.output));
     expect(outputs).toHaveLength(calls.length);
-    const [converted, stopped, ambiguous] = outputs;
-    expect(converted).toContain("timeout 120000 was read as 120 s; use timeoutSeconds.");
-    expect(converted).toContain(dir);
-    expect(stopped).toContain("timeout 1 was read as 1 s; use timeoutSeconds.");
-    expect(stopped).toMatch(/timed out/i);
-    expect(ambiguous).toMatch(/timeout\W+is unsupported/);
-    expect(ambiguous).not.toContain("ambiguous-ran");
+    const [inFolder, finished] = outputs;
+    expect(inFolder).toContain("timeout was ignored; use timeoutSeconds (in seconds).");
+    expect(inFolder).toContain(dir);
+    expect(finished).toContain("timeout was ignored; use timeoutSeconds (in seconds).");
+    expect(finished).toContain("finished-42");
+    expect(finished).not.toMatch(/timed out/i);
   } finally {
     await fixture.close();
     await fs.rm(dir, { recursive: true, force: true });
