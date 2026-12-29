@@ -71,6 +71,7 @@ extension GatewayEndpointStoreTests {
                 _ = try await store.requireEndpoint()
                 Issue.record("Invalid binding must not return a fallback or previously ready endpoint")
             } catch {
+                #expect(error is GatewayEndpointStore.LocalEndpointUnavailable)
                 #expect(error.localizedDescription == reason)
             }
             try #expect(Data(contentsOf: configURL) == invalid)

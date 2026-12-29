@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
+import { configSecretFields } from "./config-secret-fields.ts";
 import {
   expectFeedback,
   configServerTransport,
@@ -205,6 +206,8 @@ it.each([
     "another writer owns this path",
     { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
     "conflict",
+    false,
+    true,
   ],
   [
     "unrelated diagnostic",
@@ -220,6 +223,22 @@ it.each([
     { code: "OTHER_FAILURE" },
     "error",
   ],
+  [
+    "legacy include conflict",
+    "INVALID_REQUEST",
+    "included config changed since last load; re-run config.get and retry",
+    undefined,
+    "conflict",
+  ],
+  [
+    "terminal typed conflict",
+    "INVALID_REQUEST",
+    "target changed",
+    { code: "CONFIG_MUTATION_CONFLICT" },
+    "error",
+    false,
+    false,
+  ],
   ["request shape", "INVALID_REQUEST", "raw required", undefined, "error"],
   ["malformed issues", "INVALID_REQUEST", "invalid config", { issues: [{}] }, "error"],
   ["transport", "UNAVAILABLE", "connection closed", { issues }, "error"],
@@ -229,13 +248,21 @@ it.each([
   ["uncertain retry", "INVALID_REQUEST", rejectionMessage, { issues }, "error", true],
 ] as const)(
   "keeps %s failures out of the validation notice",
-  async (_label, code, message, details, status, previousUncertain?: boolean) => {
+  async (
+    _label,
+    code,
+    message,
+    details,
+    status,
+    previousUncertain?: boolean,
+    retryable?: boolean,
+  ) => {
     let writes = 0;
     const { runtimeConfig, state } = await validationEditor(async () => {
       if (previousUncertain && ++writes === 1) {
         throw new Error("connection closed after dispatch");
       }
-      return validationError({ code, message, details });
+      return validationError({ code, message, details, retryable });
     });
     runtimeConfig.patchForm(["count"], 2);
     await expect(runtimeConfig.save()).resolves.toBe(false);
@@ -272,3 +299,33 @@ it.each(["refresh", "ensureSchemaLoaded", "openFile"] as const)(
     expectFeedback(state, "error", "connection closed");
   },
 );
+
+it("does not resubmit a secret after a terminal config conflict", async () => {
+  let patches = 0;
+  const { runtimeConfig } = await validationEditor(
+    () => {
+      patches++;
+      return validationError({
+        code: "INVALID_REQUEST",
+        message: "included config target changed",
+        details: { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
+        retryable: false,
+      });
+    },
+    undefined,
+    ["config.patch"],
+  );
+  const context = {
+    runtimeConfig,
+    gateway: { connectionRevision: 1, snapshot: { phase: "connected" } },
+    router: {
+      getState: () => ({ location: { pathname: "/settings/advanced", search: "" }, matches: [] }),
+      subscribe: () => () => undefined,
+    },
+  };
+  const fields = configSecretFields(context as unknown as Parameters<typeof configSecretFields>[0]);
+  await expect(fields.save(["gateway", "auth", "token"], "synthetic-token")).resolves.toMatchObject(
+    { ok: false },
+  );
+  expect(patches).toBe(1);
+});

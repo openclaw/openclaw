@@ -42,9 +42,9 @@ export function configMutationFailure(
     (error instanceof GatewayRequestError &&
       error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
       details?.persistedConfig === undefined &&
-      (details?.code === "CONFIG_MUTATION_CONFLICT" ||
+      ((details?.code === "CONFIG_MUTATION_CONFLICT" && error.retryable) ||
         (details?.code === undefined &&
-          /^config changed since last load(?:; re-run config.get and retry)?$/u.test(
+          /^(?:included )?config changed since last load(?:; re-run config.get and retry)?$/u.test(
             error.message,
           ))))
   ) {

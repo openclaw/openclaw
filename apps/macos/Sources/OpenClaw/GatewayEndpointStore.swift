@@ -30,6 +30,13 @@ enum GatewayEndpointState: Equatable {
 /// - `GatewayConnection` consumes the resolved endpoint (no tunnel side-effects).
 /// - The endpoint store owns observation + explicit "ensure tunnel" actions.
 actor GatewayEndpointStore {
+    struct LocalEndpointUnavailable: LocalizedError {
+        let message: String
+        var errorDescription: String? {
+            self.message
+        }
+    }
+
     static let shared = GatewayEndpointStore()
     private static let supportedBindModes: Set<String> = [
         "loopback",
@@ -656,7 +663,7 @@ actor GatewayEndpointStore {
                 generation: context.generation)
         case let .unavailable(mode, reason, _):
             guard mode == .remote else {
-                throw Self.endpointError(reason)
+                throw LocalEndpointUnavailable(message: reason)
             }
 
             // Auto-recover for remote mode: if the SSH control tunnel died (or hasn't been created yet),
@@ -1239,7 +1246,7 @@ extension GatewayEndpointStore {
     private static func localGatewayURL(scheme: String, host: String, port: Int, bindMode: String?) throws -> URL {
         // Match Gateway custom-bind validation; bracketing IPv6 would advertise an unsupported route.
         if bindMode == "custom", IPv4Address(host) == nil {
-            throw self.endpointError(
+            throw LocalEndpointUnavailable(message:
                 "gateway.customBindHost must be a valid IPv4 address when gateway.bind=custom. " +
                     "Correct the configuration and retry.")
         }
@@ -1248,7 +1255,8 @@ extension GatewayEndpointStore {
         components.host = host
         components.port = port
         guard let url = components.url else {
-            throw self.endpointError("Invalid local Gateway endpoint. Correct the Gateway configuration and retry.")
+            throw LocalEndpointUnavailable(
+                message: "Invalid local Gateway endpoint. Correct the Gateway configuration and retry.")
         }
         return url
     }
