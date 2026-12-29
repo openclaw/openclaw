@@ -42,6 +42,37 @@ export function deferBoundaryMaintenanceOnce(runId: string | undefined): boolean
   return true;
 }
 
+const SUMMARY_WAITS_KEY = Symbol.for("openclaw.heldSummaryWaits");
+const summaryWaits = resolveGlobalSingleton(
+  SUMMARY_WAITS_KEY,
+  () => new Map<string, "waiting" | "rebuilt">(),
+);
+
+/**
+ * Records whether a run's request keeps its whole history for a held summary to replace. False
+ * when it must not wait: a request already rebuilt without its summary never waits again.
+ */
+export function waitForHeldSummary(runId: string | undefined, applies: boolean): boolean {
+  if (!runId || summaryWaits.get(runId) === "rebuilt") {
+    return false;
+  }
+  if (applies) {
+    summaryWaits.set(runId, "waiting");
+  } else {
+    summaryWaits.delete(runId);
+  }
+  return applies;
+}
+
+/** Whether a run still waits for a summary that was not applied; true once per run. */
+export function endHeldSummaryWait(runId: string | undefined): boolean {
+  if (!runId || summaryWaits.get(runId) !== "waiting") {
+    return false;
+  }
+  summaryWaits.set(runId, "rebuilt");
+  return true;
+}
+
 const DECLINED_KEY = Symbol.for("openclaw.engineCompactionDeclined");
 const declinedRuns = resolveGlobalSingleton(DECLINED_KEY, () => new Set<string>());
 
@@ -53,7 +84,13 @@ export function isEngineCompactionDeclined(runId: string | undefined): boolean {
   return runId !== undefined && declinedRuns.has(runId);
 }
 
+/** Whether a run's request was rebuilt without its held summary, which it then leaves alone. */
+export function skipsHeldSummary(runId: string | undefined): boolean {
+  return runId !== undefined && summaryWaits.get(runId) === "rebuilt";
+}
+
 export function clearBoundaryMaintenance(runId: string): void {
   deferredRuns.delete(runId);
+  summaryWaits.delete(runId);
   declinedRuns.delete(runId);
 }

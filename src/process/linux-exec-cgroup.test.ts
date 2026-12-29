@@ -114,7 +114,11 @@ vi.mock("./linux-exec-cgroup-device.js", async (importOriginal) => ({
 }));
 vi.mock("./child-memory.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./child-memory.js")>()),
-  getHostExecMemoryBudget: () => ({ memoryBytes: fixture.memoryBytes, swapBytes: 0 }),
+  getHostExecMemoryBudget: () => ({
+    memoryBytes: fixture.memoryBytes,
+    swapBytes: 0,
+    throttleBytes: fixture.memoryBytes + 512 * 1024 ** 2,
+  }),
 }));
 vi.mock("./supervisor/adapters/child.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./supervisor/adapters/child.js")>()),
@@ -631,7 +635,7 @@ it("recreates an empty session leaf removed between launch preparation and broke
 });
 
 it.each(["owned", "internal", "external", "nested Gateway", "write failure"])(
-  "applies full-budget cache protection before native construction for %s",
+  "applies cache protection above the sampled budget before native construction for %s",
   async (mode) => {
     await initializeGatewayExecCgroup("/state");
     const io = fixture.files[`${exec}/io.max`];
@@ -672,8 +676,9 @@ it.each(["owned", "internal", "external", "nested Gateway", "write failure"])(
         });
         expect((await run.wait()).exitCode).toBe(0);
       }
+      const throttle = String(2312 * MiB);
       expect(observed).toEqual(
-        mode === "owned" || mode === "nested Gateway" ? ["1887436800", "1887436800"] : ["max"],
+        mode === "owned" || mode === "nested Gateway" ? [throttle, throttle] : ["max"],
       );
       expect(fixture.files[`${exec}/io.max`]).toBe(io);
       expect(fixture.files[`${exec}/memory.max`]).toBeUndefined();
@@ -876,7 +881,7 @@ it("keeps CPU weight and memory protection when the state filesystem has no bloc
   const session = getAgentExecCgroup("agent:main:zfs");
   expect(session).toMatch(new RegExp(`^${exec}/session-[a-f0-9]{32}$`));
   await applyAgentExecMemoryBudget();
-  expect(fixture.files[`${exec}/memory.high`]).toBe(String(fixture.memoryBytes));
+  expect(fixture.files[`${exec}/memory.high`]).toBe(String(fixture.memoryBytes + 512 * MiB));
 });
 
 it("discovers helper placement once and refreshes only through startup", async () => {
