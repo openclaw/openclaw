@@ -321,35 +321,49 @@ export function restoreSessionWorkspaceNavigation(
 
 async function confirmWorkspaceFile(
   state: SessionWorkspaceHost,
-  { sessionKey, agentId }: SessionWorkspaceState,
+  workspace: SessionWorkspaceState,
   root: string | undefined,
   relativePath: string,
 ) {
-  if (!root) {
-    const matches = (path: unknown) =>
-      typeof path === "string" && path.replace(/^\.\//, "") === relativePath.replace(/^\.\//, "");
-    try {
-      const result = await state.sessions.getFile(sessionKey, relativePath, { agentId });
-      const file = result?.file;
-      return file && !file.missing && matches(file.workspacePath ?? file.path);
-    } catch (error) {
-      const details = error instanceof GatewayRequestError ? error.details : null;
-      return (
-        details !== null &&
-        typeof details === "object" &&
-        "type" in details &&
-        details.type === "session_file_too_large" &&
-        "path" in details &&
-        matches(details.path)
-      );
+  const { sessionKey, agentId } = workspace;
+  const path = workspaceBrowserFilePath(root, relativePath);
+  if (root) {
+    const result = await state.sessions
+      .statFiles(sessionKey, [{ path }], { agentId })
+      .catch(() => null);
+    const file = result?.files[0];
+    if (file?.path !== path) {
+      return false;
+    }
+    if (file.status !== "unknown") {
+      return file.status === "file";
+    }
+    if (
+      !isCurrentSessionWorkspace(state, workspace) ||
+      workspace.pendingReload ||
+      workspace.activeId !== null
+    ) {
+      return false;
     }
   }
-  const path = workspaceBrowserFilePath(root, relativePath);
-  const result = await state.sessions
-    .statFiles(sessionKey, [{ path }], { agentId })
-    .catch(() => null);
-  const file = result?.files[0];
-  return file?.path === path && file.status === "file";
+  const matches = (value: unknown) =>
+    value === path ||
+    (typeof value === "string" && value.replace(/^\.\//, "") === relativePath.replace(/^\.\//, ""));
+  try {
+    const result = await state.sessions.getFile(sessionKey, path, { agentId });
+    const file = result?.file;
+    return file && !file.missing && matches(file.workspacePath ?? file.path);
+  } catch (error) {
+    const details = error instanceof GatewayRequestError ? error.details : null;
+    return (
+      details !== null &&
+      typeof details === "object" &&
+      "type" in details &&
+      details.type === "session_file_too_large" &&
+      "path" in details &&
+      matches(details.path)
+    );
+  }
 }
 
 export function loadSessionWorkspace(

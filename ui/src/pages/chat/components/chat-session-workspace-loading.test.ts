@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionsDiffResult } from "../../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { SessionWorkspaceListResult } from "../../../api/types.ts";
+import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
 import { gatewayRequestError } from "../../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { createGatewayBrowserClientFixture } from "../chat-application-context.test-support.ts";
@@ -134,6 +135,8 @@ it.each([
 it.each([
   "file",
   "missing",
+  "unknown",
+  "wrong-path",
   "repository",
   "retained",
   "oversized",
@@ -147,10 +150,11 @@ it.each([
   const target = folder ? `${folder}/last.md` : retained ? "@report.md" : "./@report.md";
   workspace.browserPath = folder ? "@team" : "";
   workspace.pendingReveal = target.replace(/^\.\//, "");
-  const local = status === "file" || status === "missing";
+  const remote = status === "unknown" || status === "wrong-path";
+  const rooted = status === "file" || status === "missing" || remote;
   const page: SessionWorkspaceListResult = {
     ...listing,
-    root: local ? "/workspace" : undefined,
+    root: rooted ? "/workspace" : undefined,
     browser: { path: folder, entries: [], truncated: true },
   };
   if (retained) {
@@ -163,9 +167,13 @@ it.each([
     };
   }
   const path = `/workspace/${target}`;
-  const statFiles = vi.fn().mockResolvedValue({ files: [{ path, status }] });
+  const statFiles = vi
+    .fn()
+    .mockResolvedValue({ files: [{ path, status: remote ? "unknown" : status }] });
   const getFile = vi.fn().mockResolvedValue({
-    file: textFile(workspace.pendingReveal, "last", { workspacePath: target }),
+    file: textFile(workspace.pendingReveal, "last", {
+      workspacePath: status === "wrong-path" ? "other.md" : target,
+    }),
   });
   if (status === "oversized" || status === "unavailable") {
     getFile.mockRejectedValue(
@@ -196,14 +204,21 @@ it.each([
     expect(getFile).not.toHaveBeenCalled();
     return;
   }
-  expect(props().list?.browser?.entries.map((entry) => entry.path)).toEqual(
-    status === "missing" || status === "unavailable" ? [] : [target],
+  const absent = status === "missing" || status === "unavailable" || status === "wrong-path";
+  expect(props().list?.browser?.entries.map((entry) => entry.path)).toEqual(absent ? [] : [target]);
+  expect(props().activeId).toBe(
+    absent ? null : sessionWorkspaceFileKey(state.sessionKey, page.root, target),
   );
   expect(props().browserPath).toBe(folder);
-  if (!local) {
-    expect(getFile).toHaveBeenCalledWith(state.sessionKey, target, { agentId: "main" });
-  } else {
+  if (rooted) {
     expect(statFiles).toHaveBeenCalledWith(state.sessionKey, [{ path }], { agentId: "main" });
+  }
+  if (!rooted || remote) {
+    expect(getFile).toHaveBeenCalledWith(state.sessionKey, rooted ? path : target, {
+      agentId: "main",
+    });
+  } else {
+    expect(getFile).not.toHaveBeenCalled();
   }
 });
 
