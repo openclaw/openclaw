@@ -4904,6 +4904,89 @@ it.each(
   },
 );
 
+it.each(
+  ["single replay", "pending", "mixed"].flatMap((mode) =>
+    [true, false].flatMap((tracked) => [true, false].map((remove) => ({ mode, tracked, remove }))),
+  ),
+)(
+  "independent arrival records: $mode tracked=$tracked remove=$remove",
+  async ({ mode, tracked, remove }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const model = makeCompletionsModel();
+    const source = createAssistantMessageEventStream();
+    const queue = createAssistantMessageEventStream();
+    const replay = mode === "single replay";
+    const transform = wrapStreamFnTextTransforms({
+      streamFn: () => source,
+      output: [{ from: /^(H)/u, to: "$1:" }, ...(remove ? [{ from: "H:", to: "" }] : [])],
+    });
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      replay ? () => queue : transform,
+      {
+        runId: "transfer",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "transfer",
+      },
+    )(model, { messages: [] });
+    clock.mockReturnValue(start + 20);
+    const header = {
+      type: "text_delta" as const,
+      contentIndex: 0,
+      delta: "H",
+      ...(mode === "mixed" ? { buffered: true as const } : {}),
+    };
+    recordAssistantEventSnapshot(
+      header,
+      replay ? start + 15 : undefined,
+      false,
+      mode === "pending" ? "text" : undefined,
+      undefined,
+      tracked,
+    );
+    const first = { ...header };
+    copyAssistantEventTimes(header, first, replay);
+    source.push(first);
+    clock.mockReturnValue(start + 40);
+    source.push({ type: "text_delta", contentIndex: 0, delta: "answer" });
+    if (!replay) {
+      clock.mockReturnValue(start + 60);
+      source.push({ type: "text_delta", contentIndex: 0, delta: "!" });
+    }
+    if (replay) {
+      const inner = await transform(model, { messages: [] });
+      const event = await inner[Symbol.asyncIterator]().next();
+      if (event.done || event.value.type !== "text_delta") {
+        throw new Error("missing forwarded text");
+      }
+      queue.push(event.value);
+    }
+    const expected = (remove ? "" : "H:") + "answer" + (replay ? "" : "!");
+    const output = createAssistantOutput(model);
+    output.content = [{ type: "text", text: replay ? expected : "Hanswer!" }];
+    clock.mockReturnValue(start + 100);
+    finalizeTransportStream({ stream: replay ? queue : source, output, terminalAt: start + 100 });
+    const received = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        received.push([event.delta, Boolean(event.buffered)]);
+      }
+    }
+    expect(received).toEqual([[expected, mode !== "pending" && !remove]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+    const bound =
+      replay && !tracked ? 40 : remove || mode === "pending" ? undefined : replay ? 15 : 20;
+    expect(await exportedTiming()).toEqual({
+      first: bound === undefined ? 40 : undefined,
+      generation: bound === undefined ? 60 : undefined,
+      bound,
+    });
+  },
+);
+
 it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as const)(
   "queued transform preserves only surviving evidence: %s",
   async (mode) => {

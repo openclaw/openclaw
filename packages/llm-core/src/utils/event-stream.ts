@@ -89,6 +89,7 @@ type TextArrival = {
 type TextRelease = { held: number; length: number; deliveryOnly?: boolean };
 type TextAppend = TextArrival & {
   end: number;
+  reconstructed?: true;
   releaseEnd?: number;
   project?: () => TextProjection;
   possibleEnd?: number;
@@ -144,7 +145,9 @@ function unverifiedArrival(times: AssistantEventTiming, buffered?: boolean): Tex
 function textArrivals(times: AssistantEventTiming, length: number, buffered?: boolean): TextAppend {
   const end = times.firstTextLength ?? length;
   const first = { ...textArrival(times, buffered), end };
-  return end < length && times.tail ? { ...times.tail, end: length, previous: first } : first;
+  return end < length && times.tail
+    ? { ...times.tail, end: length, reconstructed: true, previous: first }
+    : first;
 }
 
 function markBuffered(event: object): void {
@@ -178,14 +181,8 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
     last: first,
     order,
     replayGroup,
-    pendingOutput: times.pendingOutput,
-    ...(textAppends
-      ? {
-          textAppends,
-          firstTextLength: times.firstTextLength,
-          trackTextAppends: times.trackTextAppends,
-        }
-      : {}),
+    trackTextAppends: times.trackTextAppends,
+    ...(textAppends ? { textAppends, firstTextLength: times.firstTextLength } : {}),
   };
 }
 
@@ -321,6 +318,7 @@ export function updateAssistantTextPrefix(
     outputStart: number,
     sourceStart: number,
     standalone?: string,
+    reconstructed?: boolean,
   ) => TextProjection,
 ) {
   const times = assistantEventTimes.get(event);
@@ -368,7 +366,13 @@ export function updateAssistantTextPrefix(
       const project = projectPrefix
         ? () => {
             const prior = previous?.();
-            return projectPrefix(prior?.end ?? sourceEnd, start, sourceStart, prior?.text);
+            return projectPrefix(
+              prior?.end ?? sourceEnd,
+              start,
+              sourceStart,
+              prior?.text,
+              part.reconstructed,
+            );
           }
         : undefined;
       let proof = !first || (!foundLive && !part.pendingOutput) ? project?.() : undefined;
@@ -401,6 +405,7 @@ export function updateAssistantTextPrefix(
       live = {
         ...arrival,
         replayGroup: part.replayGroup,
+        reconstructed: part.reconstructed,
         pendingOutput: part.pendingOutput,
         end,
         possibleEnd: latestEnd,
