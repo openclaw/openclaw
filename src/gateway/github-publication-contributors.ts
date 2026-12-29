@@ -43,6 +43,7 @@ export async function findGitHubPullRequestContributor(params: {
   headCommit: string;
   accountIds: readonly number[];
   unverifiedAccountIds?: readonly number[];
+  acceptVerified?: (accountId: number) => Promise<boolean> | boolean;
   unavailable?: () => Error;
 }): Promise<GitHubPullRequestContributorMatches | undefined> {
   const [owner, name] = params.repository.split("/");
@@ -73,18 +74,22 @@ export async function findGitHubPullRequestContributor(params: {
     (verifiedTargets.size > 0 || unverifiedTargets.size > 0) &&
     verifiedAccountIds.length >= verifiedTargets.size &&
     matchedUnverifiedIds.length >= unverifiedTargets.size;
-  const matchContributor = (value: z.infer<typeof contributor> | null) => {
+  const matchContributor = async (value: z.infer<typeof contributor> | null): Promise<boolean> => {
     const id = value?.user?.databaseId;
     if (typeof id !== "number") {
-      return;
+      return false;
     }
     if (verifiedTargets.has(id)) {
       if (!verifiedAccountIds.includes(id)) {
         verifiedAccountIds.push(id);
+        if ((await params.acceptVerified?.(id)) ?? true) {
+          return true;
+        }
       }
     } else if (unverifiedTargets.has(id) && !matchedUnverifiedIds.includes(id)) {
       matchedUnverifiedIds.push(id);
     }
+    return false;
   };
   let after: string | null = null;
   do {
@@ -122,7 +127,9 @@ export async function findGitHubPullRequestContributor(params: {
       return undefined;
     }
     for (const { commit } of pr.commits.nodes) {
-      matchContributor(commit.committer);
+      if (await matchContributor(commit.committer)) {
+        return { verifiedAccountIds, unverifiedAccountIds: matchedUnverifiedIds };
+      }
       if (allTargetsMatched()) {
         return { verifiedAccountIds, unverifiedAccountIds: matchedUnverifiedIds };
       }
@@ -130,7 +137,9 @@ export async function findGitHubPullRequestContributor(params: {
       let authorCursor: string | null = null;
       for (;;) {
         for (const author of page.nodes) {
-          matchContributor(author);
+          if (await matchContributor(author)) {
+            return { verifiedAccountIds, unverifiedAccountIds: matchedUnverifiedIds };
+          }
           if (allTargetsMatched()) {
             return { verifiedAccountIds, unverifiedAccountIds: matchedUnverifiedIds };
           }

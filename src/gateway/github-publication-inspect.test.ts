@@ -1063,15 +1063,32 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     expect((error as Error).message).toContain("no linked account was verified as a contributor");
   });
 
-  it("marks HTTP 429 from sessions.github.action as retryable with retry copy", async () => {
+  it("classifies sessions.github.action lookup HTTP 429 as retryable and confirmed HTTP 404 as terminal", async () => {
     const f = await fixture();
     f.baseRepo.private = true;
+    let userFailure = httpFailure("gh: API rate limit exceeded for user. (HTTP 429)");
     overrideCommands((argv) =>
       argv[0] === "gh" && argv.includes("GET") && argv.at(-1) === "user/101"
-        ? httpFailure("gh: API rate limit exceeded for user. (HTTP 429)")
+        ? userFailure
         : undefined,
     );
-    const respond = vi.fn();
+    const sendAction = async (respond: ReturnType<typeof vi.fn>) =>
+      handleGatewayRequest({
+        req: {
+          type: "req",
+          id: randomUUID(),
+          method: "sessions.github.action",
+          params: {
+            sessionKey: SESSION_KEY,
+            action: "inspect_pr",
+            pullRequestUrl: f.pr.html_url,
+          },
+        },
+        client: f.guestSource.client,
+        context: f.guestSource.context as GatewayRequestContext,
+        isWebchatConnect: () => false,
+        respond,
+      });
     const operator = await prepareGatewayOperatorRunAuthority({
       client: f.guestSource.client,
       context: f.guestSource.context,
@@ -1079,87 +1096,161 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     try {
       await withGatewayToolCallerIdentity(
         { agentId: "main", sessionKey: SESSION_KEY, operatorAuthority: operator?.authority },
-        () =>
-          handleGatewayRequest({
-            req: {
-              type: "req",
-              id: randomUUID(),
-              method: "sessions.github.action",
-              params: {
-                sessionKey: SESSION_KEY,
-                action: "inspect_pr",
-                pullRequestUrl: f.pr.html_url,
-              },
-            },
-            client: f.guestSource.client,
-            context: f.guestSource.context as GatewayRequestContext,
-            isWebchatConnect: () => false,
-            respond,
-          }),
+        async () => {
+          const rateLimitedRespond = vi.fn();
+          await sendAction(rateLimitedRespond);
+          expect(rateLimitedRespond).toHaveBeenCalledOnce();
+          const [limitedOk, , limitedError] = rateLimitedRespond.mock.calls[0]!;
+          expect(limitedOk).toBe(false);
+          expect(limitedError).toMatchObject({
+            code: "UNAVAILABLE",
+            retryable: true,
+            message: expect.stringContaining("The PR could not be verified as yours right now"),
+          });
+          expect(limitedError.message).toContain("Retry");
+          expect(limitedError.message).not.toContain("with current repository access");
+
+          userFailure = httpFailure("gh: Not Found (HTTP 404)");
+          const notFoundRespond = vi.fn();
+          await sendAction(notFoundRespond);
+          expect(notFoundRespond).toHaveBeenCalledOnce();
+          const [notFoundOk, , notFoundError] = notFoundRespond.mock.calls[0]!;
+          expect(notFoundOk).toBe(false);
+          expect(notFoundError).toMatchObject({
+            code: "UNAVAILABLE",
+            message: expect.stringContaining(unavailableMessage),
+          });
+          expect(notFoundError).not.toHaveProperty("retryable");
+        },
       );
     } finally {
       operator?.release();
     }
-    expect(respond).toHaveBeenCalledOnce();
-    const [ok, , error] = respond.mock.calls[0]!;
-    expect(ok).toBe(false);
-    expect(error).toMatchObject({
-      code: "UNAVAILABLE",
-      retryable: true,
-      message: expect.stringContaining("The PR could not be verified as yours right now"),
-    });
-    expect(error.message).toContain("Retry");
-    expect(error.message).not.toContain("with current repository access");
     expect(f.externalWrites).toEqual([]);
   });
 
-  it("keeps confirmed HTTP 404 from sessions.github.action terminal without retryable", async () => {
-    const f = await fixture();
-    f.baseRepo.private = true;
-    overrideCommands((argv) =>
-      argv[0] === "gh" && argv.includes("GET") && argv.at(-1) === "user/101"
-        ? httpFailure("gh: Not Found (HTTP 404)")
-        : undefined,
-    );
-    const respond = vi.fn();
-    const operator = await prepareGatewayOperatorRunAuthority({
-      client: f.guestSource.client,
-      context: f.guestSource.context,
-    });
-    try {
-      await withGatewayToolCallerIdentity(
-        { agentId: "main", sessionKey: SESSION_KEY, operatorAuthority: operator?.authority },
-        () =>
-          handleGatewayRequest({
-            req: {
-              type: "req",
-              id: randomUUID(),
-              method: "sessions.github.action",
-              params: {
-                sessionKey: SESSION_KEY,
-                action: "inspect_pr",
-                pullRequestUrl: f.pr.html_url,
+  it.each([false, true])(
+    "stops contributor pagination once verified credit suffices (private fork=%s)",
+    async (forkPrivate) => {
+      const f = await fixture();
+      f.baseRepo.private = true;
+      f.fork.private = forkPrivate;
+      f.pr.user = { id: 42, login: "publisher" };
+      let graphqlCalls = 0;
+      const afterCursors: Array<string | null> = [];
+      overrideCommands((argv, input) => {
+        const endpoint = argv.at(-1)!;
+        if (argv.includes("graphql")) {
+          graphqlCalls++;
+          const variables = JSON.parse(String(input)).variables as { after: string | null };
+          afterCursors.push(variables.after);
+          if (variables.after === "page-2") {
+            return httpFailure("gh: API rate limit exceeded (HTTP 429)");
+          }
+          return commandResult(
+            JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    headRefOid: HEAD,
+                    commits: {
+                      nodes: [
+                        {
+                          commit: {
+                            id: "commit-page-1",
+                            authors: {
+                              nodes: [{ user: { databaseId: 101 } }],
+                              pageInfo: { hasNextPage: false, endCursor: null },
+                            },
+                            committer: { user: { databaseId: 999 } },
+                          },
+                        },
+                      ],
+                      pageInfo: { hasNextPage: true, endCursor: "page-2" },
+                    },
+                  },
+                },
               },
-            },
-            client: f.guestSource.client,
-            context: f.guestSource.context as GatewayRequestContext,
-            isWebchatConnect: () => false,
-            respond,
-          }),
+            }),
+          );
+        }
+        if (endpoint === "user/101") {
+          return commandResult(JSON.stringify({ id: 101, login: "contributor" }));
+        }
+        if (endpoint === "user/202") {
+          return commandResult(JSON.stringify({ id: 202, login: "secondary" }));
+        }
+        if (endpoint === "repos/example/repository/collaborators/contributor/permission") {
+          return commandResult(JSON.stringify({ permission: "read", user: { id: 101 } }));
+        }
+        if (endpoint === "repos/example/repository/collaborators/secondary/permission") {
+          return commandResult(JSON.stringify({ permission: "read", user: { id: 202 } }));
+        }
+        if (endpoint === "repos/contributor/repository/collaborators/contributor/permission") {
+          return commandResult(JSON.stringify({ permission: "read", user: { id: 101 } }));
+        }
+        return undefined;
+      });
+      await expect(
+        f.inspectOwn({ accountIds: [101, 202], namedUpdate: "checkout" }),
+      ).resolves.toMatchObject({ result: { author: { accountId: 42 } } });
+      expect(graphqlCalls).toBe(1);
+      expect(afterCursors).toEqual([null]);
+      expect(f.externalWrites).toEqual([]);
+    },
+  );
+
+  it.each(["none", "read"] as const)(
+    "checks private fork access for base-unverified contributor credit (fork permission=%s)",
+    async (forkPermission) => {
+      const f = await fixture();
+      f.baseRepo.private = true;
+      f.fork.private = true;
+      f.pr.user = { id: 42, login: "publisher" };
+      overrideCommands((argv) => {
+        const endpoint = argv.at(-1)!;
+        if (argv.includes("graphql")) {
+          return contributorGraphqlPage(HEAD, [{ authors: [101], committer: 999 }]);
+        }
+        if (endpoint === "user/101") {
+          return commandResult(JSON.stringify({ id: 101, login: "contributor" }));
+        }
+        if (endpoint === "user/202") {
+          return commandResult(JSON.stringify({ id: 202, login: "secondary" }));
+        }
+        if (endpoint === "repos/example/repository/collaborators/contributor/permission") {
+          return httpFailure("gh: API rate limit exceeded (HTTP 429)");
+        }
+        if (endpoint === "repos/example/repository/collaborators/secondary/permission") {
+          return commandResult(JSON.stringify({ permission: "read", user: { id: 202 } }));
+        }
+        if (endpoint === "repos/contributor/repository/collaborators/contributor/permission") {
+          return commandResult(JSON.stringify({ permission: forkPermission, user: { id: 101 } }));
+        }
+        if (endpoint === "repos/contributor/repository/collaborators/secondary/permission") {
+          return commandResult(JSON.stringify({ permission: "none", user: { id: 202 } }));
+        }
+        return undefined;
+      });
+      const error = await f
+        .inspectOwn({ accountIds: [101, 202], namedUpdate: "checkout" })
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(Error);
+      const calledEndpoints = mocks.runCommand.mock.calls.map(([argv]) => argv.at(-1));
+      expect(calledEndpoints).toContain(
+        "repos/contributor/repository/collaborators/contributor/permission",
       );
-    } finally {
-      operator?.release();
-    }
-    expect(respond).toHaveBeenCalledOnce();
-    const [ok, , error] = respond.mock.calls[0]!;
-    expect(ok).toBe(false);
-    expect(error).toMatchObject({
-      code: "UNAVAILABLE",
-      message: expect.stringContaining(unavailableMessage),
-    });
-    expect(error).not.toHaveProperty("retryable");
-    expect(f.externalWrites).toEqual([]);
-  });
+      if (forkPermission === "none") {
+        expect(error).not.toBeInstanceOf(GitHubPublicationReadUnavailableError);
+        expect((error as Error).message).toContain(unavailableMessage);
+      } else {
+        expect(error).toBeInstanceOf(GitHubPublicationReadUnavailableError);
+        expect(error).toMatchObject({ malformed: false });
+        expect((error as Error).message).toContain(readUnavailableMessage);
+      }
+      expect(f.externalWrites).toEqual([]);
+    },
+  );
 
   it.each([
     {

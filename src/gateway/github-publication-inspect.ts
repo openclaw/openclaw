@@ -606,6 +606,58 @@ export async function readOwnGitHubPullRequest(params: {
     }
     return { allowed: false, ...(unavailableError ? { unavailableError } : {}) };
   };
+  const isPrivateFork = Boolean(headRepository?.private && headRepository.id !== baseRepository.id);
+  const privateForkAccess = new Map<number, boolean | GitHubPublicationReadUnavailableError>();
+  const checkPrivateForkAccess = async (accountId: number): Promise<boolean> => {
+    if (!isPrivateFork || !headRepository) {
+      return true;
+    }
+    if (privateForkAccess.has(accountId)) {
+      const cached = privateForkAccess.get(accountId)!;
+      if (cached instanceof GitHubPublicationReadUnavailableError) {
+        throw cached;
+      }
+      return cached;
+    }
+    try {
+      const allowed = await hasAccountAccess(headRepository.name, accountId);
+      privateForkAccess.set(accountId, allowed);
+      return allowed;
+    } catch (error) {
+      if (!isRetryableReadUnavailable(error)) {
+        throw error;
+      }
+      privateForkAccess.set(accountId, error);
+      throw error;
+    }
+  };
+  const resolveUnverifiedContributorError = async (unverifiedAccountIds: readonly number[]) => {
+    if (!unverifiedAccountIds.length) {
+      return { kind: "none" } as const;
+    }
+    if (!isPrivateFork) {
+      return {
+        kind: "retryable",
+        error: unverifiedBaseErrors.get(unverifiedAccountIds[0]!)!,
+      } as const;
+    }
+    let retryableError: GitHubPublicationReadUnavailableError | undefined;
+    for (const accountId of unverifiedAccountIds) {
+      try {
+        if (await checkPrivateForkAccess(accountId)) {
+          retryableError ??= unverifiedBaseErrors.get(accountId);
+        }
+      } catch (error) {
+        if (!isRetryableReadUnavailable(error)) {
+          throw error;
+        }
+        retryableError ??= error;
+      }
+    }
+    return retryableError
+      ? ({ kind: "retryable", error: retryableError } as const)
+      : ({ kind: "denied" } as const);
+  };
   let readsPrivateHead: ((repository: string) => Promise<boolean>) | undefined = operatorWrite
     ? undefined
     : (repository) => hasAccess(repository, author.id, author.login);
@@ -645,6 +697,20 @@ export async function readOwnGitHubPullRequest(params: {
           headCommit: pr.head.sha,
           accountIds: linkedIds,
           unverifiedAccountIds: [...unverifiedBaseErrors.keys()],
+          ...(isPrivateFork
+            ? {
+                acceptVerified: async (accountId: number) => {
+                  try {
+                    return await checkPrivateForkAccess(accountId);
+                  } catch (error) {
+                    if (isRetryableReadUnavailable(error)) {
+                      return false;
+                    }
+                    throw error;
+                  }
+                },
+              }
+            : {}),
           unavailable: readUnavailable,
         });
       } catch (error) {
@@ -655,11 +721,11 @@ export async function readOwnGitHubPullRequest(params: {
       }
     }
     if (contributor && contributor.verifiedAccountIds.length > 0) {
-      readsPrivateHead = async (repository) => {
+      readsPrivateHead = async () => {
         let retryableError: GitHubPublicationReadUnavailableError | undefined;
         for (const accountId of contributor.verifiedAccountIds) {
           try {
-            if (await hasAccountAccess(repository, accountId)) {
+            if (await checkPrivateForkAccess(accountId)) {
               return true;
             }
           } catch (error) {
@@ -671,7 +737,7 @@ export async function readOwnGitHubPullRequest(params: {
         }
         for (const accountId of contributor.unverifiedAccountIds) {
           try {
-            if (await hasAccountAccess(repository, accountId)) {
+            if (await checkPrivateForkAccess(accountId)) {
               retryableError ??= unverifiedBaseErrors.get(accountId);
             }
           } catch (error) {
@@ -688,7 +754,13 @@ export async function readOwnGitHubPullRequest(params: {
       };
     } else if (needsContribution) {
       if (contributor?.unverifiedAccountIds.length) {
-        throw unverifiedBaseErrors.get(contributor.unverifiedAccountIds[0]!)!;
+        const outcome = await resolveUnverifiedContributorError(contributor.unverifiedAccountIds);
+        if (outcome.kind === "retryable") {
+          throw outcome.error;
+        }
+        if (outcome.kind === "denied") {
+          throw unavailable();
+        }
       }
       if (contributorUnavailable) {
         throw contributorUnavailable;
@@ -699,10 +771,13 @@ export async function readOwnGitHubPullRequest(params: {
       if (branchWrite.allowed) {
         readsPrivateHead = undefined;
       } else {
+        const unverifiedContributorOutcome = await resolveUnverifiedContributorError(
+          contributor?.unverifiedAccountIds ?? [],
+        );
         const retryableError =
           unverifiedBaseErrors.get(author.id) ??
-          (contributor?.unverifiedAccountIds.length
-            ? unverifiedBaseErrors.get(contributor.unverifiedAccountIds[0]!)
+          (unverifiedContributorOutcome.kind === "retryable"
+            ? unverifiedContributorOutcome.error
             : undefined) ??
           contributorUnavailable ??
           branchWrite.unavailableError;
