@@ -1,5 +1,23 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+
+const install = vi.hoisted(() => ({ root: null as string | null, container: false }));
+vi.mock("./openclaw-root.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./openclaw-root.js")>();
+  return {
+    ...actual,
+    resolveOpenClawPackageRootSync: (
+      options: Parameters<typeof actual.resolveOpenClawPackageRootSync>[0],
+    ) => install.root ?? actual.resolveOpenClawPackageRootSync(options),
+  };
+});
+vi.mock("./container-environment.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./container-environment.js")>()),
+  isContainerEnvironment: () => install.container,
+}));
 
 vi.mock("../version.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../version.js")>();
@@ -13,6 +31,104 @@ import {
   readSqliteUserVersion,
   writeSqliteUserVersion,
 } from "./sqlite-user-version.js";
+
+afterEach(() => {
+  install.root = null;
+  install.container = false;
+  vi.unstubAllEnvs();
+});
+
+const npmRoot = "npm/lib/node_modules/openclaw";
+const steps =
+  "npm install -g openclaw@9999.1.1 --allow-scripts=openclaw\nopenclaw node install --force\n";
+const switched = "node-runtime/service/9999.1.1/lib/node_modules/openclaw";
+
+type RefusalCase = {
+  name: string;
+  root: string;
+  starts?: string;
+  profile?: string;
+  container?: boolean;
+  unreadable?: boolean;
+  readOnly?: boolean;
+  writer?: string;
+  commands?: string;
+};
+
+it.runIf(process.platform !== "win32").for<RefusalCase>([
+  { name: "switched npm node", root: npmRoot, starts: switched, commands: steps },
+  {
+    name: "switched npm node with a profile",
+    root: npmRoot,
+    starts: switched,
+    profile: "work",
+    commands: steps.replace("openclaw node", "openclaw --profile work node"),
+  },
+  { name: "npm node with a leftover copy", root: npmRoot, starts: `../${npmRoot}` },
+  { name: "npm Gateway without a node service", root: npmRoot },
+  { name: "the switched copy itself", root: `state/${switched}`, starts: switched },
+  {
+    name: "pnpm",
+    root: "pnpm/global/5/.pnpm/openclaw@1/node_modules/openclaw",
+    starts: switched,
+  },
+  { name: "Bun", root: ".bun/install/global/node_modules/openclaw", starts: switched },
+  { name: "Git checkout or app", root: "src/openclaw", starts: switched },
+  { name: "container", root: npmRoot, starts: switched, container: true },
+  { name: "unreadable service", root: npmRoot, starts: switched, unreadable: true },
+  { name: "npm folder without write access", root: npmRoot, starts: switched, readOnly: true },
+  { name: "development writer", root: npmRoot, starts: switched, writer: "9999.1.1-dev.1" },
+])("names only steps that fit the install: $name", (test, context) => {
+  context.skip(test.readOnly === true && process.getuid?.() === 0, "root can write everywhere");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-refusal-"));
+  try {
+    const state = path.join(home, "state");
+    const units = path.join(home, ".config/systemd/user");
+    install.root = path.join(home, test.root);
+    install.container = test.container ?? false;
+    fs.mkdirSync(install.root, { recursive: true });
+    fs.mkdirSync(path.join(state, switched), { recursive: true });
+    fs.mkdirSync(units, { recursive: true });
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("XDG_CONFIG_HOME", undefined);
+    vi.stubEnv("OPENCLAW_PROFILE", test.profile);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    if (test.starts) {
+      const unit = path.join(
+        units,
+        `openclaw-node${test.profile ? `-${test.profile}` : ""}.service`,
+      );
+      if (test.unreadable) {
+        fs.mkdirSync(unit);
+      } else {
+        const entry = path.join(state, test.starts, "openclaw.mjs");
+        fs.writeFileSync(unit, `[Service]\nExecStart=/usr/bin/node ${entry} node run\n`);
+      }
+    }
+    if (test.readOnly) {
+      fs.chmodSync(path.dirname(install.root), 0o555);
+    }
+    const { message } = createNewerSqliteSchemaVersionError(
+      "OpenClaw state database",
+      path.join(state, "state/openclaw.sqlite"),
+      12,
+      11,
+      test.writer ?? "9999.1.1",
+    );
+    expect(message).not.toContain("openclaw update");
+    if (test.commands) {
+      expect(message).toContain(`\n${test.commands}`);
+    } else {
+      expect(message).not.toMatch(/npm install|node install/);
+      expect(message.includes("https://docs.openclaw.ai/install.")).toBe(!test.writer);
+    }
+  } finally {
+    if (test.readOnly) {
+      fs.chmodSync(path.join(home, path.dirname(test.root)), 0o755);
+    }
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
 
 it("writes signed 32-bit versions inside a transaction and rejects values that SQLite would truncate", () => {
   using db = new DatabaseSync(":memory:");
