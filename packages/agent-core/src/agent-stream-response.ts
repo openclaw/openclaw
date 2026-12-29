@@ -288,6 +288,10 @@ export async function streamAgentResponse(
     Boolean(config.toolRepeatRecoveryAttempts) && config.toolRepeatGuard !== false;
   let classifiedContentCount = 0;
   let responseHasDenial = false;
+  const shouldHoldForSettlement = (content: AssistantMessage["content"]) =>
+    recoveryEnabled &&
+    (responseHasDenial ||
+      mayBlockPendingToolCalls(config.toolRepeatState, content, classifiedContentCount));
   let repeatDecision: Promise<void> | undefined;
   const enqueueTools = (
     message: AssistantMessage,
@@ -539,19 +543,11 @@ export async function streamAgentResponse(
                 }
                 const completedToolCall = event.type === "toolcall_end";
                 const fragmentEvent = projectEvent(event, fragment, completedToolCall);
-                const textUpdate =
-                  recoveryEnabled &&
+                const holdForToolSettlement =
                   (event.type === "text_start" ||
                     event.type === "text_delta" ||
-                    event.type === "text_end");
-                const holdForToolSettlement =
-                  textUpdate &&
-                  (responseHasDenial ||
-                    mayBlockPendingToolCalls(
-                      config.toolRepeatState,
-                      message.content,
-                      classifiedContentCount,
-                    ));
+                    event.type === "text_end") &&
+                  shouldHoldForSettlement(message.content);
                 await emit({
                   type: "message_update",
                   ...(holdForToolSettlement ? { holdForToolSettlement: true as const } : {}),
@@ -639,7 +635,8 @@ export async function streamAgentResponse(
             ),
           );
           let commitAnswer: ((answer: AssistantMessage) => Promise<AssistantMessage>) | undefined;
-          const canFinish = recoveryEnabled && hasFinalAnswerAfterToolCalls(finalMessage);
+          const canFinish =
+            shouldHoldForSettlement(result.content) && hasFinalAnswerAfterToolCalls(finalMessage);
           if (
             canFinish &&
             finalMessage.content.some(

@@ -324,6 +324,7 @@ it("streams text and later calls while a deferred tool is resolving", async () =
   const resolving = createDeferred();
   const preview = createDeferred();
   const nextCall = createDeferred();
+  const answerDelivered = createDeferred();
   const first = call("first");
   const second = call("second");
   const text = { type: "text" as const, text: "Checking." };
@@ -339,6 +340,13 @@ it("streams text and later calls while a deferred tool is resolving", async () =
     },
     tools: [tool("second", terminal)],
     onEvent: (event) => {
+      if (
+        event.type === "message_end" &&
+        event.message.role === "assistant" &&
+        event.message.stopReason === "stop"
+      ) {
+        answerDelivered.resolve();
+      }
       if (isTextDelta(event)) {
         preview.resolve();
       }
@@ -356,9 +364,12 @@ it("streams text and later calls while a deferred tool is resolving", async () =
   await wait(resolving.promise);
   response.push(textDelta(1, text.text, assistant([first, text])));
   pushCall(response, second, 2, assistant([first, text, second]));
-  fixtures.finishMessageStream(response, assistant([first, text, second]));
+  const answer = { type: "text" as const, text: "Done." };
+  fixtures.finishMessageStream(response, assistant([first, text, second, answer]));
   await wait(preview.promise);
   await wait(nextCall.promise);
+  await wait(answerDelivered.promise);
+  expect(assistants(persisted).at(-1)?.content).toEqual([answer]);
   expect(results(persisted)).toHaveLength(0);
   release.resolve();
   await run;
