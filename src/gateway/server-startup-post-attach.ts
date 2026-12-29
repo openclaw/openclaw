@@ -493,7 +493,8 @@ export async function startGatewayPostAttachRuntime(params: {
             new Error("Background commands were not restored when the Gateway started."),
             signal.aborted || params.isClosing?.() === true,
           );
-            }
+        }
+      }
     })
     .catch((err: unknown) => {
       params.log.warn(`gateway sidecars failed to start: ${String(err)}`);
