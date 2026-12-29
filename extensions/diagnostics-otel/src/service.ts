@@ -658,6 +658,7 @@ export function createDiagnosticsOtelService(
             : {
                 exclude: ["diagnostic.phase.completed", "worker.request"],
                 includePromptStats: false,
+                includeOutputTiming: false,
               }
           : tracesActive
             ? {

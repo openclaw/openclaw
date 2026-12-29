@@ -13,7 +13,7 @@ import { Chat } from "@mistralai/mistralai/sdk/chat";
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
 import {
   appendAssistantThinking,
-  recordAssistantEventSnapshot,
+  recordAssistantToolSnapshot,
 } from "@openclaw/llm-core/event-stream";
 import { getAiTransportHost } from "../host.js";
 import { isImageWithMediaPayload } from "../media-payload.js";
@@ -529,7 +529,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
             ...(typeof toolCall.function.arguments === "string" ? {} : { buffered: true as const }),
             partial: output,
           };
-          recordAssistantEventSnapshot(preview, undefined, true, toolAcceptance);
+          recordAssistantToolSnapshot(stream, preview, toolAcceptance);
           stream.push(preview);
         }
       };

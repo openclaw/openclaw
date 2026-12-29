@@ -25,6 +25,7 @@ import {
 } from "../../../infra/diagnostic-error-metadata.js";
 import {
   hasInternalDiagnosticEventInterest,
+  hasModelCallOutputTimingInterest,
   hasModelCallPromptStatsInterest,
 } from "../../../infra/diagnostic-event-listener-presence.js";
 import {
@@ -276,17 +277,19 @@ export function createModelLifecycle(params: {
     },
   };
   const trace = freezeDiagnosticTraceContext(createChildDiagnosticTraceContext(params.ctx.trace));
-  const observeCompletion =
-    areDiagnosticsEnabledForProcess() &&
-    (hasInternalDiagnosticEventInterest("model.call.completed", true) ||
-      hasInternalDiagnosticEventInterest("model.call.error", true) ||
-      hasDiagnosticTracePropagationConsumer());
+  const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
+  const observeOutputTiming =
+    diagnosticsEnabled &&
+    (hasModelCallOutputTimingInterest() || hasDiagnosticTracePropagationConsumer());
   const captureByteStats =
-    observeCompletion ||
+    observeOutputTiming ||
+    (diagnosticsEnabled &&
+      (hasInternalDiagnosticEventInterest("model.call.completed", true) ||
+        hasInternalDiagnosticEventInterest("model.call.error", true))) ||
     (params.ctx.suppressPluginHooks !== true &&
       getGlobalHookRunner()?.hasHooks("model_call_ended") === true);
   const observer = params.createObserver(
-    areDiagnosticsEnabledForProcess() && hasModelCallPromptStatsInterest(),
+    diagnosticsEnabled && hasModelCallPromptStatsInterest(),
     captureByteStats,
   );
   const eventBase: ModelCallEventBase = {
@@ -415,11 +418,13 @@ export function createModelLifecycle(params: {
       dispatchedAddress = hostname(endpoint);
     };
   }
-  transportContext.onBufferedResponse = () => {
-    observer.request.snapshot ??= { kind: "buffered", timestamp: Date.now() };
-  };
-  if (observeCompletion || observer.request.onEndpoint) {
-    observer.request.observeOutputTiming = observeCompletion;
+  if (observeOutputTiming) {
+    transportContext.onBufferedResponse = () => {
+      observer.request.snapshot ??= { kind: "buffered", timestamp: Date.now() };
+    };
+  }
+  if (observeOutputTiming || observer.request.onEndpoint) {
+    observer.request.observeOutputTiming = observeOutputTiming;
     providerRequestObservation.attach(requestOptions, observer.request);
   }
   modelRequestBodyState(requestOptions).onBytes = (bytes) => {
@@ -622,13 +627,13 @@ export function createModelLifecycle(params: {
     notifyFinished();
     throw error;
   }
-  let producerTiming = observeCompletion;
+  let producerTiming = observeOutputTiming;
   return {
     eventBase,
     observer,
     propagatedOptions,
     bindStream(stream: object) {
-      setStreamTimingInterest(stream, observeCompletion);
+      setStreamTimingInterest(stream, observeOutputTiming);
       producerTiming = getStreamTimingInterest(stream) === true;
     },
     runInTransportContext<T>(run: () => T): T {
@@ -642,7 +647,7 @@ export function createModelLifecycle(params: {
     startedAt,
     observeChunk(chunk: unknown) {
       const output = isModelOutputDelta(chunk);
-      observer.observeResponseChunk(startedAt, chunk, output, observeCompletion);
+      observer.observeResponseChunk(startedAt, chunk, output, observeOutputTiming);
       firstEventObserved = true;
       clearWait();
       if (

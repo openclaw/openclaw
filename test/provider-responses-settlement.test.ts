@@ -2761,7 +2761,13 @@ it.each([
   "eof",
   "seed eof",
   "open eof",
+  "disabled",
+  "seed disabled",
 ] as const)("Anthropic settles seed and live tool arguments: %s", async (mode) => {
+  const disabled = mode.endsWith("disabled");
+  if (disabled) {
+    setDiagnosticsEnabledForProcess(false);
+  }
   let now = start;
   vi.spyOn(Date, "now").mockImplementation(() => now);
   const host = getAiTransportHost();
@@ -2824,6 +2830,10 @@ it.each([
     const preview = invalid ? '{"query":"incomplete' : JSON.stringify(args);
     send("message_start", { message: { id: "message", usage: { input_tokens: 1 } } });
     for await (const event of stream) {
+      if (disabled && (event.type === "toolcall_start" || event.type === "toolcall_delta")) {
+        expect.soft(getAssistantEventTimes(event)).toBeUndefined();
+        expect.soft(Boolean(event.buffered)).toBe(event.type === "toolcall_start" && seed);
+      }
       if (event.type === "start") {
         now = start + 30;
         send("content_block_start", {
@@ -2859,6 +2869,10 @@ it.each([
     expect(reply.content).toMatchObject(
       invalid || dropped ? [] : [{ type: "toolCall", arguments: args }],
     );
+    if (disabled) {
+      await exportedTiming(true);
+      return;
+    }
     const exact = mode === "live" || mode === "replaced";
     expect(await exportedTiming()).toEqual({
       first: exact ? 60 : undefined,
@@ -2880,7 +2894,13 @@ it.each([
   "seed drop",
   "eof",
   "seed eof",
+  "disabled",
+  "seed disabled",
 ] as const)("Google Interactions settles tool timing at validation: %s", async (outcome) => {
+  const disabled = outcome.endsWith("disabled");
+  if (disabled) {
+    setDiagnosticsEnabledForProcess(false);
+  }
   let now = start;
   vi.spyOn(Date, "now").mockImplementation(() => now);
   const model = makeProviderModelFixture<"google-interactions">({
@@ -2905,6 +2925,7 @@ it.each([
       new Response(body, { headers: { "content-type": "text/event-stream" } }),
   });
   const seeded = outcome.includes("seed");
+  const seedOnly = outcome === "seeded" || outcome === "seed disabled";
   const invalid = outcome.startsWith("invalid");
   const eof = outcome.endsWith("eof");
   const dropped = outcome.endsWith("drop") || eof;
@@ -2941,6 +2962,9 @@ it.each([
     const seen = [];
     const accepted = [];
     for await (const event of stream) {
+      if (disabled && event.type.startsWith("toolcall_")) {
+        expect.soft(getAssistantEventTimes(event)).toBeUndefined();
+      }
       if (event.type === "start") {
         now = start + 40;
         send({
@@ -2953,7 +2977,7 @@ it.each([
           },
         });
       } else if (event.type === "toolcall_start") {
-        if (outcome === "seeded") {
+        if (seedOnly) {
           finish();
         } else {
           now = start + 60;
@@ -2977,7 +3001,7 @@ it.each([
       finish();
     }
     const result = await stream.result();
-    expect(seen).toEqual(outcome === "seeded" ? [] : [preview]);
+    expect(seen).toEqual(seedOnly ? [] : [preview]);
     expect(result.stopReason, result.errorMessage).toBe(invalid || dropped ? "error" : "toolUse");
     if (invalid) {
       expect(result.errorCode).toBe("malformed_tool_call_arguments");
@@ -2989,6 +3013,10 @@ it.each([
       expect(result.content).toMatchObject([{ type: "toolCall", arguments: args }]);
     }
     expect(accepted).toEqual(invalid || interrupted || dropped ? [] : [args]);
+    if (disabled) {
+      await exportedTiming(true);
+      return;
+    }
     expect(await exportedTiming()).toEqual({
       bound: interrupted || dropped ? (seeded ? 40 : 60) : outcome === "seeded" ? 40 : undefined,
       first: outcome === "accepted" ? 60 : undefined,
@@ -3000,6 +3028,8 @@ it.each([
 });
 
 it.each([
+  { finish: "tool_calls", stop: "toolUse", disabled: true },
+  { finish: "tool_calls", stop: "toolUse", disabled: true, buffered: true },
   { finish: "model_length", stop: "length" },
   { finish: "length", stop: "length", buffered: true },
   { finish: "stop", stop: "stop" },
@@ -3010,7 +3040,10 @@ it.each([
   { finish: "tool_calls", stop: "toolUse", text: true, first: 60 },
   { finish: "tool_calls", stop: "toolUse", early: true, bound: 60 },
   { finish: "tool_calls", stop: "toolUse", early: true, buffered: true, bound: 60 },
-] as const)("Mistral settles arguments: $finish / $stop / $buffered / $text", async (row) => {
+] as const)("Mistral settles arguments: $finish $stop $buffered $text $disabled", async (row) => {
+  if (row.disabled) {
+    setDiagnosticsEnabledForProcess(false);
+  }
   let now = start;
   vi.spyOn(Date, "now").mockImplementation(() => now);
   const model = makeProviderModelFixture<"mistral-conversations">({
@@ -3076,6 +3109,10 @@ it.each([
         });
       } else if (event.type === "toolcall_delta") {
         delivered.push(event.delta);
+        if (row.disabled) {
+          expect.soft(getAssistantEventTimes(event)).toBeUndefined();
+          expect.soft(Boolean(event.buffered)).toBe(Boolean(row.buffered));
+        }
         if (row.text) {
           now = start + 80;
           await send({ content: "ready" });
@@ -3112,6 +3149,10 @@ it.each([
       ...(row.stop === "toolUse" ? [{ type: "toolCall", arguments: args }] : []),
       ...(row.text ? [{ type: "text", text: "ready" }] : []),
     ]);
+    if (row.disabled) {
+      await exportedTiming(true);
+      return;
+    }
     expect(await exportedTiming()).toEqual({
       first: row.first,
       bound: row.bound,

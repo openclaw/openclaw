@@ -2,7 +2,7 @@ import type { MessageCreateParams } from "@anthropic-ai/sdk/resources/messages.j
 import type { AssistantMessageEvent, Context, MaybePromise, Model } from "@openclaw/llm-core";
 import {
   appendAssistantThinking,
-  recordAssistantEventSnapshot,
+  recordAssistantToolSnapshot,
 } from "@openclaw/llm-core/event-stream";
 import {
   asRecord,
@@ -536,7 +536,7 @@ export async function runAnthropicStreamLifecycle(params: {
                 partial: output,
               };
               if (start.buffered) {
-                recordAssistantEventSnapshot(start, undefined, true, input.seed);
+                recordAssistantToolSnapshot(stream, start, input.seed);
               }
               eventSink.push(start);
             }
@@ -644,7 +644,7 @@ export async function runAnthropicStreamLifecycle(params: {
                 delta: delta.partial_json,
                 partial: output,
               };
-              recordAssistantEventSnapshot(preview, undefined, true, toolInputs.get(block)?.live);
+              recordAssistantToolSnapshot(stream, preview, toolInputs.get(block)?.live);
               eventSink.push(preview);
               continue;
             }

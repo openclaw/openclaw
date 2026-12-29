@@ -1982,15 +1982,18 @@ describe("model diagnostic lifecycle", () => {
     expect(await stream.result()).toBe(reply);
   });
 
-  it.each(["disabled", "hook", "traced"])(
+  it.each(["disabled", "hook", "metrics", "traced"])(
     "queues 1000 deltas with producer work only for a timing consumer: %s",
     async (mode) => {
       resetDiagnosticEventsForTest();
       const traced = mode === "traced";
       setDiagnosticsEnabledForProcess(mode !== "disabled");
       const hook = mode === "hook" ? hooks() : undefined;
-      if (traced) {
-        onInternalDiagnosticEvent(() => {}, { include: ["model.call.completed"] });
+      if (traced || mode === "metrics") {
+        onInternalDiagnosticEvent(() => {}, {
+          include: ["model.call.completed"],
+          includeOutputTiming: traced,
+        });
       }
       const text = "x".repeat(1000);
       const reply = makeAssistantMessageFixture({
@@ -2186,6 +2189,7 @@ describe("model diagnostic lifecycle", () => {
       const stop = onTrustedInternalDiagnosticEvent((event) => events.push(event), {
         includeTrusted: [type],
         includePromptStats: false,
+        includeOutputTiming: false,
       });
       const assistant = makeAssistantMessageFixture({
         content: [{ type: "text", text: "reply" }],
@@ -2218,6 +2222,8 @@ describe("model diagnostic lifecycle", () => {
         }),
       ]);
       expect(events[0]).not.toHaveProperty("promptStats");
+      expect(events[0]).not.toHaveProperty("timeToFirstTokenMs");
+      expect(events[0]).not.toHaveProperty("generationDurationMs");
     },
   );
 

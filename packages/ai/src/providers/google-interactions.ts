@@ -1,5 +1,5 @@
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
-import { recordAssistantEventSnapshot } from "@openclaw/llm-core/event-stream";
+import { recordAssistantToolSnapshot } from "@openclaw/llm-core/event-stream";
 import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalRecord,
@@ -549,7 +549,7 @@ export const streamGoogleInteractions: StreamFunction<
             toolCall: currentBlock,
             partial: output,
           };
-          recordAssistantEventSnapshot(completion, undefined, true, toolTiming);
+          recordAssistantToolSnapshot(stream, completion, toolTiming);
           stream.push(completion);
         } else {
           if (currentBlock.type === "thinking") {
@@ -638,7 +638,7 @@ export const streamGoogleInteractions: StreamFunction<
           partial: output,
         };
         if (start.buffered) {
-          recordAssistantEventSnapshot(start, undefined, true, toolTiming);
+          recordAssistantToolSnapshot(stream, start, toolTiming);
         }
         stream.push(start);
         return toolCall;
@@ -748,7 +748,7 @@ export const streamGoogleInteractions: StreamFunction<
               delta: argText,
               partial: output,
             };
-            recordAssistantEventSnapshot(preview, undefined, true, toolTiming);
+            recordAssistantToolSnapshot(stream, preview, toolTiming);
             stream.push(preview);
           }
         } else if (eventType === "step.start") {

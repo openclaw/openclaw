@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   hasInternalDiagnosticEventInterest as hasInterest,
+  hasModelCallOutputTimingInterest as hasOutputTiming,
   hasModelCallPromptStatsInterest as hasPromptStats,
   onInternalDiagnosticEventInterest as onInterest,
 } from "./diagnostic-event-listener-presence.js";
@@ -50,6 +51,29 @@ it("tracks prompt-stat interest through subscriber lifetime", () => {
   resetEvents();
   stopBroad();
   expect(hasPromptStats()).toBe(false);
+});
+
+it("keeps output timing separate from metrics and prompt-only consumers", () => {
+  const listener = () => {};
+  onInternal(listener, { include: [completed], includeOutputTiming: false });
+  onTrusted(() => {}, { includeTrusted: [started] });
+  expect(hasInterest(completed, true)).toBe(true);
+  expect(hasPromptStats()).toBe(true);
+  expect(hasOutputTiming()).toBe(false);
+  const stop = onTrusted(() => {}, {
+    includeTrusted: ["model.call.error"],
+    includePromptStats: false,
+  });
+  expect(hasOutputTiming()).toBe(true);
+  stop();
+  expect(hasOutputTiming()).toBe(false);
+  onInternal(listener, { include: [completed] });
+  expect(hasOutputTiming()).toBe(true);
+  onInternal(listener, { includeTrusted: [] });
+  expect(hasOutputTiming()).toBe(false);
+  onInternal(listener);
+  resetEvents();
+  expect(hasOutputTiming()).toBe(false);
 });
 
 it("notifies producers only on new interest, including after reset", () => {

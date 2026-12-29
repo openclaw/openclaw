@@ -713,6 +713,7 @@ export function startDiagnosticStabilityRecorder(): void {
     (event) => appendRecord(sanitizeDiagnosticEvent(event)),
     {
       includePromptStats: false,
+      includeOutputTiming: false,
       includeTrusted: ["model.call.started", "model.call.completed", "model.call.error"],
       exclude: [
         "log.record",

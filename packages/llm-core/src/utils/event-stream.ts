@@ -508,6 +508,16 @@ export function prepareAssistantTextProjection(
   return tracked;
 }
 
+export function recordAssistantToolSnapshot(
+  stream: object,
+  event: object,
+  acceptance: { confirmed?: boolean } | undefined,
+): void {
+  if (getStreamTimingInterest(stream) !== false) {
+    recordAssistantEventSnapshot(event, undefined, true, acceptance);
+  }
+}
+
 export function recordAssistantEventSnapshot(
   event: object,
   snapshotAt: number | undefined,

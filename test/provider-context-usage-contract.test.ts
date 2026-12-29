@@ -1,5 +1,8 @@
 import { GenerateContentResponse } from "@google/genai";
-import { getAssistantEventTimes } from "@openclaw/llm-core/event-stream";
+import {
+  createAssistantMessageEventStream,
+  getAssistantEventTimes,
+} from "@openclaw/llm-core/event-stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   bedrockModel,
@@ -11,6 +14,8 @@ import {
 } from "../extensions/amazon-bedrock/test-api.js";
 import { createAppleFmStream } from "../extensions/apple-fm/test-api.js";
 import {
+  collectTestMetrics,
+  installTestMeter,
   installRealOtelSdkTestHarness,
   startOtelService,
 } from "../extensions/diagnostics-otel/test-api.js";
@@ -40,6 +45,7 @@ import {
 import { makeProviderModel } from "../packages/ai/src/providers/provider-model.test-support.js";
 import { registerBuiltInApiProviders } from "../packages/ai/src/providers/register-builtins.js";
 import { createAnthropicMessagesTransportStreamFn } from "../packages/ai/src/transports/anthropic-transport-stream.js";
+import { createAssistantOutput } from "../packages/ai/src/transports/assistant-output.js";
 import { createOpenAICompletionsTransportStreamFn } from "../packages/ai/src/transports/openai-completions-transport.js";
 import { createOpenAIResponsesTransportStreamFn } from "../packages/ai/src/transports/openai-responses-client.js";
 import { responsesServiceTierObserver } from "../packages/ai/src/transports/openai-responses-contracts.js";
@@ -201,7 +207,7 @@ it.each(["anthropic", "anthropic-late-close", "bedrock"] as const)(
   },
 );
 
-describe("Ollama sanitizer timing", () => {
+describe("model stream timing", () => {
   it("keeps the live Ollama suffix when an unobserved transform removes held text", async () => {
     const target = model("ollama", "ollama", "kimi-k2.6:cloud");
     const answer = "Visible text that crosses the sanitizer window. ".repeat(14);
@@ -231,6 +237,58 @@ describe("Ollama sanitizer timing", () => {
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: answer }]);
   });
   const sdk = installRealOtelSdkTestHarness();
+  it("preserves byte histograms without producer timing for metrics-only OpenTelemetry", async () => {
+    const enabled = areDiagnosticsEnabledForProcess();
+    setDiagnosticsEnabledForProcess(true);
+    try {
+      const { reader } = installTestMeter();
+      await startOtelService({ metrics: true, traces: false });
+      const target = model("openai-completions");
+      const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+      const message = createAssistantOutput(target);
+      message.content = [{ type: "text", text: "hello" }];
+      const call = wrapStreamFnWithDiagnosticModelCallEvents(
+        () => {
+          const source = createAssistantMessageEventStream();
+          for (const delta of ["he", "llo"]) {
+            source.push({ type: "text_delta", contentIndex: 0, delta });
+          }
+          source.push({ type: "done", reason: "stop", message });
+          return source;
+        },
+        {
+          runId: "metrics",
+          provider: target.provider,
+          model: target.id,
+          api: target.api,
+          trace: createDiagnosticTraceContext(),
+          nextCallId: () => "metrics",
+        },
+      );
+      const stream = await call(target, context);
+      clock.mockReturnValue(120);
+      const received = [];
+      for await (const event of stream) {
+        if (event.type === "text_delta") {
+          received.push([event.delta, getAssistantEventTimes(event)]);
+        }
+      }
+      expect(await stream.result()).toBe(message);
+      await waitForDiagnosticEventsDrained();
+      const metrics = await collectTestMetrics(reader, "openclaw.model_call.");
+      const value = (field: string) =>
+        metrics.find((m) => m.descriptor.name === "openclaw.model_call." + field)?.dataPoints[0]
+          ?.value;
+      expect(value("time_to_first_byte_ms")).toMatchObject({ sum: 20 });
+      expect(value("response_bytes")).toMatchObject({
+        sum: 5 + Buffer.byteLength(JSON.stringify({ type: "done", reason: "stop", message })),
+      });
+      expect(sdk.exporter.getFinishedSpans()).toHaveLength(0);
+      expect(received).toEqual([["hello", undefined]]);
+    } finally {
+      setDiagnosticsEnabledForProcess(enabled);
+    }
+  });
   it.each(
     ["immediate", "queued"].flatMap((schedule) =>
       [
