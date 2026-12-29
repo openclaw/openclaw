@@ -638,22 +638,30 @@ export async function setupGatewayDesktop(params: {
         atMs: Date.now(),
       });
       effects.assertCurrent();
-      failure =
-        (params.action &&
-          reason === "windowsCleanupUnconfirmed" &&
-          "Could not confirm Windows desktop cleanup. Verify that the previous desktop helper has stopped, then restart the Gateway. If you cannot verify this, restart Windows instead.") ||
-        (params.action && permission && permissionGuidance[permission]) ||
-        (params.action &&
-          process.platform === "linux" &&
-          (step === "window" || step === "capture" || !step) &&
-          "Sign in to an X11 (Xorg) desktop on the Gateway computer. Wayland is not supported. Unlock the screen and keep the test window visible on the main display. If it still fails, ask your administrator to check desktop accessibility and the test window requirements.") ||
-        (step && checkGuidance.get(step)) ||
-        (!params.action &&
-          message.startsWith("COMPUTER_DRIVER_UNAVAILABLE: ") &&
-          terminalText`${message.slice("COMPUTER_DRIVER_UNAVAILABLE: ".length)}`) ||
-        (process.platform === "darwin"
-          ? "Check the signed OpenClaw Gateway Desktop helper, Accessibility and Screen Recording on this Mac."
-          : "Could not run the desktop test. Check the OpenClaw installation and sign in to the graphical desktop.");
+      if (reason === "cached") {
+        const { cachedHelperGuidance } = await import("../gateway/desktop/mac-gateway-desktop.js");
+        failure =
+          params.action && !resolveIsConfigReadOnly() && (await isApproved())
+            ? "Could not verify the installed desktop helper. Finish without another test, then choose Repair in Settings → Gateway → Computer Control on the Gateway Mac. The previous helper will be kept."
+            : cachedHelperGuidance();
+      } else {
+        failure =
+          (params.action &&
+            reason === "windowsCleanupUnconfirmed" &&
+            "Could not confirm Windows desktop cleanup. Verify that the previous desktop helper has stopped, then restart the Gateway. If you cannot verify this, restart Windows instead.") ||
+          (params.action && permission && permissionGuidance[permission]) ||
+          (params.action &&
+            process.platform === "linux" &&
+            (step === "window" || step === "capture" || !step) &&
+            "Sign in to an X11 (Xorg) desktop on the Gateway computer. Wayland is not supported. Unlock the screen and keep the test window visible on the main display. If it still fails, ask your administrator to check desktop accessibility and the test window requirements.") ||
+          (step && checkGuidance.get(step)) ||
+          (!params.action &&
+            message.startsWith("COMPUTER_DRIVER_UNAVAILABLE: ") &&
+            terminalText`${message.slice("COMPUTER_DRIVER_UNAVAILABLE: ".length)}`) ||
+          (process.platform === "darwin"
+            ? "Check the signed OpenClaw Gateway Desktop helper, Accessibility and Screen Recording on this Mac."
+            : "Could not run the desktop test. Check the OpenClaw installation and sign in to the graphical desktop.");
+      }
     } finally {
       progress.stop();
     }

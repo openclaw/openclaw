@@ -180,7 +180,8 @@ export function startComputerHostProcess(params: {
           const { reason } = failure;
           if (
             (process.platform === "darwin" &&
-              (reason === "accessibility" ||
+              (reason === "cached" ||
+                reason === "accessibility" ||
                 reason === "screenRecording" ||
                 reason === "eventPosting")) ||
             (process.platform === "win32" && reason === "windowsCleanupUnconfirmed")

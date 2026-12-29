@@ -296,10 +296,11 @@ describe("Gateway computer process", () => {
     ["accessibility", "accessibility"],
     ["screenRecording", "screenRecording"],
     ["eventPosting", "eventPosting"],
+    ["cached", "cached"],
     ["console", undefined],
     ["/fixture/diagnostic", undefined],
     [undefined, undefined],
-  ])("retains only Mac permission reasons through setup close (%s)", async (reason, expected) => {
+  ])("retains only supported Mac reasons through setup close (%s)", async (reason, expected) => {
     const platform = mockProcessPlatform("darwin");
     vi.stubEnv("OPENCLAW_CUA_DRIVER_ENDPOINT", undefined);
     try {

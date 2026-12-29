@@ -37,13 +37,17 @@ const steps = {
     "On the Gateway Mac, allow OpenClaw Gateway Desktop in System Settings → Privacy & Security → Screen & System Audio Recording.",
 };
 
+export function cachedHelperGuidance() {
+  return `Could not verify the installed OpenClaw Gateway Desktop helper. Retry first. If this persists, stop using desktop control on the Gateway Mac. In Finder, hold Option and choose Go → Library. Open ${helperFolder}/${VERSION} and move only ${appName} to another folder. Do not open it.`;
+}
+
 const guidance = {
   ...steps,
   download: "Check the Gateway Mac’s network connection and retry desktop setup.",
   install:
     "The matching signed OpenClaw Gateway Desktop helper is missing or could not be verified. Update OpenClaw on the Gateway Mac and retry.",
   get cached() {
-    return `Could not verify the installed OpenClaw Gateway Desktop helper. Retry first. If this persists, stop using desktop control on the Gateway Mac. In Finder, hold Option and choose Go → Library. Open ${helperFolder}/${VERSION} and move only ${appName} to another folder. Do not open it. Choose Retry in Configure.`;
+    return `${cachedHelperGuidance()} Choose Retry in Configure.`;
   },
   startup: "The desktop helper could not start. Retry desktop setup on the Gateway Mac.",
   cleanup:

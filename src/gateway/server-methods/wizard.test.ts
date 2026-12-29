@@ -505,6 +505,35 @@ it.each([
   }, manual);
 });
 
+it("distinguishes cached helper recovery before and after approval without exposing diagnostics", async () => {
+  await withHostedDesktop(async ({ start, check }) => {
+    const error = Object.assign(new Error("private fixture"), { reason: "cached" });
+    check.mockRejectedValueOnce(error);
+    const setup = await start("setup");
+    let r = await setup.next("allow");
+    while (r.step?.type === "progress") {
+      r = await setup.next();
+    }
+    expect(r.step?.message).toContain("Finder");
+    expect(r.step?.message).not.toContain("private fixture");
+    expect(r.step?.message).not.toContain("Repair and test");
+    await setup.next();
+    r = await setup.next("retry");
+    while (r.step?.type === "progress") {
+      r = await setup.next();
+    }
+    expect((await setup.next("continue")).desktopOutcome).toBe("saved");
+    check.mockRejectedValueOnce(error);
+    const test = await start("test");
+    r = await test.next("test");
+    while (r.step?.type === "progress") {
+      r = await test.next();
+    }
+    expect(r.step?.message).toContain("Repair");
+    expect(r.step?.message).not.toContain("private fixture");
+  });
+});
+
 it("shows only allowlisted Windows cleanup guidance on hosted attempts and retries", async () => {
   const { hasStoredComputerConsent } = await import("../desktop/computer-consent.js");
   const guidance =
