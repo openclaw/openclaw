@@ -1,5 +1,6 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -63,18 +64,28 @@ internal class ChatSessionMessageSubscription(
   private suspend fun call(
     target: Target,
     method: String,
+    includeLiveToolOutput: Boolean = method == SUBSCRIBE,
   ): Boolean {
     val params =
       buildJsonObject {
         put("key", JsonPrimitive(target.sessionKey))
         put("agentId", JsonPrimitive(target.agentId))
         put("subscriptionId", JsonPrimitive(SUBSCRIPTION_ID))
+        if (includeLiveToolOutput) put("includeLiveToolOutput", JsonPrimitive(true))
       }
     return try {
       request(target.gatewayId, method, params.toString())
       true
     } catch (err: CancellationException) {
       throw err
+    } catch (err: GatewayRequestRejected) {
+      if (
+        !includeLiveToolOutput || err.gatewayError.code != "INVALID_REQUEST" ||
+        err.gatewayError.message != "invalid sessions.messages.subscribe params: at root: unexpected property 'includeLiveToolOutput'"
+      ) {
+        return false
+      }
+      call(target, method, includeLiveToolOutput = false)
     } catch (_: Throwable) {
       // History still loads; live custom rows appear on the next history read.
       false

@@ -1417,6 +1417,89 @@ class ChatControllerStreamReplayTest {
   }
 
   @Test
+  fun successiveOutputOnlySnapshotsKeepTheSameVisibleCommand() =
+    runTest {
+      for (event in listOf("agent", "session.tool")) {
+        val controller = loadSubscribedController()
+        controller.handleGatewayEvent("sessions.changed", remoteActive)
+
+        fun tool(data: String) = controller.handleGatewayEvent(event, """{"sessionKey":"main","runId":"remote","stream":"tool","data":$data}""")
+        tool("""{"phase":"start","name":"bash","toolCallId":"call","args":{"command":"check report"}}""")
+        val started = controller.pendingToolCalls.value.single()
+        for (snapshot in listOf("Draft checked", "Draft checked\nReport ready")) {
+          val text = JsonPrimitive(snapshot)
+          tool("""{"phase":"update","outputOnly":true,"name":"bash","toolCallId":"call","partialResult":{"text":$text},"hideFromChannelProgress":true}""")
+          assertEquals(started.copy(liveOutput = snapshot), controller.pendingToolCalls.value.single())
+          assertEquals(snapshot, controller.attachedRows().single().result)
+        }
+        tool("""{"phase":"result","name":"bash","toolCallId":"call","result":{"text":"Report saved"}}""")
+        assertEquals("Report saved", controller.attachedRows().single().result)
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun firstWorkerPreviewAlsoJoinsAnEmptyInFlightSnapshotWithoutRosterIds() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondWith("sessions.messages.subscribe", "{}")
+      gateway.respondWith("chat.history", historyResponse("session-1", emptyList(), inFlightRun = "remote" to "", activeRunIds = null))
+      val controller = newController(gateway)
+      controller.load("main")
+      runCurrent()
+      assertEquals("remote", controller.selectedActiveRunPresentation.value.runId)
+      assertEquals(1, controller.pendingRunCount.value)
+      controller.handleGatewayEvent("session.tool", """{"sessionKey":"main","runId":"remote","stream":"tool","data":{"phase":"update","name":"exec","toolCallId":"call","partialResult":{"text":"Draft checked"}}}""")
+      assertTrue(controller.pendingToolCalls.value.isEmpty())
+      controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:call","toolCallId":"call","name":"exec","title":"Exec","phase":"update","status":"running","commandBearing":true,"meta":"Check draft"}""")
+      assertEquals("Draft checked", controller.attachedRows().single().result)
+      assertEquals(
+        "Check draft",
+        controller.pendingToolCalls.value
+          .single()
+          .commandSummary,
+      )
+      assertTrue(controller.localPendingToolCalls.first().isEmpty())
+      controller.attachedFrame("lifecycle", """{"phase":"end"}""")
+    }
+
+  @Test
+  fun firstWorkerPreviewWaitsForItsMatchingItemAndRunWhenJoiningMidCommand() =
+    runTest {
+      for (admit in listOf("before", "between", "after")) {
+        val controller = loadSubscribedController()
+        if (admit == "before") controller.handleGatewayEvent("sessions.changed", remoteActive)
+
+        fun preview(id: String) =
+          controller.handleGatewayEvent(
+            "session.tool",
+            """{"sessionKey":"main","runId":"remote","stream":"tool","data":{"phase":"update","name":"exec","toolCallId":"$id","partialResult":{"content":[{"type":"text","text":"Draft checked"}]}}}""",
+          )
+        preview("call")
+        if (admit == "between") controller.handleGatewayEvent("sessions.changed", remoteActive)
+        assertTrue(controller.toolActivities.value.isEmpty())
+        controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:call","toolCallId":"call","phase":"update","name":"exec","title":"Exec","status":"running"}""")
+        if (admit == "after") {
+          assertTrue(controller.attachedRows().isEmpty())
+          controller.handleGatewayEvent("sessions.changed", remoteActive)
+        }
+        assertEquals(admit, "Draft checked", controller.attachedRows().single().result)
+        assertEquals(
+          "remote",
+          controller.pendingToolCalls.value
+            .single()
+            .runId,
+        )
+        assertEquals(0, controller.pendingRunCount.value)
+        controller.handleGatewayEvent("session.tool", remoteResult)
+        assertRemoteResult(controller)
+        preview("other")
+        controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:other","toolCallId":"other","phase":"update","name":"read","title":"Read","status":"running"}""")
+        assertNull(controller.attachedRows().single { it.toolCallId == "other" }.result)
+      }
+    }
+
+  @Test
   fun runningCommandUsesOnlyTheLatestVisiblePreviewUntilItsResultArrives() =
     runTest {
       val controller = loadSubscribedController()
