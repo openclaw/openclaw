@@ -74,6 +74,7 @@ function captureToolPreview(
 type TextProjection = { text: string; end: number };
 type LiveAppend = {
   first: number;
+  order: number;
   end: number;
   releaseEnd?: number;
   project?: () => TextProjection;
@@ -87,6 +88,8 @@ type AssistantEventTiming = {
   first: number;
   last: number;
   toolPreview?: ToolCall | null;
+  order: number;
+  lastOrder?: number;
   firstTextLength?: number;
   singleLiveTail?: boolean;
   trackTextAppends?: boolean;
@@ -98,12 +101,25 @@ type AssistantEventTiming = {
   pendingOutput?: "text" | "tool" | { confirmed?: boolean };
 };
 const assistantEventTimes = new WeakMap<object, AssistantEventTiming>();
+let arrivalOrder = 0;
 
 function textArrivals(times: AssistantEventTiming, length: number, buffered?: boolean): LiveAppend {
   const end = times.firstTextLength ?? length;
-  const first = { first: times.first, buffered, end, snapshotsSeen: times.snapshotsSeen };
+  const first = {
+    first: times.first,
+    order: times.order,
+    buffered,
+    end,
+    snapshotsSeen: times.snapshotsSeen,
+  };
   return end < length
-    ? { first: times.last, end: length, buffered: !times.singleLiveTail, previous: first }
+    ? {
+        first: times.last,
+        order: times.lastOrder ?? times.order,
+        end: length,
+        buffered: !times.singleLiveTail,
+        previous: first,
+      }
     : first;
 }
 
@@ -124,6 +140,7 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
   return {
     first: times.last,
     last: times.last,
+    order: times.lastOrder ?? times.order,
     snapshotAt: times.snapshotAt ?? times.trailingSnapshotAt,
     snapshotsSeen: times.snapshotsSeen,
     provisional: times.provisional,
@@ -164,7 +181,9 @@ export function recordAssistantEventSnapshot(
   trackTextAppends: boolean | { held: number; length: number } = false,
 ): void {
   const now = Date.now();
+  const order = ++arrivalOrder;
   assistantEventTimes.set(event, {
+    order,
     first: now,
     last: now,
     snapshotAt,
@@ -176,9 +195,11 @@ export function recordAssistantEventSnapshot(
       ? {
           firstTextLength: 0,
           liveAppend: {
+            order,
             first: now,
             end: trackTextAppends.length,
             previous: {
+              order,
               first: now,
               end: trackTextAppends.held,
               buffered: true,
@@ -248,6 +269,7 @@ export function updateAssistantTextPrefix(
       }
       live = {
         first: unproven ? times.last : part.first,
+        order: unproven ? (times.lastOrder ?? times.order) : part.order,
         buffered: unproven || part.buffered,
         snapshotsSeen: part.snapshotsSeen,
         end,
@@ -271,6 +293,7 @@ export function updateAssistantTextPrefix(
       assistantEventTimes.set(event, {
         ...times,
         first: length === 0 && first ? first.first : times.first,
+        order: length === 0 && first ? first.order : times.order,
         pendingOutput: length ? times.pendingOutput : undefined,
         firstTextLength: length,
         liveAppend: live,
@@ -309,8 +332,13 @@ export function copyAssistantEventTimes(
   }
   if (times) {
     if (queued) {
-      const last = assistantEventTimes.get(queued.last)?.last;
-      assistantEventTimes.set(target, last === undefined ? times : { ...times, last });
+      const last = assistantEventTimes.get(queued.last);
+      assistantEventTimes.set(
+        target,
+        last === undefined
+          ? times
+          : { ...times, last: last.last, lastOrder: last.lastOrder ?? last.order },
+      );
     } else if (typeof projection === "function" && times.toolPreview && !buffered) {
       const toolPreview = { ...times.toolPreview };
       projection(toolPreview);
@@ -488,6 +516,7 @@ export class AssistantMessageEventStream
         const now = typeof timing === "number" ? timing : Date.now();
         const snapshot = typeof timing === "object" && "snapshotAt" in timing ? timing : undefined;
         assistantEventTimes.set(event, {
+          order: ++arrivalOrder,
           first: now,
           last: now,
           snapshotAt: snapshot?.snapshotAt,
@@ -552,6 +581,7 @@ export class AssistantMessageEventStream
               if (end.liveAppend && end.firstTextLength) {
                 additions.push({
                   first: end.first,
+                  order: end.order,
                   end: end.firstTextLength,
                   buffered: event.buffered,
                   snapshotsSeen: end.snapshotsSeen,
@@ -582,6 +612,7 @@ export class AssistantMessageEventStream
             } else {
               liveAppend = {
                 first: end.first,
+                order: end.order,
                 buffered: event.buffered,
                 end: combined.delta.length,
                 snapshotsSeen: end.snapshotsSeen,
@@ -591,6 +622,8 @@ export class AssistantMessageEventStream
           }
           assistantEventTimes.set(combined, {
             first: start.first,
+            order: start.order,
+            lastOrder: end.lastOrder ?? end.order,
             last: end.last,
             singleLiveTail:
               !liveAppend &&

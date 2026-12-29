@@ -4323,6 +4323,91 @@ it.each(terminalToolCases)(
 );
 
 it.each(
+  ["live", "buffered", "replayed", "promoted"].flatMap((kind) =>
+    ["earlier", "tie first", "tie second", "later"].flatMap((order) =>
+      [true, false].map((reverse) => ({ kind, order, reverse })),
+    ),
+  ),
+)("output source order: $kind $order reversed=$reverse", async ({ kind, order, reverse }) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const tool: ToolCall = {
+    type: "toolCall",
+    id: "read-id",
+    name: "read",
+    arguments: { path: "here" },
+  };
+  const promoted = kind === "promoted";
+  const reason = promoted ? "toolUse" : "stop";
+  const message = makeAssistantMessageFixture({
+    stopReason: reason,
+    content: [
+      promoted ? tool : { type: "text", text: "answer" },
+      { type: "thinking", thinking: "live" },
+    ],
+  });
+  const reasoning: AssistantMessageEvent = {
+    type: "thinking_delta",
+    contentIndex: 1,
+    partial: message,
+    delta: "live",
+  };
+  const other: AssistantMessageEvent = promoted
+    ? { type: "toolcall_end", contentIndex: 0, partial: message, toolCall: tool }
+    : {
+        type: "text_delta",
+        contentIndex: 0,
+        delta: "answer",
+        ...(kind === "buffered" ? { buffered: true as const } : {}),
+      };
+  const at = order === "earlier" ? 40 : order === "later" ? 80 : 60;
+  const before = order === "earlier" || order === "tie first";
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    () => ({
+      result: async () => message,
+      async *[Symbol.asyncIterator](): AsyncGenerator<AssistantMessageEvent> {
+        const events = before ? [other, reasoning] : [reasoning, other];
+        for (const event of events) {
+          clock.mockReturnValue(start + (event === reasoning ? 60 : at));
+          if (event === other && (promoted || kind === "replayed")) {
+            const trigger = { type: "done" };
+            recordAssistantEventSnapshot(trigger, undefined);
+            copyAssistantEventTimes(trigger, other, true);
+          } else {
+            recordAssistantEventSnapshot(event, undefined);
+          }
+        }
+        clock.mockReturnValue(start + 100);
+        yield* reverse ? events.toReversed() : events;
+        yield { type: "done", reason, message };
+      },
+    }),
+    {
+      runId: "arrival",
+      provider: openRouterModel.provider,
+      api: openRouterModel.api,
+      model: openRouterModel.id,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "arrival",
+    },
+  )(openRouterModel, { messages: [] });
+  const seen = [];
+  for await (const event of stream) {
+    if (event.type !== "done") {
+      seen.push(event);
+    }
+  }
+  expect(seen).toEqual(before !== reverse ? [other, reasoning] : [reasoning, other]);
+  expect(await stream.result()).toBe(message);
+  const first = before ? (kind === "live" ? at : undefined) : 60;
+  expect(await exportedTiming()).toEqual({
+    first,
+    bound: first === undefined ? at : undefined,
+    generation: first === undefined ? undefined : 100 - first,
+  });
+});
+
+it.each(
   ["immediate", "queued"].flatMap((schedule) =>
     [
       "live",
@@ -4334,6 +4419,11 @@ it.each(
       "unmarked",
       "promote",
       "replay snapshot",
+      "promote tied",
+      "replay tied",
+      "replay competing",
+      "replay ordinal before",
+      "replay ordinal after",
       "replay thinking end",
     ].map((mode) => ({ schedule, mode })),
   ),
@@ -4344,7 +4434,11 @@ it.each(
   const model = openRouterModel;
   const unmarked = mode === "unmarked";
   const replay = mode.startsWith("replay");
-  const promoted = mode === "promote";
+  const promoted = mode.startsWith("promote");
+  const tied = mode.endsWith(" tied");
+  const ordinal = mode.startsWith("replay ordinal");
+  const older = mode === "replay ordinal before";
+  const competing = mode === "replay competing";
   const endOnly = mode === "replay thinking end";
   const plain: StreamFn = () => ({
     result: () => source.result(),
@@ -4354,8 +4448,19 @@ it.each(
       }
     },
   });
+  const tracked: StreamFn = (_model, _ctx, options) => {
+    const observation = providerRequestObservation.get(options);
+    if (observation && ordinal) {
+      observation.snapshotOrdinal = 1;
+      observation.snapshot = { kind: "subsequent", timestamp: start + 60, projected: true };
+    }
+    if (observation && competing) {
+      observation.retainedTextEndAt = start + 40;
+    }
+    return source;
+  };
   const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    wrapStreamFnPromoteStandaloneTextToolCalls(unmarked ? plain : () => source, new Set(["read"])),
+    wrapStreamFnPromoteStandaloneTextToolCalls(unmarked ? plain : tracked, new Set(["read"])),
     {
       runId: "repair",
       provider: model.provider,
@@ -4405,20 +4510,28 @@ it.each(
     if (endOnly) {
       source.push({ type: "thinking_end", contentIndex: 1, partial: message, content: delta });
     } else {
-      source.push({
-        type: "thinking_delta",
+      const reasoning = {
+        type: "thinking_delta" as const,
         contentIndex: 1,
         partial: message,
         delta,
         ...(mode === "buffered" ? { buffered: true as const } : {}),
-      });
+      };
+      if (ordinal) {
+        recordAssistantEventSnapshot(reasoning, undefined, false, undefined, older ? 1 : 0);
+      }
+      source.push(reasoning);
     }
   }
-  clock.mockReturnValue(start + 100);
+  clock.mockReturnValue(start + (tied ? 60 : 100));
   if (replay) {
     source.push(
       { type: "text_delta", contentIndex: 0, delta: " is ordinary prose" },
-      mode === "replay snapshot" ? { snapshotAt: start + 90 } : undefined,
+      ordinal || competing
+        ? { snapshotAt: start + (ordinal ? 60 : 50) }
+        : mode === "replay snapshot"
+          ? { snapshotAt: start + 90 }
+          : undefined,
     );
   }
   if (mode !== "result only") {
@@ -4439,17 +4552,26 @@ it.each(
     { type: "thinking", thinking: pieces.join("") },
   ]);
   const first =
-    endOnly || unmarked || mode === "buffered" ? undefined : mode === "separator" ? 70 : 60;
+    competing || older || endOnly || unmarked || mode === "buffered"
+      ? undefined
+      : mode === "separator"
+        ? 70
+        : 60;
   expect(await exportedTiming()).toEqual({
     first,
-    bound: unmarked
-      ? schedule === "queued"
-        ? 500
-        : 100
-      : endOnly || mode === "buffered"
+    bound: competing
+      ? 40
+      : older
         ? 60
-        : undefined,
-    generation: first === undefined ? undefined : (mode === "result only" ? 70 : 100) - first,
+        : unmarked
+          ? schedule === "queued"
+            ? 500
+            : 100
+          : endOnly || mode === "buffered"
+            ? 60
+            : undefined,
+    generation:
+      first === undefined ? undefined : (tied ? 60 : mode === "result only" ? 70 : 100) - first,
   });
 });
 

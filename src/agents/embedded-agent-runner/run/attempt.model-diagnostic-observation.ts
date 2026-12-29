@@ -33,6 +33,37 @@ type ModelCallPromptStats = NonNullable<
 type ModelCallUsage = NonNullable<
   Extract<DiagnosticEventInput, { type: "model.call.completed" }>["usage"]
 >;
+type OutputArrival = {
+  elapsed: number;
+  buffered: boolean;
+  order?: number;
+  delivery?: number;
+  snapshotsSeen?: number;
+  ordinal?: number;
+  pendingSnapshotAtMs?: number;
+};
+function earlierOutput(current: OutputArrival | undefined, next: OutputArrival): OutputArrival {
+  if (!current || next.elapsed < current.elapsed) {
+    return next;
+  }
+  if (next.ordinal !== undefined && current.snapshotsSeen !== undefined) {
+    if (next.ordinal > current.snapshotsSeen) {
+      return current;
+    }
+    return next.elapsed === current.elapsed ? next : { ...next, elapsed: current.elapsed };
+  }
+  if (next.elapsed > current.elapsed) {
+    return current;
+  }
+  if (current.ordinal !== undefined && next.snapshotsSeen !== undefined) {
+    return current.ordinal <= next.snapshotsSeen ? current : next;
+  }
+  if (next.order !== undefined && current.order !== undefined && next.order !== current.order) {
+    return next.order < current.order ? next : current;
+  }
+  return (next.delivery ?? Infinity) < (current.delivery ?? Infinity) ? next : current;
+}
+
 type ModelCallObservationState = {
   requestPayloadBytes?: number;
   providerAcceptanceKind?: ProviderAcceptance["kind"];
@@ -42,26 +73,23 @@ type ModelCallObservationState = {
   lastStreamActivityAtMs?: number;
   terminalReason?: "stop" | "length" | "toolUse" | "error" | "aborted";
   timeToFirstByteMs?: number;
-  bufferedResponse?: { observedAtMs?: number; outputObserved: boolean; toolIndex?: number };
-  pendingSnapshotAtMs?: number;
-  snapshotsAtFirstLive?: number;
-  pendingOutputBoundMs?: number;
+  firstOutput?: OutputArrival;
+  chunkSnapshot?: OutputArrival;
+  pendingOutput?: OutputArrival;
+  delivery: number;
   retainedTools?: Map<number, string>;
   previews?: ModelToolPreviews;
   resultObserved?: boolean;
   terminalBoundMs?: number;
-  pendingTools?: Array<{
-    acceptance: { confirmed?: boolean };
-    elapsed: number;
-    buffered: boolean;
-    snapshotsSeen?: number;
-    contentIndex: number;
-    implicit: boolean;
-    id?: string;
-    name?: string;
-  }>;
-  timeToFirstTokenMs?: number;
-  timeToFirstTokenUpperBoundMs?: number;
+  pendingTools?: Array<
+    OutputArrival & {
+      acceptance: { confirmed?: boolean };
+      contentIndex: number;
+      implicit: boolean;
+      id?: string;
+      name?: string;
+    }
+  >;
   providerProcessingMs?: number;
   responseModel?: string;
   reasoningSuppressed?: boolean;
@@ -307,13 +335,16 @@ function observeOutputMessageContent(
   try {
     const type = chunk.type;
     if (
-      elapsed < (state.timeToFirstTokenMs ?? state.timeToFirstTokenUpperBoundMs ?? Infinity) &&
       (type === "text_end" || (type === "thinking_end" && !isRedactedThinkingEvent(chunk))) &&
       typeof chunk.content === "string" &&
       chunk.content.trim().length > 0
     ) {
-      state.timeToFirstTokenMs = undefined;
-      state.timeToFirstTokenUpperBoundMs = elapsed;
+      state.firstOutput = earlierOutput(state.firstOutput, {
+        elapsed,
+        buffered: true,
+        order: getAssistantEventTimes(chunk)?.order,
+        delivery: state.delivery,
+      });
     }
     message = type === "done" ? chunk.message : type === "error" ? chunk.error : undefined;
   } catch {
@@ -321,11 +352,7 @@ function observeOutputMessageContent(
   }
   if (message !== undefined) {
     observeModelCallTerminalMessage(state, message);
-    if (
-      state.timeToFirstTokenMs === undefined &&
-      state.timeToFirstTokenUpperBoundMs === undefined &&
-      modelCallResultOutput(message)
-    ) {
+    if (!state.firstOutput && modelCallResultOutput(message)) {
       state.terminalBoundMs = elapsed;
     }
     if (state.contentCapture?.outputMessages) {
@@ -374,19 +401,14 @@ function observeModelResponse(
       state.lastStreamActivityAtMs ?? startedAt,
       timing?.last ?? now,
     );
-    if (
-      toolIndex === undefined &&
-      snapshotAt !== undefined &&
-      snapshotAt < (state.bufferedResponse?.observedAtMs ?? Infinity) &&
-      (state.timeToFirstTokenMs === undefined ||
-        snapshotAt < startedAt + state.timeToFirstTokenMs ||
-        state.pendingSnapshotAtMs === snapshotAt)
-    ) {
-      state.bufferedResponse = {
-        observedAtMs: snapshotAt,
-        outputObserved: true,
-        toolIndex,
-      };
+    state.delivery++;
+    if (toolIndex === undefined && snapshotAt !== undefined && snapshotAt >= startedAt) {
+      state.chunkSnapshot = earlierOutput(state.chunkSnapshot, {
+        elapsed: snapshotAt - startedAt,
+        buffered: true,
+        order: timing?.order,
+        delivery: state.delivery,
+      });
     }
   }
   if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
@@ -398,11 +420,9 @@ function observeModelResponse(
       state.previews.reset();
     }
     if (toolIndex !== undefined && isRecord(value)) {
-      const observed = state.timeToFirstTokenMs ?? state.timeToFirstTokenUpperBoundMs;
       const arrival = toolSnapshot === undefined ? elapsed : Math.max(0, toolSnapshot - startedAt);
       if (
         decision &&
-        (observed === undefined || arrival < observed) &&
         ((value.type === "toolcall_delta" &&
           typeof value.delta === "string" &&
           value.delta.trim().length > 0) ||
@@ -437,6 +457,8 @@ function observeModelResponse(
           tools.push({
             acceptance: decision,
             elapsed: arrival,
+            order: timing?.order,
+            delivery: state.delivery,
             buffered:
               toolSnapshot !== undefined ||
               value.type !== "toolcall_delta" ||
@@ -451,13 +473,13 @@ function observeModelResponse(
       }
     } else if (timing?.pendingOutput && isRecord(value)) {
       const text = value.type === "text_end" ? value.content : value.delta;
-      if (
-        state.timeToFirstTokenMs === undefined &&
-        state.timeToFirstTokenUpperBoundMs === undefined &&
-        typeof text === "string" &&
-        text.trim()
-      ) {
-        state.pendingOutputBoundMs ??= elapsed;
+      if (typeof text === "string" && text.trim()) {
+        state.pendingOutput = earlierOutput(state.pendingOutput, {
+          elapsed,
+          buffered: true,
+          order: timing?.order,
+          delivery: state.delivery,
+        });
       }
     } else {
       observeOutputMessageContent(state, value, elapsed);
@@ -541,6 +563,7 @@ export function createModelObserver(params: {
     : undefined;
   const state: ModelCallObservationState = {
     responseStreamBytes: 0,
+    delivery: 0,
     modelContent,
     contentCapture: params.contentCapture,
     suppressPluginHooks: params.suppressPluginHooks,
@@ -580,38 +603,28 @@ export function createModelObserver(params: {
           chunk.type === "thinking_delta" &&
           (isRedactedThinkingEvent(chunk) ||
             (typeof chunk.delta === "string" && !chunk.delta.trim()))) ||
-        state.terminalEventEmitted ||
-        (state.timeToFirstTokenMs !== undefined && state.timeToFirstTokenMs <= elapsed) ||
-        (state.timeToFirstTokenUpperBoundMs !== undefined &&
-          state.timeToFirstTokenUpperBoundMs <= elapsed)
+        state.terminalEventEmitted
       ) {
         return;
       }
-      if (
-        (state.bufferedResponse &&
-          state.bufferedResponse.toolIndex === undefined &&
-          (state.bufferedResponse.observedAtMs ?? startedAt) <= startedAt + elapsed) ||
-        (timing?.pendingOutput !== "text" && isRecord(chunk) && chunk.buffered === true)
-      ) {
-        state.timeToFirstTokenMs = undefined;
-        state.timeToFirstTokenUpperBoundMs = elapsed;
-      } else {
-        state.timeToFirstTokenUpperBoundMs = undefined;
-        let live = timing?.liveAppend;
-        while (live?.previous) {
-          live = live.previous;
-        }
-        state.timeToFirstTokenMs = live ? Math.max(0, live.first - startedAt) : elapsed;
-        state.snapshotsAtFirstLive = live?.snapshotsSeen ?? timing?.snapshotsSeen;
-        if (
+      let live = timing?.liveAppend;
+      while (live?.previous) {
+        live = live.previous;
+      }
+      state.firstOutput = earlierOutput(state.firstOutput, {
+        elapsed: live ? Math.max(0, live.first - startedAt) : elapsed,
+        order: live?.order ?? timing?.order,
+        delivery: state.delivery,
+        buffered: timing?.pendingOutput !== "text" && isRecord(chunk) && chunk.buffered === true,
+        snapshotsSeen: live?.snapshotsSeen ?? timing?.snapshotsSeen,
+        pendingSnapshotAtMs:
           timing?.provisional &&
           timing.snapshotsSeen === undefined &&
           timing.snapshotAt !== undefined &&
           timing.snapshotAt <= timing.first
-        ) {
-          state.pendingSnapshotAtMs = timing.snapshotAt;
-        }
-      }
+            ? timing.snapshotAt
+            : undefined,
+      });
     },
     observeFinalResult(eventBase: ModelCallEventBase, startedAt: number, result: unknown) {
       const elapsed = observeModelResponse(
@@ -623,10 +636,7 @@ export function createModelObserver(params: {
       );
       const output = modelCallResultOutput(result);
       state.resultObserved = true;
-      if (output && state.timeToFirstTokenMs === undefined) {
-        state.timeToFirstTokenUpperBoundMs ??= state.terminalBoundMs ?? elapsed;
-      }
-      state.terminalBoundMs = undefined;
+      state.terminalBoundMs = output ? (state.terminalBoundMs ?? elapsed) : undefined;
       if (!state.semanticProgressEmitted && output === "semantic") {
         state.semanticProgressEmitted = true;
         emitCoreSemanticRunProgressDiagnosticEvent(
@@ -665,9 +675,10 @@ export function createModelObserver(params: {
       const settled = completed && state.terminalSucceeded;
       state.previews?.settle(request.admittedToolAt);
       state.previews = undefined;
-      let { timeToFirstTokenMs, timeToFirstTokenUpperBoundMs, snapshotsAtFirstLive } = state;
-      timeToFirstTokenUpperBoundMs ??= state.terminalBoundMs;
-      let interruptedOutput = settled ? undefined : state.pendingOutputBoundMs;
+      let selected = state.firstOutput;
+      if (!settled && state.pendingOutput) {
+        selected = earlierOutput(selected, state.pendingOutput);
+      }
       const eligible = (index: number | undefined) => {
         if (index === undefined) {
           return true;
@@ -681,7 +692,6 @@ export function createModelObserver(params: {
         const id = state.retainedTools.get(index);
         return id !== undefined && request.allowsToolTiming?.(index, id) !== false;
       };
-      let selectedToolAt: number | undefined;
       for (const candidate of state.pendingTools ?? []) {
         const admitted = request.admittedToolAt?.(candidate.contentIndex);
         if (
@@ -694,22 +704,21 @@ export function createModelObserver(params: {
         if (!admitted && !eligible(candidate.contentIndex)) {
           continue;
         }
-        const confirmed = candidate.acceptance.confirmed;
         if (
-          candidate.elapsed > (timeToFirstTokenMs ?? timeToFirstTokenUpperBoundMs ?? Infinity) ||
-          confirmed === false ||
-          (settled && !confirmed)
+          candidate.acceptance.confirmed === false ||
+          (settled && !candidate.acceptance.confirmed)
         ) {
           continue;
         }
-        if (!settled || (candidate.implicit && !state.resultObserved)) {
-          interruptedOutput = Math.min(interruptedOutput ?? candidate.elapsed, candidate.elapsed);
-        } else if (selectedToolAt === undefined || candidate.elapsed < selectedToolAt) {
-          selectedToolAt = candidate.elapsed;
-          snapshotsAtFirstLive = candidate.snapshotsSeen;
-          timeToFirstTokenMs = candidate.buffered ? undefined : candidate.elapsed;
-          timeToFirstTokenUpperBoundMs = candidate.buffered ? candidate.elapsed : undefined;
-        }
+        selected = earlierOutput(
+          selected,
+          !settled || (candidate.implicit && !state.resultObserved)
+            ? { ...candidate, buffered: true }
+            : candidate,
+        );
+      }
+      if (state.terminalBoundMs !== undefined) {
+        selected = earlierOutput(selected, { elapsed: state.terminalBoundMs, buffered: true });
       }
       const snapshot =
         settled && request.retainedTextEndAt !== undefined
@@ -717,53 +726,48 @@ export function createModelObserver(params: {
           : settled || !request.snapshot?.projected
             ? request.snapshot
             : undefined;
-      const snapshotBeforeLive =
-        request.snapshotOrdinal !== undefined && snapshotsAtFirstLive !== undefined
-          ? request.snapshotOrdinal <= snapshotsAtFirstLive
-          : snapshot?.kind !== "subsequent" ||
-            timeToFirstTokenMs === undefined ||
-            ((snapshot.projected || request.snapshotOrdinal !== undefined) &&
-              snapshot.timestamp < startedAt + timeToFirstTokenMs) ||
-            snapshot.timestamp === state.pendingSnapshotAtMs;
-      let buffered =
-        (eligible(state.bufferedResponse?.toolIndex) &&
-        (timeToFirstTokenMs === undefined ||
-          (state.bufferedResponse?.observedAtMs ?? startedAt) <= startedAt + timeToFirstTokenMs)
-          ? state.bufferedResponse
-          : undefined) ??
-        (snapshot && snapshotBeforeLive
-          ? { observedAtMs: snapshot.timestamp, outputObserved: snapshot.kind !== "buffered" }
-          : undefined);
+      const considerSnapshot = (
+        timestamp: number,
+        ordinal?: number,
+        delivery?: number,
+        order?: number,
+      ) => {
+        if (timestamp >= startedAt && timestamp <= Date.now()) {
+          selected = earlierOutput(selected, {
+            elapsed: timestamp - startedAt,
+            buffered: true,
+            ordinal,
+            delivery,
+            order,
+          });
+        }
+      };
+      if (state.chunkSnapshot) {
+        const chunk = state.chunkSnapshot;
+        const timestamp = startedAt + chunk.elapsed;
+        considerSnapshot(
+          timestamp,
+          snapshot?.timestamp === timestamp ? request.snapshotOrdinal : undefined,
+          chunk.delivery,
+          chunk.order,
+        );
+      }
+      if (snapshot && (snapshot.kind !== "buffered" || selected)) {
+        considerSnapshot(
+          snapshot.timestamp,
+          request.snapshotOrdinal,
+          snapshot.kind !== "subsequent" || snapshot.timestamp === selected?.pendingSnapshotAtMs
+            ? 0
+            : undefined,
+        );
+      }
       for (const tool of request.toolSnapshots ?? []) {
-        if (
-          eligible(tool.contentIndex) &&
-          (timeToFirstTokenMs === undefined ||
-            (snapshotsAtFirstLive !== undefined
-              ? tool.ordinal <= snapshotsAtFirstLive
-              : tool.timestamp < startedAt + timeToFirstTokenMs)) &&
-          (buffered?.observedAtMs === undefined || tool.timestamp < buffered.observedAtMs)
-        ) {
-          buffered = { observedAtMs: tool.timestamp, outputObserved: true };
+        if (eligible(tool.contentIndex)) {
+          considerSnapshot(tool.timestamp, tool.ordinal);
         }
       }
-      const first = buffered || interruptedOutput !== undefined ? undefined : timeToFirstTokenMs;
-      const observedBound =
-        timeToFirstTokenUpperBoundMs ??
-        (buffered || interruptedOutput !== undefined ? timeToFirstTokenMs : undefined);
-      const deliveryBound =
-        interruptedOutput === undefined
-          ? observedBound
-          : Math.min(interruptedOutput, observedBound ?? interruptedOutput);
-      const observedAt = buffered?.observedAtMs;
-      let upperBound = deliveryBound;
-      if (observedAt !== undefined && observedAt >= startedAt && observedAt <= Date.now()) {
-        const elapsed = observedAt - startedAt;
-        if (deliveryBound !== undefined) {
-          upperBound = Math.min(deliveryBound, elapsed);
-        } else if (buffered?.outputObserved) {
-          upperBound = elapsed;
-        }
-      }
+      const first = selected?.buffered ? undefined : selected?.elapsed;
+      const upperBound = selected?.buffered ? selected.elapsed : undefined;
       return {
         ...(first !== undefined ? { timeToFirstTokenMs: first } : {}),
         ...(first !== undefined && settled
