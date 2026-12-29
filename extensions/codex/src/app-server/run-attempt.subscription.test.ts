@@ -597,6 +597,7 @@ it.each([
   "read-catalog-other",
   "read-catalog-approved",
   "read-selected-other",
+  "read-native-selected-other",
   "read-selected-other-audio",
   "read-selected-other-missing",
   "read-selected-expired",
@@ -694,7 +695,8 @@ it.each([
   const catalog = scenario.startsWith("catalog-");
   const ownedSwitch = scenario === "read-owned-selected-catalog-approved";
   const recovered = scenario === "read-selected-recovered";
-  const changedWorkspace = scenario.startsWith("read-selected-other");
+  const unixLogin = scenario === "read-native-selected-other";
+  const changedWorkspace = unixLogin || scenario.startsWith("read-selected-other");
   const expiredRead = scenario === "read-selected-expired";
   const selectedRead = changedWorkspace || expiredRead || recovered || ownedSwitch;
   if (catalog || selectedRead) {
@@ -893,14 +895,32 @@ it.each([
       },
     };
   }
+  if (expiredRead) {
+    vi.spyOn(await import("./models.js"), "startCodexModelListing").mockReturnValueOnce({
+      ...startCodexModelListing(),
+      listedAt: performance.now() - 301_000,
+    });
+  }
+  if (scenario === "catalog-audio") {
+    rememberCodexAccessProgramCatalog(harness.client, {
+      ...startCodexModelListing(),
+      isCurrent: () => true,
+      account: "previous-workspace",
+      models: [],
+    });
+  }
   const run = runCodexAppServerAttempt(params, {
     pluginConfig: remoteRead
       ? { appServer: { transport: "stdio", remoteWorkspaceRoot: "/remote-only" } }
-      : nativeLogin
-        ? { appServer: { homeScope: "user" } }
-        : scenario.endsWith("owned-key") || scenario.startsWith("read-owned-")
-          ? {}
-          : { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
+      : unixLogin
+        ? {
+            appServer: { transport: "unix", homeScope: "user", url: "unix:///fixture/native.sock" },
+          }
+        : nativeLogin
+          ? { appServer: { homeScope: "user" } }
+          : scenario.endsWith("owned-key") || scenario.startsWith("read-owned-")
+            ? {}
+            : { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
   });
   await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
   const turns = harness.requests.filter(({ method }) => method === "turn/start");
@@ -937,10 +957,6 @@ it.each([
       scenario === "read-native-approved" ||
       scenario === "read-approved" ||
       (!changedWorkspace && scenario.endsWith("-other"));
-    const now = performance.now.bind(performance);
-    const clock = expiredRead
-      ? vi.spyOn(performance, "now").mockImplementation(() => now() + 301_000)
-      : undefined;
     const reply = await harness.handleServerRequest({
       id: "read",
       method: "item/tool/call",
@@ -948,7 +964,6 @@ it.each([
         path: remoteRead ? path.basename(file) : deliversAudio ? file.replace("’", "'") : file,
       }),
     });
-    clock?.mockRestore();
     if (changedWorkspace) {
       expect(requestsFor(harness, "model/list")).toHaveLength(2);
     }
@@ -1037,6 +1052,9 @@ it.each([
     ].includes(scenario)
   ) {
     await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
+    if (scenario === "catalog-audio") {
+      expect(requestsFor(harness, "model/list")).toHaveLength(1);
+    }
     expect(requestsFor(harness, "turn/interrupt")).toHaveLength(0);
     expect(turns).toMatchObject([
       {

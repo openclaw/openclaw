@@ -42,10 +42,11 @@ export function resolveCodexRecordingIdentity(
 export async function verifyCodexRecordingAccount(params: {
   client: CodexAppServerClient;
   expected: ReturnType<typeof resolveCodexRecordingIdentity>;
+  nativeLogin?: boolean;
   readAccount: () => Promise<CodexGetAccountResponse | undefined>;
 }) {
   const { client, expected, readAccount } = params;
-  if (!expected) {
+  if (!expected && !params.nativeLogin) {
     throw codexRecordingRefusal(
       "The recording destination cannot be verified on this shared Codex server. Use a local Codex process or select a verifiable ChatGPT account.",
     );
@@ -60,8 +61,11 @@ export async function verifyCodexRecordingAccount(params: {
     if (
       !account?.requiresOpenaiAuth ||
       account.account?.type !== "chatgpt" ||
-      account.userId !== expected.chatgptUserId ||
-      account.workspaceRouting?.chatgptAccountId !== expected.chatgptAccountId ||
+      !account.userId?.trim() ||
+      !account.workspaceRouting?.chatgptAccountId?.trim() ||
+      (expected &&
+        (account.userId !== expected.chatgptUserId ||
+          account.workspaceRouting.chatgptAccountId !== expected.chatgptAccountId)) ||
       client.getModelCatalogRevision() !== revision
     ) {
       throw recordingAccountChanged();

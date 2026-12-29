@@ -56,3 +56,32 @@ it.each([false, true])(
     }
   },
 );
+
+it("does not borrow a concurrent recording lookup when its own list omits the model", async () => {
+  const harness = createClientHarness();
+  const { client } = harness;
+  const check = () =>
+    resolveCodexRecordingModel({
+      client,
+      account: "destination",
+      accountChanged: true,
+      model: "selected",
+      request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
+        client.request<T>(method, requestParams),
+    });
+  try {
+    const first = check();
+    const second = check();
+    const a = JSON.parse(await harness.waitForWrite(0));
+    const b = JSON.parse(await harness.waitForWrite(1));
+    harness.send({
+      id: a.id,
+      result: { data: [createModelFixture("selected", ["text", "audio"])], nextCursor: null },
+    });
+    expect(codexModelExcludesAudio(client, await first)).toBe(false);
+    harness.send({ id: b.id, result: { data: [], nextCursor: null } });
+    expect(codexModelExcludesAudio(client, await second)).toBeUndefined();
+  } finally {
+    client.close();
+  }
+});

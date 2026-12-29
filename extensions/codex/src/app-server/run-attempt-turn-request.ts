@@ -286,10 +286,12 @@ export async function prepareCodexAttemptTurnRequest(
     const recordingIdentity = usesAudio
       ? resolveCodexRecordingIdentity(turnClient, connection.startupPreparedAuth)
       : undefined;
-    const sharedRecordingAccount =
-      usesAudio &&
-      !ownsCodexAppServerProcess(turnAppServer.start) &&
-      Boolean(connection.startupPreparedAuth || connection.startupClientAuthProfileId);
+    const sharedRecordingAccount = usesAudio && !ownsCodexAppServerProcess(turnAppServer.start);
+    const nativeLogin =
+      sharedRecordingAccount &&
+      turnAppServer.start.homeScope === "user" &&
+      !connection.startupPreparedAuth &&
+      !connection.startupClientAuthProfileId;
     const verifyRecording = hasAudio && sharedRecordingAccount;
     let account: CodexGetAccountResponse | undefined;
     const readAccount = (signal = runAbortController.signal) =>
@@ -317,6 +319,7 @@ export async function prepareCodexAttemptTurnRequest(
       verifyCodexRecordingAccount({
         client: turnClient,
         expected: recordingIdentity,
+        nativeLogin,
         readAccount: () => readAccount(signal),
       });
     if (selected || verifyRecording || (hasAudio && publishedCatalog)) {
@@ -418,16 +421,19 @@ export async function prepareCodexAttemptTurnRequest(
       turnCatalog?.account === key ? turnCatalog : undefined,
       key ? currentCatalog(key) : readCodexAccessProgramCatalog(turnClient),
     ];
-    const resolveRecordingModel = (
+    let confirmedOrder = turnCatalog?.unverifiedAudio ? undefined : turnCatalog?.order;
+    const resolveRecordingModel = async (
       previous: CodexGetAccountResponse | undefined,
       signal = runAbortController.signal,
     ) => {
       const key = keyForAccount(previous);
-      return resolveCodexRecordingModel({
+      const selection = await resolveCodexRecordingModel({
         client: turnClient,
         model: selectedModel,
         account: key,
+        confirmedOrder,
         accountChanged: Boolean(
+          (nativeLogin && !accountKey) ||
           (accountKey && accountKey !== key) ||
           (publishedCatalog && publishedCatalog.account !== key),
         ),
@@ -445,6 +451,8 @@ export async function prepareCodexAttemptTurnRequest(
           return page;
         },
       });
+      confirmedOrder = selection.observed?.order;
+      return selection;
     };
     assertTurnCurrent();
     if (cyberAccessProgram === undefined) {
@@ -646,7 +654,10 @@ export async function prepareCodexAttemptTurnRequest(
           : recordingModel;
         assertTurnCurrent();
         verified?.assertCurrent();
-        if (!verified && turnClient.getModelCatalogRevision() !== admittedRevision) {
+        if (
+          (!verified || nativeLogin) &&
+          turnClient.getModelCatalogRevision() !== admittedRevision
+        ) {
           throw recordingAccountChanged();
         }
         checkDestination(selection, key);

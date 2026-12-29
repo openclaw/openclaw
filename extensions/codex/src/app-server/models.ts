@@ -131,25 +131,28 @@ export async function resolveCodexRecordingModel(params: {
   model: string;
   account: string;
   accountChanged?: boolean;
+  confirmedOrder?: number;
   request: CodexAppServerScopedRequest;
   catalogs?: readonly (AudioCatalog | undefined)[];
 }) {
   const { client, model, account } = params;
-  const before = threadAudioInput(client, model);
-  const latest = latestAudioInput(model, before, params.catalogs ?? []);
+  const latest = latestAudioInput(model, threadAudioInput(client, model), params.catalogs ?? []);
   const refresh =
-    (latest && latest.account !== account) || (params.accountChanged && !latest?.excludesAudio);
+    (latest && latest.account !== account) ||
+    (params.accountChanged &&
+      !latest?.excludesAudio &&
+      (!latest || latest.order !== params.confirmedOrder));
+  let observed = latest;
   if (refresh) {
-    await listCodexThreadModels(client, params.request, account);
+    const listing = { ...startCodexModelListing(), account };
+    const result = await listCodexThreadModels(client, params.request, listing);
+    const current = threadAudioInput(client, model);
+    observed =
+      current?.order === listing.order
+        ? current
+        : mergeCodexAudioInputs(listing, result.models).get(model);
   }
-  const current = threadAudioInput(client, model);
-  const observed = current?.account === account ? current : undefined;
-  return {
-    id: model,
-    account,
-    observed,
-    unconfirmed: Boolean(refresh && (!observed || observed === before)),
-  };
+  return { id: model, account, observed, unconfirmed: Boolean(refresh && !observed) };
 }
 
 export function codexModelExcludesAudio(
@@ -175,6 +178,9 @@ export function codexModelExcludesAudio(
   ) {
     return undefined;
   }
+  if (typeof selection !== "string" && selection.observed?.excludesAudio) {
+    return true;
+  }
   return Boolean(
     input?.excludesAudio && performance.now() - input.listedAt < CODEX_MODEL_CACHE_TTL_MS,
   );
@@ -183,10 +189,9 @@ export function codexModelExcludesAudio(
 export async function listCodexThreadModels(
   client: CodexAppServerClient,
   request: CodexAppServerScopedRequest,
-  account?: string,
+  listing: CodexModelListing & { account?: string } = startCodexModelListing(),
 ) {
   const revision = client.getModelCatalogRevision?.();
-  const listing = startCodexModelListing();
   const result = await listAllCodexAppServerModels({ includeHidden: true, request });
   if (
     revision === undefined ||
@@ -197,7 +202,7 @@ export async function listCodexThreadModels(
   }
   const previous = listings.threads.get(client);
   const inputs = mergeCodexAudioInputs(
-    { ...listing, account },
+    listing,
     result.models,
     previous?.revision === revision ? previous.inputs : undefined,
   );
