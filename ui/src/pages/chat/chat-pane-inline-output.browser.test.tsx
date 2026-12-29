@@ -434,14 +434,15 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   };
   moveReaderUp(-1000, thread.scrollHeight / 2);
   await expect.poll(() => state.chatFollowLocked).toBe(true);
-  const intersectsReader = (row: HTMLElement) => {
-    const rect = row.getBoundingClientRect();
+  const intersectsReader = (candidate: HTMLElement) => {
+    const rect = candidate.getBoundingClientRect();
     const viewport = thread.getBoundingClientRect();
     return Math.min(rect.bottom, viewport.bottom) > Math.max(rect.top, viewport.top);
   };
   const visibleHistoryRow = () =>
     Array.from(pane.querySelectorAll<HTMLElement>(".chat-virtual-row")).find(
-      (row) => row.textContent?.includes("Earlier message ") && intersectsReader(row),
+      (candidate) =>
+        candidate.textContent?.includes("Earlier message ") && intersectsReader(candidate),
     );
   await expect.poll(() => visibleHistoryRow()?.textContent).toContain("Earlier message ");
   // Folding the held margin into scrollTop can start a second scroll cycle
