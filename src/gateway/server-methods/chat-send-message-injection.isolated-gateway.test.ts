@@ -191,7 +191,6 @@ describe("ordinary steering isolated-gateway proof", () => {
       loadSessionEntry({
         agentId: "main",
         sessionKey: request.sessionKey,
-        sessionId: request.sessionId,
         storePath: testState.sessionStorePath!,
       })?.goal;
     const observedGoals: ReturnType<typeof readGoal>[] = [];
@@ -206,7 +205,7 @@ describe("ordinary steering isolated-gateway proof", () => {
     const started = await rpcReq(ws, "chat.send", request);
     expect(started).toMatchObject({
       ok: true,
-      payload: { status: "started", runId: request.idempotencyKey },
+      payload: { status: "started", runId: request.idempotencyKey, sessionId: request.sessionId },
     });
     const goal = readGoal();
     expect(goal).toMatchObject({ status: "active", objective: request.message });
