@@ -198,6 +198,55 @@ describe("Telegram permanent rejection over real Bot API transport", () => {
   });
 });
 
+describe("Telegram membership refusals release queue ordering", () => {
+  it.each([
+    "Forbidden: bot was blocked by the user",
+    "Forbidden: bot was kicked from the channel chat",
+    "Forbidden: bot is not a member of the channel chat",
+  ])(
+    "retires %s and delivers the next queued message across database reopen",
+    async (description) => {
+      let count = 0;
+      const server = createServer((request, response) =>
+        readBody(request, () => {
+          count += 1;
+          replyJson(
+            response,
+            count === 1
+              ? { ok: false, error_code: 403, description }
+              : {
+                  ok: true,
+                  result: { message_id: 2, date: 1700000000, chat: { id: 123, type: "private" } },
+                },
+            count === 1 ? 403 : 200,
+          );
+        }),
+      );
+      const transport = await listenLoopback(server);
+      await withTransportState(
+        { apiRoot: transport.url, close: transport.close },
+        (loopback) => configureTelegram({ apiRoot: loopback.apiRoot }),
+        async (_loopback, stateDir, cfg) => {
+          const first = "telegram-loopback-refusal";
+          const later = "telegram-loopback-later";
+          await stageDelivery(cfg, first, "first", "staged");
+          await stageDelivery(cfg, later, "later", "staged");
+          const { drain } = recoveryDrain(cfg, stateDir);
+          await drain("membership refusal recovery");
+          expect(count).toBe(2);
+          expect(queueStatus(stateDir, first)).toBe("failed");
+          expect(queueStatus(stateDir, later)).toBe("completed");
+          closeDatabases();
+          await drain("membership refusal recovery after reopen");
+          expect(count).toBe(2);
+          expect(queueStatus(stateDir, first)).toBe("failed");
+          expect(queueStatus(stateDir, later)).toBe("completed");
+        },
+      );
+    },
+  );
+});
+
 describe("Telegram rejected topic delivery over real Bot API transport", () => {
   it.each([
     { description: "message thread not found", acceptedPrefix: false, reset: false },

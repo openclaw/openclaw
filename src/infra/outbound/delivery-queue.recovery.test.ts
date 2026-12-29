@@ -1046,11 +1046,39 @@ describe("delivery-queue recovery", () => {
         expect(deliver).not.toHaveBeenCalled();
         expectPayloadAudits(auditEvents, id, [{ outcome: "unknown" }]);
         await expectRemoved(id);
+        await closeStateDatabaseForTest();
+        await recover({ deliver });
+        expect(deliver).not.toHaveBeenCalled();
       } finally {
         unsubscribe();
       }
     },
   );
+
+  it("reopens a pending pre-connect lookup and confirms the original send without replay", async () => {
+    const id = await enqueueUnknown({
+      text: "original",
+      delivery: { retryAmbiguousFinalText: true },
+      queue: { ambiguousTransportError: true },
+    });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    const reconcile = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error("chat not found"), { code: "ECONNREFUSED", syscall: "connect" }),
+      )
+      .mockResolvedValue(reconciledSent("original-platform-id"));
+    installReconciler(reconcile);
+    await recover({ deliver });
+    await expectPending({ id, retryCount: 1 });
+    expect(deliver).not.toHaveBeenCalled();
+    await closeStateDatabaseForTest();
+    clock.mockReturnValue(Date.now() + 60_000);
+    await recover({ deliver });
+    expect(reconcile).toHaveBeenCalledTimes(2);
+    expect(deliver).not.toHaveBeenCalled();
+    await expectRemoved(id);
+  });
 
   it.each([
     [
@@ -1062,6 +1090,11 @@ describe("delivery-queue recovery", () => {
       undefined,
     ],
     ["legacy exact refusal", new Error("chat not found"), undefined],
+    [
+      "pre-connect before legacy prose",
+      Object.assign(new Error("chat not found"), { code: "ECONNREFUSED", syscall: "connect" }),
+      1,
+    ],
     [
       "wrapped legacy refusal",
       new Error("lookup failed: chat not found", { cause: new Error("chat not found") }),

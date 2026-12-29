@@ -53,6 +53,22 @@ export function rethrowTelegramSendError(err: unknown): never {
       retryable: err.description !== "Bad Request: chat not found",
     });
   }
+  if (
+    isRecord(err) &&
+    err.error_code === 403 &&
+    [
+      "Forbidden: bot was blocked by the user",
+      "Forbidden: bot was kicked from the group chat",
+      "Forbidden: bot was kicked from the supergroup chat",
+      "Forbidden: bot was kicked from the channel chat",
+      "Forbidden: bot is not a member of the channel chat",
+    ].includes(String(err.description))
+  ) {
+    throw new PlatformMessageNotDispatchedError(formatErrorMessage(err), {
+      cause: err,
+      retryable: false,
+    });
+  }
   if (isRecord(err) && err.error_code === 429) {
     throw new PlatformMessageNotDispatchedError(formatErrorMessage(err), { cause: err });
   }

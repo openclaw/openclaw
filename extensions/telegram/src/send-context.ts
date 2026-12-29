@@ -385,6 +385,7 @@ function wrapTelegramChatNotFoundError(err: unknown, params: { chatId: string; i
         "Fix: Add the bot to the channel/group, or check that it has not been removed/blocked/kicked by the user.",
         `Input was: ${JSON.stringify(params.input)}.`,
       ].join(" "),
+      { cause: err },
     );
   }
 

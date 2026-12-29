@@ -228,20 +228,13 @@ export abstract class MatrixClientCore extends MatrixClientBase {
               );
             }
           }
-          let sendStarted = false;
-          const sent = await this.withPreparedRoom(roomId, content, () => {
-            sendStarted = true;
-            return this.client.sendMessage(
+          const sent = await this.withPreparedRoom(roomId, content, () =>
+            this.client.sendMessage(
               roomId,
               { ...content } as RoomMessageEventContent,
               wireTransactionId,
-            );
-          }).catch((error: unknown) => {
-            if (!sendStarted) {
-              rethrowMatrixRoomPreparationError(error);
-            }
-            throw error;
-          });
+            ),
+          ).catch(rethrowMatrixRoomPreparationError);
           return sent.event_id;
         },
       }),

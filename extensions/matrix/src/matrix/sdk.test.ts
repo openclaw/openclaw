@@ -578,7 +578,11 @@ describe("MatrixClient request hardening", () => {
       }
       const failure = await client.sendMessage(ROOM, secretText).catch((error: unknown) => error);
       if (dispatched) {
-        expect(failure).toBe(refusal);
+        expect(failure).toMatchObject({
+          code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+          retryable: false,
+          cause: refusal,
+        });
       } else {
         expect(failure).toMatchObject({
           code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
