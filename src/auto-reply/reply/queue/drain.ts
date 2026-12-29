@@ -1,7 +1,6 @@
 import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { NO_REQUESTER_SENDER } from "../../../agents/requester-origin.js";
 import { compareChannelAdmissionParticipants } from "../../../channels/message-access/admission-evidence.js";
-import { runWithoutSessionActorStorage } from "../../../config/sessions/session-actor-storage-binding.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../../../infra/restart-recovery-errors.js";
@@ -337,9 +336,7 @@ export function rememberFollowupDrainCallback(
             entered = true;
             mailbox.dispatchEnabled = false;
             return runWithSessionControllerCleanup(() =>
-              runWithoutSessionActorStorage(() =>
-                executeClaim(claim, runFollowup, admissionSessionRebind),
-              ),
+              executeClaim(claim, runFollowup, admissionSessionRebind),
             );
           }),
         "session:mailbox-turn",

@@ -8,6 +8,7 @@ import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
 } from "../config/sessions/paths.js";
+import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import {
@@ -91,7 +92,10 @@ export function getSessionControllerMailbox(
     nextSequence: 0,
     entries: [],
     personStreak: 0,
-    wake: () => runWithoutOwnedSessionTranscriptWrites(() => pumpSessionControllerMailbox(mailbox)),
+    wake: () =>
+      runWithoutOwnedSessionTranscriptWrites(() =>
+        runWithoutSessionActorStorage(() => pumpSessionControllerMailbox(mailbox)),
+      ),
     abortController: new AbortController(),
     get items() {
       return mailbox.entries.flatMap((input) =>
