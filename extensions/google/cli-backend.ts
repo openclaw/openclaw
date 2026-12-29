@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { CliBackendPlugin } from "openclaw/plugin-sdk/cli-backend";
-import { createGeminiAcpInputSession, hasGeminiCliToolHooks } from "./cli-backend-acp-input.js";
+import { canUseGeminiCliAcp, createGeminiAcpInputSession } from "./cli-backend-acp-input.js";
 const GEMINI_MODEL_ALIASES: Record<string, string> = {
   pro: "gemini-3.1-pro-preview",
   flash: "gemini-3.1-flash-preview",
@@ -122,8 +122,8 @@ export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
     toolAvailabilityEnforcement: "prepare-execution",
     authEpochMode: "profile-only",
     normalizeConfig: normalizeGeminiCliBackendConfig,
-    openInputSession: ({ prompt, images }) =>
-      images.length > 0 && !hasGeminiCliToolHooks()
+    openInputSession: ({ prompt, images, cwd }) =>
+      images.length > 0 && canUseGeminiCliAcp(cwd)
         ? createGeminiAcpInputSession({ prompt, images })
         : undefined,
     resolveExecutionArgs: resolveGeminiCliExecutionArgs,

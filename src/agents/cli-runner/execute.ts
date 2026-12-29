@@ -348,7 +348,7 @@ export async function executePreparedCliRun(
   }
   const inputSession =
     localProcess && !manualCompaction
-      ? backendResolved.openInputSession?.({ prompt, images: inputImages })
+      ? backendResolved.openInputSession?.({ prompt, images: inputImages, cwd })
       : undefined;
   const encodedInput =
     !nodePlacement && !manualCompaction && !inputSession

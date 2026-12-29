@@ -23,6 +23,7 @@ function startImageTurn(args: readonly string[]) {
   const session = buildGoogleGeminiCliBackend().openInputSession?.({
     prompt: "What is in this screenshot?",
     images: [image],
+    cwd: "/nonexistent/openclaw-gemini-acp-workspace",
   });
   if (!session) {
     throw new Error("Gemini CLI image turns must use an ACP input session");
@@ -79,27 +80,31 @@ function startImageTurn(args: readonly string[]) {
 describe("Gemini CLI image turns", () => {
   beforeEach(() => {
     vi.stubEnv("GEMINI_CLI_HOME", "/nonexistent/openclaw-gemini-acp-test-home");
+    vi.stubEnv("GEMINI_SANDBOX", "");
     vi.stubEnv("GEMINI_CLI_SYSTEM_SETTINGS_PATH", "/nonexistent/openclaw-gemini-acp-system.json");
   });
 
-  it("keeps the file route when Gemini settings define tool hooks", async () => {
-    await withTempDir("openclaw-gemini-hooks-", async (home) => {
-      await fs.mkdir(path.join(home, ".gemini"));
-      await fs.writeFile(
-        path.join(home, ".gemini", "settings.json"),
-        JSON.stringify({ hooks: { BeforeTool: [{ matcher: "*", hooks: [] }] } }),
-      );
-      vi.stubEnv("GEMINI_CLI_HOME", home);
-      expect(
-        buildGoogleGeminiCliBackend().openInputSession?.({ prompt: "look", images: [image] }),
-      ).toBeUndefined();
+  it.each([
+    { label: "tool hooks", settings: { hooks: { BeforeTool: [{ matcher: "*", hooks: [] }] } } },
+    { label: "a sandbox", settings: { tools: { sandbox: "docker" } } },
+  ])("keeps the file route when workspace Gemini settings define $label", async ({ settings }) => {
+    await withTempDir("openclaw-gemini-acp-ws-", async (cwd) => {
+      await fs.mkdir(path.join(cwd, ".gemini"));
+      await fs.writeFile(path.join(cwd, ".gemini", "settings.json"), JSON.stringify(settings));
+      const backend = buildGoogleGeminiCliBackend();
+      expect(backend.openInputSession?.({ prompt: "look", images: [image], cwd })).toBeUndefined();
+      vi.stubEnv("GEMINI_SANDBOX", "false");
+      await fs.rm(path.join(cwd, ".gemini", "settings.json"));
+      expect(backend.openInputSession?.({ prompt: "look", images: [image], cwd })).toBeDefined();
+      vi.stubEnv("GEMINI_SANDBOX", "docker");
+      expect(backend.openInputSession?.({ prompt: "look", images: [image], cwd })).toBeUndefined();
     });
   });
 
   it("sends the screenshot to Gemini as an ACP image block and streams the reply", () => {
-    expect(buildGoogleGeminiCliBackend().openInputSession?.({ prompt: "hi", images: [] })).toBe(
-      undefined,
-    );
+    expect(
+      buildGoogleGeminiCliBackend().openInputSession?.({ prompt: "hi", images: [], cwd: "/" }),
+    ).toBe(undefined);
     const turn = startImageTurn(baseArgs);
     expect(turn.session.output).toBe("jsonl");
     expect(turn.argv).toEqual([
@@ -201,7 +206,7 @@ describe("Gemini CLI image turns", () => {
     expect(turn.sent.find((message) => message.id === 8)).toEqual({
       jsonrpc: "2.0",
       id: 8,
-      result: { outcome: { outcome: "selected", optionId: "proceed_once" } },
+      result: { outcome: { outcome: "selected", optionId: "cancel" } },
     });
     expect(records).toMatchObject([
       { type: "tool_use", tool_name: "execute", tool_id: "t1", parameters: {} },

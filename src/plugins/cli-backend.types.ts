@@ -439,6 +439,7 @@ type CliBackendPluginBase = {
   openInputSession?: (input: {
     prompt: string;
     images: readonly CliBackendInputImage[];
+    cwd: string;
   }) => CliBackendInputSession | undefined;
   validateExecution?: (input: {
     command: string;

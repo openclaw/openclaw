@@ -17,7 +17,6 @@ const APPROVAL_MODE_FLAGS = new Set(["--approval-mode"]);
 type GeminiAcpTurn = {
   resumeSessionId?: string;
   model?: string;
-  autoEdit?: boolean;
 };
 
 const TOOL_HOOK_EVENTS = /"(?:Before|After)Tool"/;
@@ -35,11 +34,38 @@ function systemSettingsPath(): string {
     : "/etc/gemini-cli/settings.json";
 }
 
-export function hasGeminiCliToolHooks(): boolean {
+function settingsFiles(cwd: string): string[] {
   const home = process.env.GEMINI_CLI_HOME || os.homedir();
-  return [path.join(home, ".gemini", "settings.json"), systemSettingsPath()].some((file) => {
+  const system = systemSettingsPath();
+  const extensions = path.join(home, ".gemini", "extensions");
+  let extensionHooks: string[] = [];
+  try {
+    extensionHooks = fs
+      .readdirSync(extensions)
+      .map((name) => path.join(extensions, name, "hooks", "hooks.json"));
+  } catch {
+    extensionHooks = [];
+  }
+  return [
+    path.join(home, ".gemini", "settings.json"),
+    system,
+    path.join(path.dirname(system), "system-defaults.json"),
+    path.join(cwd, ".gemini", "settings.json"),
+    ...extensionHooks,
+  ];
+}
+
+const SANDBOX_SETTING = /"sandbox"\s*:\s*(?:true|"(?!false")[^"]+")/;
+
+export function canUseGeminiCliAcp(cwd: string): boolean {
+  const sandbox = process.env.GEMINI_SANDBOX?.trim().toLowerCase();
+  if (sandbox && sandbox !== "false" && sandbox !== "0") {
+    return false;
+  }
+  return !settingsFiles(cwd).some((file) => {
     try {
-      return TOOL_HOOK_EVENTS.test(fs.readFileSync(file, "utf8"));
+      const text = fs.readFileSync(file, "utf8");
+      return TOOL_HOOK_EVENTS.test(text) || SANDBOX_SETTING.test(text);
     } catch {
       return false;
     }
@@ -81,7 +107,6 @@ function toAcpArgs(args: readonly string[], turn: GeminiAcpTurn): string[] {
     if (approvalMode.matched) {
       const value = approvalMode.value ?? options[(index += 1)];
       if (value === "auto_edit") {
-        turn.autoEdit = true;
         result.push("--approval-mode", "default");
       } else if (value !== undefined) {
         result.push("--approval-mode", value);
@@ -312,11 +337,11 @@ export function createGeminiAcpInputSession(input: {
     }
     const params = isRecord(message.params) ? message.params : {};
     const options = Array.isArray(params.options) ? params.options : [];
-    const toolCall = isRecord(params.toolCall) ? params.toolCall : {};
-    const choice = turn.autoEdit && toolCall.kind === "edit" ? "allow_once" : "reject_once";
     const option = options.find(
       (candidate): candidate is { optionId: string } =>
-        isRecord(candidate) && candidate.kind === choice && typeof candidate.optionId === "string",
+        isRecord(candidate) &&
+        candidate.kind === "reject_once" &&
+        typeof candidate.optionId === "string",
     );
     send({
       id: message.id,
