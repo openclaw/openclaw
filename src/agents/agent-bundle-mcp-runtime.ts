@@ -142,6 +142,8 @@ function createServerMcpRuntime(
     catalogRetryAfterMs = catalog ? monotonicNow() : undefined;
   };
   let currentSession: BundleMcpSession | undefined;
+  let suspectSession: BundleMcpSession | undefined;
+  let validationInFlight: Promise<void> | undefined;
   const nativeContextKey = nativeContext
     ? stableStringify({ capabilities: nativeContext.capabilities, roots: nativeContext.roots })
     : undefined;
@@ -169,6 +171,9 @@ function createServerMcpRuntime(
   };
 
   const retireSessionIfCurrent = async (session: BundleMcpSession): Promise<void> => {
+    if (suspectSession === session) {
+      suspectSession = undefined;
+    }
     if (currentSession !== session) {
       return;
     }
@@ -189,6 +194,17 @@ function createServerMcpRuntime(
     }
   };
   const requests = createMcpRequestLifecycle(MCP_ELICITATION_TIMEOUT_MS);
+  const recordServerFailure = (session: BundleMcpSession): number => {
+    const failures = (serverBackoff?.session === session ? serverBackoff.failures : 0) + 1;
+    serverBackoff = {
+      session,
+      failures,
+      ...(failures >= BUNDLE_MCP_FAILURE_THRESHOLD
+        ? { retryAfterMs: monotonicNow() + BUNDLE_MCP_FAILURE_COOLDOWN_MS }
+        : {}),
+    };
+    return failures;
+  };
   const runGuardedServerRequest = async <T>(
     session: BundleMcpSession,
     request: () => Promise<T>,
@@ -220,13 +236,16 @@ function createServerMcpRuntime(
     try {
       const result = await request();
       clearServerFailures();
+      if (suspectSession === session) {
+        suspectSession = undefined;
+      }
       return result;
     } catch (error) {
       if (error instanceof McpStartupBackoffError) {
         throw error;
       }
       const {
-        lifecycle: { isMcpHttpSessionExpired },
+        lifecycle: { isMcpHttpSessionExpired, shouldValidateMcpHttpSessionAfterError },
         errors: {
           isMcpToolParameterHeaderMismatch,
           McpSessionInputRefusalError,
@@ -260,14 +279,7 @@ function createServerMcpRuntime(
       if (sessionExpired && !requestSignal?.aborted) {
         recycleReason = "expired HTTP session";
       } else if (tracksFailureBackoff && !requestSignal?.aborted) {
-        const failures = (serverBackoff?.session === session ? serverBackoff.failures : 0) + 1;
-        serverBackoff = {
-          session,
-          failures,
-          ...(failures >= BUNDLE_MCP_FAILURE_THRESHOLD
-            ? { retryAfterMs: monotonicNow() + BUNDLE_MCP_FAILURE_COOLDOWN_MS }
-            : {}),
-        };
+        const failures = recordServerFailure(session);
         if (requests.didTimeout(error) && failures >= BUNDLE_MCP_FAILURE_THRESHOLD) {
           recycleReason = "repeated request timeouts";
         }
@@ -282,6 +294,14 @@ function createServerMcpRuntime(
             `bundle-mcp: failed to retire server "${serverName}" after ${recycleReason}: ${redactMcpDiagnosticError(retireError)}`,
           );
         });
+      }
+      if (
+        !recycleReason &&
+        !requestSignal?.aborted &&
+        !requests.didTimeout(error) &&
+        shouldValidateMcpHttpSessionAfterError(session, error)
+      ) {
+        suspectSession = session;
       }
       throw error;
     }
@@ -736,7 +756,131 @@ function createServerMcpRuntime(
       });
     return staleCatalog;
   };
-  const getActiveSession = async (requestedServer: string) => {
+  const validateSuspectSession = async (
+    session: BundleMcpSession,
+    options?: McpRequestOptions,
+  ): Promise<void> => {
+    const tracksFailureBackoff = options?.failureBackoff !== "ignore";
+    if (
+      suspectSession !== session ||
+      currentSession !== session ||
+      session.retiring ||
+      !session.connected
+    ) {
+      return;
+    }
+    if (
+      tracksFailureBackoff &&
+      serverBackoff?.session === session &&
+      serverBackoff.retryAfterMs &&
+      monotonicNow() < serverBackoff.retryAfterMs
+    ) {
+      return;
+    }
+    if (!validationInFlight) {
+      const inFlight = (async (): Promise<void> => {
+        const {
+          lifecycle: { isMcpHttpSessionExpired, isMcpProtocolError },
+        } = await loadBundleMcpRuntimeModules();
+        const clearSuspectSession = () => {
+          if (suspectSession === session) {
+            suspectSession = undefined;
+          }
+        };
+        try {
+          await runCatalogRequest(() =>
+            session.client.request(
+              { method: "tools/list" },
+              {
+                timeout: session.requestTimeoutMs,
+                maxTotalTimeout: session.requestTimeoutMs,
+                signal: lifecycleAbortController.signal,
+              },
+            ),
+          );
+        } catch (error) {
+          if (isMcpProtocolError(error)) {
+            clearSuspectSession();
+            return;
+          }
+          const sessionExpired = isMcpHttpSessionExpired(session, error);
+          if (
+            sessionExpired ||
+            (currentSession === session && !session.retiring && !session.connected)
+          ) {
+            suspectSession = undefined;
+            serverBackoff = undefined;
+            awaitSessionRecovery = true;
+            if (sessionExpired) {
+              scheduleCatalogServerRetry("expired HTTP session");
+              logWarn(`bundle-mcp: recycling server "${serverName}" after expired HTTP session`);
+            }
+            await retireSessionIfCurrent(session);
+            if (catalogInFlight) {
+              await catalogInFlight;
+            }
+            failIfDisposed();
+            if (!currentSession?.connected) {
+              await loadCatalog();
+            }
+            return;
+          }
+          if (currentSession !== session || session.retiring) {
+            if (suspectSession === session) {
+              suspectSession = undefined;
+            }
+            if (catalogInFlight) {
+              await catalogInFlight;
+            }
+            return;
+          }
+          throw error;
+        }
+        clearSuspectSession();
+      })().finally(() => {
+        if (validationInFlight === inFlight) {
+          validationInFlight = undefined;
+        }
+      });
+      validationInFlight = inFlight;
+    }
+    const signal = getSessionMcpRequestSignal();
+    try {
+      await racePromiseWithAbortSignal(validationInFlight, signal);
+    } catch (error) {
+      if (
+        tracksFailureBackoff &&
+        !signal?.aborted &&
+        !(error instanceof McpStartupBackoffError) &&
+        !lifecycleAbortController.signal.aborted &&
+        suspectSession === session &&
+        currentSession === session &&
+        !session.retiring
+      ) {
+        const failures = recordServerFailure(session);
+        const {
+          errors: { isMcpRequestTimeoutError, redactMcpDiagnosticError },
+        } = await loadBundleMcpRuntimeModules();
+        if (
+          isMcpRequestTimeoutError(error) &&
+          failures >= BUNDLE_MCP_FAILURE_THRESHOLD &&
+          currentSession === session &&
+          !session.retiring
+        ) {
+          serverBackoff = undefined;
+          scheduleCatalogServerRetry("repeated request timeouts");
+          logWarn(`bundle-mcp: recycling server "${serverName}" after repeated request timeouts`);
+          void retireSessionIfCurrent(session).catch((retireError: unknown) => {
+            logWarn(
+              `bundle-mcp: failed to retire server "${serverName}" after repeated request timeouts: ${redactMcpDiagnosticError(retireError)}`,
+            );
+          });
+        }
+      }
+      throw error;
+    }
+  };
+  const getActiveSession = async (requestedServer: string, options?: McpRequestOptions) => {
     if (requestedServer !== serverName) {
       throw new Error(`bundle-mcp server "${requestedServer}" is not connected`);
     }
@@ -751,6 +895,9 @@ function createServerMcpRuntime(
       await racePromiseWithAbortSignal(processStart ?? getCatalog(), signal);
       if (awaitSessionRecovery && catalogInFlight) {
         await racePromiseWithAbortSignal(catalogInFlight, signal);
+      }
+      if (currentSession) {
+        await validateSuspectSession(currentSession, options);
       }
       return requireConnectedSession();
     } finally {
@@ -874,7 +1021,7 @@ function createServerMcpRuntime(
         traceOptions?: McpToolTraceOptions,
       ) => {
         const execute = async () => {
-          const current = await getActiveSession(requestedServer);
+          const current = await getActiveSession(requestedServer, { failureBackoff: "ignore" });
           return runGuardedMcpRequest(
             current,
             (signal) =>
@@ -943,7 +1090,7 @@ function createServerMcpRuntime(
       );
     },
     async listResources(requestedServer, options) {
-      const session = await getActiveSession(requestedServer);
+      const session = await getActiveSession(requestedServer, options);
       return await runGuardedServerRequest(
         session,
         async () => collectServerItems(session, "resources"),
@@ -951,7 +1098,7 @@ function createServerMcpRuntime(
       );
     },
     async readResource(requestedServer, uri, options) {
-      const session = await getActiveSession(requestedServer);
+      const session = await getActiveSession(requestedServer, options);
       return await runInteractiveMcpRequest(
         session,
         (requestOptions) =>
@@ -1018,6 +1165,7 @@ function createServerMcpRuntime(
         catalog = null;
         lastListedCatalog = undefined;
         catalogRetryAfterMs = undefined;
+        suspectSession = undefined;
         const pendingCatalog = catalogInFlight;
         catalogInFlight = undefined;
         const session = currentSession;
