@@ -256,28 +256,32 @@ class ReconnectLaunch:
             "__GATEWAY_URL__", json.dumps(original["gateway"]["remote"]["url"])
         ).replace("__PHASE__", json.dumps(phase)).encode()
         self.result = None
+        self.first_failure = None
 
     def next_page(self):
         with self.lock:
             self.page_number += 1
-            if self.result and self.result["passed"]:
-                self.result = None
+            self.result = None
             return self.page.replace(b"__PAGE__", str(self.page_number).encode())
 
     def verify_page(self, payload, connected):
-        outcome = self.result
-        if outcome is None or outcome["passed"]:
-            outcome = verify_reconnect(self, payload, connected)
-        if (
-            self.result and self.result["page"] == self.page_number
-            and self.result["code"] == outcome["code"]
-        ):
+        outcome = verify_reconnect(self, payload, connected)
+        if self.result and (not self.result["passed"] or outcome["passed"]):
             return self.result
-        label = f"PASS: {self.phase} reconnect" if outcome["passed"] else f"FAIL: {outcome['code']}"
+        first = self.first_failure
+        if first:
+            label = f"FAIL: {first['code']} on page {first['page']}. Current check {outcome['code']}"
+            outcome.update(
+                first_failure=first, page_code=outcome["code"], code=first["code"], passed=False,
+            )
+        else:
+            label = f"PASS: {self.phase} reconnect" if outcome["passed"] else f"FAIL: {outcome['code']}"
         self.result = {
             **outcome, "page": self.page_number,
             "heading": f"{label} (page {self.page_number})",
         }
+        if not first and not outcome["passed"]:
+            self.first_failure = self.result
         return self.result
 
     def config_checks(self):
@@ -485,7 +489,7 @@ def drive(binary, source, credential, label, artifacts):
                 finally:
                     with launch.lock:
                         fixture.launch = None
-                        latest = launch.result
+                        latest = launch.result or launch.first_failure
                         if captured and captured["page"] != launch.page_number:
                             captured = None
                     if captured is not None and result is not latest:
