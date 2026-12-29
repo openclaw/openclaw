@@ -126,6 +126,20 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     expect(host.fallbackStatus).toBeNull();
   });
 
+  it("records a background wake from its start event only for the open chat", () => {
+    const host = createTimedHost({ chatRunId: null });
+    const start = { phase: "start", continuation: { source: "exec" } };
+    emitEvent(host, "other", 1, "lifecycle", start, "agent:other:main");
+    emitEvent(host, "prompt", 1, "lifecycle", { phase: "start" });
+    expect(host.chatRunContinuation ?? null).toBeNull();
+    emitEvent(host, "wake", 1, "lifecycle", start);
+    expect(host.chatRunContinuation).toEqual({ runId: "wake", source: "exec" });
+    emitEvent(host, "wake", 2, "lifecycle", { phase: "start" });
+    expect(host.chatRunContinuation).toEqual({ runId: "wake", source: "exec" });
+    emitEvent(host, "next", 1, "lifecycle", { phase: "start" });
+    expect(host.chatRunContinuation).toBeNull();
+  });
+
   it("keeps a run's live context handoff until a failed run or a session reset retires it", () => {
     const host = createTimedHost({ chatRunId: "run-1" });
     const handoff = { previousModel: "fixture/a", omitted: 3 };
@@ -139,13 +153,15 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     emitEvent(host, "run-2", 1, "lifecycle", { phase: "end", aborted: true });
     emitEvent(host, "run-1", 2, "lifecycle", { phase: "end" });
     expect(host.chatContextHandoff).toMatchObject({ runId: "run-1" });
-    const owner = {
+    const owner: Parameters<typeof reduceChatSessionProjection>[0] = {
       sessionKey: host.sessionKey,
       chatMessages: [],
       chatContextHandoff: host.chatContextHandoff,
+      chatRunContinuation: { runId: "wake", source: "exec" },
     };
     reduceChatSessionProjection(owner, { type: "sessionReset" });
     expect(owner.chatContextHandoff).toBeNull();
+    expect(owner.chatRunContinuation).toBeNull();
     emitEvent(host, "run-1", 3, "lifecycle", sent);
     emitEvent(host, "run-1", 4, "lifecycle", { phase: "end", aborted: true });
     expect(host.chatContextHandoff).toBeNull();

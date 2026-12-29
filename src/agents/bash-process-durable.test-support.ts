@@ -582,31 +582,47 @@ void it("stops a service after a restart only for the person who started it", as
   });
 });
 
-void it("names a running service only when its record doesn't say who started it", async () => {
-  await scenario(async (state) => {
-    await initializeDurableProcesses();
-    await launch(state, false);
-    const store = createDurableProcessStore();
-    const restart = async () => {
-      await disposeDurableProcesses();
-      resetProcessRegistryForTests();
-    };
-    await restart();
-    await initializeDurableProcesses();
-    assert.deepEqual(await listServicesWithoutRequester(), []);
-    const [record] = await store.list();
-    assert.ok(record);
-    await restart();
-    // As saved before every launch recorded its requester.
-    await store.upsert({ ...record, operatorSource: undefined });
-    await initializeDurableProcesses();
-    assert.deepEqual(await listServicesWithoutRequester(), [record.unitName]);
-    assert.equal(getSession(record.id)?.exited, false);
-    await getSession(record.id)!.durable!.cancel();
-    await waitForExecSession(getSession(record.id) ?? getFinishedSession(record.id)!);
-    assert.deepEqual(await listServicesWithoutRequester(), []);
+for (const source of ["legacy", "unavailable"] as const) {
+  void it(`names a running service with an unprovable saved origin (${source})`, async () => {
+    await scenario(async (state) => {
+      await initializeDurableProcesses();
+      await withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey,
+          operatorAuthority: createTestOperatorAuthority({
+            profileId: "local",
+            scopes: ["operator.write"],
+            localOwner: true,
+          }),
+        },
+        () => launch(state, false),
+      );
+      const store = createDurableProcessStore();
+      const restart = async () => {
+        await disposeDurableProcesses();
+        resetProcessRegistryForTests();
+      };
+      await restart();
+      await initializeDurableProcesses();
+      assert.deepEqual(await listServicesWithoutRequester(), []);
+      const [record] = await store.list();
+      assert.ok(record);
+      await restart();
+      await store.upsert({
+        ...record,
+        operatorSource:
+          source === "legacy" ? undefined : { kind: "unavailable", reason: "no-source" },
+      });
+      await initializeDurableProcesses();
+      assert.deepEqual(await listServicesWithoutRequester(), [record.unitName]);
+      assert.equal(getSession(record.id)?.exited, false);
+      await getSession(record.id)!.durable!.cancel();
+      await waitForExecSession(getSession(record.id) ?? getFinishedSession(record.id)!);
+      assert.deepEqual(await listServicesWithoutRequester(), []);
+    });
   });
-});
+}
 
 void it("knows who started a service that reports nothing when it ends", async () => {
   await scenario(async (state) => {

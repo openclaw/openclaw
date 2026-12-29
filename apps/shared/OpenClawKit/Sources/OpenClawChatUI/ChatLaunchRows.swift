@@ -32,12 +32,16 @@ extension ChatAssistantListCell {
 
 extension ChatScrollFollowState {
     func newestRows(of cells: [ChatAssistantListCell], isHeld: Bool) -> ArraySlice<ChatAssistantListCell> {
-        let held = isHeld ? cells.firstIndex { $0.id == self.firstListedRow } : nil
+        let held = isHeld ? self.firstNewestRow(in: cells[...]) : nil
         let rows = held.map { cells[$0...] }
             ?? cells.latest(filling: self.readingPosition.viewportHeight ?? ChatLaunchRows.height)
-        self.firstListedRow = rows.first?.id
+        self.newestRowIDs = Set(rows.lazy.map(\.id).filter { $0 != .live })
         self.omitsOlderRows = rows.startIndex > cells.startIndex
         return rows
+    }
+
+    func firstNewestRow(in cells: ArraySlice<ChatAssistantListCell>) -> Int? {
+        cells.firstIndex { self.newestRowIDs.contains($0.id) }
     }
 }
 

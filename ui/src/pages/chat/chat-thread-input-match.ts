@@ -34,6 +34,7 @@ export function sameChatItemsStructuralInput(
     previous.toolMessages === next.toolMessages &&
     previous.guardianNotices === next.guardianNotices &&
     previous.liveContextHandoff === next.liveContextHandoff &&
+    previous.liveContinuation === next.liveContinuation &&
     previous.fallbackRunError === next.fallbackRunError &&
     previous.streamSegments === next.streamSegments &&
     previous.streamStartedAt === next.streamStartedAt &&

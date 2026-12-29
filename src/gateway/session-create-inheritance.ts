@@ -19,6 +19,7 @@ import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import { waitForSessionParticipantRecording } from "../sessions/session-participant-recording.js";
 import { readResidentUserProfileId } from "../state/user-profile-list.js";
 import type { CreateGatewaySessionParams } from "./session-create-service.types.js";
+import { createsIndependentSession } from "./session-creation-provenance.js";
 import { resolvePluginSessionOwnershipError } from "./session-plugin-ownership.js";
 import { invalidSessionRequest } from "./session-request-error.js";
 import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
@@ -49,7 +50,7 @@ export function inheritSessionCreateParentFields(params: {
   parent: SessionEntry | undefined;
   newExplicitChild: boolean;
   newStandaloneRoot: boolean;
-  newOperatorRoot: boolean;
+  newChatRoot: boolean;
   selectedModel?: string;
   overrides: Pick<
     CreateGatewaySessionParams,
@@ -89,7 +90,7 @@ export function inheritSessionCreateParentFields(params: {
   if (params.newStandaloneRoot && !params.selectedModel) {
     inherited.modelOverrideSource = "default";
   }
-  if (params.newOperatorRoot) {
+  if (params.newChatRoot) {
     inherited.chatType = "direct";
   }
   return inherited;
@@ -202,7 +203,10 @@ export function resolveSessionCreateInheritance(params: {
 }
 
 export function resolveSpawnPolicy(
-  params: Pick<CreateGatewaySessionParams, "spawnToolPolicy" | "preparedPermissionSelection">,
+  params: Pick<
+    CreateGatewaySessionParams,
+    "creation" | "spawnToolPolicy" | "preparedPermissionSelection"
+  >,
   parentSessionKey: string | undefined,
   parent: SessionEntry | undefined,
 ): Partial<SessionEntry> | undefined {
@@ -216,7 +220,7 @@ export function resolveSpawnPolicy(
   const deny = normalizeInheritedToolDenylist(params.spawnToolPolicy.deny);
   const telegramPostingRestrictions = inheritTelegramPostingLimits(parent, params.spawnToolPolicy);
   return {
-    spawnedBy: parentSessionKey,
+    ...(createsIndependentSession(params.creation) ? {} : { spawnedBy: parentSessionKey }),
     ...(completionOwnerSessionKey ? { completionOwnerSessionKey } : {}),
     inheritedToolPolicyVersion: 1,
     ...(telegramPostingRestrictions?.length

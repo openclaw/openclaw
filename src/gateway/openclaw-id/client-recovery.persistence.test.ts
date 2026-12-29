@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
-import { expect, vi } from "vitest";
+import { afterEach, expect, vi } from "vitest";
 import {
   beginBrowserChannel,
   MAX_MEMBER_PEER_KEYS,
@@ -37,6 +37,13 @@ import {
   type ClientRecoveryRequest,
   type ClientRecoveryContext,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import {
+  finishRestoringServices,
+  resetRestoredServices,
+} from "../../agents/bash-process-control.js";
+import { addSession, markExited } from "../../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../../agents/bash-process-registry.test-support.js";
 import { createDefaultDeps } from "../../cli/deps.js";
 import {
   setRuntimeConfigSnapshot,
@@ -58,6 +65,7 @@ import * as stateWriter from "../../state/openclaw-state-worker-store.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "../auth-policy.js";
 import { restoreCronOperatorSource } from "../cron-operator-source.js";
 import { GitHubPublicationRecoveryPendingError } from "../github-publication-failure.js";
@@ -70,6 +78,7 @@ import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { checkGatewayWsBrowserOrigin } from "../origin-check.js";
 import { createLazyGatewayCronState } from "../server-cron-lazy.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
+import type { GatewayRequestContext } from "../server-methods/types.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { disconnectDisallowedGatewayPolicyClients } from "../server/ws-origin-policy.js";
@@ -88,10 +97,13 @@ import { createDeviceEnrollment } from "./device-enrollment.js";
 import { gatewayKeyPath } from "./gateway-key.js";
 import type { GrantPublisher } from "./grant-publisher.js";
 import type { BindingApproval, LocalBindingOwner } from "./joint-binding.js";
+import { expireLivePeers } from "./live-activity.js";
 import { ownerScopeDigest } from "./live-authority-inventory.js";
 import * as authorityKey from "./live-authority-key.js";
 import type { LiveAuthorityInputs } from "./live-authority.js";
 import { createRegistrationLease } from "./registration-lease.js";
+import { createOpenClawIdRemovalEffects } from "./removal-effects.js";
+import type { ScheduleLineage } from "./schedule-lineage.js";
 import { createOpenClawIdService } from "./service.js";
 import type { BrowserChannelAdmission, BrowserChannelStart } from "./tunnel-channel-owner.js";
 import { loadOrCreateEndpointKey } from "./tunnel-child/keyfile.js";
@@ -2431,9 +2443,11 @@ it("forgets a retired v2 installation on startup and accepts ordinary setup agai
     service = f.open();
     const cancelRuns = vi.fn(async (_ids: readonly string[]) => 1);
     const captureConnections = vi.fn(() => ["remote-run"]);
+    const stopPredecessorWork = vi.fn(async () => ({ status: "stopped" as const }));
     service.bindEffects(async () => ({
       captureConnections,
       cancelRuns,
+      stopPredecessorWork,
       closeConnections: vi.fn(),
       revokeDeviceTokens: async (tokens) => [...tokens],
     }));
@@ -2444,6 +2458,11 @@ it("forgets a retired v2 installation on startup and accepts ordinary setup agai
     expect(await readStoredClaw()).toBeUndefined();
     expect(captureConnections).toHaveBeenCalledWith([peer(19)]);
     expect(cancelRuns).toHaveBeenCalledWith(["remote-run"]);
+    expect(stopPredecessorWork).toHaveBeenCalledWith({
+      v: 2,
+      clawId: f.identity.clawId,
+      generation: f.identity.generation,
+    });
     expect(restored.browserMembership()).toBeNull();
     expect(await service.linkSummary()).toEqual({ version: 2, linked: false });
     expect(await restored.setupKey(f.connection)).not.toBeNull();
@@ -2518,6 +2537,13 @@ for (const outcome of ["rejected", "acknowledgement lost"] as const) {
         }
       });
       service = f.open();
+      const stopPredecessorWork = vi.fn(async () => ({ status: "stopped" as const }));
+      service.bindEffects(async () => ({
+        captureConnections: () => [],
+        closeConnections: () => {},
+        revokeDeviceTokens: async (tokens) => [...tokens],
+        stopPredecessorWork,
+      }));
       const restored = (await service.liveAuthority())!;
       lease!.start();
       if (blocked) {
@@ -2539,6 +2565,11 @@ for (const outcome of ["rejected", "acknowledgement lost"] as const) {
         { timeout: 5000 },
       );
       expect(await readStoredClaw()).toBeUndefined();
+      expect(stopPredecessorWork).toHaveBeenCalledWith({
+        v: 2,
+        clawId: f.identity.clawId,
+        generation: f.identity.generation,
+      });
       expect(await restored.setupKey(f.connection)).not.toBeNull();
       expect(acquire).toHaveBeenCalledOnce();
       if (outcome === "acknowledgement lost") {
@@ -2766,9 +2797,55 @@ it("requires live owner approval for the signed peer and reports success only af
 it("resumes the approved live reset on fresh leases before and after Discovery applies it", async ({
   state,
 }) => {
+  await checkLiveReset(state, false);
+});
+
+it("stops the old claw's work on a reset after its last device expired", async ({ state }) => {
+  await checkLiveReset(state, true);
+});
+
+it("replays unfinished reset cleanup after a Gateway restart", async ({ state }) => {
+  await checkLiveReset(state, false, true);
+});
+
+/** A command that survived a Gateway restart, with no record of who started it. */
+function runUnknownCommand() {
+  const session = createProcessSessionFixture({ id: "unknown", backgrounded: true });
+  const cancel = vi.fn(async () => {});
+  // SAFETY: stopping and listing read only these durable functions.
+  Object.assign(session, {
+    unitWithoutRequester: "unknown.service",
+    sessionKey: "agent:main:main",
+    durable: { cancel, observe: async () => {} },
+  });
+  addSession(session);
+  finishRestoringServices();
+  // SAFETY: a stop with no active reply reads only these members of the Gateway context.
+  const context = {
+    resolveGatewayContext: () => undefined,
+    logGateway: { warn: vi.fn(), info: vi.fn() },
+  } as unknown as GatewayRequestContext;
+  return {
+    cancel,
+    end: () => markExited(session, 0, null, "completed"),
+    effects: createOpenClawIdRemovalEffects({
+      clients: () => [],
+      context: () => context,
+      log: { warn: vi.fn() },
+    }),
+  };
+}
+
+afterEach(() => {
+  resetProcessRegistryForTests();
+  resetRestoredServices();
+});
+
+async function checkLiveReset(state: OpenClawTestState, noDevices: boolean, interrupted = false) {
   state.applyEnv();
   const f = liveFixture(state.stateDir);
-  const cron = resetCron(state.stateDir, createTestGatewayScheduler());
+  const scheduler = createTestGatewayScheduler();
+  let cron = resetCron(state.stateDir, scheduler);
   let activeJob: ReturnType<typeof markCronJobActive>;
   let holder = "first";
   let issued: Awaited<ReturnType<typeof issueOwnerKit>>;
@@ -2845,18 +2922,53 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
       },
     },
   };
+  const cleanup = Promise.withResolvers<void>();
+  const unknown = runUnknownCommand();
+  let stuck = false;
+  let attempts = 0;
+  let mostAttempts = 0;
+  const stopPredecessorWork = vi.fn(async (lineage: ScheduleLineage) => {
+    mostAttempts = Math.max(mostAttempts, ++attempts);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    attempts -= 1;
+    if (interrupted) {
+      await cleanup.promise;
+    }
+    if (stuck) {
+      return { status: "unconfirmed" as const };
+    }
+    return unknown.effects.stopPredecessorWork!(lineage);
+  });
   let service = f.open(() => cron);
+  const bindWork = () =>
+    service.bindEffects(async () => ({
+      captureConnections: () => [],
+      closeConnections: () => {},
+      revokeDeviceTokens: async (tokens) => [...tokens],
+      stopPredecessorWork,
+      countUnknownCommands: unknown.effects.countUnknownCommands,
+    }));
+  bindWork();
   const restart = async (next: string) => {
     await service.stop();
+    cron.stop();
     await closeOpenClawStateDatabaseAsync();
     holder = next;
     f.rotate(next, (await readStoredClaw())?.client_trust?.binding.bindingDigest);
+    cron = resetCron(state.stateDir, scheduler);
     service = f.open(() => cron);
+    bindWork();
+    await service.resumeResetSuspension();
+    await cron.start();
     return (await service.liveAuthority())!;
   };
   try {
     await cron.start();
-    const { api, initial, plan } = await enrollFirstOwner(f, service);
+    const enrolled = await enrollFirstOwner(f, service);
+    const { initial, plan } = enrolled;
+    let api = enrolled.api;
     const { signer: another } = await createBrowserDevice(nativeMlDsa87);
     const request = (await api.prepareDevice(f.connection, another.keys, {
       method: "kit",
@@ -2886,12 +2998,27 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
     await service.publish();
     expect(await service.publish()).toMatchObject({ state: "published" });
     expect(api.browserMembership()?.admitted).toEqual([peer(19), peer(20)]);
+    if (noDevices) {
+      await service.stop();
+      const stored = (await readStoredClaw())!;
+      const windows = { ownerDeviceSeconds: 1, memberPeerKeySeconds: 1, nodeSeconds: 1 };
+      const idle = await expireLivePeers(stored.client_trust!, windows, Number.MAX_SAFE_INTEGER);
+      await writeStoredClaw({ ...stored, client_trust: idle! });
+      service = f.open(() => cron);
+      bindWork();
+      api = (await service.liveAuthority())!;
+      await service.publish();
+      expect(await service.publish()).toMatchObject({ state: "published" });
+      expect((await readStoredClaw())!.client_trust!.subjects.flatMap((s) => s.devices)).toEqual(
+        [],
+      );
+    }
     const oldJob = await addRemote(cron, {
       v: 2,
       clawId: f.identity.clawId,
       generation: f.identity.generation,
     });
-    expect(api.status()?.revision).toBe(4);
+    expect(api.status()?.revision).toBe(noDevices ? 5 : 4);
     const localJob = await cron.add(timer);
     activeJob = markCronJobActive(oldJob.id, {
       stateIdentityKey: captureOpenClawStateReadContext().admission.identity.key,
@@ -2934,16 +3061,59 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
       retained: 1,
     });
     await waitForState(api.reset, "publication_pending");
+    await vi.waitFor(() =>
+      expect(stopPredecessorWork).toHaveBeenCalledExactlyOnceWith({
+        v: 2,
+        clawId: f.identity.clawId,
+        generation: "g1",
+      }),
+    );
     expect(sends).toEqual([]);
     expect((await cron.readJob(oldJob.id))?.enabled).toBe(false);
     expect((await cron.readJob(localJob.id))?.enabled).toBe(true);
     expect(api.status()?.suspension?.stopRequested).toBe(1);
     expect(readOutcome).not.toHaveBeenCalled();
-    clearCronJobActive(oldJob.id, activeJob);
-    activeJob = undefined;
-    await outcomeRead.promise;
-    expect(api.status()?.suspension?.stopRequested).toBe(0);
-    const pending = await restart("second");
+    let pending: typeof api;
+    if (interrupted) {
+      await service.stop();
+      clearCronJobActive(oldJob.id, activeJob);
+      activeJob = undefined;
+      const callsBeforeRestart = stopPredecessorWork.mock.calls.length;
+      pending = await restart("second");
+      await vi.waitFor(() =>
+        expect(stopPredecessorWork.mock.calls.length).toBeGreaterThan(callsBeforeRestart),
+      );
+      expect((await readStoredClaw())!.client_trust!.pendingReset).toBeTruthy();
+      expect(sends).toEqual([]);
+      stuck = true;
+      cleanup.resolve();
+      await vi.waitFor(() => expect(service.stopUnconfirmed()).toBe(true));
+      const respond = vi.fn();
+      const query = { action: "status" };
+      await openclawIdHandlers["openclawId.reset"]!({
+        req: { id: "status", type: "req", method: "openclawId.reset", params: query },
+        params: query,
+        client: { connect: gatewayConnect(["operator.admin"]), internal: { isLocalClient: true } },
+        isWebchatConnect: () => false,
+        respond,
+        context: {
+          ...createContext([], () => ({ gateway: { openclawId: { enabled: true } } })),
+          openclawIdService: service,
+        },
+      });
+      expect(respond).toHaveBeenCalledWith(true, {
+        ...pending.reset.status(),
+        error: expect.stringContaining("OpenClaw keeps trying"),
+      });
+      expect(sends).toEqual([]);
+      stuck = false;
+    } else {
+      clearCronJobActive(oldJob.id, activeJob);
+      activeJob = undefined;
+      await outcomeRead.promise;
+      expect(api.status()?.suspension?.stopRequested).toBe(0);
+      pending = await restart("second");
+    }
     expect(pending.reset.status()).toMatchObject({
       state: "publication_pending",
       requestId: "original-request",
@@ -2956,6 +3126,10 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
     await applied.promise;
     const recovering = await restart("third");
     await waitForState(recovering.reset, "published");
+    expect(unknown.cancel).not.toHaveBeenCalled();
+    expect(service.stopUnconfirmed()).toBe(false);
+    expect(await service.unknownCommands()).toEqual({ count: 1, endedAccess: "g1" });
+    expect(mostAttempts).toBe(1);
     expect(sends).toEqual(["second:original-request"]);
     expect(createReset).toHaveBeenCalledOnce();
     const settled = await restart("fourth");
@@ -2982,11 +3156,12 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
     if (activeJob) {
       clearCronJobActive(activeJob.jobId, activeJob);
     }
+    cleanup.resolve();
     await service.stop();
     cron.stop();
     await cron.waitForIdle();
   }
-});
+}
 it("restores unsent setup, reconciles a lost reply, then restores enrollment without replacing custody", async ({
   state,
 }) => {
@@ -3365,6 +3540,16 @@ it("retires member and node grants and pairings together on unlink", async ({ st
   await checkMemberAndNodeGrants(state.stateDir, "unlink");
 });
 
+it("closes while an unlink still waits for work to stop", async ({ state }) => {
+  state.applyEnv();
+  await checkMemberAndNodeGrants(state.stateDir, "closeDuringUnlink");
+});
+
+it("keeps unlink custody until work cleanup is confirmed", async ({ state }) => {
+  state.applyEnv();
+  await checkMemberAndNodeGrants(state.stateDir, "unconfirmedUnlink");
+});
+
 type Joined = {
   signer: Awaited<ReturnType<typeof createBrowserDevice>>["signer"];
   request: { peerKey: IrohEndpointKey; target: { role: "owner" | "member" | "node" } };
@@ -3579,7 +3764,15 @@ async function checkConnections(
 
 async function checkMemberAndNodeGrants(
   stateDir: string,
-  action: "remove" | "endMember" | "endDevice" | "endReplacedDevice" | "unlink" | "connections",
+  action:
+    | "remove"
+    | "endMember"
+    | "endDevice"
+    | "endReplacedDevice"
+    | "unlink"
+    | "closeDuringUnlink"
+    | "unconfirmedUnlink"
+    | "connections",
 ) {
   setRuntimeConfigSnapshot({
     gateway: {
@@ -3872,14 +4065,70 @@ async function checkMemberAndNodeGrants(
       expect(admitRecordedOpenClawIdPrincipal(saved)).toBeUndefined();
       return;
     }
+    if (action === "closeDuringUnlink" || action === "unconfirmedUnlink") {
+      const stopPredecessorWork = vi.fn(() =>
+        action === "closeDuringUnlink"
+          ? new Promise<never>(() => {})
+          : Promise.resolve({ status: "unconfirmed" as const }),
+      );
+      service.bindEffects(async () => ({
+        captureConnections: () => [],
+        closeConnections: () => {},
+        revokeDeviceTokens: async (tokens) => [...tokens],
+        stopPredecessorWork,
+      }));
+      f.unlink();
+      const unlinking = service.reconcileRuntimePolicy();
+      await vi.waitFor(() => expect(stopPredecessorWork).toHaveBeenCalledOnce());
+      if (action === "closeDuringUnlink") {
+        await service.stop();
+      }
+      await unlinking;
+      if (action === "unconfirmedUnlink") {
+        expect(a.isCurrent()).toBe(false);
+        expect(b.isCurrent()).toBe(false);
+        expect(service.status()).toMatchObject({
+          state: "failed",
+          unlinkPending: true,
+          reason: expect.stringMatching(/may still be running/),
+        });
+        await service.stop();
+      }
+      expect((await readStoredClaw())?.client_trust?.binding.clawId).toBe(f.identity.clawId);
+      service = f.open();
+      const retryStop = vi.fn(async () => ({ status: "stopped" as const }));
+      service.bindEffects(async () => ({
+        captureConnections: () => [],
+        closeConnections: () => {},
+        revokeDeviceTokens: async (tokens) => [...tokens],
+        stopPredecessorWork: retryStop,
+      }));
+      await service.liveAuthority();
+      await service.reconcileRuntimePolicy();
+      expect(retryStop).toHaveBeenCalledExactlyOnceWith({
+        v: 2,
+        clawId: f.identity.clawId,
+        generation: f.identity.generation,
+      });
+      expect(await readStoredClaw()).toBeUndefined();
+      await service.reconcileRuntimePolicy();
+      expect(retryStop).toHaveBeenCalledOnce();
+      return;
+    }
     if (action === "unlink") {
       const captureConnections = vi.fn(() => ["member-run", "node-run"]);
       const cancelRuns = vi.fn(async () => 2);
       const removeNodePairings = vi.fn(async () => {});
+      const unknown = runUnknownCommand();
+      const stopPredecessorWork = vi.fn(unknown.effects.stopPredecessorWork!);
+      expect(await service.unknownCommands()).toBeUndefined();
       service.bindEffects(async () => ({
         captureConnections,
         cancelRuns,
         removeNodePairings,
+        stopPredecessorWork,
+        countUnknownCommands: unknown.effects.countUnknownCommands,
+        onCommandsChanged: unknown.effects.onCommandsChanged,
         closeConnections: vi.fn(),
         revokeDeviceTokens: async (tokens) => [...tokens],
       }));
@@ -3888,9 +4137,22 @@ async function checkMemberAndNodeGrants(
       expect(a.isCurrent()).toBe(false);
       expect(b.isCurrent()).toBe(false);
       expect(await readStoredClaw()).toBeUndefined();
+      expect(unknown.cancel).not.toHaveBeenCalled();
+      expect(await service.unknownCommands()).toMatchObject({ count: 1 });
+      const changed = vi.fn();
+      const unsubscribe = service.onPeopleChanged(changed);
+      unknown.end();
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce(), 8_000);
+      unsubscribe();
+      expect(await service.unknownCommands()).toBeUndefined();
       expect(captureConnections).toHaveBeenCalledWith([peer(19), peer(20), peer(21)]);
       expect(cancelRuns).toHaveBeenCalledWith(["member-run", "node-run"]);
       expect(removeNodePairings).toHaveBeenCalledWith([peer(21)]);
+      expect(stopPredecessorWork).toHaveBeenCalledExactlyOnceWith({
+        v: 2,
+        clawId: f.identity.clawId,
+        generation: f.identity.generation,
+      });
       expect(await live.setupKey(f.connection)).not.toBeNull();
       return;
     }

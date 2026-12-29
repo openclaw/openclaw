@@ -663,6 +663,9 @@ describe("processGatewayAllowlist", () => {
     expect(result.deniedResult?.details).toMatchObject({
       status: "failed",
       failureKind: "approval_required",
+      aggregated: expect.stringContaining(
+        "this session can't ask for approval, so the command didn't run.",
+      ),
     });
     expect(commitAuthorizationMock).not.toHaveBeenCalled();
   });

@@ -234,6 +234,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
               sessionKey,
               attempt.prompt,
               config?.agents?.defaults?.userTimezone,
+              undefined,
+              typeof attempt.toolBindings?.knowledge_scribe_started_at === "number"
+                ? attempt.toolBindings.knowledge_scribe_started_at
+                : undefined,
             )
           : undefined))
       : undefined;
