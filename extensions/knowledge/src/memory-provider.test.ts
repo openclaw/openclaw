@@ -470,11 +470,17 @@ it("automatic candidates need a trigger, inject summary only and order determini
     importance: 9,
     projects: ["project-a"],
   });
-  await f.recall(project, {
+  const projectOnly = {
     summary: "Approved project summary",
     importance: 10,
     projects: ["project-b"],
-  });
+  };
+  await expect(f.recall(project, projectOnly)).rejects.toThrow(/Add at least one trigger/);
+  await f.recall(project, { ...projectOnly, triggers: ["project phrase"] });
+  const stored = await f.current(project.id, { view: "raw" });
+  const withoutTrigger = stored.raw!.replace(/ +triggers:\n +- project phrase\n/, "");
+  expect(withoutTrigger).not.toBe(stored.raw);
+  await writeFile(path.join(f.root, "private", stored.path), withoutTrigger);
   await f.recall(trigger, {
     summary: "Approved trigger summary",
     triggers: ["trigger phrase"],
