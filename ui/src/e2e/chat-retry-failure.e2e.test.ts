@@ -12,6 +12,7 @@ import {
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
 import { openChatModelPicker, selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
+import { advancePastPointerSendGuard } from "./chat-run-lifecycle.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI retry and terminal failure" });
@@ -47,11 +48,15 @@ function chat(gateway: Gateway, runId: string, state: string, payload: Payload) 
 function paragraph(page: Page, text: string) {
   return page.locator(".chat-thread").getByRole("paragraph").filter({ hasText: text });
 }
-async function openRun(page: Page, installedGateway?: Gateway) {
+async function openRun(
+  page: Page,
+  installedGateway?: Gateway,
+  activation: "click" | "tap" = "click",
+) {
   const gateway = installedGateway ?? (await installMockGateway(page, { sessionKey }));
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
   await page.locator(".agent-chat__input textarea").fill(prompt);
-  await page.getByRole("button", { name: "Send message" }).click();
+  await page.getByRole("button", { name: "Send message" })[activation]();
   const send = await gateway.waitForRequest("chat.send");
   assert(isRecord(send.params) && typeof send.params.idempotencyKey === "string");
   return { gateway, runId: send.params.idempotencyKey };
@@ -1221,6 +1226,7 @@ suite.define(() => {
       await composer.press("Enter");
       await steer.waitFor({ state: "attached" });
       await gateway.setMethodDelay("sessions.abort", "forever");
+      await advancePastPointerSendGuard(page);
       await stop.click();
       await page.getByText("Queue paused", { exact: true }).waitFor();
       const failedAt = await page.evaluate(() => Date.now());
@@ -1395,7 +1401,11 @@ suite.define(() => {
             },
           ],
         });
-        const { runId } = await openRun(page, gateway);
+        const { runId } = await openRun(
+          page,
+          gateway,
+          finish === "Claude late receipt" ? "tap" : "click",
+        );
         await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
         const cause = {
           provider: claude ? "claude-cli" : limited.modelProvider,

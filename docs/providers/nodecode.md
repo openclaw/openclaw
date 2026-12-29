@@ -6,11 +6,11 @@ read_when:
   - You need Cyber v1's limits, prices, or thinking-level mapping
 ---
 
-[Nodecode](https://nodecode.ai) serves Cyber v1, an abliterated DeepSeek V4.1
-Flash for security work, through an OpenAI-compatible API. Foresight Labs runs
-it on its own machines in Europe with zero data retention. OpenClaw provides it
-as an official external provider plugin with live model listing and API-key
-authentication. Vendor-side policies apply to every request.
+[Nodecode](https://nodecode.ai) serves [Cyber v1](https://nodecode.ai/cyber), an
+abliterated DeepSeek V4.1 Flash for security work, through an OpenAI-compatible
+API with zero data retention. It is run by Foresight Labs, a Dutch company.
+OpenClaw provides it as an official external provider plugin with live model
+listing and API-key authentication. Vendor-side policies apply to every request.
 
 | Property        | Value                                    |
 | --------------- | ---------------------------------------- |

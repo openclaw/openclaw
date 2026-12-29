@@ -126,12 +126,14 @@ Linking does not grant trust for hook agent turns or Gateway scope elevation.
 
 ### Install from chat
 
-You can ask your agent to install a plugin from Telegram or another channel. Source review and
-capability approval happen in that chat. Accepting capabilities there does not grant
-conversation access, which is a separate config change.
+When you ask to install a plugin, the agent shows a [card in Control UI chat](/web/control-ui/chat#clawhub-recommendation-cards).
+In Telegram and other channels, it links to the plugin in the Control UI. If there is no public
+Control UI address, open **Plugins** and look up the package there. If the Control UI is disabled,
+an operator can run `openclaw plugins install clawhub:@scope/name` with the exact package.
+Review the source and capabilities before installing. Conversation access is a separate setting.
 
-The optional `/plugins` chat commands also ask for consent. Review the reply, then rerun with
-the flag:
+The optional `/plugins` commands are separate from asking your agent. If enabled and authorized,
+review the command's reply before rerunning it with the consent flag:
 
 ```text
 /plugins install <package> --accept-capabilities
@@ -224,9 +226,12 @@ warnings and leftovers cause problems, restart the Gateway.
 
 ## Manage plugins from an agent conversation
 
-The owner-only `plugins` tool can list, inspect, search, install, enable, disable, uninstall, and
-reload plugins. It installs official catalog plugin IDs or ClawHub packages; `version` applies only
-to ClawHub installs. Installing from local, npm, Git, or archive sources needs the CLI.
+The owner-only `plugins` tool can list, inspect, search, enable, disable, uninstall, and reload
+plugins. Its `reviewOfficialSource` action identifies the source of an official plugin for you
+to review. It does not install the plugin. Replace saved `plugins` tool `install` calls with a
+[request in chat](#install-from-chat).
+For a pinned ClawHub release, run `openclaw plugins install clawhub:@scope/name@1.2.3` yourself,
+using the exact reviewed package and version. Local, npm, Git, and archive sources also need the CLI.
 
 - After editing an installed local TypeScript plugin, use `reload` with its plugin ID. When the
   current turn uses that plugin, use `reloadAndResume`, which resumes the same conversation after

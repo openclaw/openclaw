@@ -1,4 +1,9 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { buildExternalRunFailureReply } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
@@ -35,6 +40,7 @@ import {
   resetDiagnosticRunActivityForTest,
   startDiagnosticRunActivityTracking,
 } from "../../logging/diagnostic-run-activity.js";
+import { saveMediaBuffer } from "../../media/store.js";
 import type {
   CliBackendParseJsonlEvent,
   CliBackendParsedJsonlEvent,
@@ -66,6 +72,7 @@ import {
   wrapPreparedCliRunWithTestAdmission,
 } from "./execute.test-support.js";
 import { createPreparedCliContext } from "./prepared-context.test-support.js";
+import { prepareCliSessionHistoryInput } from "./session-history.js";
 import { prepareCliRunTerminalReply } from "./terminal-reply.js";
 import type { PreparedCliRunContext } from "./types.js";
 const executePreparedCliRun = wrapPreparedCliRunWithTestAdmission(executePreparedCliRunImpl);
@@ -402,6 +409,85 @@ it("binds Claude image prompts to the persisted local transcript turn", async ()
   const prompt = spawnInput.input;
   expect(prompt).toContain(hashCliImageTurnEntryId(entryId));
 });
+
+it.each([
+  {
+    limited: true,
+    text: "ask bob\\@example.com about \\@notes.txt and \\@done.txt, a @ b, @! or @.",
+  },
+  { limited: false, text: "ask bob@example.com about @notes.txt and \\@done.txt, a @ b, @! or @." },
+])("sends prompt file references as text when tools are limited: $limited", async (row) => {
+  const context = buildPreparedCliRunContext({ output: "text", provider: "google-gemini-cli" });
+  if (row.limited) {
+    context.params.cliToolAvailability = { native: [], openClaw: [] };
+  }
+  context.params.prompt = "ask bob@example.com about @notes.txt and \\@done.txt, a @ b, @! or @.";
+  context.preparedBackend.backend.imageArg = "@";
+  context.params.images = [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }];
+  mockOutput(["done"]);
+  await executePreparedCliRun(context);
+  const spawnInput = requireSupervisorSpawnInput();
+  if (!("input" in spawnInput)) {
+    throw new Error("expected direct CLI process input");
+  }
+  expect(spawnInput.input).toContain(row.text);
+  expect(spawnInput.input).toMatch(/(?<!\\)@\S+\.png/);
+});
+
+it.each([
+  { savedFile: "available", attached: "1" },
+  { savedFile: "missing", attached: "none" },
+])(
+  "sends recovered fork screenshots and the new attachment as Gemini file references when the saved file is $savedFile",
+  async ({ savedFile, attached }) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw gemini-fork-"));
+    onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+    vi.stubEnv("OPENCLAW_STATE_DIR", dir);
+    const png = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
+    const current = createSolidPngBuffer(1, 1, { r: 0, g: 200, b: 0 });
+    const saved = await saveMediaBuffer(png, "image/png");
+    if (savedFile === "missing") {
+      await fs.rm(saved.path);
+    }
+    const history = await prepareCliSessionHistoryInput({
+      messages: [
+        {
+          role: "user",
+          content: "What is in this screenshot?",
+          images: [{ kind: "image", url: `media://inbound/${saved.id}`, slot: 0 }],
+        },
+      ],
+      prompt: "Compare it with this one.",
+      workspaceDir: dir,
+    });
+    const context = buildPreparedCliRunContext({ output: "text", provider: "google-gemini-cli" });
+    context.backendResolved.pluginId = "google";
+    context.workspaceDir = dir;
+    context.preparedBackend.backend.imageArg = "@";
+    context.preparedBackend.backend.imagePathScope = "workspace";
+    context.params.images = [
+      { type: "image", data: current.toString("base64"), mimeType: "image/png" },
+    ];
+    context.openClawHistoryPrompt = history?.openClawHistoryPrompt;
+    context.historyImages = history?.historyImages;
+    mockOutput(["done"]);
+    await executePreparedCliRun(context, undefined, {
+      forkImages: history?.historyImages,
+      ...(history?.historyImages?.length && { promptImages: context.params.images }),
+    });
+    const spawnInput = requireSupervisorSpawnInput();
+    assert("input" in spawnInput);
+    const prompt = spawnInput.input ?? "";
+    expect(prompt).toContain("[Screenshot 1]");
+    expect(prompt).toContain(`Attached screenshots in order: ${attached}.`);
+    const references = [...prompt.matchAll(/(?<!\\)@((?:\\.|\S)+\.png)/gu)].flatMap(([, file]) =>
+      file ? [file.replace(/\\(.)/gu, "$1")] : [],
+    );
+    expect(await Promise.all(references.map((file) => fs.readFile(file)))).toEqual(
+      savedFile === "available" ? [png, current] : [current],
+    );
+  },
+);
 
 it("ignores stdout from a closed owner after a same-id owner replacement", async () => {
   await withDiagnosticsEnabled(async ({ time, owner, hold, run }) => {
@@ -1503,7 +1589,8 @@ async function captureMessage(
   Object.assign(context.params, options.params);
   mockCaptureSpawn((input, captureKey) => {
     for (let i = 0; i < (options.count ?? 1); i++) {
-      recordToolOutcome(captureKey, "message", args, options.outcome ?? "completed", response);
+      const current = typeof response === "function" ? response(i) : response;
+      recordToolOutcome(captureKey, "message", args, options.outcome ?? "completed", current);
     }
     input.onStdout?.("done");
   });
@@ -1549,6 +1636,56 @@ it("retains confirmed implicit reply current-target evidence", async () => {
     ],
   });
 });
+it.each([
+  { change: "rewritten", sent: ["first"], final: "third", arrives: true },
+  { change: "unchanged", sent: ["first"], final: "first", arrives: false },
+  { change: "rewritten and resent", sent: ["first", "third"], final: "third", arrives: false },
+])(
+  "delivers a repeated $change file from the final answer: $arrives",
+  async ({ sent, final, arrives }) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cli-sent-media-"));
+    onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, "report.txt");
+    await fs.writeFile(file, final);
+    const result = await captureMessage(
+      {
+        action: "send",
+        channel: TEST_MESSAGE_CHANNEL,
+        target: "chat123",
+        message: "Here is the report.",
+        media: file,
+      },
+      (call: number) => ({
+        ok: true,
+        details: {
+          messageDelivery: {
+            status: "settled",
+            partialDelivery: false,
+            createdThreadIds: [],
+            [Symbol.for("openclaw.messageDelivery.sentMediaDigests")]: new Map([
+              [file, `5:${createHash("sha256").update(sent[call]!).digest("hex")}`],
+            ]),
+          },
+        },
+      }),
+      { count: sent.length },
+    );
+    const { replyPayloads } = await buildReplyPayloads({
+      payloads: [{ text: "Here is the report.", mediaUrls: [file] }],
+      blockStreamingEnabled: false,
+      blockReplyPipeline: null,
+      replyToMode: "off",
+      messageProvider: TEST_MESSAGE_CHANNEL,
+      originatingTo: "chat123",
+      messagingToolSentTexts: result.messagingToolSentTexts,
+      messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+      messagingToolSentTargets: result.messagingToolSentTargets,
+    });
+    expect(replyPayloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual(
+      arrives ? [file] : [],
+    );
+  },
+);
 it("retains text and media evidence for repeated implicit sends", async () => {
   const mediaReply = { text: "implicit reply", mediaUrl: "https://example.com/implicit.png" };
   const result = await captureMessage(

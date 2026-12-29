@@ -12,6 +12,13 @@ import { commitPresence, upsertPresence } from "../../infra/system-presence.js";
 import { logRejectedLargePayload } from "../../logging/diagnostic-payload.js";
 import { removeRemoteNodeInfo } from "../../skills/runtime/remote.js";
 import { isWebchatClient } from "../../utils/message-channel.js";
+import {
+  acceptsSessionReplyParts,
+  CONTROL_UI_HANDSHAKE_TIMEOUT_MS,
+  SESSION_REPLY_PARTS,
+  SESSION_REPLY_PART_BYTES,
+  MAX_SESSION_REPLY_BYTES,
+} from "../control-ui-bootstrap-contract.js";
 import { getHeader } from "../http-header-value.js";
 import {
   getRemoteControlUiIngressContext,
@@ -213,7 +220,11 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
   let cleanupTransport: (() => void) | void;
   let retainClientUntilNodeDrain = false;
   const handshakeTimeoutMs = resolvePreauthHandshakeTimeoutMs({
-    configuredTimeoutMs: params.preauthHandshakeTimeoutMs,
+    configuredTimeoutMs:
+      params.preauthHandshakeTimeoutMs ??
+      (connectionKind === "gateway" && requestOrigin?.trim()
+        ? CONTROL_UI_HANDSHAKE_TIMEOUT_MS
+        : undefined),
   });
   const handshakeTimer = setTimeout(() => {
     if (!client) {
@@ -273,17 +284,13 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     closeWithGrace(1012, connectionKind === "worker" ? "gateway-shutdown" : "service restart");
   });
 
-  const send = (obj: unknown, observeWrite?: GatewayFrameWriteObserver) => {
-    if (!hasCurrentRemoteControlUiIngress(remoteIngress)) {
-      closeRemoteIngress();
-      return { kind: "unavailable" } as const;
-    }
+  const transportWritable = () => {
     if (closed) {
-      return { kind: "unavailable" } as const;
+      return false;
     }
     if (socket.readyState !== WEBSOCKET_OPEN_READY_STATE) {
       close();
-      return { kind: "unavailable" } as const;
+      return false;
     }
     if (socket.bufferedAmount > MAX_BUFFERED_BYTES) {
       logRejectedLargePayload({
@@ -297,6 +304,17 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
         limitBytes: MAX_BUFFERED_BYTES,
       });
       closeWithGrace(1008, connectionKind === "worker" ? "slow-consumer" : "slow consumer");
+      return false;
+    }
+    return true;
+  };
+
+  const send = (obj: unknown, observeWrite?: GatewayFrameWriteObserver, method?: string) => {
+    if (!hasCurrentRemoteControlUiIngress(remoteIngress)) {
+      closeRemoteIngress();
+      return { kind: "unavailable" } as const;
+    }
+    if (!transportWritable()) {
       return { kind: "unavailable" } as const;
     }
     let encoded: Buffer | SerializedGatewayFrame;
@@ -308,10 +326,43 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     }
     let onWritten: ReturnType<GatewayFrameWriteObserver> | undefined;
     try {
-      onWritten = observeWrite?.(encoded.byteLength);
-      const wireBytes = socket.send(encoded, { binary: false }, onWritten);
       const bytes = encoded.byteLength;
       const frame = asOptionalRecord(obj);
+      if (
+        method === "sessions.messages.subscribe" &&
+        !observeWrite &&
+        bytes > SESSION_REPLY_PART_BYTES &&
+        bytes <= MAX_SESSION_REPLY_BYTES &&
+        frame?.type === "res" &&
+        frame.ok === true &&
+        typeof frame.id === "string" &&
+        frame.id.length <= 128 &&
+        connectionKind === "gateway" &&
+        client &&
+        acceptsSessionReplyParts(client.connect)
+      ) {
+        const data = Buffer.isBuffer(encoded) ? encoded : encoded.toBuffer();
+        let written = 0;
+        for (let start = 0; start < bytes;) {
+          let end = Math.min(start + SESSION_REPLY_PART_BYTES, bytes);
+          while (end < bytes && (data[end]! & 0xc0) === 0x80) {
+            end--;
+          }
+          if (!transportWritable()) {
+            return { kind: "unavailable" } as const;
+          }
+          const text = data.toString("utf8", start, end);
+          const part = Buffer.from(
+            JSON.stringify([SESSION_REPLY_PARTS, frame.id, start, bytes, text]),
+          );
+          socket.send(part, { binary: false });
+          written += part.length;
+          start = end;
+        }
+        return { kind: "sent", bytes: written } as const;
+      }
+      onWritten = observeWrite?.(bytes);
+      const wireBytes = socket.send(encoded, { binary: false }, onWritten);
       if (frame?.type === "event" && typeof frame.event === "string") {
         socket.recordEventSent?.(frame.event, encoded, undefined, undefined, wireBytes);
       }

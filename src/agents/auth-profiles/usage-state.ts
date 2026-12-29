@@ -388,13 +388,19 @@ export function getStoredRateLimitReset(
   store: AuthProfileStore,
   profileIds: string[],
   model: string,
+  resolveAccountProfileIds?: () => readonly string[],
 ): { rateLimitResetAt?: number; rateLimitAccounts?: RateLimitAccountResets } {
   const rateLimitResetAt = getStoredRateLimitResetAt(store, profileIds, model);
   return rateLimitResetAt === undefined
     ? {}
     : {
         rateLimitResetAt,
-        rateLimitAccounts: resolveRateLimitAccountResets(store, profileIds, model),
+        rateLimitAccounts: resolveRateLimitAccountResets(
+          store,
+          profileIds,
+          model,
+          resolveAccountProfileIds,
+        ),
       };
 }
 
@@ -409,6 +415,7 @@ function resolveRateLimitAccountResets(
   store: AuthProfileStore,
   profileIds: readonly string[],
   model: string,
+  resolveAccountProfileIds?: () => readonly string[],
 ): RateLimitAccountResets | undefined {
   const now = Date.now();
   const ids = [...new Set(profileIds)];
@@ -417,11 +424,14 @@ function resolveRateLimitAccountResets(
   }
   let earliest: RateLimitAccountReset | undefined;
   let latest: RateLimitAccountReset | undefined;
-  for (const [index, id] of ids.toSorted((a, b) => a.localeCompare(b)).entries()) {
+  const accountIds = (resolveAccountProfileIds?.() ?? ids).toSorted((a, b) => a.localeCompare(b));
+  for (const id of ids.toSorted((a, b) => a.localeCompare(b))) {
+    const account = accountIds.indexOf(id) + 1;
     const usage = readAuthProfileUsageStats(store, id);
     const stats = usage && selectModelCooldown(usage, model);
     const at = stats?.cooldownUntil;
     if (
+      !account ||
       !stats ||
       !at ||
       at <= now ||
@@ -434,7 +444,7 @@ function resolveRateLimitAccountResets(
     ) {
       return undefined;
     }
-    const reset = { account: index + 1, at };
+    const reset = { account, at };
     earliest = !earliest || at < earliest.at ? reset : earliest;
     latest = !latest || at > latest.at ? reset : latest;
   }

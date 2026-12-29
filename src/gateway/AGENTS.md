@@ -37,7 +37,8 @@ Bind account, profile, Gateway and session before effects. Report and reconcile 
 
 ## Stop on access loss
 
-- After session access loss, role reduction or profile retirement commits, the writer requests `stopWorkStartedBy`. Stop matches recorded requesters against the writer's decision. Session Stop binds exact agent, physical store and incarnation.
+- After session access loss, role reduction or profile retirement commits, the writer requests `stopWorkStartedBy`. Role reduction also requests `stopAutomationsFor`; removal does not. Stop matches recorded requesters against the writer's decision. Session Stop binds exact agent, physical store and incarnation.
+- On OpenClaw ID v2, removing, expiring or re-keying a device isn't access loss for its person. Accepted work checks the person's grant; device delivery and new requests check the listed device.
 - On definitive durable plugin grant revocation or expiry, request Stop for that grant via [access-policy lifetime](../../docs/plugins/sdk-overview/infrastructure.md#gateway-access-policy-lifetime).
 - Report `stopped` or `unconfirmed` separately when the API exposes Stop. Neither reverses access loss.
 

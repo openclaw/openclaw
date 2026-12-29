@@ -9,6 +9,7 @@ import {
   mutateSessionGoal,
   type SessionGoalOperationResult,
 } from "../../config/sessions/goals-operations.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { resolveRestartResumeScope } from "../../config/sessions/session-restart-resume-scope.js";
 import {
   composeSessionSourceAssertion,
@@ -64,6 +65,7 @@ import {
   respondRecordedChatSend,
 } from "./chat-send-retry-comparison.js";
 import { createChatSendSessionInitialization } from "./chat-send-session-binding.js";
+import { assertAdoptedChatSendSessionSettings } from "./chat-send-session-settings.js";
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
 import type { ChatSendStorage } from "./chat-send-storage.js";
 import { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
@@ -116,10 +118,12 @@ export async function handleChatSendWithStorage(
   const { request, session, admission } = setup;
   const requestAuthority = readGatewayRequestMutationAuthority(handlerOptions);
   admission.setPendingInputCleanup(() => releaseSessionAuthorization?.());
+  const finishDecision = handlerOptions.takeSessionInterventionDecision?.();
   using admittedCleanup = {
     dispatched: false,
     [Symbol.dispose]() {
       if (!this.dispatched) {
+        finishDecision?.();
         admission.cleanupAdmittedRun();
       }
     },
@@ -169,12 +173,14 @@ export async function handleChatSendWithStorage(
   }
   const { imageOrder, prepareAttachmentsMs } = preparedAttachments.value;
   phase?.mark("authority");
+  const limitSourceKey = resolveSessionLimitSource(entry).sessionKey;
   const externalAdmissionParams = {
     runId: clientRunId,
     sessionKey,
-    spawnedBy: entry?.spawnedBy,
+    spawnedBy: limitSourceKey,
     isUncontrolledDashboardChild: Boolean(
-      entry?.spawnedBy &&
+      entry &&
+      limitSourceKey &&
       parseAgentSessionKey(sessionKey)?.rest.startsWith("dashboard:") &&
       !resolveSessionChildController(sessionKey, entry),
     ),
@@ -323,6 +329,9 @@ export async function handleChatSendWithStorage(
           !isInternalTextSlashCommandTurn &&
           userTurn.baseInput.display !== false &&
           (!systemInputProvenance || systemInputProvenance.kind === "external_user")));
+    if (commitFreshInput) {
+      admission.sourceRef.adapter.foregroundInput = true;
+    }
     const inputAcceptance = context.dedupe.get(`chat:${clientRunId}`);
     admission.setPendingInputCleanup(async () => {
       try {
@@ -555,6 +564,7 @@ export async function handleChatSendWithStorage(
     }
     const beginCapturedMessageInjection = createChatSendMessageInjectionStarter({
       diagnostics,
+      finishDecision,
       operatorAuthority: admission.operatorAuthority,
       target: messageInjectionTarget,
       sourceRef: admission.sourceRef,
@@ -668,10 +678,18 @@ export async function handleChatSendWithStorage(
         agentId: session.agentId,
         authorization: sessionMutationAuthorization,
         needsCreationBinding: needsSessionCreationBinding,
+        assertAdoptedSessionSettings: (adoptedEntry) =>
+          assertAdoptedChatSendSessionSettings({
+            admitted: admission.admittedSessionSettings,
+            entry: adoptedEntry,
+            expectedPermissionMode: request.p.expectedPermissionMode,
+            expectedToolOverrides: request.p.expectedToolOverrides,
+          }),
         getSessionInitializationOptions: userTurn.getSessionInitializationOptions,
       }),
       externalAuthorityAdmission,
       injection: {
+        finishDecision,
         beginCapturedMessageInjection,
         replyContextFieldsPromise,
       },
@@ -698,9 +716,20 @@ export async function handleChatSendWithStorage(
     dispatchHandoff?.finish();
     admittedCleanup.dispatched = true;
   } catch (err) {
+    finishDecision?.();
     setupFailure = err;
     dashboardAuthority?.release();
     releaseBeforeDispatch?.();
+    if (
+      commitFreshInput &&
+      inputAdmissionAttempted &&
+      !committedInput &&
+      activeRunAbort.controller.signal.aborted &&
+      admission.sourceRef.adapter.abortStopReason === "rpc"
+    ) {
+      finishAbortedChatSend();
+      return;
+    }
     await handleChatSendSetupError({
       cacheResult: !inputAdmissionAttempted,
       committedInput,

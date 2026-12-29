@@ -12,6 +12,10 @@ import {
   REPETITIVE_OUTPUT_ERROR_CODE,
 } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
+import {
+  hasUnansweredSteeredUserInput,
+  isSteeredInputForRun,
+} from "../../../sessions/reply-operation-steered-input.js";
 import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
 import { hasAcceptedSessionSpawn, hasOwedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
@@ -79,9 +83,9 @@ const REJECTED_TOOL_CALL_RETRY_INSTRUCTION =
 const OVERSIZED_TOOL_CALL_RETRY_INSTRUCTION =
   "The previous assistant turn's tool call was rejected before it ran because its arguments exceeded the 256,000-byte limit for one tool call, so nothing ran for that call. Any visible text from that turn has already been shown; do not repeat it. Continue from the current state: split the work into several smaller tool calls (for example, write a large file in parts), or produce the visible answer now. Do not repeat completed tool calls or restart from scratch.";
 const SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
-  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
+  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.";
 const REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
-  "Your turn ended without a final result. Continue from the current transcript and produce the required result now. NO_REPLY is not allowed. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.";
+  "Your turn ended without a final result. Continue from the current transcript and produce the required result now. NO_REPLY is not allowed. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.";
 const READ_ONLY_TOOL_CONTINUATION_INSTRUCTION =
   "Your turn ended before completing the task. Continue from the current transcript, using tools for any remaining work, then produce the final reply. Do not repeat completed tool calls or restart from scratch.";
 const LENGTH_LIMIT_FINALIZATION_INSTRUCTION =
@@ -97,6 +101,21 @@ type IncompleteTurnRecoveryParams = {
   timedOut: boolean;
   attempt: IncompleteTurnAttempt;
 };
+
+export function settledReplyStopReason(
+  attempt: Pick<IncompleteTurnAttempt, "keptAnswer" | "sourceReplyDeliveryState">,
+  operation: object | undefined,
+): "reply_delivered" | "reply_composed" | undefined {
+  if (
+    attempt.sourceReplyDeliveryState === "delivered" &&
+    !hasUnansweredSteeredUserInput(operation)
+  ) {
+    return "reply_delivered";
+  }
+  // A segment closes when the next user input arrives. Only the current input's
+  // answer can stop its recovery. Earlier answers travel with the handoff.
+  return attempt.keptAnswer ? "reply_composed" : undefined;
+}
 
 export async function resolveReplyAfterFailedModelStep(
   attempt: Parameters<typeof resolveAttemptReplyCustody>[0] &
@@ -366,16 +385,27 @@ export function hasRecordedCollectorResult(
 
 export function resolveSettledToolBatchEvidence(
   attempt: IncompleteTurnAttempt,
-  options?: { midTurn?: boolean },
+  options?: { midTurn?: boolean; run?: Pick<TerminalRunParams, "runId" | "replyOperation"> },
 ) {
   const snapshot = attempt.messagesSnapshot ?? [];
   let assistant = attempt.currentAttemptAssistant;
   let assistantIndex = assistant ? snapshot.indexOf(assistant) : -1;
-  const latestUserIndex = snapshot.findLastIndex(
-    (message, index) =>
-      message.role === "user" &&
-      !(options?.midTurn && assistantIndex >= 0 && index > assistantIndex),
-  );
+  const run =
+    resolveCurrentAttemptAssistant(attempt)?.stopReason === "error" ? options?.run : undefined;
+  let latestSteer = -1;
+  const latestUserIndex = snapshot.findLastIndex((message, index) => {
+    if (
+      message.role !== "user" ||
+      (options?.midTurn && assistantIndex >= 0 && index > assistantIndex)
+    ) {
+      return false;
+    }
+    if (run && isSteeredInputForRun(message, run)) {
+      latestSteer = Math.max(latestSteer, index);
+      return false;
+    }
+    return true;
+  });
   if (assistantIndex <= latestUserIndex || readSettledToolCalls(assistant).length === 0) {
     assistantIndex = snapshot.findLastIndex(
       (message, index) =>
@@ -400,7 +430,11 @@ export function resolveSettledToolBatchEvidence(
     requestedToolCalls.length > 0 &&
     requestedToolCalls.every(
       ({ id, name }) =>
-        id !== null && name !== null && settledToolResults.get(id)?.toolName === name,
+        id !== null &&
+        name !== null &&
+        settledToolResults.get(id)?.toolName === name &&
+        (assistantIndex > latestSteer ||
+          attempt.toolMetas.some((entry) => entry.toolCallId === id && entry.toolName === name)),
     );
   const allToolsProvenSettled =
     allToolCallsRecorded &&

@@ -4,15 +4,15 @@ import {
   root as openSafeFilesystemRoot,
 } from "openclaw/plugin-sdk/file-access-runtime";
 import { resolveCodexAppServerVerifiedLocalHomeDir } from "./auth-start-options.js";
+import type { CodexAppServerRuntimeOptions } from "./config-contracts.js";
 import { isJsonObject, type CodexDynamicToolCallParams } from "./protocol.js";
 import { canResumeCodexRollout } from "./rollout-file-version.js";
-import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 
 type WaitInputCall = Pick<CodexDynamicToolCallParams, "turnId" | "callId" | "tool" | "namespace">;
 
 const MAX_LIVE_INPUT_BYTES = 256 * 1024;
 
-export function sampledNativeWaitCalls(
+function sampledNativeWaitCalls(
   appended: string,
   call: WaitInputCall,
   waits: ReadonlySet<string>,
@@ -71,26 +71,24 @@ export function sampledNativeWaitCalls(
     .map(([id]) => id);
 }
 
-export async function openNativeWaitInputWindow(resources: StartedCodexAttemptResources) {
-  const { client, thread } = resources.state;
-  if (!thread.rolloutPath || thread.lifecycle?.action !== "resumed") {
-    return undefined;
-  }
-  const { appServer, agentDir } = resources.prompt.context.runtime.connection;
-  const home = resolveCodexAppServerVerifiedLocalHomeDir(
-    appServer,
-    agentDir,
-    client.getRuntimeIdentity()?.codexHome,
-  );
+export async function openNativeWaitInputWindow(params: {
+  appServer: Pick<CodexAppServerRuntimeOptions, "start" | "remoteWorkspaceRoot">;
+  agentDir: string | undefined;
+  actualHome: string | undefined;
+  threadId: string;
+  rolloutPath: string;
+}) {
+  const { appServer, agentDir, actualHome, threadId, rolloutPath } = params;
+  const home = resolveCodexAppServerVerifiedLocalHomeDir(appServer, agentDir, actualHome);
   if (
     !home ||
-    !path.isAbsolute(thread.rolloutPath) ||
-    !path.basename(thread.rolloutPath).endsWith(`-${thread.threadId}.jsonl`)
+    !path.isAbsolute(rolloutPath) ||
+    !path.basename(rolloutPath).endsWith(`-${threadId}.jsonl`)
   ) {
     return undefined;
   }
   const root = path.join(home, "sessions");
-  const relative = path.relative(root, thread.rolloutPath);
+  const relative = path.relative(root, rolloutPath);
   const safe = await openSafeFilesystemRoot(root, {
     hardlinks: "reject",
     symlinks: "reject",

@@ -658,7 +658,10 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                 const groupStore = {
                   includeArchiveUndoMarkers: Boolean(params.archiveUndo),
                   ...(storage ? { env: storage.env, retainedExecution: storage.execution } : {}),
-                  onLifecycleCommitted: () => afterLifecycleCommit.forEach((apply) => apply()),
+                  onLifecycleCommitted: () => {
+                    afterLifecycleCommit.forEach((apply) => apply());
+                    params.onLabelCommitted?.();
+                  },
                   afterCommitted: patchEffects.createSessionPatchCategoryRegistration(params),
                   assertCommitAllowed,
                   sessionKeys: selectedSessionKeys,

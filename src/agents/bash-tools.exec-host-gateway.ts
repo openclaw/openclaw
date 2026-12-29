@@ -54,6 +54,7 @@ import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
   buildExecAutoReviewDeniedToolResult,
+  buildNonInteractiveApprovalDeniedText,
   beginExecAutoReview,
   recordExecAutoReview,
 } from "./bash-tools.exec-approval-output.js";
@@ -352,7 +353,7 @@ export async function processGatewayAllowlist(
   const denyHeadlessApproval = (): ProcessGatewayAllowlistResult => {
     const text = params.approvalFollowupText
       ? `${params.approvalFollowupText}\nCommand: ${params.command}`
-      : `Exec denied (approval_required): ${params.command}`;
+      : buildNonInteractiveApprovalDeniedText(params.command);
     return {
       deniedResult: buildExecApprovalDeniedToolResult(text, params.workdir, "approval_required"),
     };
@@ -487,16 +488,18 @@ export async function processGatewayAllowlist(
   const autoReviewBlockedByShellStartup = inspectionSegments.some((segment) =>
     hasPosixShellStartupBeforeInlineCommand(segment.argv),
   );
+  const plan = allowlistEval.authorizationPlan;
+  const reviewPlan = plan?.ok ? plan : plan?.reviewPlan;
   const dispatchEligibility = resolveUnpinnedAutoApprovalEligibility({
-    authorizationPlan: allowlistEval.authorizationPlan,
+    authorizationPlan: reviewPlan,
     binding: mutableFileBinding,
   });
   const reviewedCommand =
-    dispatchEligibility.eligible && allowlistEval.authorizationPlan && mutableFileBinding
+    dispatchEligibility.eligible && reviewPlan && mutableFileBinding
       ? buildReviewedShellCommandFromPlan({
-          plan: allowlistEval.authorizationPlan,
+          plan: reviewPlan,
           binding: mutableFileBinding,
-          segmentSatisfiedBy: allowlistEval.segmentSatisfiedBy,
+          segmentSatisfiedBy: plan?.ok ? allowlistEval.segmentSatisfiedBy : undefined,
         })
       : undefined;
   const boundApprovedCommand = reviewedCommand?.ok ? reviewedCommand.command : undefined;
@@ -554,8 +557,8 @@ export async function processGatewayAllowlist(
       approvedCwdSnapshot || mutableFileBinding.operands.length > 0
         ? () => revalidateGatewayExecApprovalBinding(approvalContext)
         : undefined;
-    const authorizationCandidates = allowlistEval.authorizationPlan?.ok
-      ? allowlistEval.authorizationPlan.groups.flatMap((group) => group.candidates)
+    const authorizationCandidates = reviewPlan?.ok
+      ? reviewPlan.groups.flatMap((group) => group.candidates)
       : [];
     const autoReviewSingleSegment =
       authorizationCandidates.length === 1 && allowlistEval.segmentSatisfiedBy[0] !== "safeBuiltins"
@@ -593,7 +596,7 @@ export async function processGatewayAllowlist(
       bindApprovalExecution(approvedEnforcedCommand);
       const reviewInput = {
         command: params.command,
-        argv: autoReviewResolvedPath ? autoReviewSingleSegment?.argv : undefined,
+        argv: analysisOk && autoReviewResolvedPath ? autoReviewSingleSegment?.argv : undefined,
         resolvedPath: autoReviewResolvedPath,
         cwd: params.workdir,
         envKeys: Object.keys(params.requestedEnv ?? {}).toSorted(),
@@ -696,7 +699,7 @@ export async function processGatewayAllowlist(
     }
 
     bindApprovalExecution(boundApprovedCommand ?? enforcedCommand);
-    const registerGatewayApproval = async (approvalId: string, acceptsNote: boolean) =>
+    const registerGatewayApproval = async (approvalId: string) =>
       await registerExecApprovalRequestForHostOrThrow({
         approvalTransport: params.approvalTransport,
         approvalId,
@@ -714,7 +717,6 @@ export async function processGatewayAllowlist(
         sessionId: params.sessionId,
         runId: params.runId,
         toolCallId: params.toolCallId,
-        approvalDetails: acceptsNote ? params.approvalDetails : undefined,
         trigger: params.trigger,
         approvalReviewerDeviceIds: params.approvalReviewerDeviceId
           ? [params.approvalReviewerDeviceId]
@@ -731,7 +733,7 @@ export async function processGatewayAllowlist(
       createApprovalSlug,
       turnSourceChannel: params.turnSourceChannel,
       turnSourceAccountId: params.turnSourceAccountId,
-      register: (id, surface) => registerGatewayApproval(id, surface.kind !== "disabled"),
+      register: registerGatewayApproval,
       askFallback,
       resolveTimedOut: applyTimedOutAllowlistFallback,
       requiresExplicitApproval: requiresInlineEvalApproval,
@@ -811,7 +813,6 @@ export async function processGatewayAllowlist(
     );
     const resolveApprovalForExecution = async (onFailure: () => void | Promise<void>) => {
       const approvalOutcome = await resolveExecApprovalWaitOutcome({
-        approvalDetails: params.approvalDetails,
         approvalTransport: params.approvalTransport,
         approvalId,
         expiresAtMs,

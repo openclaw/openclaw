@@ -256,16 +256,16 @@ export function ChatClawHubCardBody(
       (async (): Promise<StatusRead> => {
         try {
           const result = await (async (): Promise<CardStatus> => {
+            if (!canRead) {
+              return {
+                ...card,
+                installed: false,
+                canInstall: false,
+                restricted: true,
+                disabled: false,
+              };
+            }
             if (card.kind === "plugin") {
-              if (!canRead) {
-                return {
-                  ...card,
-                  installed: false,
-                  canInstall: false,
-                  restricted: true,
-                  disabled: false,
-                };
-              }
               const detail = await loadPluginDiscoveryDetail(client, card.id, signal);
               const { plugin } = detail;
               signal.throwIfAborted();
@@ -328,9 +328,13 @@ export function ChatClawHubCardBody(
               author: detail.owner?.handle ?? undefined,
               pluginId: undefined,
               description: detail.skill.summary ?? undefined,
-              official: detail.skill.isOfficial === true,
+              official:
+                detail.skill.isOfficial ??
+                (card.official &&
+                  detail.registry === card.registry &&
+                  detail.installRef === card.skillRef),
               installed,
-              canInstall: detail.skill.isOfficial === true && !installed,
+              canInstall: !installed,
               restricted: false,
               disabled: false,
             };

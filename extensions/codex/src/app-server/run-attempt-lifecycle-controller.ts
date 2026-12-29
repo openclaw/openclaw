@@ -94,9 +94,16 @@ export function createCodexAttemptLifecycleController(
       })
     | undefined;
   const resumed = resources.state.thread.lifecycle?.action === "resumed";
-  const liveInput = resumed
-    ? openNativeWaitInputWindow(resources).catch(() => undefined)
-    : undefined;
+  const liveInput =
+    resumed && resources.state.thread.rolloutPath
+      ? openNativeWaitInputWindow({
+          appServer: connection.appServer,
+          agentDir: connection.agentDir,
+          actualHome: resources.state.client.getRuntimeIdentity()?.codexHome,
+          threadId: resources.state.thread.threadId,
+          rolloutPath: resources.state.thread.rolloutPath,
+        }).catch(() => undefined)
+      : undefined;
   let lastOutputTokens = 0;
   const settleResumedWait = (observed: boolean) => {
     if (!resumedWait) {
@@ -325,8 +332,8 @@ export function createCodexAttemptLifecycleController(
       }
       state.pendingTerminalDynamicToolRelease = undefined;
       independentTerminalRelease = undefined;
-      if (acceptedYield && resources.projectorRef.current) {
-        resources.projectorRef.current.locallyReleasedYieldCallId = acceptedYield.call.callId;
+      if (resources.projectorRef.current) {
+        resources.projectorRef.current.locallyReleasedCallId = (acceptedYield ?? value).call.callId;
       }
       if (modelResponse) {
         finishWaits(modelResponse, hasYield(modelResponse) ? "unobserved" : "unpaired");
@@ -539,10 +546,9 @@ export function createCodexAttemptLifecycleController(
     if (
       modelResponse &&
       modelResponse.threadId === threadId &&
-      (notification.method === "thread/compacted" ||
-        (notification.method === "rawResponseItem/completed" &&
-          isJsonObject(notificationParams.item) &&
-          notificationParams.item.type === "compaction") ||
+      ((notification.method === "rawResponseItem/completed" &&
+        isJsonObject(notificationParams.item) &&
+        notificationParams.item.type === "compaction") ||
         ((notification.method === "item/started" || notification.method === "item/completed") &&
           isJsonObject(notificationParams.item) &&
           notificationParams.item.type === "contextCompaction"))

@@ -1858,7 +1858,10 @@ describe("startGatewayPostAttachRuntime", () => {
       });
       expect(unhandledRejections).toStrictEqual([]);
       await expect(runtime.startupSettled).rejects.toBe(startupError);
+      const { stopRestoredExecServices } = await import("../agents/bash-process-control.js");
+      await expect(stopRestoredExecServices(() => true)).rejects.toThrow("were not restored");
     } finally {
+      (await import("../agents/bash-process-control.js")).resetRestoredServices();
       process.off("unhandledRejection", onUnhandledRejection);
     }
   });
