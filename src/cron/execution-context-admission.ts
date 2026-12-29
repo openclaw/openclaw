@@ -248,6 +248,7 @@ export async function admitScheduledOccurrence(
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
       let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
       let requesterAccess: ScheduledExecutionContext["requesterAccess"];
+      let verifiedJobOwner = false;
       try {
         const requesterAdmission = await admitRequester(run);
         if (
@@ -290,6 +291,10 @@ export async function admitScheduledOccurrence(
           job,
           run.operatorAuthority ? { ...facts, operatorGrant: run.operatorAuthority.grant } : facts,
         );
+        verifiedJobOwner =
+          requesterAdmission?.grant.owner === true &&
+          profileId !== undefined &&
+          profileId === job.ownerProfileId;
         if (
           result.status === "ready" &&
           (params.trigger === "cron" ||
@@ -332,6 +337,7 @@ export async function admitScheduledOccurrence(
             ...(requesterAccess ? { requesterAccess } : {}),
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
+            verifiedJobOwner,
           };
           const unbindContext = bindScheduledExecutionContext(admittedRun, context);
           unbind = () => {

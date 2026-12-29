@@ -3,6 +3,7 @@ import { prepareKeyedStoreOptions } from "../../plugin-state/plugin-state-store.
 import {
   noteActiveCronJobMessageSourceAuthorityMutation,
   noteActiveCronJobNonTimingEdit,
+  noteActiveCronJobOneShotMove,
   noteActiveCronJobScheduleMutation,
   noteActiveCronJobTriggerMutation,
   requestActiveCronJobCancellation,
@@ -19,6 +20,7 @@ import {
   resolveCronAuthenticatedChannelRequester,
 } from "../tools-allow-provenance.js";
 import type { CronJob, CronStoredJob } from "../types.js";
+import { movesOneShot } from "./jobs-mutation.js";
 import {
   findJobOrThrow,
   isJobEnabled,
@@ -262,6 +264,9 @@ export async function persistUpdatedJob(params: {
     afterCommit: () => {
       if (messageSourceAuthorityChanged) {
         noteActiveCronJobMessageSourceAuthorityMutation(nextJob.id);
+      }
+      if (movesOneShot(previousJob, nextJob)) {
+        noteActiveCronJobOneShotMove(nextJob.id);
       }
       if (scheduleChanged || ownerChanged || runningOnce) {
         const committedJob = findJobOrThrow(state, nextJob.id);

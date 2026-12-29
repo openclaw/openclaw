@@ -2,7 +2,9 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { prerelease as parseSemverPrerelease } from "semver";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { normalizeOpenClawVersionBase } from "../config/version.js";
 import {
@@ -182,6 +184,11 @@ function resolveTopLevelLegacyArchiveVerification(
   return integrity ? { kind: "archive-integrity", integrity } : null;
 }
 
+function formatClawHubPackageNotFoundMessage(name: string): string {
+  const help = formatCliCommand("openclaw plugins search --help");
+  return `Package not found on ClawHub: ${sanitizeTerminalText(name)}. Run \`${help}\` to see how to search for the right plugin reference.`;
+}
+
 function mapClawHubRequestError(
   error: unknown,
   context: { stage: "package" | "version"; name: string; version?: string },
@@ -189,7 +196,7 @@ function mapClawHubRequestError(
   if (error instanceof ClawHubRequestError && error.status === 404) {
     if (context.stage === "package") {
       return buildClawHubInstallFailure(
-        "Package not found on ClawHub.",
+        formatClawHubPackageNotFoundMessage(context.name),
         CLAWHUB_INSTALL_ERROR_CODE.PACKAGE_NOT_FOUND,
       );
     }
@@ -521,16 +528,19 @@ async function resolveCompatibleCodePluginUpdate(
     runtimeVersion: string;
     expectedIntegrity?: string | null;
     acceptCodePluginUpdate?: (version: string) => boolean;
+    channelSelectedTag?: "beta";
     logger?: PluginInstallLogger;
   },
 ): Promise<({ ok: true } & ClawHubInstallArtifactDecision) | undefined> {
   const { latest, runtimeVersion, acceptCodePluginUpdate } = params;
   const pkg = params.detail.package;
   const { pluginApiRange, minGatewayVersion } = latest.compatibility ?? {};
+  const requestedTag = params.requestedVersion?.toLowerCase();
+  const channelSelected = Boolean(requestedTag && requestedTag === params.channelSelectedTag);
   if (
     pkg?.family !== "code-plugin" ||
     !acceptCodePluginUpdate ||
-    (params.requestedVersion && params.requestedVersion.toLowerCase() !== "latest") ||
+    (requestedTag && requestedTag !== "latest" && !channelSelected) ||
     params.expectedIntegrity ||
     !normalizeOpenClawVersionBase(runtimeVersion) ||
     (pluginApiRange && !isValidPluginApiRange(pluginApiRange)) ||
@@ -557,7 +567,8 @@ async function resolveCompatibleCodePluginUpdate(
       .filter(
         (version) =>
           isExactSemverVersion(version) &&
-          !isPrereleaseSemverVersion(version) &&
+          (!isPrereleaseSemverVersion(version) ||
+            (channelSelected && parseSemverPrerelease(version)?.[0] === "beta")) &&
           comparePackageUpdateVersions(version, latest.version) < 0 &&
           acceptCodePluginUpdate(version),
       )
@@ -613,6 +624,7 @@ export async function installPluginFromClawHub(
       requireClawHubTrust?: boolean;
       retainInstalled?: { record: PluginInstallRecord; installPath: string };
       acceptCodePluginUpdate?: (version: string) => boolean;
+      channelSelectedTag?: "beta";
       clawhubInstallSource?: ClawHubInstallSource;
     },
 ): Promise<
@@ -676,7 +688,7 @@ export async function installPluginFromClawHub(
     const pkg = detail.package;
     if (!pkg) {
       return buildClawHubInstallFailure(
-        "Package not found on ClawHub.",
+        formatClawHubPackageNotFoundMessage(parsed.name),
         CLAWHUB_INSTALL_ERROR_CODE.PACKAGE_NOT_FOUND,
       );
     }
@@ -713,6 +725,7 @@ export async function installPluginFromClawHub(
         runtimeVersion,
         expectedIntegrity,
         acceptCodePluginUpdate: params.acceptCodePluginUpdate,
+        channelSelectedTag: params.channelSelectedTag,
         logger: params.logger,
       });
       if (!compatibleUpdate) {

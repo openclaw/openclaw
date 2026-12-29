@@ -1,5 +1,6 @@
 import type { SessionEntryCurrentCheck } from "../../config/sessions/session-entry-current.types.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
+import type { CronDeliveryChannelRead } from "../delivery-target-validation.js";
 import type { CronRuntimeAuthority } from "../runtime-authority.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import type { CronStreamExecApproval, CronStreamExecPolicy } from "../stream-exec-authority.js";
@@ -16,6 +17,7 @@ export type CronSaver = {
 };
 
 export type CronAddOptions = {
+  deliveryChannel?: CronDeliveryChannelRead;
   pluginCommand?: CronStoredJob["pluginCommand"];
   pluginCommandSourceDigest?: string;
   saver?: CronSaver;

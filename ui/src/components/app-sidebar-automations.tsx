@@ -1,7 +1,10 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, latest, onSettled, Show } from "solid-js";
 import type { CronCompactJob } from "../api/types.ts";
 import { pathForRoute } from "../app-route-paths.ts";
+import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { readGatewayOperatorAccess } from "../app/operator-access.ts";
 import { registerCronEnglish } from "../i18n/locales/en-cron.ts";
 import { hasMissedCronDelivery } from "../lib/cron-status.ts";
@@ -9,6 +12,11 @@ import { automationGroups } from "../lib/cron/automation-groups.ts";
 import { automationsFilter } from "../lib/cron/automations-filter.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
+import {
+  forgetLoadedCronJobs,
+  loadedCronJobs,
+  subscribeSignInRefused,
+} from "../lib/cron/loaded-jobs.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { createCompactMsFormatter, createMsFormatter } from "../lib/format.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
@@ -80,19 +88,26 @@ export function createCronInventory(agentId: () => string | null = () => null) {
       }
     }),
   );
+  onSettled(() => subscribeSignInRefused(() => setRevision((value) => value + 1)));
   const visible = createDocumentVisibility();
   type Inventory = { jobs: CronCompactJob[]; error: string | null };
-  const inventory = createMemo(async (previous?: Inventory): Promise<Inventory> => {
+  const inventory = createMemo(async (): Promise<Inventory> => {
     revision();
     gateway.revision();
     const scope = agentId();
     const snapshot = app.gateway.snapshot;
+    const key = `${gatewayPresentationScope(app.gateway).key}:${scope ?? ""}`;
+    const retained = () => loadedCronJobs(app.gateway).get(key) ?? [];
+    if (snapshot.phase !== "connected") {
+      return { jobs: retained(), error: null };
+    }
     if (!snapshot.client || !canCallGatewayMethod(snapshot, "cron.list", "operator.read")) {
       return { jobs: [], error: null };
     }
     if (!visible()) {
-      return previous ?? { jobs: [], error: null };
+      return { jobs: retained(), error: null };
     }
+    const loaded = loadedCronJobs(app.gateway);
     const rows: CronCompactJob[] = [];
     let offset = 0;
     try {
@@ -108,15 +123,23 @@ export function createCronInventory(agentId: () => string | null = () => null) {
         });
         rows.push(...page.jobs);
         if (!page.hasMore || !page.nextOffset || page.nextOffset <= offset) {
+          loaded.set(key, rows);
           return { jobs: rows, error: null };
         }
         offset = page.nextOffset;
       }
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {
-        return previous ?? { jobs: [], error: null };
+        return { jobs: retained(), error: null };
       }
-      return { jobs: [], error: formatUiError(error) };
+      if (
+        error instanceof GatewayProtocolRequestError &&
+        !error.retryable &&
+        asOptionalRecord(error.details)?.code !== "unavailable"
+      ) {
+        forgetLoadedCronJobs(app.gateway);
+      }
+      return { jobs: retained(), error: formatUiError(error) };
     }
   });
   return { app, inventory, retry: () => setRevision((value) => value + 1) };
@@ -124,6 +147,7 @@ export function createCronInventory(agentId: () => string | null = () => null) {
 
 export function SidebarAutomations(props: {
   host: Pick<AppSidebarRenderHost, "basePath" | "activeRouteId" | "onNavigate">;
+  offline?: JSX.Element;
 }): JSX.Element {
   const { app, inventory, retry } = createCronInventory();
   const gateway = projectGateway(app.gateway);
@@ -390,6 +414,14 @@ export function SidebarAutomations(props: {
         </span>
         <span class="nav-item__text">{t("cron.list.runHistory")}</span>
       </a>
+      <Show
+        when={
+          gateway.read().snapshot.phase !== "connected" &&
+          sidebarGroups.every((group) => groups()[group].length === 0)
+        }
+      >
+        {props.offline}
+      </Show>
       <For each={sidebarGroups}>
         {(group) => {
           const [open, setOpen] = createSignal(group !== "paused" && group !== "history");

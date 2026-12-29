@@ -13,11 +13,14 @@ The full conversation stays saved in the session. Compaction only changes what t
 
 ## Automatic summaries
 
-You can keep using the same chat for a long time. In long chats, OpenClaw can prepare a summary while you are away. When you come back, your agent uses it if the model can no longer reuse the conversation cheaply.
+You can keep using the same chat for a long time. OpenClaw prepares a summary in the background at two moments, so you do not wait for it:
+
+- **The chat gets close to its limit.** After a reply, OpenClaw writes the summary while you continue. Your agent keeps reading the full chat until it reaches the limit, then uses the summary plus the messages sent since.
+- **You are away from a long chat.** When you come back, your agent uses the summary if the model can no longer reuse the conversation cheaply.
 
 A summary can leave details out. If an exact date or number matters, check the original message.
 
-This applies when the last request had at least 150,000 tokens and the model supports [keep-warm](/reference/prompt-caching#idle-keep-warm). Local models do not. It can add model charges even if you never return.
+This needs a model that supports [keep-warm](/reference/prompt-caching#idle-keep-warm). Local models do not. The summary for an idle chat also needs a last request of at least 150,000 tokens. A summary can add model charges even if it is never used.
 
 To turn it off, search the Control UI settings for **Idle compaction**, or set:
 
@@ -31,8 +34,8 @@ See [Idle summary](/reference/prompt-caching#idle-summary) for the full rules.
 
 ## When compaction runs
 
-- **Before a request that would nearly fill the context window.** The limit is 85% of the window, or the window minus space for the reply if that is smaller. For a 1,000,000-token window, that is 850,000 tokens. This can happen between tool calls; the same turn then continues.
-- **When the history gets very large.** The built-in runtime compacts at about 12.8 MiB or 8,000 entries.
+- **Before a request that would nearly fill the context window.** The limit is 85% of the window, or the window minus space for the reply if that is smaller. For a 1,000,000-token window, that is 850,000 tokens. This can happen between tool calls; the same turn then continues. If a summary is ready, OpenClaw uses it. If one is still being written, the request waits for it.
+- **When the saved history gets very large.** The built-in runtime compacts at about 12.8 MiB or 8,000 entries, even if the context window still has room. It summarizes the current chat, or the saved history when the chat has a shorter history limit.
 - **When you send `/compact`.** You can add up to 800 characters of guidance, such as `/compact Focus on the API design decisions`.
 - **When the provider rejects a request as too large.** OpenClaw compacts and retries once. If that also fails, you get an error.
 - **When you return to a long, idle chat.** See [Automatic summaries](#automatic-summaries).
@@ -71,9 +74,9 @@ Ask the agent to look the detail up in this session. It needs the `sessions_sear
 
 ## When the checkpoint fails
 
-OpenClaw tries to repair or shorten the summary request first. If that fails, **no checkpoint is written** and the history stays as it was. The turn continues if it still fits in the context window. Otherwise you see the error.
+OpenClaw tries to repair or shorten the summary request first. When a request is too long, it drops images and earlier reasoning, then shortens old tool output, then old replies. Your own messages are cut last. It sends up to four shorter requests, using the size the provider reports when there is one. If the provider still refuses, for example because of a rate limit, OpenClaw tries the [fallback models](/concepts/model-failover) set for the chat. When compaction starts before a request, the model's other saved accounts come first, as for replies. `/compact` stays on the current account before trying the fallback models. If every option fails, **no checkpoint is written** and the history stays as it was. The turn continues, and OpenClaw tries again on a later message. If the chat no longer fits in the context window, that turn uses a shortened copy of the history and shows a [notice](#compaction-notices). You see an error instead when your account or credentials need attention, or when your latest message is too large on its own.
 
-If the chat says OpenClaw couldn't summarize its older messages, send `/compact`, then try again. For a provider error, such as an insufficient balance, fix it and try again in the same chat. Resetting the session does not fix a provider error.
+For a provider error, such as an insufficient balance, fix it and try again in the same chat. Resetting the session does not fix a provider error.
 
 A failed summary request still counts toward session usage and cost.
 
@@ -90,19 +93,19 @@ Your saved history is not deleted. If a detail matters, ask the agent to [look i
 
 ## Configuration
 
-These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction uses the session's own model and account.
+These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction uses the session's own model and account, and its fallback models only [when a checkpoint fails](#when-the-checkpoint-fails).
 
 | Key                                     | Default   | Meaning                                                                                                                                                                                                                                                                        |
 | --------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `enabled`                               | `true`    | Compact automatically. `false` keeps `/compact` and recovery from rejected requests.                                                                                                                                                                                           |
-| `idle`                                  | `true`    | Prepare a summary while a long chat is idle.                                                                                                                                                                                                                                   |
+| `idle`                                  | `true`    | Prepare summaries in the background, near the limit and while idle.                                                                                                                                                                                                            |
 | `keepRecentTokens`                      | `20000`   | How much recent conversation stays word for word.                                                                                                                                                                                                                              |
 | `timeoutSeconds`                        | `180`     | How long a compaction request may go without progress. The whole compaction stops after ten times this.                                                                                                                                                                        |
 | `postIndexSync`                         | `"async"` | Session memory reindex after compaction: `"off"`, `"async"`, or `"await"`.                                                                                                                                                                                                     |
 | `notifyUser`                            | `false`   | Send a notice when compaction starts and finishes, when a checkpoint is degraded, when older messages are omitted from a reply, and when a memory flush fails.                                                                                                                 |
 | `maxActiveTranscriptBytes`              | unset     | Limits the history sent when a runtime such as [Codex](/plugins/codex-harness/compaction#compaction-and-transcript-mirror) starts a fresh thread, or after a [model switch or fallback](/concepts/model-failover). Bytes or a string like `"20mb"`; `0` or unset turns it off. |
 | `memoryFlush.enabled`                   | `true`    | Run the memory flush before compaction.                                                                                                                                                                                                                                        |
-| `memoryFlush.softThresholdTokens`       | `4000`    | Run the flush when the context is this many tokens from the compaction limit.                                                                                                                                                                                                  |
+| `memoryFlush.softThresholdTokens`       | `4000`    | Run the flush when the context is this many tokens from the compaction limit. It runs earlier, once a [background summary](/reference/prompt-caching#summary-before-the-limit) is ready.                                                                                       |
 | `memoryFlush.forceFlushTranscriptBytes` | `"2mb"`   | Also run the flush when the history reaches this size. `0` turns this off.                                                                                                                                                                                                     |
 
 ### Compaction notices

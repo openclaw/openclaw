@@ -715,6 +715,27 @@ describe("ci workflow guards", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "downloads only the selected aggregate from a provided QA run",
+    () => {
+      const download = step(
+        readMaturityScorecardWorkflow().jobs.publish,
+        "Download provided QA evidence artifact",
+      );
+      expect(download.env?.TARGET_SHA).toBe(
+        "${{ needs.validate_selected_ref.outputs.selected_revision }}",
+      );
+      const targetSha = "a".repeat(40);
+      const result = runBash(
+        'gh() { printf "%s\\n" "$@"; }\n' + expectDefined(download.run, "QA evidence download"),
+        { GITHUB_REPOSITORY: "fixture/project", QA_EVIDENCE_RUN_ID: "42", TARGET_SHA: targetSha },
+        tempDirs.make("openclaw-maturity-download-"),
+      );
+      expectSuccess(result);
+      expect(result.stdout).toContain(`\n--name\nqa-profile-evidence-all-${targetSha}\n`);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "accepts valid maturity score sources before rendering",
     () => {
       const { run } = step(

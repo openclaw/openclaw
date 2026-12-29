@@ -64,6 +64,7 @@ import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import { prepareCronRunAdmission } from "./run-admission.js";
 import {
+  cronCreatorChannelRefusal,
   resolveCronScheduledToolPolicy,
   type CronScheduledToolCallerOrigin,
 } from "./scheduled-tool-policy.js";
@@ -91,6 +92,7 @@ import {
   reuseCronTriggerRuntime,
 } from "./trigger-script-runtime-lifetime.js";
 import type {
+  CronScriptFailure,
   CronToolsAllowExecTarget,
   CronTriggerEvaluationResult,
   CronTriggerFailureCode,
@@ -475,7 +477,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         result: Extract<CodeModeHeadlessResult, { status: "completed" }>;
         sessionKey: string;
       }
-    | { kind: "error"; code: CronTriggerFailureCode; error: string }
+    | CronScriptFailure
   > {
     const evaluationScope = createHeadlessDeadlineScope(
       params.abortSignal,
@@ -634,6 +636,10 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     } catch (error) {
       if (isOperatorAuthorityUnavailable(error)) {
         throw error;
+      }
+      const refusal = cronCreatorChannelRefusal(error);
+      if (refusal) {
+        return { kind: "error", code: "internal_error", ...refusal };
       }
       return scriptFailure(
         formatErrorMessageWithCode(error),

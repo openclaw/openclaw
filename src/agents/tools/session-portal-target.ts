@@ -1,10 +1,14 @@
-import { readScheduledRequesterCeiling } from "../../cron/execution-context-registry.js";
+import {
+  readScheduledRequesterCeiling,
+  readScheduledToolTargets,
+} from "../../cron/execution-context-registry.js";
 import { getSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { captureSessionPortalTarget } from "../../gateway/worker-environments/session-portal-target.js";
 import {
   assertGatewayOwnerToolAuthority,
   resolveGatewayOwnerOnlyToolDenylist,
   resolveOperatorScopedToolDenylist,
+  resolveScheduledChildOwnerToolDenylist,
 } from "../../security/dangerous-tools.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import {
@@ -34,6 +38,7 @@ export function prepareSessionPortalToolAccess(input: {
   isTurnTainted?: () => boolean;
   sandboxed: boolean;
   runId?: string;
+  operationalRunInstance?: OperationalRunInstanceRef;
   cronSelfRemoveOnlyJobId?: string;
 }) {
   const cronCreatorAuthorityResolver = bindActiveCronCreatorAuthorityResolver(input.runId);
@@ -48,26 +53,34 @@ export function prepareSessionPortalToolAccess(input: {
       ? prepareSessionPortalToolTarget(input)
       : undefined;
   const operatorAuthority = input.pluginExecutionAuthority;
+  const scheduledOwner = readScheduledToolTargets(input)?.verifiedJobOwner === true;
   const hasIndependentAuthority = (name: string) =>
     (operatorAuthority?.participationCeiling &&
       participationAllowsTool(operatorAuthority.participationCeiling, name)) ||
     name === "sessions" ||
     (name === "portal" && sessionPortalTarget !== undefined) ||
     (name === AUTOMATIONS_TOOL_NAME && hasAutomationGrant);
-  const ownerOnlyCoreToolDenylist = [
-    ...resolveGatewayOwnerOnlyToolDenylist(
+  const withoutIndependentAuthority = (ownerOnly: string[]) =>
+    [
+      ...ownerOnly,
+      ...resolveOperatorScopedToolDenylist(
+        input.senderIsOwner,
+        operatorAuthority ?? readScheduledRequesterCeiling(input),
+      ),
+    ].filter((name) => !hasIndependentAuthority(name));
+  const ownerOnlyCoreToolDenylist = withoutIndependentAuthority(
+    resolveGatewayOwnerOnlyToolDenylist(
       input.senderIsOwner,
       operatorAuthority,
       input.isTurnTainted?.(),
     ),
-    ...resolveOperatorScopedToolDenylist(
-      input.senderIsOwner,
-      operatorAuthority ?? readScheduledRequesterCeiling(input),
-    ),
-  ].filter((name) => !hasIndependentAuthority(name));
+  );
   return {
     sessionPortalTarget,
     ownerOnlyCoreToolDenylist,
+    childOwnerOnlyToolDenylist: scheduledOwner
+      ? withoutIndependentAuthority(resolveScheduledChildOwnerToolDenylist(input.isTurnTainted?.()))
+      : ownerOnlyCoreToolDenylist,
     ownerToolCurrentAssertion: operatorAuthority
       ? (toolName: string) =>
           hasIndependentAuthority(toolName)

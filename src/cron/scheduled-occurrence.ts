@@ -23,6 +23,7 @@ export type ScheduledExecutionContext = ScheduledExecutionFacts &
     requesterAccess?: ScheduledRequesterAccess;
     assertCurrent: () => void;
     assertOwnerCurrent?: () => void;
+    verifiedJobOwner?: boolean;
   }>;
 
 type ScheduledOccurrenceRun = {

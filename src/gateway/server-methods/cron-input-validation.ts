@@ -39,7 +39,10 @@ import {
   resolveCronDeliverySessionKey,
   resolveCronSessionTargetSessionKey,
 } from "../../cron/session-target.js";
-import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
+import {
+  cronJobNeedsCreatorReauthorization,
+  cronJobUsesToolRuntime,
+} from "../../cron/tools-allow.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { normalizeAgentId } from "../../routing/session-key.js";

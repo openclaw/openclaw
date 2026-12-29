@@ -226,6 +226,7 @@ export function createLazyGatewayCronState(
       return loaded?.cron.getLoadedJobs();
     },
     readJob: bindCron((state) => state.cron.readJob.bind(state.cron)),
+    readCreatorChannels: bindCron((state) => state.cron.readCreatorChannels.bind(state.cron)),
     recordReview: bindCron((state) => state.cron.recordReview.bind(state.cron)),
     async resolveLastDeliveryChannel(job, patch) {
       return await loaded?.cron.resolveLastDeliveryChannel?.(job, patch);

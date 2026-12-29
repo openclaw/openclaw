@@ -1,3 +1,4 @@
+import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import { filterHeartbeatTranscriptArtifacts } from "../../../auto-reply/heartbeat-filter.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.js";
@@ -19,7 +20,9 @@ import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/h
 import { resolveMaxActiveTranscriptBytes } from "../../../context-engine/transcript-byte-limit.js";
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
+import { projectRecordedModelPrompt } from "../../../sessions/user-turn-transcript.message.js";
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
+import { resolveEffectiveCompactionReserveTokens } from "../../agent-compaction-constants.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import {
@@ -42,7 +45,15 @@ import {
   promptCacheKeepWarmState,
 } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
-import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
+import {
+  readCompactionOutputLimit,
+  requiredReplyTokens,
+} from "../../sessions/compaction/request-budget.js";
+import {
+  SAFETY_MARGIN,
+  createFreshLlmBoundaryTokenEstimator,
+  estimateVariableRequestTokens,
+} from "../../sessions/context-token-pressure.js";
 import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
 import { resolveReplayCacheLifetimeMs } from "../cache-ttl.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
@@ -58,8 +69,100 @@ import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-typ
 import { buildAfterTurnRuntimeContext } from "./attempt-prompt-helpers.js";
 import { loadAttemptSessionEntryAfterQuotaMaintenance } from "./attempt-transcript-helpers.js";
 import { projectCopiedForkMessages } from "./fork-working-context.js";
-import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import type { CompactedTurnRetry, EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { requestImagePressure } from "./request-image-pressure.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
+
+async function shrinkCompactedTurn(
+  turn: AgentMessage[],
+  origins: Map<unknown, AgentMessage>,
+  input: EmbeddedAttemptExecutionPhaseInput,
+  retry: CompactedTurnRetry,
+) {
+  const { attempt } = input;
+  const { contextTokenBudget, toolMetas } = retry;
+  const { agentSession, state, transport } = input.prepared.sessionRuntime;
+  const reserveTokens = resolveEffectiveCompactionReserveTokens({
+    contextTokenBudget,
+    reserveTokens: agentSession.settingsManager.getCompactionReserveTokens(),
+  });
+  const estimateMessage = requestImagePressure(attempt.model).message;
+  const estimate = createFreshLlmBoundaryTokenEstimator({
+    systemPrompt: state.systemPromptText,
+    tools: agentSession.activeSession.agent.state.tools,
+    retainCompletionUsage: true,
+    safetyMargin: 1,
+    estimateMessage,
+  });
+  let tokens = estimate({
+    messages: turn.map((message) => projectRecordedModelPrompt(message)),
+    prompt: "",
+  });
+  const budget = contextTokenBudget - reserveTokens;
+  const historyBudget = (limit: number) => ({
+    contextTokens: contextTokenBudget,
+    reserveTokens,
+    tokenBudget: Math.max(1, limit - tokens),
+  });
+  if (tokens <= budget) {
+    return historyBudget(budget);
+  }
+  const maxTokens = resolveMaxTokensParam(transport.effectiveExtraParams);
+  const limit = readCompactionOutputLimit(
+    await transport.resolveOutputTokens?.(attempt.model, {
+      maxTokens,
+      hasTools: Boolean(agentSession.activeSession.agent.state.tools?.length),
+    }),
+  );
+  const window = Math.min(contextTokenBudget, limit.contextWindow ?? contextTokenBudget);
+  const reply =
+    requiredReplyTokens(window, limit) ?? maxTokens ?? attempt.model.maxTokens ?? reserveTokens;
+  const capacity = window - limit.additionalInputTokens - Math.min(reserveTokens, reply);
+  if (tokens <= capacity) {
+    return historyBudget(budget);
+  }
+  const target = Math.floor(capacity / SAFETY_MARGIN);
+  const safe = new Map<string, string | undefined>();
+  for (const tool of toolMetas) {
+    const id = tool.toolCallId;
+    if (id) {
+      const eligible =
+        tool.replaySafe === true && !tool.isError && !tool.asyncStarted && !tool.codeModeSuspended;
+      safe.set(id, eligible && !safe.has(id) ? tool.toolName : undefined);
+    }
+  }
+  const results = new Map<string, number | undefined>();
+  for (const [index, message] of turn.entries()) {
+    if (message.role !== "toolResult" || message.isError) {
+      continue;
+    }
+    const original = origins.get(Reflect.get(message, TOOL_RESULT_PROJECTION_KEY));
+    if (original?.role === "toolResult" && safe.get(original.toolCallId) === original.toolName) {
+      const id = original.toolCallId;
+      results.set(id, results.has(id) ? undefined : index);
+    }
+  }
+  const latest = turn.findLastIndex((message) => message.role === "toolResult");
+  for (const index of results.values()) {
+    if (index === undefined || index === latest || turn[index]?.role !== "toolResult") {
+      continue;
+    }
+    const message = turn[index];
+    const omitted: AgentMessage = {
+      ...message,
+      content: [{ type: "text", text: "[Tool result body omitted. You can re-run this read.]" }],
+    };
+    const saved = estimateMessage(message) - estimateMessage(omitted);
+    if (saved > 0) {
+      turn[index] = omitted;
+      tokens -= saved;
+      if (tokens <= target) {
+        break;
+      }
+    }
+  }
+  return historyBudget(Math.min(budget, target));
+}
 
 function boundSettledFinalizationMessages(attempt: EmbeddedRunAttemptInternalParams) {
   const timestamp = new Date(0).toISOString();
@@ -131,10 +234,15 @@ export async function prepareEmbeddedAttemptHistory(
   const sandboxed = input.setup.sandbox?.enabled === true;
   const isSettledTurnFinalization = attempt.operation === "settled-tool-finalization";
   const admission = attempt.userTurnTranscriptRecorder?.getAdmissionReceipt();
+  const projectsTools =
+    activeContextEngine?.info.ownsCompaction &&
+    activeContextEngine.info.activeTurnProjection === "tool-results";
+  let retryBudget: Awaited<ReturnType<typeof shrinkCompactedTurn>> | undefined;
   let activeTurn: typeof activeSession.messages | undefined;
   let explicitChatFork = false;
   // The request carries a switch view, not the branch a compaction cut replaces.
   let projectedHistory = false;
+  let windowedHistory = false;
   // The switch view this request opens its route's run with, which its replies record.
   let handoffRecord: ContextHandoffRecord | undefined;
   let systemPromptText = input.prepared.sessionRuntime.state.systemPromptText;
@@ -373,9 +481,19 @@ export async function prepareEmbeddedAttemptHistory(
       );
       if (start < heartbeatFiltered.length) {
         activeTurn = heartbeatFiltered.slice(start);
+        const retry = attempt.preserveActiveTurn;
+        if (
+          typeof retry === "object" &&
+          activeContextEngine?.info.ownsCompaction &&
+          !projectsTools
+        ) {
+          retryBudget = await shrinkCompactedTurn(activeTurn, replayOrigins, input, retry);
+          assertActive();
+        }
       }
+      const beforeLimit = activeTurn ? heartbeatFiltered.slice(0, start) : heartbeatFiltered;
       limited = limitHistoryTurns(
-        activeTurn ? heartbeatFiltered.slice(0, start) : heartbeatFiltered,
+        beforeLimit,
         getHistoryLimitFromSessionKey(
           attempt.sandboxSessionKey ?? attempt.sessionKey,
           attempt.config,
@@ -391,6 +509,7 @@ export async function prepareEmbeddedAttemptHistory(
             shouldMergeConsecutiveTurns(attempt.model.api),
         },
       );
+      windowedHistory = limited.length < beforeLimit.length;
     }
     if (viewSessionKey && switchViewEligible) {
       const sessionKey = viewSessionKey;
@@ -542,17 +661,17 @@ export async function prepareEmbeddedAttemptHistory(
     citationsMode: attempt.config?.memory?.citations,
     sandboxed,
     memoryProjectKey: attempt.preparedModelRuntime?.projectKey ?? undefined,
+    tokenBudget: retryBudget?.tokenBudget,
     promptBudget: {
       contextTokens:
-        attempt.contextTokenBudget ?? attempt.model.contextWindow ?? attempt.model.maxTokens,
-      reserveTokens: settingsManager.getCompactionReserveTokens(),
+        retryBudget?.contextTokens ??
+        attempt.contextTokenBudget ??
+        attempt.model.contextWindow ??
+        attempt.model.maxTokens,
+      reserveTokens: retryBudget?.reserveTokens ?? settingsManager.getCompactionReserveTokens(),
       systemPrompt: systemPromptText,
       inputTokens:
-        activeTurn &&
-        !(
-          activeContextEngine?.info.ownsCompaction &&
-          activeContextEngine.info.activeTurnProjection === "tool-results"
-        )
+        activeTurn && !projectsTools && !retryBudget
           ? estimateVariableRequestTokens(activeTurn, "")
           : undefined,
       prompt: activeTurn && attempt.replayCurrentTranscript ? "" : prompt,
@@ -595,6 +714,7 @@ export async function prepareEmbeddedAttemptHistory(
     ...prepared,
     ...(explicitChatFork ? { explicitChatFork: true as const } : {}),
     ...(projectedHistory ? { projectedHistory: true as const } : {}),
+    ...(windowedHistory ? { windowedHistory: true as const } : {}),
     ...(handoffRecord ? { handoffRecord } : {}),
   };
 }

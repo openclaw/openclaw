@@ -1,11 +1,14 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { isOpenClawAutomationResultMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import type { ChatItem, MessageGroup, NormalizedMessage } from "../../lib/chat/chat-types.ts";
+import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
 import {
   normalizeMessage,
   normalizeRoleForGrouping,
   resolveMessageRole,
 } from "../../lib/chat/message-normalizer.ts";
+import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
+import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 
 export function safeNormalizeMessage(message: unknown): NormalizedMessage | null {
   if (!asRecord(message)) {
@@ -112,6 +115,25 @@ export function readProjectedContinuation(
 ): ProjectedContinuationSource | undefined {
   const source = asRecord(asRecord(asRecord(message)?.["__openclaw"])?.continuation)?.source;
   return source === "exec" || source === "restart" || source === "subagent" ? source : undefined;
+}
+
+export function isDirectAnswer(
+  group: Pick<
+    MessageGroup,
+    "replyToMessage" | "replyTurnSource" | "replyPreviousMessageId" | "runId" | "messages"
+  >,
+) {
+  const source = group.replyToMessage;
+  if (
+    !source ||
+    (group.replyTurnSource && source.key !== group.replyTurnSource.key) ||
+    (persistedMessageEntryId(source.message) ?? source.key) !== group.replyPreviousMessageId ||
+    readProjectedContinuation(group.messages[0]?.message)
+  ) {
+    return false;
+  }
+  const promptRun = persistedSteerTargetRunId(source.message) ?? userTurnRunId(source.message);
+  return !promptRun || !group.runId || promptRun === group.runId;
 }
 
 export function messageStartsProjectedTurnBoundary(message: unknown): boolean {

@@ -19,6 +19,7 @@ import { prepareCronCreatorSession } from "./cron-creator-session.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
 import { captureCronCreatorSession } from "./cron-input-validation.js";
 import {
+  readCommittedCronCreatorChannels,
   resolveCronJobId,
   respondCronJobNotFound,
   respondInvalidCronParams,
@@ -192,7 +193,7 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
     respond(
       true,
       {
-        ...cronJobReadView(bound),
+        ...cronJobReadView(bound, await readCommittedCronCreatorChannels(context, bound)),
         bound: { operatorSource: false },
       },
       undefined,

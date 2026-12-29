@@ -1,4 +1,5 @@
 import type { FailoverReason } from "../agents/failover/signal.js";
+import { CRON_CREATOR_CHANNEL_RECOVERY } from "./scheduled-tool-policy.js";
 import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./types.js";
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
@@ -91,6 +92,9 @@ const SCRIPT_FAILURE_COPY = {
   tool_budget_exceeded: "exceeded its tool budget",
 } satisfies Record<Exclude<CronTriggerFailureCode, "plugin_reload_failed">, string>;
 
+export const ONE_TIME_RENEWAL_STEP =
+  "After saving, enable this one-time automation again for one fresh attempt. To run it later, choose a future time before enabling it.";
+
 export function cronFailureDetailLines(
   errorReason: FailoverReason | undefined,
   failureNotificationDetail?: CronFailureNotificationDetail,
@@ -99,6 +103,7 @@ export function cronFailureDetailLines(
     modelTarget?: "automation" | "conversation";
     nextRunShown?: boolean;
     legacySetupTimeout?: boolean;
+    endedOneTime?: boolean;
   } = {},
 ): readonly string[] {
   const schedulerDeadline = failureNotificationDetail?.kind === "scheduler-execution-deadline";
@@ -155,6 +160,13 @@ export function cronFailureDetailLines(
     return [
       "Cause: invalid automation target. Update agentId or sessionTarget before re-enabling.",
     ];
+  }
+  if (failureNotificationDetail.kind === "missing-creator-channel") {
+    const lines = ["The creator's channel is missing.", CRON_CREATOR_CHANNEL_RECOVERY];
+    if (options.endedOneTime) {
+      lines.push(ONE_TIME_RENEWAL_STEP);
+    }
+    return lines;
   }
   if (failureNotificationDetail.kind === "command-exit") {
     return [`Cause: command exited with code ${failureNotificationDetail.exitCode}`];

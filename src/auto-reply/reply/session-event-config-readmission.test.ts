@@ -32,6 +32,8 @@ import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import type { CronStoredJob } from "../../cron/types.js";
+import { createGatewayRequestContext } from "../../gateway/server-request-context.js";
+import { makeContextParams } from "../../gateway/server-request-context.test-support.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../../infra/system-events.js";
 import { bindPluginGatewayAccessPolicy } from "../../plugins/gateway-access-policy-registration.js";
 import { createOwnedTestInstance } from "../../plugins/plugin-instance.test-support.js";
@@ -41,6 +43,7 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
+import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -605,6 +608,9 @@ it.for([
         const target = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey, {
           operatorAuthority,
         });
+        const gateway = createGatewayRequestContext(makeContextParams());
+        gateway.resolveGatewayContext = () => gateway;
+        bindGatewayContextResolver(target, gateway.resolveGatewayContext);
         const first = failure
           ? undefined
           : enqueueSessionEventForHost("First admitted work", {

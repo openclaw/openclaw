@@ -19,6 +19,7 @@ export function prepareSessionRepositoryWorkspace(
     runSetupScript: boolean;
     branchPrefix?: string;
     assertCurrent: SessionSourceAssertion;
+    markEffects?: () => void;
   },
 ): PrepareGatewaySessionLifecycle {
   const { assertCurrent } = options;
@@ -44,6 +45,7 @@ export function prepareSessionRepositoryWorkspace(
       return invalidSessionRequest("session repository source cannot be changed");
     }
     assertSourceCurrent();
+    options.markEffects?.();
     const workspace = await store.create({
       agentId: target.agentId,
       sessionKey: target.key,
