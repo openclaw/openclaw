@@ -917,10 +917,11 @@ it("keeps a session created from an incognito chat incognito", async ({ signal }
   const marker = "PROVENANCE_SOURCE_incognito_creator";
   let created: Record<string, unknown> | undefined;
   registerProofModelScript(marker, ({ tools, result }) => {
+    if (!tools.length) {
+      return { text: "Session" };
+    }
     created = result;
-    return result || !tools.length
-      ? { text: "Done" }
-      : { tool: { name: "sessions_create", args: {} } };
+    return result ? { text: "Done" } : { tool: { name: "sessions_create", args: {} } };
   });
   const creator = await gateway.client.request<{ key: string }>("sessions.create", {
     agentId: "main",
