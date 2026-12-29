@@ -386,6 +386,9 @@ it.each(
       [
         { lookup: "none", outcome: "unfinished" },
         { lookup: "none", outcome: "tools-removed" },
+        { lookup: "async", outcome: "snapshot" },
+        { lookup: "async", outcome: "multipart" },
+        { lookup: "sync", outcome: "multipart" },
         ...(["sync", "async"] as const).flatMap((lookup) =>
           (["fresh", "unfinished", "followup", "lead-only", "terminal", "silent"] as const).map(
             (outcome) => ({
@@ -401,7 +404,7 @@ it.each(
   "settles $outcome recovery text after the last call ($blockReplyBreak, lookup=$lookup)",
   async ({ blockReplyBreak, lookup, outcome }) => {
     const fresh = outcome === "fresh";
-    const terminal = outcome === "terminal" || outcome === "silent";
+    const terminal = outcome === "terminal" || outcome === "silent" || outcome === "multipart";
     const sent: string[] = [];
     const { emit, subscription } = createSubscribedSessionHarness({
       runId: "open-recovery-" + blockReplyBreak,
@@ -455,6 +458,34 @@ it.each(
             return responsesStream("resp_denied", [syncLookup(19)]);
           }
           if (requests.length === 3) {
+            if (outcome === "snapshot") {
+              const call = {
+                type: "toolCall" as const,
+                name: "lookup",
+                id: "snapshot",
+                arguments: {},
+                async: true as const,
+              };
+              const partial = makeAssistantMessage([
+                {
+                  type: "text",
+                  text: "Still checking.",
+                  textSignature: JSON.stringify({ v: 1, id: "lead", phase: "final_answer" }),
+                },
+                call,
+              ]);
+              return completedResponse(partial, [
+                { type: "start", partial: makeAssistantMessage([]) },
+                { type: "toolcall_end", contentIndex: 1, toolCall: call, partial },
+              ]);
+            }
+            if (outcome === "multipart") {
+              return responsesStream("resp_lookup", [
+                { ...lookupCall, async: lookup === "async" },
+                finalAnswer("msg_first", "First part."),
+                finalAnswer("msg_last", answer),
+              ]);
+            }
             if (outcome === "tools-removed") {
               expect(context.tools ?? []).toHaveLength(0);
               return responsesStream("resp_progress", {
@@ -504,6 +535,15 @@ it.each(
       await subscription.waitForPendingEvents();
     });
     await agent.prompt("Check the counter.");
+    if (outcome === "multipart") {
+      expect(sent.join("\n")).toBe("First part.\n" + answer);
+      expect(agent.state.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ text: "First part." }, { text: answer }],
+      });
+      return;
+    }
     expect(sent).toEqual(outcome === "silent" ? [] : [answer]);
     expect(requests).toHaveLength(fresh ? 2 : terminal ? 3 : 4);
     expect(reads).toHaveLength(fresh ? 0 : 19);
@@ -525,7 +565,7 @@ it.each(
         }),
       );
     }
-    if (outcome === "lead-only") {
+    if (outcome === "lead-only" || outcome === "snapshot") {
       expect(agent.state.messages.at(-1)).toMatchObject({
         role: "assistant",
         content: [expect.objectContaining({ text: answer })],

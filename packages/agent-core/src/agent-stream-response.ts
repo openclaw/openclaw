@@ -504,7 +504,12 @@ export async function streamAgentResponse(
               block?.type === "text" &&
               event.content === block.text
             ) {
-              if (!delivery && !signal?.aborted && hasFinalAnswerAfterToolCalls(message)) {
+              if (
+                !delivery &&
+                !signal?.aborted &&
+                message.content.length === 1 &&
+                hasFinalAnswerAfterToolCalls(message)
+              ) {
                 delete update.holdForToolSettlement;
                 (releasedText ??= new Map()).set(index, block);
               }
@@ -725,6 +730,7 @@ export async function streamAgentResponse(
                   streamedTurnId ??= prefix.turnId;
                   const progressOnly =
                     lastHeldIndex >= committedContentCount ||
+                    hasHeldLead(prefix.content) ||
                     shouldHoldForSettlement(message.content, unfinishedCalls);
                   await commitFragment(prefix, progressOnly ? "prefix" : undefined);
                   committedContentCount = event.contentIndex + 1;
