@@ -172,7 +172,6 @@ export function finalizeUpdatedJob(params: {
     if (
       job.state.pacedNextRunAtMs !== undefined &&
       job.state.pacedNextRunAtMs > now &&
-      job.state.lastErrorReason === "rate_limit" &&
       isJobEnabled(nextJob) &&
       sameLearningTarget(job, nextJob)
     ) {

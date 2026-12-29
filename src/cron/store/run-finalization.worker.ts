@@ -298,8 +298,12 @@ export function finalizeCronRunsInWorker(
                     retryAtMs: windowOpening ?? backoffDeadline,
                   };
                   if (completed.request?.preserveCadence && keepsLearning(currentJob)) {
-                    currentJob.state.pacedNextRunAtMs = currentJob.state.nextRunAtMs =
-                      currentJob.state.admissionDeferred.retryAtMs;
+                    const retryAtMs = Math.max(
+                      currentJob.state.pacedNextRunAtMs ?? 0,
+                      currentJob.state.admissionDeferred.retryAtMs,
+                    );
+                    currentJob.state.admissionDeferred.retryAtMs = retryAtMs;
+                    currentJob.state.pacedNextRunAtMs = currentJob.state.nextRunAtMs = retryAtMs;
                   }
                   if (attempts === 5) {
                     state.deps.log.warn(

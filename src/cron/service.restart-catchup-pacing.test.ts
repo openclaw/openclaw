@@ -233,36 +233,46 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       cron.stop();
     }
   });
-  it.each(["skip", "edit"])("respects a pending provider deadline across %s", async (action) => {
-    const { storePath } = await makeStorePath();
-    const deadline = FIRST_RUN_AT + (21 * 60 + 5) * MINUTE;
-    const run = vi
-      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
-      .mockImplementation(async () => ({ ...throttle(), rateLimitResetAt: deadline }));
-    const cron = restartService(storePath, { runIsolatedAgentJob: run });
-    try {
-      await cron.start();
-      const job = await cron.add({
-        ...learning,
-        activeHours: { start: "09:00", end: "17:00", timezone: "UTC" },
+  it.each(["skip", "edit", "skip then edit", "busy"])(
+    "respects a pending provider deadline across %s",
+    async (action) => {
+      const { storePath } = await makeStorePath();
+      const deadline = FIRST_RUN_AT + (21 * 60 + 5) * MINUTE;
+      const run = vi
+        .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+        .mockImplementation(async () => ({ ...throttle(), rateLimitResetAt: deadline }));
+      let idle = true;
+      const cron = restartService(storePath, {
+        runIsolatedAgentJob: run,
+        isExecutionIdle: () => idle,
       });
-      vi.setSystemTime(FIRST_RUN_AT);
-      await cron.run(job.id, "due");
-      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(deadline);
-      vi.setSystemTime(FIRST_RUN_AT + 301 * MINUTE);
-      if (action === "skip") {
-        await cron.run(job.id, "if-enabled");
-      } else {
-        await cron.update(job.id, {
-          schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC", staggerMs: 0 },
+      try {
+        await cron.start();
+        const job = await cron.add({
+          ...learning,
+          idleOnly: action === "busy",
+          activeHours: { start: "09:00", end: "17:00", timezone: "UTC" },
         });
+        vi.setSystemTime(FIRST_RUN_AT);
+        await cron.run(job.id, "due");
+        expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(deadline);
+        idle = false;
+        vi.setSystemTime(FIRST_RUN_AT + (action === "busy" ? 1 : 301) * MINUTE);
+        if (action !== "edit") {
+          await cron.run(job.id, "if-enabled");
+        }
+        if (action.includes("edit")) {
+          await cron.update(job.id, {
+            schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC", staggerMs: 0 },
+          });
+        }
+        expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(deadline);
+        expect(run).toHaveBeenCalledOnce();
+      } finally {
+        cron.stop();
       }
-      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(deadline);
-      expect(run).toHaveBeenCalledOnce();
-    } finally {
-      cron.stop();
-    }
-  });
+    },
+  );
   it("keeps a caught-up job's after-hours activity pending until opening", async () => {
     const { storePath } = await makeStorePath();
     const run = productiveRun();
