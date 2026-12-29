@@ -5712,21 +5712,32 @@ it.each(
   });
 });
 
-it.each([false, true].flatMap((split) => [false, true].map((atEnd) => ({ split, atEnd }))))(
-  "forwarded copied completion: split=$split atEnd=$atEnd",
-  async ({ split, atEnd }) => {
+it.each(
+  ["direct", "forwarded", "prefixed"].flatMap((route) =>
+    ["bounded", "end", "lookbehind"].flatMap((capture) =>
+      [false, true].map((decorate) => ({ route, capture, decorate })),
+    ),
+  ),
+)(
+  "forwarded copied completion: $route $capture decorate=$decorate",
+  async ({ route, capture, decorate }) => {
+    const split = route !== "direct";
+    const prefix = route === "prefixed" ? "x" : "";
+    const atEnd = capture === "end";
+    const lookbehind = capture === "lookbehind";
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
     const separator = atEnd ? "B" : ":";
-    const copy = { from: atEnd ? /^H(AB)/u : /^H(A):/u, to: "$&$1" };
-    const remove = { from: "HA" + separator, to: "" };
+    const copy = { from: lookbehind ? /(?<=(H))A:/u : atEnd ? /^H(AB)/u : /^H(A):/u, to: "$&$1" };
+    const remove = { from: prefix + "HA" + separator, to: "" };
+    const last = decorate ? [{ from: /^[AH]B?!/u, to: "$&?" }] : [];
     const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
       wrapStreamFnTextTransforms({
         streamFn: () => (split ? queue : source),
-        output: split ? [remove] : [copy, remove],
+        output: split ? [remove, ...last] : [copy, remove, ...last],
       }),
       {
         runId: "complete",
@@ -5745,7 +5756,8 @@ it.each([false, true].flatMap((split) => [false, true].map((atEnd) => ({ split, 
       clock.mockReturnValue(start + ms);
       source.push({ type: "text_delta", contentIndex: 0, delta }, { trackTextAppends: true });
     }
-    const expected = atEnd ? "AB!" : "A!";
+    const copied = lookbehind ? "H!" : atEnd ? "AB!" : "A!";
+    const expected = copied + (decorate ? "?" : "");
     if (split) {
       const inner = await wrapStreamFnTextTransforms({ streamFn: () => source, output: [copy] })(
         model,
@@ -5755,12 +5767,16 @@ it.each([false, true].flatMap((split) => [false, true].map((atEnd) => ({ split, 
       if (chunk.done || chunk.value.type !== "text_delta") {
         throw new Error("missing source");
       }
-      expect(chunk.value.delta).toBe("HA" + separator + expected);
+      expect(chunk.value.delta).toBe("HA" + separator + copied);
+      if (prefix) {
+        clock.mockReturnValue(start + 70);
+        queue.push({ type: "text_delta", contentIndex: 0, delta: prefix });
+      }
       queue.push(chunk.value);
     }
     clock.mockReturnValue(start + 100);
     const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: "HA" + separator + (split ? expected : "!") }];
+    message.content = [{ type: "text", text: prefix + "HA" + separator + (split ? copied : "!") }];
     finalizeTransportStream({
       stream: split ? queue : source,
       output: message,
@@ -5778,35 +5794,45 @@ it.each([false, true].flatMap((split) => [false, true].map((atEnd) => ({ split, 
   },
 );
 
-it("whole-capture projection work stays constant across queue lengths", async () => {
-  const model = makeCompletionsModel();
-  const count = async (size: number) => {
-    const source = createAssistantMessageEventStream();
-    const from = /^([\s\S]*)$/u;
-    const stream = await wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: [{ from, to: "[$1]" }],
-    })(model, { messages: [] });
-    for (let i = 0; i < size; i++) {
-      source.push({ type: "text_delta", contentIndex: 0, delta: "a" }, { trackTextAppends: true });
-    }
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: "a".repeat(size) }];
-    finalizeTransportStream({ stream: source, output: message, terminalAt: Date.now() });
-    const scans = vi.spyOn(RegExp.prototype, Symbol.matchAll);
-    const chunk = await stream[Symbol.asyncIterator]().next();
-    const runs = scans.mock.contexts.filter(
-      (pattern) => pattern instanceof RegExp && pattern.source === from.source,
-    ).length;
-    scans.mockRestore();
-    const expected = "[" + "a".repeat(size) + "]";
-    expect(chunk.value).toMatchObject({ type: "text_delta", delta: expected });
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-    return runs;
-  };
-  const small = await count(4);
-  expect(await count(128)).toBe(small);
-});
+it.each(["unstamped", "provisional", "confirmed"])(
+  "whole-capture projection work stays constant across queue lengths: %s",
+  async (stamp) => {
+    const model = makeCompletionsModel();
+    const count = async (size: number) => {
+      const source = createAssistantMessageEventStream();
+      const from = /^([\s\S]*)$/u;
+      const stream = await wrapStreamFnTextTransforms({
+        streamFn: () => source,
+        output: [{ from, to: "[$1]" }],
+      })(model, { messages: [] });
+      for (let i = 0; i < size; i++) {
+        source.push(
+          { type: "text_delta", contentIndex: 0, delta: "a" },
+          {
+            trackTextAppends: true,
+            ...(stamp === "unstamped" ? {} : { snapshotAt: 1_800_000_000_000 }),
+            ...(stamp === "provisional" ? { provisional: true as const } : {}),
+          },
+        );
+      }
+      const message = createAssistantOutput(model);
+      message.content = [{ type: "text", text: "a".repeat(size) }];
+      finalizeTransportStream({ stream: source, output: message, terminalAt: Date.now() });
+      const scans = vi.spyOn(RegExp.prototype, Symbol.matchAll);
+      const chunk = await stream[Symbol.asyncIterator]().next();
+      const runs = scans.mock.contexts.filter(
+        (pattern) => pattern instanceof RegExp && pattern.source === from.source,
+      ).length;
+      scans.mockRestore();
+      const expected = "[" + "a".repeat(size) + "]";
+      expect(chunk.value).toMatchObject({ type: "text_delta", delta: expected });
+      expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+      return runs;
+    };
+    const small = await count(4);
+    expect(await count(128)).toBe(small);
+  },
+);
 
 it.each(["remove first", "mixed", "replay confirmed", "replay invalid"])(
   "retained evidence on demand: %s",

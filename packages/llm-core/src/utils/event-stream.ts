@@ -75,7 +75,7 @@ function captureToolPreview(
   }
 }
 type TextProjection = { text: string; end: number; arrival?: TextArrival };
-export type AssistantTextSlice = { end: number; owner: number; available?: number };
+export type AssistantTextSlice = { end: number; owner: number; available?: number[] };
 type TextArrival = {
   pendingOutput?: "text" | "tool" | { confirmed?: boolean };
   replayGroup?: object;
@@ -198,7 +198,9 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
     const snapshotAt =
       verified && verified.end <= (part.previous?.end ?? times.firstTextLength ?? 0)
         ? undefined
-        : part.snapshotAt;
+        : verified?.arrival
+          ? verified.arrival.snapshotAt
+          : part.snapshotAt;
     textAppends = {
       ...part,
       first,
@@ -213,6 +215,16 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
       previous: textAppends,
     };
     trackTextAppends ||= hasConfirmedSnapshot(textAppends);
+    if (verified && snapshotAt !== undefined && verified.end < part.end) {
+      const proven = { ...textAppends, end: verified.end };
+      textAppends = {
+        ...textAppends,
+        previous: proven,
+        snapshotAt: undefined,
+        provisional: undefined,
+        project: undefined,
+      };
+    }
   }
   return {
     ...textArrival(times, true),
@@ -426,27 +438,30 @@ export function updateAssistantTextPrefix(
         if (available === undefined || !projectThrough) {
           return undefined;
         }
-        const completed = originals[originals.length - 1 - available];
-        if (!completed || completed.pendingOutput) {
-          return undefined;
+        for (const index of available) {
+          const completed = originals[originals.length - 1 - index];
+          if (!completed || completed.pendingOutput) {
+            continue;
+          }
+          const candidate = projectThrough(completed);
+          const evidence = candidate.arrival ?? completed;
+          if (candidate.end <= offset || evidence.first < origin.first) {
+            continue;
+          }
+          return {
+            ...candidate,
+            arrival: {
+              ...textArrival(origin),
+              first: evidence.first,
+              order: evidence.order,
+              unverifiedText:
+                evidence.buffered || evidence.unverifiedText ? true : origin.unverifiedText,
+              snapshotAt: undefined,
+              provisional: undefined,
+            },
+          };
         }
-        const candidate = projectThrough(completed);
-        const evidence = candidate.arrival ?? completed;
-        if (candidate.end <= offset || evidence.first < origin.first) {
-          return undefined;
-        }
-        return {
-          ...candidate,
-          arrival: {
-            ...textArrival(origin),
-            first: evidence.first,
-            order: evidence.order,
-            unverifiedText:
-              evidence.buffered || evidence.unverifiedText ? true : origin.unverifiedText,
-            snapshotAt: undefined,
-            provisional: undefined,
-          },
-        };
+        return undefined;
       };
       const project = projectThrough
         ? () => {
@@ -456,10 +471,7 @@ export function updateAssistantTextPrefix(
               : (complete(start, projected.arrival ?? part) ?? projected);
           }
         : undefined;
-      let proof =
-        !first || (!foundLive && !part.pendingOutput) || part.snapshotAt !== undefined
-          ? project?.()
-          : undefined;
+      let proof = !first || (!foundLive && !part.pendingOutput) ? project?.() : undefined;
       let arrival = proof?.arrival ?? textArrival(part);
       let offset = start;
       const retain = (limit: number, projection?: TextProjection) => {
@@ -883,6 +895,7 @@ export class AssistantMessageEventStream
                     ? () => {
                         const projection = project();
                         return {
+                          ...projection,
                           text: prefix + projection.text,
                           end: prefix.length + projection.end,
                         };

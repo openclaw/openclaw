@@ -194,7 +194,7 @@ function replacementWidth(
             span[1],
             output + retained,
             undefined,
-            span[0] >= start && span[1] <= end ? end : undefined,
+            span[1] <= end && key !== "`" ? end : undefined,
           );
           literalStart = Math.max(start, Math.min(end, span[1]));
         }
@@ -311,11 +311,17 @@ function projectSlices(
   const slices: AssistantTextSlice[] = [];
   const append = (source: AssistantTextSlice, end: number, completion?: AssistantTextSlice) => {
     const { owner } = source;
-    const latest = Math.max(
-      source.available ?? owner,
-      completion?.available ?? completion?.owner ?? owner,
-    );
-    const available = latest > owner ? latest : undefined;
+    let available = source.available;
+    if (completion && (completion.owner > owner || completion.available)) {
+      const candidates = new Set([
+        ...(available ?? []),
+        completion.owner,
+        ...(completion.available ?? []),
+      ]);
+      available = Array.from(candidates)
+        .filter((index) => index > owner)
+        .toSorted((a, b) => a - b);
+    }
     const previous = slices.at(-1);
     if (previous?.owner === owner && previous.available === available) {
       previous.end = end;
