@@ -42,7 +42,7 @@ export class XaiRealtimeVoiceBridge
   extends XaiRealtimeVoiceProtocol
   implements RealtimeVoiceBridge
 {
-  private assistantTranscriptBuffer = "";
+  private readonly assistantTranscript = new Map<string, string>();
   private assistantTranscriptFinalized = false;
   private pendingInputTranscript: { key: string; text: string } | undefined;
   private finalizedInputTranscriptKeys = new Set<string>();
@@ -189,7 +189,13 @@ export class XaiRealtimeVoiceBridge
   }
 
   close(): void {
-    this.transport.close();
+    try {
+      if (this.config.onIncompleteTranscript) {
+        this.flushAssistantTranscript(undefined, true);
+      }
+    } finally {
+      this.transport.close();
+    }
   }
 
   isConnected(): boolean {
@@ -385,7 +391,7 @@ export class XaiRealtimeVoiceBridge
       case "response.output_text.delta":
       case "response.output_audio_transcript.delta":
         if (event.delta) {
-          this.appendAssistantTranscriptDelta(event.delta);
+          this.appendAssistantTranscriptDelta(event.delta, event.item_id);
         }
         return;
       case "response.text.done":
@@ -399,8 +405,10 @@ export class XaiRealtimeVoiceBridge
         }
         // An item can finish before the enclosing response fails.
         if (this.config.onIncompleteTranscript) {
-          this.assistantTranscriptBuffer =
-            event.transcript || event.text || this.assistantTranscriptBuffer;
+          const text = event.transcript || event.text;
+          if (text) {
+            this.assistantTranscript.set(event.item_id ?? "", text);
+          }
         } else {
           this.flushAssistantTranscript(event.transcript ?? event.text);
         }
@@ -626,12 +634,13 @@ export class XaiRealtimeVoiceBridge
     });
   }
 
-  private appendAssistantTranscriptDelta(delta: string): void {
+  private appendAssistantTranscriptDelta(delta: string, itemId?: string): void {
     if (this.assistantTranscriptFinalized) {
-      this.assistantTranscriptBuffer = "";
+      this.assistantTranscript.clear();
       this.assistantTranscriptFinalized = false;
     }
-    this.assistantTranscriptBuffer += delta;
+    const key = this.config.onIncompleteTranscript ? (itemId ?? "") : "";
+    this.assistantTranscript.set(key, (this.assistantTranscript.get(key) ?? "") + delta);
     this.config.onTranscript?.("assistant", delta, false);
   }
 
@@ -639,20 +648,20 @@ export class XaiRealtimeVoiceBridge
     if (this.assistantTranscriptFinalized) {
       return;
     }
-    const transcript = finalTranscript || this.assistantTranscriptBuffer;
+    const transcript = finalTranscript || Array.from(this.assistantTranscript.values()).join("");
+    this.assistantTranscript.clear();
     if (transcript) {
+      this.assistantTranscriptFinalized = true;
       if (incomplete && this.config.onIncompleteTranscript) {
         this.config.onIncompleteTranscript(transcript);
       } else {
         this.config.onTranscript?.("assistant", transcript, true);
       }
-      this.assistantTranscriptFinalized = true;
     }
-    this.assistantTranscriptBuffer = "";
   }
 
   private resetAssistantTranscript(): void {
-    this.assistantTranscriptBuffer = "";
+    this.assistantTranscript.clear();
     this.assistantTranscriptFinalized = false;
   }
 

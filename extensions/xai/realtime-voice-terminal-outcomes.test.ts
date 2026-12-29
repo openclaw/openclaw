@@ -306,3 +306,28 @@ it.each([
     expect(fragments).toEqual(status === "completed" ? [] : ["Bring the"]);
   }
 });
+
+it("retains distinct item finals until a successful response with no output text", async () => {
+  const fragments: string[] = [];
+  const result = await captureRealtimeOutcome(
+    [
+      { type: "response.output_text.done", item_id: "a", text: "First. " },
+      { type: "response.output_text.done", item_id: "b", text: "Second." },
+      terminal("completed"),
+    ],
+    { onIncompleteTranscript: (text) => fragments.push(text) },
+  );
+  expect(result.transcripts).toEqual([
+    { speaker: "assistant", text: "First. Second.", final: true },
+  ]);
+  expect(fragments).toEqual([]);
+});
+it("reports an item as incomplete on local close without a response outcome", async () => {
+  const fragments: string[] = [];
+  const result = await captureRealtimeOutcome(
+    { type: "response.output_text.done", item_id: "a", text: "Pending" },
+    { onIncompleteTranscript: (text) => fragments.push(text) },
+  );
+  expect(result.transcripts).toEqual([]);
+  expect(fragments).toEqual(["Pending"]);
+});

@@ -43,7 +43,11 @@ export class DiscordRealtimeRecordingInput {
     }
     if (!receipt?.capture || receipt.capture !== this.capture) {
       this.eligible = false;
-      this.replyCapture = undefined;
+      // Once capture ends, later frames do not invalidate a final already accepted.
+      // A failed receive still revokes it through reject().
+      if (this.replyCapture?.isCurrent()) {
+        this.replyCapture = undefined;
+      }
     }
     this.onChange?.();
   }

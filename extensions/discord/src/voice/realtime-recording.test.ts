@@ -350,3 +350,29 @@ it.each([true, false])(
     input.seal("batch");
   },
 );
+
+it.each([true, false])(
+  "preserves a pre-Stop final across uncaptured trailing frames only for accepted audio (rejected: %s)",
+  async (rejected) => {
+    const { saved, session, capture, stop, storage } = meeting();
+    const recording = session();
+    const input = new DiscordRealtimeRecordingInput(false);
+    const receipt = { capture, recordingEpoch: 1n, startedAt: 1 };
+    input.noteReceipt(receipt);
+    recording.attach(input, { id: "owner", label: "Owner" });
+    input.submit(receipt);
+    recording.reply("Received before Stop");
+    const stopping = stop();
+    await Promise.resolve();
+    expect(storage.attempts).toBe(0);
+    input.submit(undefined);
+    recording.reply("Late reply");
+    if (rejected) {
+      input.reject();
+    }
+    input.seal("audio");
+    await stopping;
+    expect(saved).toEqual(rejected ? [] : ["Received before Stop"]);
+    input.seal("batch");
+  },
+);
