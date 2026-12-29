@@ -42,7 +42,7 @@ from quick_chat import QuickChatHandler
 ENV_CREDENTIAL = "OPENCLAW_SMOKE_REMOTE_CREDENTIAL"
 FIXTURE_PATH = "/fixture/"
 CHECK_LABELS = {
-    "bootstrap_received": "Native dashboard sign-in available",
+    "bootstrap_received": "Native dashboard bridge installed",
     "credential_matches": "Native connection used the current credential",
     "gateway_matches": "Saved Gateway destination retained",
     "url_has_no_credentials": "Dashboard URL has no credentials",
@@ -459,20 +459,22 @@ def drive(binary, source, credential, label, artifacts):
             except (OSError, subprocess.SubprocessError, ValueError) as error:
                 raise SmokeFailure("Native screenshot capture failed") from error
             finally:
-                observation = captured or launch.result
-                if observation is not None:
-                    report["phases"].append(observation)
-                stop_app(app)
+                try:
+                    stop_app(app)
+                finally:
+                    latest = launch.result
+                    if captured is not None and result is not latest:
+                        captured["after_capture"] = latest
+                    observation = captured or latest
+                    if observation is not None:
+                        report["phases"].append(observation)
             # Also catch a write during native shutdown, before rotating.
             final = launch.config_checks()
             if final is None:
                 raise SmokeFailure("Cannot read saved config after native shutdown")
             captured["config_after_shutdown"] = final
-            if result is not launch.result:
-                captured["after_capture"] = launch.result
-                raise SmokeFailure(launch.result["code"])
-            if not result["passed"]:
-                raise SmokeFailure(result["code"])
+            if not latest["passed"]:
+                raise SmokeFailure(latest["code"])
             if not all(final.values()):
                 raise SmokeFailure("Saved config changed during native shutdown")
         report["passed"] = True
