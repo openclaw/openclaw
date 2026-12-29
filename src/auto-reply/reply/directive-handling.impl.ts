@@ -216,6 +216,7 @@ export async function handleDirectiveOnly(
         provider: modelSelection.provider,
         previousProvider: provider,
         model: modelSelection.model,
+        previousModel: model,
         catalog: thinkingCatalog ?? [],
         rawRuntime: directives.rawModelRuntime,
         prepareNativeCatalog: (operation) => operation(),

@@ -141,6 +141,7 @@ export async function prepareModelSelectionRuntime(params: {
   provider: string;
   previousProvider?: string;
   model: string;
+  previousModel?: string;
   catalog: readonly ModelCatalogEntry[];
   rawRuntime?: string;
   hydrateThinkingCatalog?: boolean;
@@ -150,6 +151,7 @@ export async function prepareModelSelectionRuntime(params: {
   sessionEntry?: Pick<
     SessionEntry,
     | "agentRuntimeOverride"
+    | "agentRuntimeOverrideSource"
     | "authProfileOverride"
     | "authProfileOverrideSource"
     | "authProfileOverrideCompactionCount"
@@ -186,7 +188,13 @@ export async function prepareModelSelectionRuntime(params: {
       }
     : params.sessionEntry;
   const sessionEntry =
-    runtime.kind === "clear" ? { ...accountEntry, agentRuntimeOverride: undefined } : accountEntry;
+    runtime.kind === "clear"
+      ? {
+          ...accountEntry,
+          agentRuntimeOverride: undefined,
+          agentRuntimeOverrideSource: undefined,
+        }
+      : accountEntry;
   const selected = findSelectedCatalogEntry(params);
   if (!isKnownModelSelectionProvider(params)) {
     return {
@@ -276,7 +284,9 @@ export async function prepareModelSelectionRuntime(params: {
     runtime = {
       kind: "set",
       runtime: choice.runtimeId,
-      ...(runtimeSelection.kind === "clear" ? { replace: true } : {}),
+      ...(runtimeSelection.kind === "clear" && !runtimeSelection.preserveConsent
+        ? { replace: true }
+        : {}),
       ...(runtimeSelection.kind === "set" && runtimeSelection.source
         ? { source: runtimeSelection.source }
         : {}),
