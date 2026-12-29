@@ -188,9 +188,9 @@ export function createSessionEventRefreshCoordinator({
         arm();
       }, 60_000);
     },
-    scheduleRetry(delayMs: number, transcriptOnly = false) {
+    scheduleRetry(delayMs: number) {
       retryAt = monotonicDeadlineAfter(delayMs);
-      queue(transcriptOnly);
+      queued = true;
       clearTimer();
       arm(false);
     },

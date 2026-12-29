@@ -159,8 +159,7 @@ export function createSessionRosterRefresh(
         foregroundPublicationGeneration += 1;
       },
       absorb: () => eventRefreshCoordinator.absorb(),
-      retry: (delayMs, transcriptOnly) =>
-        eventRefreshCoordinator.scheduleRetry(delayMs, transcriptOnly),
+      retry: (delayMs) => eventRefreshCoordinator.scheduleRetry(delayMs),
       options: (agentId) => replacementOptions(agentId),
     },
   });

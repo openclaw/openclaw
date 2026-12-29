@@ -10,6 +10,7 @@ import {
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
@@ -638,6 +639,50 @@ function receiveRunlessNote(state: ChatPageHost) {
     }),
   );
 }
+
+it.each([
+  { agentId: "main", archivedFilter: "active", trigger: "note", sends: 1 },
+  { agentId: "writer", archivedFilter: "active", trigger: "note", sends: 0 },
+  { agentId: "main", archivedFilter: "archived", trigger: "note", sends: 0 },
+  { agentId: "main", archivedFilter: "active", trigger: "timer", sends: 1 },
+] as const)(
+  "checks a pending retry against the admitted query ($agentId, $archivedFilter, $trigger)",
+  async ({ agentId, archivedFilter, trigger, sends }) => {
+    vi.useFakeTimers();
+    cleanups.push(() => vi.useRealTimers());
+    const { host, pane, idle, listRefresh, calls, request } = queuedSendFixture();
+    request.mockRejectedValueOnce(
+      gatewayRequestError("UNAVAILABLE", "Agent is preparing its database", {
+        retryable: true,
+        retryAfterMs: 7_000,
+        details: { code: "agent-database-inspection-pending", agentId },
+      }),
+    );
+    await host.sessions.refresh({
+      agentId,
+      archivedFilter,
+      force: true,
+      ...(trigger === "timer" ? { append: true, offset: 25 } : {}),
+    });
+    expect(host.sessions.state.startupPending).toBe(true);
+    if (trigger === "note") {
+      receiveRunlessNote(pane.state!);
+    }
+    listRefresh.resolve(sessionsResult(idle));
+    await vi.advanceTimersByTimeAsync(7_000);
+    await vi.dynamicImportSettled();
+    expect(calls("sessions.list").map(([, params]) => params)).toMatchObject([
+      { agentId },
+      { agentId: "main" },
+    ]);
+    expect(calls("chat.send")).toHaveLength(sends);
+    if (!sends) {
+      expect(host.chatQueue).toHaveLength(1);
+      await refreshCurrentChatSessionList(pane.state!);
+      await vi.waitFor(() => expect(calls("chat.send")).toHaveLength(1));
+    }
+  },
+);
 
 it.each(["archived", "active"] as const)(
   "only resumes for a queued %s request if the note refresh satisfies its query",

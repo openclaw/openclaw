@@ -129,7 +129,7 @@ export function createSessionManagedListRefresh(
       ) => PrimarySessionListPresentation;
       retirePublication: () => void;
       absorb: () => boolean;
-      retry: (delayMs: number, transcriptOnly?: boolean) => void;
+      retry: (delayMs: number) => void;
       options: (agentId?: string | null) => SessionRefreshOptions;
     };
   },
@@ -138,6 +138,7 @@ export function createSessionManagedListRefresh(
   let queuedPrimary: QueuedSessionRefresh | null = null;
   let requestedRoster = false;
   let primaryRetryAttempt = 0;
+  let primaryRetryQuery: SessionRefreshOptions | undefined;
   const readIsCurrent = (read: SessionListRead) =>
     managedLists.get(read.entry.key) === read.entry && host.connection.isCurrent(read.scope);
   const ownsManagedRead = (read: SessionListRead) =>
@@ -326,10 +327,8 @@ export function createSessionManagedListRefresh(
         const current = consumer.presentation?.isCurrent() === true;
         if (current) {
           if (isAgentDatabaseInspectionPendingError(failure?.error)) {
-            primary.retry(
-              resolveGatewayReadRetryDelayMs(failure?.error, primaryRetryAttempt++),
-              consumer.options.transcriptOnly,
-            );
+            primaryRetryQuery = consumer.options;
+            primary.retry(resolveGatewayReadRetryDelayMs(failure?.error, primaryRetryAttempt++));
           } else {
             primaryRetryAttempt = 0;
           }
@@ -482,12 +481,16 @@ export function createSessionManagedListRefresh(
     if (!options.append) {
       const independent = primary.absorb();
       if (request === "event" || options.transcriptOnly) {
+        const canResumeScheduled = (other: SessionRefreshOptions) =>
+          !other.transcriptOnly && (request === "event" || matchesQuery(other));
         prepared.transcriptOnly =
-          !independent &&
+          !(independent && canResumeScheduled(primary.options())) &&
+          !(primaryRetryQuery && canResumeScheduled(primaryRetryQuery)) &&
           !queued?.completions.some(
             ({ options: other }) => !other.transcriptOnly && matchesQuery(other),
           );
       }
+      primaryRetryQuery = undefined;
     }
     const consumer: PrimarySessionListRead = {
       options: prepared,
@@ -683,11 +686,13 @@ export function createSessionManagedListRefresh(
     },
     replacePrimary() {
       primaryRetryAttempt = 0;
+      primaryRetryQuery = undefined;
       primary.retirePublication();
       primaryRead = null;
     },
     resetPrimary() {
       primaryRetryAttempt = 0;
+      primaryRetryQuery = undefined;
       primaryRead = null;
       queuedPrimary?.completions.forEach(({ complete }) => complete(null));
       queuedPrimary = null;
