@@ -550,15 +550,7 @@ it("quotes the turns a resumed Claude session missed when its last reply is olde
     await manager.appendMessageAsync(assistant("openai", "gpt", `Old answer ${turn}`));
     if (turn === 2) {
       await manager.appendMessageAsync(makeUserMessage("First question", 1_000));
-      await manager.appendMessageAsync({
-        ...assistant("claude-cli", "test-model", "Claude answer."),
-        __openclaw: {
-          runId: "run-0",
-          importedFrom: "claude-cli",
-          cliSessionId: "native-session",
-          externalId: "run-0",
-        },
-      });
+      await manager.appendMessageAsync(assistant("claude-cli", "test-model", "Claude answer."));
     }
   }
   const kept = await manager.appendMessageAsync(makeUserMessage("KEPT question", 3_000));
