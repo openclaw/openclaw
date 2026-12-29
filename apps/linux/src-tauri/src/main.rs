@@ -463,7 +463,7 @@ impl NavigationState {
     #[cfg(target_os = "linux")]
     fn reopen_failed_remote(
         &mut self,
-        current: &Url,
+        current: Option<&Url>,
         recovery: &Url,
         settings: &Url,
         present: impl FnOnce(&Url) -> Result<bool, String>,
@@ -472,9 +472,9 @@ impl NavigationState {
             return Ok(false);
         }
         let fallback = match &self.settings_return {
-            None if current == recovery => recovery,
+            None if current.is_none_or(|url| url == recovery) => recovery,
             Some(previous)
-                if (current == recovery || current == settings)
+                if current.is_none_or(|url| url == recovery || url == settings)
                     && previous.generation == self.watch_generation
                     && matches!(&previous.target, SettingsReturnTarget::Local(url) if url == recovery) =>
             {
@@ -865,11 +865,11 @@ impl DesktopState {
                 &app.state::<GatewayOperationQueue>(),
                 panel_generation,
                 |ready| {
-                    if ready {
-                        if let Some(url) = app.get_webview("main").and_then(|view| view.url().ok())
+                    if ready && app.get_window("main").is_some() {
+                        if let Ok(url) = app.get_webview("main").map(|view| view.url()).transpose()
                         {
                             if navigation.reopen_failed_remote(
-                                &url,
+                                url.as_ref(),
                                 &self.local_url("remoteError"),
                                 &self.local_url("connectionSettings"),
                                 |fallback| windows.restore_remote_main(app, &client, fallback),
@@ -2350,7 +2350,12 @@ mod navigation_tests {
     fn open_restores_a_failed_remote_document_from_settings_or_after_back() {
         let recovery = Url::parse("tauri://localhost/?mode=remoteError").unwrap();
         let settings = Url::parse("tauri://localhost/?mode=connectionSettings").unwrap();
-        for back in [false, true] {
+        for (back, surviving_page) in [
+            (false, Some(&settings)),
+            (true, Some(&recovery)),
+            (false, None),
+            (true, None),
+        ] {
             let mut navigation = NavigationState::default();
             navigation.select_remote();
             let generation = navigation.watch_generation;
@@ -2367,10 +2372,10 @@ mod navigation_tests {
             }
             let current = if back { &recovery } else { &settings };
             assert!(!navigation
-                .reopen_failed_remote(current, &recovery, &settings, |_| Ok(false))
+                .reopen_failed_remote(Some(current), &recovery, &settings, |_| Ok(false))
                 .unwrap());
             assert_eq!(
-                navigation.reopen_failed_remote(current, &recovery, &settings, |fallback| {
+                navigation.reopen_failed_remote(Some(current), &recovery, &settings, |fallback| {
                     assert_eq!(fallback, current);
                     Err("window creation failed".into())
                 }),
@@ -2378,7 +2383,10 @@ mod navigation_tests {
             );
             assert_eq!(navigation.settings_detail().as_deref(), Some("load failed"));
             assert!(navigation
-                .reopen_failed_remote(current, &recovery, &settings, |_| Ok(true))
+                .reopen_failed_remote(surviving_page, &recovery, &settings, |fallback| {
+                    assert_eq!(fallback, current);
+                    Ok(true)
+                })
                 .unwrap());
             assert!(navigation.settings_return.is_none());
             assert_eq!(
@@ -2483,7 +2491,7 @@ mod navigation_tests {
             .unwrap();
         navigation.remote_snapshot = Some(GatewaySnapshot::remote_opening());
         assert!(navigation
-            .reopen_failed_remote(&settings, &recovery, &settings, |_| Ok(true))
+            .reopen_failed_remote(Some(&settings), &recovery, &settings, |_| Ok(true))
             .unwrap());
         assert!(navigation.settings_return.is_none());
     }
@@ -2509,10 +2517,10 @@ mod navigation_tests {
         for current in [&recovery, &settings] {
             navigation.begin_settings(2, target.clone()).unwrap();
             assert!(!navigation
-                .reopen_failed_remote(&dashboard, &recovery, &settings, |_| unreachable!())
+                .reopen_failed_remote(Some(&dashboard), &recovery, &settings, |_| unreachable!())
                 .unwrap());
             assert!(navigation
-                .reopen_failed_remote(current, &recovery, &settings, |fallback| {
+                .reopen_failed_remote(Some(current), &recovery, &settings, |fallback| {
                     assert_eq!(fallback, &settings);
                     Ok(true)
                 })
@@ -2552,7 +2560,7 @@ mod navigation_tests {
         queue.invalidate_recovery();
         let save = queue.current_selection();
         assert!(navigation
-            .reopen_failed_remote(&settings, &recovery, &settings, |_| Ok(true))
+            .reopen_failed_remote(Some(&settings), &recovery, &settings, |_| Ok(true))
             .unwrap());
         assert!(navigation.remote_page_is_current(generation));
         assert!(navigation.preparation_is_current(generation, queue.current_selection()));
@@ -2595,12 +2603,15 @@ mod navigation_tests {
             navigation.begin_settings(3, target.clone()).unwrap();
             navigation.remote_snapshot = Some(GatewaySnapshot::remote_error("connection lost"));
             assert!(!navigation
-                .reopen_failed_remote(&settings, &recovery, &settings, |_| unreachable!())
+                .reopen_failed_remote(Some(&settings), &recovery, &settings, |_| unreachable!())
+                .unwrap());
+            assert!(!navigation
+                .reopen_failed_remote(None, &recovery, &settings, |_| unreachable!())
                 .unwrap());
             assert_eq!(navigation.settings_return.as_ref().unwrap().target, target);
             navigation.select_remote();
             assert!(!navigation
-                .reopen_failed_remote(&recovery, &recovery, &settings, |_| unreachable!())
+                .reopen_failed_remote(Some(&recovery), &recovery, &settings, |_| unreachable!())
                 .unwrap());
         }
     }
