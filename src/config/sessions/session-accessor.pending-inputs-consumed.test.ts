@@ -907,3 +907,67 @@ it("publishes a legacy output retirement through ordinary transcript notificatio
     { state: "cancelled", end_cause: "restart-unrecoverable" },
   ]);
 });
+
+it("matches only unchanged committed attachments written before source tracking", async () => {
+  const { resolveCommittedPendingInputRequestHash: resolve } =
+    await import("./session-accessor.pending-input-request.js");
+  const fact = { kind: "video", url: "media://inbound/clip.mp4", contentType: "video/mp4" };
+  const old = {
+    role: "user" as const,
+    content: "check",
+    timestamp: 1,
+    idempotencyKey: "retry:user",
+    __openclaw: { media: [fact] },
+  };
+  const quoted = { ...fact, source: "quote" as const };
+  const retry = (incoming: PersistedUserTurnMessage, stored: PersistedUserTurnMessage = old) =>
+    resolve({ message: incoming, runId: "retry" }, stored);
+  const current = { ...old, __openclaw: { media: [quoted], mediaSourceRecorded: true } };
+  const direct = { ...old, __openclaw: { media: [fact], mediaSourceRecorded: true } };
+  expect(retry({ ...old, __openclaw: { media: [quoted] } })).toBeTruthy();
+  expect(retry(current)).toBeTruthy();
+  expect(retry(direct)).toBeTruthy();
+  expect(() => retry({ ...current, content: "other" })).toThrow("conflicts");
+  expect(() =>
+    retry({
+      ...current,
+      __openclaw: {
+        ...current["__openclaw"],
+        media: [{ ...quoted, url: "media://inbound/changed.mp4" }],
+      },
+    }),
+  ).toThrow("conflicts");
+  expect(() => retry(current, direct)).toThrow("conflicts");
+  expect(() => retry(direct, current)).toThrow("conflicts");
+  expect(old["__openclaw"].media).toEqual([fact]);
+  expect(current["__openclaw"].media[0]?.source).toBe("quote");
+});
+
+it.each([false, true])(
+  "keeps the stored attachment after receipt retirement (video marker: %s)",
+  async (video) => {
+    const id = "legacy-attachment";
+    const fact = {
+      kind: video ? "video" : "audio",
+      url: video ? "media://inbound/clip.mp4" : "media://inbound/note.ogg",
+    };
+    const original = { ...message(id), __openclaw: { media: [fact] } };
+    const source = await stage(id, { message: original });
+    await promote(source);
+    await finish(source);
+    expect(pendingRows("input_id")).toEqual([]);
+    const incoming = (url: string) => ({
+      ...original,
+      __openclaw: {
+        ...(video ? { mediaSourceRecorded: true } : {}),
+        media: [{ ...fact, url, source: "quote" as const }],
+      },
+    });
+    const retry = await stage(id, { trackCompletion: true, message: incoming(fact.url) });
+    expect(retry.message).toEqual(original);
+    await finish(retry);
+    await expect(
+      request(id, { trackCompletion: true, message: incoming("media://inbound/other.mp4") }),
+    ).rejects.toThrow("conflicts with the committed input");
+  },
+);
