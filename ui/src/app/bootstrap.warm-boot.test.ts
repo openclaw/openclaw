@@ -414,9 +414,11 @@ describe("warm boot profile validation", () => {
       publish("connected");
       if (delayed) {
         expect(runtime.warmBoot).toBe(true);
+        expect(runtime.bootOwnerPending).toBe(true);
         profile = resolved;
         publish("connected");
       }
+      expect(runtime.bootOwnerPending).toBe(false);
       expect(runtime.warmBoot).toBe(false);
       expect(localStorage.getItem(BOOT_RECORD_PREFIX + scope)).toBeNull();
       expect(clearSnapshots).not.toHaveBeenCalled();

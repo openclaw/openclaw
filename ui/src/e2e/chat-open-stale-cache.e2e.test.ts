@@ -302,7 +302,9 @@ async function openStaleCachedChat(page: Page) {
 }
 
 suite.define(() => {
-  it.each([false, true])("WebKit cached open (account changed: %s)", async (switched) => {
+  const flags = [false, true];
+  const reconnects = flags.flatMap((retry) => flags.map((swap) => [swap, retry] as const));
+  it.each(reconnects)("WebKit cached open (switch: %s, retry: %s)", async (switched, retry) => {
     await using context = await webkitBrowser.newContext(createControlUiE2eContextOptions());
     const visibility = { checkOpacity: true, checkVisibilityCSS: true };
     const sessionKey = "agent:main:chat:b1c2cd3c-1234-4321-9876-123456789abc";
@@ -380,7 +382,7 @@ suite.define(() => {
     const blockers = page.locator(
       ".gateway-connection-view:visible, .connect-splash__status:visible, .agent-chat__composer-status-text:visible",
     );
-    const composer = pane.locator(".agent-chat__composer-combobox textarea");
+    const composer = pane.locator(".agent-chat__composer-combobox").locator("textarea");
     const expectDraft = async (value: string) => {
       expect(
         await composer.evaluate((field, options) => field.checkVisibility(options), visibility),
@@ -389,12 +391,30 @@ suite.define(() => {
       expect(await composer.inputValue()).toBe(value);
       expect(await blockers.count()).toBe(0);
     };
-    await expect.poll(rows).toEqual([saved.content]);
-    await expectDraft(draft);
-    const edited = "Draft edited with the cached chat open";
-    await composer.fill(edited);
-    await expectDraft(edited);
-    expect(await gateway.getRequests("chat.send")).toEqual([]);
+    const boot = page.locator("#openclaw-boot-composer");
+    const expectWaiting = async (value: string) => {
+      await page.locator(".connect-splash").waitFor();
+      expect(await rows()).toEqual([]);
+      expect(await pane.count()).toBe(0);
+      expect(await boot.isEditable()).toBe(true);
+      expect(await boot.inputValue()).toBe(value);
+      expect(await gateway.getRequests("chat.send")).toEqual([]);
+    };
+    await expectWaiting(draft);
+    const edited = "Draft edited while waiting for account confirmation";
+    await boot.fill(edited);
+    await expectWaiting(edited);
+    if (retry) {
+      await gateway.deferNext("connect");
+      await gateway.rejectDeferred("connect", {
+        code: "UNAVAILABLE",
+        message: "Temporary interruption",
+        retryable: true,
+      });
+      await gateway.waitForRequest("connect", { after: 1 });
+      expect(await boot.count()).toBe(1);
+      await expectWaiting(edited);
+    }
     expect(await getInitialHistoryRequests(gateway)).toEqual([]);
     if (switched) {
       await gateway.resolveDeferred("connect", {
@@ -416,10 +436,8 @@ suite.define(() => {
       });
       await gateway.resolveDeferred("connect");
       await page.waitForFunction(() => Reflect.has(window, "resumeDeviceTokenDigest"));
-      expect(await rows()).toEqual([saved.content]);
-      await expectDraft(edited);
-      expect(await pane.locator(".chat-send-btn--send").isDisabled()).toBe(true);
-      expect(await gateway.getRequests("chat.send")).toEqual([]);
+      await expectWaiting(edited);
+      await page.evaluate(() => Reflect.get(window, "resumeDeviceTokenDigest")());
     }
     const opening = await gateway.waitForRequest("sessions.messages.subscribe", {
       match: { key: sessionKey },
@@ -430,11 +448,11 @@ suite.define(() => {
       expect(opening.params).not.toHaveProperty("initialHistory.cursor");
     } else {
       expect(opening.params).toHaveProperty("initialHistory.cursor", cursor);
-      await page.evaluate(() => Reflect.get(window, "resumeDeviceTokenDigest")());
     }
     expect(await getInitialHistoryRequests(gateway, sessionKey)).toHaveLength(1);
     const retained = switched ? [] : [saved.content];
-    expect(await rows()).toEqual(retained);
+    await composer.waitFor();
+    await expect.poll(rows).toEqual(retained);
     await expectDraft(switched ? "" : edited);
     await gateway.resolveDeferred("sessions.messages.subscribe");
     await expect.poll(rows).toEqual([...retained, ...live.map((row) => row.content)]);

@@ -463,7 +463,7 @@ export class ShellOwner
   private syncDocumentTitle() {
     const routeId = this.routeState.routeId;
     const context = this.context;
-    if (!routeId || !context) {
+    if (!routeId || !context || !this.shellElement?.isConnected) {
       return;
     }
     const outboxScopeHost = this.storedOutboxScopeHost(context);

@@ -27,7 +27,7 @@ export function subscribeWarmBootConnection(
   gateway: ApplicationGateway,
   record: BootRecord | null,
   onRejected: () => void,
-): () => void {
+) {
   let connectionRevision = gateway.connectionRevision;
   let pendingBoot = record;
   let retainedScope = record?.recoveryScope;
@@ -79,6 +79,11 @@ export function subscribeWarmBootConnection(
     },
   );
   const stopConnection = gateway.subscribe((snapshot) => {
+    const retrying =
+      snapshot.phase === "connecting" &&
+      snapshot.lastErrorCode === "UNAVAILABLE" &&
+      !snapshot.lastErrorPairing &&
+      !snapshot.client?.offlineRecoveryRetired;
     if (gateway.connectionRevision !== connectionRevision) {
       if (admittedOwner) {
         onRejected();
@@ -91,7 +96,7 @@ export function subscribeWarmBootConnection(
     if (
       pendingBoot &&
       (snapshot.lastErrorAuthReason ||
-        (snapshot.lastErrorCode !== null && snapshot.lastErrorCode !== "GATEWAY_BUSY"))
+        (snapshot.lastErrorCode !== null && snapshot.lastErrorCode !== "GATEWAY_BUSY" && !retrying))
     ) {
       onRejected();
       if (admittedOwner) {
@@ -125,10 +130,12 @@ export function subscribeWarmBootConnection(
       }
     }
   });
-  return () => {
+  const stop = () => {
     stopRetirement();
     stopConnection();
   };
+  stop.pending = () => pendingBoot !== null;
+  return stop;
 }
 
 export function subscribeBootRecordPersistence(

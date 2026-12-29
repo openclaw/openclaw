@@ -196,7 +196,9 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
     !snapshot().lastErrorAuthReason &&
     (snapshot().reconnectAt !== undefined ||
       (snapshot().phase === "connecting" &&
-        (snapshot().lastErrorCode === null || snapshot().lastErrorCode === "GATEWAY_BUSY")));
+        (snapshot().lastErrorCode === null ||
+          snapshot().lastErrorCode === "GATEWAY_BUSY" ||
+          (runtime.bootOwnerPending && snapshot().lastErrorCode === "UNAVAILABLE"))));
   const showLoginGate = () => {
     const browserSignInRecovery =
       connectionRoute() && (context.gateway.hasStoredDeviceToken?.() ?? false);

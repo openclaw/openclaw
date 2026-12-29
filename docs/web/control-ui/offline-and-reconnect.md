@@ -82,6 +82,9 @@ An unreachable Gateway shows **Gateway unreachable** guidance.
 
 ## Warm reload
 
+A new or reloaded tab waits for the Gateway to confirm your account before
+showing saved content. Offline access applies only to a tab that already connected.
+
 After a successful sign-in, the browser can reopen its cached sidebar,
 conversation, and drafts while the Gateway is unreachable. This works for token,
 device-token, trusted-proxy, Tailscale, and password sign-ins. Passwords are never

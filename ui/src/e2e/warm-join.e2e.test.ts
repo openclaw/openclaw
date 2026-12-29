@@ -88,7 +88,7 @@ async function readNextFrame(
   return page.evaluate(() => Reflect.get(window, "warmJoinNextFrame"));
 }
 
-async function prepareWarmPage(page: Page) {
+async function prepareWarmPage(page: Page, holdConfirmation = false) {
   const fixture = createControlUiTeamScaleFixture({
     baseUrl: suite.server.baseUrl,
     transcriptMessages: 240,
@@ -116,7 +116,11 @@ async function prepareWarmPage(page: Page) {
   });
   const gateway = await installMockGateway(
     page,
-    { ...fixture.scenario, deferredMethods: ["connect"] },
+    {
+      ...fixture.scenario,
+      awaitInitialRoster: false,
+      deferredMethods: holdConfirmation ? ["connect"] : [],
+    },
     {
       requestHandlers: {
         "cron.list": (params) => fixture.listCronJobs(isRecord(params) ? params : {}),
@@ -125,7 +129,9 @@ async function prepareWarmPage(page: Page) {
   );
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, fixture.selectedSessionKey, "chat"));
   await gateway.waitForRequest("connect");
-  await gateway.resolveDeferred("connect");
+  if (holdConfirmation) {
+    await gateway.resolveDeferred("connect");
+  }
   const pane = page.locator(".chat-pane-cache__pane--active");
   await pane.locator(".chat-virtual-row .chat-text").first().waitFor();
   await openChatDetails(page);
@@ -186,6 +192,7 @@ async function prepareWarmPage(page: Page) {
   await page.addInitScript(installVisibleSurfaceProbe);
   await page.clock.install();
   await pauseVirtualClock(page);
+  return gateway;
 }
 
 function expectComplete(surface: Surface) {
@@ -199,9 +206,12 @@ function expectComplete(surface: Surface) {
 }
 
 suite.define(() => {
-  it("shows the cached chat before Details on a fresh navigation", async () => {
+  it("hides the saved chat until account confirmation on a fresh navigation", async () => {
     await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {
-      await prepareWarmPage(page);
+      const gateway = await prepareWarmPage(page, true);
+      const saved = "Private draft for this account";
+      await page.locator(".agent-chat__composer-combobox textarea").fill(saved);
+      await page.clock.runFor(300);
       const details = await holdModuleResponse(
         page,
         controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-details-session.tsx"),
@@ -209,10 +219,23 @@ suite.define(() => {
       try {
         await page.goto(page.url(), { waitUntil: "domcontentloaded" });
         await details.request;
-        await page.clock.runFor(300);
+        await page.clock.runFor(500);
+        await gateway.waitForRequest("connect");
+        const samples: Surface[] = await page.evaluate(
+          () => Reflect.get(window, "warmJoinSurface").samples,
+        );
+        expect(samples.length).toBeGreaterThan(0);
+        for (const { skeleton, ...content } of samples) {
+          expect(skeleton).toBe(true);
+          expect(Object.values(content)).not.toContain(true);
+        }
+        expect(await page.locator("#openclaw-boot-composer").inputValue()).toBe("");
+        await gateway.resolveDeferred("connect");
+        await page.clock.runFor(200);
         await page.locator(".chat-virtual-row .chat-text").first().waitFor();
         expect(await readSurface(page)).toMatchObject({ transcript: true, details: false });
         const composer = page.locator(".agent-chat__composer-combobox textarea");
+        await expect.poll(() => composer.inputValue()).toBe(saved);
         await composer.fill("Keep this draft while Details loads");
         await releaseModule(page, details);
         await page.clock.runFor(300);
@@ -226,7 +249,7 @@ suite.define(() => {
 
   it("reveals cached sidebar, transcript and Details together after independent commits", async () => {
     await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {
-      await prepareWarmPage(page);
+      const gateway = await prepareWarmPage(page, true);
       const pane = await holdModuleResponse(
         page,
         controlUiE2eBuiltModuleRequest("ui/src/pages/chat/route-entry.ts"),
@@ -237,7 +260,13 @@ suite.define(() => {
       );
       try {
         await page.reload({ waitUntil: "domcontentloaded" });
-        await Promise.all([pane.request, sidebar.request]);
+        await pane.request;
+        await page.clock.runFor(100);
+        await gateway.waitForRequest("connect");
+        await gateway.deferNext("sessions.list");
+        await gateway.resolveDeferred("connect");
+        await page.clock.runFor(50);
+        await sidebar.request;
         await releaseModule(page, pane);
         await page.clock.runFor(100);
         await page.locator(".chat-virtual-row").first().waitFor({ state: "attached" });
@@ -249,8 +278,9 @@ suite.define(() => {
           routeError: false,
         });
         await releaseModule(page, sidebar);
-        await page.clock.runFor(300);
+        await page.clock.runFor(150);
         expectComplete(await readSurface(page));
+        expect(await page.evaluate(() => performance.now())).toBeLessThan(450);
         const samples: Surface[] = await page.evaluate(
           () => Reflect.get(window, "warmJoinSurface").samples,
         );
@@ -261,6 +291,10 @@ suite.define(() => {
         const probe = await page.evaluate(() => Reflect.get(window, "__warmReloadProof"));
         expect(probe.firstTranscriptDomMs).not.toBeNull();
         expect(probe.firstDetailsDomMs).not.toBeNull();
+        expect(await page.locator('aside.sidebar[data-snapshot-state="cached"]').count()).toBe(1);
+        const subscription = await gateway.waitForRequest("sessions.messages.subscribe");
+        expect(subscription.params).toHaveProperty("initialHistory.cursor", expect.any(String));
+        await gateway.resolveDeferred("sessions.list");
       } finally {
         pane.release();
         sidebar.release();
@@ -343,7 +377,7 @@ suite.define(() => {
 
   it("shows a route failure before the fallback deadline", async () => {
     await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {
-      await prepareWarmPage(page);
+      const gateway = await prepareWarmPage(page, true);
       await page.route(
         controlUiE2eBuiltModuleRequest("ui/src/pages/chat/route-entry.ts"),
         (route) =>
@@ -354,10 +388,17 @@ suite.define(() => {
           }),
       );
       await page.reload({ waitUntil: "domcontentloaded" });
-      await page.locator('.lazy-view-error[role="alert"]').waitFor({ state: "attached" });
+      await page.clock.runFor(100);
+      await gateway.waitForRequest("connect");
+      const error = page.locator('.lazy-view-error[role="alert"]');
+      await error.waitFor();
+      expect(await page.locator(".shell").count()).toBe(0);
+      expect(await page.evaluate(() => performance.now())).toBeLessThan(450);
+      expect(await error.getByRole("button").isEnabled()).toBe(true);
+      expect(await error.textContent()).not.toContain("Synthetic warm route failure");
+      await gateway.resolveDeferred("connect");
       await page.clock.runFor(100);
       expect((await readSurface(page)).routeError).toBe(true);
-      expect((await readSurface(page)).transcript).toBe(false);
     });
   });
 

@@ -153,12 +153,7 @@ describe("Control UI document shell", () => {
     installShell(win, "__zod_globalConfig");
     expect(win.document.documentElement.getAttribute("data-openclaw-boot-route")).toBe(expected);
 
-    const previousUrl = window.location.href;
-    const previousBase = document.documentElement.getAttribute(
-      "data-openclaw-control-ui-base-path",
-    );
-    window.history.replaceState(null, "", route);
-    document.documentElement.setAttribute("data-openclaw-control-ui-base-path", basePath);
+    vi.stubGlobal("document", win.document);
     const mounted = mountSolid(() => createComponent(ConnectingSplash, { status: "Loading" }));
     try {
       expect(mounted.container.querySelector("main")?.dataset.route).toBe(expected);
@@ -167,12 +162,7 @@ describe("Control UI document shell", () => {
       );
     } finally {
       mounted.unmount();
-      window.history.replaceState(null, "", previousUrl);
-      if (previousBase === null) {
-        document.documentElement.removeAttribute("data-openclaw-control-ui-base-path");
-      } else {
-        document.documentElement.setAttribute("data-openclaw-control-ui-base-path", previousBase);
-      }
+      vi.unstubAllGlobals();
       win.frameElement?.remove();
     }
   });
@@ -212,7 +202,7 @@ describe("Control UI document shell", () => {
     win.localStorage.setItem("openclaw.control.bootRecord.v1:" + scope, "{}");
     installShell(win, "__zod_globalConfig");
     const root = win.document.documentElement;
-    expect(root.hasAttribute("data-openclaw-boot-reload")).toBe(test.hold);
+    expect(root.getAttribute("data-openclaw-boot-route")).toBe("chat");
     expect(root.getAttribute("data-openclaw-warm-frame")).toBe(test.hold ? "holding" : null);
   });
 

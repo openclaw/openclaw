@@ -11,6 +11,7 @@ export type ApplicationRuntime = {
   readonly documentMode: ControlUiDocumentMode | null;
   readonly readOnlyConfig?: ReadOnlyConfigNotice;
   readonly warmBoot: boolean;
+  readonly bootOwnerPending?: boolean;
   readonly focusLocation: ControlUiFocusLocation | null;
   readonly pendingGatewayConnection: {
     readonly gatewayUrl: string;

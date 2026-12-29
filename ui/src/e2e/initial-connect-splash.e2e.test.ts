@@ -205,7 +205,7 @@ suite.define(() => {
     expect(
       await connection
         .locator(
-          ".gateway-mascot__figure, .gateway-mascot__ground, .gateway-mascot__claw, .gateway-mascot__lids",
+          ".gateway-mascot__figure, .gateway-mascot__ground, .mount-fallback__mascot-claw-left, .mount-fallback__mascot-claw-right, .mount-fallback__mascot-lids",
         )
         .evaluateAll((elements) =>
           elements.every((element) => getComputedStyle(element).animationName === "none"),

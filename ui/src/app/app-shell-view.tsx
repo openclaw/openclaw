@@ -43,7 +43,7 @@ import {
 } from "./native-window-drag.ts";
 import { FloatingUpdateCard } from "./navigation-surface-view.tsx";
 import { floatingSidebarAttentionVisible } from "./navigation-surface.ts";
-import { RouterOutlet } from "./router-outlet.tsx";
+import { RouteError, RouterOutlet } from "./router-outlet.tsx";
 import { NAV_WIDTH_MAX, NAV_WIDTH_MIN, patchSettings } from "./settings.ts";
 import { CollapsedHomeToggle } from "./shell-assistant-toggles.tsx";
 import { ShellLayoutProvider } from "./shell-layout-traits-solid.tsx";
@@ -89,7 +89,7 @@ export function ApplicationShell(props: {
 }): SolidJSX.Element {
   let content!: HTMLElement;
   let releaseNavDrawer: (() => void) | undefined;
-  onSettled(() => {
+  const registerContainers = () => {
     const stops = [
       props.host.shellElement && registerToastContainer(props.host.shellElement, "shell"),
       props.host.navDrawerElement && registerToastContainer(props.host.navDrawerElement, "drawer"),
@@ -99,20 +99,20 @@ export function ApplicationShell(props: {
       releaseNavDrawer?.();
       setShellSidebarWidth(0);
     };
-  });
-  onSettled(() => {
-    props.host.fitNavigationToContent(content.offsetWidth);
+  };
+  const observeContent = (host: ShellViewHost) => {
+    host.fitNavigationToContent(content.offsetWidth);
     return observeResize(
       [content],
       (entries) => {
         const size = entries.at(-1)?.borderBoxSize[0];
         if (size) {
-          props.host.fitNavigationToContent(size.inlineSize);
+          host.fitNavigationToContent(size.inlineSize);
         }
       },
       { box: "border-box" },
     );
-  });
+  };
   const [navResizing, setNavResizing] = createSignal(false);
   const [pluginRevision, setPluginRevision] = createSignal(0);
   onSettled(() =>
@@ -223,7 +223,17 @@ export function ApplicationShell(props: {
   });
   const legacyMacChrome = () =>
     !view().nativeWebChrome && document.documentElement.classList.contains("openclaw-native-macos");
-  const workspace = (
+  const connection = () => (
+    <GatewayConnectionView
+      kind={view().connectionStatus ?? "connecting"}
+      onRetry={view().callbacks.retryGateway}
+      retryPending={isGatewayConnectionAttemptPending(view().gatewaySnapshot)}
+      hasFailedAttempt={view().gatewaySnapshot.offlineStable}
+      reconnectAt={view().gatewaySnapshot.reconnectAt}
+      onReload={props.host.refreshControlUi}
+    />
+  );
+  const Workspace = () => (
     <div style={{ display: "contents" }}>
       <ShellLazyOverlays
         host={props.host}
@@ -521,16 +531,7 @@ export function ApplicationShell(props: {
               },
             }}
           >
-            <Show when={view().initialGatewayConnection}>
-              <GatewayConnectionView
-                kind={view().connectionStatus ?? "connecting"}
-                onRetry={view().callbacks.retryGateway}
-                retryPending={isGatewayConnectionAttemptPending(view().gatewaySnapshot)}
-                hasFailedAttempt={view().gatewaySnapshot.offlineStable}
-                reconnectAt={view().gatewaySnapshot.reconnectAt}
-                onReload={props.host.refreshControlUi}
-              />
-            </Show>
+            <Show when={view().initialGatewayConnection}>{connection()}</Show>
             <RouterOutlet
               ref={(element) => (props.host.routeOutlet = element)}
               inert={view().reloadRequired}
@@ -668,6 +669,24 @@ export function ApplicationShell(props: {
       </div>
     </div>
   );
+  const waiting = createMemo(() => view().awaitingBootOwner);
+  const workspace = createMemo(() => {
+    if (waiting()) {
+      return null;
+    }
+    onSettled(registerContainers);
+    onSettled(() => observeContent(props.host));
+    return <Workspace />;
+  });
+  const failure = () => (
+    <RouteError
+      error={view().bootError}
+      hideDetail
+      routeId={view().activeRoute}
+      router={view().runtime.router}
+      retryContext={view().context}
+    />
+  );
   return (
     <>
       <Show when={(props.host.navigationRevision(), view(), {})} keyed>
@@ -688,8 +707,18 @@ export function ApplicationShell(props: {
         }}
       </Show>
       <Show
-        when={view().routeReady || view().initialGatewayConnection}
-        fallback={<ConnectingSplash />}
+        when={!waiting() && (view().routeReady || view().initialGatewayConnection)}
+        fallback={
+          <ConnectingSplash
+            renderContent={
+              view().bootError
+                ? failure
+                : waiting() && view().gatewaySnapshot.offlineStable
+                  ? connection
+                  : undefined
+            }
+          />
+        }
       >
         <PluginSurface
           surface="workspace"
@@ -708,7 +737,7 @@ export function ApplicationShell(props: {
             ),
             routeId: view().activeRoute,
           }}
-          renderDefault={() => workspace}
+          renderDefault={workspace}
         />
       </Show>
     </>

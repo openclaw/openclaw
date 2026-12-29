@@ -423,6 +423,9 @@ export function readShellView(host: ShellViewHost) {
   return {
     readOnlyConfigNotice,
     nowMs: Date.now(),
+    awaitingBootOwner:
+      runtime.warmBoot && (runtime.bootOwnerPending || !presentationScope.readyOnce),
+    bootError: host.routeState.routeError,
     routeReady: host.routeState.routeId !== undefined || host.routeState.routeFailed,
     initialGatewayConnection,
     browserRestoreWidth,

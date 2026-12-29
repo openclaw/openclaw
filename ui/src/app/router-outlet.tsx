@@ -59,7 +59,7 @@ function RouteNotFound(props: { href: string }) {
   );
 }
 
-function RouteError(props: RouteErrorProps) {
+export function RouteError(props: RouteErrorProps) {
   onSettled(() => finishBootFrame());
   const staleChunk = () => isStaleChunkImportError(props.error);
   const handleRetry = (event: Event) => {

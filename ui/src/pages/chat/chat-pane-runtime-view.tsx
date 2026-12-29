@@ -139,7 +139,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     const joinDetails =
       runtime.routeFace === "dashboard" ||
       !root.hasAttribute("data-openclaw-boot-chat") ||
-      root.hasAttribute("data-openclaw-boot-reload");
+      root.hasAttribute("data-openclaw-warm-frame");
     const pendingSnapshot = waitForPrewarmedChatSnapshot(
       resolveChatSnapshotKey(
         {

@@ -1055,6 +1055,34 @@ it("releases auto-collapse on entry to Chat only when no right dock stays", asyn
   expect(readShellView(owner).navCollapsed).toBe(true);
 });
 
+it("holds saved chat until the first confirmed connection, not an ordinary reconnect", async () => {
+  const { runtime, gateway, refresh, query } = await mountShell();
+  vi.spyOn(runtime, "warmBoot", "get").mockReturnValue(true);
+  const publish = gateway();
+  const connect = vi.spyOn(runtime.context.gateway, "connect").mockImplementation(() => {});
+  const retry = () => query<HTMLButtonElement>(".gateway-connection-view .btn.primary");
+  for (const phase of ["connecting", "offline"] as const) {
+    const reconnectAt = phase === "offline" ? Date.now() + 1000 : undefined;
+    publish({ phase, offlineStable: true, reconnectAt });
+    refresh();
+    expect(query('.connect-splash [data-connection-state="reconnecting"]')).not.toBeNull();
+    expect(retry()).toBeNull();
+    expect(query(".shell")).toBeNull();
+  }
+  publish({ phase: "offline", offlineStable: true });
+  refresh();
+  retry()?.click();
+  expect(connect).toHaveBeenCalledOnce();
+  expect(query(".shell")).toBeNull();
+  publish({ phase: "connected" });
+  refresh();
+  const shell = query(".shell");
+  expect(shell).not.toBeNull();
+  publish({ phase: "reconnecting", offlineStable: true });
+  refresh();
+  expect(query(".shell")).toBe(shell);
+});
+
 it("reserves Browser on a new shell while reconnecting a previously ready Gateway", async () => {
   vi.stubGlobal("innerWidth", 1540);
   const { owner, gateway } = await mountShell();

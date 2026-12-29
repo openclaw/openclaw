@@ -90,19 +90,7 @@ export function ConnectingSplash(props: {
   status?: string;
   renderContent?: () => SolidJSX.Element;
 }) {
-  const basePath = document.documentElement.dataset.openclawControlUiBasePath ?? "";
-  const pathname = location.pathname.slice(basePath.length) || "/";
-  const route = /^\/new\/?$/.test(pathname)
-    ? "new"
-    : /^\/(?:settings\/)?sessions\/?$/.test(pathname)
-      ? "sessions"
-      : /^\/(?:automations|cron)\/?$/.test(pathname)
-        ? "cron"
-        : /^\/settings(?:\/|$)/.test(pathname)
-          ? "settings"
-          : /^\/chat(?:\/|$)/.test(pathname) && !new URLSearchParams(location.search).has("catalog")
-            ? "chat"
-            : "other";
+  const route = document.documentElement.dataset.openclawBootRoute ?? "other";
   const sidebar = document.getElementById("openclaw-status-sidebar");
   return (
     <main

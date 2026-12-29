@@ -154,6 +154,36 @@ async function waitForPersistedWarmState(page: Page): Promise<void> {
     .toEqual({ bootRecord: true, roster: true, transcript: true });
 }
 
+function watchSavedAccount(markers: string[]) {
+  let exposed = false;
+  const sample = () => {
+    const inputs = document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+      "input,textarea",
+    );
+    const values = Array.from(inputs, (field) => field.value);
+    const text = [document.title, document.body?.textContent, ...values].join(" ");
+    exposed ||= markers.some((marker) => text.includes(marker));
+  };
+  const dom = new MutationObserver(sample);
+  dom.observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
+  let frame = requestAnimationFrame(function paint() {
+    sample();
+    frame = requestAnimationFrame(paint);
+  });
+  Reflect.set(window, "finishSavedAccountProbe", () => {
+    dom.disconnect();
+    cancelAnimationFrame(frame);
+    sample();
+    return exposed;
+  });
+}
+
+async function expectUnconfirmedShell(page: Page) {
+  await page.locator(".connect-splash").waitFor();
+  expect(await page.locator(".shell").count()).toBe(0);
+  expect(await page.evaluate(() => Reflect.get(window, "finishSavedAccountProbe")())).toBe(false);
+}
+
 suite.define(() => {
   it("rebuilds stable-format history without losing independent draft or queued input on reload", () =>
     suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
@@ -582,11 +612,13 @@ suite.define(() => {
         const transcript = page.locator(".chat-thread-inner");
         await sidebar.getByText("Cached only session", { exact: true }).waitFor();
         await transcript.getByText(transcriptText, { exact: true }).waitFor();
+        const editor = page.locator(".agent-chat__composer-combobox textarea");
+        const savedDraft = "A draft before reconnect";
         if (profile === "matching") {
           await expectOwnMessageAlignment(page);
-          await page
-            .locator(".agent-chat__composer-combobox textarea")
-            .fill("A draft before reconnect");
+        }
+        if (["matching", "different", "offline", "trusted-proxy"].includes(profile)) {
+          await editor.fill(savedDraft);
         }
         await waitForPersistedWarmState(page);
         const hello: unknown = await page.evaluate(() =>
@@ -600,6 +632,13 @@ suite.define(() => {
             expect.objectContaining({ user: expect.objectContaining({ id: "profile-a" }) }),
           ]),
         );
+        await page.addInitScript(watchSavedAccount, [
+          transcriptText,
+          "Cached only session",
+          currentRow.label,
+          "Remembered model",
+          savedDraft,
+        ]);
 
         if (profile === "legacy-rail") {
           const { records } = await page.evaluate<
@@ -615,6 +654,9 @@ suite.define(() => {
           await page.evaluate(snapshotStorage, records);
           modules.release();
           await gateway.waitForRequest("connect");
+          await expectUnconfirmedShell(page);
+          expect(await gateway.getRequests("sessions.list")).toEqual([]);
+          await gateway.resolveDeferred("connect");
           await sidebar.locator("aside.sidebar").waitFor();
           expect(
             await sidebar
@@ -624,8 +666,6 @@ suite.define(() => {
           expect(await sidebar.locator("aside.sidebar").getAttribute("data-snapshot-state")).toBe(
             "live",
           );
-          expect(await gateway.getRequests("sessions.list")).toEqual([]);
-          await gateway.resolveDeferred("connect");
           await transcript.getByText(transcriptText, { exact: true }).waitFor();
           return;
         }
@@ -683,18 +723,18 @@ suite.define(() => {
         if (profile === "offline") {
           await gateway.setOnline(false);
           await page.reload();
-          await transcript.getByText(transcriptText, { exact: true }).waitFor();
-          await sidebar.getByText("Cached only session", { exact: true }).waitFor();
-          await page.locator(".chat-pane__connection-state").waitFor({ state: "visible" });
+          await page
+            .locator('.gateway-connection-view[data-connection-state="reconnecting"]')
+            .waitFor();
+          await capture("warm-offline-before-socket.png");
+          await expectUnconfirmedShell(page);
           expect(
             await page.evaluate(() =>
               JSON.parse(sessionStorage.getItem("openclaw.identity-proof.placeholders") ?? "null"),
             ),
-          ).toEqual(["Message Observatory"]);
-          expect(await page.locator(".chat-pane-cache__pane--active .skeleton").count()).toBe(0);
+          ).toEqual([]);
           expect(await gateway.getRequests("connect")).toEqual([]);
           expect(await gateway.getRequests("chat.send")).toEqual([]);
-          await capture("warm-offline-before-socket.png");
           return;
         }
         if (profile === "matching") {
@@ -712,6 +752,7 @@ suite.define(() => {
                     JSON.parse(event.data).event === "connect.challenge"
                   ) {
                     heldChallenge = true;
+                    Reflect.set(window, "warmChallengeHeld", true);
                     document.addEventListener(
                       "openclaw-proof-release-challenge",
                       () => dispatch(event),
@@ -727,29 +768,8 @@ suite.define(() => {
           });
         }
         await page.reload({ waitUntil: "commit" });
-        await sidebar.locator(".sidebar-footer-bar__home").waitFor();
-        await sidebar.getByText("Cached only session", { exact: true }).waitFor();
-        await transcript.getByText(transcriptText, { exact: true }).waitFor();
-        expect(await gateway.getRequests("sessions.list")).toEqual([]);
-        expect(await gateway.getRequests("chat.startup")).toEqual([]);
-        if (profile === "trusted-proxy") {
-          await capture("bootstrap-before-hello.png");
-          expect(bootstrapRequests).toBe(0);
-          await sidebar.getByRole("button", { name: /^Observatory ·/u }).waitFor();
-        }
         if (profile === "matching") {
-          await expectOwnMessageAlignment(page);
-          const composer = page.locator(".agent-chat__composer-combobox textarea");
-          await expect.poll(() => composer.inputValue()).toBe("A draft before reconnect");
-          await expect.poll(() => composer.isEnabled()).toBe(true);
-          await expect
-            .poll(() => page.locator("[data-chat-model-select]").textContent())
-            .toContain("Remembered model");
-          await page.locator("[data-composer-catalog-state=stale]").waitFor({ state: "visible" });
-          await composer.fill("Typing while the Gateway is still connecting");
-          expect(await gateway.getRequests("chat.send")).toEqual([]);
-        }
-        if (profile === "matching") {
+          await page.waitForFunction(() => Reflect.get(window, "warmChallengeHeld"));
           expect(await gateway.getRequests("connect")).toEqual([]);
           expect(await gateway.getSocketCount()).toBe(1);
           await page.evaluate(() =>
@@ -757,6 +777,12 @@ suite.define(() => {
           );
         }
         const connect = await gateway.waitForRequest("connect");
+        expect(await gateway.getRequests("sessions.list")).toEqual([]);
+        expect(await gateway.getRequests("chat.startup")).toEqual([]);
+        if (profile === "trusted-proxy") {
+          await capture("bootstrap-before-hello.png");
+          expect(bootstrapRequests).toBe(0);
+        }
         await capture(`warm-${profile}-before-hello.png`);
 
         await gateway.setSessionsListResponse({
@@ -825,6 +851,7 @@ suite.define(() => {
             ],
           });
         }
+        await expectUnconfirmedShell(page);
         if (profile === "different") {
           const client = isRecord(connect.params) ? connect.params.client : null;
           if (!isRecord(client) || typeof client.instanceId !== "string") {
@@ -842,9 +869,37 @@ suite.define(() => {
             },
           });
         } else {
+          if (profile === "matching") {
+            await gateway.deferNext("chat.startup");
+            await gateway.deferNext("models.list", { sessionKey });
+            await gateway.deferNext("agent.identity.get");
+          }
           await gateway.resolveDeferred("connect");
         }
         const startup = await gateway.waitForRequest("chat.startup");
+        if (profile === "matching") {
+          await expectOwnMessageAlignment(page);
+          await expect.poll(() => editor.inputValue()).toBe(savedDraft);
+          await expect.poll(() => editor.isEnabled()).toBe(true);
+          await gateway.waitForRequest("agent.identity.get");
+          expect(await editor.getAttribute("placeholder")).toBe("Message Assistant");
+          await gateway.resolveDeferred("agent.identity.get");
+          await editor.fill("Typing while history refreshes");
+          await gateway.resolveDeferred("chat.startup");
+          await gateway.waitForRequest("models.list", { match: { sessionKey } });
+          const model = page.locator("[data-chat-model-select]");
+          await page.locator("[data-composer-catalog-state=stale]").waitFor({ state: "visible" });
+          expect(await model.textContent()).toContain("Remembered model");
+          expect(await model.getAttribute("data-chat-select-value")).toBe("openai/warm-model");
+          expect(await model.getAttribute("aria-disabled")).toBe("true");
+          expect(await editor.inputValue()).toBe("Typing while history refreshes");
+          const models = [{ id: "warm-model", provider: "openai", name: "Live model" }];
+          await gateway.resolveDeferred("models.list", { models }, { match: { sessionKey } });
+          await expect.poll(() => model.textContent()).toContain("Live model");
+          expect(await model.getAttribute("aria-disabled")).toBe("false");
+          expect(await model.getAttribute("data-chat-select-value")).toBe("openai/warm-model");
+          expect(await gateway.getRequests("chat.send")).toEqual([]);
+        }
         if (profile === "different") {
           expect(startup.params).toMatchObject({ sessionKey });
           expect(startup.params).not.toHaveProperty("cursor");
@@ -869,12 +924,21 @@ suite.define(() => {
         const finalText =
           profile === "different" ? "This is profile B's conversation." : transcriptText;
         await transcript.getByText(finalText, { exact: true }).waitFor();
+        if (profile === "trusted-proxy") {
+          await sidebar.getByRole("button", { name: /^Observatory ·/u }).waitFor();
+          expect(await editor.inputValue()).toBe(savedDraft);
+        }
+        if (profile === "different") {
+          expect(await editor.inputValue()).toBe("");
+        }
         if (profile === "matching") {
+          expect(await editor.inputValue()).toBe("Typing while history refreshes");
+          await expect.poll(() => editor.getAttribute("placeholder")).toBe("Message Observatory");
           expect(
             await page.evaluate(() =>
               JSON.parse(sessionStorage.getItem("openclaw.identity-proof.placeholders") ?? "null"),
             ),
-          ).toEqual(["Message Observatory"]);
+          ).toEqual(["Message Assistant", "Message Observatory"]);
         }
         await capture(`warm-${profile}-after-hello.png`);
         if (profile === "large" || shortTail || imported) {
