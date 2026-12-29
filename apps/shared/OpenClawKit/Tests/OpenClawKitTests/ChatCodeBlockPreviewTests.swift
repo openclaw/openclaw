@@ -49,7 +49,7 @@ struct ChatCodeBlockPreviewTests {
                 context: context,
                 variant: .standard,
                 typography: typography,
-                textColor: OpenClawChatTheme.assistantText).listView(list).codeBlockView(code)
+                textColor: OpenClawChatTheme.assistantText).listView(list, isLast: true).codeBlockView(code)
         }
         #expect(code.preview(wrappedAt: nil)?.lineCount == 30)
         #expect(view(.assistant, .response).isAnswer)

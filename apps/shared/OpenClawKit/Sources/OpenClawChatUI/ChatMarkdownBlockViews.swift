@@ -602,7 +602,10 @@ struct ChatMarkdownListView: View {
     let variant: ChatMarkdownVariant
     let typography: ChatMarkdownRenderer.Typography
     let textColor: Color
+    /// Only the growing end of a live reply may fade.
     var isStreaming = false
+    /// Markdown completion is independent of the fade: a settled live row still parses as streaming.
+    var markdownIsComplete = true
     var depth = 0
 
     private var codeOffsets: [[Int]] {
@@ -633,7 +636,9 @@ struct ChatMarkdownListView: View {
                                     .font(self.typography.proseFont)
                             } else {
                                 ForEach(self.list.items[index].content.indices, id: \.self) { contentIndex in
-                                    self.content(self.list.items[index].content[contentIndex])
+                                    self.content(
+                                        self.list.items[index].content[contentIndex],
+                                        isGrowingEnd: self.isGrowingEnd(itemIndex: index, contentIndex: contentIndex))
                                         .chatCodeOffset(codeOffsets.isEmpty ? 0 : codeOffsets[index][contentIndex])
                                 }
                             }
@@ -687,11 +692,18 @@ struct ChatMarkdownListView: View {
         }
     }
 
+    /// Only the deepest, last piece of a streaming list still grows; everything above it has settled.
+    func isGrowingEnd(itemIndex: Int, contentIndex: Int) -> Bool {
+        self.isStreaming &&
+            itemIndex == self.list.items.count - 1 &&
+            contentIndex == self.list.items[itemIndex].content.count - 1
+    }
+
     @ViewBuilder
-    private func content(_ content: ChatMarkdownListItemContent) -> some View {
+    private func content(_ content: ChatMarkdownListItemContent, isGrowingEnd: Bool) -> some View {
         switch content {
         case let .markdown(markdown):
-            if self.isStreaming {
+            if isGrowingEnd {
                 let kind: AssistantTextSegment.Kind = self.typography == .thinking ? .thinking : .response
                 let variant = self.variant
                 let ink = self.textColor
@@ -708,7 +720,7 @@ struct ChatMarkdownListView: View {
         case let .code(code):
             self.codeBlockView(code)
         case let .list(list):
-            self.nestedListView(list)
+            self.nestedListView(list, isStreaming: isGrowingEnd)
         }
     }
 
@@ -722,17 +734,19 @@ struct ChatMarkdownListView: View {
             context: self.context,
             variant: self.variant,
             typography: self.typography,
-            textColor: self.textColor)
+            textColor: self.textColor,
+            isComplete: self.markdownIsComplete)
     }
 
-    func nestedListView(_ list: ChatMarkdownList) -> ChatMarkdownListView {
+    func nestedListView(_ list: ChatMarkdownList, isStreaming: Bool) -> ChatMarkdownListView {
         ChatMarkdownListView(
             list: list,
             context: self.context,
             variant: self.variant,
             typography: self.typography,
             textColor: self.textColor,
-            isStreaming: self.isStreaming,
+            isStreaming: isStreaming,
+            markdownIsComplete: self.markdownIsComplete,
             depth: self.depth + 1)
     }
 
