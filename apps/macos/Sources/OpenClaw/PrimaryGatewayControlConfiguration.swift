@@ -106,9 +106,10 @@ enum PrimaryGatewayControlConfiguration: Sendable {
             let previousRemotePort = clearsTargetDefaults ? nil : RemotePortTunnel.ports(
                 root: current, sshHost: parsedTarget.host).remote
             let resolvedRemotePort = remotePort ?? previousRemotePort ?? 18789
-            let hadSSHTunnel = ConnectionModeResolver.resolve(root: current).mode == .remote &&
+            let preserveListener = ConnectionModeResolver.fileMode(gateway) != "local" &&
+                ConnectionModeResolver.resolve(root: current).mode == .remote &&
                 GatewayRemoteConfig.resolveTransport(root: current) == .ssh
-            let tunnelPort: Int = if localPort == nil, !hadSSHTunnel {
+            let tunnelPort: Int = if localPort == nil, !preserveListener {
                 RemotePortTunnel.port(
                     preferred: effectiveLocalPort,
                     avoiding: RemotePortTunnel.reservedLocalPorts(

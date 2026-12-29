@@ -122,7 +122,7 @@ final class RemotePortTunnel: @unchecked Sendable {
             hostsLocalGateway: AppDefaults.standard.bool(forKey: hostsLocalGatewayWithRemotePrimaryKey),
             localGatewayPort: GatewayEnvironment.gatewayPort(root: root))
         let gateway = root["gateway"] as? [String: Any]
-        let preferred = ConnectionModeResolver.fileMode(gateway) == "local" && reserved.contains(ports.local)
+        let preferred = ConnectionModeResolver.fileMode(gateway) == "local"
             ? Self.port(preferred: ports.local, avoiding: reserved, remotePort: ports.remote)
             : ports.local
         return Configuration(

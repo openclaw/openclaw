@@ -69,13 +69,19 @@ struct PrimaryGatewayConnectionDraftTests {
             try draft.save()
 
             var root = OpenClawConfigFile.loadDict()
-            var gateway = try #require(root["gateway"] as? [String: Any])
-            #expect(gateway["mode"] as? String == "local")
+            #expect((root["gateway"] as? [String: Any])?["mode"] as? String == "local")
             if transport == .ssh {
                 let port = RemotePortTunnel.localPort(root: root)
-                #expect(![18789, 18790, 18791, 18792].contains(port))
-                #expect(port != 18793)
-                gateway["port"] = port
+                #expect(!(18789...18793).contains(port))
+                let edit = PrimaryGatewayConnectionDraft(state: state)
+                edit.remotePort = String(port - 1)
+                try edit.save()
+                root = OpenClawConfigFile.loadDict()
+                #expect(RemotePortTunnel.localPort(root: root) != port)
+            }
+            var gateway = try #require(root["gateway"] as? [String: Any])
+            if transport == .ssh {
+                gateway["port"] = RemotePortTunnel.localPort(root: root)
             } else {
                 var remote = try #require(gateway["remote"] as? [String: Any])
                 remote["token"] = "rotated-test-token"
