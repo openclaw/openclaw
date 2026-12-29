@@ -199,7 +199,9 @@ YAML
 const fs = require("node:fs");
 const token = JSON.parse(fs.readFileSync(0, "utf8")).services.token.environment.OPENCLAW_GATEWAY_TOKEN;
 if (typeof token !== "string" || /[\r\n\t]/u.test(token)) process.exit(1);
-process.stdout.write(token);
+// Compose escapes literal dollars for a second interpolation pass when it
+// serializes a model. This reader consumes the value, not another Compose file.
+process.stdout.write(token.replaceAll("$$", "$"));
 '
 }
 

@@ -76,6 +76,7 @@ const dotenvCases = [
   "literal${UNSET_FIXTURE}",
   "$TOKEN",
   " leading trailing ",
+  "literal$$dollars",
 ];
 const tableRoot = mkdtempSync(join(tmpdir(), "openclaw-compose-token-"));
 try {
