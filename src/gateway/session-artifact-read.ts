@@ -8,16 +8,22 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/artifacts.js";
 import { findMarkdownImageSpans } from "../../packages/markdown-core/src/image-spans.js";
 import type { SessionTranscriptReadScope } from "../config/sessions/session-accessor.sqlite-contract.js";
+import { readPreparedSessionEntryPublicationSource } from "../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import type { CurrentTranscriptProjection } from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import {
   iterateVisibleMessageRange,
   resolveVisibleMessagePositions,
 } from "../config/sessions/session-accessor.sqlite-reset-window.js";
+import {
+  readCommittedTranscriptPrefix,
+  readFinalSessionTranscriptProjection,
+} from "../config/sessions/session-transcript-authority.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { resolveSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { hasUncommittedSqliteWrites } from "../infra/sqlite-schema-facts.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
+import { sessionChanges, type SessionRowChange } from "../sessions/session-row-changes.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
@@ -47,6 +53,7 @@ import type {
 import {
   buildVisiblePrefixScopeToken,
   matchesVisiblePrefixCursor,
+  visiblePrefixScopeToken,
 } from "./session-visible-prefix-cursor.js";
 import {
   parseTranscriptImageArtifactId,
@@ -437,6 +444,7 @@ export type ArtifactSummarySyncPayload =
     };
 
 type ArtifactSummaryCacheEntry = {
+  session: { sessionKey: string; sessionId: string };
   cursor: ArtifactSummaryExternalSeed;
   resultBytes: number;
   assistantMask?: Uint8Array;
@@ -472,6 +480,65 @@ const mainSummaryCacheKey = (
     query.messageRole,
     Boolean(query.includeAttachments),
   ]);
+
+let stopTrackingSummaries: (() => void) | undefined;
+
+function forgetSummary(cacheKey: string) {
+  mainProcessSummaryLists.delete(cacheKey);
+  if (!mainProcessSummaryLists.size) {
+    stopTrackingSummaries?.();
+    stopTrackingSummaries = undefined;
+  }
+}
+
+function trackSummaryPrefix(change: SessionRowChange) {
+  if (!("sessionKey" in change) || change.scope !== "transcript" || !change.storePath) {
+    return;
+  }
+  const current = readFinalSessionTranscriptProjection(change);
+  if (
+    !current?.unchangedPrefix ||
+    current.needsRebuild !== 0 ||
+    current.indexedSeq !== current.rawSeq
+  ) {
+    return;
+  }
+  const { identity } = readPreparedSessionEntryPublicationSource(change);
+  if (typeof identity !== "string" || !identity) {
+    return;
+  }
+  const { sessionId } = current;
+  const generation = current.unchangedPrefix.previousGeneration;
+  const previousToken = visiblePrefixScopeToken(identity, generation);
+  // A writer can report a different agent or a physical path instead of an alias.
+  // Check only retained cursors. Keep every caller's results under its original key.
+  for (const key of mainProcessSummaryLists.keys()) {
+    const entry = mainProcessSummaryLists.peek(key);
+    if (
+      !entry ||
+      entry.session.sessionId !== sessionId ||
+      entry.session.sessionKey !== change.sessionKey ||
+      entry.cursor.scopeToken !== previousToken
+    ) {
+      continue;
+    }
+    const { cursor } = entry;
+    const prefix = readCommittedTranscriptPrefix(
+      change,
+      { sessionId, generation, rawSeq: cursor.indexedSeq },
+      identity,
+    );
+    if (!prefix || prefix.rawSeq === null || prefix.rawSeq <= cursor.indexedSeq) {
+      continue;
+    }
+    // An attachment can rewrite the new prompt. Retain the old revision and
+    // position so the reader still validates the visible prefix.
+    mainProcessSummaryLists.replaceExisting(key, {
+      ...entry,
+      cursor: { ...cursor, scopeToken: visiblePrefixScopeToken(identity, prefix.generation) },
+    });
+  }
+}
 
 const isAssistantDerivedQuery = (query: ArtifactSummaryListQuery) =>
   query.messageRole === "assistant" &&
@@ -566,6 +633,7 @@ function deriveAssistantSummaryResult(entry: ArtifactSummaryCacheEntry): Artifac
 
 function storeMainProcessSummaryEntry(
   cacheKey: string,
+  session: ArtifactSummaryCacheEntry["session"],
   cursor: ArtifactSummaryExternalSeed,
   result: ArtifactSummaryListResult,
   payloadBytes: number,
@@ -573,16 +641,18 @@ function storeMainProcessSummaryEntry(
 ): ArtifactSummaryCacheEntry | undefined {
   const resultBytes = payloadBytes + (assistantMask?.byteLength ?? 0);
   if (resultBytes > ARTIFACT_SUMMARY_CACHE_BYTES) {
-    mainProcessSummaryLists.delete(cacheKey);
+    forgetSummary(cacheKey);
     return undefined;
   }
   const entry: ArtifactSummaryCacheEntry = {
+    session,
     cursor: { ...cursor, baseBytes: resultBytes },
     resultBytes,
     assistantMask,
     result,
   };
   mainProcessSummaryLists.set(cacheKey, entry);
+  stopTrackingSummaries ??= sessionChanges.subscribeFacts(trackSummaryPrefix);
   return entry;
 }
 
@@ -624,9 +694,10 @@ export function applyArtifactSummaryWorkerSync(
           : base.result,
     );
   }
+  const session = { sessionId: scope.sessionId, sessionKey: query.sessionKey };
   if (sync.filesTooBig) {
     oversizedFilesKeys.set(filesKey, true);
-    mainProcessSummaryLists.delete(filesKey);
+    forgetSummary(filesKey);
     if (derived) {
       if (sync.sync === "delta" && prepared?.baseEntry?.assistantMask) {
         return structuredClone({
@@ -639,6 +710,7 @@ export function applyArtifactSummaryWorkerSync(
       }
       storeMainProcessSummaryEntry(
         exactKey,
+        session,
         { ...sync.cursor, metadataBytes: 0, attachmentsTruncated: false },
         workerResult,
         sync.sync === "full" ? sync.payloadBytes : ARTIFACT_SUMMARY_CACHE_BYTES + 1,
@@ -690,7 +762,7 @@ export function applyArtifactSummaryWorkerSync(
       !current ||
       current.cursor.revision === sync.baseRevision ||
       sync.cursor.indexedSeq > current.cursor.indexedSeq
-        ? storeMainProcessSummaryEntry(cacheKey, sync.cursor, merged, payloadBytes, mask)
+        ? storeMainProcessSummaryEntry(cacheKey, session, sync.cursor, merged, payloadBytes, mask)
         : undefined;
     return structuredClone(
       derived && mask
@@ -702,13 +774,14 @@ export function applyArtifactSummaryWorkerSync(
   }
   const stored = storeMainProcessSummaryEntry(
     cacheKey,
+    session,
     sync.cursor,
     workerResult,
     sync.payloadBytes,
     sync.assistantMask,
   );
   if (derived && cacheKey !== exactKey) {
-    mainProcessSummaryLists.delete(exactKey);
+    forgetSummary(exactKey);
   }
   return structuredClone(
     derived && sync.assistantMask

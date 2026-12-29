@@ -1,3 +1,5 @@
+import { mkdir, symlink } from "node:fs/promises";
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import {
@@ -10,10 +12,15 @@ import { readCurrentProjectionSnapshot } from "../config/sessions/session-access
 import { resolveSqliteTranscriptReadScope } from "../config/sessions/session-accessor.sqlite-read-scope.js";
 import { toDatabaseOptions } from "../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "../config/sessions/session-transcript-index.js";
+import { prepareModelPromptProjection } from "../sessions/user-turn-transcript.message.js";
 import { withFreshOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly-open.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
-import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -92,7 +99,7 @@ function readSummariesForKey(
         preparedSeed,
       )
     : result.value.result;
-  return { value, eventRows };
+  return { value, eventRows, sync: result.value.summarySync?.sync };
 }
 
 it("incrementally scans appended messages and invalidates on branch switch or reset", () =>
@@ -443,6 +450,45 @@ it("scans once for oversized assistant-first lists and preserves the full summar
       expect(extendedOutputs.value.artifacts).toHaveLength(11);
       expect(extendedOutputs.eventRows).toBe(2);
 
+      // Keep the smaller assistant list when user files push the full summary past its budget.
+      let previous = "m-10";
+      for (let i = 0; i < 9; i++) {
+        const eventId = `upload-${i}`;
+        await appendTranscriptMessage(sharedScope, {
+          eventId,
+          parentId: previous,
+          message: { ...message, role: "user" },
+        });
+        previous = eventId;
+      }
+      await waitForSessionTranscriptProjection(sharedScope);
+      const assistants = () =>
+        readSummariesForKey(sharedResolved, sharedScope.sessionKey, {
+          messageRole: "assistant",
+          provideAttachmentProjector: true,
+        });
+      expect(assistants().value).toEqual(extendedOutputs.value);
+      // The next read stores just the assistant list under its own key.
+      const retained = assistants();
+      expect(retained.sync).toBe("full");
+      expect(retained.value).toEqual(extendedOutputs.value);
+      expect(assistants().eventRows).toBe(0);
+      const submitted = await appendTranscriptMessage(sharedScope, {
+        eventId: "submitted",
+        parentId: previous,
+        message: { role: "user", content: "note" },
+      });
+      await rewritePreparedTranscriptMessageAtAnchor(
+        expectDefined(submitted?.anchor, "submitted message"),
+        (current) => prepareModelPromptProjection(current, "note with extracted text"),
+      );
+      await waitForSessionTranscriptProjection(sharedScope);
+      const refreshed = assistants();
+      expect(refreshed.value).toEqual(extendedOutputs.value);
+      expect(refreshed.sync).toBe("delta");
+      // Validate the previous last message and read only the new message.
+      expect(refreshed.eventRows).toBe(2);
+
       // >8 MiB full list cannot be retained; assistant-first still traverses only once.
       const oversizedScope = {
         agentId: "main",
@@ -472,6 +518,77 @@ it("scans once for oversized assistant-first lists and preserves the full summar
       });
       expect(oversizedOutputs.value.artifacts).toHaveLength(19);
       expect(oversizedOutputs.eventRows).toBe(19);
+    },
+  ));
+
+it("keeps separate Files cursors through a shared database and a directory alias", () =>
+  withOpenClawTestState(
+    { scenario: "minimal", label: "artifact-shared-rewrite" },
+    async (state) => {
+      const directory = state.statePath("physical");
+      await mkdir(directory);
+      await symlink(directory, state.statePath("alias"), "junction");
+      const storePath = state.statePath("physical", "shared.sqlite");
+      openOpenClawAgentDatabase({ agentId: "main", path: storePath, env: state.env });
+      const scope = {
+        env: state.env,
+        agentId: "secondary",
+        sessionId: "shared-file-list",
+        sessionKey: "agent:secondary:shared-files",
+        storePath,
+      };
+      await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+      await appendTranscriptMessage(scope, {
+        eventId: "first",
+        parentId: null,
+        message: {
+          role: "assistant",
+          content: [{ type: "file", title: "first.txt", data: "b2s=" }],
+        },
+      });
+      await appendTranscriptMessage(scope, {
+        eventId: "second",
+        parentId: "first",
+        message: { role: "user", content: "earlier" },
+      });
+      await waitForSessionTranscriptProjection(scope);
+      const resolved = resolveSqliteTranscriptReadScope(scope);
+      const owner = resolveSqliteTranscriptReadScope({ ...scope, agentId: "main" });
+      const alias = resolveSqliteTranscriptReadScope({
+        ...scope,
+        storePath: state.statePath("alias", "shared.sqlite"),
+      });
+      expect(resolved.agentId).toBe("secondary");
+      expect(owner.agentId).toBe("main");
+      expect(toDatabaseOptions(resolved).agentId).toBe(owner.agentId);
+      const list = (target: typeof resolved) =>
+        readSummariesForKey(target, scope.sessionKey, {
+          includeAttachments: true,
+          provideAttachmentProjector: true,
+        });
+      for (const target of [resolved, owner, alias]) {
+        const cold = list(target);
+        expect(cold.sync).toBe("full");
+        expect(cold.value.artifacts.map((row) => row.title)).toEqual(["first.txt"]);
+        expect(list(target).eventRows).toBe(0);
+      }
+      const submitted = await appendTranscriptMessage(scope, {
+        eventId: "next",
+        parentId: "second",
+        message: { role: "user", content: "next" },
+      });
+      await rewritePreparedTranscriptMessageAtAnchor(
+        expectDefined(submitted?.anchor, "submitted message"),
+        (message) => prepareModelPromptProjection(message, "next with extracted text"),
+      );
+      await waitForSessionTranscriptProjection(scope);
+      for (const target of [owner, resolved, alias]) {
+        const refreshed = list(target);
+        expect(refreshed.value.artifacts.map((row) => row.title)).toEqual(["first.txt"]);
+        expect(refreshed.sync).toBe("delta");
+        // Validate the previous last message and read only the new message.
+        expect(refreshed.eventRows).toBe(2);
+      }
     },
   ));
 
@@ -619,13 +736,30 @@ it("reuses main-process summary cache across cold worker connections for exact h
       expect(assistantRepeat.eventRows).toBe(0);
       expect(assistantRepeat.value.artifacts.map((a) => a.title)).toEqual(["image 2"]);
 
-      // Append 2 messages; cold worker 4 scans only the appended suffix via delta sync for files,
-      // and cold worker 5 serves the paired assistant view from the refreshed shared entry in 0 rows.
-      await appendTranscriptMessage(scope, {
+      // Attaching a file records a different model prompt after the user message is saved.
+      const submitted = await appendTranscriptMessage(scope, {
         eventId: "cw-40",
         parentId,
-        message: { role: "user", content: "plain follow up" },
+        message: {
+          role: "user",
+          content: "plain follow up",
+          __openclaw: {
+            media: [
+              {
+                url: "media://inbound/note.txt",
+                fileName: "note.txt",
+                kind: "file",
+                contentType: "text/plain",
+                origin: "file",
+              },
+            ],
+          },
+        },
       });
+      await rewritePreparedTranscriptMessageAtAnchor(
+        expectDefined(submitted?.anchor, "submitted message"),
+        (message) => prepareModelPromptProjection(message, "plain follow up with extracted text"),
+      );
       await appendTranscriptMessage(scope, {
         eventId: "cw-41",
         parentId: "cw-40",
@@ -644,6 +778,14 @@ it("reuses main-process summary cache across cold worker connections for exact h
         "image 2",
         "image 3",
       ]);
+      expect(deltaRead.value.attachments?.messages).toContainEqual(
+        expect.objectContaining({
+          role: "user",
+          __openclaw: expect.objectContaining({
+            media: [expect.objectContaining({ fileName: "note.txt" })],
+          }),
+        }),
+      );
       deltaRead.value.artifacts[0]!.title = "mutated-delta";
       const afterDeltaMutation = readOnFreshWorker({ includeAttachments: true });
       expect(afterDeltaMutation.sync?.sync).toBe("unchanged");
@@ -717,7 +859,7 @@ it("reuses main-process summary cache across cold worker connections for exact h
       expect(reapplied.artifacts.map((a) => a.title)).toEqual(["image 1", "image 2", "image 3"]);
 
       // Whitespace- and JSON-escaped-whitespace-padded artifact block types remain visible through the prefilter.
-      await appendTranscriptMessage(scope, {
+      const last = await appendTranscriptMessage(scope, {
         eventId: "cw-42",
         parentId: "cw-41c",
         message: {
@@ -770,6 +912,16 @@ it("reuses main-process summary cache across cold worker connections for exact h
         "image 5",
         "padded.txt",
       ]);
+
+      // An edit at the last cached sequence keeps the event ID but changes the list.
+      await rewritePreparedTranscriptMessageAtAnchor(
+        expectDefined(last?.anchor, "listed message"),
+        (message) =>
+          Object.assign({}, message, { content: [{ type: "file", title: "edited.txt" }] }),
+      );
+      const edited = readOnFreshWorker({ includeAttachments: true });
+      expect(edited.sync?.sync).toBe("full");
+      expect(edited.value.artifacts.at(-1)?.title).toBe("edited.txt");
 
       // Branch switch invalidates the main-process cursor and triggers a clean full rescan.
       await appendTranscriptMessage(scope, {
