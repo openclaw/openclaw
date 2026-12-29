@@ -12,6 +12,7 @@ import { runInstallCommand } from "../infra/install-command.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { readOpenClawManagedNpmRootOverrides } from "../infra/npm-managed-root.js";
 import { pathMayExistSync } from "../infra/path-existence.js";
+import { isPathInside } from "../infra/path-guards.js";
 import { createSafeNpmInstallEnv } from "../infra/safe-package-install.js";
 import {
   isPluginNpmManagedPath,
@@ -23,7 +24,7 @@ import {
   resolvePluginNpmProjectDir,
   resolvePluginNpmProjectsDir,
 } from "./install-paths.js";
-import { hasRetainedManagedNpmInstallMarker } from "./managed-npm-retention.js";
+import { hasRetainedManagedNpmKeepFilesMarker } from "./managed-npm-retention.js";
 import { relinkOpenClawPeerDependenciesInManagedNpmRoot } from "./plugin-peer-link.js";
 import { defaultSlotIdForKey, resolveRetainedContextEngineIds } from "./slots.js";
 import {
@@ -170,12 +171,12 @@ function resolveSiblingManagedNpmProjectDirs(params: {
       continue;
     }
     if (
-      params.referencedPaths.some((referencedPath) =>
-        isUninstallPathInsideOrEqual(candidate, referencedPath),
+      params.referencedPaths.some(
+        (referencedPath) =>
+          isPathInside(path.resolve(candidate), path.resolve(referencedPath)) ||
+          isUninstallPathInsideOrEqual(candidate, referencedPath),
       ) ||
-      // Any retained marker defers this generation to the Gateway
-      // retirement owner, which protects paths a running Gateway may use.
-      hasRetainedManagedNpmInstallMarker(packageDir)
+      hasRetainedManagedNpmKeepFilesMarker(packageDir)
     ) {
       retainedTargets.push(candidate);
     } else {
@@ -750,6 +751,7 @@ async function applySinglePluginUninstallDirectoryRemoval(
 export async function applyPluginUninstallDirectoryRemoval(
   removal: PluginUninstallDirectoryRemoval | null,
   beforePersistentApply?: () => void,
+  revalidateAdditionalTargets?: () => void,
 ): Promise<{
   directoryRemoved: boolean;
   warnings: string[];
@@ -768,16 +770,15 @@ export async function applyPluginUninstallDirectoryRemoval(
   const failedAdditionalTargets: string[] = [...(removal.inspectionFailedTargets ?? [])];
   let directoryRemoved = primary.directoryRemoved;
   if (removal.cleanup?.kind === "npm") {
-    // Snapshot: the mutation guard replans and may splice targets out of
-    // removal.additionalTargets while cleanup runs; iterating the live
-    // array could skip the next leftover.
-    for (const target of [...(removal.additionalTargets ?? [])]) {
+    const additionalTargetsSnapshot = [...(removal.additionalTargets ?? [])];
+    for (const target of additionalTargetsSnapshot) {
       const packageDir = path.join(
         target,
         "node_modules",
         ...removal.cleanup.packageName.split("/"),
       );
       beforePersistentApply?.();
+      revalidateAdditionalTargets?.();
       if (!removal.additionalTargets?.includes(target)) {
         if (!removal.retainedTargets?.includes(target)) {
           warnings.push(
@@ -786,7 +787,7 @@ export async function applyPluginUninstallDirectoryRemoval(
         }
         continue;
       }
-      if (hasRetainedManagedNpmInstallMarker(packageDir)) {
+      if (hasRetainedManagedNpmKeepFilesMarker(packageDir)) {
         warnings.push(
           `Retained leftover plugin directory ${target}: it is still referenced or marked to keep its files, so cleanup must wait until that reference is removed.`,
         );

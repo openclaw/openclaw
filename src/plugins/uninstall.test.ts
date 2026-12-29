@@ -900,8 +900,7 @@ describe("uninstallPlugin", () => {
   }
 
   it("removes the plain project folder left behind by a force reinstall", async () => {
-    const { plainRoot, generationRoot, generationPluginDir } =
-      await createForceReinstallProjects();
+    const { plainRoot, generationRoot, generationPluginDir } = await createForceReinstallProjects();
 
     const removal = planKitchenSinkRemoval(
       generationPluginDir,
@@ -1046,9 +1045,49 @@ describe("uninstallPlugin", () => {
     await expectPathAccessState(plainRoot, "exists");
   });
 
-  it("does not plan leftover removal when leftover cleanup is disabled", async () => {
-    const { plainRoot, generationRoot, generationPluginDir } =
+  it("retains a leftover containing a configured symlink to outside", async () => {
+    const { plainRoot, generationRoot, plainPluginDir, generationPluginDir } =
       await createForceReinstallProjects();
+    const outsideBin = path.join(stateDir, "outside-bin");
+    await fs.mkdir(outsideBin, { recursive: true });
+    const binLink = path.join(plainPluginDir, "bin-link");
+    await fs.symlink(outsideBin, binLink, "junction");
+    const config = createPluginConfig({
+      entries: createSinglePluginEntries("openclaw-kitchen-sink-fixture"),
+      installs: {
+        "openclaw-kitchen-sink-fixture": {
+          source: "npm",
+          spec: "@openclaw/kitchen-sink@1.0.0",
+          installPath: generationPluginDir,
+        },
+      },
+    });
+    (config as Record<string, unknown>).tools = {
+      exec: { pathPrepend: [binLink] },
+    };
+
+    const plan = planTestUninstall({
+      config,
+      pluginId: "openclaw-kitchen-sink-fixture",
+      deleteFiles: true,
+      extensionsDir: stateExtensionsDir,
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok || !plan.directoryRemoval) {
+      throw new Error(plan.ok ? "missing removal" : plan.error);
+    }
+    expect(plan.directoryRemoval.additionalTargets).toBeUndefined();
+    expect(plan.directoryRemoval.retainedTargets).toEqual([plainRoot]);
+
+    const applied = await applyPluginUninstallDirectoryRemoval(plan.directoryRemoval);
+    expect(applied.directoryRemoved).toBe(true);
+    await expectPathAccessState(generationRoot, "missing");
+    await expectPathAccessState(plainRoot, "exists");
+    expect(await fs.realpath(binLink)).toBe(await fs.realpath(outsideBin));
+  });
+
+  it("does not plan leftover removal when leftover cleanup is disabled", async () => {
+    const { plainRoot, generationRoot, generationPluginDir } = await createForceReinstallProjects();
 
     const plan = planTestUninstall({
       config: createKitchenSinkInstallConfig(
@@ -1127,7 +1166,7 @@ describe("uninstallPlugin", () => {
     expect(applied.failedAdditionalTargets).toEqual([projectsDir]);
   });
 
-  it("retains a leftover project folder with a retained-install marker", async () => {
+  it("removes a leftover project folder with a retirement marker", async () => {
     const { plainRoot, generationRoot, plainPluginDir, generationPluginDir } =
       await createForceReinstallProjects();
     await markRetainedManagedNpmInstall({
@@ -1141,13 +1180,13 @@ describe("uninstallPlugin", () => {
       stateExtensionsDir,
       createSinglePluginEntries("openclaw-kitchen-sink-fixture"),
     );
-    expect(removal.additionalTargets).toBeUndefined();
-    expect(removal.retainedTargets).toEqual([plainRoot]);
+    expect(removal.additionalTargets).toEqual([plainRoot]);
+    expect(removal.retainedTargets).toBeUndefined();
 
     const applied = await applyPluginUninstallDirectoryRemoval(removal);
     expect(applied.directoryRemoved).toBe(true);
     await expectPathAccessState(generationRoot, "missing");
-    await expectPathAccessState(plainRoot, "exists");
+    await expectPathAccessState(plainRoot, "missing");
   });
 
   it("removes a partially removed leftover project folder on retry", async () => {
@@ -1170,8 +1209,7 @@ describe("uninstallPlugin", () => {
   });
 
   it("stops leftover removal when a reference returns during cleanup", async () => {
-    const { plainRoot, generationRoot, generationPluginDir } =
-      await createForceReinstallProjects();
+    const { plainRoot, generationRoot, generationPluginDir } = await createForceReinstallProjects();
     const removal = planKitchenSinkRemoval(
       generationPluginDir,
       stateExtensionsDir,
