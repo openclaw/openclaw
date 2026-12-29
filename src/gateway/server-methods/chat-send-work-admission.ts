@@ -579,14 +579,19 @@ export function createChatSendWorkAdmission(params: {
 }
 
 export function isChatSendSessionAwaitingResult(
-  { cfg, agentId, sessionKey, storePath }: PreparedChatSendSession,
+  { cfg, agentId, sessionKey, storePath, physicalStorePath }: PreparedChatSendSession,
   entry: InternalSessionEntry | undefined,
 ): boolean {
   return (
     readBackgroundProcessActivity(
       prepareGatewaySessionBackgroundProcessScope({ cfg, key: sessionKey, agentId, entry }),
     ).waiting ||
-    readLiveSessionSubagentYieldWait({ sessionKey, agentId, storePath, entry }) === "children"
+    readLiveSessionSubagentYieldWait({
+      sessionKey,
+      agentId,
+      storePath: physicalStorePath ?? storePath,
+      entry,
+    }) === "children"
   );
 }
 
