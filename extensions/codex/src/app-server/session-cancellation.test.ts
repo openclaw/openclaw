@@ -44,8 +44,8 @@ function holdBindingWrite(key: string) {
         ? asOptionalRecord(deserialize(request.input))
         : undefined;
     if (
-      command?.type === "pluginState.compareUpdate" &&
-      asOptionalRecord(command.input)?.key === key
+      /^pluginState\.(compareUpdate|delete)$/.test(String(command?.type)) &&
+      asOptionalRecord(command?.input)?.key === key
     ) {
       sends.push(() => post.call(this, message, transferList));
       entered.resolve();
@@ -74,7 +74,7 @@ it("reports an unavailable cancellation binding reader without claiming descenda
     kind: "set",
     binding: { threadId: "owned-thread", clientId: "owned-client", cwd: "/repo" },
   });
-  vi.spyOn(bindingStore, "prepareRead").mockResolvedValueOnce(undefined);
+  vi.spyOn(bindingStore, "prepareThreadOwnerGuard").mockResolvedValueOnce(undefined);
   const signalParent = vi.fn(async () => "stopped");
 
   await expect(
@@ -89,24 +89,33 @@ it("reports an unavailable cancellation binding reader without claiming descenda
 });
 
 it.each([
-  { change: "metadata", patch: { model: "next-model" }, stops: true },
-  { change: "client", patch: { clientId: "next-client" }, stops: false },
+  { change: "metadata", patch: { model: "next-model" }, outcome: "stopped" },
+  {
+    change: "client",
+    patch: { clientId: "next-client" },
+    outcome: "Error: Codex descendant cancellation binding changed",
+  },
+  {
+    change: "undisclosed",
+    patch: undefined,
+    outcome: "Error: Plugin state authority is unavailable",
+  },
 ])(
   "handles a pending binding $change write during Stop",
-  async ({ patch, stops }) => {
+  async ({ patch, outcome }) => {
     const fixture = await createOpenClawTestState({
       prefix: "codex-stop-pending-binding-",
       layout: "state-only",
       applyEnv: false,
     });
     fixtures.push(fixture);
-    const bindingStore = createCodexAppServerBindingStore(
-      createCodexSqliteTestBindingStateStore({
-        namespace: CODEX_APP_SERVER_BINDING_NAMESPACE,
-        maxEntries: CODEX_APP_SERVER_BINDING_MAX_ENTRIES,
-        env: { ...process.env, OPENCLAW_STATE_DIR: fixture.stateDir },
-      }),
-    );
+    const state = createCodexSqliteTestBindingStateStore({
+      namespace: CODEX_APP_SERVER_BINDING_NAMESPACE,
+      maxEntries: CODEX_APP_SERVER_BINDING_MAX_ENTRIES,
+      overflowPolicy: "reject-new",
+      env: { ...process.env, OPENCLAW_STATE_DIR: fixture.stateDir },
+    });
+    const bindingStore = createCodexAppServerBindingStore(state);
     const session = {
       kind: "session" as const,
       agentId: "main",
@@ -124,7 +133,9 @@ it.each([
     const readAsync = bindingStore.readAsync.bind(bindingStore);
     vi.spyOn(bindingStore, "readAsync").mockImplementationOnce(async (identity) => {
       const binding = await readAsync(identity);
-      write = bindingStore.mutate(session, { kind: "patch", threadId: "owned-thread", patch });
+      write = patch
+        ? bindingStore.mutate(session, { kind: "patch", threadId: "owned-thread", patch })
+        : state.asyncReads.delete(bindingStoreKey(session));
       await gate.entered;
       return binding;
     });
@@ -137,10 +148,8 @@ it.each([
       ).catch((error: unknown) => String(error));
       await Promise.race([stop, gate.entered.then(() => sleep(250))]);
       gate.release();
-      expect(await stop).toBe(
-        stops ? "stopped" : "Error: Codex descendant cancellation binding changed",
-      );
-      expect(signalParent).toHaveBeenCalledTimes(stops ? 1 : 0);
+      expect(await stop).toBe(outcome);
+      expect(signalParent).toHaveBeenCalledTimes(outcome === "stopped" ? 1 : 0);
     } finally {
       gate.release();
       await expect(write).resolves.toBe(true);

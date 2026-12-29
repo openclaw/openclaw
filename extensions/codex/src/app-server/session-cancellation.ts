@@ -4,7 +4,6 @@ import type { NativeDescendantCancellationResult } from "./native-subagent-monit
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import type { CodexAppServerBindingStore } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client.js";
-import { isSameCodexAppServerThreadOwner } from "./thread-ownership.js";
 
 export async function withCodexSessionDescendantCancellation<T>(
   bindingStore: CodexAppServerBindingStore,
@@ -23,20 +22,15 @@ export async function withCodexSessionDescendantCancellation<T>(
   if (!binding?.clientId) {
     return run(async () => ({ killed: 0, cancelledRequesters: [] }));
   }
-  const prepared = await bindingStore.prepareRead(identity);
-  if (!prepared) {
+  const guard = await bindingStore.prepareThreadOwnerGuard(identity, binding);
+  if (!guard) {
     throw new Error("Codex descendant cancellation binding reader is unavailable");
   }
-  using reader = { read: prepared.read, [Symbol.dispose]: prepared.release };
+  using prepared = { ...guard, [Symbol.dispose]: guard.release };
   const lease = await retainSharedCodexAppServerClientByInstanceId(binding.clientId, {
     waitForExit: false,
   });
-  const assertBindingCurrent = () => {
-    const current = reader.read();
-    if (!current || !isSameCodexAppServerThreadOwner(current, binding)) {
-      throw new Error("Codex descendant cancellation binding changed");
-    }
-  };
+  const assertBindingCurrent = prepared.assertCurrent;
   try {
     params.assertCurrent();
     assertBindingCurrent();

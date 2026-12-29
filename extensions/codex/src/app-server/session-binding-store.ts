@@ -11,6 +11,7 @@ import {
   readCurrentCodexAppServerBinding,
   prepareCurrentCodexAppServerBindingRead,
   prepareCodexNativeSubagentBindingGuard,
+  prepareCodexThreadOwnerGuard,
   readCurrentCodexAppServerBindingAsync,
   readCurrentCodexAppServerBindings,
   readCurrentCodexNativeSubagentSubmissions,
@@ -39,6 +40,8 @@ export function createLazyCodexAppServerBindingStore(
     prepareRead: (identity) => prepareCurrentCodexAppServerBindingRead(state, identity),
     prepareNativeSubagentGuard: (identity, owner) =>
       prepareCodexNativeSubagentBindingGuard(state, identity, owner),
+    prepareThreadOwnerGuard: (identity, owner) =>
+      prepareCodexThreadOwnerGuard(state, identity, owner),
     readMany: (identities) => readCurrentCodexAppServerBindings(state.asyncReads, identities),
     readNativeSubagentAssignments: (...args) =>
       readCurrentNativePendingAssignments(state.asyncReads, ...args),
