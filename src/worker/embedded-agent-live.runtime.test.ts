@@ -6,6 +6,7 @@ import {
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
+import { buildExecApprovalPendingToolResult } from "../agents/bash-tools.exec-host-shared.js";
 import {
   jsonTool,
   resultDetails,
@@ -226,6 +227,51 @@ describe("createWorkerLiveRuntime", () => {
             details:
               toolName === "exec" ? { status: "blocked" } : { tool: target, status: "blocked" },
           });
+        }
+      }
+    },
+  );
+
+  it.each(["approval-pending", "approval-unavailable"] as const)(
+    "keeps direct %s blocked across the worker result size limit",
+    (status) => {
+      const { emitted, send } = liveFixture();
+      const pending = status === "approval-pending";
+      for (const size of [1, 6_000]) {
+        const command = "check " + "report ".repeat(size);
+        const result = buildExecApprovalPendingToolResult({
+          host: "gateway",
+          command,
+          cwd: undefined,
+          warningText: "",
+          approvalId: "sample-approval",
+          approvalSlug: "sample",
+          expiresAtMs: 60_000,
+          initiatingSurface: { kind: "enabled", channel: undefined, channelLabel: "Web UI" },
+          sentApproverDms: false,
+          unavailableReason: pending ? null : "no-approval-route",
+        });
+        expect(result.details.status).toBe(status);
+        send({
+          type: "tool_execution_end",
+          toolName: "exec",
+          toolCallId: "approval-" + size,
+          isError: !pending,
+          result,
+        });
+        const event = emitted.at(-1);
+        if (event?.kind !== "tool" || event.payload.phase !== "result") {
+          throw new Error("Expected a direct command result");
+        }
+        expect(projectStandaloneToolActivity(event.payload).status).toBe("blocked");
+        expect(Value.Check(WorkerLiveEventSchema, event)).toBe(true);
+        if (size === 6_000) {
+          expect(event.payload.result).toEqual({
+            truncated: true,
+            preview: expect.any(String),
+            details: { status },
+          });
+          expect(Buffer.byteLength(JSON.stringify(event))).toBeLessThan(32 * 1024);
         }
       }
     },
