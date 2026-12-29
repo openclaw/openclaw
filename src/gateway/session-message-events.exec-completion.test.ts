@@ -23,6 +23,7 @@ import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_TURN } from "../cron/scheduled-occurrence.test-support.js";
 import { runCronSessionTurn } from "../cron/session-run.js";
 import { peekSystemEventEntries } from "../infra/system-events.js";
+import { createReplyOperation } from "../sessions/session-controller.js";
 import { removeSessionTestDirectories } from "./session-test-directories.test-support.js";
 import { gatewayReplyMock, testState } from "./test-helpers.runtime-state.js";
 import {
@@ -66,12 +67,22 @@ async function commitExecReply(
     visibleReplies?: "automatic" | "message_tool";
     images: number;
     participant?: true;
+    extraImage?: true;
+    busy?: true;
     scheduled?: true;
   },
   signal: AbortSignal,
 ) {
   await using cleanup = new AsyncDisposableStack();
-  const { name, images, participant, scheduled, visibleReplies = "automatic" } = params;
+  const {
+    name,
+    images,
+    participant,
+    extraImage,
+    busy,
+    scheduled,
+    visibleReplies = "automatic",
+  } = params;
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-session-message-"));
   cleanup.defer(() => removeSessionTestDirectories([dir]));
   const store = path.join(dir, "{agentId}", "sessions.json");
@@ -123,9 +134,16 @@ async function commitExecReply(
   cleanup.defer(() => {
     gatewayReplyMock.mockReset();
   });
-  gatewayReplyMock.mockImplementation((ctx, options, config) =>
-    getReplyFromConfig(ctx, options, withFullRuntimeReplyConfig(config ?? cfg)),
-  );
+  gatewayReplyMock.mockImplementation(async (ctx, options, config) => {
+    const replies = await getReplyFromConfig(
+      ctx,
+      options,
+      withFullRuntimeReplyConfig(config ?? cfg),
+    );
+    return extraImage
+      ? [replies ?? [], { mediaUrl: path.join(invited, "shared.png") }].flat()
+      : replies;
+  });
   const expectedTarget = await captureSessionEventTargetForHost("main", sessionKey, {
     operatorAuthority: participant
       ? createParticipationTestAuthority({
@@ -164,6 +182,12 @@ async function commitExecReply(
     expect(events.match(/"openUrl":"\/api\/chat\/media\/outgoing\//g) ?? []).toHaveLength(images);
     return;
   }
+  const active = busy && createReplyOperation({ sessionId, sessionKey, resetTriggered: false });
+  cleanup.defer(() => {
+    if (active) {
+      active.complete();
+    }
+  });
   const receipt = enqueueSessionEventForHost(
     `Exec completed (webchat-proof, code 0) :: ${marker}`,
     {
@@ -179,6 +203,10 @@ async function commitExecReply(
     await Promise.allSettled([receipt.settled]);
   });
   await expect(receipt.accepted).resolves.toEqual({ ok: true });
+  if (active) {
+    expect(providerRequests.filter((request) => request.includes(marker))).toHaveLength(0);
+    active.complete();
+  }
   expect(await withinTest(receipt.settled, signal)).toMatchObject({
     status: "completed",
     executionStarted: true,
@@ -214,6 +242,12 @@ async function commitExecReply(
 test("commits an exec completion once, with its image, without a connected WebChat reader", ({
   signal,
 }) => commitExecReply({ name: "automatic", images: 1 }, signal));
+
+test("keeps every image when an exec completion arrives in several parts", ({ signal }) =>
+  commitExecReply({ name: "parts", images: 2, extraImage: true }, signal));
+
+test("keeps the image of an exec completion that waited for another reply", ({ signal }) =>
+  commitExecReply({ name: "queued", images: 1, busy: true }, signal));
 
 test("keeps the image of an exec completion private when only the message tool may reply", ({
   signal,
