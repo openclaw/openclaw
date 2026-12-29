@@ -48,6 +48,11 @@ it.each([
     "hello world",
     `**hello** world ${"x".repeat(40_000)}`,
   ],
+  [
+    "bracketed formatted text above the JSON shortcut bound",
+    "hello world",
+    `[Contents](https://example.com/docs)\n\n**hello** world ${"x".repeat(50_000)}\n\n[end]`,
+  ],
 ])("matches transcript search across %s", (_case, query, source) => {
   const texts = messageGroups({
     messages: [
@@ -220,6 +225,36 @@ it("searches recovered Markdown with the chat rendering budget", () => {
       },
     }),
   ).toHaveLength(1);
+});
+
+it("searches the formatted portion of an oversized recovered reply", () => {
+  const message = assistant("Preview", 1_000, {
+    __openclaw: { id: "full-oversized", truncated: true },
+  });
+  const markdown = `Use **blue** now\n\n${"x".repeat(150_000)}\n\nUse **green** now`;
+  expect(markdown).not.toContain("Use blue now");
+  const groups = (searchQuery: string) =>
+    messageGroups({
+      messages: [message],
+      searchQuery,
+      messageRecovery: {
+        revision: 1,
+        messages: new Map([
+          [
+            messageRecoveryKey(undefined, "full-oversized"),
+            { status: "loaded", markdown, revision: 1 },
+          ],
+        ]),
+      },
+    });
+  expect(groups("Use blue now")).toHaveLength(1);
+  expect(groups("Use green now")).toHaveLength(1);
+});
+
+it("searches the formatted prefix of an oversized completed reply", () => {
+  const markdown = `Use **blue** now\n\n${"x".repeat(150_000)}`;
+  expect(markdown).not.toContain("Use blue now");
+  expect(searchMessage(assistant(markdown, 1_000), "Use blue now")).toHaveLength(1);
 });
 
 describe("recovered command output", () => {

@@ -24,7 +24,7 @@ import {
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 const FENCE_CONTAINER_PREFIX_RE = /^[ \t]{0,3}(?:(?:>\s?)|(?:(?:[-+*]|\d{1,9}[.)])[ \t]+))/;
 const LIST_ITEM_OPEN_RE = /^[ \t]{0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/u;
-const LINK_REFERENCE_CANDIDATE_RE = /^[ \t]*\[(?!(?:\\.|[^\\\]])*\]\()/u;
+const LINK_REFERENCE_CANDIDATE_RE = /^[ \t]*\[(?:\\.|[^\\\]])+\]:/u;
 const DISCLOSURE_LINE_CANDIDATE_RE = /^[ \t]*<\/?(?:details|summary)(?=[\s>])/iu;
 const STREAMING_CONTAINER_TYPES = new Set([
   "bullet_list_open",
@@ -124,12 +124,14 @@ function findCompletedStreamingContainerBoundary(
   start: number,
 ): { boundary: number; containerOffset: number | null } | undefined {
   const source = markdown.slice(start, markdown.lastIndexOf("\n") + 1);
-  if (source.includes("<")) {
+  const rawHtmlLine = /^(?:[ \t]{0,3}<)/mu.exec(source);
+  const containerSource = rawHtmlLine ? source.slice(0, rawHtmlLine.index) : source;
+  if (!containerSource || containerSource.includes("<")) {
     return undefined;
   }
   const parser = (streamingBlockParser ??= createMarkdownParser());
   const tokens: Token[] = [];
-  parser.block.parse(source, parser, {}, tokens);
+  parser.block.parse(containerSource, parser, {}, tokens);
   const blocks = tokens.filter((token) => token.level === 0 && token.map);
   const first = blocks[0];
   const last = blocks.at(-1);

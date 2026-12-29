@@ -59,14 +59,17 @@ export function prewarmGroupedMessage(
         ],
       })
     : prepared.displayMarkdown;
-  const markdownOptions = messageMarkdownRenderOptions(role, prepared, prepared.displayMarkdown, {
-    ...opts,
-    isStreaming: false,
-  });
   return (
     Boolean(markdown) &&
-    !parseMarkdownJson(markdown, undefined, markdownOptions.parseLimit) &&
-    prewarmSanitizedMarkdown(markdown, markdownOptions, mode)
+    !parseMarkdownJson(markdown) &&
+    prewarmSanitizedMarkdown(
+      markdown,
+      messageMarkdownRenderOptions(role, prepared, prepared.displayMarkdown, {
+        ...opts,
+        isStreaming: false,
+      }),
+      mode,
+    )
   );
 }
 

@@ -4,6 +4,7 @@ import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text
 import type { SlashCommandDef } from "../lib/chat/commands.ts";
 import type { ChatMessageRenderPreparation } from "../lib/chat/message-display.ts";
 import { transcriptSkillReferences } from "../lib/chat/skill-references.ts";
+import { truncateText } from "../lib/format.ts";
 import { prepareMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { parseMarkdownJson, renderMarkdownJsonTree } from "./markdown-json.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
@@ -13,6 +14,7 @@ import {
   type MarkdownRenderOptions,
 } from "./markdown-render-options.ts";
 import { normalizeMarkdownLineBreaks } from "./markdown-text.ts";
+import { appendMarkdownTruncationNotice, MARKDOWN_CHAR_LIMIT } from "./markdown.ts";
 
 let parser: MarkdownIt | undefined;
 const PLAIN_PROSE = /^(?:\p{L}[\p{L}\p{N} ,!?]*\.?(?:\n|$)|\n)*$/u;
@@ -59,20 +61,12 @@ function collectVisibleText(
   trees: [number, string][] | undefined,
   sessionLinks: SessionLinkReference[],
   mathLabels: string[],
-  parseLimit: number,
 ): void {
   let sessionLink: SessionLinkReference | undefined;
   for (const token of tokens) {
     switch (token.type) {
       case "inline":
-        collectVisibleText(
-          token.children ?? [],
-          parts,
-          trees,
-          sessionLinks,
-          mathLabels,
-          parseLimit,
-        );
+        collectVisibleText(token.children ?? [], parts, trees, sessionLinks, mathLabels);
         break;
       case "link_open": {
         const key = String(token.attrGet("data-session-key") ?? "");
@@ -116,11 +110,7 @@ function collectVisibleText(
       case "code_block":
       case "fence": {
         if (trees) {
-          const json = parseMarkdownJson(
-            token.content,
-            token.info.trim().split(/\s+/, 1)[0],
-            parseLimit,
-          );
+          const json = parseMarkdownJson(token.content, token.info.trim().split(/\s+/, 1)[0]);
           if (json?.root) {
             trees.push([parts.length, renderMarkdownJsonTree(json, "text") + "\n"]);
           }
@@ -181,8 +171,14 @@ export function markdownVisibleTexts(
   let sessionTexts: SessionTextPart[][] | undefined;
   let raw = markdown;
   let tree: string | undefined;
-  const formatted = markdown.length <= parseLimit && !PLAIN_PROSE.test(markdown);
-  const json = formatted ? parseMarkdownJson(markdown, undefined, parseLimit) : null;
+  const truncated =
+    document || markdown.length <= MARKDOWN_CHAR_LIMIT
+      ? undefined
+      : truncateText(markdown, MARKDOWN_CHAR_LIMIT);
+  const limitText = truncated?.text ?? markdown;
+  const formatted = limitText.length <= parseLimit && !PLAIN_PROSE.test(limitText);
+  const formattedMarkdown = truncated ? appendMarkdownTruncationNotice(truncated) : markdown;
+  const json = formatted ? parseMarkdownJson(formattedMarkdown) : null;
   if (json?.root && assistant) {
     tree = renderMarkdownJsonTree(json, "text");
   } else if (formatted && !json) {
@@ -191,7 +187,7 @@ export function markdownVisibleTexts(
       parser ??= createMarkdownParser();
       const humanMentions = prepared?.humanMentions;
       const selected = prepareMarkdownHumanMentions(
-        markdown,
+        formattedMarkdown,
         humanMentions ?? [],
         parser.utils.normalizeReference,
       );
@@ -205,18 +201,11 @@ export function markdownVisibleTexts(
         parseLimit: options.parseLimit,
         humanMentions,
         assistantTranscriptRoleHeaders: assistant,
-        skillReferences: transcriptSkillReferences(markdown, options.userSkillCommands),
+        skillReferences: transcriptSkillReferences(formattedMarkdown, options.userSkillCommands),
       });
       environment.humanMentionTokens = selected.tokens;
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
-      collectVisibleText(
-        parser.parse(source, environment),
-        parts,
-        trees,
-        sessionLinks,
-        texts,
-        parseLimit,
-      );
+      collectVisibleText(parser.parse(source, environment), parts, trees, sessionLinks, texts);
       raw = parts.join("");
       const projections = sessionLinks.length ? [trees?.length ? [...parts] : parts] : undefined;
       if (trees?.length) {

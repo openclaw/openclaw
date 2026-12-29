@@ -118,9 +118,7 @@ function preparedImageSlots(
   if (
     asyncQuestions ||
     !markdown.includes("![") ||
-    (!inOrder &&
-      !isStreaming &&
-      parseMarkdownJson(markdown, undefined, rendered.options.parseLimit))
+    (!inOrder && !isStreaming && parseMarkdownJson(markdown))
   ) {
     const inlineImages: ImageBlock[] = [];
     return { slots, inlineImages };
@@ -376,10 +374,7 @@ export function prepareGroupedMessage(
     (displayMarkdown || null);
   const markdownRenderOptions = messageMarkdownRenderOptions(role, selected, markdown, opts);
 
-  const jsonResult =
-    markdown && !opts.isStreaming
-      ? parseMarkdownJson(markdown, undefined, markdownRenderOptions.parseLimit)
-      : null;
+  const jsonResult = markdown && !opts.isStreaming ? parseMarkdownJson(markdown) : null;
 
   const inlineComments =
     normalizedRole === "user" &&

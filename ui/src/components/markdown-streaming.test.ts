@@ -7,10 +7,14 @@ import * as markdownText from "./markdown-text.ts";
 import { htmlFragment, toStreamingMarkdownParts } from "./markdown.test-support.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
 
-const sanitizedInputLengths = vi.hoisted(() => {
+type SanitizerInput = { chars: number; directDom: boolean };
+
+const workInputs = vi.hoisted(() => {
   vi.resetModules();
-  const lengths: number[] = [];
-  return lengths;
+  return {
+    sanitizer: [] as { chars: number; directDom: boolean }[],
+    directDom: [] as number[],
+  };
 });
 
 const streamHtml = (...args: Parameters<typeof toStreamingMarkdownParts>) =>
@@ -18,17 +22,42 @@ const streamHtml = (...args: Parameters<typeof toStreamingMarkdownParts>) =>
 const streamFragment = (...args: Parameters<typeof toStreamingMarkdownParts>) =>
   htmlFragment(streamHtml(...args));
 const sanitizedChars = (start = 0) =>
-  sanitizedInputLengths.slice(start).reduce((total, length) => total + length, 0);
+  workInputs.sanitizer.slice(start).reduce((total, entry) => total + entry.chars, 0);
+const directDomChars = (start = 0) =>
+  workInputs.directDom.slice(start).reduce((total, length) => total + length, 0);
+const renderWorkChars = (start = 0) => sanitizedChars(start) + directDomChars(start);
+
+function sanitizerInput(input: unknown): SanitizerInput {
+  if (typeof input === "string") {
+    return { chars: input.length, directDom: false };
+  }
+  const text = (input as { textContent?: string | null } | null)?.textContent;
+  return { chars: typeof text === "string" ? text.length : 0, directDom: true };
+}
 
 function withSanitizerBudget(run: () => void) {
-  sanitizedInputLengths.length = 0;
+  workInputs.sanitizer.length = 0;
+  workInputs.directDom.length = 0;
   try {
     run();
-    expect(sanitizedInputLengths.length).toBeGreaterThan(0);
+    expect(workInputs.sanitizer.length + workInputs.directDom.length).toBeGreaterThan(0);
   } finally {
-    sanitizedInputLengths.length = 0;
+    workInputs.sanitizer.length = 0;
+    workInputs.directDom.length = 0;
   }
 }
+
+vi.mock(import("./markdown-tokens.ts"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    renderMarkdownTokens: (...args: Parameters<typeof actual.renderMarkdownTokens>) => {
+      const fragment = actual.renderMarkdownTokens(...args);
+      workInputs.directDom.push(fragment?.textContent?.length ?? 0);
+      return fragment;
+    },
+  };
+});
 
 vi.mock(import("dompurify"), async (importOriginal) => {
   const actual = await importOriginal();
@@ -37,7 +66,7 @@ vi.mock(import("dompurify"), async (importOriginal) => {
     const sanitize = purifier.sanitize.bind(purifier);
     vi.spyOn(purifier, "sanitize").mockImplementation((...args) => {
       const [input] = args;
-      sanitizedInputLengths.push(typeof input === "string" ? input.length : 0);
+      workInputs.sanitizer.push(sanitizerInput(input));
       return sanitize(...args);
     });
     return purifier;
@@ -58,7 +87,7 @@ describe("toStreamingMarkdownParts", () => {
       for (let index = 0; index < 40; index++) {
         const paragraph = `Stable paragraph ${index} has **formatted** text.\n\n`;
         source += paragraph;
-        const previousCalls = sanitizedInputLengths.length;
+        const previousCalls = workInputs.sanitizer.length;
         const fragment = streamFragment(source, {}, "stable-render-budget");
         expect(fragment.querySelectorAll("p")).toHaveLength(index + 1);
         expect(fragment.querySelectorAll("strong")).toHaveLength(index + 1);
@@ -104,13 +133,29 @@ describe("toStreamingMarkdownParts", () => {
 
   it("resolves reference links when a later definition arrives", () => {
     const key = "late-link-reference";
-    toStreamingMarkdownParts("[Docs][guide]\n\nDetails\n\n", {}, key);
-    const fragment = streamFragment(
-      "[Docs][guide]\n\nDetails\n\n[guide]: https://example.com/guide\n\n",
-      {},
-      key,
-    );
+    const prefix =
+      "Intro paragraph mentioning [Docs][guide] while text streams.\n\nDetails paragraph.\n\n";
+    const first = streamFragment(prefix, {}, key);
+    expect(first.querySelector("a")).toBeNull();
+    const cached = splitStableStreamingMarkdown(prefix, key);
+    expect(cached.boundary).toBeGreaterThan(0);
+    expect(cached.boundary).toBe(prefix.length);
+    const fragment = streamFragment(`${prefix}[guide]: https://example.com/guide\n\n`, {}, key);
     expect(fragment.querySelector("a")?.getAttribute("href")).toBe("https://example.com/guide");
+  });
+
+  it("keeps completed prefixes when an inline link label spans chunks", () => {
+    const key = "chunked-inline-link-label";
+    const prefix = "Long formatted paragraph.\n\n".repeat(30);
+    const partial = `${prefix}[Documentation`;
+    const split = splitStableStreamingMarkdown(partial, key);
+    expect(split.boundary).toBe(prefix.length);
+    const first = streamFragment(partial, {}, key);
+    expect(first.querySelectorAll("p")).toHaveLength(31);
+    const fragment = streamFragment(`${partial}](https://example.com/docs)\n`, {}, key);
+    expect(fragment.querySelector('a[href="https://example.com/docs"]')?.textContent).toBe(
+      "Documentation",
+    );
   });
 
   it("keeps long streamed markdown formatted with linear sanitizer input", () => {
@@ -130,8 +175,9 @@ describe("toStreamingMarkdownParts", () => {
       expect(fragment.querySelector(".markdown-plain-text-fallback")).toBeNull();
       expect(fragment.querySelectorAll("a")).toHaveLength(420);
       expect(fragment.querySelector("a")?.getAttribute("href")).toBe("https://example.com/0");
+      expect(workInputs.directDom.some((chars) => chars > 0)).toBe(true);
+      expect(renderWorkChars()).toBeLessThan(source.length * 20);
     });
-    expect(sanitizedChars()).toBeLessThan(source.length * 20);
   });
 
   it("retires rendered prefixes when display options, locale, or source change", async () => {

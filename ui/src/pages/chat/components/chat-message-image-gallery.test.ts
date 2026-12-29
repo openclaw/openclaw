@@ -464,7 +464,7 @@ function renderMessage(
 }
 
 describe("message attachment image gallery projection", () => {
-  it.each([0, 40_001])(
+  it.each([0, 40_001, 150_000])(
     "keeps recovered remote Markdown images click-to-open with %i characters of padding",
     async (length) => {
       const src = "https://example.com/preview.png";
@@ -501,7 +501,41 @@ describe("message attachment image gallery projection", () => {
     },
   );
 
-  it.each([0, 40_001])(
+  it("keeps recovered structured images after more than 140000 characters of text", async () => {
+    const src = "https://example.com/after-cutoff.png";
+    const text = `Lead\n\n${"x".repeat(150_000)}\n\nTail after cutoff`;
+    const fullMessage = createAssistantMessage([
+      { type: "text", text },
+      { type: "image", url: src },
+    ]);
+    const onOpenImage = vi.fn<(item: ImageLightboxItem) => void>();
+    renderMessage(
+      createAssistantMessage("Loading preview", {
+        __openclaw: { id: "recovered-ordered-image", seq: 1, truncated: true },
+      }),
+      "assistant",
+      {
+        onOpenImage,
+        sessionKey: "agent:main:main",
+        loadFullAssistantMessage: async () => null,
+        getAssistantMessageExpansion: () => ({
+          status: "loaded",
+          markdown: text,
+          message: fullMessage,
+          revision: 1,
+        }),
+        onToggleAssistantMessageExpanded: vi.fn(),
+      },
+    );
+    await vi.dynamicImportSettled();
+    await waitForSolid(() =>
+      expect(container.querySelectorAll(".chat-message-image")).toHaveLength(1),
+    );
+    expect(container.querySelector(".markdown-plain-text-fallback")).toBeNull();
+    expect(container.querySelector(".chat-text")?.textContent).toContain("Tail after cutoff");
+  });
+
+  it.each([0, 40_001, 150_000])(
     "opens recovered inline data images with %i characters of padding",
     async (length) => {
       const src = "data:image/png;base64,cG5n";

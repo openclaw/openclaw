@@ -165,6 +165,23 @@ describe("grouped chat rendering", () => {
     });
   });
 
+  it("keeps bracketed Markdown above the JSON shortcut bound formatted", async () => {
+    const markdown = `[Contents](https://example.com/docs)\n\n## Report\n\n${"x".repeat(50_000)}\n\n[end]\n`;
+    expect(markdown.length).toBeGreaterThan(40_000);
+    await markdownRenderMock.withImplementation(renderMarkdownHtml, async () => {
+      renderAssistantMessage(createAssistantMessage(markdown));
+      await waitForSolid(() => expect(element(".chat-text h2")?.textContent).toBe("Report"));
+      expectAbsent(
+        ".code-block-json-tree",
+        ".code-block-json-modes",
+        ".markdown-plain-text-fallback",
+      );
+      expect(element('.chat-text a[href="https://example.com/docs"]')?.textContent).toBe(
+        "Contents",
+      );
+    });
+  });
+
   it("keeps list structure across an assistant image", async () => {
     markdownRenderMock.withImplementation(renderMarkdownHtml, () => {
       renderAssistantEntry(

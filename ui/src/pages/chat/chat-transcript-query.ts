@@ -122,7 +122,7 @@ export function compileTranscriptSearch(
         sourceMatches(markdown) ||
         visibleMatches(
           markdownVisibleTexts(expansion, markdown, {
-            parseLimit: MARKDOWN_CHAR_LIMIT,
+            mode: "document",
             prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
             assistant: role === "assistant",
             userSkillCommands: role === "user" ? skillCommands : undefined,
