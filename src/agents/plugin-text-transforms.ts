@@ -178,14 +178,7 @@ function rewrittenPrefixLength(
     typeof from === "string"
       ? undefined
       : replacementOffsets(context ?? text.slice(0, length), from);
-  const preceding =
-    reconstructed &&
-    sourceStart &&
-    length < text.length &&
-    typeof from !== "string" &&
-    to.includes("$")
-      ? replacementOffsets(text.slice(0, sourceStart), from)
-      : undefined;
+  const verifySubstitution = reconstructed && length < text.length && to.includes("$");
   let cursor = 0;
   let retained = 0;
   for (const spans of replacementOffsets(text, from)) {
@@ -200,7 +193,7 @@ function rewrittenPrefixLength(
     retained += start - cursor;
     const standalone = initial?.next();
     if (start < sourceStart && end <= sourceStart) {
-      const prior = preceding?.next();
+      const prior = verifySubstitution ? standalone : undefined;
       if (prior && (prior.done || prior.value[0]?.[0] !== start || prior.value[0]?.[1] !== end)) {
         return 0;
       }
@@ -208,7 +201,7 @@ function rewrittenPrefixLength(
         spans,
         prior?.value ?? spans,
         text,
-        prior ? sourceStart : text.length,
+        prior ? length : text.length,
         to,
       );
       if (prior && (width.partial || width.unresolvedSubstitution)) {
@@ -453,6 +446,18 @@ function transformAssistantEventText(
                       source.slice(0, sourceEnd),
                       copyReplacementState(initial),
                     ));
+              if (
+                reconstructed &&
+                sourceStart > 0 &&
+                sourceEnd < source.length &&
+                early ===
+                  applyPluginTextReplacements(
+                    source.slice(0, sourceStart),
+                    copyReplacementState(initial),
+                  )
+              ) {
+                return { text: early, end: 0 };
+              }
               const limit = Math.min(
                 early.length,
                 rewritten.length,

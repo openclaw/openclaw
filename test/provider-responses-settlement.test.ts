@@ -4812,7 +4812,11 @@ it.each(
 it.each(
   [false, true].flatMap((replay) =>
     [false, true].flatMap((held) =>
-      ["keep", "drop first", "drop last", "erase"].map((rewrite) => ({ replay, held, rewrite })),
+      ["keep", "drop first", "drop last", "erase", "placeholder"].map((rewrite) => ({
+        replay,
+        held,
+        rewrite,
+      })),
     ),
   ),
 )(
@@ -4838,6 +4842,7 @@ it.each(
                     : "headeranswer",
             to: "",
           },
+          ...(rewrite === "placeholder" ? [{ from: /^$/u, to: "placeholder" }] : []),
         ],
       }),
       {
@@ -4891,7 +4896,13 @@ it.each(
       }
     }
     const expected =
-      rewrite === "drop first" ? "answer" : rewrite === "drop last" ? "header" : "headeranswer";
+      rewrite === "placeholder"
+        ? "placeholder"
+        : rewrite === "drop first"
+          ? "answer"
+          : rewrite === "drop last"
+            ? "header"
+            : "headeranswer";
     expect(seen).toEqual(
       rewrite === "erase" ? [] : [[expected, replay || (rewrite === "drop first" ? held : !held)]],
     );
@@ -4899,7 +4910,12 @@ it.each(
     expect(await exportedTiming()).toEqual({
       first: undefined,
       generation: undefined,
-      bound: !replay || rewrite === "erase" ? undefined : rewrite === "drop last" ? 60 : 45,
+      bound:
+        !replay || rewrite === "erase"
+          ? undefined
+          : rewrite === "drop last" || rewrite === "placeholder"
+            ? 60
+            : 45,
     });
   },
 );
@@ -4989,10 +5005,12 @@ it.each(
 
 it.each(
   ["tracked", "last tracked", "mixed"].flatMap((schedule) =>
-    ["before", "after", "both", "escaped dollar", "dependent"].map((decoration) => ({
-      schedule,
-      decoration,
-    })),
+    ["before", "after", "both", "escaped dollar", "dependent", "next character"].map(
+      (decoration) => ({
+        schedule,
+        decoration,
+      }),
+    ),
   ),
 )("standalone capture proof: $schedule / $decoration", async ({ schedule, decoration }) => {
   const start = 1_800_000_000_000;
@@ -5000,6 +5018,8 @@ it.each(
   const source = createAssistantMessageEventStream();
   const model = makeCompletionsModel();
   const dependent = decoration === "dependent";
+  const nextCharacter = decoration === "next character";
+  const header = nextCharacter ? "#" : "H";
   const before =
     decoration === "escaped dollar"
       ? "$"
@@ -5010,13 +5030,15 @@ it.each(
   const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
     wrapStreamFnTextTransforms({
       streamFn: () => source,
-      output: [
-        {
-          from: dependent ? /^(H)(?=answer!)/u : /^(H)/u,
-          to: (before === "$" ? "$$" : before) + "$1" + after,
-        },
-        { from: before + "H" + after, to: "" },
-      ],
+      output: nextCharacter
+        ? [{ from: /^#( *)(?=[^ ])/u, to: "$1" }]
+        : [
+            {
+              from: dependent ? /^(H)(?=answer!)/u : /^(H)/u,
+              to: (before === "$" ? "$$" : before) + "$1" + after,
+            },
+            { from: before + "H" + after, to: "" },
+          ],
     }),
     {
       runId: "capture",
@@ -5028,7 +5050,7 @@ it.each(
     },
   )(model, { messages: [] });
   for (const [ms, delta] of [
-    [20, "H"],
+    [20, header],
     [40, "answer"],
     [60, "!"],
   ] as const) {
@@ -5047,7 +5069,7 @@ it.each(
   }
   clock.mockReturnValue(start + 100);
   const message = createAssistantOutput(model);
-  message.content = [{ type: "text", text: "Hanswer!" }];
+  message.content = [{ type: "text", text: header + "answer!" }];
   finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
   const seen = [];
   for await (const event of stream) {

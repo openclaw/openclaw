@@ -415,7 +415,11 @@ export function updateAssistantTextPrefix(
       first ??= live;
     }
     if (length === 0 && !live) {
-      assistantEventTimes.set(event, { ...unverifiedArrival(times), last: times.last });
+      assistantEventTimes.set(event, {
+        ...unverifiedArrival(times),
+        last: times.last,
+        pendingOutput: arrivals.every((part) => part.pendingOutput === "text") ? "text" : undefined,
+      });
     } else {
       if (length === 0 && first) {
         if (first.buffered) {
