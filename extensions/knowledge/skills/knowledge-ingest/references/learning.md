@@ -82,9 +82,11 @@ owner's time zone).
    message returned, including messages that share a timestamp. A long chat
    can return one segment per run. Finish that segment with its latest message
    timestamp; the reader resumes from the next unread message. If an empty
-   segment returns `finishThrough`, the reader verified the end of a chat or
-   an empty replacement. The latter clears only the old partial position. Call `knowledge_finish_conversation` with that value as
-   `through` and `lessons: []`, then go to step 5.
+   segment returns `finishThrough` (including zero), use that exact value as
+   `through` with `lessons: []` in `knowledge_finish_conversation`. This can
+   record progress across filtered rows without completing the chat. Go to
+   step 5. If coverage cannot be verified, leave that chat incomplete and
+   continue with the other pending chats. Never infer a cutoff.
    A checkpoint is a cursor, not a source list: ignore old entries that do not
    match a listed key, including entries for other agents. Leave those entries
    and existing claims unchanged for the owner to review.

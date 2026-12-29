@@ -4,11 +4,14 @@ import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
 } from "../config/sessions/session-history-types.js";
+import { decodeChatHistoryPageCursor } from "./chat-history-page-cursor.js";
+import { readChatHistoryPageKernel } from "./chat-history-page-kernel.js";
 import {
   encodeChatHistoryResponsePage,
   prepareChatHistoryResponsePage,
 } from "./chat-history-response-page.js";
 import { readChatHistoryMessageSeq } from "./session-history-tail.js";
+import * as sessionTranscriptReaders from "./session-transcript-readers.js";
 
 it("defers only native display pages and keeps their pagination until final encoding", () => {
   const params: ChatHistoryPageParams = {
@@ -44,7 +47,7 @@ it("defers only native display pages and keeps their pagination until final enco
     "encoded baseline",
   );
   expect(before.hasMore).toBe(true);
-  expect(before.forwardCoverage).toBe("offset");
+  expect(before.rawWindow).toBe("offset");
   const deferred = encodeChatHistoryResponsePage(page, {
     ...params,
     deferChannelUserDisplay: true,
@@ -158,11 +161,50 @@ it("uses the same group bounds and cost for an anchor and its page edges", () =>
   }
 });
 
+it("does not certify overread rows dropped by the display limit", async () => {
+  const params = {
+    entry: undefined,
+    provider: undefined,
+    sessionId: "synthetic",
+    storePath: "synthetic",
+    sessionAgentId: "main",
+    canonicalKey: "agent:main:synthetic",
+    offset: 0,
+    max: 1,
+    maxHistoryBytes: 4096,
+    effectiveMaxChars: 4000,
+    messageId: undefined,
+  };
+  const page = await readChatHistoryPageKernel(params, {
+    readers: {
+      ...sessionTranscriptReaders,
+      readRecentSessionMessagesWithStatsAsync: async () => ({
+        displaySource: "synthetic",
+        totalMessages: 3,
+        messages: [1, 2, 3].map((seq) => ({
+          role: "user",
+          content: `row ${seq}`,
+          __openclaw: { id: String(seq), seq },
+        })),
+      }),
+    },
+  });
+  const response = prepareChatHistoryResponsePage(page, params);
+  expect(response.messages).toHaveLength(1);
+  expect(response.rawWindow).toMatchObject({ start: 2, end: 3 });
+});
+
 it("distinguishes a hidden final row from an omitted page boundary", () => {
   const tail = (hasNewer: boolean, maxHistoryBytes: number) =>
     prepareChatHistoryResponsePage(
       {
-        anchor: { sessionId: "s", source: "db", hasOlder: true, hasNewer },
+        anchor: {
+          sessionId: "s",
+          source: "db",
+          hasOlder: true,
+          hasNewer,
+          newestMessageId: "hidden",
+        },
         pagination: { offset: Number(hasNewer), totalMessages: 2001, rawPageMessages: 3 },
         messages: [1999, 2000].map((seq) => ({
           role: "user",
@@ -171,10 +213,14 @@ it("distinguishes a hidden final row from an omitted page boundary", () => {
         })),
       },
       { entry: undefined, messageId: undefined, maxHistoryBytes },
-    ).forwardCoverage;
-  expect(tail(false, 4096)).toBe("end");
-  expect(tail(true, 4096)).toBe("more");
-  expect(tail(false, 800)).toBe("more");
+    ).rawWindow;
+  expect(tail(false, 4096)).toMatchObject({ start: 1998, end: 2001 });
+  const window = tail(true, 4096);
+  expect(window).toMatchObject({ start: 1997, end: 2000 });
+  expect(
+    decodeChatHistoryPageCursor(window === "offset" ? undefined : window?.cursor)?.messageId,
+  ).toBe("hidden");
+  expect(tail(false, 800)).toMatchObject({ clipped: true });
 });
 
 it("stops sizing an oversized group once it exceeds the page budget", () => {

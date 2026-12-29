@@ -479,6 +479,42 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
   expect(payloadsFor(prepared).map((payload) => payload.text)).toEqual([final]);
 });
 
+it("isolates an unverifiable segment without blocking its sibling", () => {
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\n- Each run: learn up to 8 pending conversations.\nUse knowledge_plan_conversations.",
+  )!;
+  const bad = "agent:main:bad",
+    good = "agent:main:good";
+  const observe = (name: string, details: object) => work.observe(name, { details }, false);
+  observe("sessions_list", {
+    sessions: [bad, good].map((key) => ({ key, updatedAt: 3000 })),
+    hasMore: false,
+  });
+  const sources = work.inventory()!.sources;
+  expect(work.resumeSegment(sources, bad, "A", 1000, "receipt", true)).toBe(true);
+  observe("knowledge_plan_conversations", {
+    pending: [bad, good],
+    covered: [],
+    coveredCount: 0,
+    remaining: 0,
+  });
+  for (const sessionKey of [bad, good]) {
+    const page = { sessionKey, offset: 0, hasMore: false, messages: [{ timestamp: 2000 }] };
+    work.historyAfter(sessionKey, page);
+    observe("sessions_history", page);
+  }
+  expect(() => work.publicationWindow(bad, 2000)).toThrow(/complete read/);
+  expect(work.publicationWindow(good, 2000)).toBe(3000);
+  observe("knowledge_finish_conversation", {
+    sessionKey: good,
+    through: 2000,
+    state: "published",
+    items: [{ key: "checkpoint" }],
+  });
+  expect(work.formatReport("Scribe status: on")).toContain("1 learned, 0 skipped, 1 incomplete");
+});
+
 it.each(["replay", "retirement"])("uses the new plan after segment %s", (mode) => {
   const retired = mode === "retirement";
   const key = "agent:main:source";

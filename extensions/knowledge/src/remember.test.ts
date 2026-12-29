@@ -207,7 +207,31 @@ it("allows a verified full read to replace an unfinished segment with a later tr
     }),
   };
   await service.finish_conversation({ sessionKey, through: through - 1, lessons: [] }, owner);
-  owner.tool.toolBindings = { knowledge_finish_conversation: () => through + 1 };
+  let from: string | undefined, expectedRequestId: string | undefined;
+  owner.tool.toolBindings = {
+    knowledge_conversation_forward: (
+      _: unknown,
+      key: string,
+      position: string,
+      _through: number,
+      receipt: string,
+    ) => {
+      from = position;
+      expectedRequestId = receipt;
+      return key === sessionKey;
+    },
+    knowledge_finish_conversation: () => ({
+      listedAt: through + 1,
+      segment: { from, expectedRequestId },
+    }),
+  };
+  const planned = await service.plan_conversations(
+    { sources: [{ sessionKey, updatedAt: through + 1 }] },
+    owner,
+  );
+  expect(planned).not.toHaveProperty("segments");
+  expect(from).toBe("B");
+  expect(expectedRequestId).toBeTruthy();
   await service.finish_conversation({ sessionKey, through, lessons: [] }, owner);
   expect(
     (await service.plan_conversations({ sources: [{ sessionKey, updatedAt: through + 1 }] }, owner))

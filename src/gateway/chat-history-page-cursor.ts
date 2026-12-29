@@ -16,7 +16,7 @@ const cursorSchema = z.object({
   direction: z.enum(["older", "newer"]),
 });
 
-function encodeChatHistoryPageCursor(cursor: ChatHistoryPageCursor): string | undefined {
+export function encodeChatHistoryPageCursor(cursor: ChatHistoryPageCursor): string | undefined {
   if (!cursorSchema.safeParse(cursor).success) {
     return undefined;
   }

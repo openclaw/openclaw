@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 import {
+  type ConversationSegment,
   conversationReadActivity,
   learningProgress,
   scribeStatusLine,
@@ -12,7 +13,8 @@ type ConversationWindow = {
   visits: number;
   state: "pending" | "covered" | "published" | "empty" | "missing" | "incomplete";
   cursor?: { through: number; recoverBoundary?: true };
-  segment?: { from?: string; next?: string };
+  plannedSegment?: ConversationSegment;
+  segment?: ConversationSegment;
   through?: number;
   nextOffset?: number;
   complete?: boolean;
@@ -35,7 +37,7 @@ export class ConversationScribeWork {
   private readonly windows = new Map<string, ConversationWindow>();
   private published = 0;
   private learned = 0;
-  private readonly forward = new Map<string, { from: string; previous: number }>();
+  private readonly forward = new Map<string, ConversationSegment | null>();
   private advancedPartial = false;
   private toolFailed = false;
   private refreshed = 0;
@@ -244,8 +246,17 @@ export class ConversationScribeWork {
       this.planned = true;
       for (const key of selected) {
         const visits = (this.windows.get(key)?.visits ?? 0) + 1;
-        this.windows.set(key, { updatedAt: this.listed.get(key), visits, state: "pending" });
+        const plannedSegment = this.forward.get(key);
+        const invalid = plannedSegment === null;
+        this.windows.set(key, {
+          updatedAt: this.listed.get(key),
+          visits,
+          state: invalid ? "incomplete" : "pending",
+          exhausted: invalid,
+          plannedSegment: plannedSegment ?? undefined,
+        });
       }
+      this.forward.clear();
       for (const value of Array.isArray(data.previousCursors) ? data.previousCursors : []) {
         const cursor = asOptionalRecord(value);
         const window =
@@ -332,7 +343,11 @@ export class ConversationScribeWork {
           this.deferred.delete(data.sessionKey);
         }
       }
-      window.segment = read?.segment?.next || read?.segment?.from ? read.segment : undefined;
+      if (this.batch) {
+        window.segment = read?.segment?.next || read?.segment?.from ? read.segment : undefined;
+      } else {
+        window.segment = window.plannedSegment;
+      }
       window.state = "pending";
       if (
         data.hasMore === true &&
@@ -372,7 +387,6 @@ export class ConversationScribeWork {
       if (window?.state === "pending" && window.complete && data.through === window.through) {
         delete window.released;
         window.state = "published";
-        this.forward.delete(data.sessionKey);
         if (window.updatedAt !== this.listed.get(data.sessionKey)) {
           this.invalidatePlan();
         }
@@ -390,11 +404,26 @@ export class ConversationScribeWork {
     }
   }
 
-  resumeSegment(sources: unknown, key: string, forward: string, through: number) {
-    if (!this.snapshot || this.snapshot.sources !== sources || !this.listed.has(key)) {
+  resumeSegment(
+    sources: unknown,
+    key: string,
+    forward: string,
+    through: number,
+    expectedRequestId?: string,
+    invalid = false,
+  ) {
+    if (
+      (this.batch && (!this.snapshot || this.snapshot.sources !== sources)) ||
+      !this.listed.has(key)
+    ) {
       return false;
     }
-    this.forward.set(key, { from: forward, previous: through });
+    this.forward.set(
+      key,
+      invalid
+        ? null
+        : { from: forward, previous: through, ...(expectedRequestId ? { expectedRequestId } : {}) },
+    );
     return true;
   }
 
@@ -406,7 +435,12 @@ export class ConversationScribeWork {
         scan: this.inventoryScan,
         activity: validActivity(activity) ? activity : null,
         ...(window && outstanding(window) && !window.cursor
-          ? { segment: { ...this.forward.get(key) } }
+          ? {
+              segment: {
+                ...window.plannedSegment,
+                ...(window.segment?.offsetOnly ? { offsetOnly: true } : {}),
+              },
+            }
           : {}),
       });
     }
@@ -471,6 +505,7 @@ export class ConversationScribeWork {
           visits: window.visits,
           state: "pending",
           cursor: window.cursor,
+          plannedSegment: window.plannedSegment,
         });
       } else {
         delete window.released;
@@ -765,7 +800,9 @@ export function createConversationScribeToolBindings(
       key: string,
       forward: string,
       through: number,
-    ) => getWork()?.resumeSegment(sources, key, forward, through),
+      expectedRequestId?: string,
+      invalid?: boolean,
+    ) => getWork()?.resumeSegment(sources, key, forward, through, expectedRequestId, invalid),
     knowledge_conversation_compact: (details: unknown) => {
       const work = getWork();
       if (!work?.batch) {

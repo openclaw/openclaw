@@ -17,12 +17,22 @@ export const learningProgress = new AsyncContext<LearningProgress>(
   Symbol.for("openclaw.learningProgress"),
 );
 
+export type ConversationSegment = {
+  from?: string;
+  expectedRequestId?: string;
+  offsetOnly?: boolean;
+  next?: string;
+  previous?: number;
+  through?: number;
+  retire?: true;
+};
+
 export const conversationReadActivity = new WeakMap<
   object,
   {
     scan: object;
     activity: number | null;
-    segment?: { from?: string; next?: string; previous?: number; through?: number; retire?: true };
+    segment?: ConversationSegment;
   }
 >();
 

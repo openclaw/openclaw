@@ -9,10 +9,11 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import { resolveChatHistoryPageCursors } from "../../gateway/chat-history-page-cursor.js";
+import { prepareChatHistoryResponsePage } from "../../gateway/chat-history-response-page.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
-import { conversationReadActivity } from "../knowledge-scribe-scope.js";
+import { conversationReadActivity, type ConversationSegment } from "../knowledge-scribe-scope.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
 import { compactToolOutputHint } from "../tool-schema-hints.js";
 import {
@@ -169,166 +170,209 @@ afterAll(async () => {
   }
 });
 
+function forwardHistory({
+  total = 2001,
+  saved = 0,
+  previous = saved,
+  filtered = 0,
+  hidden = 0,
+  indexed = false,
+  grouped = false,
+  reset = false,
+  backfill = false,
+  oversized = false,
+  idLength = 1,
+  maxHistoryBytes = 1_000_000,
+} = {}) {
+  const sessionKey = "agent:main:example";
+  const id = (seq: number) => (seq === 2 ? "b".repeat(idLength) : String(seq));
+  const row = (seq: number) => ({
+    role: seq <= filtered ? "toolResult" : "user",
+    timestamp: seq,
+    content: oversized && seq === total ? "界".repeat(50_000) : "synthetic",
+    __openclaw: { id: id(seq), ...(indexed ? {} : { seq }) },
+  });
+  const source = { sessionId: "same", source: "db" };
+  const anchor = row(saved);
+  const token = resolveChatHistoryPageCursors(
+    { ...source, hasOlder: true, hasNewer: true },
+    [anchor],
+    [anchor],
+  ).newerCursor;
+  const segment: ConversationSegment = saved ? { from: `${saved}|${token}`, previous } : {};
+  const exhausted: number[] = [];
+  const { tool, requests } = historyFixture(
+    ({ method, params }) => {
+      if (method !== "chat.history") {
+        return { key: sessionKey };
+      }
+      const { limit, offset, cursor } = params as {
+        limit: number;
+        offset: number;
+        cursor?: string;
+      };
+      expect(cursor).toBeUndefined();
+      const end = total - offset;
+      const start = Math.max(0, end - limit - (backfill ? 2 : 0));
+      const messages = Array.from({ length: end - start }, (_, i) => start + i + 1)
+        .filter((n) => n !== hidden)
+        .map(row);
+      if (grouped && end === total) {
+        messages.push(row(end));
+      }
+      if (backfill) {
+        messages.reverse();
+      }
+      return {
+        sessionId: source.sessionId,
+        offset,
+        ...prepareChatHistoryResponsePage(
+          {
+            messages,
+            anchor: {
+              ...source,
+              source: reset ? "other" : source.source,
+              hasOlder: start > 0,
+              hasNewer: offset > 0,
+              oldestMessageId: id(start + 1),
+              newestMessageId: id(end),
+            },
+            pagination: {
+              offset,
+              totalMessages: total,
+              rawPageMessages: end - start,
+              ...(indexed
+                ? {
+                    messageSequences: Object.fromEntries(
+                      messages.map((m) => [`id:${id(m.timestamp)}`, m.timestamp]),
+                    ),
+                  }
+                : {}),
+            },
+          },
+          { entry: undefined, messageId: undefined, maxHistoryBytes },
+        ),
+      };
+    },
+    {
+      agentSessionKey: sessionKey,
+      adaptiveRead: true,
+      recoveryExhausted: (_, offset) => exhausted.push(offset),
+      historyAfter: (_, data) => {
+        conversationReadActivity.set(data, { scan: {}, activity: total, segment });
+        return undefined;
+      },
+    },
+  );
+  return {
+    segment,
+    exhausted,
+    requests,
+    read: (limit = 200, offset = 0) =>
+      readHistory(tool, { sessionKey, conversationOnly: true, offset, limit }),
+  };
+}
+
 it.each([1024, 1025])(
   "does not finish mid-history after a filtered page (ID length %i)",
-  async (length) => {
-    const sessionKey = "agent:main:example";
-    const total = 2001;
-    const segment: { next?: string } = {};
-    const { tool } = historyFixture(
-      ({ method, params }) => {
-        if (method !== "chat.history") {
-          return { key: sessionKey };
-        }
-        const { cursor, offset } = params as { cursor?: string; offset?: number };
-        const seq = cursor ? 2 : offset === 0 ? total : 1;
-        const messages = [
-          {
-            role: seq === 1 ? "toolResult" : "user",
-            timestamp: seq,
-            content: "synthetic",
-            __openclaw: { seq, id: seq === 2 ? "b".repeat(length) : String(seq) },
-          },
-        ];
-        return {
-          sessionId: "same",
-          ...(cursor ? {} : { totalMessages: total, hasMore: seq > 1 }),
-          messages,
-          ...resolveChatHistoryPageCursors(
-            { sessionId: "same", source: "db", hasOlder: seq > 1, hasNewer: seq < total },
-            messages,
-            messages,
-          ),
-        };
-      },
-      {
-        agentSessionKey: sessionKey,
-        adaptiveRead: true,
-        historyAfter: (_, data) => {
-          conversationReadActivity.set(data, { scan: {}, activity: total, segment });
-          return undefined;
-        },
-      },
-    );
-    const page = readHistory(tool, { sessionKey, conversationOnly: true, offset: 0, limit: 1 });
-    if (length === 1025) {
-      await expect(page).rejects.toThrow("lacks a continuation");
+  async (idLength) => {
+    const { segment, exhausted, read } = forwardHistory({ idLength, filtered: 1 });
+    if (idLength > 1024) {
+      await expect(read(1)).rejects.toThrow("lacks a continuation");
+      expect(exhausted).toEqual([0]);
     } else {
-      expect((await page).messages).toMatchObject([{ timestamp: 2 }]);
+      expect((await read(1)).messages).toMatchObject([{ timestamp: 2 }]);
       expect(segment.next).toMatch(/^2\|/);
     }
   },
 );
 
-it.each(["reset", "projected", "filtered", "empty", "grouped", "hidden"])(
+it.each(["reset", "projected", "filtered", "empty", "grouped", "hidden", "oversized tool"])(
   "resumes only a verified current boundary: %s",
   async (mode) => {
-    const cursor = (id: string) =>
-      "history-page:" +
-      Buffer.from(
-        JSON.stringify({ sessionId: "same", messageId: id, source: "db", direction: "newer" }),
-      ).toString("base64url");
-    const messages = ["oldest", "prior", "anchor", "new"].map((id, i) => ({
-      role: mode === "filtered" && id === "new" ? "toolResult" : "user",
-      content: id,
-      timestamp: i + 1,
-      __openclaw: { id, seq: i + 1 },
-    }));
-    const { tool } = historyFixture(
-      ({ method, params }) => {
-        if (method !== "chat.history") {
-          return { key: "agent:main:example" };
-        }
-        const {
-          limit,
-          offset,
-          cursor: requested,
-        } = params as { limit: number; offset: number; cursor?: string };
-        if (mode === "filtered" && requested === cursor("new")) {
-          return {
-            sessionId: "same",
-            messages: [
-              {
-                role: "toolResult",
-                timestamp: 5,
-                content: "tail",
-                __openclaw: { id: "tail", seq: 5 },
-              },
-            ],
-          };
-        }
-        if (mode === "hidden") {
-          return {
-            sessionId: "same",
-            totalMessages: 4,
-            hasMore: true,
-            olderCursor: cursor("prior"),
-            forwardCoverage: "end",
-            messages: limit === 1 ? [] : [messages[2]],
-          };
-        }
-        if (mode === "grouped") {
-          const anchor = offset === 1 && limit === 1;
-          return {
-            sessionId: "same",
-            ...(requested ? {} : { totalMessages: 4 }),
-            hasMore: offset === 0 || anchor,
-            ...(anchor ? { newerCursor: cursor("anchor") } : { olderCursor: cursor("prior") }),
-            messages: anchor ? [messages[2]] : offset ? [messages[0]] : [messages[3], messages[3]],
-          };
-        }
-        expect(requested).toBeUndefined();
-        if (mode === "empty") {
-          return { sessionId: "same", totalMessages: 0, hasMore: false, messages: [] };
-        }
-        return {
-          sessionId: "same",
-          totalMessages: 4,
-          hasMore: offset === 0,
-          ...(offset ? { newerCursor: cursor("anchor") } : { olderCursor: cursor("prior") }),
-          ...(mode === "filtered" ? { newerCursor: cursor("new"), totalMessages: 5 } : {}),
-          messages: offset
-            ? [messages[0], messages[2], messages[1]]
-            : limit === 1
-              ? messages.slice(-1)
-              : [messages[1], messages[3], messages[2], messages[2]],
-        };
-      },
-      {
-        agentSessionKey: "agent:main:example",
-        adaptiveRead: true,
-        historyAfter: (_, data) => {
-          conversationReadActivity.set(data, {
-            scan: {},
-            activity: 4,
-            segment: { from: `3|${cursor(mode === "reset" ? "replaced" : "anchor")}`, previous: 3 },
-          });
-          return undefined;
-        },
-      },
-    );
-    const page = await readHistory(tool, {
-      sessionKey: "agent:main:example",
-      conversationOnly: true,
-      offset: 0,
-      limit: 3,
+    const { read, segment } = forwardHistory({
+      saved: 3,
+      total: mode === "empty" ? 0 : 4,
+      reset: mode === "reset",
+      backfill: mode === "projected" || mode === "hidden",
+      filtered: mode === "filtered" || mode === "oversized tool" ? 4 : 0,
+      oversized: mode === "oversized tool",
+      hidden: mode === "hidden" ? 4 : 0,
+      grouped: mode === "grouped",
     });
-    if (mode === "empty") {
+    const page = await read(3);
+    if (mode === "empty" || mode === "hidden" || mode === "filtered" || mode === "oversized tool") {
       expect(page).toMatchObject({ messages: [], finishThrough: 3, hasMore: false });
-    } else if (mode === "grouped") {
-      expect(page.messages).toMatchObject([{ content: "new" }, { content: "new" }]);
-    } else if (mode === "filtered" || mode === "hidden") {
-      expect(page).toMatchObject({ messages: [], finishThrough: 3, hasMore: false });
-      expect(Value.Check(tool.outputSchema!, page)).toBe(true);
+      expect(Boolean(segment.retire)).toBe(mode === "empty");
     } else {
       expect(page.messages).toMatchObject(
-        mode === "reset"
-          ? [{ content: "oldest" }, { content: "anchor" }, { content: "prior" }]
-          : [{ content: "new" }],
+        (mode === "reset" ? [1, 2, 3] : mode === "grouped" ? [4, 4] : [4]).map((timestamp) => ({
+          timestamp,
+        })),
       );
     }
   },
 );
+
+it.each([0, 9])(
+  "bounds a filtered scan and checkpoints the raw boundary (hidden %i)",
+  async (hidden) => {
+    const { read, segment, requests } = forwardHistory({ filtered: 8, hidden });
+    const page = await read(1);
+    expect(page.messages).toMatchObject(hidden ? [] : [{ timestamp: 9 }]);
+    if (hidden) {
+      expect(page.finishThrough).toBe(0);
+    }
+    expect(segment.next).toMatch(/^9\|/);
+    expect(requests.filter((r) => r.method === "chat.history")).toHaveLength(10);
+  },
+);
+
+it("retires an entirely filtered replacement after a partial scan", async () => {
+  const first = forwardHistory({ total: 2001, saved: 200, reset: true, filtered: 2001 });
+  expect(await first.read()).toMatchObject({ messages: [], finishThrough: 0 });
+  expect(first.segment.next).toMatch(/^1800\|/);
+  const last = forwardHistory({ saved: 1800, previous: 0, filtered: 2001 });
+  expect(await last.read()).toMatchObject({ messages: [], finishThrough: 0 });
+  expect(last.segment.retire).toBe(true);
+});
+
+it.each([100, 300, 2001])("uses ordinary offsets for indexed history of %i rows", async (total) => {
+  const { read, segment } = forwardHistory({
+    indexed: true,
+    total,
+    saved: total === 2001 ? 0 : 200,
+  });
+  const from = segment.from;
+  const page = await read();
+  expect(page.messages).toHaveLength(Math.min(total, 200));
+  expect(page.hasMore).toBe(total > 200);
+  if (from) {
+    expect(segment.from).toBe(from);
+    expect(segment.offsetOnly).toBe(true);
+  }
+  if (total === 300) {
+    expect((await read(200, 200)).messages).toHaveLength(100);
+  }
+});
+
+it("narrows byte-clipped windows without skipping eligible rows", async () => {
+  const { read, segment } = forwardHistory({ maxHistoryBytes: 400 });
+  const page = await read(10);
+  expect(page.messages).toMatchObject(
+    Array.from({ length: Array.isArray(page.messages) ? page.messages.length : 0 }, (_, i) => ({
+      timestamp: i + 1,
+    })),
+  );
+  expect(segment.next).toMatch(/^[1-4]\|/);
+});
+
+it("reports an oversized eligible row instead of checkpointing its placeholder", async () => {
+  const { read, segment, exhausted } = forwardHistory({ saved: 2000, oversized: true });
+  await expect(read()).rejects.toThrow();
+  expect(segment.next).toBeUndefined();
+  expect(exhausted).toEqual([0]);
+});
 
 it("declares complete success and closed error contracts", async () => {
   const tool = createHistoryToolWithMessage("hello");

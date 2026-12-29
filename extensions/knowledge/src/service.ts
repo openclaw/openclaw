@@ -67,6 +67,14 @@ import { parsePolicy } from "./stores-config.js";
 import type { StoreState } from "./stores-contract.js";
 import { Stores } from "./stores.js";
 
+type PlannedSegment = {
+  sessionKey: string;
+  forward: string;
+  through: number;
+  requestId?: string;
+  invalid?: boolean;
+};
+
 type Handlers = FeatureHandlers<FullOutputContract>;
 type StorageCall<Op extends keyof StorageOperations> = (
   op: Op,
@@ -122,7 +130,7 @@ export function createKnowledgeService(
     {
       scope: string;
       plan: ConversationPlan & {
-        segments?: { sessionKey: string; forward: string; through: number }[];
+        segments?: PlannedSegment[];
       };
     }
   >();
@@ -370,6 +378,15 @@ export function createKnowledgeService(
         if (context.source !== "tool") {
           return Promise.reject(chatOnly());
         }
+        const resume = context.tool.toolBindings?.knowledge_conversation_forward;
+        const bind = (sources: unknown, row: PlannedSegment) => {
+          if (
+            typeof resume !== "function" ||
+            !resume(sources, row.sessionKey, row.forward, row.through, row.requestId, row.invalid)
+          ) {
+            throw new Error("The conversation plan changed. Start a new run before resuming.");
+          }
+        };
         const inventory = context.tool.toolBindings?.knowledge_conversation_inventory;
         const adaptive = context.tool.toolBindings?.knowledge_adaptive_read === true;
         const batch: unknown = typeof inventory === "function" ? inventory() : undefined;
@@ -413,16 +430,9 @@ export function createKnowledgeService(
             const { plan } = queue;
             const offset = batch.offset ?? 0;
             const pending = plan.pending.slice(offset, offset + batch.batchLimit);
-            const resume = context.tool.toolBindings?.knowledge_conversation_forward;
             for (const row of plan.segments ?? []) {
-              if (!pending.includes(row.sessionKey)) {
-                continue;
-              }
-              if (
-                typeof resume !== "function" ||
-                !resume(batch.sources, row.sessionKey, row.forward, row.through)
-              ) {
-                throw new Error("The conversation plan changed. Start a new run before resuming.");
+              if (pending.includes(row.sessionKey)) {
+                bind(batch.sources, row);
               }
             }
             if (order) {
@@ -449,7 +459,14 @@ export function createKnowledgeService(
           typeof listed === "function"
             ? input.sources.filter((row) => listed(row.sessionKey, row.updatedAt) === true)
             : input.sources;
-        return call("planConversations")({ sources }, context);
+        return call("planConversations")({ sources }, context).then(({ segments, ...plan }) => {
+          if (typeof resume === "function") {
+            for (const row of segments ?? []) {
+              bind(sources, row);
+            }
+          }
+          return plan;
+        });
       },
       finish_conversation: async (input, context) => {
         if (context.source !== "tool") {

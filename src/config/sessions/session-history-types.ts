@@ -54,7 +54,7 @@ export type ChatHistoryResponsePage = {
   nextOffset?: number;
   olderCursor?: string;
   newerCursor?: string;
-  forwardCoverage?: "offset" | "end" | "more";
+  rawWindow?: "offset" | { start: number; end: number; cursor?: string; clipped?: true };
   hasMore?: boolean;
   totalMessages?: number;
 };
@@ -94,6 +94,7 @@ export type ChatHistoryPage = {
     offset: number;
     totalMessages: number;
     rawPageMessages: number;
+    coveredAfter?: number;
     messageSequences?: Record<string, number>;
   };
 };

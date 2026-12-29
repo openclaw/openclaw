@@ -83,11 +83,8 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
       for (const page of pages) {
         const incomplete = page.byKey.get(encoded);
         if (incomplete) {
-          const c = checkpointCursor(page.lines, encoded, incomplete);
-          if (!c?.forward || partial) {
-            throw new Error("Ambiguous segment");
-          }
-          partial = { page, cursor: c };
+          const cursor = segmentCursor(page.lines, encoded, incomplete);
+          partial = { page, cursor: partial ? { ...cursor, invalid: true } : cursor };
         }
         const positions = page.byKey.get(key) ?? [];
         const colon = page.byKey.get(key + ":");
@@ -108,7 +105,10 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
           match = { page, cursor };
         }
       }
-      return match ?? partial;
+      if (match && partial) {
+        partial.cursor.invalid = true;
+      }
+      return partial ?? match;
     },
   };
 }
@@ -116,10 +116,30 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
 type ConversationCursor = {
   through: number;
   forward?: string;
+  invalid?: boolean;
   listedAt?: number;
   requestId?: string;
   rows: number[];
 };
+function segmentCursor(lines: string[], key: string, rows: number[]): ConversationCursor {
+  const [column, stamp, activity, requestId, forward, extra] = lines[rows[0]!]!.split("\t");
+  const through = Number.parseInt(stamp?.slice(8) ?? "", 36);
+  if (
+    rows.length !== 1 ||
+    column !== key ||
+    activity !== "" ||
+    extra !== undefined ||
+    !Number.isSafeInteger(through) ||
+    through < 0 ||
+    stamp !== `segment:${through.toString(36)}` ||
+    !Check(requestIdSchema, requestId) ||
+    !forward
+  ) {
+    return { rows, through: 0, forward: "", invalid: true };
+  }
+  return { rows, through, requestId, forward };
+}
+
 const checkpointStamp =
   /\b(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}| UTC)|\d{13})\b/giu;
 
@@ -141,20 +161,12 @@ function checkpointCursor(
     if (!line.includes(key)) {
       continue;
     }
-    const [column, stamp, activity, receiptId, forward] = line.split("\t");
-    const partial = stamp !== undefined && /^segment:[a-z0-9]+$/.test(stamp);
-    const tabTime = partial ? Number.parseInt(stamp.slice(8), 36) : Date.parse(stamp ?? "");
-    if (
-      partial &&
-      (!forward || !Number.isSafeInteger(tabTime) || !Check(requestIdSchema, receiptId))
-    ) {
-      throw ambiguous();
-    }
+    const [column, stamp, activity, receiptId] = line.split("\t");
+    const tabTime = Date.parse(stamp ?? "");
     let entry: ConversationCursor;
     if (column === key && Number.isFinite(tabTime)) {
       entry = {
         through: tabTime,
-        ...(partial ? { forward } : {}),
         rows: [index],
         ...(activity && Number.isSafeInteger(Number(activity))
           ? { listedAt: Number(activity) }
@@ -220,6 +232,39 @@ function checkpointCursor(
   return cursor;
 }
 
+type ConversationSegment = {
+  from?: string;
+  expectedRequestId?: string;
+  next?: string;
+  through?: number;
+  retire?: true;
+};
+
+function conversationRequestId(
+  vaultId: string,
+  agentId: string,
+  sessionKey: string,
+  through: number,
+  segment?: ConversationSegment,
+) {
+  const source = canonical([
+    "finishConversation",
+    vaultId,
+    agentId,
+    sessionKey,
+    through,
+    ...(segment?.retire ? ["retire", segment.from] : segment?.next ? [segment.next] : []),
+  ]);
+  const hex = digest(source);
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    "8" + hex.slice(13, 16),
+    "a" + hex.slice(17, 20),
+    hex.slice(20, 32),
+  ].join("-");
+}
+
 function publishedWindow(
   row: Row | undefined,
   agentId: string,
@@ -238,6 +283,27 @@ function publishedWindow(
 }
 
 export class StorageConversations extends StorageIngestion {
+  private verifiedCursor(access: VaultAccess, sessionKey: string, cursor: ConversationCursor) {
+    const { requestId, through, forward } = cursor;
+    return (
+      !cursor.invalid &&
+      requestId !== undefined &&
+      (forward === undefined ||
+        requestId ===
+          conversationRequestId(this.config.vaultId, access.agentId, sessionKey, through, {
+            next: forward,
+          })) &&
+      this.store.withDatabase((db) =>
+        publishedWindow(
+          this.row(db, scopeKey(access.scope), requestId),
+          access.agentId,
+          sessionKey,
+          through,
+        ),
+      )
+    );
+  }
+
   async planConversations(
     input: ConversationPlanInput | import("typebox").Static<typeof ConversationInventory>,
     access: VaultAccess,
@@ -256,7 +322,13 @@ export class StorageConversations extends StorageIngestion {
         withdrawnIds(db, this.retrievalBinding(access)),
       );
       const parts = checkpointParts(data, withdrawn);
-      const segments: { sessionKey: string; forward: string; through: number }[] = [];
+      const segments: {
+        sessionKey: string;
+        forward: string;
+        through: number;
+        requestId?: string;
+        invalid?: boolean;
+      }[] = [];
       const previousCursors: NonNullable<ConversationPlan["previousCursors"]> = [];
       const pending: string[] = [],
         covered: ConversationPlan["covered"] = [];
@@ -272,7 +344,7 @@ export class StorageConversations extends StorageIngestion {
         const cursor = parts.locate(sessionKey)?.cursor;
         if (
           cursor &&
-          !cursor.forward &&
+          cursor.forward === undefined &&
           (cursor.listedAt === undefined
             ? cursor.through >= updatedAt
             : cursor.listedAt === updatedAt)
@@ -294,23 +366,14 @@ export class StorageConversations extends StorageIngestion {
           pending.push(sessionKey);
           if (cursor) {
             const { requestId, through } = cursor;
-            const recoverBoundary =
-              requestId &&
-              this.store.withDatabase((db) =>
-                publishedWindow(
-                  this.row(db, scopeKey(access.scope), requestId),
-                  access.agentId,
-                  sessionKey,
-                  through,
-                ),
-              );
-            if (cursor.forward) {
-              if (!recoverBoundary) {
-                throw new Error("No verified receipt for the unfinished segment.");
-              }
-              if (scheduled) {
-                segments.push({ sessionKey, forward: cursor.forward, through });
-              }
+            const recoverBoundary = this.verifiedCursor(access, sessionKey, cursor);
+            if (cursor.forward !== undefined) {
+              segments.push({
+                sessionKey,
+                through,
+                forward: cursor.forward,
+                ...(recoverBoundary ? { requestId } : { invalid: true }),
+              });
               continue;
             }
             previousCursors.push({
@@ -337,7 +400,7 @@ export class StorageConversations extends StorageIngestion {
     access: VaultAccess,
     listedAt?: number,
     recoverOnly = false,
-    segment?: { from?: string; next?: string; through?: number; retire?: true },
+    segment?: ConversationSegment,
   ): Promise<Receipt & { alreadyPublished?: true; checkpointReceipt?: Receipt }> {
     if (
       !Check(FinishConversationInput, request) ||
@@ -360,22 +423,13 @@ export class StorageConversations extends StorageIngestion {
       segment?.through !== undefined && segment.through > request.through
         ? { ...request, through: segment.through }
         : request;
-    const source = canonical([
-      "finishConversation",
+    const requestId = conversationRequestId(
       this.config.vaultId,
       access.agentId,
       input.sessionKey,
       input.through,
-      ...(segment?.retire ? ["retire", segment.from] : segment?.next ? [segment.next] : []),
-    ]);
-    const hex = digest(source);
-    const requestId = [
-      hex.slice(0, 8),
-      hex.slice(8, 12),
-      "8" + hex.slice(13, 16),
-      "a" + hex.slice(17, 20),
-      hex.slice(20, 32),
-    ].join("-");
+      segment,
+    );
     const intent = digest(canonical({ operation: "finishConversation", input }));
     await this.initialize(access);
     const prior = this.store.withDatabase((db) => this.row(db, scope, requestId));
@@ -386,10 +440,10 @@ export class StorageConversations extends StorageIngestion {
         published = { ...original, alreadyPublished: true };
       }
     }
-    if (published && (segment || recoverOnly || listedAt === undefined)) {
-      return published;
-    }
     if (recoverOnly) {
+      if (published) {
+        return published;
+      }
       throw new Error("No published receipt is available for this covered window.");
     }
     if (prior && !published) {
@@ -441,18 +495,32 @@ export class StorageConversations extends StorageIngestion {
     let checkpoint = (match?.page ?? parts.last)?.note;
     const previous = checkpoint?.body ?? "";
     const lines = previous.split("\n");
+    if (cursor?.forward !== undefined && !this.verifiedCursor(access, input.sessionKey, cursor)) {
+      throw new Error("No verified receipt for the unfinished segment.");
+    }
     if (
       published &&
-      cursor &&
-      (cursor.through > input.through ||
-        (cursor.through === input.through &&
-          (cursor.requestId !== requestId || cursor.listedAt === listedAt)))
+      cursor?.requestId === requestId &&
+      cursor.forward === segment?.next &&
+      (cursor.forward !== undefined || cursor.listedAt === listedAt || listedAt === undefined)
     ) {
       return published;
     }
-    const completingFullRead = !segment && listedAt !== undefined && cursor?.forward;
-    if (cursor?.forward !== segment?.from && !completingFullRead) {
+    if (
+      cursor?.forward !== segment?.from ||
+      (segment?.expectedRequestId !== undefined && cursor?.requestId !== segment.expectedRequestId)
+    ) {
       throw new Error("Segment boundary changed. Replan.");
+    }
+    if (
+      published &&
+      !segment &&
+      (listedAt === undefined ||
+        (cursor &&
+          (cursor.through > input.through ||
+            (cursor.through === input.through && cursor.requestId !== requestId))))
+    ) {
+      return published;
     }
     if (!published && !cursor?.forward && cursor?.through === input.through) {
       throw new Error("No published receipt is available for this covered window.");

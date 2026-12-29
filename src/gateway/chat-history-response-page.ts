@@ -19,7 +19,10 @@ import {
   createChatHistoryByteCounter,
   replaceOversizedChatHistoryMessages,
 } from "./chat-history-budget.js";
-import { resolveChatHistoryPageCursors } from "./chat-history-page-cursor.js";
+import {
+  encodeChatHistoryPageCursor,
+  resolveChatHistoryPageCursors,
+} from "./chat-history-page-cursor.js";
 import {
   readChatHistoryMessageId,
   readChatHistoryMessageSeq,
@@ -355,13 +358,26 @@ export function prepareChatHistoryResponsePage(
     responseHistoryBytes,
     ...cursors,
     ...(pagination?.messageSequences
-      ? { forwardCoverage: "offset" as const }
-      : historyPage.anchor && (pagination || historyPage.anchor.direction === "newer")
+      ? { rawWindow: "offset" as const }
+      : pagination && historyPage.anchor
         ? {
-            forwardCoverage:
-              historyPage.anchor.hasNewer || byteLimited || omittedCount > 0
-                ? ("more" as const)
-                : ("end" as const),
+            rawWindow: {
+              start:
+                pagination.coveredAfter ??
+                pagination.totalMessages - pagination.offset - pagination.rawPageMessages,
+              end: pagination.totalMessages - pagination.offset,
+              cursor: historyPage.anchor.newestMessageId
+                ? encodeChatHistoryPageCursor({
+                    sessionId: historyPage.anchor.sessionId,
+                    source: historyPage.anchor.source,
+                    messageId: historyPage.anchor.newestMessageId,
+                    direction: "newer",
+                  })
+                : undefined,
+              ...(byteLimited || capped.length !== normalized.length
+                ? { clipped: true as const }
+                : {}),
+            },
           }
         : {}),
     ...(hasMore && candidateNextOffset !== undefined ? { nextOffset: candidateNextOffset } : {}),
