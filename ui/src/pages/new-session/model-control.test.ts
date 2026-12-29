@@ -15,7 +15,6 @@ import {
   thinkingLevels as levels,
 } from "./model-control-view-queries.test-support.ts";
 import { contextWith, renderControl } from "./model-control.test-support.ts";
-import { NewSessionModelControl } from "./model-control.ts";
 import type { ModelSelectionChange, NewSessionModelLoadOptions } from "./model-selection.ts";
 import * as modelTarget from "./model-target.ts";
 import { loadNewSessionPreference, replaceBrowserPreference } from "./preferences.ts";
@@ -1424,25 +1423,40 @@ it.each([
 });
 
 it.each([
-  ["keeps the remembered model", ["remembered"], false],
-  ["saves the Effort choice", [], true],
-])("%s when Effort changes with %j providers pending", async (_name, pendingProviders, saved) => {
+  ["keeps the remembered model", ["remembered"], "remembered/model", "high"],
+  ["saves the Effort choice", [], "", "low"],
+])("%s when Effort changes with %j providers pending", async (_name, pending, model, level) => {
   const state = contextWith([{ provider: "example", id: "default", name: "Default" }]);
+  state.context.config.current.newSessionModelDefaults = "last-used";
   state.request.mockResolvedValue({
-    models: [{ provider: "example", id: "default", name: "Default", reasoning: true }],
-    pendingProviders,
+    models: [
+      {
+        provider: "example",
+        id: "default",
+        name: "Default",
+        reasoning: true,
+        thinkingLevels: levels(["low", "high"]),
+      },
+    ],
+    pendingProviders: pending,
   });
-  const onSelectionChange = vi.fn();
-  const control = new NewSessionModelControl(() => undefined, onSelectionChange);
-  const agent = { id: "main", model: { primary: "example/default" } };
-  const preference = { model: "remembered/model", thinkingLevel: "high" };
-  control.load(state.context, "main", true, { agent, preference });
-  await vi.waitFor(() => expect(state.request).toHaveBeenCalled());
-  await control.metadataRead;
-  onSelectionChange.mockClear();
-  (control as unknown as { selectThinkingLevel: (value: string) => void }).selectThinkingLevel(
-    "low",
+  const stored: Record<string, unknown> = { model: "remembered/model", thinkingLevel: "high" };
+  const control = managed.make(
+    () => undefined,
+    (patch) => Object.assign(stored, patch),
   );
-  expect(onSelectionChange.mock.calls.length > 0).toBe(saved);
-  control.reset();
+  const agent = { id: "main", model: { primary: "example/default" } };
+  control.load(state.context, "main", true, { agent, preference: { ...stored } });
+  const slider = () =>
+    renderControl(control, state.context, "main", agent).querySelector<HTMLInputElement>(
+      "[data-chat-thinking-slider]",
+    );
+  await waitForFast(() => expect(slider()?.dataset.chatThinkingValues).toContain("low"));
+  const input = slider()!;
+  input.value = String(input.dataset.chatThinkingValues!.split(",").indexOf("low"));
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  flush();
+  expect(control.thinkingLevel).toBe("low");
+  expect(stored).toMatchObject({ model, thinkingLevel: level });
 });
