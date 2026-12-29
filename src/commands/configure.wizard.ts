@@ -383,19 +383,19 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       };
     }
     let setupAgentId: string | undefined;
-    const resolveSetupTarget = async () => {
+    const resolveSetupTarget = async (current = nextConfig) => {
       setupAgentId ??=
-        nextConfig.agents?.ownership === "explicit"
-          ? tryResolveAmbientOwnerAgentId(nextConfig)
-          : tryResolveLegacyCompatibilityAgentId(nextConfig);
-      const agentIds = listAgentIds(nextConfig);
+        current.agents?.ownership === "explicit"
+          ? tryResolveAmbientOwnerAgentId(current)
+          : tryResolveLegacyCompatibilityAgentId(current);
+      const agentIds = listAgentIds(current);
       if (!setupAgentId && agentIds.length > 1) {
         setupAgentId = await prompts.select({
           message: "Which agent do you want to configure?",
           options: agentIds.map((id) => ({ value: id, label: id })),
         });
       }
-      return resolveOnboardingAgentTarget(nextConfig, setupAgentId);
+      return resolveOnboardingAgentTarget(current, setupAgentId);
     };
     let gatewayPort = resolveGatewayPort(baseConfig);
     let didPersistConfig = false;
@@ -533,7 +533,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
           config: nextConfig,
           configPath: snapshot.path,
           manage: true,
-          resolveAgentId: async () => (await resolveSetupTarget()).agentId,
+          resolveAgentId: async (current) => (await resolveSetupTarget(current)).agentId,
           prompter,
         });
         if (updated !== nextConfig) {

@@ -316,6 +316,63 @@ describe("runConfigureWizard", () => {
     },
   );
 
+  it.each(["fresh", "removed", "during"])(
+    "checks the current desktop agent roster: %s",
+    async (scenario) => {
+      const config: OpenClawConfig = {
+        gateway: { mode: "local" },
+        agents: { ownership: "explicit", entries: { alpha: {}, beta: {} } },
+      };
+      agentConfig(config);
+      const shared = await import("../wizard/setup.shared.js");
+      const current: OpenClawConfig = {
+        ...config,
+        agents: {
+          ownership: "explicit",
+          entries: { alpha: {}, gamma: { tools: { deny: ["computer"] } } },
+        },
+      };
+      const assertCurrent = vi.fn(() => {
+        if (scenario === "during") {
+          throw new ConfigMutationConflictError("roster changed during selection");
+        }
+      });
+      using authority = vi.spyOn(shared, "readSetupConfigAuthority").mockResolvedValue({
+        snapshot: createTestConfigSnapshot(current),
+        assertCurrent,
+      });
+      queueWizardPrompts({ select: [scenario === "removed" ? "beta" : "gamma"], confirm: [] });
+      const prompter = mocks.createClackPrompter();
+      prompter.select.mockResolvedValueOnce("allow");
+      const result = runConfigureWizard({
+        sections: scenario === "removed" ? ["memory", "desktop"] : ["desktop"],
+      });
+      if (scenario === "removed") {
+        await expect(result).rejects.toThrow('Unknown agent id "beta"');
+      } else {
+        if (scenario === "during") {
+          await expect(result).rejects.toThrow("roster changed during selection");
+        } else {
+          await result;
+          expect(prompter.note).toHaveBeenCalledWith(
+            expect.stringContaining("tool policy excludes computer"),
+            expect.any(String),
+          );
+        }
+        expect(mocks.clackSelect).toHaveBeenCalledWith(
+          expect.objectContaining({
+            options: [
+              { value: "alpha", label: "alpha" },
+              { value: "gamma", label: "gamma" },
+            ],
+          }),
+        );
+      }
+      expect(authority).toHaveBeenCalledOnce();
+      expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+    },
+  );
+
   it("disables search when plugin policy leaves no available provider", async () => {
     mocks.resolveSearchProviderOptions.mockReturnValue([]);
     queueWizardPrompts({ select: [], confirm: [true, false] });

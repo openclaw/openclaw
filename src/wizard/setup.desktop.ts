@@ -512,13 +512,17 @@ export async function setupGatewayDesktop(params: {
   const { isToolAllowedByPolicies } = await import("../agents/tool-policy-match.js");
   const { mergeAlsoAllowPolicy, resolveToolProfilePolicy } =
     await import("../agents/tool-policy.js");
-  const { resolveSessionAgentId } = await import("../agents/agent-scope.js");
+  const { resolveConfiguredAgentId, resolveSessionAgentId } =
+    await import("../agents/agent-scope-config.js");
   const selected = params.agentId ?? (await params.resolveAgentId?.(current));
   if (selected === null) {
     return config;
   }
   effects.assertCurrent();
-  const agentId = resolveSessionAgentId({ config: current, agentId: selected });
+  const agentId = resolveConfiguredAgentId(
+    current,
+    resolveSessionAgentId({ config: current, agentId: selected }),
+  );
   const { resolveCanonicalMainSessionKey } = await import("../config/sessions/main-session-key.js");
   const { resolveSandboxRuntimeStatusAsync } = await import("../agents/sandbox/runtime-status.js");
   const sessionKey = resolveCanonicalMainSessionKey({
