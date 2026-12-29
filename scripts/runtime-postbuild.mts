@@ -19,6 +19,7 @@ import { verifyBuiltPluginControlPlaneModules } from "./check-built-plugin-contr
 import { copyBundledPluginMetadata } from "./copy-bundled-plugin-metadata.mts";
 import { copyHookMetadata, listHookMetadataOutputs } from "./copy-hook-metadata.ts";
 import { bundledModuleRegions } from "./lib/bundled-module-regions.mjs";
+import { runCancelableCommand } from "./lib/cancelable-command.mts";
 import { withDistArtifactOwnership } from "./lib/dist-artifact-ownership.mts";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 import { assertRealOutputRoot } from "./lib/output-root-guard.mjs";
@@ -632,7 +633,10 @@ export async function runRuntimePostBuild(params: RuntimePostBuildParams = {}) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  await withDistArtifactOwnership(process.cwd(), async () => {
-    await runRuntimePostBuild();
+  process.exitCode = await runCancelableCommand(async (signal) => {
+    // A managed build child still owns its asynchronous download and retirement.
+    // Join those operations before releasing dist ownership on a process signal.
+    await withDistArtifactOwnership(process.cwd(), () => runRuntimePostBuild({ signal }), signal);
+    return 0;
   });
 }
