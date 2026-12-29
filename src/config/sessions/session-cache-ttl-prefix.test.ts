@@ -135,34 +135,87 @@ it.each([
           anchorIds: [anchor.id],
           entries: [marker],
         });
-        const plans = [...statements.values()].map((query) =>
-          prepare(`EXPLAIN QUERY PLAN ${query}`)
-            .all()
-            .map(({ detail }) => String(detail)),
-        );
+        expect(statements.size).toBe(1);
+        const plan = prepare(`EXPLAIN QUERY PLAN ${statements.values().next().value!}`).all();
+        const drivingSearch = plan.find(
+          ({ detail }) => typeof detail === "string" && detail.startsWith("SEARCH "),
+        )?.detail;
         if (legacy) {
-          expect(plans).toHaveLength(1);
           expect(
-            plans[0]!.some((detail) => detail.includes("(session_id=? AND seq=?) LEFT-JOIN")),
+            plan.some(
+              ({ detail }) =>
+                typeof detail === "string" && detail.includes("(session_id=? AND seq=?) LEFT-JOIN"),
+            ),
           ).toBe(true);
         } else {
-          expect(plans).toHaveLength(2);
-          const [newest, bounded] = plans.map((plan) =>
-            plan
-              .slice(
-                0,
-                plan.findIndex((detail) => detail.startsWith("SEARCH event ")),
-              )
-              .filter((detail) => /^(?:SEARCH|USE TEMP B-TREE) /u.test(detail)),
-          );
-          expect(newest![0]).toMatch(/\(session_id=\? AND event_type=\? AND seq<\?\)/u);
-          expect(newest!.some((detail) => detail.startsWith("USE TEMP B-TREE"))).toBe(false);
-          expect(bounded![0]).toMatch(
-            /\(session_id=\? AND active_position>\? AND active_position<\?\)/u,
-          );
+          expect(drivingSearch).toMatch(/\(session_id=\? AND event_type=\?/u);
         }
       } finally {
         spy.mockRestore();
+      }
+    });
+  },
+);
+
+it.each([
+  { gap: 3, recent: true },
+  { gap: 600, recent: false },
+])(
+  "looks up only recent positions when a checkpoint is $gap entries back",
+  async ({ gap, recent }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const { database, scope } = createSessionCompoundWorkerFixture();
+      const chain = <Entry extends { id: string }>(
+        entries: ReadonlyArray<(parentId: string | null) => Entry>,
+      ) => {
+        let parentId: string | null = null;
+        return entries.map((create) => {
+          const entry = create(parentId);
+          parentId = entry.id;
+          return entry;
+        });
+      };
+      const other = (id: string) => (parentId: string | null) => ({
+        ...checkpoint(id, parentId, {}),
+        customType: "synthetic.other",
+      });
+      const history = chain([
+        ...Array.from({ length: 1_000 }, (_, index) => other(`old-${index}`)),
+        (parentId: string | null) => checkpoint("current", parentId, frozenData("current")),
+        ...Array.from({ length: gap }, (_, index) => other(`recent-${index}`)),
+      ]);
+      const anchor = messageEvent("current-message", history.at(-1)!.id, {
+        role: "user",
+        content: "synthetic request",
+      });
+      append({ database, scope }, [
+        { type: "session", id: scope.sessionId, version: 3 },
+        ...history,
+        anchor,
+      ]);
+      const visited = new Set<number>();
+      database.db.function("observe_control_event", (seq) => {
+        visited.add(Number(seq));
+        return 1;
+      });
+      const prefix = withCurrentProjectionSnapshot(scope, (projection) => {
+        database.db.exec(`CREATE TEMP VIEW session_transcript_active_events AS
+          SELECT * FROM main.session_transcript_active_events
+          WHERE observe_control_event(event_seq)`);
+        try {
+          return readCacheTtlProjectionPrefix(projection, {
+            activePosition: projection.state.activeEventCount - 1,
+            id: anchor.id,
+            entry: anchor,
+          });
+        } finally {
+          database.db.exec("DROP VIEW temp.session_transcript_active_events");
+        }
+      });
+      expect(prefix).toEqual({ anchorIds: [anchor.id], entries: [history[1_000]] });
+      expect(visited.has(1)).toBe(!recent);
+      if (recent) {
+        expect(visited.size).toBeLessThan(10);
       }
     });
   },
