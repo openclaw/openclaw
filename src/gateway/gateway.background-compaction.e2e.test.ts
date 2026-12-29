@@ -1806,7 +1806,7 @@ it("still stops an idle summary on a reset after a compaction stopped waiting fo
   const joined = startEarlySummary(
     { ...promptCacheKeepWarmState.candidates.get(`main\0${key}`)! },
     stopped.signal,
-    summary!.route,
+    { route: summary!.route, authProfileId: undefined, onUsage: () => {} },
   );
   await until(() => expect(summary?.early).toBe(true));
   stopped.abort();
