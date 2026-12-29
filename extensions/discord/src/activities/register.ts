@@ -531,6 +531,7 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
           {
             cfg: route.cfg,
             accountId: route.account.accountId,
+            requiresActivityLaunch: true,
             allowedMentions: { parse: [] },
             onDeliveryResult: recordDelivery,
           },

@@ -76,6 +76,7 @@ type DiscordComponentSendOpts = Omit<
 > & {
   sessionKey?: string;
   agentId?: string;
+  requiresActivityLaunch?: boolean;
 };
 
 export function registerBuiltDiscordComponentMessage(params: {
@@ -139,6 +140,16 @@ async function writeDiscordComponentMessage(
     const channel = await resolveDiscordChannel(rest, channelId);
     if (channel && DISCORD_FORUM_LIKE_TYPES.has(channel.type)) {
       throw new Error("Discord components are not supported in forum-style channels");
+    }
+    if (opts.requiresActivityLaunch) {
+      if (typeof channel?.type !== "number") {
+        throw new Error("Discord can't verify the channel type. Retry in a regular text channel.");
+      }
+      if (channel.type === ChannelType.PublicThread) {
+        throw new Error(
+          "Discord can't launch Activities in public threads. Ask for the widget in a regular text channel.",
+        );
+      }
     }
   }
   const messageReference = opts.reply

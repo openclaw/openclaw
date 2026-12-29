@@ -112,6 +112,19 @@ it.each(["send", "edit"] as const)("awaits registry settlement after %s", async 
   }
 });
 
+it.each([200, 503])(
+  "delivers ordinary buttons in public threads after a %i lookup",
+  async (status) => {
+    const { rest, requests } = await loopbackRest({
+      status: ({ method }) => (method === "GET" ? status : 200),
+      respond: ({ method }) =>
+        method === "GET" ? { id: "789", type: ChannelType.PublicThread } : undefined,
+    });
+    await sendDiscordComponentMessage("channel:789", BUTTON, { ...OPTIONS, rest });
+    expect(requests.map(({ method }) => method)).toEqual(["GET", "POST"]);
+  },
+);
+
 it("rechecks delivery authority before each retried component post", async () => {
   let authorityActive = true;
   const loopback = await loopbackRest({
