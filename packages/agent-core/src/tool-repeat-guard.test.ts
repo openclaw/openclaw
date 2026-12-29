@@ -521,6 +521,42 @@ describe("agent loop repeat guard", () => {
     },
   );
 
+  it("stores a completed answer after a repeat-blocked async call seen only at stop", async () => {
+    const executed: string[] = [];
+    let step = 0;
+    const { agent, requests } = captureAgent([makeTool("read", executed)], {
+      streamFn: () => {
+        if (++step === 1) {
+          return reply(
+            makeAssistantMessage(Array.from({ length: 19 }, (_, i) => makeCall("read", String(i)))),
+          );
+        }
+        if (step > 2) {
+          throw new Error("unexpected extra request");
+        }
+        return reply({
+          ...makeAssistantMessage([{ ...makeCall("read", "blocked"), async: true }, ...answer]),
+          stopReason: "stop",
+          endTurn: true,
+        });
+      },
+    });
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    await agent.prompt("start");
+    expect(executed).toHaveLength(19);
+    expect(requests).toHaveLength(2);
+    expect(agent.state.messages.slice(-3)).toMatchObject([
+      { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "blocked" }] },
+      {
+        role: "toolResult",
+        toolCallId: "blocked",
+        isError: true,
+        details: { deniedReason: TOOL_REPEAT_LIMIT_CODE },
+      },
+      { role: "assistant", stopReason: "stop", content: answer },
+    ]);
+  });
+
   it.each(["error", "aborted", "output-limit"] as const)(
     "preserves provider %s after a blocked async call",
     async (failure) => {

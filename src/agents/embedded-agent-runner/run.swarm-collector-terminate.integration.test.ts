@@ -119,87 +119,97 @@ async function prepareChild(shape: string, tools?: OpenClawConfig["tools"]) {
   return { identity, scope, config };
 }
 
-it("publishes a completed child answer after a synchronous repeat denial", async () => {
-  const { identity, scope, config } = await prepareChild("repeat", {
-    loopDetection: { recoveryAttempts: 1 },
-  });
-  await writeFile(path.join(state.workspaceDir, "counter.txt"), "Use counter B.");
-  const readCall = (index: number) => ({
-    type: "toolCall" as const,
-    id: "read_" + index,
-    name: "read",
-    arguments: { path: "counter.txt" },
-  });
-  const answer = "Use counter B.";
-  providerStream.mockImplementation(() => {
-    const step = providerStream.mock.calls.length;
-    if (step > 2) {
-      throw new Error("unexpected extra request");
-    }
-    const message = buildEmbeddedRunnerAssistant({
-      responseId: "resp_" + step,
-      stopReason: "toolUse",
-      endTurn: true,
-      content:
-        step === 1
-          ? Array.from({ length: 19 }, (_, i) => readCall(i))
-          : [
-              { type: "text", text: "Checking again." },
-              readCall(19),
-              {
-                type: "text",
-                text: answer,
-                textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
-              },
-            ],
+it.each(["toolUse", "stop"] as const)(
+  "publishes a child answer after a terminal-only repeat denial (%s)",
+  async (reason) => {
+    const { identity, scope, config } = await prepareChild("repeat-" + reason, {
+      loopDetection: { recoveryAttempts: 1 },
     });
-    return createQueuedAssistantStream((push) =>
-      push({ type: "done", reason: "toolUse", message }),
-    );
-  });
-  const admission = prepareSystemAgentRunAdmission(config, identity.runId, "main", "child");
-  try {
-    const result = await runEmbeddedAgent({
-      ...identity,
-      config,
-      preparedRunAdmission: admission,
-      sessionTarget: scope,
-      workspaceDir: state.workspaceDir,
-      agentDir: state.agentDir(),
-      provider: "openai",
-      model: "mock-1",
-      agentHarnessId: "openclaw",
-      prompt: "Find the counter.",
-      timeoutMs: 30_000,
-      enqueue: immediateEnqueue,
+    await writeFile(path.join(state.workspaceDir, "counter.txt"), "Use counter B.");
+    const readCall = (index: number) => ({
+      type: "toolCall" as const,
+      id: "read_" + index,
+      name: "read",
+      arguments: { path: "counter.txt" },
     });
-    expect(providerStream).toHaveBeenCalledTimes(2);
-    expect(result.meta.error).toBeUndefined();
-    expect(result.payloads?.map((payload) => payload.text)).toEqual([answer]);
-    const reopened = await SessionManager.openAsync(scope);
+    const answer = "Use counter B.";
+    providerStream.mockImplementation(() => {
+      const step = providerStream.mock.calls.length;
+      if (step > 2) {
+        throw new Error("unexpected extra request");
+      }
+      const stopReason = step === 1 ? "toolUse" : reason;
+      const message = buildEmbeddedRunnerAssistant({
+        responseId: "resp_" + step,
+        stopReason,
+        endTurn: true,
+        content:
+          step === 1
+            ? Array.from({ length: 19 }, (_, i) => readCall(i))
+            : [
+                { type: "text", text: "Checking again." },
+                { ...readCall(19), ...(reason === "stop" ? { async: true as const } : {}) },
+                {
+                  type: "text",
+                  text: answer,
+                  textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
+                },
+              ],
+      });
+      return createQueuedAssistantStream((push) =>
+        push({ type: "done", reason: stopReason, message }),
+      );
+    });
+    const admission = prepareSystemAgentRunAdmission(config, identity.runId, "main", "child");
     try {
-      const matches = reopened
-        .getEntries()
-        .filter((entry) => isVisibleAssistantResultEventForRun(entry, identity.runId));
-      expect(matches).toHaveLength(1);
-      const found = await findTranscriptEvent(scope, {
-        kind: "visible-final",
-        runId: identity.runId,
+      const result = await runEmbeddedAgent({
+        ...identity,
+        config,
+        preparedRunAdmission: admission,
+        sessionTarget: scope,
+        workspaceDir: state.workspaceDir,
+        agentDir: state.agentDir(),
+        provider: "openai",
+        model: "mock-1",
+        agentHarnessId: "openclaw",
+        prompt: "Find the counter.",
+        timeoutMs: 30_000,
+        enqueue: immediateEnqueue,
       });
-      expect(found?.event).toMatchObject({
-        message: {
-          role: "assistant",
-          stopReason: "stop",
-          content: [{ type: "text", text: answer }],
-        },
-      });
+      expect(providerStream).toHaveBeenCalledTimes(2);
+      expect(attemptResults).toHaveLength(1);
+      expect(
+        attemptResults[0]?.messagesSnapshot.filter(
+          (row) => row.role === "toolResult" && row.isError,
+        ),
+      ).toMatchObject([{ toolCallId: "read_19", details: { deniedReason: "tool_repeat_limit" } }]);
+      expect(result.meta.error).toBeUndefined();
+      expect(result.payloads?.map((payload) => payload.text)).toEqual([answer]);
+      const reopened = await SessionManager.openAsync(scope);
+      try {
+        const matches = reopened
+          .getEntries()
+          .filter((entry) => isVisibleAssistantResultEventForRun(entry, identity.runId));
+        expect(matches).toHaveLength(1);
+        const found = await findTranscriptEvent(scope, {
+          kind: "visible-final",
+          runId: identity.runId,
+        });
+        expect(found?.event).toMatchObject({
+          message: {
+            role: "assistant",
+            stopReason: "stop",
+            content: [{ type: "text", text: answer }],
+          },
+        });
+      } finally {
+        reopened[sessionManagerReleaseTranscript]();
+      }
     } finally {
-      reopened[sessionManagerReleaseTranscript]();
+      admission.close();
     }
-  } finally {
-    admission.close();
-  }
-});
+  },
+);
 
 describe("swarm collector whose only response is structured_output", () => {
   it.each(["done-only", "streamed"] as const)(

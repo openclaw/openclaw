@@ -564,7 +564,7 @@ export async function streamAgentResponse(
           );
           const splitAnswer =
             config.toolRepeatRecoveryAttempts &&
-            finalMessage.stopReason === "toolUse" &&
+            config.toolRepeatGuard !== false &&
             finalMessage.content.some(
               (item) => item.type === "toolCall" && !executedIds.has(item.id),
             ) &&
@@ -583,6 +583,7 @@ export async function streamAgentResponse(
                 original.content.findLastIndex((block) => block.type === "toolCall") + 1;
               await commitFragment({
                 ...original,
+                stopReason: "toolUse",
                 content: original.content.slice(0, boundary),
                 usage: createEmptyTransportUsage(),
               });

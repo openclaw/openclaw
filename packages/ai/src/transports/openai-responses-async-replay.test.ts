@@ -378,9 +378,14 @@ it.each([
     expectTypes(replay, ["message", "function_call", "message", "function_call_output"]);
     expect(replay[1]).not.toHaveProperty("async");
     expect(replay[3]).toMatchObject({ call_id: "call_read", output: "Not executed" });
-    const switched = convert({ ...model, id: "different" }, context, new Set(["openai"]));
-    expectTypes(switched, ["message", "function_call", "message", "function_call_output"]);
-    expect(switched[1]).not.toHaveProperty("async");
+    for (const target of [
+      { ...model, id: "different" },
+      { ...model, provider: "other-responses" },
+    ]) {
+      const switched = convert(target, context, new Set(["openai"]));
+      expectTypes(switched, ["message", "function_call", "message", "function_call_output"]);
+      expect(switched[1]).not.toHaveProperty("async");
+    }
     const separate = convert(
       model,
       { messages: [user("question"), prefix, result, answer("Next", "resp_next")] },

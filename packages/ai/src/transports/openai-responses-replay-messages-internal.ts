@@ -162,7 +162,7 @@ function responsesAssistantTurnKey(message: AssistantHistoryMessage) {
   return id ? `${message.provider}:${message.api}:${message.model}:${id}` : undefined;
 }
 
-function orderResponsesTurnResults(source: Context["messages"], model: Model): Context["messages"] {
+function orderResponsesTurnResults(source: Context["messages"]): Context["messages"] {
   const lastAssistant = new Map<string, number>();
   for (const [index, message] of source.entries()) {
     if (message.role === "assistant") {
@@ -184,8 +184,6 @@ function orderResponsesTurnResults(source: Context["messages"], model: Model): C
         const splitAnswer =
           end > index &&
           message.stopReason === "toolUse" &&
-          message.api === model.api &&
-          message.provider === model.provider &&
           tail?.role === "assistant" &&
           tail.stopReason === "stop" &&
           source
@@ -418,10 +416,7 @@ function convertResponsesMessagesWithStyle(
           normalizeSameModelToolCallIds: isCopilot,
           preserveUnframedToolResults: preparedRequestSuffix.has(context),
         });
-  const transformedMessages = orderResponsesTurnResults(
-    transformMessages(replayPlan.messages),
-    model,
-  );
+  const transformedMessages = orderResponsesTurnResults(transformMessages(replayPlan.messages));
   const nativeOpenAI = supportsNativeOpenAIResponsesEndpoint(model);
   const supportsAudio = supportsResponsesAudioInput(model.api, options?.providerInput);
   const instructionRole = resolveResponsesInstructionRole(model);
