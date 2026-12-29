@@ -318,6 +318,23 @@ for (const [label, uid, auth, outcome, remote] of cases) {
         timeout: 180000,
       });
       const starts = outcome !== "refuse";
+      if (result.status !== (starts ? 0 : 1)) {
+        // Keep a failed installed-image run diagnosable without logging even the
+        // fixture credentials. These are the only secret values this fixture owns.
+        let diagnostic = `${result.stdout}\n${result.stderr}`;
+        for (const value of [
+          root,
+          password,
+          savedToken,
+          auth?.token,
+          gateway.environment.FIXTURE_TOKEN,
+        ]) {
+          if (typeof value === "string" && value) {
+            diagnostic = diagnostic.replaceAll(value, "<fixture>");
+          }
+        }
+        console.error(diagnostic.slice(-8192));
+      }
       assert.equal(result.status, starts ? 0 : 1, label + " attempt " + attempt);
       if (starts) {
         const resolvedCompose = JSON.parse(docker([...compose, "config", "--format", "json"]));
