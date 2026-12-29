@@ -5,7 +5,10 @@ import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-c
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
-import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
+import {
+  captureOwnedTranscriptWriteAssertion,
+  withOwnedSessionTranscriptWriterFence,
+} from "../../config/sessions/transcript-write-context.js";
 import type { ContextEngineSessionTarget } from "../../context-engine/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
@@ -104,7 +107,9 @@ async function takePreparedSummary(
   } finally {
     if (write && billed.length > 0) {
       try {
-        await recordBilledReplies(await write.openForUsage(), billed);
+        await runWithoutOwnedSessionTranscriptWrites(async () =>
+          recordBilledReplies(await write.openForUsage(), billed),
+        );
       } catch (error) {
         log.warn(`[compaction] summary usage was not recorded: ${formatErrorMessage(error)}`);
       }
@@ -176,6 +181,8 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     assertActive();
     const summaryOwner = { ...sessionTarget, agentId: sessionTarget.agentId ?? sessionAgentId };
     const sessionLimits = resolveEmbeddedSessionContextLimits({ contextTokenBudget });
+    // What a summary cost is recorded after a stop too, as long as this run still owns the chat.
+    const usageTarget = withOwnedSessionTranscriptWriterFence(sessionTarget);
     // A custom instruction needs its own summary, and a repeated overflow a smaller one.
     let prepared =
       params.customInstructions || memoryTranscript || accountingRecorder?.minimumTail
@@ -191,10 +198,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             trigger === "manual" && {
               // The profile that the compaction resolved, which can differ from the requested one.
               authProfileId: params.authProfileId ? runtime.apiKeyInfo.profileId : undefined,
-              openForUsage: async () => {
-                assertActive();
-                return await SessionManager.openAsync(sessionTarget, undefined, sessionLimits);
-              },
+              openForUsage: () => SessionManager.openAsync(usageTarget, undefined, sessionLimits),
             },
           );
     assertActive();
