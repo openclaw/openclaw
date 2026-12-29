@@ -125,18 +125,14 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       {(_visible) => {
         const [open, setOpen] = createSignal(false);
         const pickerOverlay = createChatPickerOverlay((details) => setOpen(details.open));
-        let element: HTMLDetailsElement | undefined;
         createEffect(inactive, (unavailable) => {
-          if (unavailable && element?.open) {
-            element.open = false;
+          if (unavailable) {
+            pickerOverlay.close();
           }
         });
         return (
           <details
-            ref={(details) => {
-              element = details;
-              pickerOverlay.details(details);
-            }}
+            ref={pickerOverlay.details}
             onClick={pickerOverlay.onClick}
             onToggle={pickerOverlay.onToggle}
             class={[
@@ -277,7 +273,7 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
               data-anchored-overlay
               popover="manual"
             >
-              <Show when={open() && !inactive()}>
+              <Show when={open()}>
                 <ChatLazyBoundary>
                   <ChatEffortPickerPanel
                     view={view()}

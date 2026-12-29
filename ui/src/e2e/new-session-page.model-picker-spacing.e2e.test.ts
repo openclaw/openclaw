@@ -10,71 +10,79 @@ import {
 const suite = createNewSessionPageE2eSuite();
 
 suite.define(() => {
-  it.each([1440, 390])("keeps the model and Effort chips in place at %s pixels", async (width) => {
-    await suite.withPage(
-      { viewport: { width, height: 900 }, colorScheme: "light" },
-      async ({ page }) => {
-        const models = [
-          { id: "short", name: "GPT 5.5", provider: "example", reasoning: true },
-          {
-            id: "long",
-            name: "A deliberately long model display name",
-            provider: "example",
-            reasoning: false,
-          },
-        ];
-        await installMockGateway(page, { agentModel: "example/short", models });
-        await page.goto(`${suite.server.baseUrl}new?agent=main`);
-        const composer = page.locator(".new-session-page__composer");
-        const trigger = composer.locator("[data-chat-model-select]");
-        const label = trigger.locator(".chat-controls__inline-select-label");
-        await expect.poll(() => label.textContent()).toBe(models[0]!.name);
-        await composer.locator("textarea").fill("Help me plan the next release.");
-        const effort = composer.locator(".chat-controls__effort-trigger");
-        const boxes = async () => [await trigger.boundingBox(), await effort.boundingBox()];
-        await effort.waitFor();
-        const initialBoxes = await boxes();
-        for (const id of ["short", "long", "short"]) {
-          await trigger.click();
-          await page.locator(`[data-chat-model-option="example/${id}"]`).click();
-          await expect
-            .poll(() => label.textContent())
-            .toBe(models.find((model) => model.id === id)!.name);
-          if (width === 390) {
-            await page.keyboard.press("Escape");
-          }
-          await page.locator(".chat-controls__model-menu").waitFor({ state: "hidden" });
-          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-            const frame = await takeControlUiScreenshotFrame(page, composer, [trigger, label], {
-              animations: "disabled",
-              elements: [composer],
-            });
-            await writeFile(path.join(suite.artifactDir, `${width}-${id}-page.png`), frame.png);
-            await writeFile(
-              path.join(suite.artifactDir, `${width}-${id}-composer.png`),
-              frame.elements[0]!.png,
+  it.each([1440, 390, 320])(
+    "keeps the model and Effort chips in place at %s pixels",
+    async (width) => {
+      await suite.withPage(
+        { viewport: { width, height: 900 }, colorScheme: "light" },
+        async ({ page }) => {
+          const models = [
+            { id: "short", name: "GPT 5.5", provider: "example", reasoning: true },
+            {
+              id: "long",
+              name: "A deliberately long model display name",
+              provider: "example",
+              reasoning: false,
+            },
+          ];
+          await installMockGateway(page, { agentModel: "example/short", models });
+          await page.goto(`${suite.server.baseUrl}new?agent=main`);
+          const composer = page.locator(".new-session-page__composer");
+          const trigger = composer.locator("[data-chat-model-select]");
+          const label = trigger.locator(".chat-controls__inline-select-label");
+          await expect.poll(() => label.textContent()).toBe(models[0]!.name);
+          await composer.locator("textarea").fill("Help me plan the next release.");
+          const effort = composer.locator(".chat-controls__effort-trigger");
+          const boxes = async () => [await trigger.boundingBox(), await effort.boundingBox()];
+          await effort.waitFor();
+          const initialBoxes = await boxes();
+          for (const id of ["short", "long", "short"]) {
+            await trigger.click();
+            await page.locator(`[data-chat-model-option="example/${id}"]`).click();
+            await expect
+              .poll(() => label.textContent())
+              .toBe(models.find((model) => model.id === id)!.name);
+            if (width < 480) {
+              await page.keyboard.press("Escape");
+            }
+            await page.locator(".chat-controls__model-menu").waitFor({ state: "hidden" });
+            if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+              const frame = await takeControlUiScreenshotFrame(page, composer, [trigger, label], {
+                animations: "disabled",
+                elements: [composer],
+              });
+              await writeFile(path.join(suite.artifactDir, `${width}-${id}-page.png`), frame.png);
+              await writeFile(
+                path.join(suite.artifactDir, `${width}-${id}-composer.png`),
+                frame.elements[0]!.png,
+              );
+            }
+            expect(await boxes()).toEqual(initialBoxes);
+            const effortBox = (await effort.boundingBox())!;
+            const dictate = composer.getByRole("button", { name: "Dictate", exact: true });
+            expect(effortBox.x + effortBox.width).toBeLessThanOrEqual(
+              (await dictate.boundingBox())!.x,
             );
+            await expect
+              .poll(() => trigger.getAttribute("title"))
+              .toContain(models.find((model) => model.id === id)!.name);
+            if (id === "long") {
+              await expect.poll(() => effort.getAttribute("aria-disabled")).toBe("true");
+              expect(await effort.getAttribute("title")).toBe(
+                "This model has no effort levels to choose",
+              );
+            }
+            const geometry = await label.evaluate((element) => ({
+              clipped: element.scrollWidth > element.clientWidth,
+              textOverflow: getComputedStyle(element).textOverflow,
+            }));
+            expect(geometry.clipped).toBe(id === "long");
+            expect(geometry.textOverflow).toBe("ellipsis");
           }
-          expect(await boxes()).toEqual(initialBoxes);
-          await expect
-            .poll(() => trigger.getAttribute("title"))
-            .toContain(models.find((model) => model.id === id)!.name);
-          if (id === "long") {
-            await expect.poll(() => effort.getAttribute("aria-disabled")).toBe("true");
-            expect(await effort.getAttribute("title")).toBe(
-              "This model has no effort levels to choose",
-            );
-          }
-          const geometry = await label.evaluate((element) => ({
-            clipped: element.scrollWidth > element.clientWidth,
-            textOverflow: getComputedStyle(element).textOverflow,
-          }));
-          expect(geometry.clipped).toBe(id === "long");
-          expect(geometry.textOverflow).toBe("ellipsis");
-        }
-      },
-    );
-  });
+        },
+      );
+    },
+  );
   it.each(
     [1440, 390].flatMap((width) => ["empty", "available"].map((catalog) => ({ width, catalog }))),
   )(

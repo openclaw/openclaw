@@ -226,6 +226,9 @@ it("waits for selected-agent defaults after catalog hydration", async () => {
   expect(controlElement(ready, "model-default", "true")?.textContent).toContain(sol.name);
   expectCompactTrigger(controlElement(ready, "model-select"), sol.name, "5.6 Sol");
   expect(controlElement(ready, "thinking-select")?.textContent).toContain("High");
+  const effort = ready.querySelector<HTMLDetailsElement>(".chat-controls__effort-picker")!;
+  effort.open = true;
+  effort.dispatchEvent(new Event("toggle"));
   await vi.waitFor(() =>
     expect(
       controlElement(draw(effortAgent), "thinking-slider")?.dataset.chatThinkingValues,

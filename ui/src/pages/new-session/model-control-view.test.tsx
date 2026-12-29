@@ -360,11 +360,17 @@ it("closes the open Effort dialog when a refresh removes its choices", async () 
     picker()!.dispatchEvent(new Event("toggle"));
     flush();
     expect(picker()!.open).toBe(true);
+    const inside = picker()!
+      .querySelector(".chat-picker-overlay")!
+      .appendChild(document.createElement("button"));
+    inside.focus();
+    expect(document.activeElement).toBe(inside);
     state.request.mockResolvedValue({ models: [] });
     state.emitCatalogChanged();
     await waitForSolid(() => {
       expect(trigger()?.getAttribute("aria-disabled")).toBe("true");
       expect(picker()?.open).toBe(false);
+      expect(document.activeElement).toBe(trigger());
     });
   } finally {
     view.unmount();

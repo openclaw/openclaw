@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { ModelCatalogEntry } from "../api/types.ts";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
+import { observeLayoutShifts } from "../test-helpers/control-ui-layout-shift.ts";
 import { revealChatModelOption } from "../test-helpers/select-picker-e2e.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 import { catalogModel } from "./model-catalog-fixtures.test-support.ts";
@@ -90,6 +91,7 @@ suite.define(() => {
           const before = await controls.boundingBox();
           const chevron = trigger.locator(".chat-controls__inline-select-chevron");
           const chevronBefore = await chevron.boundingBox();
+          const shifts = await observeLayoutShifts(page);
           const frames = await page.evaluateHandle(() => {
             const seen = new Set<string>();
             const sample = () => {
@@ -120,6 +122,10 @@ suite.define(() => {
           expect(await chevron.boundingBox()).toEqual(chevronBefore);
           expect(await frames.evaluate((seen) => [...seen])).toHaveLength(1);
           await frames.dispose();
+          const result = await shifts.evaluate((probe) => probe.read());
+          expect(result.entries.filter((shift) => !shift.hadRecentInput)).toEqual([]);
+          await shifts.evaluate((probe) => probe.stop());
+          await shifts.dispose();
           await cpu.detach();
         },
       );
@@ -230,7 +236,7 @@ suite.define(() => {
       await captureUiProof(suite, page, "model-catalog-ready.png");
       expect(await modelTrigger.getAttribute("aria-busy")).toBe("false");
       const effortPicker = page.locator(
-        ".new-session-page__composer .chat-controls__effort-picker:not(.chat-controls__effort-picker--reserved)",
+        '.new-session-page__composer .chat-controls__effort-trigger[aria-busy="false"][aria-disabled="false"]',
       );
       await pollVisible(effortPicker).toBe(true);
       const readyActionsBox = await actions.boundingBox();

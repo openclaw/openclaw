@@ -1899,10 +1899,15 @@ span.new-session-page__select {
     text-align: start;
   }
 
+  .chat-controls__model-trigger .chat-controls__inline-select-label:empty,
   .chat-controls__effort-trigger[aria-busy="true"] .chat-controls__inline-select-label {
-    height: 8px;
+    height: 1.35em;
     border-radius: var(--radius-full);
-    background: color-mix(in srgb, var(--text) 12%, transparent);
+    background: linear-gradient(
+        color-mix(in srgb, var(--text) 12%, transparent),
+        color-mix(in srgb, var(--text) 12%, transparent)
+      )
+      center / 100% 8px no-repeat;
   }
 }
 
@@ -1932,7 +1937,7 @@ span.new-session-page__select {
     }
 
     .chat-controls__effort-trigger {
-      width: 7rem;
+      width: 4rem;
     }
   }
 
