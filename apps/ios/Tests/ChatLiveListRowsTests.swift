@@ -92,6 +92,56 @@ final class ChatLiveListRowsTests: XCTestCase {
         XCTAssertEqual(model.olderHistoryCanPublish?(), true)
     }
 
+    func testOlderPageLoadsUnlessTheListOmitsRows() async throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+        defer { model.detachTransport() }
+        model.historyOlderCursor = "older"
+        XCTAssertTrue(model.canLoadOlderHistory)
+        let scroll = ChatScrollFollowState()
+        scroll.isUserScrolling = true
+        var loads = 0
+        let host = UIHostingController(rootView: ScrollView { Color.clear.frame(height: 4000) }
+            .chatOlderHistoryTrigger(
+                ChatOlderHistoryReader(), viewModel: model, scroll: scroll, load: { loads += 1 }))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 680))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        func find(in view: UIView) -> UIScrollView? {
+            view as? UIScrollView ?? view.subviews.lazy.compactMap { find(in: $0) }.first
+        }
+        func swipe() async throws {
+            let list = try XCTUnwrap(find(in: host.view))
+            for offset in [900.0, 600, 300] {
+                list.contentOffset.y = offset
+                host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(40))
+            }
+        }
+        host.view.layoutIfNeeded()
+        try await swipe()
+        XCTAssertGreaterThan(loads, 0)
+
+        loads = 0
+        scroll.omitsOlderRows = true
+        try await swipe()
+        XCTAssertEqual(loads, 0)
+
+        scroll.fullyListedSession = model.currentSessionTarget
+        try await swipe()
+        XCTAssertGreaterThan(loads, 0)
+    }
+
+    func testReplyJumpListsTheWholeChat() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+        defer { model.detachTransport() }
+        let scroll = ChatScrollFollowState()
+        XCTAssertFalse(scroll.revealReplyOriginal(UUID(), in: model.currentSessionTarget))
+        XCTAssertEqual(scroll.fullyListedSession, model.currentSessionTarget)
+    }
+
     func testUngroupedStreamingAndWorkingKeepSeparateListRows() async throws {
         let scene = try XCTUnwrap(
             UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }

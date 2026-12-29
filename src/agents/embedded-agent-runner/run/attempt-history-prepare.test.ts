@@ -1222,6 +1222,28 @@ async function checkRetryHistory(requested: boolean) {
 }
 it.each([true, false])("retains the active turn only on an engine retry (%s)", checkRetryHistory);
 
+it.each([
+  { limit: 1, windowed: true },
+  { limit: 50, windowed: undefined },
+])("reports whether a history limit of $limit left turns out", async ({ limit, windowed }) => {
+  const { input, agent, messages, assertActive } = createFixture();
+  messages.splice(
+    0,
+    messages.length,
+    { role: "user", content: "first", timestamp: 1 },
+    createAssistantOutput(model),
+    { role: "user", content: "second", timestamp: 3 },
+  );
+  Object.assign(input.attempt, {
+    sessionKey: "agent:main:telegram:direct:reader",
+    sandboxSessionKey: "agent:main:telegram:direct:reader",
+    config: { ...input.attempt.config, channels: { telegram: { dmHistoryLimit: limit } } },
+  });
+  const prepared = await prepareEmbeddedAttemptHistory(input, assertActive);
+  expect(prepared.windowedHistory).toBe(windowed);
+  expect(JSON.stringify(agent.state.messages).includes('"first"')).toBe(!windowed);
+});
+
 it("omits only old replay-safe bodies to fit a compacted retry without losing a send", async () => {
   const { input, agent, messages, assertActive } = retryFixture();
   const task = {
