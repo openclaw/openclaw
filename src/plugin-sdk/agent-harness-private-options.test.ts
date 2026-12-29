@@ -30,7 +30,7 @@ import type { createAgentHarnessHostCapabilitiesForTest } from "./plugin-test-ru
 type PrivateControls =
   | "disableToolSearch"
   | "sessionReadScopeKey"
-  | "pluginHarnessSenderToolPolicyRestricted";
+  | "pluginHarnessScheduledOwnerToolPolicyRestricted";
 type Options<F extends (...args: never[]) => unknown> = NonNullable<Parameters<F>[0]>;
 type Tools = Options<typeof createOpenClawCodingTools>;
 type AsyncTools = Options<typeof createOpenClawCodingToolsAsync>;

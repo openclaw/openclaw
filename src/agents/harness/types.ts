@@ -116,7 +116,7 @@ type AgentHarnessAttemptParamsBase = Omit<
   | "supportsTurnScopedToolRestrictions"
   | "onSettledTurn"
   | "typedInChatWindow"
-  | "pluginHarnessSenderToolPolicyRestricted"
+  | "pluginHarnessScheduledOwnerToolPolicyRestricted"
 > & {
   onSettledTurn?: (
     attempt: AgentHarnessCanonicalAttemptResult,
@@ -143,9 +143,9 @@ export type AgentHarnessAttemptParamsV3 =
       > & { model: "native"; auth: "native" };
       thinkLevel?: AgentHarnessAttemptParamsV2["thinkLevel"];
     });
-export type PluginHarnessSenderPolicyOptions = Pick<
+export type PluginHarnessScheduledOwnerPolicyOptions = Pick<
   InternalEmbeddedRunAttemptParams,
-  "pluginHarnessSenderToolPolicyRestricted"
+  "pluginHarnessScheduledOwnerToolPolicyRestricted"
 >;
 export type AgentHarnessSessionRuntimeParamsV1 = Omit<
   AgentHarnessAttemptParamsV2,

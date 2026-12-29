@@ -488,7 +488,7 @@ export type ResolvedPluginHarnessToolPolicies = {
   toolPolicyScope: "conversation" | "turn";
   sessionEventSteerEligible: boolean;
   toolPolicyRestricted: boolean;
-  senderToolPolicyRestricted: boolean;
+  scheduledOwnerToolPolicyRestricted: boolean;
   requesterIsSubagent: boolean;
 };
 
@@ -847,10 +847,9 @@ export function resolvePluginHarnessToolPolicies(
       currentRestricted ||
       (!helperLimitsFollowConversation &&
         toolPolicyRestrictsHarnessNativeTools(policy.inheritedToolPolicy, safeDenyToolNameSet)),
-    senderToolPolicyRestricted: toolPolicyRestrictsHarnessNativeTools(
-      policy.senderPolicy,
-      safeDenyToolNameSet,
-    ),
+    scheduledOwnerToolPolicyRestricted:
+      params.scheduledToolPolicy?.ownerSender !== undefined &&
+      toolPolicyRestrictsHarnessNativeTools(policy.senderPolicy, safeDenyToolNameSet),
     requesterIsSubagent: policy.subagentPolicy !== undefined,
   };
 }

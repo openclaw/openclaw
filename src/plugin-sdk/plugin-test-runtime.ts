@@ -83,7 +83,7 @@ type AgentHarnessHostTestAttempt = Omit<
   | "hostCapabilities"
   | "disableToolSearch"
   | "sessionReadScopeKey"
-  | "pluginHarnessSenderToolPolicyRestricted"
+  | "pluginHarnessScheduledOwnerToolPolicyRestricted"
 >;
 
 type PluginHarnessTestOperatorSource = Pick<

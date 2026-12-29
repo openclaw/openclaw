@@ -200,7 +200,7 @@ type EmbeddedRunAttemptParamsBase = Omit<
   | "contextEngineLogicalTurnLease"
   | "onContextEngineTurnCandidate"
   | "pluginHarnessToolPolicySafeDeniedTools"
-  | "pluginHarnessSenderToolPolicyRestricted"
+  | "pluginHarnessScheduledOwnerToolPolicyRestricted"
   | "trajectoryRecorder"
 > & {
   authoredContextTokenCap?: number;

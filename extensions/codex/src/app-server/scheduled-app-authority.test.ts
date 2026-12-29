@@ -640,7 +640,7 @@ describe("scheduled Codex app authority", () => {
           trigger: "cron",
           scheduledRuntimeAuthority: authority(),
           pluginHarnessToolPolicyRestricted: true,
-          pluginHarnessSenderToolPolicyRestricted: limited,
+          pluginHarnessScheduledOwnerToolPolicyRestricted: limited,
         },
         undefined,
       );

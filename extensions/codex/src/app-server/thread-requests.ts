@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { isHostScopedAgentToolActive } from "openclaw/plugin-sdk/agent-harness-runtime";
-import type { PluginHarnessSenderPolicyOptions } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import type { PluginHarnessScheduledOwnerPolicyOptions } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import type { AgentHarnessSessionRuntimeParamsV1 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
@@ -160,7 +160,7 @@ export type CodexThreadConfigurationContext = CodexThreadPromptContext &
     | "requireWorkspaceOnly"
     | "trigger"
   > &
-  PluginHarnessSenderPolicyOptions;
+  PluginHarnessScheduledOwnerPolicyOptions;
 
 export function buildCodexThreadConfiguration(
   params: CodexThreadConfigurationContext,
