@@ -344,14 +344,29 @@ while (!existsSync(${JSON.stringify(release)})) await new Promise((done) => setT
                   sessionTarget: "isolated",
                   wakeMode: "next-heartbeat",
                   delivery: { mode: "none" },
+                  ...(turn
+                    ? {
+                        owner: {
+                          agentId: "main",
+                          sessionKey: "agent:main:main",
+                          accountId: "default",
+                        },
+                      }
+                    : {}),
                   payload: turn
-                    ? { kind: "agentTurn", message: "Review the build." }
+                    ? { kind: "agentTurn", message: "Review the build.", toolsAllow: ["*"] }
                     : { kind: "command", argv: [process.execPath, "--version"] },
                 },
                 {
                   saver: { profileId: owner.id, ...sender },
                   ...(turn
                     ? {
+                        scheduledToolPolicy: {
+                          version: 1,
+                          mode: "account",
+                          ownerSessionKey: "agent:main:main",
+                          ownerAccountId: "default",
+                        },
                         toolsAllowProvenance: {
                           version: 1,
                           source: "authenticated-requester",
