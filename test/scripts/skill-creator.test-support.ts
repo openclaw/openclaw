@@ -9,6 +9,7 @@ export function writeSkillCreatorSourceFixture(destination: string) {
     "scripts/prepare-skill-creator.mjs",
     "scripts/skill-creator.mjs",
     "skills/skill-creator/SKILL.md",
+    "skills/skill-creator/license.txt",
   ]) {
     const target = path.join(destination, file);
     fs.mkdirSync(path.dirname(target), { recursive: true });

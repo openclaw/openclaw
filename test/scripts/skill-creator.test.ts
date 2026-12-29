@@ -3,6 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import JSZip from "jszip";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { collectBundledSandboxSkills } from "../../src/skills/loading/bundled-sandbox-runtime.js";
+import {
+  parseSkillFrontmatter,
+  resolveSkillManifestMetadata,
+} from "../../src/skills/loading/frontmatter.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeSkillCreatorSourceFixture } from "./skill-creator.test-support.js";
@@ -41,6 +46,36 @@ function fixture() {
 }
 
 describe("detached skill-creator CLI", () => {
+  it("preserves the bundled creator runtime declaration and helper when packaged", async () => {
+    const { cwd, source, manifest, run } = fixture();
+    fs.cpSync(installed, source, { recursive: true });
+    const contents = fs.readFileSync(manifest, "utf8");
+    expect(resolveSkillManifestMetadata(parseSkillFrontmatter(contents))?.sandboxRuntime).toBe(
+      "node",
+    );
+    const packageRoot = suiteDirs.make("skill-creator-package-");
+    fs.cpSync(installed, path.join(packageRoot, "skills", "skill-creator"), { recursive: true });
+    expect((await collectBundledSandboxSkills(packageRoot)).skills).toEqual({
+      "skills/skill-creator": {
+        name: "skill-creator",
+        revision: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      },
+    });
+    expect(run("validate").status).toBe(0);
+    const result = run("package");
+    expect(result.status, result.stderr).toBe(0);
+    const zip = await JSZip.loadAsync(fs.readFileSync(path.join(cwd, "my-skill.skill")), {
+      checkCRC32: true,
+    });
+    expect(await zip.file("my-skill/SKILL.md")!.async("string")).toBe(contents);
+    expect(await zip.file("my-skill/scripts/skill-creator.mjs")!.async("nodebuffer")).toEqual(
+      fs.readFileSync(path.join(installed, "scripts", "skill-creator.mjs")),
+    );
+    expect(await zip.file("my-skill/license.txt")!.async("nodebuffer")).toEqual(
+      fs.readFileSync(path.join(installed, "license.txt")),
+    );
+  });
+
   it("explains the installed helper invocation for invalid arguments", () => {
     const { run } = fixture();
     const result = run("unknown");
