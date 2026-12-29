@@ -1,11 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { raceWithTimeout } from "@openclaw/retry";
 import { waitForAbortSignal } from "../../infra/abort-signal.js";
-import {
-  classifyGatewayStorageFailure,
-  hasStorageWorkerMemoryFailure,
-} from "../../infra/sqlite-error-diagnostics.js";
-import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-error.js";
+import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
@@ -44,13 +40,13 @@ type CompletedCronRunOutcomeFinalizationOptions = {
 
 async function retryContendedFinalization<T>(
   write: () => Promise<T>,
-  canRetry: (error: unknown) => boolean,
+  canRetry: () => boolean,
 ): Promise<T> {
   for (;;) {
     try {
       return await write();
     } catch (error) {
-      if (classifyGatewayStorageFailure(error) === undefined || !canRetry(error)) {
+      if (classifyGatewayStorageFailure(error) === undefined || !canRetry()) {
         throw error;
       }
       await delay(250);
@@ -447,13 +443,9 @@ export async function finalizeCompletedCronRunOutcomes(
     };
     const committed = await retryContendedFinalization(
       () => locked(state, commit),
-      (error) => {
+      () => {
         noteCronJobsStoreCommit(storeKey);
-        return (
-          !committedSuccessfully &&
-          canRetry() &&
-          !(hasSqliteWorkerOutcomeUnknown(error) && hasStorageWorkerMemoryFailure(error))
-        );
+        return !committedSuccessfully && canRetry();
       },
     );
     void runPostPersistCronNotifications(state, committed.notifications).catch((error: unknown) => {

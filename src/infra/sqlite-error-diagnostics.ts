@@ -131,7 +131,7 @@ function errorCode(value: object): unknown {
   return readOwnErrorDataProperty(value, "errorCode") ?? readOwnErrorDataProperty(value, "code");
 }
 
-export function hasStorageWorkerMemoryFailure(error: unknown): boolean {
+function hasStorageWorkerMemoryFailure(error: unknown): boolean {
   const seen = new Set<object>();
   for (
     let current = error;
