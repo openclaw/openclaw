@@ -34,7 +34,7 @@ const EARLIER_ANSWER = "Saving the note now completes your request.";
 const ANSWERING_PRIMARY = "answering-primary";
 const UNREACHABLE_PRIMARY = "unreachable-primary";
 const OVERLOADED_PRIMARY = "overloaded-primary";
-const OVERLOAD_NOTICE = "The AI service is temporarily overloaded";
+const OVERLOAD_NOTICE = /(?:is|temporarily) overloaded\b/;
 
 type Scenario = {
   backup: "answers" | "silent" | "refuses" | "none";
@@ -776,7 +776,7 @@ it.each([
     expect(outcome.lastBody.split('"function_call_output"')).toHaveLength(2);
     expect(outcome.status).toBe("ok");
     expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
-    expect(outcome.shown).not.toContain(OVERLOAD_NOTICE);
+    expect(outcome.shown).not.toMatch(OVERLOAD_NOTICE);
   },
 );
 
@@ -794,6 +794,6 @@ it.each<[string, Omit<Scenario, "route">]>([
     });
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual([OVERLOADED_PRIMARY, OVERLOADED_PRIMARY]);
-    expect(outcome.shown).toContain(OVERLOAD_NOTICE);
+    expect(outcome.shown).toMatch(OVERLOAD_NOTICE);
   },
 );

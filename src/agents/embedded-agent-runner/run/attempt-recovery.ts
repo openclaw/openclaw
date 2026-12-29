@@ -29,7 +29,7 @@ import {
   readErrorRetrySignal,
   resolveRetryAfterMs,
 } from "../../failover/retry-evidence.js";
-import type { FailoverReason } from "../../failover/signal.js";
+import { isTemporaryProviderFailure, type FailoverReason } from "../../failover/signal.js";
 import { AgentHarnessModelRequestPolicyError } from "../../harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../live-model-switch-error.js";
 import { shouldSwitchToLiveModel, clearLiveModelSwitchPending } from "../../live-model-switch.js";
@@ -679,16 +679,27 @@ export async function recoverEmbeddedRunAttempt(input: {
     canFallback &&
     !promptError &&
     isFailoverProviderRefusal(resolveProviderRefusal(recoveryAssistant));
+  const replaySafe = currentAttemptReplaySafe && attempt.replayMetadata.replaySafe;
+  const temporaryFailure = !modelWentSilent && isTemporaryProviderFailure(failureReason);
   const commandStillRunning =
-    canFallback && (modelWentSilent || failoverRefusal) && hasRunningCommandFromRun(params.runId);
-  const canHandOffSilentTurn =
-    modelWentSilent &&
     canFallback &&
-    !commandStillRunning &&
+    (modelWentSilent || failoverRefusal || temporaryFailure) &&
+    hasRunningCommandFromRun(params.runId);
+  const canContinueSettledTools =
     settledRunTools &&
     canContinueTranscript &&
     canContinueToolResults &&
     attempt.itemLifecycle.activeCount === 0;
+  const stepCanMoveToNextModel =
+    canFallback &&
+    !commandStillRunning &&
+    (failoverRefusal || (temporaryFailure && !replaySafe && canContinueSettledTools)) &&
+    !attempt.toolMetas.some((entry) => entry.codeModeSuspended === true) &&
+    (await resolveReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery)) === "owed";
+  const refusalHandoff = failoverRefusal && stepCanMoveToNextModel;
+  const interruptedStepHandoff =
+    (temporaryFailure && stepCanMoveToNextModel) ||
+    (modelWentSilent && canFallback && !commandStillRunning);
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
   const retryMessage = promptError ? formatErrorMessage(promptError) : assistantSignal?.message;
@@ -730,14 +741,8 @@ export async function recoverEmbeddedRunAttempt(input: {
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
       idleTimedOut,
       providerAnswered,
-      failoverEligible: currentAttemptReplaySafe || canHandOffSilentTurn,
-      fallbackAfterRetry:
-        canFallback &&
-        failureReason === "timeout" &&
-        !commandStillRunning &&
-        settledRunTools &&
-        canContinueTranscript &&
-        canContinueToolResults,
+      failoverEligible:
+        currentAttemptReplaySafe || (interruptedStepHandoff && canContinueSettledTools),
       connectionFailureReplaySafe:
         isConnectionFailureCode(retryCode) &&
         currentAttemptReplaySafe &&
@@ -857,20 +862,12 @@ export async function recoverEmbeddedRunAttempt(input: {
     );
   }
   let keepPromptFailureOnModel = false;
-  const refusalHandoff =
-    failoverRefusal &&
-    !attempt.toolMetas.some((entry) => entry.codeModeSuspended === true) &&
-    !commandStillRunning &&
-    (await resolveReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery)) === "owed";
   const modelHandoff =
     refusalHandoff ||
-    (canFallback &&
-      (failureReason === "rate_limit" ||
-        failureReason === "billing" ||
-        (modelWentSilent && !commandStillRunning)));
+    interruptedStepHandoff ||
+    (canFallback && (failureReason === "rate_limit" || failureReason === "billing"));
   if (
-    !currentAttemptReplaySafe ||
-    !attempt.replayMetadata.replaySafe ||
+    !replaySafe ||
     (modelHandoff && settledRunTools && canContinueTranscript && canContinueToolResults)
   ) {
     const canRepairCurrentStep =
@@ -885,11 +882,8 @@ export async function recoverEmbeddedRunAttempt(input: {
     if (
       !(canRepairCurrentStep || canRecoverRejection) ||
       outputLimitFailure ||
-      !settledRunTools ||
-      !canContinueTranscript ||
-      !canContinueToolResults ||
-      attempt.itemLifecycle.activeCount !== 0 ||
-      (modelWentSilent && commandStillRunning) ||
+      !canContinueSettledTools ||
+      ((modelWentSilent || temporaryFailure) && commandStillRunning) ||
       (terminalAssistantError && !refusalHandoff)
     ) {
       recordRecoveryDecision("rejected", stoppedOutputDeclined ?? "replay_unsafe");
