@@ -50,6 +50,11 @@ describe("outbound", () => {
   );
   it.each([
     ["text", { ...params, text: "Hello Twitch!" }, "Hello Twitch!"],
+    [
+      "media",
+      { ...params, text: "", mediaUrl: "https:/example.org/bird" },
+      "https:/example.org/bird",
+    ],
     ["media", { ...params, text: "image", mediaUrl: image }, `image ${image}`],
     [
       "media",

@@ -280,6 +280,16 @@ describe("IRC outbound and probing", () => {
     await expect(send()).rejects.toBe(failure);
   });
 
+  it("keeps a parseable one-slash link as supplied", async () => {
+    const mediaUrl = "https:/example.org/bird";
+    await adapter.send!.media!({ ...context, text: "", mediaUrl });
+    expect(client.sendPrivmsg).toHaveBeenCalledExactlyOnceWith(
+      "#room",
+      `Attachment: ${mediaUrl}`,
+      undefined,
+    );
+  });
+
   it.each(["file:///work/bird.png", "media://inbound/bird.png", "https://"])(
     "describes %s instead of publishing it",
     async (mediaUrl) => {

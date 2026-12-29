@@ -2,7 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coer
 
 const fileNote = "(file not sent because this chat only supports links)";
 export function formatTwitchLink(url: string) {
-  return /^https?:\/\//i.test(url.trim()) && URL.canParse(url) ? url : fileNote;
+  return /^https?:/i.test(url.trim()) && URL.canParse(url) ? url : fileNote;
 }
 
 export function normalizeTwitchChannel(channel: string): string {
