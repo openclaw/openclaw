@@ -5,13 +5,16 @@ import {
   fixtureReceiptClientSource,
   useFixtureReceipts,
 } from "../../test/helpers/fixture-receipts.js";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { updateFinalizeCommand } from "../cli/update-cli/update-command-finalize.js";
 import { convergePostCoreUpdatePlugins } from "../cli/update-cli/update-command-resume.js";
 import { UpdateFinalizationLifecycle } from "../cli/update-cli/update-finalization-lifecycle.js";
+import { runInstallCommand } from "../infra/install-command.js";
+import { readCommandProcessCleanup } from "../process/exec-result.js";
+import * as execSpawn from "../process/exec-spawn.js";
 import type { CommandOptions } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
-import { npmCommandArgs } from "../test-utils/npm-command.js";
+import { isPidAlive } from "../shared/pid-alive.js";
+import { expectedNpmCommand, npmCommandArgs } from "../test-utils/npm-command.js";
 import { loadInstalledPluginIndexInstallRecords } from "./installed-plugin-index-records.js";
 import { seedInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 import {
@@ -115,22 +118,26 @@ vi.mock("../process/exec.js", async (original) => {
       signal.addEventListener("abort", resumeClock, { once: true });
       try {
         const command = actual.runCommandWithTimeout(child, { ...options, signal });
-        await awaitGateBeforeSettlement(
-          receipts.waitFor(gate, "ready"),
-          command,
-          "npm install exited before ready",
-        );
-        if (signal.aborted) {
-          return await command;
+        const earlyResult = await Promise.race([receipts.waitFor(gate, "ready"), command]);
+        if (!earlyResult && !signal.aborted) {
+          const workMs = 1800;
+          vi.advanceTimersByTime(workMs);
+          if (options.timeoutMs !== undefined && options.timeoutMs <= workMs) {
+            resumeClock();
+          } else {
+            receipts.release(gate, "complete");
+          }
         }
-        const workMs = 1800;
-        vi.advanceTimersByTime(workMs);
-        if (options.timeoutMs !== undefined && options.timeoutMs <= workMs) {
+        const result = earlyResult ?? (await command);
+        const cleanup = readCommandProcessCleanup(result);
+        if (cleanup) {
           resumeClock();
-        } else {
-          receipts.release(gate, "complete");
+          await cleanup;
         }
-        return await command;
+        if (earlyResult && !signal.aborted) {
+          throw new Error("npm install exited before ready");
+        }
+        return result;
       } finally {
         signal.removeEventListener("abort", resumeClock);
         vi.useRealTimers();
@@ -142,6 +149,35 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
+
+it.runIf(process.platform === "linux")(
+  "returns the interrupted install after cleanup when canceled during spawn",
+  async ({ signal }) => {
+    await withPluginState("post-core-budget-cancel", async (state) => {
+      fixture.child = await state.writeText(
+        "npm-child.mjs",
+        fixtureReceiptClientSource(getReceipts().endpoint) +
+          'await awaitRelease(process.argv[4], "complete");',
+      );
+      fixture.events = state.path("events.jsonl");
+      fixture.signal = signal;
+      const controller = new AbortController();
+      const waitForSpawn = execSpawn.waitForCommandSpawn;
+      vi.spyOn(execSpawn, "waitForCommandSpawn").mockImplementationOnce(async (...args) => {
+        const startTime = await waitForSpawn(...args);
+        controller.abort();
+        return startTime;
+      });
+      const result = await runInstallCommand(expectedNpmCommand(["install"]), {
+        signal: controller.signal,
+      });
+      expect(result.termination).toBe("signal");
+      expect(["cooperative", "forced"]).toContain(result.cleanup);
+      expect(result.pid).toBeTypeOf("number");
+      expect(isPidAlive(result.pid!)).toBe(false);
+    });
+  },
+);
 
 it.for([
   "ordinary",
