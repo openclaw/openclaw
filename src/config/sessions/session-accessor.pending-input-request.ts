@@ -69,7 +69,6 @@ export function matchRedeliveredVoiceTranscript(
     fact?.kind !== "audio" ||
     fact.transcribed !== true ||
     fact.audioCaption ||
-    // A resumed input already carries the accepted wording.
     (message.content !== accepted &&
       message.content !== formatAudioTranscriptForDisplay({ transcript })) ||
     typeof accepted !== "string"

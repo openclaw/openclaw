@@ -527,8 +527,6 @@ async function stagePreparedPendingInput(
       existing.consumed_event_id == null
         ? existing
         : undefined;
-    // The row keeps the original download. Only the same queued owner can resume
-    // with the locations it accepted on redelivery; verify the bytes again below.
     const reattachMedia =
       existing?.state === "queued" &&
       existing.run_id === options.runId &&
@@ -562,7 +560,6 @@ async function stagePreparedPendingInput(
           sourceHash = legacyHash;
         }
       }
-      // A resumed run is rebuilt from the queue, so it needs the accepted wording again.
       const voiceSource =
         cancelledSourceTurn?.end_cause === "failed" &&
         sourceHash !== cancelledSourceTurn.request_hash
