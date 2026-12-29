@@ -427,8 +427,7 @@ function resolvePluginSkillRecords(
           : entry.skill.sourceInfo,
       },
     };
-    const audited = records.get(filePath);
-    selected.set(entry.skill.name, shouldKeepDirectorySkill(audited, loaded) ? audited! : loaded);
+    selected.set(entry.skill.name, loaded);
   }
   const resolved = new Map(
     candidates

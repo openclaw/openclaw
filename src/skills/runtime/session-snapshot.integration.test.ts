@@ -206,28 +206,44 @@ it.each([
   { directorySource: "extra", samePath: false },
   { directorySource: "plugin", samePath: false },
   { directorySource: "plugin", samePath: true },
+  { directorySource: "same-root", samePath: false },
 ])(
   "preserves $directorySource companions without replacing a retained flat (samePath=$samePath)",
   async ({ directorySource, samePath }) => {
     const pluginRoot = path.join(params.workspaceDir, "alias-reviewer");
-    const directory = path.join(pluginRoot, "content/reviewer");
+    const sameRoot = directorySource === "same-root";
+    const directory = path.join(pluginRoot, sameRoot ? "agents/reviewer" : "content/reviewer");
     const alias = path.join(pluginRoot, "reviewer-alias");
-    const selectedFile = path.join(samePath ? directory : alias, "SKILL.md");
+    const selectedFile = sameRoot
+      ? path.join(pluginRoot, "agents/reviewer.md")
+      : path.join(samePath ? directory : alias, "SKILL.md");
     const directoryFile = path.join(directory, "SKILL.md");
     const content =
       "---\nname: reviewer\ndescription: Review changes\n---\nReviewer instructions.\n";
+    const retainedContent = sameRoot ? content + "Flat-only instructions.\n" : content;
+    const otherContent =
+      "---\nname: same-root-other\ndescription: Other instructions\n---\nAnother agent.\n";
     const companion = "Review correctness and ownership.\n";
     fs.mkdirSync(directory, { recursive: true });
     fs.mkdirSync(path.join(pluginRoot, ".claude-plugin"));
     fs.writeFileSync(directoryFile, content);
     fs.writeFileSync(path.join(directory, "reference.txt"), companion);
-    fs.symlinkSync(directory, alias, process.platform === "win32" ? "junction" : "dir");
+    if (sameRoot) {
+      fs.writeFileSync(selectedFile, retainedContent);
+      fs.writeFileSync(path.join(pluginRoot, "agents/z-other.md"), otherContent);
+    } else {
+      fs.symlinkSync(directory, alias, process.platform === "win32" ? "junction" : "dir");
+    }
     fs.writeFileSync(
       path.join(pluginRoot, ".claude-plugin/plugin.json"),
       JSON.stringify({
         name: "alias-reviewer",
-        agents: [samePath ? "./content/reviewer/SKILL.md" : "./reviewer-alias/SKILL.md"],
-        ...(directorySource === "plugin" ? { commands: ["./content/reviewer"] } : {}),
+        ...(sameRoot
+          ? {}
+          : {
+              agents: [samePath ? "./content/reviewer/SKILL.md" : "./reviewer-alias/SKILL.md"],
+              ...(directorySource === "plugin" ? { commands: ["./content/reviewer"] } : {}),
+            }),
       }),
     );
     params.config.plugins = {
@@ -236,6 +252,7 @@ it.each([
     };
     params.config.skills = {
       load: { extraDirs: directorySource === "extra" ? [directory] : [], watch: false },
+      ...(sameRoot ? { limits: { maxSkillsLoadedPerSource: 2 } } : {}),
     };
     try {
       await withPluginCache(createPluginCache(), async () => {
@@ -253,6 +270,13 @@ it.each([
           params.workspaceDir,
           options,
         );
+        if (sameRoot) {
+          const other = expectDefined(
+            fresh.entries.find(({ skill }) => skill.name === "same-root-other"),
+            "distinct same-root instruction",
+          );
+          expect(fs.readFileSync(other.skill.filePath, "utf8")).toBe(otherContent);
+        }
         const selected = expectDefined(
           fresh.entries.find(({ skill }) => skill.name === "reviewer"),
           "fresh reviewer",
@@ -320,12 +344,14 @@ it.each([
         expect(restored.filePath).toBe(selectedFile);
         expect(restored.fileHost).toBeUndefined();
         expect(restored.resourceScope).toBe("file");
-        expect(fs.readFileSync(restored.filePath, "utf8")).toBe(content);
+        expect(fs.readFileSync(restored.filePath, "utf8")).toBe(retainedContent);
         const restoredFiles = await readSkillResourceFiles(restored, { allowMissingRoot: false });
-        expect(restoredFiles?.map((entry) => entry.path)).toEqual(["SKILL.md"]);
+        expect(restoredFiles?.map((entry) => entry.path)).toEqual([
+          sameRoot ? "reviewer.md" : "SKILL.md",
+        ]);
         expect(restoredFiles?.[0]).toMatchObject({
           encoding: "base64",
-          content: Buffer.from(content).toString("base64"),
+          content: Buffer.from(retainedContent).toString("base64"),
         });
         expect(saved).toEqual(before);
         const otherHost: SkillSnapshot = structuredClone(saved);

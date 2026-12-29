@@ -252,9 +252,7 @@ export function loadSkillRootRecords(
         loadedSkills.some(
           ({ skill }) =>
             (skill.name === record.skill.name &&
-              (!remaining ||
-                candidate.resourceScope !== "file" ||
-                skill.resourceScope !== "file")) ||
+              (!remaining || candidate.resourceScope !== "file")) ||
             (!params.markdown && isPathInside(candidate.skillDir, skill.baseDir)),
         )
       ) {
@@ -358,9 +356,7 @@ export function loadSkillRootRecords(
       if (
         (remaining &&
           record.skill.resourceScope === "file" &&
-          loadedSkills.some(
-            ({ skill }) => skill.resourceScope === "file" && skill.name === record.skill.name,
-          )) ||
+          loadedSkills.some(({ skill }) => skill.name === record.skill.name)) ||
         (params.mode !== "audit" &&
           directSkill &&
           (candidate.outsideCandidateLimit || loadedSkills.length >= maxSkillsLoadedPerSource))

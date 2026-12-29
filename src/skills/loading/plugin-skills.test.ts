@@ -1477,6 +1477,15 @@ describe("resolvePluginSkillRoots", () => {
       expect(await fs.realpath(path.join(reviewerAlias, "payload/review.md"))).toBe(
         await fs.realpath(path.join(reviewerDirectory, "SKILL.md")),
       );
+      const windowDirectory = path.join(packageRoot, "window/z");
+      const windowContent =
+        "---\nname: window-reviewer\ndescription: Window review\n---\nWindow instructions.\n";
+      await write(windowDirectory, windowContent);
+      await fs.writeFile(path.join(windowDirectory, "reference.txt"), "Window companion.\n");
+      await write(
+        path.join(packageRoot, "window/a"),
+        "---\nname: window-helper\ndescription: Window helper\n---\n",
+      );
       const standalone = "---\nname: standalone\ndescription: Exact file\n---\nStandalone.\n";
       await write(path.join(packageRoot, "standalone"), standalone);
       await fs.writeFile(path.join(packageRoot, "standalone/reference.txt"), "Not admitted");
@@ -1497,6 +1506,8 @@ describe("resolvePluginSkillRoots", () => {
             "./middle.md",
             "./ranked",
             "./standalone/SKILL.md",
+            "./window/z/SKILL.md",
+            "./window",
           ],
           agents: [
             "./reviewer-alias/payload/review.md",
@@ -1504,6 +1515,7 @@ describe("resolvePluginSkillRoots", () => {
             "./ranked/z-ranked/SKILL.md",
             "./middle.md",
             "./standalone/SKILL.md",
+            "./window/z/SKILL.md",
           ],
         }),
       );
@@ -1592,6 +1604,62 @@ describe("resolvePluginSkillRoots", () => {
         await worker.cleanup();
       }
       if (maxSkillsLoadedPerSource === 1) {
+        const directoryWindow = selected.find(
+          ({ skill }) => skill.name === "window-reviewer",
+        )!.skill;
+        expect(directoryWindow.resourceScope).toBeUndefined();
+        const directoryFiles = await readSkillResourceFiles(directoryWindow, {
+          allowMissingRoot: false,
+        });
+        expect(directoryFiles?.find((file) => file.path === "reference.txt")).toMatchObject({
+          encoding: "utf8",
+          content: "Window companion.\n",
+        });
+        const limitedConfig = {
+          ...config,
+          skills: { limits: { maxSkillsLoadedPerSource, maxCandidatesPerRoot: 1 } },
+        };
+        const limitedEntries = loadWorkspaceSkills(f.w, {
+          config: limitedConfig,
+          pluginMetadataSnapshot: resolvePluginMetadataSnapshotRequiredRuntime({
+            workspaceDir: f.w,
+            config: limitedConfig,
+            env: process.env,
+          }),
+          pluginSkillsDir: f.m,
+          bundledSkillsDir: path.join(f.o, "empty"),
+          managedSkillsDir: path.join(f.o, "empty"),
+        });
+        const configuredFile = limitedEntries.find(
+          ({ skill }) => skill.name === "window-reviewer",
+        )!.skill;
+        expect(configuredFile.filePath).toBe(path.join(windowDirectory, "SKILL.md"));
+        expect(configuredFile.resourceScope).toBe("file");
+        const windowFiles = await readSkillResourceFiles(configuredFile, {
+          allowMissingRoot: false,
+        });
+        expect(windowFiles?.map((file) => file.path)).toEqual(["SKILL.md"]);
+        expect(windowFiles?.[0]?.encoding).toBe("base64");
+        expect(Buffer.from(windowFiles![0]!.content, "base64").toString("utf8")).toBe(
+          windowContent,
+        );
+        const windowPreview = await readPluginSkill(plugin, "window-reviewer", {
+          config: limitedConfig,
+        });
+        expect(windowPreview.files).toEqual([
+          {
+            path: "SKILL.md",
+            status: "ready",
+            sizeBytes: Buffer.byteLength(windowContent),
+            content: windowContent,
+          },
+        ]);
+        await expect(
+          readPluginSkill(plugin, "window-reviewer", {
+            config: limitedConfig,
+            path: "reference.txt",
+          }),
+        ).rejects.toThrow("Plugin skill file not found");
         const pluginSkillRoots = f.resolve(config);
         const roots = resolvePluginSkillSourceRoots(pluginSkillRoots);
         const owned = new Set(
