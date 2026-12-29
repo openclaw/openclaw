@@ -309,10 +309,7 @@ function proxyDiagnosticReason(raw: string | ProxyDiagnostic, provider: string |
   if (code || isServerFailure(type)) {
     return code ?? type;
   }
-  if (!status || (serverStatus && typeof raw !== "string" && raw.paramEvidence === "rejected")) {
-    return reason ?? classifyCoreFailoverReasonFromErrorType(info?.code, false) ?? type;
-  }
-  if (!serverStatus) {
+  if (status && !serverStatus) {
     return reason ?? type;
   }
   // Keep the independent HTTP status unless its own diagnostic confirms a
@@ -320,11 +317,13 @@ function proxyDiagnosticReason(raw: string | ProxyDiagnostic, provider: string |
   const label = prose && REJECTED_LABEL.exec(prose)?.[0];
   const field = typeof raw === "string" ? info?.param : raw.paramEvidence;
   if (
+    !serverStatus ||
+    (typeof raw !== "string" && raw.paramEvidence === "rejected") ||
     reason === "format" ||
     (label && namesRejectedField(label)) ||
     (type === "format" && (!prose || field))
   ) {
-    return reason ?? type;
+    return reason ?? classifyCoreFailoverReasonFromErrorType(info?.code, false) ?? type;
   }
   return failoverReasonFromClassification(
     classifyFailoverClassificationFromHttpStatus(

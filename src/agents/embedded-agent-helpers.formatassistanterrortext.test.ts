@@ -741,6 +741,14 @@ describe("formatAssistantErrorText", () => {
             }),
           "format",
         ],
+        [
+          {
+            status: 503,
+            error: { message: 'Invalid value for mode: "ordinary"', code: "server_error" },
+          },
+          "server_error",
+        ],
+        [{ status: 503, error: { message: 'Invalid value for mode: "ordinary"' } }, "format"],
         [{ status: 503, param: "mode", message: 'Invalid value: "ordinary"' }, "format"],
         [{ status: 503, param: "mode", message: quote }, "format"],
         [{ status: 503, error: { param: "mode", message: quote } }, "format"],
