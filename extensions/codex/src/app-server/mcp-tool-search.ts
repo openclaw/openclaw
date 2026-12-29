@@ -4,7 +4,6 @@ import {
   isToolResultError,
   runAgentHarnessAfterToolCallHook,
   sanitizeToolResult,
-  toolPolicy,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createAgentHarnessToolSurfaceRuntimeAsync } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -23,7 +22,6 @@ const TEXT_RESULT_NOTE =
 export async function deferCodexMcpTools(input: {
   params: CodexRunAttemptParams;
   tools: AnyAgentTool[];
-  deny?: string[];
   excluded?: readonly string[];
   matchesSavedDirectCatalog: () => boolean;
   modelId: string;
@@ -101,9 +99,7 @@ export async function deferCodexMcpTools(input: {
     const source = new Set(tools.map((tool) => tool.name));
     const controls = compacted.tools.filter((tool) => !source.has(tool.name));
     const excluded = input.excluded?.map(normalizeCodexDynamicToolName);
-    const allowed = toolPolicy.createToolPolicyMatcher({ deny: input.deny });
-    const blocked = controls.some(({ name }) => !allowed(name) || excluded?.includes(name));
-    if (!deferred.length || blocked) {
+    if (!deferred.length || controls.some(({ name }) => excluded?.includes(name))) {
       runtime.cleanup();
       return undefined;
     }

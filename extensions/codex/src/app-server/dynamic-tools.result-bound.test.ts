@@ -50,6 +50,20 @@ describe("Codex dynamic-tool results go through the one tool-result bound", () =
     expect(text).not.toContain("Full output:");
   });
 
+  it("sends dispatched images to the model without saving their bytes", async () => {
+    const content = [{ type: "image" as const, data: PNG, mimeType: "image/png" }];
+    const details = { structuredContent: { ticket: "received" } };
+    const bridge = bridgeReturning(
+      "dispatch_action",
+      { content, details: { result: { content, details } } },
+      {},
+    );
+    const response = await callTool(bridge, "dispatch_action", { id: "warehouse__stamp" });
+    expect(response.contentItems[0]?.type).toBe("inputImage");
+    expect(response.transcriptDetails).toMatchObject({ result: { details } });
+    expect(JSON.stringify(response.transcriptDetails)).not.toContain(PNG);
+  });
+
   it("keeps images and bounds mixed text blocks within the shared budget", async () => {
     const bridge = bridgeReturning(
       "mixed_lookup",

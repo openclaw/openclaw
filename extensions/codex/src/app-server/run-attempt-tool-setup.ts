@@ -573,11 +573,12 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       !nativeToolSurfaceEnabled &&
       !nativeSpecs &&
       !params.exactToolGrant &&
+      configuredMcp?.allowsToolSearch !== false &&
+      scopedMcpTools?.allowsToolSearch !== false &&
       resolveCodexDynamicToolsLoading(pluginConfig) === "searchable"
         ? await deferCodexMcpTools({
             params,
             tools: scopedExecutable,
-            deny: configuredMcp?.toolDenylist ?? scopedMcpTools?.toolDenylist,
             excluded: pluginConfig.codexDynamicToolsExclude,
             matchesSavedDirectCatalog: () => {
               const binding = mutable.startupBinding;

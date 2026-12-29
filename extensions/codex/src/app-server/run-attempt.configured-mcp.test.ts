@@ -98,16 +98,20 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
 
   it.each([
     { reason: "dispatch is excluded", exclude: ["dispatch_action"] },
-    { reason: "conversation policy denies dispatch", deny: ["dispatch_action"] },
+    { reason: "conversation policy denies dispatch", policy: { deny: ["dispatch_action"] } },
+    {
+      reason: "the allowlist omits search controls",
+      policy: { allow: ["fake__show", "session_status"] },
+    },
     { reason: "Gateway policy admits only a small tool", narrowed: true },
     { reason: "normalization brings the schema under budget", normalize: true },
-  ])("keeps MCP direct when $reason", async ({ exclude, deny, narrowed, normalize }) => {
+  ])("keeps MCP direct when $reason", async ({ exclude, policy, narrowed, normalize }) => {
     const params = createMcpParams(["fake__show", "fake__show_2", "session_status"]);
     mcpMocks.staticToolDescription = "Warehouse record. ".repeat(500);
     const direct = narrowed ? "fake__show_2" : "fake__show";
-    if (deny) {
+    if (policy) {
       mcpMocks.useRealStaticMcp = true;
-      params.config!.tools = { deny };
+      params.config!.tools = policy;
     }
     if (normalize) {
       mcpMocks.staticToolDescription = "x".repeat(7700);

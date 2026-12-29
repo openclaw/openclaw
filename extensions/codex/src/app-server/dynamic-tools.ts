@@ -572,13 +572,17 @@ export function createCodexDynamicToolBridge(params: {
           ) {
             invalidateCodexComputerFrame(params.computerContextEpoch);
           }
+          const details = result.details;
           const response: CodexDynamicToolRuntimeResponse = {
             contentItems,
             success: !resultIsError,
             diagnosticTerminalType: terminalType,
             diagnosticTerminalReason:
               resultFailureKind === "blocked" ? undefined : resultFailureKind,
-            transcriptDetails: asOptionalRecord(sanitizeToolResult(result))?.details,
+            transcriptDetails:
+              toolName === "dispatch_action" && isRecord(details) && isRecord(details.result)
+                ? { ...details, result: sanitizeToolResult(details.result) }
+                : details,
           };
           const sourceReply = resolveCodexToolResultSourceReply({
             canDeliverSourceReply: toolEntry.tool.canDeliverSourceReply,
