@@ -14,8 +14,6 @@ type ScriptFixture = Omit<
 > & {
   script: string;
   state: unknown;
-  sessionKey?: string;
-  sessionTarget?: CronStoredJob["sessionTarget"];
   streamBatch?: string;
   timeoutSeconds?: number;
   toolBudget?: number;

@@ -7,6 +7,7 @@ import {
   resolveAgentConfig,
   resolveAgentDir,
   resolveAgentWorkspaceDir,
+  resolveDefaultAgentId,
   tryResolveAmbientOwnerAgentId,
 } from "../agents/agent-scope.js";
 import { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
@@ -57,12 +58,13 @@ import {
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
-import { resolveCronJobEffectiveAgentId, tryResolveCronJobEffectiveAgentId } from "./agent-id.js";
 import { readScheduledScriptSenderBit } from "./execution-context-registry.js";
 import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import { prepareCronRunAdmission } from "./run-admission.js";
+import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "./scheduled-occurrence.js";
 import { resolveCronOwnerSender } from "./scheduled-owner-sender.js";
 import {
   cronCreatorChannelRefusal,
@@ -77,6 +79,7 @@ import {
 } from "./script-payload.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { observePrAutoFix, prAutoFixFailureCode } from "./session-pr-auto-fix.js";
+import { resolveCronSessionTargetSessionKey } from "./session-target.js";
 import { resolveCronAuthenticatedChannelRequester } from "./tools-allow-provenance.js";
 import { cronScriptReferencesMcp, resolveCronRunToolsAllow } from "./tools-allow.js";
 import { createCronScriptToolExecutor, triggerStateNamespace } from "./trigger-script-headless.js";
@@ -143,6 +146,8 @@ type PrepareTriggerRuntime = (params: {
   runtimeConfig: OpenClawConfig;
   jobId: string;
   agentId?: string;
+  sessionKey?: string;
+  sessionTarget?: CronScriptInvocation["job"]["sessionTarget"];
   toolsAllow?: ToolGrant;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   ownerSender?: ScheduledToolPolicyContext["ownerSender"];
@@ -177,8 +182,39 @@ type CachedTriggerRuntime = PreparedTriggerRuntime & {
   isCurrent: () => boolean;
 };
 
-function resolveTriggerAgentId(config: OpenClawConfig, agentId?: string): string {
-  return resolveCronJobEffectiveAgentId({ agentId }, tryResolveAmbientOwnerAgentId(config));
+function resolveTriggerAgentId(
+  config: OpenClawConfig,
+  job: Pick<Parameters<PrepareTriggerRuntime>[0], "agentId" | "sessionKey" | "sessionTarget">,
+): string {
+  if (job.agentId?.trim()) {
+    return normalizeAgentId(job.agentId);
+  }
+  const systemAgentId = tryResolveAmbientOwnerAgentId(config);
+  const namesAnotherAgent = [
+    job.sessionKey,
+    resolveCronSessionTargetSessionKey(job.sessionTarget),
+  ].some((key) => {
+    const agentId = parseAgentSessionKey(key)?.agentId;
+    return agentId !== undefined && normalizeAgentId(agentId) !== systemAgentId;
+  });
+  return systemAgentId && !namesAnotherAgent ? systemAgentId : resolveDefaultAgentId(config);
+}
+
+function resolveTriggerRun(params: Parameters<PrepareTriggerRuntime>[0]) {
+  const agentId = resolveTriggerAgentId(params.runtimeConfig, params);
+  const { agentDefaults, cfgWithAgentDefaults: config } = resolveCronAgentConfig({
+    config: params.runtimeConfig,
+    agentConfigOverride: params.agentId?.trim()
+      ? resolveAgentConfig(params.runtimeConfig, agentId)
+      : undefined,
+  });
+  const sessionKey = resolveCronAgentSessionKey({
+    sessionKey: `cron:${params.jobId}:trigger`,
+    agentId,
+    mainKey: config.session?.mainKey,
+    cfg: config,
+  });
+  return { agentId, agentDefaults, config, sessionKey };
 }
 
 async function prepareTriggerRuntime(
@@ -187,13 +223,7 @@ async function prepareTriggerRuntime(
 ): Promise<PreparedTriggerRuntime> {
   const { signal: preparationSignal } = params;
   preparationSignal?.throwIfAborted();
-  const agentId = resolveTriggerAgentId(params.runtimeConfig, params.agentId);
-  const selectedAgentConfig = resolveAgentConfig(params.runtimeConfig, agentId);
-  const agentConfigOverride = params.agentId?.trim() ? selectedAgentConfig : undefined;
-  const { agentDefaults, cfgWithAgentDefaults: config } = resolveCronAgentConfig({
-    config: params.runtimeConfig,
-    agentConfigOverride,
-  });
+  const { agentId, agentDefaults, config, sessionKey } = resolveTriggerRun(params);
   const workspaceDirRaw = resolveAgentWorkspaceDir(config, agentId);
   const agentDir = resolveAgentDir(config, agentId);
   const { resolveAcpAgentWorkspaceProvisioningForTurn } =
@@ -219,13 +249,6 @@ async function prepareTriggerRuntime(
   });
 
   const prepare = async (): Promise<PreparedTriggerRuntime> => {
-    const rawSessionKey = `cron:${params.jobId}:trigger`;
-    const sessionKey = resolveCronAgentSessionKey({
-      sessionKey: rawSessionKey,
-      agentId,
-      mainKey: config.session?.mainKey,
-      cfg: config,
-    });
     const sandbox = await resolveSandboxContext({
       config,
       sessionKey,
@@ -392,8 +415,9 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     scope: ReturnType<typeof createHeadlessDeadlineScope>,
     preparationLimits: { cancelSignal?: AbortSignal; wallClockMs: number },
   ): Promise<{ runtime: CachedTriggerRuntime; release: () => void }> => {
-    const agentId = resolveTriggerAgentId(request.runtimeConfig, request.agentId);
+    const agentId = resolveTriggerAgentId(request.runtimeConfig, request);
     const toolsAllowKey = JSON.stringify([
+      Boolean(request.agentId?.trim()),
       request.toolsAllow ?? null,
       request.scheduledToolPolicy ?? null,
       request.ownerSender ?? null,
@@ -499,6 +523,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     let admission: ReturnType<typeof prepareCronRunAdmission> | undefined;
     let mcp: CronScriptMcpTools | undefined;
     let releaseRuntime = () => {};
+    let releaseScheduledExecution = () => {};
     try {
       const { job } = params;
       const toolsAllow = resolveCronRunToolsAllow(job);
@@ -510,7 +535,9 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       const request = {
         runtimeConfig: deps.config ? selectLiveRuntimeConfig(deps.config) : readRuntimeConfig(),
         jobId: job.id,
-        agentId: tryResolveCronJobEffectiveAgentId(job),
+        agentId: job.agentId,
+        sessionKey: job.sessionKey,
+        sessionTarget: job.sessionTarget,
         toolsAllow,
         scheduledToolPolicy: resolveCronScheduledToolPolicy({
           toolsAllow,
@@ -524,29 +551,43 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         execTarget: job.toolsAllowExecTarget,
         callerOrigin: job.toolsAllowProvenance?.callerOrigin,
       };
+      const admitScript = async (
+        run: Pick<PreparedTriggerRuntime["context"], "agentId" | "config" | "sessionKey">,
+      ) => {
+        const scheduledExecution = await params.occurrence.mint({
+          cfg: run.config,
+          agentId: run.agentId,
+          runId,
+          runSessionKey: run.sessionKey,
+          toolsAllow: request.toolsAllow,
+        });
+        if (evaluationScope.signal.aborted) {
+          scheduledExecution.release();
+          evaluationScope.signal.throwIfAborted();
+        }
+        releaseScheduledExecution = scheduledExecution.release;
+        const { result } = scheduledExecution;
+        if (result.status !== "ready") {
+          throw new Error(
+            result.status === "fail" ? result.error : SCHEDULED_PARENT_UNAVAILABLE_ERROR,
+          );
+        }
+        if (result.facts.resources.sandbox.basis.some((basis) => basis !== "agent-config")) {
+          throw new TypeError(
+            operatorRefusalText("automation-script-source-unsupported", "authorize this script"),
+          );
+        }
+        return scheduledExecution;
+      };
+      const admittedBeforePreparation = request.agentId?.trim()
+        ? undefined
+        : await evaluationScope.wait(() => admitScript(resolveTriggerRun(request)));
       const { runtime, release } = await resolveCachedRuntime(request, evaluationScope, {
         cancelSignal: params.abortSignal,
         wallClockMs: params.wallClockMs,
       });
       releaseRuntime = release;
-      const scheduledExecution = await params.occurrence.mint({
-        cfg: runtime.context.config,
-        agentId: runtime.context.agentId,
-        runId,
-        runSessionKey: runtime.context.sessionKey,
-        toolsAllow: request.toolsAllow,
-      });
-      if (
-        scheduledExecution.result.status === "ready" &&
-        scheduledExecution.result.facts.resources.sandbox.basis.some(
-          (basis) => basis !== "agent-config",
-        )
-      ) {
-        scheduledExecution.release();
-        throw new TypeError(
-          operatorRefusalText("automation-script-source-unsupported", "authorize this script"),
-        );
-      }
+      const scheduledExecution = admittedBeforePreparation ?? (await admitScript(runtime.context));
       admission = prepareCronRunAdmission({
         scheduledExecution,
         cfg: runtime.context.config,
@@ -665,7 +706,11 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       );
     } finally {
       try {
-        admission?.close();
+        if (admission) {
+          admission.close();
+        } else {
+          releaseScheduledExecution();
+        }
         clearToolSearchCatalog({ catalogRef });
         evaluationScope.cleanup();
         if (mcp) {

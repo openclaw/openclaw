@@ -1,6 +1,5 @@
 import type { CliDeps } from "../cli/deps.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
 import { executeScheduledPluginCommandDispatch } from "../plugins/plugin-command-runtime.js";
 import { listPluginCommandScheduleHosts } from "../plugins/plugin-command-schedule-hosts.js";
@@ -32,7 +31,7 @@ function createGatewayCronAgentJobRunner(
 ): CronServiceDeps["runIsolatedAgentJob"] {
   return async (request) => {
     const { job } = request;
-    const { agentId, cfg } = params.resolveCronAgent(tryResolveCronJobEffectiveAgentId(job));
+    const { agentId, cfg } = params.resolveCronAgent(job.agentId);
     const pluginCommandResult = await runPluginCommandScheduledTurn({
       request,
       cfg,
