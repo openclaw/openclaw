@@ -566,7 +566,10 @@ async function submitChat(
       const isRunCommand = waitsForPicker || key === "steer";
       const forksConversation = key === "fork";
       const opensChatWithMessage = key === "new" && parsed.args.trim() !== "";
-      const newChatReply = opensChatWithMessage && fromComposer ? previousReplyTarget : null;
+      const newChatReply =
+        opensChatWithMessage && fromComposer && acceptsChatAmbientContext(parsed.args)
+          ? previousReplyTarget
+          : null;
       const exportsSession = key === "export-session";
       const dispatchLocalCommand = async () => {
         if (waitsForPicker && !(await waitForSubmittedRoute(host, submittedSessionKey))) {
