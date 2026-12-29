@@ -131,72 +131,81 @@ it.each([
   });
 });
 
-it.each(["file", "missing", "repository", "oversized", "unavailable", "directory"] as const)(
-  "reveals only an existing off-page file (%s)",
-  async (status) => {
-    const { state, resolve, props, settled, reload, listFiles, listing } = await fixture();
-    const workspace = getSessionWorkspace(state);
-    const folder = status === "repository" ? "" : "./@team";
-    const target = folder ? `${folder}/last.md` : "./@report.md";
-    workspace.browserPath = folder ? "@team" : "";
-    workspace.pendingReveal = target.slice(2);
-    const local = status === "file" || status === "missing";
-    const page: SessionWorkspaceListResult = {
-      ...listing,
-      root: local ? "/workspace" : undefined,
-      browser: { path: folder, entries: [], truncated: true },
+it.each([
+  "file",
+  "missing",
+  "repository",
+  "retained",
+  "oversized",
+  "unavailable",
+  "directory",
+] as const)("reveals only an existing off-page file (%s)", async (status) => {
+  const { state, resolve, props, settled, reload, listFiles, listing } = await fixture();
+  const workspace = getSessionWorkspace(state);
+  const retained = status === "retained";
+  const folder = status === "repository" || retained ? "" : "./@team";
+  const target = folder ? `${folder}/last.md` : retained ? "@report.md" : "./@report.md";
+  workspace.browserPath = folder ? "@team" : "";
+  workspace.pendingReveal = target.replace(/^\.\//, "");
+  const local = status === "file" || status === "missing";
+  const page: SessionWorkspaceListResult = {
+    ...listing,
+    root: local ? "/workspace" : undefined,
+    browser: { path: folder, entries: [], truncated: true },
+  };
+  if (retained) {
+    page.files = [workspaceFile(target, "modified", { workspacePath: target })];
+  }
+  if (status === "directory") {
+    page.browser = {
+      path: folder,
+      entries: [{ name: "last.md", path: target, kind: "directory" }],
     };
-    if (status === "directory") {
-      page.browser = {
-        path: folder,
-        entries: [{ name: "last.md", path: target, kind: "directory" }],
-      };
-    }
-    const path = `/workspace/${target}`;
-    const statFiles = vi.fn().mockResolvedValue({ files: [{ path, status }] });
-    const getFile = vi
-      .fn()
-      .mockResolvedValue({ file: textFile(target.slice(2), "last", { workspacePath: target }) });
-    if (status === "oversized" || status === "unavailable") {
-      getFile.mockRejectedValue(
-        gatewayRequestError("INVALID_REQUEST", status, {
-          details: {
-            type: status === "oversized" ? "session_file_too_large" : "session_file_not_found",
-            path: target.slice(2),
-          },
-        }),
-      );
-    }
-    state.sessions = createSessionCapabilityFixture({ listFiles, statFiles, getFile });
-    if (status === "file") {
-      statFiles.mockImplementationOnce(async () => {
-        refreshSessionWorkspaceState(state, true);
-        return { files: [{ path, status: "missing" }] };
-      });
-      listFiles.mockResolvedValue(page);
-    }
-    reload();
-    resolve(page);
-    await workspace.readResult;
-    createSessionWorkspaceProps(state, { expanded: true });
-    await settled();
-    if (status === "directory") {
-      expect(props().activeId).toBeNull();
-      expect(props().list?.revealPath).toBeUndefined();
-      expect(getFile).not.toHaveBeenCalled();
-      return;
-    }
-    expect(props().list?.browser?.entries.map((entry) => entry.path)).toEqual(
-      status === "missing" || status === "unavailable" ? [] : [target],
+  }
+  const path = `/workspace/${target}`;
+  const statFiles = vi.fn().mockResolvedValue({ files: [{ path, status }] });
+  const getFile = vi.fn().mockResolvedValue({
+    file: textFile(workspace.pendingReveal, "last", { workspacePath: target }),
+  });
+  if (status === "oversized" || status === "unavailable") {
+    getFile.mockRejectedValue(
+      gatewayRequestError("INVALID_REQUEST", status, {
+        details: {
+          type: status === "oversized" ? "session_file_too_large" : "session_file_not_found",
+          path: target.slice(2),
+        },
+      }),
     );
-    expect(props().browserPath).toBe(folder);
-    if (!local) {
-      expect(getFile).toHaveBeenCalledWith(state.sessionKey, target, { agentId: "main" });
-    } else {
-      expect(statFiles).toHaveBeenCalledWith(state.sessionKey, [{ path }], { agentId: "main" });
-    }
-  },
-);
+  }
+  state.sessions = createSessionCapabilityFixture({ listFiles, statFiles, getFile });
+  if (status === "file") {
+    statFiles.mockImplementationOnce(async () => {
+      refreshSessionWorkspaceState(state, true);
+      return { files: [{ path, status: "missing" }] };
+    });
+    listFiles.mockResolvedValue(page);
+  }
+  reload();
+  resolve(page);
+  await workspace.readResult;
+  createSessionWorkspaceProps(state, { expanded: true });
+  await settled();
+  if (status === "directory") {
+    expect(props().activeId).toBeNull();
+    expect(props().list?.revealPath).toBeUndefined();
+    expect(getFile).not.toHaveBeenCalled();
+    return;
+  }
+  expect(props().list?.browser?.entries.map((entry) => entry.path)).toEqual(
+    status === "missing" || status === "unavailable" ? [] : [target],
+  );
+  expect(props().browserPath).toBe(folder);
+  if (!local) {
+    expect(getFile).toHaveBeenCalledWith(state.sessionKey, target, { agentId: "main" });
+  } else {
+    expect(statFiles).toHaveBeenCalledWith(state.sessionKey, [{ path }], { agentId: "main" });
+  }
+});
 
 it.each([false, true])("retains selection across absent rows (reopen=%s)", async (reopen) => {
   const { listing, listFiles, resolve, props, settled, reload, openFile } = await fixture();

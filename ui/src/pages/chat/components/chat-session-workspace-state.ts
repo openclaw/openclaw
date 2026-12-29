@@ -406,7 +406,9 @@ export function loadSessionWorkspace(
         const name = pendingReveal.slice(pendingReveal.lastIndexOf("/") + 1);
         const literal =
           browser.path.startsWith("./") ||
-          (!browser.path && (name.startsWith("@") || /^~(?:$|[\\/])/.test(name)));
+          (!browser.path &&
+            (name.startsWith("@") || /^~(?:$|[\\/])/.test(name)) &&
+            !files?.files.some((file) => file.workspacePath === name));
         const target = entry?.path ?? (literal ? `./${pendingReveal}` : pendingReveal);
         const confirmed = entry
           ? entry.kind === "file"
