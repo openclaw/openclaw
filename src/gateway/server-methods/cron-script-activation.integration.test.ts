@@ -191,8 +191,24 @@ it("runs a script with its owner’s rights across another administrator’s cha
       expect((await read()).scopeLimit).toBeUndefined();
       expect(await run()).not.toBe(false);
       const newOwner = manager.authenticatedUserProfile.profileId;
-      await rpc(manager, "cron.update", { id, patch: { ownerProfileId: newOwner } });
-      expect((await read()).ownerProfileId).toBe(newOwner);
+      const beforeRewrite = await read();
+      const rewritten = { kind: "script", script: `${payload.script} // by an administrator` };
+      for (const [patch, refusal] of [
+        [{ enabled: true, payload: rewritten }, /Save this change first/],
+        [
+          { enabled: true, state: { triggerState: { target: "other" } } },
+          /script manages its own state/,
+        ],
+      ] as const) {
+        await expect(rpc(manager, "cron.update", { id, patch })).rejects.toThrow(refusal);
+      }
+      expect(await read()).toEqual(beforeRewrite);
+      await rpc(manager, "cron.update", { id, patch: { payload: rewritten } });
+      expect(await read()).toMatchObject({
+        ownerProfileId: newOwner,
+        enabled: false,
+        payload: { script: rewritten.script },
+      });
       expect(await run()).not.toBe(false);
       expect(effect).toHaveBeenCalledTimes(6);
     } finally {

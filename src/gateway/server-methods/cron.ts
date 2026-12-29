@@ -69,6 +69,8 @@ import {
   captureHumanCronAccess,
   cronViewerAccess,
   humanCronUpdatePatch,
+  isAnotherPersonsCronJob,
+  keepPromptName,
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
 import {
@@ -104,6 +106,25 @@ import type { GatewayReadErrorHandler } from "./prepared-read.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
+
+function changesWhatCronJobDoes(
+  job: CronStoredJob,
+  patch: CronJobPatch,
+  options: Parameters<typeof applyJobPatch>[2],
+): boolean {
+  if (patch.state?.triggerState !== undefined && job.payload.kind !== "script") {
+    return true;
+  }
+  const next = structuredClone(job);
+  const preview = { ...patch };
+  keepPromptName(job, preview);
+  try {
+    applyJobPatch(next, preview, options);
+  } catch {
+    return false;
+  }
+  return cronTaskChanged(job, next);
+}
 
 export const cronHandlers: GatewayRequestHandlers = {
   wake: cronWakeHandler,
@@ -214,6 +235,56 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
       return;
     }
+    const editor =
+      callerScope?.personalProfileId ??
+      client?.internal?.operatorRunAuthority?.profileId ??
+      client?.authenticatedUserProfile?.profileId;
+    const ownerChange =
+      patch.ownerProfileId !== undefined && patch.ownerProfileId !== currentJob.ownerProfileId;
+    const othersJob =
+      !acceptingOwner &&
+      callerScope?.currentJobId !== jobId &&
+      isAnotherPersonsCronJob(currentJob, editor) &&
+      (editor !== undefined || Boolean(callerScope && !callerScope.manageAll));
+    if (othersJob && callerScope && !callerScope.manageAll) {
+      respondUpdateError(new AutomationEditError("owner"));
+      return;
+    }
+    const adminRewrite =
+      othersJob &&
+      changesWhatCronJobDoes(currentJob, patch, {
+        defaultAgentId: context.cron.getDefaultAgentId(),
+        cronConfig: cfg.cron,
+      });
+    if (adminRewrite) {
+      if (
+        currentJob.runtimeAuthority ||
+        currentJob.payload.kind === "command" ||
+        currentJob.schedule.kind === "stream" ||
+        currentJob.schedule.kind === "on-exit"
+      ) {
+        respondUpdateError(new AutomationEditError("ownAuthorization"));
+        return;
+      }
+      if (ownerChange && patch.ownerProfileId !== human.profileId) {
+        respondUpdateError(new AutomationEditError("separately"));
+        return;
+      }
+      if (callerScope || !human.profileId) {
+        respondUpdateError(new AutomationEditError("takeOwnership"));
+        return;
+      }
+      if (!currentJob.enabled && patch.enabled === true) {
+        respondUpdateError(new AutomationEditError("enableSeparately"));
+        return;
+      }
+      patch.ownerProfileId = human.profileId;
+    }
+    const keepsOwner =
+      othersJob &&
+      !adminRewrite &&
+      !ownerChange &&
+      !cronUpdateRequiresStreamExecAuthority(patch, currentJob);
     const accountModel =
       currentJob.payload.kind === "systemEvent" &&
       patch.payload?.kind === "agentTurn" &&
@@ -231,16 +302,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
       return;
     }
-    const transferredCreator =
-      personalEdit &&
-      Boolean(
-        currentJob.ownerProfileId && currentJob.ownerProfileId !== callerScope?.personalProfileId,
-      );
     let keepExecution = passiveHost;
-    const editorProfileId =
-      callerScope?.personalProfileId ??
-      client?.internal?.operatorRunAuthority?.profileId ??
-      client?.authenticatedUserProfile?.profileId;
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
     let expectedRevision =
       candidate.expectedConfigRevision ??
@@ -266,7 +328,8 @@ export const cronHandlers: GatewayRequestHandlers = {
     const assigningSharedOwner = assigningSelf && transferTo === GATEWAY_OWNER_PROFILE_ID;
     const takingOwnership = Boolean(
       acceptingOwner ||
-      (assigningSelf && (assigningSharedOwner ? !currentJob.enabled : currentJob.enabled)),
+      (assigningSelf &&
+        (adminRewrite || (assigningSharedOwner ? !currentJob.enabled : currentJob.enabled))),
     );
     if (transferTo) {
       definitionPatch.ownerProfileId = transferTo;
@@ -453,10 +516,14 @@ export const cronHandlers: GatewayRequestHandlers = {
         );
       }
       streamExecPolicy = resolveCronStreamExecPolicy(client, requiresStreamExec);
-      capture = resolveCronCreatorAuthorityCapture(creatorScope);
+      capture = keepsOwner ? undefined : resolveCronCreatorAuthorityCapture(creatorScope);
       const runtimeAuthority = capture?.captureRuntimeAuthority();
       capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
-      if (!sharedOffer && ((touchesToolRuntime && !accountOnly) || narrowsTrustedJob)) {
+      if (
+        !sharedOffer &&
+        !keepsOwner &&
+        ((touchesToolRuntime && !accountOnly) || narrowsTrustedJob)
+      ) {
         toolOptions = {
           scheduledToolPolicy:
             callerScope?.manageAll && !capture
@@ -469,10 +536,19 @@ export const cronHandlers: GatewayRequestHandlers = {
           toolsAllowExecTarget: callerScope?.toolsAllowExecTarget,
         };
       }
-      const nextJob = await validateUpdate(currentJob);
+      let nextJob = await validateUpdate(currentJob);
+      if (keepsOwner) {
+        if (patch.name !== undefined) {
+          keepPromptName(currentJob, definitionPatch, Boolean(callerScope));
+          nextJob = await validateUpdate(currentJob);
+        }
+        if (cronTaskChanged(currentJob, nextJob)) {
+          throw new AutomationEditError("takeOwnership");
+        }
+        keepExecution = true;
+      }
       const taskChanged = accountOnly || cronTaskChanged(currentJob, nextJob);
-      keepExecution ||=
-        (transferredCreator || callerScope?.personalEditsOnly === true) && !taskChanged;
+      keepExecution ||= callerScope?.personalEditsOnly === true && !taskChanged;
       if (
         sharedOffer &&
         (patch.state !== undefined ||
@@ -499,6 +575,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       const { saver, admin } = creatorCapture;
       if (
         taskChanged &&
+        !keepsOwner &&
         !takingOwnership &&
         currentJob.ownerProfileId &&
         saver?.profileId !== currentJob.ownerProfileId &&
@@ -506,9 +583,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         !callerScope?.manageAll &&
         (callerScope || !human.canManage(currentJob))
       ) {
-        throw new TypeError(
-          "Only this automation's owner or an administrator can change what it runs.",
-        );
+        throw new AutomationEditError("owner");
       }
       if (takingOwnership && saver?.profileId !== transferTo) {
         throw new TypeError("Accept the transfer from the new owner’s signed-in account.");
@@ -547,7 +622,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       },
     );
     const updateOptions: CronUpdateOptions = {
-      editorProfileId,
+      editorProfileId: editor,
       ...(offerOwnerProfileId !== undefined ? { offerOwnerProfileId } : {}),
       ...(acceptingOwner ? { expectedOfferedOwner: acceptingOwner } : {}),
       ...(adoptPersonalOwner ? { adoptPersonalOwner } : {}),
@@ -704,6 +779,23 @@ export const cronHandlers: GatewayRequestHandlers = {
     validateCronRemoveParams,
     async (request, { human, jobId, callerScope, job }) => {
       const { params, respond, context, client } = request;
+      if (
+        callerScope &&
+        !callerScope.manageAll &&
+        callerScope.currentJobId !== jobId &&
+        isAnotherPersonsCronJob(
+          job,
+          callerScope.personalProfileId ??
+            client?.internal?.operatorRunAuthority?.profileId,
+        )
+      ) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, new AutomationEditError("owner").message),
+        );
+        return;
+      }
       const defaultAgentId = context.cron.getDefaultAgentId();
       const usesCurrentJobCapability = !cronJobMatchesCallerScope({
         job,

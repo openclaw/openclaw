@@ -382,6 +382,108 @@ it("edits the requester’s personal automations from any conversation without b
     ownerProfileId: alice,
     owner: original.owner,
   });
+  const ask = (profileId: string, request: object, scopes?: string[]) =>
+    turn(
+      profileId,
+      byAlice,
+      async (tools) => {
+        await tools.invoke(AUTOMATIONS_TOOL_NAME, { jobId: original.id, ...request });
+      },
+      "embedded",
+      false,
+      { scopes },
+    );
+  const stored = async () =>
+    expectDefined(
+      (await fixture.read()).find((job) => job.id === original.id),
+      "Alice watch",
+    );
+  const before = await stored();
+  for (const request of [
+    { action: "update", job: { enabled: false } },
+    { action: "update", job: { name: "Bob's label" } },
+    { action: "update", job: { payload: { kind: "agentTurn", message: "Bob's instructions" } } },
+    { action: "remove" },
+  ]) {
+    await expect(ask(bob, request), JSON.stringify(request)).rejects.toThrow(
+      "Only this automation’s owner or an administrator can change it.",
+    );
+  }
+  expect(await stored()).toEqual(before);
+  const declared = {
+    declarationKey: "alice-declared",
+    enabled: false,
+    payload: { ...timedPayload, toolsAllow: [] },
+  };
+  await turn(alice, byAlice, async (tools) => {
+    await addJob(tools, "Alice declared", declared);
+  });
+  const aliceDeclared = expectDefined(
+    (await fixture.read()).find((job) => job.name === "Alice declared"),
+    "Alice declared",
+  );
+  const admin = ["operator.admin", "operator.write"];
+  for (const scopes of [undefined, admin]) {
+    await turn(
+      bob,
+      byAlice,
+      async (tools) => {
+        await addJob(tools, "Bob's declaration", {
+          ...declared,
+          payload: { ...timedPayload, message: "Bob's instructions", toolsAllow: [] },
+        });
+      },
+      "embedded",
+      false,
+      { scopes },
+    );
+    expect((await fixture.read()).find((job) => job.id === aliceDeclared.id)).toEqual(
+      aliceDeclared,
+    );
+  }
+  for (const job of [
+    { enabled: true },
+    { name: "Admin's label" },
+    { name: original.name },
+    { schedule: { kind: "every", everyMs: 120_000 } },
+    { enabled: false },
+  ]) {
+    await ask(bob, { action: "update", job }, admin);
+    const kept = await stored();
+    expect(kept, JSON.stringify(job)).toMatchObject({
+      ownerProfileId: alice,
+      scopeLimit: ["operator.write"],
+      name: before.name,
+    });
+    if ("name" in job) {
+      expect(kept.displayName).toBe(job.name === original.name ? undefined : job.name);
+    }
+  }
+  using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+  const pageAdmin = createOperatorClient({ profileId: bob, scopes: ["operator.admin"] });
+  pageAdmin.internal = { authenticatedOperator: true, authenticatedControlUi: true };
+  await dispatchGatewayRequestInProcess(
+    "cron.update",
+    { id: original.id, patch: { schedule: { kind: "every", everyMs: 180_000 } } },
+    { client: pageAdmin, context: fixture.context },
+  );
+  const rescheduled = await stored();
+  expect(rescheduled).toMatchObject({ ownerProfileId: alice, scopeLimit: ["operator.write"] });
+  for (const job of [
+    { payload: { kind: "agentTurn", message: "Admin's words" } },
+    { state: { triggerState: { seen: "Admin's value" } } },
+  ]) {
+    await expect(ask(bob, { action: "update", job }, admin), JSON.stringify(job)).rejects.toThrow(
+      "take ownership of it on the Automations page",
+    );
+  }
+  expect(await stored()).toMatchObject({
+    ownerProfileId: alice,
+    payload: before.payload,
+    schedule: { everyMs: 180_000 },
+    enabled: false,
+  });
+  expect((await stored()).displayName).toBeUndefined();
   await ensureMcpLoopbackServer();
   try {
     await turn(
@@ -635,33 +737,17 @@ it("edits the requester’s personal automations from any conversation without b
   );
   expect(active.enabled).toBe(true);
   expect(active.ownerProfileId).toBe(bob);
-  await turn(alice, byAlice, async (tools) => {
-    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
-      action: "update",
-      jobId: original.id,
-      job: { schedule: { kind: "every", everyMs: 7200000 } },
-    });
-  });
-  const rescheduled = expectDefined(
-    (await fixture.read()).find((j) => j.id === original.id),
-    "rescheduled watch",
-  );
-  expect(rescheduled).toMatchObject({
-    enabled: true,
-    schedule: { everyMs: 7200000 },
-    ownerProfileId: bob,
-  });
-  expect(rescheduled.scopeLimit).toEqual(active.scopeLimit);
-  await turn(alice, byBob, async (tools) => {
+  for (const [session, job] of [
+    [byAlice, { schedule: { kind: "every", everyMs: 7200000 } }],
+    [byBob, { payload: { kind: "agentTurn", message: "Creator edited after transfer" } }],
+  ] as const) {
     await expect(
-      tools.invoke(AUTOMATIONS_TOOL_NAME, {
-        action: "update",
-        jobId: original.id,
-        job: { payload: { kind: "agentTurn", message: "Creator edited after transfer" } },
+      turn(alice, session, async (tools) => {
+        await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId: original.id, job });
       }),
-    ).rejects.toThrow(/owner or an administrator can change what it runs/);
-  });
-  expect((await fixture.read()).find((j) => j.id === original.id)).toEqual(rescheduled);
+    ).rejects.toThrow("Only this automation’s owner or an administrator can change it.");
+  }
+  expect((await fixture.read()).find((j) => j.id === original.id)).toEqual(active);
 });
 
 it.each([

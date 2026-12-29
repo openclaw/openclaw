@@ -247,6 +247,22 @@ function isOperatorRefusalCause(cause: string): cause is OperatorRefusalCause {
   return Object.hasOwn(refusalCauses, cause);
 }
 
+const automationEditMessages = {
+  owner: "Only this automation’s owner or an administrator can change it.",
+  takeOwnership:
+    "To change what this automation does, take ownership of it on the Automations page first.",
+  separately: "Change this automation’s owner and what it does in separate saves.",
+  enableSeparately: "Save this change first, then turn the automation on.",
+  ownAuthorization:
+    "This automation has its own app or process authorization, so only its owner can change what it does. Make your own copy instead.",
+};
+
+export class AutomationEditError extends TypeError {
+  constructor(reason: keyof typeof automationEditMessages) {
+    super(automationEditMessages[reason]);
+  }
+}
+
 export function accessLossStopText(runs: number, name: string): string {
   return `Stopped ${runs} ${runs === 1 ? "run" : "runs"} started by ${name}: their access to this session changed.`;
 }
