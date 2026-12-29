@@ -27,7 +27,7 @@ import { ActivityGroupContent } from "./chat-message-activity-view.tsx";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
 import { RewindButton } from "./chat-message-confirmation-view.tsx";
-import { visibleMessageContext } from "./chat-message-context-view.tsx";
+import { visibleMessageContext } from "./chat-message-context.ts";
 import {
   type GroupMessage,
   type MessageGroupFrame,
