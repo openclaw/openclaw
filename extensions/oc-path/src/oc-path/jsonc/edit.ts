@@ -151,6 +151,7 @@ function separatorFollows(raw: string, from: number): boolean {
     if (end === undefined || lineBreak) {
       return false;
     }
+    lineBreak = raw.slice(index, end).includes("\n");
     index = end;
   }
 }

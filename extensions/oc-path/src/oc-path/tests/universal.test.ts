@@ -316,6 +316,14 @@ describe("setOcPath", () => {
     expect(result.raw).toContain("// describes 2\n    // more about 2\n    2\n");
   });
 
+  it("keeps comments with the entry below when a block comment ends on the separator line", () => {
+    const raw =
+      '{\n  "items": [\n    1 /* describes 1\n    more */ , // describes 2\n    // more about 2\n    2\n  ]\n}\n';
+    const result = edit(parseJsonc(raw), "oc://c.jsonc/items/+1", "3");
+    expect(parseJsoncValue(result.raw).items).toEqual([1, 3, 2]);
+    expect(result.raw).toContain("// describes 2\n    // more about 2\n    2\n");
+  });
+
   it("keeps a standalone block comment above the entry it describes", () => {
     const raw =
       '{\n  "items": [\n    { "id": "a" },\n    /* describes b */\n    { "id": "b" }\n  ]\n}\n';
