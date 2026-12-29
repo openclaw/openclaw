@@ -3,9 +3,19 @@ import { setCurrentManifestModelIdNormalizationPolicies } from "@openclaw/model-
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.js";
-import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
+import type { SecretRef } from "../config/types.secrets.js";
+import type {
+  MediaUnderstandingConfig,
+  MediaUnderstandingModelConfig,
+} from "../config/types.tools.js";
 import * as publicSurfaceLoader from "../plugins/public-surface-loader.js";
-import { resolveMediaRuntimeTimeoutMs, resolveModelEntries, resolveTimeoutMs } from "./resolve.js";
+import {
+  resolveImageRequestEndpoint,
+  resolveMediaRuntimeTimeoutMs,
+  resolveModelEntries,
+  resolveTimeoutMs,
+  type ResolveImageModelRequest,
+} from "./resolve.js";
 import type { MediaUnderstandingCapability } from "./types.js";
 
 const providerRegistry = new Map<string, { capabilities: MediaUnderstandingCapability[] }>([
@@ -28,6 +38,80 @@ function resolve(
     modelOverride,
   });
 }
+
+it.each(["plain", "bearer"])(
+  "defers the shadowed legacy image %s credential until readiness",
+  async (kind) => {
+    const legacy: SecretRef = {
+      source: "env",
+      provider: "default",
+      id: "UNAVAILABLE_IMAGE_LEGACY",
+    };
+    const named: SecretRef = { source: "env", provider: "default", id: "IMAGE_VISION_KEY" };
+    const image: MediaUnderstandingConfig = {
+      baseUrl: "http://127.0.0.1:11434",
+      ...(kind === "bearer"
+        ? { request: { auth: { mode: "authorization-bearer", token: legacy } } }
+        : {}),
+    };
+    const entry: MediaUnderstandingModelConfig = {
+      provider: "ollama",
+      ...(kind === "plain"
+        ? {
+            request: {
+              headers: { "X-API-Key": legacy },
+              auth: { mode: "header", headerName: "X-API-Key", value: named },
+            },
+          }
+        : {}),
+    };
+    const overlay: MediaUnderstandingModelConfig | undefined =
+      kind === "bearer"
+        ? {
+            provider: "ollama",
+            model: "vision",
+            request: { auth: { mode: "header", headerName: "Authorization", value: named } },
+          }
+        : undefined;
+    let legacyAvailable = false;
+    const resolveRequest = vi.fn<ResolveImageModelRequest>(
+      async (owner, headerNames, useBearer, useHeader) => {
+        expect([image, entry, overlay].some((original) => original === owner)).toBe(true);
+        if ((headerNames.length > 0 || useBearer) && !legacyAvailable) {
+          throw new Error("Legacy image credential is unavailable");
+        }
+        const request = owner.request;
+        return {
+          ...request,
+          ...(headerNames.length > 0 ? { headers: { "X-API-Key": "legacy-plain" } } : {}),
+          auth:
+            useHeader && request?.auth?.mode === "header"
+              ? { ...request.auth, value: "vision-key" }
+              : useBearer && request?.auth?.mode === "authorization-bearer"
+                ? { ...request.auth, token: "legacy-bearer" }
+                : request?.auth,
+        };
+      },
+    );
+    const endpoint = await resolveImageRequestEndpoint(image, entry, resolveRequest, true, overlay);
+    expect(endpoint?.headers).toEqual(
+      kind === "plain" ? { "X-API-Key": "vision-key" } : { Authorization: "vision-key" },
+    );
+    expect(resolveRequest.mock.calls.some(([, names, bearer]) => names.length > 0 || bearer)).toBe(
+      false,
+    );
+    legacyAvailable = true;
+    const readiness = await endpoint?.resolveReadinessHeaders?.();
+    expect(readiness).toEqual(
+      kind === "plain"
+        ? { "X-API-Key": "legacy-plain" }
+        : { Authorization: "Bearer legacy-bearer" },
+    );
+    expect(endpoint?.headers).toEqual(
+      kind === "plain" ? { "X-API-Key": "vision-key" } : { Authorization: "vision-key" },
+    );
+  },
+);
 
 describe("media timeout resolution", () => {
   it("caps configured media timeout seconds to timer-safe values", () => {

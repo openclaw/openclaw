@@ -38,6 +38,7 @@ import type { ImageDescriptionRequest, ImagesDescriptionRequest } from "./provid
 
 type ImageRequestEndpoint = NonNullable<ImagesDescriptionRequest["requestEndpoint"]> & {
   originBoundHeaderNames?: string[];
+  resolveReadinessHeaders?: () => Promise<Record<string, string> | undefined>;
 };
 type ImagesDescriptionRuntimeRequest = ImagesDescriptionRequest & {
   requestEndpoint?: ImageRequestEndpoint;

@@ -827,7 +827,21 @@ it.each([
     ...STREAM_MODEL,
     headers: { "x-chat-key": "chat-only", "x-api-key": "provider-only" },
   };
-  const acquire = vi.fn<OllamaLocalService["acquire"]>(async () => ({ release: vi.fn() }));
+  let readinessHeaders: HeadersInit | undefined;
+  const acquire = vi.fn<OllamaLocalService["acquire"]>(async (target) => {
+    expect(target).not.toHaveProperty("headers");
+    readinessHeaders = await target.resolveReadinessHeaders?.();
+    return { release: vi.fn() };
+  });
+  const resolveReadinessHeaders = vi.fn(async () => {
+    if (baseUrl !== model.baseUrl) {
+      throw new Error("Unused legacy image credential is unavailable");
+    }
+    return {
+      ...(authorization ? { authorization: "Bearer vision-only" } : {}),
+      "x-plain-image": "plain-image",
+    };
+  });
   const options = {
     apiKey: "chat-only",
     headers: model.headers,
@@ -839,6 +853,7 @@ it.each([
         "x-plain-image": "plain-image",
       },
       originBoundHeaderNames: ["x-api-key"],
+      resolveReadinessHeaders,
     },
   };
   await successfulRequest(
@@ -866,18 +881,21 @@ it.each([
     expect(acquire.mock.calls[0]?.[0]).toEqual({
       providerId: model.provider,
       baseUrl: model.baseUrl,
-      headers: {
-        "Content-Type": "application/json",
-        "x-chat-key": "chat-only",
-        "x-api-key": "vision-only",
-        "x-plain-image": "plain-image",
-        ...(authorization
-          ? { authorization: "Bearer vision-only" }
-          : { Authorization: "Bearer chat-only" }),
-      },
+      resolveReadinessHeaders: expect.any(Function),
     });
+    expect(readinessHeaders).toEqual({
+      "Content-Type": "application/json",
+      "x-chat-key": "chat-only",
+      "x-api-key": "provider-only",
+      "x-plain-image": "plain-image",
+      ...(authorization
+        ? { authorization: "Bearer vision-only" }
+        : { Authorization: "Bearer chat-only" }),
+    });
+    expect(resolveReadinessHeaders).toHaveBeenCalledOnce();
   } else {
     expect(acquire).not.toHaveBeenCalled();
+    expect(resolveReadinessHeaders).not.toHaveBeenCalled();
   }
 });
 

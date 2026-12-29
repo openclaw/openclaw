@@ -213,7 +213,14 @@ async function acquireProviderLocalService(
     );
   }
   const healthUrl = resolveHealthUrl(service, target.baseUrl);
-  const healthHeaders = buildHealthProbeHeaders(target.headers);
+  let readinessHeaders = target.headers;
+  if (target.resolveReadinessHeaders) {
+    assertProviderAuthAuthority(target);
+    readinessHeaders = await waitForAbort(target.resolveReadinessHeaders(), signal);
+    throwIfAborted(signal);
+    assertProviderAuthAuthority(target);
+  }
+  const healthHeaders = buildHealthProbeHeaders(readinessHeaders);
   const outputHeaders = diagnosticHeaders ?? healthHeaders;
   const key = localServiceKey(target.providerId, service, healthUrl);
   installExitHandler();

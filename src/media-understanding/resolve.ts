@@ -110,13 +110,20 @@ export type ResolveImageModelRequest = (
   useHeader?: boolean,
 ) => Promise<MediaUnderstandingModelConfig["request"]>;
 
+type ImageRequestEndpoint = {
+  baseUrl: string;
+  headers: Record<string, string>;
+  originBoundHeaderNames?: string[];
+  resolveReadinessHeaders?: () => Promise<Record<string, string> | undefined>;
+};
+
 export async function resolveImageRequestEndpoint(
   config: MediaUnderstandingConfig | undefined,
   entry: MediaUnderstandingModelConfig | undefined,
   resolveModelRequest?: ResolveImageModelRequest,
   allowHeaderAuth = true,
   authOverlay?: MediaUnderstandingModelConfig,
-) {
+): Promise<ImageRequestEndpoint | undefined> {
   const imageBaseUrl = normalizeBaseUrl(config?.baseUrl);
   const baseUrl = normalizeBaseUrl(entry?.baseUrl, imageBaseUrl);
   if (!baseUrl) {
@@ -197,7 +204,13 @@ export async function resolveImageRequestEndpoint(
   return {
     baseUrl,
     headers,
-    ...(originBoundHeaderNames ? { originBoundHeaderNames } : {}),
+    ...(originBoundHeaderNames
+      ? {
+          originBoundHeaderNames,
+          resolveReadinessHeaders: async () =>
+            (await resolveImageRequestEndpoint(config, entry, resolveModelRequest, false))?.headers,
+        }
+      : {}),
   };
 }
 

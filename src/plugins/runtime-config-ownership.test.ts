@@ -31,8 +31,10 @@ it("keeps the host LLM facade lazy, stable, and bound to current config", async 
     get: expect.any(Function),
     set: undefined,
   });
-  const target = { providerId: "ollama-cloud", baseUrl };
+  const resolveReadinessHeaders = vi.fn(async () => ({ "X-API-Key": "unused" }));
+  const target = { providerId: "ollama-cloud", baseUrl, resolveReadinessHeaders };
   await expect(llm.acquireLocalService(target)).resolves.toBeUndefined();
+  expect(resolveReadinessHeaders).not.toHaveBeenCalled();
   expect(resolveRuntime).not.toHaveBeenCalled();
 
   resolveRuntime.mockRestore();
@@ -61,6 +63,18 @@ it("keeps the host LLM facade lazy, stable, and bound to current config", async 
   await expect(runtime.llm.acquireLocalService(target)).rejects.toThrow(
     "Local endpoint must match models.providers.ollama-cloud.baseUrl",
   );
+  expect(resolveReadinessHeaders).not.toHaveBeenCalled();
+  setRuntimeConfigSnapshot({
+    models: {
+      providers: {
+        "ollama-cloud": { baseUrl, models: [], localService: { command: "relative-command" } },
+      },
+    },
+  });
+  await expect(runtime.llm.acquireLocalService(target)).rejects.toThrow(
+    "localService.command must be an absolute path",
+  );
+  expect(resolveReadinessHeaders).not.toHaveBeenCalled();
 
   clearRuntimeConfigSnapshot();
   await expect(runtime.llm.acquireLocalService(target)).rejects.toThrow(

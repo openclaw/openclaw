@@ -221,7 +221,12 @@ it.each(imageAuthScopes)("uses %s credentials", async (scope) =>
           model: requested ?? "vision",
           requestEndpoint: {
             baseUrl: "http://127.0.0.1:11434",
-            ...(named ? { originBoundHeaderNames: ["X-API-Key"] } : {}),
+            ...(named
+              ? {
+                  originBoundHeaderNames: ["X-API-Key"],
+                  resolveReadinessHeaders: expect.any(Function),
+                }
+              : {}),
             headers: {
               ...(named
                 ? { "X-API-Key": apiKey, Authorization: "Bearer vision-front-proxy" }

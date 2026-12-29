@@ -10,6 +10,7 @@ export type ProviderLocalServiceTarget = {
   providerId: string;
   baseUrl: string;
   headers?: HeadersInit;
+  resolveReadinessHeaders?: () => Promise<HeadersInit | undefined>;
   service?: ModelProviderLocalServiceConfig & { providerName?: string };
   reconcile?: ProviderLocalServiceReconciler | undefined;
   onReadinessWait?: (waiting: boolean) => void;
