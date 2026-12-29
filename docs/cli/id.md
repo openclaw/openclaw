@@ -127,11 +127,8 @@ If you don't trust what the device started, check these from another device:
 2. **Schedules:** open **Automations**, open each one you don't recognize, and switch **Active** off.
    This also stops its current run, but not background commands the run started. On a phone, open
    the menu to see the list.
-3. **Commands:** above the session list, open **Filter & sort** and turn on **Show automation
-   sessions**, so that you also see the chats of schedules. In each recent chat, open the **Panels**
-   icon at the top right, then [**Processes**](/gateway/background-process#control-ui), and choose
-   **Stop** next to anything that's running. If another tab opens instead, press **+** next to it
-   and choose **Processes**. On a computer, **Stop** appears when you point at the command.
+3. **Commands:** follow the steps under
+   [Check commands that are still running](#check-commands-that-are-still-running).
 
 Work isn't labelled with the device that started it, so check all recent work.
 
