@@ -269,7 +269,7 @@ describe("anthropic-messages bare encoded MiniMax markup delivery", () => {
     const ctx = createMessageUpdateContext({ onAgentEvent: events });
     ctx.params.onBlockReply = vi.fn();
     const chunks = [
-      "Visible\n",
+      "First paragraph.\n\nSecond paragraph.\n\n",
       ']<]minimax[>[<invoke name="exec">',
       "]<]minimax[>[<command>echo hidden",
       "]<]minimax[>[</command>",
@@ -290,6 +290,7 @@ describe("anthropic-messages bare encoded MiniMax markup delivery", () => {
       expect(snapshot.blockText).not.toContain("echo hidden");
       expect(snapshot.blockText).not.toContain("<command>");
       expect(ctx.state.assistantStream?.text).not.toContain("echo hidden");
+      expect(ctx.state.assistantStream?.text).toContain("First paragraph.\n\nSecond paragraph.");
     }
     const finalMessage = makeAgentAssistantMessage({
       api: "anthropic-messages",
@@ -310,10 +311,12 @@ describe("anthropic-messages bare encoded MiniMax markup delivery", () => {
       expect(event.data.delta).not.toContain("echo hidden");
       expect(event.data.text).not.toContain("<command>");
     }
-    expect(ctx.state.assistantStream?.text).toBe("Visible\n\nDone.");
+    expect(ctx.state.assistantStream?.text).toBe(
+      "First paragraph.\n\nSecond paragraph.\n\n\nDone.",
+    );
     expect(extractAssistantStreamSnapshot(ctx, finalMessage)).toMatchObject({
-      text: "Visible\n\nDone.",
-      blockText: "Visible\n\nDone.",
+      text: "First paragraph.\n\nSecond paragraph.\n\n\nDone.",
+      blockText: "First paragraph.\n\nSecond paragraph.\n\n\nDone.",
     });
   });
 

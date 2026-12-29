@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { scanMinimaxToolCallXml } from "./assistant-text-transforms.js";
 import {
   assistantVisibleTextFilters,
   minimaxToolCallTextFilter,
@@ -301,6 +302,64 @@ describe("MiniMax tool envelopes", () => {
     expect(sanitizeAssistantVisibleTextWithProfile(nsInput, "delivery")).toBe(
       "The report is ready.",
     );
+  });
+
+  it("preserves settled prose and fenced code before pending bare encoded MiniMax invocations", () => {
+    const prefix = "First paragraph.\n\nSecond paragraph.\n\n";
+    const unclosed = `${prefix}]<]minimax[>[<invoke name="exec">]<]minimax[>[<command>ls -la`;
+    expect(
+      scanMinimaxToolCallXml(unclosed, { recoverUnclosed: false, settleBefore: prefix.length }),
+    ).toEqual({
+      text: prefix,
+      canSettle: true,
+      retainedOutputStart: prefix.length,
+    });
+
+    const truncated = `${prefix}]<]minimax[>[<invoke name="exec"`;
+    expect(
+      scanMinimaxToolCallXml(truncated, { recoverUnclosed: false, settleBefore: prefix.length }),
+    ).toEqual({
+      text: prefix,
+      canSettle: true,
+      retainedOutputStart: prefix.length,
+    });
+
+    const selfClosing = ']<]minimax[>[<invoke name="read" />';
+    const afterSelfClosing = `${selfClosing}${prefix}]<]minimax[>[<invoke name="exec">]<]minimax[>[<command>ls -la`;
+    expect(
+      scanMinimaxToolCallXml(afterSelfClosing, {
+        recoverUnclosed: false,
+        settleBefore: selfClosing.length + prefix.length,
+      }),
+    ).toEqual({
+      text: prefix,
+      canSettle: true,
+      retainedOutputStart: prefix.length,
+    });
+
+    const projection = createTextProjection(assistantVisibleTextFilters("delivery", true));
+    expect(projection.append(prefix)).toEqual({
+      text: "First paragraph.\n\nSecond paragraph.",
+      delta: "First paragraph.\n\nSecond paragraph.",
+    });
+    expect(projection.append(']<]minimax[>[<invoke name="exec">').text).toBe(
+      "First paragraph.\n\nSecond paragraph.",
+    );
+    expect(projection.append("]<]minimax[>[<command>ls -la").text).toBe(
+      "First paragraph.\n\nSecond paragraph.",
+    );
+    expect(
+      projection.append("]<]minimax[>[</command>]<]minimax[>[</invoke>\nThird paragraph.").text,
+    ).toBe("First paragraph.\n\nSecond paragraph.\n\n\nThird paragraph.");
+
+    const fenced =
+      '```xml\n]<]minimax[>[<invoke name="exec">example</invoke>\n```\n\nAnswer line.\n\n';
+    const fencedProjection = createTextProjection([minimaxToolCallTextFilter(true)]);
+    fencedProjection.append(fenced);
+    fencedProjection.append(']<]minimax[>[<invoke name="exec">]<]minimax[>[<command>secret');
+    expect(fencedProjection.text).toBe(fenced);
+    fencedProjection.append("]<]minimax[>[</command>]<]minimax[>[</invoke>Third paragraph.");
+    expect(fencedProjection.text).toBe(`${fenced}Third paragraph.`);
   });
 
   it("stops searching after no closer exists for repeated incomplete bare encoded invocations", () => {

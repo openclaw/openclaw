@@ -181,8 +181,12 @@ export function scanMinimaxToolCallXml(
         continue;
       }
       if (tag.isTruncated) {
-        if (normalizedSettleBefore !== undefined && start < normalizedSettleBefore) {
-          canSettle = false;
+        if (normalizedSettleBefore !== undefined) {
+          if (start < normalizedSettleBefore) {
+            canSettle = false;
+          } else if (mappedSettleBefore === undefined) {
+            mappedSettleBefore = stripped.length + (normalizedSettleBefore - bareCursor);
+          }
         }
         if (options?.recoverUnclosed === false) {
           stripped += normalized.slice(bareCursor, start);
@@ -220,8 +224,12 @@ export function scanMinimaxToolCallXml(
         },
       );
       if (!close) {
-        if (normalizedSettleBefore !== undefined && start < normalizedSettleBefore) {
-          canSettle = false;
+        if (normalizedSettleBefore !== undefined) {
+          if (start < normalizedSettleBefore) {
+            canSettle = false;
+          } else if (mappedSettleBefore === undefined) {
+            mappedSettleBefore = stripped.length + (normalizedSettleBefore - bareCursor);
+          }
         }
         if (options?.recoverUnclosed === false) {
           stripped += normalized.slice(bareCursor, start);
