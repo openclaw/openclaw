@@ -949,6 +949,35 @@ describe("processEvent (functional inbound calls)", () => {
     expect(hangup).not.toHaveBeenCalled();
   });
 
+  it("preserves a saved capacity refusal when a later callback is rejected by policy", async () => {
+    const hangup = vi.fn(async () => {});
+    const ctx = createContext({
+      config: inboundConfig({ inboundPolicy: "disabled", maxConcurrentCalls: 1 }),
+      provider: createProvider({ hangupCall: hangup }),
+    });
+    await persistCallRecord(
+      ctx.storePath,
+      createCall({
+        callId: "saved-busy-provider",
+        providerCallId: "saved-busy-provider",
+        direction: "inbound",
+        state: "hangup-bot",
+        endedAt: Date.now(),
+        endReason: "hangup-bot",
+        processedEventIds: ["evt-original-voice"],
+        metadata: { rejectionReason: "max-concurrent-calls" },
+      }),
+      ctx.stateRuntime,
+    );
+
+    expect(await processEvent(ctx, inboundEvent("evt-late-status", "saved-busy-provider"))).toEqual(
+      { kind: "processed", rejectedCapacity: true },
+    );
+    const record = await findCallInStore(ctx.storePath, "saved-busy-provider", ctx.stateRuntime);
+    expect(record?.metadata?.rejectionReason).toBe("max-concurrent-calls");
+    expect(record?.processedEventIds).toEqual(["evt-original-voice", "evt-late-status"]);
+  });
+
   it("keeps pre-existing retained terminal calls authoritative across upgrades", async () => {
     const hangup = vi.fn(async () => {});
     const ctx = createContext({

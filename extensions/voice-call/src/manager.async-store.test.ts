@@ -445,17 +445,7 @@ it("keeps an inbound admission after a failed save while a stream continuation r
 it("shares a status-callback refusal settlement with realtime admission", async () => {
   const { manager, config, holdNextWrite } = await createDelayedStore();
   config.inboundPolicy = "open";
-  await manager.processEvent({
-    id: "evt-active-slot",
-    type: "call.initiated",
-    callId: "active-slot-provider",
-    providerCallId: "active-slot-provider",
-    direction: "inbound",
-    from: "+15550007777",
-    to: "+15550000000",
-    timestamp: Date.now(),
-  });
-  expect(manager.getActiveCalls()).toHaveLength(1);
+  expect(await manager.admitInboundCall("competing-pending")).toBe(true);
 
   const gate = holdNextWrite();
   const refusal = manager.processEvent({
@@ -469,6 +459,8 @@ it("shares a status-callback refusal settlement with realtime admission", async 
     timestamp: Date.now(),
   });
   await gate.entered;
+  manager.releaseInboundCallAdmission("competing-pending");
+  expect(manager.hasCallCapacity()).toBe(true);
 
   let admitted: boolean | undefined;
   const admission = manager.admitInboundCall("status-refusal-provider").then((value) => {

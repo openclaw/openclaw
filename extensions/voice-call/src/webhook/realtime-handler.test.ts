@@ -492,6 +492,57 @@ describe("RealtimeCallHandler path routing", () => {
     expect(release).toHaveBeenCalledWith("CA-over-cap");
   });
 
+  it("keeps the fallback TwiML host local while refusal settlement awaits", async () => {
+    const settled = createDeferred<void>();
+    const recordRejection = vi.fn(() => settled.promise);
+    const release = vi.fn();
+    const { handler } = makeCallHarness(
+      {},
+      {
+        deps: {
+          manager: {
+            getMaxConcurrentCalls: () => 1,
+            recordInboundCapacityRejection: recordRejection,
+            releaseInboundCallAdmission: release,
+          },
+        },
+      },
+    );
+    for (let index = 0; index < 10; index++) {
+      handler.issueStreamSession({
+        providerName: "twilio",
+        callId: `CA-cap-${index}`,
+        direction: "inbound",
+      });
+    }
+
+    const first = handler.buildTwiMLPayload(
+      makeRequest("/voice/webhook", "first.example:8443"),
+      new URLSearchParams("Direction=inbound"),
+      "CA-first-host",
+    );
+    await Promise.resolve();
+    expect(recordRejection).toHaveBeenCalledOnce();
+
+    const pendingTokens = (handler as unknown as { pendingStreamTokens: Map<string, unknown> })
+      .pendingStreamTokens;
+    const firstToken = pendingTokens.keys().next().value;
+    if (firstToken !== undefined) {
+      pendingTokens.delete(firstToken);
+    }
+
+    const second = await handler.buildTwiMLPayload(
+      makeRequest("/voice/webhook", "second.example:8443"),
+      new URLSearchParams("Direction=inbound"),
+      "CA-second-host",
+    );
+    expect(second.body).toMatch(/wss:\/\/second\.example:8443\/voice\/stream\/realtime\//);
+
+    settled.resolve();
+    expect((await first).body).toContain("<Reject");
+    expect(release).toHaveBeenCalledWith("CA-first-host");
+  });
+
   it("releases a pending inbound admission when its stream credential expires", () => {
     vi.useFakeTimers();
     try {

@@ -264,55 +264,51 @@ export class RealtimeCallHandler {
     callId: string,
   ): Promise<WebhookResponsePayload> {
     const rawDirection = params.get("Direction");
-    const previousOrigin = this.publicOrigin;
-    if (!previousOrigin) {
-      this.publicOrigin = req.headers.host ?? DEFAULT_HOST;
-    }
-    try {
-      const direction = rawDirection?.startsWith("outbound") ? "outbound" : "inbound";
-      const session = this.tryIssueStreamSession({
+    const requestHost = this.publicOrigin ?? req.headers.host ?? DEFAULT_HOST;
+    const direction = rawDirection?.startsWith("outbound") ? "outbound" : "inbound";
+    const session = this.tryIssueStreamSession(
+      {
         providerName: "twilio",
         callId,
         from: params.get("From") ?? undefined,
         to: params.get("To") ?? undefined,
         direction,
-      });
-      if (!session) {
-        if (direction === "inbound") {
-          if (!this.hasUsableInboundStream(callId)) {
-            try {
-              await this.manager.recordInboundCapacityRejection?.({
-                providerCallId: callId,
-                from: params.get("From") ?? undefined,
-                to: params.get("To") ?? undefined,
-                timestamp: Date.now(),
-              });
-            } finally {
-              this.manager.releaseInboundCallAdmission?.(callId);
-            }
+      },
+      requestHost,
+    );
+    if (!session) {
+      if (direction === "inbound") {
+        if (!this.hasUsableInboundStream(callId)) {
+          try {
+            await this.manager.recordInboundCapacityRejection?.({
+              providerCallId: callId,
+              from: params.get("From") ?? undefined,
+              to: params.get("To") ?? undefined,
+              timestamp: Date.now(),
+            });
+          } finally {
+            this.manager.releaseInboundCallAdmission?.(callId);
           }
         }
-        return {
-          statusCode: 200,
-          headers: { "Content-Type": "text/xml" },
-          body: '<?xml version="1.0" encoding="UTF-8"?><Response><Reject reason="rejected" /></Response>',
-        };
       }
-      const { streamUrl } = session;
-      const twiml = `<?xml version="1.0" encoding="UTF-8"?>
+      return {
+        statusCode: 200,
+        headers: { "Content-Type": "text/xml" },
+        body: '<?xml version="1.0" encoding="UTF-8"?><Response><Reject reason="rejected" /></Response>',
+      };
+    }
+    const { streamUrl } = session;
+    const twiml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Connect>
     <Stream url="${streamUrl}" />
   </Connect>
 </Response>`;
-      return {
-        statusCode: 200,
-        headers: { "Content-Type": "text/xml" },
-        body: twiml,
-      };
-    } finally {
-      this.publicOrigin = previousOrigin;
-    }
+    return {
+      statusCode: 200,
+      headers: { "Content-Type": "text/xml" },
+      body: twiml,
+    };
   }
 
   handleWebSocketUpgrade(request: http.IncomingMessage, socket: Duplex, head: Buffer): void {
@@ -641,20 +637,23 @@ export class RealtimeCallHandler {
     }
   }
 
-  tryIssueStreamSession(request: StreamSessionRequest): StreamSession | undefined {
+  tryIssueStreamSession(
+    request: StreamSessionRequest,
+    hostOverride?: string,
+  ): StreamSession | undefined {
     if (this.pendingStreamTokens.size >= this.maxPendingStreamTokens()) {
       return undefined;
     }
-    return this.issueStreamSession(request);
+    return this.issueStreamSession(request, hostOverride);
   }
 
-  issueStreamSession(request: StreamSessionRequest): StreamSession {
+  issueStreamSession(request: StreamSessionRequest, hostOverride?: string): StreamSession {
     const token = randomUUID();
     const now = Date.now();
     const expiry = resolveExpiresAtMsFromDurationMs(STREAM_TOKEN_TTL_MS, { nowMs: now });
+    const host = hostOverride ?? this.publicOrigin ?? DEFAULT_HOST;
     if (expiry !== undefined) {
       this.pendingStreamTokens.set(token, { expiry, ...request });
-      const host = this.publicOrigin || DEFAULT_HOST;
       const streamPathPattern = this.getStreamPathPattern();
       setTimeout(() => {
         if (!this.pendingStreamTokens.delete(token)) {
@@ -677,7 +676,6 @@ export class RealtimeCallHandler {
         );
       }, STREAM_TOKEN_TTL_MS).unref();
     }
-    const host = this.publicOrigin || DEFAULT_HOST;
     const streamUrl = `wss://${host}${this.getStreamPathPattern()}/${token}`;
     return { token, streamUrl };
   }

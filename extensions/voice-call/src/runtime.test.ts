@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   carrierRequest: vi.fn<typeof guardedJsonApiRequest>(),
   managerStop: vi.fn(),
   managerGetCall: vi.fn(),
+  managerSetInboundStreamContinuationProbe: vi.fn(),
   webhookStart: vi.fn(),
   webhookStop: vi.fn(),
   webhookSetRealtimeHandler: vi.fn(),
@@ -32,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   realtimeHandlerCtorArgs: [] as ConstructorParameters<typeof RealtimeCallHandler>[],
   realtimeHandlerRegisterToolHandler: vi.fn<RealtimeCallHandler["registerToolHandler"]>(),
   realtimeHandlerSetPublicUrl: vi.fn(),
+  realtimeHandlerHasUsableInboundStreamForCall: vi.fn(() => false),
   resolveConfiguredRealtimeVoiceProviderAsync: vi.fn(),
   resolveRealtimeFastContextConsult: vi.fn(),
   actualRealtimeFastContextConsult: undefined as
@@ -53,6 +55,7 @@ vi.mock("./manager.js", () => ({
     initialize = mocks.managerInitialize;
     stop = mocks.managerStop;
     getCall = mocks.managerGetCall;
+    setInboundStreamContinuationProbe = mocks.managerSetInboundStreamContinuationProbe;
   },
 }));
 
@@ -92,6 +95,7 @@ vi.mock("./webhook/realtime-handler.js", () => ({
     }
     registerToolHandler = mocks.realtimeHandlerRegisterToolHandler;
     setPublicUrl = mocks.realtimeHandlerSetPublicUrl;
+    hasUsableInboundStreamForCall = mocks.realtimeHandlerHasUsableInboundStreamForCall;
   },
 }));
 
@@ -203,6 +207,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
     mocks.webhookStart.mockResolvedValue("http://127.0.0.1:3334/voice/webhook");
     mocks.webhookGetRealtimeHandler.mockReturnValue({
       setPublicUrl: mocks.realtimeHandlerSetPublicUrl,
+      hasUsableInboundStreamForCall: mocks.realtimeHandlerHasUsableInboundStreamForCall,
     });
     const streamDisconnectLifecycle = new StreamDisconnectGrace(() => {});
     mocks.webhookGetStreamDisconnectLifecycle.mockReturnValue(streamDisconnectLifecycle);

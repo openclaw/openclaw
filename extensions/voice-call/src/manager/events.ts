@@ -294,7 +294,10 @@ async function processEventInQueue(
       if (pendingAdmissionKey) {
         ctx.pendingCallAdmissions.delete(pendingAdmissionKey);
       }
-      const rejectionReason = policyAdmitted ? "max-concurrent-calls" : "inbound-policy";
+      const rejectionReason =
+        retainedCapacityRejected || (policyAdmitted && concurrencyReached)
+          ? "max-concurrent-calls"
+          : "inbound-policy";
       const rejectionResult: ProcessEventResult =
         rejectionReason === "max-concurrent-calls"
           ? { kind: "processed", rejectedCapacity: true }
@@ -307,6 +310,10 @@ async function processEventInQueue(
       }
       const callId = event.callId ?? pid;
       const now = Date.now();
+      const processedEventIds = retained?.processedEventIds ? [...retained.processedEventIds] : [];
+      if (!processedEventIds.includes(dedupeKey)) {
+        appendCallReplayKey(processedEventIds, dedupeKey);
+      }
       const settlement = createDeferred<void>();
       void settlement.promise.catch(() => {});
       rememberManagerReplayKey(ctx.rejectedProviderCallIds, pid);
@@ -326,7 +333,7 @@ async function processEventInQueue(
             endedAt: now,
             endReason: "hangup-bot",
             transcript: [],
-            processedEventIds: [dedupeKey],
+            processedEventIds,
             metadata: { rejectionReason },
           },
           ctx.stateRuntime,
