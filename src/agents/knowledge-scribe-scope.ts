@@ -19,7 +19,7 @@ export const learningProgress = new AsyncContext<LearningProgress>(
 
 export type FailedScribeCall =
   | { sessionKey: string; offset: number }
-  | { sessionKey: string; through: number }
+  | { sessionKey: string; through: number; partial?: boolean }
   | null;
 export const failedScribeCalls = new WeakMap<object, FailedScribeCall>();
 

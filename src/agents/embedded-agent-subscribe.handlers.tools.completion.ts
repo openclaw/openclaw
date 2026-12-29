@@ -169,14 +169,18 @@ export async function prepareToolExecutionEnd(
               offset: typeof args.offset === "number" ? args.offset : 0,
             });
           }
+        } else if (evt.executionStarted === false && evt.errorKind === "argument-validation") {
+          failedScribeCalls.set(event, null);
         } else if (
           call.id === "knowledge_finish_conversation" ||
           call.id.endsWith(":knowledge_finish_conversation")
         ) {
-          if (evt.executionStarted === false && evt.errorKind === "argument-validation") {
-            failedScribeCalls.set(event, null);
-          } else if (typeof args?.sessionKey === "string" && typeof args.through === "number") {
-            failedScribeCalls.set(event, { sessionKey: args.sessionKey, through: args.through });
+          if (typeof args?.sessionKey === "string" && typeof args.through === "number") {
+            failedScribeCalls.set(event, {
+              sessionKey: args.sessionKey,
+              through: args.through,
+              partial: args.partial === true,
+            });
           }
         }
       }

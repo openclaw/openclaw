@@ -234,9 +234,13 @@ export class ConversationScribeWork {
 
   observe(name: string, result: unknown, error: boolean, failedRead?: FailedScribeCall) {
     if (failedRead && "through" in failedRead) {
-      const window = this.windows.get(failedRead.sessionKey);
-      if (window?.through === failedRead.through) {
-        this.failedTools.add(JSON.stringify([failedRead.sessionKey, failedRead.through]));
+      const { sessionKey, through, partial } = failedRead;
+      try {
+        if (this.publicationWindow(sessionKey, through, partial) !== "covered") {
+          this.failedTools.add(JSON.stringify([sessionKey, through]));
+        }
+      } catch {
+        return;
       }
       return;
     }
@@ -246,12 +250,24 @@ export class ConversationScribeWork {
     const data = asOptionalRecord(asOptionalRecord(result)?.details);
     const nested = name === "dispatch_action" ? asOptionalRecord(data?.tool)?.name : undefined;
     const tool = failedRead ? "sessions_history" : typeof nested === "string" ? nested : name;
-    if (tool !== name) {
-      this.failedTools.delete(name);
-    }
     const outcome =
       tool === name ? data : asOptionalRecord(asOptionalRecord(data?.result)?.details);
     const failureSource = failedRead?.sessionKey ?? outcome?.sessionKey;
+    if (tool === "knowledge_edit_body" || tool === "knowledge_correct") {
+      const key = typeof outcome?.id === "string" ? JSON.stringify([tool, outcome.id]) : tool;
+      if (
+        error ||
+        outcome?.error ||
+        outcome?.status === "error" ||
+        outcome?.state === "conflict" ||
+        outcome?.state === "rejected"
+      ) {
+        this.failedTools.add(key);
+      } else if (outcome?.id) {
+        this.failedTools.delete(key);
+      }
+      return;
+    }
     if (
       tool === "sessions_history" &&
       outcome?.status === "error" &&
@@ -271,9 +287,7 @@ export class ConversationScribeWork {
       outcome?.status === "error" ||
       outcome?.status === "forbidden" ||
       typeof outcome?.error === "string" ||
-      (tool === "knowledge_finish_conversation" && outcome?.state !== "published") ||
-      ((tool === "knowledge_edit_body" || tool === "knowledge_correct") &&
-        (outcome?.state === "rejected" || outcome?.state === "conflict"))
+      (tool === "knowledge_finish_conversation" && outcome?.state !== "published")
     ) {
       const readWindow =
         tool === "sessions_history" && typeof failureSource === "string"
@@ -291,12 +305,13 @@ export class ConversationScribeWork {
         typeof outcome?.sessionKey === "string" &&
         typeof outcome.through === "number"
       ) {
-        this.failedTools.add(JSON.stringify([outcome.sessionKey, outcome.through]));
+        const window = this.windows.get(outcome.sessionKey);
+        if (window?.state === "pending" && window.through === outcome.through) {
+          this.failedTools.add(JSON.stringify([outcome.sessionKey, outcome.through]));
+        }
       } else if (
         tool === "knowledge_plan_conversations" ||
         tool === "knowledge_finish_conversation" ||
-        tool === "knowledge_edit_body" ||
-        tool === "knowledge_correct" ||
         (tool === "sessions_history" && !failureSource) ||
         tool === "sessions_list"
       ) {
@@ -306,14 +321,6 @@ export class ConversationScribeWork {
     }
     if (tool === "sessions_list" || tool === "knowledge_plan_conversations") {
       this.failedTools.delete(tool);
-    }
-    if (
-      name === "dispatch_action" &&
-      (tool === "sessions_history" || tool === "knowledge_finish_conversation") &&
-      outcome
-    ) {
-      this.observe(tool, { details: outcome }, false);
-      return;
     }
     if (!data) {
       return;
