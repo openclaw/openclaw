@@ -443,6 +443,8 @@ export function createPluginRegistryOwner(registry: PluginRegistry, workspaceDir
   const gatewayOwner: PluginRegistryGatewayOwner = {
     current: () =>
       registryOwner.current === owner && !owner.closing ? owner.activeRegistry : undefined,
+    currentForAdmittedDelivery: () =>
+      registryOwner.current === owner ? owner.activeRegistry : undefined,
   };
   bindPluginRegistryGatewayOwner(registry, gatewayOwner);
   const beginClose = (): RegistryOwnerClose => {

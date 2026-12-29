@@ -273,6 +273,8 @@ export type PluginRecord = {
 export type PluginRegistryGatewayOwner = {
   /** The owner's published registry while it stays open; closing owners return undefined. */
   readonly current: () => PluginRegistry | undefined;
+  /** Only previously admitted replies may finish during shutdown preparation. */
+  readonly currentForAdmittedDelivery?: () => PluginRegistry | undefined;
 };
 
 export type PluginRegistry = {
