@@ -17142,9 +17142,18 @@ esac
         workflowPath,
       ).toMatchObject({
         "fetch-depth": 0,
-        filter: "blob:none",
+        filter: workflowPath === LIVE_E2E_WORKFLOW ? "tree:0" : "blob:none",
       });
     }
+    const validation = workflowJob(LIVE_E2E_WORKFLOW, "validate_selected_ref");
+    expect(workflowStep(validation, "Checkout workflow repository")).toMatchObject({
+      if: "inputs.test_runtime != 'bun'",
+      with: { "persist-credentials": false },
+    });
+    expect(workflowStep(validation, "Checkout workflow repository for Bun")).toMatchObject({
+      if: "inputs.test_runtime == 'bun'",
+      with: { "fetch-depth": 0, filter: "blob:none", "persist-credentials": false },
+    });
 
     const scopedHistoryCheckouts: Array<[string, string, string]> = [
       [OPENCLAW_NPM_RELEASE_WORKFLOW, "validate_publish_request", "Checkout"],
