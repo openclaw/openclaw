@@ -69,7 +69,7 @@ OpenAI-compatible API. It has no plugin: configure it as a
                id: "kimi-k3.1-pro-uncensored",
                name: "Kimi K3.1 Pro Uncensored",
                reasoning: true,
-               input: ["text"],
+               input: ["text", "image"],
                contextWindow: 1000000,
                maxTokens: 32768,
                compat: {
@@ -113,9 +113,9 @@ needed. Add a `models` entry for each one you want. Set `contextWindow` to its
 `context_length`, and add `image` to `input` only when its `input_modalities`
 include `image`. OpenClaw uses the context window to decide when to compact.
 
-The example omits `cost`, so OpenClaw records these turns at zero cost. Rates are
-on the [models page](https://openuncensored.com/models). To check the credit left
-on a key without putting the key in curl's arguments:
+The example omits `cost`: each reply reports its billed amount, and OpenClaw
+records that. Rates are on the [models page](https://openuncensored.com/models).
+To check the credit left on a key without putting the key in curl's arguments:
 
 ```bash
 printf 'Authorization: Bearer %s\n' "$OPENUNCENSORED_API_KEY" |
