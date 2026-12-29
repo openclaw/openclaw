@@ -65,6 +65,7 @@ import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { findCodeRegions, isInsideCode } from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
@@ -136,6 +137,30 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "process",
 ];
 const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
+const AGY_COMPLETION_MARKER = "<!-- GOAL_COMPLETE -->";
+
+function stripAgyCompletionMarker(text: string, streaming = false): string {
+  const lastLineStart = text.lastIndexOf("\n") + 1;
+  if (
+    !text.includes(AGY_COMPLETION_MARKER) &&
+    !(streaming && text.slice(lastLineStart).trimStart().startsWith("<"))
+  ) {
+    return text;
+  }
+  let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
+  const visible = text.replace(/^[ \t]*<[^\r\n]*(?:\r?\n|$)/gmu, (raw: string, offset: number) => {
+    const line = raw.trim();
+    if (
+      line !== AGY_COMPLETION_MARKER &&
+      !(streaming && offset === lastLineStart && AGY_COMPLETION_MARKER.startsWith(line))
+    ) {
+      return raw;
+    }
+    codeRegions ??= findCodeRegions(text);
+    return isInsideCode(offset + raw.indexOf("<"), codeRegions) ? raw : "";
+  });
+  return visible === text ? text : visible.trimEnd();
+}
 const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
@@ -595,6 +620,7 @@ export async function runAcpHarnessAttempt(params: {
   let segmentText = "";
   let segmentMessageId: string | undefined;
   let segmentMayBeSilent = true;
+  let preserveSegmentSpacing = false;
   let sawSilentSegment = false;
   let toolStarts = 0;
   let lastSilentAt = -1;
@@ -615,15 +641,17 @@ export async function runAcpHarnessAttempt(params: {
     if (!text) {
       return plainSilentLine(segmentText);
     }
-    const reply = plainSilentLine(segmentText.replace(/^\r?\n\r?\n/u, ""));
+    const leadingBreak = /^\r?\n\r?\n/u.exec(segmentText)?.[0] ?? "";
+    const reply = plainSilentLine(segmentText.slice(leadingBreak.length));
     const control = `${SILENT_REPLY_TOKEN}\n`;
-    return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
+    const separator = preserveSegmentSpacing ? leadingBreak : "\n\n";
+    return `${text}${separator}${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
   };
   const visibleText = () => {
     if (!antigravity) {
       return joinedText();
     }
-    const joined = joinedText().trimEnd();
+    const joined = stripAgyCompletionMarker(joinedText(), true).trimEnd();
     const notice = AGY_NOTICE.exec(joined);
     if (!notice) {
       return joined;
@@ -638,11 +666,14 @@ export async function runAcpHarnessAttempt(params: {
     } else if (segmentText.trim()) {
       text = joinedText();
       lastVisibleAt = segmentLastAt;
+    } else if (preserveSegmentSpacing) {
+      text += segmentText;
     }
     segmentFirstAt = -1;
     segmentText = "";
     segmentMessageId = undefined;
     segmentMayBeSilent = true;
+    preserveSegmentSpacing = false;
   };
   let assistantStarted = false;
   let reasoning = "";
@@ -1838,21 +1869,17 @@ export async function runAcpHarnessAttempt(params: {
               await input.onAssistantMessageStart?.();
               assertActive();
             }
-            const sameIdentifiedSegment = Boolean(
-              segmentText &&
-              event.messageId &&
-              segmentMessageId &&
-              event.messageId === segmentMessageId,
-            );
-            if (
-              segmentText &&
-              (event.messageId && segmentMessageId
+            const messageBoundary =
+              event.messageId && segmentMessageId
                 ? event.messageId !== segmentMessageId
-                : fallbackBoundary)
-            ) {
+                : undefined;
+            const sameIdentifiedSegment = Boolean(segmentText && messageBoundary === false);
+            if (segmentText && (messageBoundary ?? fallbackBoundary)) {
               finishSegment();
+              preserveSegmentSpacing =
+                antigravity && messageBoundary === undefined && !toolBoundaryPending;
             }
-            if (toolBoundaryPending) {
+            if (toolBoundaryPending && (!antigravity || event.messageId || event.text.trim())) {
               toolBoundaryPending = false;
               if (!sameIdentifiedSegment) {
                 preToolEmitted = false;
@@ -1928,7 +1955,11 @@ export async function runAcpHarnessAttempt(params: {
     } satisfies Parameters<typeof consumeAcpTurnStream>[0];
     let requestToolStart = 0;
     const takeBackendError = (mayRetry: boolean) => {
-      const notice = antigravity ? AGY_NOTICE.exec(text) : null;
+      if (!antigravity) {
+        return undefined;
+      }
+      text = stripAgyCompletionMarker(text);
+      const notice = AGY_NOTICE.exec(text);
       const body = notice?.[1] ?? "";
       const backend = AGY_BACKEND_ERROR.exec(body);
       if (
@@ -2024,6 +2055,9 @@ export async function runAcpHarnessAttempt(params: {
     if (!text && preToolFallbackText) {
       text = preToolFallbackText;
       pendingNewAssistantStream = false;
+    }
+    if (antigravity) {
+      text = stripAgyCompletionMarker(text);
     }
     if (!text && sawSilentSegment) {
       text = SILENT_REPLY_TOKEN;
@@ -2154,7 +2188,7 @@ export async function runAcpHarnessAttempt(params: {
         ...(reasoning ? [{ type: "thinking" as const, thinking: reasoning }] : []),
         ...(text ? [{ type: "text" as const, text }] : []),
       ],
-      stopReason: cancelled ? "aborted" : "stop",
+      stopReason: cancelled ? "aborted" : outcome.stopReason === "max_tokens" ? "length" : "stop",
       timestamp: Date.now(),
       usage: {
         input: inputTokens,

@@ -118,7 +118,9 @@ export function createLiveStatusSignature(
     if (item.kind !== "group" && item.kind !== "agent-run-frame") {
       return "";
     }
-    const duration = item.runId ? runDurations.get(item.runId) : undefined;
+    const showsDuration =
+      item.kind === "group" || !item.fragment || item.fragment.first || item.fragment.last;
+    const duration = item.runId && showsDuration ? runDurations.get(item.runId) : undefined;
     const statusKey = `${duration ?? ""}|${item.key === latestAssistantItemKey ? "latest-assistant" : ""}`;
     if (item.kind === "agent-run-frame") {
       const hasWorkingIndicator = item.parts.some(
