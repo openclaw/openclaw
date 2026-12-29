@@ -242,24 +242,72 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     offset += part.text.length;
     return at;
   });
-  return {
-    raw,
-    offsets,
-    embedded,
-    locate(index: number, length: number, inside: number) {
-      const base = offsets[index];
-      if (base === undefined || inside < 0) {
-        return undefined;
+  const runs = contiguousTextParts(after);
+  const targetOffsets: number[] = [];
+  let targetStart = 0;
+  for (const part of after) {
+    targetOffsets.push(targetStart);
+    targetStart += part.text.length;
+  }
+  return (seed: SnapshotPart, fragment: string, inside: number) => {
+    const text = before[seed.index];
+    const base = offsets[seed.index];
+    if (
+      !text ||
+      base === undefined ||
+      inside < 0 ||
+      !fragment ||
+      !text.text.startsWith(fragment, inside)
+    ) {
+      return undefined;
+    }
+    const start = base + inside;
+    const length = fragment.length;
+    const fits = (at: number) =>
+      runs.some(
+        (run) =>
+          run.refusal === seed.refusal &&
+          run.offset <= at &&
+          at + length <= run.offset + run.text.length,
+      );
+    const aligned =
+      embedded !== undefined && raw.length > length
+        ? embedded + start
+        : start + length <= prefix
+          ? start
+          : start >= raw.length - suffix && raw.length > length
+            ? start + final.length - raw.length
+            : undefined;
+    if (aligned !== undefined) {
+      return fits(aligned) ? aligned : undefined;
+    }
+    if (start < prefix || start + length > raw.length - suffix) {
+      return undefined;
+    }
+    const available = (at: number) =>
+      at >= prefix && at + length <= final.length - suffix && fits(at);
+    const context = text.text.slice(inside);
+    if (context.length > length && uniquePosition(raw, context) === start) {
+      const at = uniquePosition(final, context);
+      if (at !== undefined && available(at)) {
+        return at;
       }
-      const start = base + inside;
-      if (embedded !== undefined && raw.length > length) {
-        return embedded + start;
+    }
+    const indexed = after[seed.index];
+    const target = targetOffsets[seed.index];
+    if (indexed?.refusal === seed.refusal && target !== undefined && available(target)) {
+      const retained = sharedPrefixLength(context, indexed.text);
+      if (retained >= length && uniquePosition(raw, context.slice(0, retained)) === start) {
+        return target;
       }
-      if (start + length <= prefix) {
-        return start;
+    }
+    if (uniquePosition(raw, fragment) === start) {
+      const at = uniquePosition(final, fragment);
+      if (at !== undefined && available(at)) {
+        return at;
       }
-      return start >= raw.length - suffix ? start + final.length - raw.length : undefined;
-    },
+    }
+    return undefined;
   };
 }
 
@@ -269,15 +317,13 @@ function addTextRanges(
   part: string,
   offset: number,
   seed: string,
-  accumulated?: string,
 ) {
   if (!seed) {
     return;
   }
-  const source = accumulated ?? seed;
-  for (let at = part.indexOf(source); at >= 0; at = part.indexOf(source, at + 1)) {
+  for (let at = part.indexOf(seed); at >= 0; at = part.indexOf(seed, at + 1)) {
     ranges.push({ candidate, start: offset + at, end: offset + at + seed.length });
-    if (at === 0 && !accumulated) {
+    if (at === 0) {
       break;
     }
   }
@@ -374,16 +420,9 @@ export function createResponsesOutputTracker(
     }
   };
   const groups = new Map<number, TextRange[]>();
-  const includeText = (
-    key: number,
-    candidate: Snapshot,
-    part: string,
-    offset = 0,
-    seed = part,
-    accumulated?: string,
-  ) => {
+  const includeText = (key: number, candidate: Snapshot, part: string, offset = 0, seed = part) => {
     const group = groups.get(key) ?? [];
-    addTextRanges(group, candidate, part, offset, seed, accumulated);
+    addTextRanges(group, candidate, part, offset, seed);
     groups.set(key, group);
   };
   const observeProjectedEnd = (index: number, text: string) => {
@@ -604,7 +643,6 @@ export function createResponsesOutputTracker(
           ? item.content.map(sourcePart)
           : undefined;
       const alignment = original?.length ? alignTextParts(original, parts) : undefined;
-      let runs: ReturnType<typeof contiguousTextParts> | undefined;
       let offset = 0;
       const offsets = parts.map((part) => {
         const start = offset;
@@ -627,93 +665,22 @@ export function createResponsesOutputTracker(
           accumulated.refusal === seed.refusal &&
           accumulated.text.startsWith(seed.text)
         ) {
-          const extended = accumulated.text.length > seed.text.length;
-          const locate = (fragment: string, inside: number, length = fragment.length) => {
-            const at = alignment.locate(seed.index, length, inside);
-            if (
-              at === undefined ||
-              (!extended &&
-                at !== alignment.offsets[seed.index] &&
-                (alignment.embedded === undefined || alignment.raw.length <= length))
-            ) {
-              return false;
-            }
-            runs ??= contiguousTextParts(parts);
-            if (
-              !runs.some(
-                (run) =>
-                  run.refusal === seed.refusal &&
-                  run.offset <= at &&
-                  at + length <= run.offset + run.text.length,
-              )
-            ) {
-              return false;
-            }
-            includeText(contentIndex, candidate, fragment, at);
-            return true;
-          };
-          if (locate(seed.text, 0, accumulated.text.length)) {
+          const at = alignment(seed, seed.text, 0);
+          if (at !== undefined) {
+            includeText(contentIndex, candidate, seed.text, at);
             continue;
           }
-          if (extended) {
-            runs ??= contiguousTextParts(parts);
-            let found = false;
-            if (
-              alignment.raw.indexOf(accumulated.text) ===
-              alignment.raw.lastIndexOf(accumulated.text)
-            ) {
-              for (const run of runs) {
-                if (run.refusal === seed.refusal && run.text.includes(accumulated.text)) {
-                  includeText(
-                    contentIndex,
-                    candidate,
-                    run.text,
-                    run.offset,
-                    seed.text,
-                    accumulated.text,
-                  );
-                  found = true;
-                }
-              }
-            }
-            if (found || locate(seed.text, 0)) {
-              continue;
-            }
-            const samePart =
-              indexed?.refusal === seed.refusal
-                ? sharedPrefixLength(accumulated.text, indexed.text)
-                : 0;
-            if (
-              samePart >= seed.text.length &&
-              uniquePosition(accumulated.text, accumulated.text.slice(0, samePart)) === 0
-            ) {
-              includeText(contentIndex, candidate, seed.text, offsets[seed.index]);
-              continue;
-            }
+          if (accumulated.text.length > seed.text.length) {
             trimmed ??= recoverTrimmedSeeds(entries, project);
             const fragment = trimmed.get(seed);
-            if (fragment) {
-              const inside = seed.text.indexOf(fragment);
-              if (locate(fragment, inside)) {
-                continue;
-              }
-              const context = accumulated.text.slice(inside);
-              if (
-                uniquePosition(alignment.raw, context) ===
-                (alignment.offsets[seed.index] ?? 0) + inside
-              ) {
-                for (const run of runs) {
-                  if (run.refusal === seed.refusal && run.text.includes(context)) {
-                    includeText(contentIndex, candidate, run.text, run.offset, fragment, context);
-                    found = true;
-                  }
-                }
-                if (found) {
-                  continue;
-                }
-              }
+            const retainedAt = fragment
+              ? alignment(seed, fragment, seed.text.indexOf(fragment))
+              : undefined;
+            if (fragment && retainedAt !== undefined) {
+              includeText(contentIndex, candidate, fragment, retainedAt);
+            } else {
+              candidates.delete(candidate);
             }
-            candidates.delete(candidate);
             continue;
           }
         }
