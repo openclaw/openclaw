@@ -401,7 +401,7 @@ public actor GatewayNodeSession {
 
     @discardableResult
     public func refreshCanvasHostRoute(replacing observedURL: String?) async -> GatewayCanvasHostRoute? {
-        _ = await self.refreshCanvasHostUrl(replacing: observedURL)
+        if self.currentCanvasHostUrl() == observedURL { await self.refreshCanvasHostUrl() }
         return self.currentCanvasHostRoute()
     }
 

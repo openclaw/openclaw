@@ -285,14 +285,14 @@ struct NativeUsageScreen: View {
             timeoutMilliseconds: NativeTimeouts.milliseconds("ios.usage.read", default: 30000))
     }
 
-    private func requestPlans(timeoutMs: Int) async throws -> Data {
+    private func requestPlans(timeoutMs ms: Int?) async throws -> Data {
         #if DEBUG
         if NativeUsagePreview.isEnabled { return Data(NativeUsagePreview.plans.utf8) }
         #endif
-        return try await self.appModel.operatorSession.request(
-            method: "usage.status",
-            params: [:],
-            timeoutMs: Double(timeoutMs))
+        let gateway = self.appModel.operatorSession
+        if let ms { return try await gateway.request(method: "usage.status", params: [:], timeoutMs: Double(ms)) }
+
+        return try await gateway.request(method: "usage.status", paramsJSON: "{}", timeoutSeconds: 30)
     }
 
     private func loadReport() async {
@@ -392,7 +392,7 @@ struct NativeUsageScreen: View {
             var attempt = 0
             while deadline.map({ $0.timeIntervalSinceNow > 0 }) ?? (attempt < 3) {
                 let remaining = deadline.map { max(1, Int(ceil($0.timeIntervalSinceNow * 1000))) }
-                let timeout = [remaining, readBudget].compactMap(\.self).min() ?? 30000
+                let timeout = [remaining, readBudget].compactMap(\.self).min()
                 let data = try await self.requestPlans(timeoutMs: timeout)
                 let result = try await GatewayPayloadDecoding.decode(NativeUsagePlans.self, from: data)
                 try Task.checkCancellation()
