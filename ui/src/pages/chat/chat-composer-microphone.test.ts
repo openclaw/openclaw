@@ -498,13 +498,12 @@ it.each([false, true])("retries due Talk on draft clear (mixed: %s)", async (mix
   const clock = freeze();
   const v = await scopedVoice().mount();
   await v.check(1, 2);
-  v.request.mockImplementation(catalogClient(false, true).request);
+  v.request.mockResolvedValueOnce(await catalogClient(false, true).request("talk.catalog"));
   clock.mockReturnValue(Date.now() + 30_000);
   await v.check(0, 4, focus());
   if (mixed) {
     v.change(undefined, true);
   }
-  v.request.mockImplementation(catalogClient(true, true).request);
   clock.mockReturnValue(Date.now() + 29_999);
   await focusTwice();
   expect(v.state()).toEqual([0, 4]);
@@ -606,10 +605,11 @@ it.each(["split", "realtime", "draft"])("renews aged Talk on idle return: %s", a
   await v.refocus(2);
   v.draw({ draft: "Notes" });
   clock.mockReturnValue(Date.now() + 1);
-  await focus();
+  await v.refocus(2);
+  v.hold();
   v.draw({ draft: "" });
   expect(v.request).toHaveBeenCalledTimes(2);
-  v.hold();
+  await v.check(0, 4);
   await focusTwice();
   await focus();
   expect(v.methods()).toEqual(["talk.catalog", "talk.config", "talk.catalog", "talk.config"]);

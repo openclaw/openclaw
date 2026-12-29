@@ -254,19 +254,19 @@ export class ComposerMicrophoneOwner extends EventTarget {
     if (!client) {
       return;
     }
-    if (automatic && this.#idle) {
+    const managed = this.#idle !== undefined;
+    if (automatic && managed) {
       const owner = this.catalogRequest;
       await Promise.resolve();
       if (owner !== this.catalogRequest) {
         return;
       }
     }
-    const managed = this.#idle !== undefined;
     const fresh =
       Date.now() < this.#refreshAt &&
       (this.catalogRead !== null || this.realtimeStatus === "unavailable");
     if (managed && (this.#automaticRead || (automatic && (!this.#idle || fresh)))) {
-      if (automatic && !this.#idle && !fresh && this.realtimeStatus === "unavailable") {
+      if (!this.#automaticRead && !fresh) {
         this.realtimeStatus = "unknown";
       }
       return;
