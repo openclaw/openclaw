@@ -1027,15 +1027,25 @@ On macOS, this selected operation requires a complete observable census of the
 private cache owner's UID. It checks PID and microsecond birth identity using the
 public `PROC_PIDTBSDINFO` ABI before and after a NUL-framed `lsof` census. Every
 observed process must have complete owned file records, including cwd and mapped
-files. Diagnostics, missing or unresolved records, denied access, unknown record
+files. Filesystem records require hexadecimal device and full-width decimal inode
+fields. Their identities are compared during the existing installation walk, so
+external hardlink names cannot hide open descriptors or closed-descriptor mappings.
+Diagnostics, missing or unresolved records, denied access, unknown record
 types, timeouts, census limits and process churn refuse the operation. Disappearance
 alone is not treated as verified exit. The checks run before detach and again
 before removal. Each capture has a 15-second deadline and a 16 MiB stdout limit.
 Any stderr diagnostic refuses immediately. Refusals report a fixed census phase
 and category without subprocess output or process identifiers.
 
-On Linux, selected retirement checks every thread's cwd, descriptors and mappings
-through `/proc/<pid>/task/<tid>`. Process and thread birth identities, real and
+On Linux, selected retirement requires an ordinary unmasked procfs view with
+`hidepid` omitted, `0`, or `off`. It pins `/proc` by directory descriptor and mount
+ID. Census inputs must belong to that view, with identical mount metadata before
+and after observation. Masked PID, `stat`, `self`, or `thread-self` inputs,
+restrictive or unknown policy, replacement, and malformed metadata refuse before
+detach. Unrelated procfs mounts such as `/proc/sys` are permitted.
+
+The operation checks every thread's cwd, descriptors and mappings through
+`/proc/<pid>/task/<tid>`. Process and thread birth identities, real and
 effective UIDs, and complete task membership must match before and after the
 observation. Root-owned procfs entries do not hide nondumpable same-user processes.
 Missing, denied, malformed or changed observations refuse with a fixed phase and
@@ -1043,6 +1053,9 @@ category. Device and inode identities from cwd, descriptors and mappings are als
 checked against the selected installation and its non-followed descendants.
 This catches references through bind mounts or hardlink names, including other
 mount namespaces. The existing installation walk does not follow symlink targets.
+The selected installation must be on ext4. Its opened directory's actual mount
+ID and device must match the qualified view after census. Btrfs, stacked mounts,
+and other filesystems are not qualified for this operation.
 Procfs observation shares a 45-second deadline, 16 MiB read budget, 32,768-task
 limit and 131,072 metadata-operation limit. The installation walk retains the
 outer worker's 60-second bound and does not consume the procfs operation limit.
@@ -1053,7 +1066,9 @@ This is a bounded private-user snapshot, not a host-wide or atomic process fence
 It does not establish the absence of references held by other UIDs or privileged
 processes, or prevent a new consumer after the observation. Confirm quiescence
 for the selected installation, including delegated consumers, before applying the
-plan. An unobservable host stays refused. No override converts partial evidence
+plan. The procfs checks rely on ordinary trusted kernel metadata, not protection
+against privileged forgery or concurrent remounts. An unobservable host stays refused.
+No override converts partial evidence
 into retirement authority.
 
 ## Recover a retained dependency projection

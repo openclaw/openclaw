@@ -28,16 +28,45 @@ def identity(path):
     return {key: str(getattr(value, "st_" + key)) for key in ("dev", "ino", "uid", "mode")}
 
 
+def empty_references(path):
+    references = OWNER.FileReferences()
+    if sys.platform == "linux":
+        proc_fd = os.open("/proc", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = None
+        try:
+            references.view = OWNER.linux_mount_view(proc_fd, None, "fixture")
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            _, mount = OWNER.descriptor_volume(fd, proc_fd, references.view)
+            row = references.view["rows"][mount]
+            if row["type"] != "ext4":
+                candidate = {"id": "fixture", "path": str(path), "identity": identity(path),
+                             "targets": [str(path)], "settledInstallation": True, "checkOnly": True}
+                category = "mount-input" if row["device"] != OWNER.object_identity(os.fstat(fd))[:2] else "filesystem-unsupported"
+                result = OWNER.retire(candidate, ({}, references), time.time())
+                expected = {"id": "fixture", "state": "blocked", "reason": "process-census-unavailable",
+                            "census": {"phase": "installation", "category": category}}
+                if result != expected:
+                    raise AssertionError(result)
+                if not os.path.isdir(path):
+                    raise AssertionError("unsupported fixture path was removed")
+                raise unittest.SkipTest("native selected installation fixture requires ext4")
+        finally:
+            if fd is not None:
+                os.close(fd)
+            os.close(proc_fd)
+    return references
+
+
 class DarwinCensusTests(unittest.TestCase):
     def record(self, pid=None, name="/fixture/file"):
         return (f"p{pid or os.getpid()}\0u{os.getuid()}\0\n"
-                "fcwd\0tDIR\0n/fixture\0\n"
-                f"ftxt\0tREG\0n{name}\0\n")
+                "fcwd\0tDIR\0D0x1000001\0i1\0n/fixture\0\n"
+                f"ftxt\0tREG\0D0x1000001\0i2\0n{name}\0\n")
 
     def test_requires_complete_nul_framed_owned_file_and_mapping_records(self):
         valid = self.record()
         self.assertEqual(OWNER.darwin_files(valid, {"/fixture"}), ({os.getpid()}, {"/fixture"}))
-        for output in ("", valid.rstrip("\0\n"), valid.replace("fcwd\0tDIR\0n/fixture\0\n", ""),
+        for output in ("", valid.rstrip("\0\n"), valid.replace("fcwd\0tDIR\0D0x1000001\0i1\0n/fixture\0\n", ""),
                        valid.replace("ftxt", "fNOFD"), valid.replace("tREG", "tunknown"),
                        valid.replace("n/fixture/file", "n/fixture/file (stat: Permission denied)"),
                        valid.replace("n/fixture/file", "nunknown"),
@@ -46,6 +75,23 @@ class DarwinCensusTests(unittest.TestCase):
                        valid + valid, valid.replace("tREG\0", "tREG\0tREG\0")):
             with self.subTest(output=output), self.assertRaises(ValueError):
                 OWNER.darwin_files(output, {"/fixture"})
+
+    def test_file_identity_fields_are_required_exact_and_full_width(self):
+        valid = self.record().replace("i2\0", "i9223372036854775825\0")
+        references = OWNER.darwin_files(valid, set())[1]
+        self.assertIn((1, 1, 9223372036854775825), references.objects)
+        self.assertIn((255, 16777215, 9223372036854775825),
+                      OWNER.darwin_files(valid.replace("D0x1000001", "D0xffffffff"), set())[1].objects)
+        for field, replacement in (("D0x1000001\0", ""), ("i1\0", ""),
+                ("D0x1000001\0", "D0x1000001\0D0x1000001\0"), ("i1\0", "i1\0i1\0"),
+                ("D0x1000001", "D123"), ("D0x1000001", "D0x100000000"),
+                ("i1\0", "i-1\0"), ("i1\0", "i1.0\0"), ("i1\0", "i18446744073709551616\0")):
+            with self.subTest(replacement=replacement), self.assertRaises(OWNER.CensusFailure):
+                OWNER.darwin_files(valid.replace(field, replacement), set())
+        output = valid + "f7\0tPIPE\0D0x123\0i99\0n->0x123\0\n"
+        self.assertEqual(OWNER.darwin_files(output, set())[1].objects, references.objects)
+        with self.assertRaises(OWNER.CensusFailure):
+            OWNER.darwin_files(output.replace("i99", "iunknown"), set())
 
     def test_nonfile_descriptors_require_known_complete_shapes(self):
         for kind, name in (("unix", "->0x123"), ("unix", "/fixture/socket"),
@@ -204,7 +250,7 @@ endpoint.close()
                 self.assertEqual(int(child.stdout.readline()), child.pid)
                 first = OWNER.darwin_incarnation(child.pid)
                 result = subprocess.run(["/usr/sbin/lsof", "-nP", "+w", "-a", "-u", str(os.getuid()),
-                                         "-p", str(child.pid), "-F0pufnt"], capture_output=True,
+                                         "-p", str(child.pid), "-F0pufntDi"], capture_output=True,
                                         text=True, timeout=15, check=True)
                 self.assertEqual(result.stderr, "")
                 self.assertEqual(first, OWNER.darwin_incarnation(child.pid))
@@ -225,6 +271,67 @@ endpoint.close()
                                              time.time())["reason"], "process-references")
                 self.assertTrue(opened.exists())
                 self.assertTrue(mapped.exists())
+            finally:
+                child.stdin.close()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=5)
+                child.stdout.close()
+                child.stderr.close()
+
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin aliased descriptor and mapping fixture")
+    def test_native_external_hardlinks_match_descriptor_and_closed_fd_mapping_identities(self):
+        with tempfile.TemporaryDirectory(prefix="pr-darwin-alias-") as raw:
+            root = Path(raw).resolve()
+            selected, outside = root / "selected", root / "outside"
+            selected.mkdir(mode=0o700)
+            outside.mkdir(mode=0o700)
+            for name in ("held", "mapped"):
+                (selected / name).write_bytes(b"x" * 4096)
+                os.link(selected / name, outside / name)
+            code = """import ctypes, os, sys
+os.chdir(sys.argv[1])
+held = os.open('held', os.O_RDONLY)
+fd = os.open('mapped', os.O_RDONLY)
+lib = ctypes.CDLL(None, use_errno=True)
+lib.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int64]
+lib.mmap.restype = ctypes.c_void_p
+lib.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+region = lib.mmap(None, 4096, 1, 2, fd, 0)
+assert region != ctypes.c_void_p(-1).value
+os.close(fd)
+print('ready', flush=True)
+sys.stdin.buffer.read(1)
+assert lib.munmap(region, 4096) == 0
+os.close(held)
+"""
+            child = subprocess.Popen([sys.executable, "-IB", "-c", code, str(outside)],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                self.assertTrue(select.select([child.stdout], [], [], 6)[0])
+                self.assertEqual(child.stdout.readline().strip(), "ready")
+                first = OWNER.darwin_incarnation(child.pid)
+                captured = subprocess.run(["/usr/sbin/lsof", "-nP", "+w", "-a", "-u", str(os.getuid()),
+                                           "-p", str(child.pid), "-F0pufntDi"], capture_output=True,
+                                          text=True, check=True, timeout=15)
+                self.assertEqual(captured.stderr, "")
+                self.assertEqual(first, OWNER.darwin_incarnation(child.pid))
+                pids, references = OWNER.darwin_files(captured.stdout, {str(selected)})
+                self.assertEqual(pids, {child.pid})
+                self.assertEqual(references, set())
+                for name in ("held", "mapped"):
+                    self.assertIn(OWNER.object_identity((selected / name).stat()), references.objects)
+                records = captured.stdout.split("\nf")
+                self.assertTrue(any(row.startswith("txt\0") and f"n{outside / 'mapped'}\0" in row for row in records))
+                self.assertFalse(any(row[:1].isdigit() and f"n{outside / 'mapped'}\0" in row for row in records))
+                candidate = {"id": "fixture", "path": str(selected), "identity": identity(selected),
+                             "targets": [str(selected)], "settledInstallation": True, "checkOnly": True}
+                self.assertEqual(OWNER.retire(candidate, ({child.pid: first[0] * 1000}, references),
+                                              time.time())["reason"], "process-references")
+                self.assertTrue((selected / "held").exists())
             finally:
                 child.stdin.close()
                 try:
@@ -257,6 +364,14 @@ class LinuxTaskCensusTests(unittest.TestCase):
         self.process.mkdir()
         self.tasks = self.process / "task"
         self.tasks.mkdir()
+        (self.proc / "self").symlink_to(str(self.pid))
+        (self.process / "fdinfo").mkdir()
+        device = self.proc.stat().st_dev
+        dev = f"{os.major(device)}:{os.minor(device)}"
+        (self.process / "mountinfo").write_text(
+            f"1 0 {dev} / / rw - ext4 /fixture rw\n"
+            f"2 1 {dev} / /proc rw,nosuid,nodev,noexec - proc proc rw\n"
+            f"3 2 {dev} / /proc/sys ro - proc proc ro\n")
         for path, tid in ((self.process, self.pid), (self.tasks / str(self.pid), self.pid),
                           (self.tasks / str(self.tid), self.tid)):
             path.mkdir(exist_ok=True)
@@ -273,33 +388,56 @@ class LinuxTaskCensusTests(unittest.TestCase):
         uid = os.getuid() if uid is None else uid
         (path / "status").write_text(f"Pid:\t{tid}\nTgid:\t{self.pid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
 
-    def scan(self, strict=True, hook=None, directory_uid=None, descriptor_guard=False, objects=None):
-        native = {name: getattr(os, name) for name in ("stat", "scandir", "listdir", "readlink")}
+    def scan(self, strict=True, hook=None, directory_uid=None, descriptor_guard=False, objects=None, fdinfo=None):
+        native = {name: getattr(os, name) for name in ("stat", "fstat", "open", "close", "scandir", "listdir", "readlink")}
         actual_open = open
         active_descriptors = set()
+        descriptors = {}
+        def canonical(path, kwargs):
+            if isinstance(path, int):
+                return descriptors.get(path, path)
+            if "dir_fd" in kwargs:
+                path = os.path.normpath(str(descriptors[kwargs["dir_fd"]]) + "/" + os.fspath(path))
+            return os.fspath(path)
         def mapped(path):
-            text = os.fspath(path)
-            return str(self.proc) + text[5:] if text == "/proc" or text.startswith("/proc/") else path
+            return str(self.proc) + path[5:] if isinstance(path, str) and (path == "/proc" or path.startswith("/proc/")) else path
         def call(name, path, *args, **kwargs):
+            if name == "close":
+                descriptors.pop(path, None)
+                return native[name](path)
+            if name == "fstat":
+                return native[name](path)
+            logical = canonical(path, kwargs)
             if hook:
-                hook(name, path)
-            if descriptor_guard and name == "readlink" and "/fd/" in str(path) and str(Path(path).parent) not in active_descriptors:
+                hook(name, logical)
+            if descriptor_guard and name == "readlink" and "/fd/" in str(logical) and str(Path(logical).parent) not in active_descriptors:
                 raise FileNotFoundError(errno.ENOENT, "closed census descriptor")
-            if name == "stat" and objects is not None and str(path) in objects:
-                value = objects[str(path)]
-            elif name == "stat" and str(path).endswith("/fd/0"):
+            if name == "open" and str(logical).startswith("/proc/self/fdinfo/"):
+                target = int(str(logical).rsplit("/", 1)[1])
+                value = native["fstat"](target)
+                text = f"pos:\t0\nflags:\t0100000\nmnt_id:\t2\nino:\t{value.st_ino}\n"
+                if fdinfo is not None:
+                    text = fdinfo(descriptors.get(target), text)
+                writer = native["open"](path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600, **kwargs)
+                with os.fdopen(writer, "w") as info:
+                    info.write(text)
+            if name == "stat" and objects is not None and str(logical) in objects:
+                value = objects[str(logical)]
+            elif name == "stat" and str(logical).endswith("/fd/0"):
                 value = native["stat"](self.pipe)
             else:
-                value = native[name](mapped(path), *args, **kwargs)
-            if descriptor_guard and name == "scandir" and str(path).endswith("/fd"):
+                value = native[name](path if isinstance(path, int) or "dir_fd" in kwargs else mapped(logical), *args, **kwargs)
+            if name == "open":
+                descriptors[value] = logical
+            if descriptor_guard and name == "scandir" and str(logical).endswith("/fd"):
                 @contextmanager
                 def opened():
                     with value as stream:
-                        active_descriptors.add(str(path))
+                        active_descriptors.add(str(logical))
                         try:
                             yield stream
                         finally:
-                            active_descriptors.remove(str(path))
+                            active_descriptors.remove(str(logical))
                 return opened()
             if name == "stat" and directory_uid is not None:
                 fields = list(value)
@@ -349,6 +487,87 @@ class LinuxTaskCensusTests(unittest.TestCase):
     def test_descriptor_iterator_remains_open_until_its_own_reference_is_observed(self):
         self.assertEqual(self.scan(descriptor_guard=True)[1], set())
 
+    @contextmanager
+    def fixture_installation_view(self):
+        with mock.patch.object(OWNER, "linux_verification_proc",
+                               side_effect=lambda view: os.open(self.proc, os.O_RDONLY | os.O_DIRECTORY)), \
+                mock.patch.object(OWNER, "descriptor_volume", side_effect=lambda fd, *args: (os.fstat(fd).st_dev, 1)):
+            yield
+
+    def test_mount_policy_and_hidden_census_inputs_refuse_before_process_reads(self):
+        path = self.process / "mountinfo"
+        original = path.read_text()
+        cases = [(original.replace("- proc proc rw", "- proc proc rw," + option), "mount-policy")
+                 for option in ("hidepid=1", "hidepid=2", "hidepid=ptraceable", "subset=pid", "unknown=1")]
+        cases += [(original + f"4 2 0:1 / {point} rw - tmpfs tmpfs rw\n", "mount-hidden")
+                  for point in ("/proc", "/proc/stat", f"/proc/{self.pid}", "/proc/self",
+                                "/proc/thread-self", f"/proc/{self.pid}/task/{self.tid}/fd")]
+        for text, category in cases:
+            paths = []
+            try:
+                path.write_text(text)
+                with self.subTest(category=category), self.assertRaisesRegex(OWNER.CensusFailure, "before/" + category):
+                    self.scan(hook=lambda operation, name: paths.append(str(name)) if operation == "open" else None)
+                self.assertFalse(any(name.endswith("/status") for name in paths))
+            finally:
+                path.write_text(original)
+        for option in ("hidepid=0", "hidepid=off"):
+            try:
+                path.write_text(original.replace("- proc proc rw", "- proc proc rw," + option))
+                self.assertEqual(self.scan()[1], set())
+            finally:
+                path.write_text(original)
+
+    def test_mountinfo_and_fdinfo_are_bound_and_reject_duplicate_malformed_or_unbounded_inputs(self):
+        path = self.process / "mountinfo"
+        original = path.read_text()
+        for text in (original + original.splitlines()[0] + "\n", "bad\n",
+                     original.replace("rw,nosuid", "rw,rw,nosuid"), original.replace("rw,nosuid", "rw,ro,nosuid"),
+                     original.replace(" /proc ", " relative "), original.replace("2 1 ", "18446744073709551616 1 ")):
+            try:
+                path.write_text(text)
+                with self.assertRaisesRegex(OWNER.CensusFailure, "before/mount-malformed"):
+                    self.scan()
+            finally:
+                path.write_text(original)
+        for modify in (lambda name, text: text + "mnt_id:\t2\n",
+                       lambda name, text: text.replace("mnt_id:\t2\n", ""),
+                       lambda name, text: text.replace("mnt_id:\t2", "mnt_id:\t-1"),
+                       lambda name, text: text.replace("mnt_id:\t2", "mnt_id:\t18446744073709551616"),
+                       lambda name, text: text.replace("mnt_id:\t2", "mnt_id:\t99") if name.endswith("mountinfo") else text):
+            with self.assertRaises(OWNER.CensusFailure):
+                self.scan(fdinfo=modify)
+        with mock.patch.object(OWNER, "CENSUS_OUTPUT_BYTES", 16), self.assertRaisesRegex(OWNER.CensusFailure, "budget"):
+            OWNER.linux_mountinfo(original, "before")
+        with mock.patch.object(OWNER, "CENSUS_ENTRY_LIMIT", 1), self.assertRaisesRegex(OWNER.CensusFailure, "budget"):
+            OWNER.linux_mountinfo(original, "before")
+
+    def test_mount_view_changes_and_proc_replacement_refuse_after_census(self):
+        for change in ("mount", "policy", "replacement"):
+            path = self.process / "mountinfo"
+            original = path.read_text()
+            changed = False
+            old = self.root / "old-proc"
+            def mutate(operation, name):
+                nonlocal changed
+                if operation == "open" and str(name).endswith("/maps") and not changed:
+                    changed = True
+                    if change == "replacement":
+                        self.proc.rename(old)
+                        self.proc.mkdir()
+                    elif change == "policy":
+                        path.write_text(original.replace("- proc proc rw", "- proc proc rw,hidepid=2"))
+                    else:
+                        path.write_text(original + "4 1 8:1 / /unrelated rw - ext4 /fixture rw\n")
+            try:
+                with self.subTest(change=change), self.assertRaisesRegex(OWNER.CensusFailure, "after/mount-(changed|policy)"):
+                    self.scan(hook=mutate)
+            finally:
+                if old.exists():
+                    self.proc.rmdir()
+                    old.rename(self.proc)
+                path.write_text(original)
+
     def test_alias_object_identities_find_root_and_descendants_without_path_matches(self):
         nested = self.target / "nested"
         nested.mkdir()
@@ -373,7 +592,8 @@ class LinuxTaskCensusTests(unittest.TestCase):
                 self.assertIn(OWNER.object_identity(value), scan[1].objects)
                 candidate = {"id": "fixture", "path": str(self.target), "identity": identity(self.target),
                              "targets": [str(self.target)], "settledInstallation": True, "checkOnly": True}
-                self.assertEqual(OWNER.retire(candidate, scan, time.time())["reason"], "process-references")
+                with self.fixture_installation_view():
+                    self.assertEqual(OWNER.retire(candidate, scan, time.time())["reason"], "process-references")
                 (thread / "maps").write_text("1000-2000 r--p 00000000 00:01 1 /elsewhere/file\n")
                 if kind == "fd":
                     (thread / "fd/0").unlink()
@@ -383,15 +603,38 @@ class LinuxTaskCensusTests(unittest.TestCase):
         outside = self.elsewhere / "file"
         outside.write_bytes(b"fixture")
         (self.target / "alias").symlink_to(self.elsewhere)
-        references = OWNER.LinuxReferences()
+        references = OWNER.FileReferences()
+        references.view = self.scan()[1].view
         major, minor, inode = OWNER.object_identity(self.target.stat())
         references.objects.update({(major + 1, minor, inode), (major, minor + 1, inode),
                                    (major, minor, inode + (1 << 48)), OWNER.object_identity(outside.stat())})
-        with mock.patch.object(OWNER, "CENSUS_ENTRY_LIMIT", 1):
+        with mock.patch.object(OWNER, "CENSUS_ENTRY_LIMIT", 1), self.fixture_installation_view():
             OWNER.verify_installation_volume(str(self.target), self.target.stat().st_dev, references)
         (self.tasks / str(self.tid) / "maps").write_text(
             "1000-2000 r--p 00000000 abc:def01 4294967297 /alias/large-device\n")
         self.assertIn((0xABC, 0xDEF01, 4294967297), self.scan()[1].objects)
+
+    def test_selected_volume_requires_ext4_actual_mount_and_unstacked_view(self):
+        references = self.scan()[1]
+        for filesystem in ("ext4", "btrfs", "overlay", "tmpfs", "xfs"):
+            references.view["rows"][1]["type"] = filesystem
+            with self.subTest(filesystem=filesystem), mock.patch.object(OWNER.sys, "platform", "linux"), self.fixture_installation_view():
+                if filesystem == "ext4":
+                    OWNER.verify_installation_volume(str(self.target), self.target.stat().st_dev, references)
+                else:
+                    with self.assertRaisesRegex(OWNER.CensusFailure, "installation/filesystem-unsupported"):
+                        OWNER.verify_installation_volume(str(self.target), self.target.stat().st_dev, references)
+        references.view["rows"][1]["type"] = "ext4"
+        with mock.patch.object(OWNER.sys, "platform", "linux"), self.fixture_installation_view():
+            for volume in ((self.target.stat().st_dev + 1, 1), (self.target.stat().st_dev, 99)):
+                with mock.patch.object(OWNER, "descriptor_volume", return_value=volume), self.assertRaisesRegex(OWNER.CensusFailure, "installation/mount-input"):
+                    OWNER.verify_installation_volume(str(self.target), self.target.stat().st_dev, references)
+            references.view["rows"][4] = dict(references.view["rows"][1])
+            with self.assertRaisesRegex(OWNER.CensusFailure, "installation/mount-stacked"):
+                OWNER.verify_installation_volume(str(self.target), self.target.stat().st_dev, references)
+            references.view["rows"][4]["point"] = str(self.target / "nested")
+            with self.assertRaisesRegex(ValueError, "installation-contains-mount"):
+                OWNER.verify_installation_volume(str(self.target), self.target.stat().st_dev, references)
 
     def test_magic_link_identity_denial_and_drift_refuse_without_resolving_target_names(self):
         needle = f"/task/{self.tid}/cwd"
@@ -484,16 +727,20 @@ class LinuxTaskCensusTests(unittest.TestCase):
 
     def native_scan(self, pid):
         native_scandir = os.scandir
+        root = os.stat("/proc")
         @contextmanager
         def scoped(path):
+            value = os.fstat(path) if isinstance(path, int) else os.stat(path)
+            selected = (value.st_dev, value.st_ino) == (root.st_dev, root.st_ino)
             with native_scandir(path) as stream:
-                yield (entry for entry in stream if path != "/proc" or entry.name == str(pid))
+                yield (entry for entry in stream if not selected or entry.name == str(pid))
         with mock.patch.object(OWNER.os, "scandir", side_effect=scoped), \
                 mock.patch.object(OWNER.os, "getpid", return_value=pid):
             return OWNER.linux_scan({str(self.target)}, strict=True)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux aliased descriptor and mapping fixture")
     def test_native_hardlink_descriptor_and_closed_fd_mapping_have_no_target_path(self):
+        empty_references(self.target)
         held = self.target / "held"
         held.write_bytes(b"x" * 4096)
         alias = self.elsewhere / "aliased"
@@ -672,10 +919,11 @@ class RetirementTests(unittest.TestCase):
         outside.mkdir()
         (outside / "keep").write_text("untouched")
         (self.anchor / "alias").symlink_to(outside, target_is_directory=True)
-        self.assertEqual(self.retire(({}, OWNER.LinuxReferences()))["state"], "verified")
+        references = empty_references(self.anchor)
+        self.assertEqual(self.retire(({}, references))["state"], "verified")
         self.assertTrue(self.anchor.exists())
         self.candidate["checkOnly"] = False
-        self.assertEqual(self.retire(({}, OWNER.LinuxReferences()))["state"], "retired")
+        self.assertEqual(self.retire(({}, references))["state"], "retired")
         self.assertFalse(self.anchor.exists())
         self.assertEqual((outside / "keep").read_text(), "untouched")
 
@@ -689,13 +937,13 @@ class RetirementTests(unittest.TestCase):
         nested_inode = nested.stat().st_ino
         real_volume = OWNER.descriptor_volume
 
-        def volume(fd):
+        def volume(fd, *args):
             if os.fstat(fd).st_ino == nested_inode:
                 return (os.fstat(fd).st_dev, "other-mount")
-            return real_volume(fd)
+            return real_volume(fd, *args)
 
         with mock.patch.object(OWNER, "descriptor_volume", side_effect=volume):
-            result = self.retire(({}, OWNER.LinuxReferences()))
+            result = self.retire(({}, empty_references(self.anchor)))
         self.assertEqual(result["reason"], "installation-contains-mount")
         self.assertEqual(protected.read_text(), "untouched")
 

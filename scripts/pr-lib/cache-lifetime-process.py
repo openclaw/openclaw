@@ -109,13 +109,146 @@ class CensusFailure(ValueError):
 
 
 def object_identity(value):
+    if sys.platform == "darwin":
+        return ((value.st_dev >> 24) & 0xFF, value.st_dev & 0xFFFFFF, value.st_ino)
     return (os.major(value.st_dev), os.minor(value.st_dev), value.st_ino)
 
 
-class LinuxReferences(set):
+class FileReferences(set):
     def __init__(self):
         super().__init__()
         self.objects = set()
+        self.view = None
+
+
+def linux_mountinfo(text, phase):
+    if len(text.encode("utf8")) > CENSUS_OUTPUT_BYTES:
+        raise CensusFailure(phase, "budget")
+    rows = {}
+    for line in text.splitlines():
+        fields = line.split(" ")
+        if not all(fields) or fields.count("-") != 1:
+            raise CensusFailure(phase, "mount-malformed")
+        split = fields.index("-")
+        if split < 6 or len(fields) != split + 4:
+            raise CensusFailure(phase, "mount-malformed")
+        if not re.fullmatch(r"[0-9]{1,20}", fields[0]) or not re.fullmatch(r"[0-9]{1,20}", fields[1]) or not re.fullmatch(r"[0-9]{1,10}:[0-9]{1,10}", fields[2]):
+            raise CensusFailure(phase, "mount-malformed")
+        identifier = int(fields[0])
+        device = tuple(map(int, fields[2].split(":")))
+        if not 0 < identifier <= 0xFFFFFFFFFFFFFFFF or int(fields[1]) > 0xFFFFFFFFFFFFFFFF or any(item > 0xFFFFFFFF for item in device) or identifier in rows:
+            raise CensusFailure(phase, "mount-malformed")
+        if len(rows) >= CENSUS_ENTRY_LIMIT:
+            raise CensusFailure(phase, "budget")
+        paths = []
+        for value in fields[3:5]:
+            if re.search(r"\\(?!040|011|012|134)", value):
+                raise CensusFailure(phase, "mount-malformed")
+            value = re.sub(r"\\(040|011|012|134)", lambda match: chr(int(match[1], 8)), value)
+            if not value.startswith("/") or value.startswith("//") or os.path.normpath(value) != value or "\0" in value:
+                raise CensusFailure(phase, "mount-malformed")
+            paths.append(value)
+        options = []
+        for value in (fields[5], fields[-1]):
+            items = value.split(",")
+            if not all(items) or len({item.split("=", 1)[0] for item in items}) != len(items) or {"ro", "rw"} <= set(items):
+                raise CensusFailure(phase, "mount-malformed")
+            options.append(tuple(items))
+        optional = fields[6:split]
+        if len({item.split(":", 1)[0] for item in optional}) != len(optional) or any(
+                not re.fullmatch(r"(?:(?:shared|master|propagate_from):[0-9]+|unbindable)", item) for item in optional):
+            raise CensusFailure(phase, "mount-policy")
+        rows[identifier] = {"parent": int(fields[1]), "device": device,
+                            "root": paths[0], "point": paths[1], "options": options[0], "super": options[1],
+                            "optional": tuple(optional), "type": fields[-3], "source": fields[-2]}
+    if not rows:
+        raise CensusFailure(phase, "mount-incomplete")
+    return rows
+
+
+def linux_fdinfo(text, phase):
+    fields = {}
+    for line in text.splitlines():
+        key, separator, value = line.partition(":")
+        value = value.strip()
+        if not separator or key in fields or key not in {"pos", "flags", "mnt_id", "ino"} or not re.fullmatch(r"[0-7]{1,22}" if key == "flags" else r"[0-9]{1,20}", value):
+            raise CensusFailure(phase, "mount-malformed")
+        fields[key] = int(value, 8 if key == "flags" else 10)
+        if fields[key] > 0xFFFFFFFFFFFFFFFF:
+            raise CensusFailure(phase, "mount-malformed")
+    if not {"pos", "flags", "mnt_id"} <= fields.keys() or not fields["mnt_id"]:
+        raise CensusFailure(phase, "mount-incomplete")
+    return fields
+
+
+def linux_proc_read(proc_fd, name, budget, phase, mount=None, limit=CENSUS_OUTPUT_BYTES):
+    room = min(limit, budget() if budget is not None else limit)
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=proc_fd)
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or before.st_dev != os.fstat(proc_fd).st_dev:
+            raise CensusFailure(phase, "mount-input")
+        with os.fdopen(fd, "rb", closefd=False) as source:
+            value = source.read(room + 1)
+        if budget is not None:
+            budget(len(value))
+        if len(value) > room:
+            raise CensusFailure(phase, "budget")
+        if mount is not None:
+            info = linux_fdinfo(linux_proc_read(proc_fd, f"self/fdinfo/{fd}", budget, phase, limit=4096), phase)
+            if info["mnt_id"] != mount or ("ino" in info and info["ino"] != before.st_ino):
+                raise CensusFailure(phase, "mount-input")
+        after = os.fstat(fd)
+        if (before.st_dev, before.st_ino, before.st_mode) != (after.st_dev, after.st_ino, after.st_mode):
+            raise CensusFailure(phase, "mount-changed")
+        return value.decode("utf8")
+    except UnicodeError:
+        raise CensusFailure(phase, "malformed") from None
+    finally:
+        os.close(fd)
+
+
+def linux_mount_view(proc_fd, budget, phase):
+    value = os.fstat(proc_fd)
+    mount = linux_fdinfo(linux_proc_read(proc_fd, f"self/fdinfo/{proc_fd}", budget, phase, limit=4096), phase)["mnt_id"]
+    rows = linux_mountinfo(linux_proc_read(proc_fd, "self/mountinfo", budget, phase, mount), phase)
+    row = rows.get(mount)
+    if row is None or row["device"] != object_identity(value)[:2] or (row["root"], row["point"]) != ("/", "/proc") or row["type"] != "proc":
+        raise CensusFailure(phase, "mount-input")
+    allowed = {"rw", "ro", "nosuid", "nodev", "noexec", "relatime", "noatime", "nodiratime", "strictatime"}
+    policies = [item.split("=", 1)[0] for item in row["options"] + row["super"] if "=" in item]
+    if len(policies) != len(set(policies)):
+        raise CensusFailure(phase, "mount-policy")
+    if any(item not in allowed and item not in {"hidepid=0", "hidepid=off"} and not re.fullmatch(r"gid=[0-9]+", item)
+           for item in row["options"] + row["super"]):
+        raise CensusFailure(phase, "mount-policy")
+    for identifier, other in rows.items():
+        point = other["point"]
+        if identifier != mount and (point == "/proc" or re.match(r"^/proc/(?:[0-9]+|stat|self|thread-self)(?:/|$)", point)):
+            raise CensusFailure(phase, "mount-hidden")
+    checked = linux_fdinfo(linux_proc_read(proc_fd, f"self/fdinfo/{proc_fd}", budget, phase, mount, 4096), phase)
+    if checked["mnt_id"] != mount or ("ino" in checked and checked["ino"] != value.st_ino):
+        raise CensusFailure(phase, "mount-input")
+    current = os.open("/proc", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        actual = os.fstat(current)
+        current_mount = linux_fdinfo(linux_proc_read(proc_fd, f"self/fdinfo/{current}", budget, phase, mount, 4096), phase)["mnt_id"]
+        if (actual.st_dev, actual.st_ino, actual.st_mode, current_mount) != (value.st_dev, value.st_ino, value.st_mode, mount):
+            raise CensusFailure(phase, "mount-changed")
+    finally:
+        os.close(current)
+    return {"mount": mount, "identity": (value.st_dev, value.st_ino, value.st_mode), "rows": rows}
+
+
+def linux_verification_proc(view):
+    fd = os.open("/proc", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if view is None or linux_mount_view(fd, None, "installation") != view:
+            raise CensusFailure("installation", "mount-changed")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def linux_task_scan(targets):
@@ -123,6 +256,8 @@ def linux_task_scan(targets):
     phase = "before"
     consumed = 0
     entries = 0
+    proc_fd = None
+    view = None
 
     def budget(size=0):
         nonlocal consumed, entries
@@ -130,13 +265,24 @@ def linux_task_scan(targets):
         entries += 1
         if consumed > CENSUS_OUTPUT_BYTES or entries > CENSUS_ENTRY_LIMIT or time.monotonic() >= deadline:
             raise CensusFailure(phase, "budget")
+        return CENSUS_OUTPUT_BYTES - consumed
 
     def read(path):
+        return linux_proc_read(proc_fd, path.removeprefix("/proc/"), budget, phase, view["mount"])
+
+    def directory(path):
         budget()
-        with open(path, "rb") as source:
-            value = source.read(CENSUS_OUTPUT_BYTES - consumed + 1)
-        budget(len(value))
-        return value.decode("utf8")
+        fd = os.open("." if path == "/proc" else path.removeprefix("/proc/"),
+                     os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=proc_fd)
+        try:
+            value = os.fstat(fd)
+            info = linux_fdinfo(read(f"/proc/self/fdinfo/{fd}"), phase)
+            if value.st_dev != os.fstat(proc_fd).st_dev or info["mnt_id"] != view["mount"]:
+                raise CensusFailure(phase, "mount-input")
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
 
     def number(name):
         if not name.isascii() or not name.isdecimal() or not 0 <= int(name) <= 0x7FFFFFFF:
@@ -145,15 +291,19 @@ def linux_task_scan(targets):
 
     def numbers(path, root=False):
         result = set()
-        with os.scandir(path) as stream:
-            for entry in stream:
-                budget()
-                name = entry.name
-                if root and not name.isdecimal():
-                    continue
-                if number(name) in result:
-                    raise CensusFailure(phase, "malformed")
-                result.add(name)
+        fd = directory(path)
+        try:
+            with os.scandir(fd) as stream:
+                for entry in stream:
+                    budget()
+                    name = entry.name
+                    if root and not name.isdecimal():
+                        continue
+                    if number(name) in result:
+                        raise CensusFailure(phase, "malformed")
+                    result.add(name)
+        finally:
+            os.close(fd)
         return result
 
     def status(path, pid, group):
@@ -173,7 +323,7 @@ def linux_task_scan(targets):
 
     def identity(path, pid, group):
         budget()
-        owner = os.stat(path)
+        owner = os.stat(path.removeprefix("/proc/"), dir_fd=proc_fd, follow_symlinks=False)
         value = read(path + "/stat")
         prefix, fields = value.rsplit(") ", 1)
         fields = fields.split()
@@ -216,12 +366,13 @@ def linux_task_scan(targets):
 
     def link(path, cwd=False):
         budget()
-        before = os.stat(path)
-        name = os.readlink(path)
+        relative = path.removeprefix("/proc/")
+        before = os.stat(relative, dir_fd=proc_fd)
+        name = os.readlink(relative, dir_fd=proc_fd)
         budget(len(os.fsencode(name)))
         if not name.startswith("/") and (cwd or not re.fullmatch(r"(?:socket|pipe):\[[0-9]+\]|anon_inode:(?:\[[^]\n]+\]|[a-zA-Z0-9_-]+)", name)):
             raise CensusFailure(phase, "unresolved")
-        after = os.stat(path)
+        after = os.stat(relative, dir_fd=proc_fd)
         budget()
         if object_identity(before) != object_identity(after) or before.st_mode != after.st_mode:
             raise CensusFailure(phase, "object-changed")
@@ -229,6 +380,8 @@ def linux_task_scan(targets):
         return name
 
     try:
+        proc_fd = os.open("/proc", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        view = linux_mount_view(proc_fd, budget, phase)
         boot_rows = [line.split() for line in read("/proc/stat").splitlines() if line.startswith("btime ")]
         if len(boot_rows) != 1 or len(boot_rows[0]) != 2:
             raise CensusFailure(phase, "malformed")
@@ -237,7 +390,7 @@ def linux_task_scan(targets):
             raise CensusFailure(phase, "identity-invalid-birth")
         before = snapshot()
         phase = "files"
-        references = LinuxReferences()
+        references = FileReferences()
         for pid, (leader, tasks) in before.items():
             if leader[5]:
                 continue
@@ -245,14 +398,18 @@ def linux_task_scan(targets):
                 root = f"/proc/{pid}/task/{tid}"
                 paths = [link(root + "/cwd", cwd=True)]
                 descriptors = set()
-                with os.scandir(root + "/fd") as stream:
-                    for entry in stream:
-                        budget()
-                        fd = number(entry.name)
-                        if fd in descriptors:
-                            raise CensusFailure(phase, "malformed")
-                        descriptors.add(fd)
-                        paths.append(link(root + "/fd/" + fd))
+                directory_fd = directory(root + "/fd")
+                try:
+                    with os.scandir(directory_fd) as stream:
+                        for entry in stream:
+                            budget()
+                            fd = number(entry.name)
+                            if fd in descriptors:
+                                raise CensusFailure(phase, "malformed")
+                            descriptors.add(fd)
+                            paths.append(link(root + "/fd/" + fd))
+                finally:
+                    os.close(directory_fd)
                 maps = read(root + "/maps")
                 if not maps:
                     raise CensusFailure(phase, "incomplete")
@@ -277,6 +434,9 @@ def linux_task_scan(targets):
         phase = "after"
         if snapshot() != before:
             raise CensusFailure(phase, "incarnation-changed")
+        if linux_mount_view(proc_fd, budget, phase) != view:
+            raise CensusFailure(phase, "mount-changed")
+        references.view = view
         return ({pid: None if item[0][5] else (boot + item[0][3] / ticks) * 1000
                  for pid, item in before.items()}, references)
     except CensusFailure:
@@ -286,6 +446,9 @@ def linux_task_scan(targets):
         raise CensusFailure(phase, category) from None
     except (ValueError, IndexError, UnicodeError):
         raise CensusFailure(phase, "malformed") from None
+    finally:
+        if proc_fd is not None:
+            os.close(proc_fd)
 
 
 def capture_census(args, env, lifetime_fds, phase):
@@ -429,7 +592,7 @@ def darwin_scan(targets, strict=False):
             raise ValueError("incomplete-file-census")
         return before[0], {target for line in output.splitlines() if line.startswith("n")
                         for target in targets if reference(line[1:], target)}
-    output, census_pid = run(["lsof", "-nP", "+w", "-u", str(os.getuid()), "-F0pufnt"], "files")
+    output, census_pid = run(["lsof", "-nP", "+w", "-u", str(os.getuid()), "-F0pufntDi"], "files")
     observed, references = darwin_files(output, targets)
     observed.discard(census_pid)
     after = processes("after")
@@ -444,7 +607,7 @@ def darwin_files(output, targets):
     if not output or not output.endswith("\0\n"):
         raise CensusFailure("files", "malformed")
     processes = set()
-    references = set()
+    references = FileReferences()
     pid = None
     uid = None
     file = {}
@@ -457,13 +620,21 @@ def darwin_files(output, targets):
         nonlocal cwd, mapped
         if not file:
             return
-        if set(file) != {"f", "t", "n"} or uid != os.getuid():
+        if not {"f", "t", "n"} <= set(file) or uid != os.getuid():
             raise CensusFailure("files", "incomplete")
         fd, kind, name = file["f"], file["t"], file["n"]
         if not (fd.isascii() and fd.isdecimal()) and fd not in {"cwd", "rtd", "txt", "mem"}:
             raise CensusFailure("files", "unobservable")
         if kind not in filesystem | other or not name:
             raise CensusFailure("files", "unobservable")
+        if kind in filesystem and not {"D", "i"} <= set(file):
+            raise CensusFailure("files", "incomplete")
+        if (("D" in file and not re.fullmatch(r"0x[0-9a-fA-F]{1,8}", file["D"]))
+                or ("i" in file and (not re.fullmatch(r"[0-9]{1,20}", file["i"]) or int(file["i"]) > 0xFFFFFFFFFFFFFFFF))):
+            raise CensusFailure("files", "malformed")
+        if kind in filesystem:
+            device = int(file["D"], 16)
+            references.objects.add((device >> 24, device & 0xFFFFFF, int(file["i"])))
         if kind in filesystem or (kind == "unix" and name.startswith("/")) or fd in {"cwd", "rtd", "txt", "mem"}:
             if (not name.startswith("/") or " -- " in name or kind not in filesystem | {"unix"}
                     or re.search(r"\((?:[^)]*?(?:denied|error|unknown|unavailable|cannot|can't|stat:|readlink:|revoked))", name, re.I)):
@@ -503,7 +674,7 @@ def darwin_files(output, targets):
         elif tag == "f":
             finish_file()
             file = {"f": value}
-        elif tag in {"t", "n"}:
+        elif tag in {"t", "n", "D", "i"}:
             if not file or tag in file:
                 raise CensusFailure("files", "malformed")
             file[tag] = value
@@ -538,12 +709,27 @@ def verify_installation_volume(path, device, references=None):
     if os.scandir not in os.supports_fd or os.rmdir not in os.supports_dir_fd:
         raise ValueError("descriptor-relative-removal-unavailable")
     if sys.platform == "linux":
-        # Linux bind mounts may have the same device number as their parent.
-        with open("/proc/self/mountinfo", encoding="utf8") as mounts:
-            for line in mounts:
-                mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4])
-                if reference(mount, path):
+        proc_fd = linux_verification_proc(references.view if references is not None else None)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                actual_device, mount = descriptor_volume(fd, proc_fd, references.view)
+                row = references.view["rows"].get(mount)
+                value = os.fstat(fd)
+                if actual_device != device or row is None or row["device"] != object_identity(value)[:2]:
+                    raise CensusFailure("installation", "mount-input")
+                if row["type"] != "ext4":
+                    raise CensusFailure("installation", "filesystem-unsupported")
+                points = [item["point"] for item in references.view["rows"].values()
+                          if path == item["point"] or path.startswith(item["point"].rstrip("/") + "/")]
+                if row["point"] not in points or len(points) != len(set(points)):
+                    raise CensusFailure("installation", "mount-stacked")
+                if any(reference(item["point"], path) for item in references.view["rows"].values()):
                     raise ValueError("installation-contains-mount")
+            finally:
+                os.close(fd)
+        finally:
+            os.close(proc_fd)
     if references is not None and object_identity(os.lstat(path)) in references.objects:
         raise ValueError("process-references")
     pending = [path]
@@ -561,23 +747,25 @@ def verify_installation_volume(path, device, references=None):
                     pending.append(entry.path)
 
 
-def descriptor_volume(fd):
+def descriptor_volume(fd, proc_fd=None, view=None):
     device = os.fstat(fd).st_dev
     if sys.platform != "linux":
         return (device, None)
-    with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as info:
-        for line in info:
-            if line.startswith("mnt_id:"):
-                return (device, int(line.split()[1]))
-    raise ValueError("installation-mount-identity-unavailable")
+    if proc_fd is None or view is None:
+        raise CensusFailure("installation", "mount-incomplete")
+    info = linux_fdinfo(linux_proc_read(proc_fd, f"self/fdinfo/{fd}", None,
+                                      "installation", view["mount"], 4096), "installation")
+    if "ino" in info and info["ino"] != os.fstat(fd).st_ino:
+        raise CensusFailure("installation", "mount-input")
+    return (device, info["mnt_id"])
 
 
-def remove_installation_directory(parent, name, identity, volume):
+def remove_installation_directory(parent, name, identity, volume, proc_fd=None, view=None):
     fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
         if not matches(os.fstat(fd), identity):
             raise ValueError("changed-directory")
-        if descriptor_volume(fd) != volume:
+        if descriptor_volume(fd, proc_fd, view) != volume:
             raise ValueError("installation-contains-mount")
         # Check the opened directory before visiting its children. A mount
         # made after the initial census must not hand us another tree.
@@ -586,7 +774,7 @@ def remove_installation_directory(parent, name, identity, volume):
                 if entry.is_dir(follow_symlinks=False):
                     value = entry.stat(follow_symlinks=False)
                     child = {key: getattr(value, "st_" + key) for key in ("dev", "ino", "uid", "mode")}
-                    remove_installation_directory(fd, entry.name, child, volume)
+                    remove_installation_directory(fd, entry.name, child, volume, proc_fd, view)
                 else:
                     os.unlink(entry.name, dir_fd=fd)
         if not matches(os.stat(name, dir_fd=parent, follow_symlinks=False), identity):
@@ -596,13 +784,19 @@ def remove_installation_directory(parent, name, identity, volume):
         os.close(fd)
 
 
-def remove_settled_installation(path, identity):
-    parent = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+def remove_settled_installation(path, identity, references):
+    proc_fd = linux_verification_proc(references.view) if sys.platform == "linux" else None
+    parent = None
     name = os.path.basename(path)
     try:
-        remove_installation_directory(parent, name, identity, descriptor_volume(parent))
+        parent = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        remove_installation_directory(parent, name, identity,
+                                      descriptor_volume(parent, proc_fd, references.view), proc_fd, references.view)
     finally:
-        os.close(parent)
+        if parent is not None:
+            os.close(parent)
+        if proc_fd is not None:
+            os.close(proc_fd)
 
 
 def retire(candidate, scan, now):
@@ -654,10 +848,10 @@ def retire(candidate, scan, now):
                 # installation. This mode never admits an unregistered orphan.
                 if value is None:
                     raise ValueError("missing-settled-installation")
-                if sys.platform == "linux" and not isinstance(references, LinuxReferences):
+                if not isinstance(references, FileReferences):
                     raise ValueError("process-census-unavailable")
                 verify_installation_volume(path, value.st_dev,
-                                           references if isinstance(references, LinuxReferences) else None)
+                                           references if isinstance(references, FileReferences) else None)
                 if not matches(physical(path), candidate["identity"]):
                     raise ValueError("changed-directory")
                 if candidate.get("checkOnly"):
@@ -687,12 +881,15 @@ def retire(candidate, scan, now):
                 raise ValueError("changed-directory")
             # rmtree unlinks child symlinks; it never traverses their targets.
             if candidate.get("settledInstallation"):
-                remove_settled_installation(path, candidate["identity"])
+                remove_settled_installation(path, candidate["identity"], references)
             else:
                 shutil.rmtree(path)
         return {"id": candidate["id"], "state": "retired"}
     except BlockingIOError:
         return {"id": candidate["id"], "state": "blocked", "reason": "lease-held"}
+    except CensusFailure as error:
+        return {"id": candidate["id"], "state": "blocked", "reason": "process-census-unavailable",
+                "census": {"phase": error.phase, "category": error.category}}
     except (OSError, ValueError) as error:
         reason = str(error) if isinstance(error, ValueError) else errno.errorcode.get(error.errno, "filesystem-error")
         return {"id": candidate["id"], "state": "blocked", "reason": reason}
@@ -720,7 +917,7 @@ def batch(request):
             results.append({"id": item["id"], "state": "blocked", "reason": "batch-budget"})
             continue
         result = retire(item, scan, time.time())
-        if item.get("settledInstallation") and result.get("reason") == "process-census-unavailable":
+        if item.get("settledInstallation") and result.get("reason") == "process-census-unavailable" and "census" not in result:
             result["census"] = failure or {"phase": "census", "category": "unavailable"}
         removed += result["state"] == "retired"
         results.append(result)
