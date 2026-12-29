@@ -211,6 +211,8 @@ function createWizardSessionPrompter(session: WizardSession): WizardPrompter {
   };
 }
 
+const DESKTOP_ANSWER_TIMEOUT_MS = 25 * 60_000;
+
 export class WizardSession {
   private readonly abortController = new AbortController();
   private readonly expiryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -648,9 +650,15 @@ export class WizardSession {
     };
     signal?.addEventListener("abort", abort, { once: true });
     this.pushStep(step);
+    const expiry =
+      this.desktopResult && clientCheckpoint
+        ? setTimeout(() => this.cancel(), DESKTOP_ANSWER_TIMEOUT_MS)
+        : undefined;
+    expiry?.unref?.();
     try {
       return await deferred.promise;
     } finally {
+      clearTimeout(expiry);
       signal?.removeEventListener("abort", abort);
     }
   }

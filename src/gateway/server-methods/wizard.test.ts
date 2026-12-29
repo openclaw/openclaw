@@ -451,6 +451,50 @@ it("releases a saved desktop grant for a different administrator to revoke", asy
     expect(result).toMatchObject({ done: true, desktopOutcome: "saved" });
     expect(await hasStoredComputerConsent(file)).toBe(true);
     expect(check).toHaveBeenCalledTimes(2);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const expire = async (action: "setup" | "test", value: string) => {
+        const { sessionId } = await start(action);
+        const session = getSession(context, sessionId);
+        const stepId = expectDefined(session.getCurrentStep(), "pending desktop choice").id;
+        await vi.advanceTimersByTimeAsync(25 * 60_000);
+        expect(session.getStatus()).toBe("cancelled");
+        await whenAdmittedWizardSessionSettled(session);
+        expectRpcError(
+          await sendAuthorizationRequest(
+            "wizard.next",
+            { sessionId, answer: { stepId, value } },
+            { context, client },
+          ),
+          { code: "INVALID_REQUEST", message: "wizard not running" },
+        );
+      };
+      await expire("test", "test");
+      expect(await hasStoredComputerConsent(file)).toBe(true);
+      const connection = new AbortController();
+      const peer = authorizationClient("peer", ["operator.admin"], {
+        connectionSignal: connection.signal,
+      });
+      const abandoned = await desktopRpc(context, peer, () => true).start("off");
+      const disconnected = getSession(context, abandoned.sessionId);
+      connection.abort();
+      await whenAdmittedWizardSessionSettled(disconnected);
+      expect(disconnected.signal.aborted).toBe(true);
+      expect(await hasStoredComputerConsent(file)).toBe(true);
+      const revoke = await other.start("off");
+      expect((await revoke.next("off")).step?.message).toContain("as Off");
+      await vi.advanceTimersByTimeAsync(25 * 60_000);
+      expect(await other.rpc("wizard.next", { sessionId: revoke.sessionId })).toMatchObject({
+        done: true,
+        status: "cancelled",
+        desktopOutcome: "off",
+      });
+      await expire("setup", "allow");
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(await hasStoredComputerConsent(file)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
