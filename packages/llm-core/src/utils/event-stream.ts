@@ -351,12 +351,13 @@ export function updateAssistantTextPrefix(
     for (let next: TextAppend | undefined = times.textAppends; next; next = next.previous) {
       originals.push(next);
     }
-    const arrivals = slices.map(({ owner }) => originals[originals.length - 1 - owner]);
+
     let live: TextAppend | undefined;
     let first: TextAppend | undefined;
     let foundLive = false;
-    for (const [i, { end }] of slices.entries()) {
-      const part = arrivals[i];
+    for (const [i, { end, owner }] of slices.entries()) {
+      const inputIndex = originals.length - 1 - owner;
+      const part = originals[inputIndex];
       const start = slices[i - 1]?.end ?? 0;
       if (!part || end <= start) {
         continue;
@@ -382,11 +383,11 @@ export function updateAssistantTextPrefix(
       if (unproven && typeof event.delta === "string") {
         proof = { text: event.delta, end: event.delta.length };
         if (part.replayGroup && projectPrefix && part.first < times.last) {
-          let last = i;
-          while (arrivals[last + 1]?.replayGroup === part.replayGroup) {
-            last++;
+          let last = inputIndex;
+          while (last > 0 && originals[last - 1]?.replayGroup === part.replayGroup) {
+            last--;
           }
-          const boundary = arrivals[last];
+          const boundary = originals[last];
           if (boundary && boundary !== part) {
             const prior = boundary.project?.();
             const group = projectPrefix(

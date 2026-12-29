@@ -53,6 +53,39 @@ function* replacementOffsets(text: string, from: string | RegExp): Generator<Reg
 
 type ProjectCopy = (start: number, end: number, output: number, literalLength?: number) => void;
 
+function projectLiteral(
+  text: string,
+  start: number,
+  end: number,
+  literal: string,
+  output: number,
+  project: ProjectCopy,
+  matchStart = start,
+) {
+  const width = literal.length;
+  const shared = Math.min(width, end - start);
+  let prefix = 0;
+  while (prefix < shared && text[start + prefix] === literal[prefix]) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (suffix < shared - prefix && text[end - suffix - 1] === literal[width - suffix - 1]) {
+    suffix++;
+  }
+  if (prefix) {
+    project(start, start + prefix, output);
+  }
+  if (prefix + suffix < width) {
+    const left = start + prefix;
+    const right = end - suffix;
+    const anchor = left === right && left > matchStart ? left - 1 : left;
+    project(anchor, right, output + prefix, width - prefix - suffix);
+  }
+  if (suffix) {
+    project(end - suffix, end, output + width - suffix);
+  }
+}
+
 function replacementWidth(
   spans: RegExpIndicesArray,
   prefixSpans: RegExpIndicesArray,
@@ -67,9 +100,25 @@ function replacementWidth(
   let retained = 0;
   let copied = 0;
   let unresolvedSubstitution = false;
+  let literalStart = start;
+  let pendingLiteral = "";
+  const projectThrough = (until: number) => {
+    if (projectCopy && pendingLiteral) {
+      projectLiteral(
+        text,
+        literalStart,
+        Math.max(literalStart, Math.min(end, until)),
+        pendingLiteral,
+        output + retained - pendingLiteral.length,
+        projectCopy,
+        start,
+      );
+      pendingLiteral = "";
+    }
+  };
   const appendLiteral = (literal: string) => {
-    if (literal.length) {
-      projectCopy?.(start, end, output + retained, literal.length);
+    if (projectCopy) {
+      pendingLiteral += literal;
     }
     if (copied === retained) {
       for (
@@ -132,7 +181,11 @@ function replacementWidth(
         return { retained, partial: true };
       }
       if (span[1] > span[0]) {
-        projectCopy?.(span[0], span[1], output + retained);
+        if (projectCopy) {
+          projectThrough(span[0]);
+          projectCopy(span[0], span[1], output + retained);
+          literalStart = Math.max(start, Math.min(end, span[1]));
+        }
         if (span[0] >= start && span[1] <= end) {
           if (retained === 0) {
             capture = span;
@@ -157,6 +210,7 @@ function replacementWidth(
     }
   }
   appendLiteral(to.slice(offset));
+  projectThrough(end);
 
   return {
     retained,
@@ -296,24 +350,7 @@ function projectSlices(
       : undefined;
     const width = replacement?.retained ?? to.length;
     if (!substitution && width) {
-      let prefix = 0;
-      const shared = Math.min(width, end - start);
-      while (prefix < shared && text[start + prefix] === to[prefix]) {
-        prefix++;
-      }
-      let suffix = 0;
-      while (suffix < shared - prefix && text[end - suffix - 1] === to[width - suffix - 1]) {
-        suffix++;
-      }
-      if (prefix) {
-        project(start, start + prefix, start + shift);
-      }
-      if (prefix + suffix < width) {
-        project(start + prefix, end - suffix, start + shift + prefix, width - prefix - suffix);
-      }
-      if (suffix) {
-        project(end - suffix, end, start + shift + width - suffix);
-      }
+      projectLiteral(text, start, end, to, start + shift, project);
     }
     shift += width - (end - start);
   }

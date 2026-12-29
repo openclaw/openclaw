@@ -5279,6 +5279,47 @@ it.each(
     [false, true].flatMap((held) =>
       [
         {
+          name: "extend matched head",
+          first: { from: "A", to: "A:" },
+          next: { from: "A", to: "" },
+          expected: ":B",
+          tail: false,
+        },
+        {
+          name: "extend captured head",
+          first: { from: /(A)/u, to: "$1:" },
+          next: { from: "A", to: "" },
+          expected: ":B",
+          tail: false,
+        },
+        {
+          name: "retain literal after capture",
+          head: "Hello ",
+          body: "world",
+          first: { from: /^(Hello) world$/iu, to: "$1 world" },
+          next: { from: "Hello ", to: "" },
+          expected: "world",
+          tail: true,
+        },
+        {
+          name: "retain literal before capture",
+          head: "Hello ",
+          body: "world",
+          first: { from: /^Hello (world)$/iu, to: "Hello $1" },
+          next: { from: "Hello ", to: "" },
+          expected: "world",
+          tail: true,
+        },
+        {
+          name: "retain literal between captures",
+          head: "Hello ",
+          body: "world!",
+          first: { from: /^(Hello) world(!)$/iu, to: "$1 world$2" },
+          next: { from: "Hello ", to: "" },
+          expected: "world!",
+          tail: true,
+        },
+        {
           name: "identity then select tail",
           first: { from: /ab/iu, to: "AB" },
           next: { from: /^A(B)/u, to: "$1" },
@@ -5306,7 +5347,9 @@ it.each(
           expected: "C",
           tail: true,
         },
-      ].map(({ name, first, next, expected, tail }) => ({
+      ].map(({ name, first, next, expected, tail, head = "A", body = "B" }) => ({
+        head,
+        body,
         name,
         first,
         next,
@@ -5319,7 +5362,7 @@ it.each(
   ),
 )(
   "projected literal slices: $name held=$held stacked=$stacked",
-  async ({ first, next, expected, tail, held, stacked }) => {
+  async ({ first, next, expected, tail, held, stacked, head, body }) => {
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     const source = createAssistantMessageEventStream();
@@ -5340,8 +5383,8 @@ it.each(
       },
     )(model, { messages: [] });
     for (const [ms, delta, buffered] of [
-      [20, "A", !held],
-      [40, "B", held],
+      [20, head, !held],
+      [40, body, held],
     ] as const) {
       clock.mockReturnValue(start + ms);
       source.push({
@@ -5353,7 +5396,7 @@ it.each(
     }
     clock.mockReturnValue(start + 100);
     const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: "AB" }];
+    message.content = [{ type: "text", text: head + body }];
     finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
     const seen = [];
     for await (const event of stream) {
@@ -5370,6 +5413,69 @@ it.each(
         ? { first: undefined, bound: at, generation: undefined }
         : { first: at, bound: undefined, generation: 100 - at },
     );
+  },
+);
+
+it.each([false, true].flatMap((lookahead) => [false, true].map((fresh) => ({ lookahead, fresh }))))(
+  "replay input boundary: lookahead=$lookahead needs fresh=$fresh",
+  async ({ lookahead, fresh }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const source = createAssistantMessageEventStream();
+    const queue = createAssistantMessageEventStream();
+    const model = makeCompletionsModel();
+    const from = lookahead
+      ? fresh
+        ? /^H(answer)(?=;!)/u
+        : /^H(answer)(?=;)/u
+      : fresh
+        ? /^H(answer);(?=!)/u
+        : /^H(answer);/u;
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnTextTransforms({ streamFn: () => queue, output: [{ from, to: "$1" }] }),
+      {
+        runId: "delimiter",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "delimiter",
+      },
+    )(model, { messages: [] });
+    for (const [ms, delta] of [
+      [20, "Hanswer"],
+      [40, ";"],
+    ] as const) {
+      clock.mockReturnValue(start + ms);
+      source.push({ type: "text_delta", contentIndex: 0, delta }, { trackTextAppends: true });
+    }
+    const chunk = await source[Symbol.asyncIterator]().next();
+    if (chunk.done || chunk.value.type !== "text_delta") {
+      throw new Error("missing replay");
+    }
+    const copy = { ...chunk.value };
+    copyAssistantEventTimes(chunk.value, copy, true);
+    queue.push(copy);
+    clock.mockReturnValue(start + 80);
+    queue.push({ type: "text_delta", contentIndex: 0, delta: "!" });
+    clock.mockReturnValue(start + 100);
+    const message = createAssistantOutput(model);
+    message.content = [{ type: "text", text: "Hanswer;!" }];
+    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
+    const seen = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        seen.push([event.delta, Boolean(event.buffered)]);
+      }
+    }
+    const expected = lookahead ? "answer;!" : "answer!";
+    expect(seen).toEqual([[expected, true]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+    expect(await exportedTiming()).toEqual({
+      first: undefined,
+      bound: fresh ? 80 : 40,
+      generation: undefined,
+    });
   },
 );
 
