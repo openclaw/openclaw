@@ -563,6 +563,12 @@ suite.define(() => {
       await pollText(userOversizedBubble.locator(".chat-text")).toContain(oversizedNotice);
       const userRequest = { match: { messageId: "oversized-user" } };
       await gateway.waitForRequest("chat.message.get", userRequest);
+      const userOversizedGroup = userOversizedBubble.locator(
+        "xpath=ancestor::*[contains(concat(' ', normalize-space(@class), ' '), ' chat-group ')]",
+      );
+      expect(
+        await userOversizedGroup.getByRole("button", { name: "Copy as markdown" }).count(),
+      ).toBe(0);
       const fullUserContent = `${"Pasted log line.\n".repeat(800)}USER_LOG_END`;
       await gateway.resolveDeferred(
         "chat.message.get",
