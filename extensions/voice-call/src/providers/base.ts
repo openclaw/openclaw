@@ -37,6 +37,9 @@ export interface VoiceCallProvider {
 
   isConversationStreamConnectEnabled?(): boolean;
 
+  /** The ring deadline actually sent to the carrier, after provider-specific resolution. */
+  getResolvedRingTimeoutMs?(): number;
+
   verifyWebhook(ctx: WebhookContext): WebhookVerificationResult;
 
   parseWebhookEvent(ctx: WebhookContext, options?: WebhookParseOptions): ProviderWebhookParseResult;

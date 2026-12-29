@@ -369,6 +369,85 @@ it("keeps the last restorable snapshot when capacity refusals fill a separate st
   await expect(events.count()).resolves.toBe(1_000);
 });
 
+it("restores refusal replay keys and lists refusals without consuming live snapshots", async () => {
+  const active = await saveCall("live-call", { state: "ringing" });
+  const refusal = makeCall({
+    callId: "capacity-refusal",
+    providerCallId: "capacity-refusal",
+    direction: "inbound",
+    state: "hangup-bot",
+    endedAt: Date.now(),
+    endReason: "hangup-bot",
+    processedEventIds: ["verified:req:capacity-refusal"],
+    metadata: { rejectionReason: "max-concurrent-calls" },
+  });
+  await persistInboundRefusal(storePath, refusal);
+  await closeStore();
+  installStateRuntime();
+
+  const restored = await restore(storePath);
+  expect([...restored.activeCalls.values()]).toEqual([active]);
+  expect(restored.processedEventIds.has("verified:req:capacity-refusal")).toBe(true);
+  expect(await history(storePath)).toEqual([active, refusal]);
+  expect(await history(storePath, 1)).toEqual([refusal]);
+});
+
+it("reopens and updates a call record written by the V1 keyed stores", async () => {
+  const original = makeCall({
+    callId: "v1-active-call",
+    providerCallId: "v1-provider-call",
+    state: "ringing",
+    processedEventIds: ["verified:req:v1-call"],
+  });
+  const bytes = Buffer.from(JSON.stringify(original));
+  const eventKey = "event:legacy:000000:v1-call";
+  await openStore<{ index: number; dataBase64: string }>(CHUNKS, CHUNK_LIMIT).register(
+    `${eventKey}:chunk:0000`,
+    { index: 0, dataBase64: bytes.toString("base64") },
+  );
+  await openStore<{ chunkCount: number; byteLength: number }>(EVENTS, 1_100).register(eventKey, {
+    chunkCount: 1,
+    byteLength: bytes.length,
+  });
+
+  await closeStore();
+  installStateRuntime();
+  const reopened = await restore(storePath);
+  expect(reopened.activeCalls.get(original.callId)).toEqual(original);
+  expect(reopened.processedEventIds.has("verified:req:v1-call")).toBe(true);
+  expect(await findCallByProviderCallId(storePath, original.providerCallId!)).toEqual(original);
+
+  const updated = { ...original, state: "answered" as const };
+  await persistCallRecord(storePath, updated);
+  await closeStore();
+  installStateRuntime();
+  expect((await restore(storePath)).activeCalls.get(original.callId)).toEqual(updated);
+  expect(await findCallByProviderCallId(storePath, original.providerCallId!)).toEqual(updated);
+});
+
+it("interleaves refusal history with later call snapshots", async () => {
+  const before = await saveCall("before-refusal");
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 5);
+  });
+  const refusal = makeCall({
+    callId: "interleaved-refusal",
+    providerCallId: "interleaved-refusal",
+    direction: "inbound",
+    state: "hangup-bot",
+    endedAt: Date.now(),
+    endReason: "hangup-bot",
+    metadata: { rejectionReason: "inbound-policy" },
+  });
+  await persistInboundRefusal(storePath, refusal);
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 5);
+  });
+  const after = await saveCall("after-refusal");
+  expect(await history(storePath)).toEqual([before, refusal, after]);
+  expect(await history(storePath, 1)).toEqual([after]);
+});
+
 it("prunes old snapshot chunks while retaining later in-process call updates", async () => {
   const env = { OPENCLAW_STATE_DIR: storePath };
   const seeded = makeCall({ callId: "call-seeded" });

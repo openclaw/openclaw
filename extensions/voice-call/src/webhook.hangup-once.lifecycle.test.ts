@@ -184,6 +184,7 @@ async function rawCallRows(storePath: string) {
 describe("Mock webhook caller facts over HTTP and SQLite", () => {
   it("restores all four admitted event types before any synthetic finalization", async () => {
     const storePath = createTestStorePath();
+    const config = createConfig({ provider: "mock", inboundPolicy: "open", maxConcurrentCalls: 4 });
     const retained: CallRecord[] = [];
     await withWebhook(
       async ({ manager, send }) => {
@@ -226,7 +227,7 @@ describe("Mock webhook caller facts over HTTP and SQLite", () => {
           expect(manager.getActiveCalls()).toHaveLength(retained.length);
         }
       },
-      { storePath, preserveActive: true },
+      { storePath, config, preserveActive: true },
     );
 
     await closeOpenClawStateDatabaseByPathAsync(path.join(storePath, "state", "openclaw.sqlite"));
@@ -252,7 +253,7 @@ describe("Mock webhook caller facts over HTTP and SQLite", () => {
         }
         expect(manager.getActiveCalls()).toEqual([]);
       },
-      { storePath },
+      { storePath, config },
     );
   });
 
@@ -497,8 +498,42 @@ describe("Voice-call webhook lifecycle", () => {
           }
           expect(provider.hangupCalls).toEqual(expected);
           expect(manager.getCallByProviderCallId(rejected.providerCallId)).toBeUndefined();
+          const history = await manager.getCallHistory();
+          expect(history).toHaveLength(1);
+          expect(history[0]).toMatchObject({
+            callId: rejected.callId,
+            providerCallId: rejected.providerCallId,
+            processedEventIds: ["verified:req:reject-once"],
+            metadata: { rejectionReason: "inbound-policy" },
+          });
         },
         { provider, config: createConfig(), storePath },
+      );
+    }
+  });
+
+  it("restores exact capacity-refusal disposition across signed HTTP retries", async () => {
+    const storePath = createTestStorePath();
+    const config = createConfig({ inboundPolicy: "open", maxConcurrentCalls: 0 });
+    for (const [provider, expectedHangups] of [
+      [new RejectInboundReplayProvider("plivo"), 1],
+      [new RejectInboundReplayProvider("plivo"), 0],
+    ] as const) {
+      await withWebhook(
+        async ({ manager, url }) => {
+          expect((await postWebhookForm(url, "CallSid=CA123&From=%2B15552222222")).status).toBe(
+            200,
+          );
+          expect(provider.hangupCalls).toHaveLength(expectedHangups);
+          expect(await manager.getCallHistory()).toMatchObject([
+            {
+              callId: "provider-inbound-1",
+              processedEventIds: ["verified:req:reject-once"],
+              metadata: { rejectionReason: "max-concurrent-calls" },
+            },
+          ]);
+        },
+        { provider, config, storePath },
       );
     }
   });

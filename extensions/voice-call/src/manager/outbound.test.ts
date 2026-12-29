@@ -79,7 +79,11 @@ function connected<P extends object>(
   };
 }
 
-function dial<T extends object>(config: T, name = "twilio", providerCallId = "provider-1") {
+function dial<T extends object>(
+  config: T & { ringTimeoutMs?: number },
+  name = "twilio",
+  providerCallId = "provider-1",
+) {
   const initiateProviderCall = vi.fn(async (_input: InitiateCallInput) => ({ providerCallId }));
   const ctx = {
     ...createContext(),
@@ -96,6 +100,9 @@ function dial<T extends object>(config: T, name = "twilio", providerCallId = "pr
       initiateCall: initiateProviderCall,
       ...(name === "telnyx"
         ? {
+            getResolvedRingTimeoutMs: () =>
+              Math.max(5, Math.min(Math.floor((config.ringTimeoutMs ?? 30_000) / 1_000), 600)) *
+              1_000,
             isDefinitiveCallPlacementFailure: (error: unknown) =>
               error instanceof ProviderHttpError && error.status >= 400 && error.status < 500,
           }
@@ -643,6 +650,31 @@ it("uses the carrier-capped ring deadline for Telnyx recovery and stream credent
   expect(streamSessionIssuer).toHaveBeenCalledWith(expect.objectContaining({ ttlMs: 640_000 }));
   expect(timers.startMaxDurationTimer).toHaveBeenCalledWith(
     expect.objectContaining({ callId: result.callId, timeoutMs: 605_000 }),
+  );
+});
+
+it("uses the provider-resolved Telnyx deadline for recovery and stream expiry", async () => {
+  const { ctx, initiateProviderCall } = dial(
+    { realtime: { enabled: true }, ringTimeoutMs: 900_000 },
+    "telnyx",
+  );
+  const streamSessionIssuer = vi.fn(() => ({
+    token: "resolved-timeout-token",
+    streamUrl: "wss://example.test/voice/stream/realtime/resolved-timeout-token",
+  }));
+  initiateProviderCall.mockRejectedValueOnce(new ProviderHttpError(504, "timeout"));
+  const result = await initiateCall(
+    {
+      ...ctx,
+      provider: { ...ctx.provider, getResolvedRingTimeoutMs: () => 12_000 },
+      streamSessionIssuer,
+    } as never,
+    "+14155550123",
+  );
+  expect(result.success).toBe(false);
+  expect(streamSessionIssuer).toHaveBeenCalledWith(expect.objectContaining({ ttlMs: 52_000 }));
+  expect(timers.startMaxDurationTimer).toHaveBeenCalledWith(
+    expect.objectContaining({ callId: result.callId, timeoutMs: 17_000 }),
   );
 });
 

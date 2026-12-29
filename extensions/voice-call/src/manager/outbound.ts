@@ -81,9 +81,7 @@ const PLACEMENT_RECOVERY_GRACE_MS = 5_000;
 const STREAM_RECOVERY_TTL_MARGIN_MS = 5_000;
 
 function effectiveRingTimeoutMs(ctx: CallManagerContext): number {
-  return ctx.provider?.name === "telnyx"
-    ? Math.max(5, Math.min(Math.floor(ctx.config.ringTimeoutMs / 1_000), 600)) * 1_000
-    : ctx.config.ringTimeoutMs;
+  return ctx.provider?.getResolvedRingTimeoutMs?.() ?? ctx.config.ringTimeoutMs;
 }
 
 function armPlacementRecoveryExpiry(ctx: CallManagerContext, callRecord: CallRecord): void {

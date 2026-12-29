@@ -27,7 +27,12 @@ import {
 } from "./events.test-support.js";
 import { speakInitialMessage } from "./outbound.js";
 import { MAX_CALL_REPLAY_KEYS } from "./replay-keys.js";
-import { findCallInStore, persistCallRecord } from "./store.js";
+import {
+  findCallInStore,
+  loadActiveCallsFromStore,
+  persistCallRecord,
+  persistInboundRefusal,
+} from "./store.js";
 import * as callStore from "./store.js";
 import { waitForFinalTranscript } from "./timers.js";
 
@@ -949,6 +954,37 @@ describe("processEvent (functional inbound calls)", () => {
     ).toEqual({ kind: "processed" });
     expect(ctx.activeCalls.size).toBe(1);
     expect(hangup).not.toHaveBeenCalled();
+  });
+
+  it("rechecks a restored policy refusal for the exact replay key after policy changes", async () => {
+    const ctx = createContext({
+      config: inboundConfig({ inboundPolicy: "open", maxConcurrentCalls: 1 }),
+      provider: createProvider(),
+    });
+    await persistInboundRefusal(
+      ctx.storePath,
+      createCall({
+        callId: "restored-policy-provider",
+        providerCallId: "restored-policy-provider",
+        direction: "inbound",
+        state: "hangup-bot",
+        from: "+15554444444",
+        endedAt: Date.now(),
+        endReason: "hangup-bot",
+        processedEventIds: ["evt-policy-exact-retry"],
+        metadata: { rejectionReason: "inbound-policy" },
+      }),
+      ctx.stateRuntime,
+    );
+    ctx.processedEventIds = (
+      await loadActiveCallsFromStore(ctx.storePath, ctx.stateRuntime)
+    ).processedEventIds;
+
+    expect(ctx.processedEventIds.has("evt-policy-exact-retry")).toBe(true);
+    expect(
+      await processEvent(ctx, inboundEvent("evt-policy-exact-retry", "restored-policy-provider")),
+    ).toEqual({ kind: "processed" });
+    expect(ctx.activeCalls.size).toBe(1);
   });
 
   it("still admits a configured callback when an older policy refusal exists for the call", async () => {

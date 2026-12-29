@@ -50,7 +50,6 @@ export async function guardedJsonApiRequest<T = unknown>(params: {
         const text = redactSensitiveText(prefix.text, { mode: "tools" });
         errorText = prefix.truncated ? `${text.trimEnd()}... [truncated]` : text;
       } catch {
-        // Preserve the authoritative HTTP status if its diagnostic body fails to read.
         errorText = "(response body unavailable)";
       }
       throw params.createError
@@ -70,7 +69,6 @@ export async function guardedJsonApiRequest<T = unknown>(params: {
     }
     try {
       const text = new TextDecoder("utf-8", { fatal: true }).decode(body);
-      // SAFETY: Each carrier caller supplies the response type for its provider's JSON endpoint.
       return JSON.parse(text) as T;
     } catch (cause) {
       throw new Error(

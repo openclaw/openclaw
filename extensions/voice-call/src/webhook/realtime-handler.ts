@@ -119,7 +119,10 @@ type StreamSessionRequest = {
   ttlMs?: number;
 };
 
-type PendingStreamToken = StreamSessionRequest & { expiry: number };
+type PendingStreamToken = StreamSessionRequest & {
+  expiry: number;
+  timer: ReturnType<typeof setTimeout>;
+};
 
 export type StreamSession = {
   token: string;
@@ -523,7 +526,7 @@ export class RealtimeCallHandler {
     }
 
     this.closing = true;
-    this.pendingStreamTokens.clear();
+    this.clearPendingStreamTokens();
     const sockets = [...this.activeSockets];
     this.closePromise = Promise.allSettled([
       shutdownBarrier,
@@ -543,7 +546,7 @@ export class RealtimeCallHandler {
       .then(async (results) => {
         results.push(...(await Promise.allSettled(this.admissions)));
         results.push(...(await Promise.allSettled(this.terminationAttempts)));
-        this.pendingStreamTokens.clear();
+        this.clearPendingStreamTokens();
         const failure = results.find((result) => result.status === "rejected");
         if (failure?.status === "rejected") {
           throw failure.reason;
@@ -612,6 +615,21 @@ export class RealtimeCallHandler {
     return this.getCallConcurrencyBudget() * 2 + REALTIME_CAPACITY_HEADROOM;
   }
 
+  private retireStreamToken(token: string): PendingStreamToken | undefined {
+    const entry = this.pendingStreamTokens.get(token);
+    if (entry) {
+      this.pendingStreamTokens.delete(token);
+      clearTimeout(entry.timer);
+    }
+    return entry;
+  }
+
+  private clearPendingStreamTokens(): void {
+    for (const token of this.pendingStreamTokens.keys()) {
+      this.retireStreamToken(token);
+    }
+  }
+
   private hasUsableInboundStream(callId: string): boolean {
     if ((this.activeInboundSocketsByCallId.get(callId) ?? 0) > 0) {
       return true;
@@ -655,10 +673,9 @@ export class RealtimeCallHandler {
     const expiry = resolveExpiresAtMsFromDurationMs(ttlMs, { nowMs: now });
     const host = hostOverride ?? this.publicOrigin ?? DEFAULT_HOST;
     if (expiry !== undefined) {
-      this.pendingStreamTokens.set(token, { expiry, ...request });
       const streamPathPattern = this.getStreamPathPattern();
-      setTimeout(() => {
-        if (!this.pendingStreamTokens.delete(token)) {
+      const timer = setTimeout(() => {
+        if (!this.retireStreamToken(token)) {
           return;
         }
         if (request.direction === "inbound") {
@@ -676,18 +693,19 @@ export class RealtimeCallHandler {
         console.warn(
           `[voice-call] Realtime stream WebSocket never connected within ${ttlMs / 1000}s${call}${participants} — the provider could not reach wss://${host}${streamPathPattern}/<token>. Verify the stream path is exposed (tailscale serve/funnel --set-path).`,
         );
-      }, ttlMs).unref();
+      }, ttlMs);
+      timer.unref();
+      this.pendingStreamTokens.set(token, { expiry, timer, ...request });
     }
     const streamUrl = `wss://${host}${this.getStreamPathPattern()}/${token}`;
     return { token, streamUrl };
   }
 
   releaseStreamSession(token: string): void {
-    const entry = this.pendingStreamTokens.get(token);
+    const entry = this.retireStreamToken(token);
     if (!entry) {
       return;
     }
-    this.pendingStreamTokens.delete(token);
     if (entry.direction === "inbound") {
       this.releaseInboundAdmissionIfUnstreamed(entry.callId);
     }
@@ -698,7 +716,7 @@ export class RealtimeCallHandler {
       if (entry.callId !== callId && (!providerCallId || entry.callId !== providerCallId)) {
         continue;
       }
-      this.pendingStreamTokens.delete(token);
+      this.retireStreamToken(token);
       if (entry.direction === "inbound") {
         this.releaseInboundAdmissionIfUnstreamed(entry.callId);
       }
@@ -715,46 +733,43 @@ export class RealtimeCallHandler {
     });
   }
 
-  private consumeStreamToken(token: string): StreamSessionRequest | null {
-    const entry = this.pendingStreamTokens.get(token);
+  private consumeStreamToken(token: string): PendingStreamToken | null {
+    const entry = this.retireStreamToken(token);
     if (!entry) {
       return null;
     }
-    this.pendingStreamTokens.delete(token);
     if (!isFutureDateTimestampMs(entry.expiry)) {
       if (entry.direction === "inbound") {
         this.releaseInboundAdmissionIfUnstreamed(entry.callId);
       }
       return null;
     }
-    const { expiry: _expiry, ...request } = entry;
-    return request;
+    return entry;
   }
 
-  private peekStreamToken(token: string): StreamSessionRequest | null {
+  private peekStreamToken(token: string): PendingStreamToken | null {
     const entry = this.pendingStreamTokens.get(token);
     if (!entry) {
       return null;
     }
     if (!isFutureDateTimestampMs(entry.expiry)) {
-      this.pendingStreamTokens.delete(token);
+      this.retireStreamToken(token);
       if (entry.direction === "inbound") {
         this.releaseInboundAdmissionIfUnstreamed(entry.callId);
       }
       return null;
     }
-    const { expiry: _expiry, ...request } = entry;
-    return request;
+    return entry;
   }
 
   private async handleCall(
     streamSid: string,
     callSid: string,
     ws: WebSocket,
-    callerMeta: StreamSessionRequest,
+    callerMeta: PendingStreamToken,
     adapter: StreamFrameAdapter,
   ): Promise<RealtimeTelephonyBinding | null> {
-    const preparedCall = await this.prepareCallInManager(callSid, callerMeta);
+    const preparedCall = await this.prepareCallInManager(callSid, callerMeta, ws);
     if (!preparedCall) {
       ws.close(1008, "Caller rejected by policy");
       return null;
@@ -1672,7 +1687,11 @@ export class RealtimeCallHandler {
     }
   }
 
-  private async prepareCallInManager(callSid: string, callerMeta: StreamSessionRequest) {
+  private async prepareCallInManager(
+    callSid: string,
+    callerMeta: PendingStreamToken,
+    ws: WebSocket,
+  ) {
     const timestamp = Date.now();
     const baseFields = {
       providerCallId: callSid,
@@ -1684,7 +1703,26 @@ export class RealtimeCallHandler {
 
     let callRecord: CallRecord | undefined;
     if (callerMeta.providerName === "telnyx") {
-      const call = await this.manager.getCallForStream(callerMeta.callId);
+      // A placement can time out after carrier acceptance. Keep this socket paused
+      // until the manager binds the carrier ID; never infer it from a media frame.
+      let call = await this.manager.getCallForStream(callerMeta.callId);
+      if (callerMeta.direction === "outbound") {
+        while (call && !call.providerCallId) {
+          const remaining = callerMeta.expiry - Date.now();
+          if (remaining <= 0 || this.closing || ws.readyState !== WebSocket.OPEN) {
+            return null;
+          }
+          await sleep(Math.min(100, remaining));
+          call = await this.manager.getCallForStream(callerMeta.callId);
+        }
+        if (
+          !isFutureDateTimestampMs(callerMeta.expiry) ||
+          this.closing ||
+          ws.readyState !== WebSocket.OPEN
+        ) {
+          return null;
+        }
+      }
       callRecord = call?.providerCallId === callSid ? call : undefined;
     } else {
       await this.manager.processEvent({

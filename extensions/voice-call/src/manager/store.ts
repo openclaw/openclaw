@@ -83,7 +83,6 @@ function openInboundRefusals(
   });
 }
 
-// Terminal inbound refusals must not prune the bounded history used to restore live calls.
 export async function persistInboundRefusal(
   storePath: string,
   call: CallRecord,
@@ -275,7 +274,9 @@ function readCallRecordEvent(
   }
 }
 
-async function readCallRecordEvents(stores: CallRecordStateStores): Promise<CallRecord[]> {
+async function readCallRecordEventsWithOrder(
+  stores: CallRecordStateStores,
+): Promise<{ call: CallRecord; sortAt: number }[]> {
   const entries = (await stores.events.entries()).toSorted(
     (a, b) => a.createdAt - b.createdAt || a.key.localeCompare(b.key),
   );
@@ -318,9 +319,14 @@ async function readCallRecordEvents(stores: CallRecordStateStores): Promise<Call
   return sqliteCalls
     .toSorted((a, b) => compareCallRecordOrder(a.entry, b.entry))
     .map(({ call, entry }) => {
-      lastCallRecordPersistedAt = Math.max(lastCallRecordPersistedAt, callRecordPersistedAt(entry));
-      return call;
+      const persistedAt = callRecordPersistedAt(entry);
+      lastCallRecordPersistedAt = Math.max(lastCallRecordPersistedAt, persistedAt);
+      return { call, sortAt: persistedAt };
     });
+}
+
+async function readCallRecordEvents(stores: CallRecordStateStores): Promise<CallRecord[]> {
+  return (await readCallRecordEventsWithOrder(stores)).map(({ call }) => call);
 }
 
 export async function persistCallRecord(
@@ -393,6 +399,21 @@ export async function loadActiveCallsFromStore(
     activeCalls.set(callId, call);
   }
 
+  try {
+    for (const entry of await openInboundRefusals(storePath, stateRuntime).entries()) {
+      const parsed = CallRecordSchema.safeParse(entry.value);
+      if (!parsed.success) {
+        continue;
+      }
+      trimCallReplayKeys(parsed.data.processedEventIds);
+      for (const eventId of parsed.data.processedEventIds) {
+        rememberManagerReplayKey(processedEventIds, eventId);
+      }
+    }
+  } catch (err) {
+    console.error("[voice-call] Failed to read SQLite inbound refusals:", err);
+  }
+
   return { activeCalls, interruptedDeliveries, processedEventIds };
 }
 
@@ -434,12 +455,22 @@ export async function getCallHistoryFromStore(
     return [];
   }
   const stores = tryCreateCallRecordStateStores(storePath, stateRuntime);
-  if (stores) {
-    try {
-      return (await readCallRecordEvents(stores)).slice(-limit);
-    } catch (err) {
-      console.error("[voice-call] Failed to read SQLite call history:", err);
-    }
+  try {
+    const snapshots = stores ? await readCallRecordEventsWithOrder(stores) : [];
+    const refusals = await openInboundRefusals(storePath, stateRuntime).entries();
+    const snapshotCallIds = new Set(snapshots.map(({ call }) => call.callId));
+    const visibleRefusals = refusals.flatMap((entry) => {
+      const parsed = CallRecordSchema.safeParse(entry.value);
+      return parsed.success && !snapshotCallIds.has(parsed.data.callId)
+        ? [{ call: parsed.data, sortAt: entry.createdAt }]
+        : [];
+    });
+    return [...snapshots, ...visibleRefusals]
+      .toSorted((a, b) => a.sortAt - b.sortAt)
+      .slice(-limit)
+      .map(({ call }) => call);
+  } catch (err) {
+    console.error("[voice-call] Failed to read SQLite call history:", err);
+    return [];
   }
-  return [];
 }

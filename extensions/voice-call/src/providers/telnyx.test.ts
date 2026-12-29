@@ -234,6 +234,13 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
     expect(String(error)).toContain("malformed JSON response");
   });
 
+  it("exposes the same resolved ring deadline sent to Telnyx", () => {
+    expect(new TelnyxProvider(PROVIDER_CONFIG).getResolvedRingTimeoutMs()).toBe(30_000);
+    expect(
+      new TelnyxProvider(PROVIDER_CONFIG, { ringTimeoutSec: 12 }).getResolvedRingTimeoutMs(),
+    ).toBe(12_000);
+  });
+
   it("classifies only provider 4xx responses as definitive placement failures", () => {
     const provider = new TelnyxProvider(PROVIDER_CONFIG);
     expect(provider.isDefinitiveCallPlacementFailure(new ProviderHttpError(422, "rejected"))).toBe(

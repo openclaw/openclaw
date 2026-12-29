@@ -305,8 +305,18 @@ async function processEventInQueue(
       ) {
         return ignoredInboundEvent(ctx, pid, retained);
       }
+      if (
+        retained?.metadata?.rejectionReason !== "inbound-policy" ||
+        resolveRetainedInboundRefusal(ctx.config, retained, {
+          from: event.from,
+          isCallback: (await findRecentOutboundCallback(ctx, event.from)) !== undefined,
+        }) !== undefined
+      ) {
+        return { kind: "ignored" };
+      }
+    } else {
+      return { kind: "ignored" };
     }
-    return { kind: "ignored" };
   }
 
   let call = findCall({
@@ -425,7 +435,11 @@ async function processEventInQueue(
           record.processedEventIds = processedEventIds;
           record.metadata = { ...record.metadata, rejectionReason };
         }
-        await persistInboundRefusal(ctx.storePath, record, ctx.stateRuntime);
+        if (rejectionReason === "max-concurrent-calls") {
+          await persistInboundRefusal(ctx.storePath, record, ctx.stateRuntime);
+        } else {
+          await persistCallRecord(ctx.storePath, record, ctx.stateRuntime);
+        }
       } catch (error) {
         ctx.rejectedProviderCallIds.delete(pid);
         settlement.reject(error);

@@ -603,6 +603,51 @@ describe("RealtimeCallHandler path routing", () => {
     }
   });
 
+  it("retires expiry timers when stream credentials are released or consumed", () => {
+    vi.useFakeTimers();
+    try {
+      const { handler } = makeCallHarness(
+        {},
+        { deps: { manager: { getMaxConcurrentCalls: () => 1 } } },
+      );
+      const baseline = vi.getTimerCount();
+      const first = handler.issueStreamSession({
+        providerName: "telnyx",
+        callId: "call-timer-release",
+        direction: "outbound",
+        ttlMs: 640_000,
+      });
+      expect(vi.getTimerCount()).toBe(baseline + 1);
+      handler.releaseStreamSession(first.token);
+      expect(vi.getTimerCount()).toBe(baseline);
+
+      handler.issueStreamSession({
+        providerName: "telnyx",
+        callId: "call-timer-finalize",
+        direction: "outbound",
+        ttlMs: 640_000,
+      });
+      expect(vi.getTimerCount()).toBe(baseline + 1);
+      handler.releaseStreamSessionsForCall("call-timer-finalize");
+      expect(vi.getTimerCount()).toBe(baseline);
+
+      const third = handler.issueStreamSession({
+        providerName: "telnyx",
+        callId: "call-timer-consume",
+        direction: "outbound",
+        ttlMs: 640_000,
+      });
+      expect(vi.getTimerCount()).toBe(baseline + 1);
+      const consume = handler as unknown as {
+        consumeStreamToken: (token: string) => unknown;
+      };
+      expect(consume.consumeStreamToken(third.token)).not.toBeNull();
+      expect(vi.getTimerCount()).toBe(baseline);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("releases an unused outbound stream credential and restores pending capacity", () => {
     const { handler } = makeCallHarness(
       {},
@@ -842,6 +887,57 @@ describe("RealtimeCallHandler path routing", () => {
       to: "+15550009999",
     });
   });
+
+  it.each(["media-first", "already-bound", "mismatch", "ended", "expiry"] as const)(
+    "uses one outbound Telnyx socket and only bridges a matching manager binding: %s",
+    async (order) => {
+      const call = makeCallRecord("v3:carrier", {
+        provider: "telnyx",
+        direction: "outbound",
+        state: "answered",
+      });
+      let current: CallRecord | undefined =
+        order === "already-bound" ? call : { ...call, providerCallId: undefined };
+      const getCallForStream = vi.fn(async () => current);
+      const { handler, createBridge } = makeCallHarness(
+        {},
+        { call, deps: { manager: { getCallForStream } } },
+      );
+      handler.setPublicUrl("https://public.example/voice/webhook");
+      const session = handler.issueStreamSession({
+        providerName: "telnyx",
+        callId: call.callId,
+        direction: "outbound",
+        ttlMs: order === "expiry" ? 500 : 5000,
+      });
+      const server = await startStreamSessionServer(handler, session.streamUrl);
+      const ws = await connectWs(server.url);
+      ws.send(
+        JSON.stringify({
+          event: "start",
+          stream_id: "stream-1",
+          start: { call_control_id: "v3:carrier" },
+        }),
+      );
+      await waitFor(() => expect(getCallForStream).toHaveBeenCalled());
+      if (order !== "already-bound") {
+        expect(createBridge).not.toHaveBeenCalled();
+      }
+      if (order === "media-first" || order === "already-bound") {
+        current = call;
+        await waitFor(() => expect(createBridge).toHaveBeenCalledTimes(1));
+        return;
+      }
+      const closed = waitForClose(ws);
+      if (order === "mismatch") {
+        current = { ...call, providerCallId: "v3:other" };
+      } else if (order === "ended") {
+        current = undefined;
+      }
+      expect((await closed).code).toBe(1008);
+      expect(createBridge).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([true, false])(
     "admits Telnyx stream only when its call matches the token: %s",

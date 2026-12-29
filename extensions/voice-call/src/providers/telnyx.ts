@@ -219,6 +219,10 @@ export class TelnyxProvider implements VoiceCallProvider {
     return "completed";
   }
 
+  getResolvedRingTimeoutMs(): number {
+    return (this.options.ringTimeoutSec ?? 30) * 1_000;
+  }
+
   async initiateCall(input: InitiateCallInput): Promise<InitiateCallResult> {
     const body: Record<string, unknown> = {
       connection_id: this.connectionId,
