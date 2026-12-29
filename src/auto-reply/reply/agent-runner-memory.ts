@@ -146,8 +146,9 @@ export async function runMemoryFlushIfNeeded(
   }
   if (
     !entry ||
-    params.attemptedCycles?.has(compactionCount) ||
-    (!unavailable && entry.memoryFlush?.compactionCount === compactionCount)
+    (!unavailable &&
+      (params.attemptedCycles?.has(compactionCount) ||
+        entry.memoryFlush?.compactionCount === compactionCount))
   ) {
     assertMemoryFlushCurrent();
     return { sessionEntry: entry, outcome: "skipped" };

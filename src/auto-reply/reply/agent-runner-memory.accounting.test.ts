@@ -37,7 +37,13 @@ beforeEach(() => {
 });
 afterEach(() => clearMemoryPluginState());
 
-function runAccounting(alreadyFlushed: boolean, recoveryContextTokenBudget?: number) {
+function runAccounting(
+  alreadyFlushed: boolean,
+  checkpoint?: Pick<
+    Parameters<typeof runMemoryFlushIfNeeded>[0],
+    "attemptedCycles" | "beforeFlush" | "recoveryContextTokenBudget"
+  >,
+) {
   const followupRun = createTestFollowupRun();
   const params = {
     followupRun,
@@ -61,7 +67,7 @@ function runAccounting(alreadyFlushed: boolean, recoveryContextTokenBudget?: num
     ...params,
     cfg: withTestModelContextTokens({ ...params, contextTokens: 100000 }),
     resolvedVerboseLevel: "off",
-    recoveryContextTokenBudget,
+    ...checkpoint,
   });
 }
 
@@ -82,6 +88,11 @@ it("does not take a failed history read for an already saved cycle", async () =>
     .mockReset()
     .mockRejectedValueOnce(new Error("accounting worker unavailable"))
     .mockResolvedValue({});
-  await runAccounting(true, 8_192);
-  expect(runEntry).toHaveBeenCalledOnce();
+  const beforeFlush = vi.fn(async () => {});
+  await runAccounting(true, {
+    attemptedCycles: new Set([0]),
+    beforeFlush,
+    recoveryContextTokenBudget: 8_192,
+  });
+  expect(beforeFlush).toHaveBeenCalledOnce();
 });
