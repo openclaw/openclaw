@@ -325,7 +325,7 @@ it("falls back to the configured local log on scope-upgrade errors", async () =>
   expect(stderr).toContain("Local Gateway RPC unavailable");
 });
 
-it("reads local logs and warns when broken config prevents Gateway target resolution", async () => {
+it("only falls back to local logs with broken config when --url is omitted", async () => {
   readGatewayDispatchConfig.mockImplementationOnce(() => {
     throw new SyntaxError("Invalid JSON5");
   });
@@ -336,6 +336,11 @@ it("reads local logs and warns when broken config prevents Gateway target resolu
     return { url: "ws://127.0.0.1:18789", urlSource: "local loopback", message: "" };
   });
   readConfiguredLogTail.mockResolvedValueOnce(logPage(["Gateway startup failed"], 5));
+  for (const url of ["", "   "]) {
+    await expect(run(["--url", url, "--json"])).rejects.toThrow("--url must not be blank");
+  }
+  expect(readGatewayDispatchConfig).not.toHaveBeenCalled();
+  expect(readConfiguredLogTail).not.toHaveBeenCalled();
   const { stdout, stderr } = await run(["--json"]);
   expect(stdout).toContain("Gateway startup failed");
   expectText(stderr, ["Configuration could not be read", "openclaw doctor --fix"]);

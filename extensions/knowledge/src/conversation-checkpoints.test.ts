@@ -138,6 +138,26 @@ it("uses a verified observation only for its own window and marker, regardless o
   }
 });
 
+it("preserves upstream truncation metadata through a verified split refresh", () => {
+  const ordinary = [key, iso, through + 20, original, "truncated=2"].join("\t");
+  const duplicate = [key, iso, through + 20, original].join("\t");
+  const pages = new Map([
+    [1, note(1, duplicate + "\n")],
+    [2, note(2, ordinary + "\n")],
+  ]);
+  const saved = conversationCheckpoints(pages, receipts)(key);
+  expect(saved.cursor?.truncatedCount).toBe(2);
+  const updated = saved.write(through, through + 5, original, verified, 2);
+  expect(updated.body.trimEnd().split("\t").slice(4)).toEqual(["truncated=2", verified]);
+  pages.set(2, note(2, updated.body));
+  expect(conversationCheckpoints(pages, receipts)(key).cursor).toEqual({
+    through,
+    listedAt: through + 5,
+    requestId: original,
+    truncatedCount: 2,
+  });
+});
+
 it("does not treat a timestamp on a legacy tab skip as a saved boundary", () => {
   const line = `- ${key} — skipped\t${iso}`;
   const resolve = conversationCheckpoints(new Map([[1, note(1, line)]]), receipts);

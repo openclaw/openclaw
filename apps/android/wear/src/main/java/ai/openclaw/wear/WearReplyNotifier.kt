@@ -349,7 +349,7 @@ class WearReplyReceiver : BroadcastReceiver() {
         synchronized(store) {
           // A terminal event consumes the row and replaces any earlier timeout card.
           if (!remembered || store.resolve(attempt.idempotencyKey, phoneNodeId, sessionKey, gatewayRoute, remove = rejected) != null) {
-            val savedDraft = rejected && proxyError.code == "gateway_changed" && gatewayRoute != null && store.rememberDraft(attempt, replyTag)
+            val savedDraft = rejected && (proxyError.code == "gateway_changed" || proxyError.notSent) && gatewayRoute != null && store.rememberDraft(attempt, replyTag)
             WearReplyNotifier(context.applicationContext).showReplyFailure(
               sessionKey,
               replyTag,

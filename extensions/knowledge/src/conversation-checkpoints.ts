@@ -11,6 +11,7 @@ type Cursor = {
   through: number;
   listedAt?: number;
   requestId?: string;
+  truncatedCount?: number;
 };
 type Entry = Cursor & { refreshId?: string };
 type Location = { page: Page; rows: number[]; keepsBoundary?: boolean };
@@ -56,12 +57,16 @@ function legacyKeys(line: string) {
 }
 
 function tabCursor(line: string) {
-  const [key, stamp, activity, receipt, refresh, ...remarks] = line.split("\t");
+  const [key, stamp, activity, receipt, extra, next, ...remarks] = line.split("\t");
   const through = Date.parse(stamp ?? "");
   if (!key || !Number.isFinite(through)) {
     return undefined;
   }
   const requestId = Check(requestIdSchema, receipt) ? receipt : undefined;
+  const truncation = /^truncated=(\d+)$/u.exec(extra ?? "");
+  const count = Number(truncation?.[1]);
+  const truncatedCount = Number.isSafeInteger(count) && count > 0 ? count : undefined;
+  const refresh = truncation ? next : extra;
   const refreshId = Check(requestIdSchema, refresh) ? refresh : undefined;
   const first = tokens(key).filter((name) => name.startsWith("agent:"));
   const bare = tokens(key)[0] === key;
@@ -89,6 +94,7 @@ function tabCursor(line: string) {
     (!activity || listedAt !== undefined) &&
     (!receipt || requestId !== undefined) &&
     (!refresh || refreshId !== undefined) &&
+    (truncation ? truncatedCount !== undefined : !next) &&
     !remarks.some(Boolean);
   return {
     names: structured ? [key] : names.flatMap(legacyKeys),
@@ -96,7 +102,7 @@ function tabCursor(line: string) {
     direct,
     label: key,
     writable,
-    entry: { through, listedAt, requestId, refreshId },
+    entry: { through, listedAt, requestId, refreshId, truncatedCount },
   };
 }
 
@@ -216,7 +222,7 @@ function readPage({ lines }: Page, key: string, positions: number[]) {
 function resolveCursor(
   key: string,
   entries: Entry[],
-  listedAt: number | undefined,
+  fallback: Entry | undefined,
   receipts: Receipts,
 ): Cursor | undefined {
   const through = entries[0]?.through;
@@ -236,10 +242,20 @@ function resolveCursor(
         receipts.confirmsRefresh(entry.refreshId, requestId, entry.listedAt),
     );
     if (verified) {
-      return { through, requestId, listedAt: verified.listedAt };
+      return {
+        through,
+        requestId,
+        listedAt: verified.listedAt,
+        truncatedCount: verified.truncatedCount ?? fallback?.truncatedCount,
+      };
     }
   }
-  return { through, requestId, listedAt };
+  return {
+    through,
+    requestId,
+    listedAt: fallback?.listedAt,
+    truncatedCount: fallback?.truncatedCount,
+  };
 }
 
 function replaceOrAppend({ page: { note, lines }, rows }: Location, row: string) {
@@ -314,14 +330,28 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
       fallback ??= parsed.fallback;
       entries.push(...parsed.entries);
     }
-    const cursor = resolveCursor(key, entries, fallback?.listedAt, receipts);
+    const cursor = resolveCursor(key, entries, fallback, receipts);
     if (skippedAt > (cursor?.through ?? -Infinity)) {
       throw ambiguous(key);
     }
     return {
       cursor,
-      write(through: number, listedAt: number | undefined, requestId: string, refreshId?: string) {
-        const row = [key, new Date(through).toISOString(), listedAt ?? "", requestId].join("\t");
+      write(
+        through: number,
+        listedAt: number | undefined,
+        requestId: string,
+        refreshId?: string,
+        truncatedCount?: number,
+      ) {
+        const row = [
+          key,
+          new Date(through).toISOString(),
+          listedAt ?? "",
+          requestId,
+          ...(truncatedCount && Number.isSafeInteger(truncatedCount) && truncatedCount > 0
+            ? [`truncated=${truncatedCount}`]
+            : []),
+        ].join("\t");
         const observation = refreshId ? row + "\t" + refreshId : row;
         if (target) {
           const edit = replaceOrAppend(

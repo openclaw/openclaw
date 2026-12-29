@@ -4,6 +4,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as toolsManager from "../agents/utils/tools-manager.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -341,6 +342,22 @@ describe("runTui progressive non-blocking startup", () => {
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }
+  });
+
+  it("cancels an unfinished tool download on exit", async () => {
+    const ensureTool = vi.spyOn(toolsManager, "ensureTool").mockImplementation(
+      async (_tool, signal) =>
+        await new Promise((resolve) => {
+          signal?.addEventListener("abort", () => resolve(undefined), { once: true });
+        }),
+    );
+    const { runPromise, term } = await startTui("agent:main:main");
+    await vi.waitFor(() => expect(ensureTool).toHaveBeenCalledOnce());
+    term.emitInput("\u0003");
+    term.emitInput("\u0003");
+    await runPromise;
+    expect(ensureTool.mock.calls[0]?.[1]?.aborted).toBe(true);
+    expect(term.stopped).toBe(true);
   });
 
   it("stays responsive and sends messages when background metadata RPCs fail", async () => {

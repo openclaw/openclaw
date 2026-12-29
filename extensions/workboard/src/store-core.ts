@@ -666,7 +666,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         }
         return { deleted: false };
       }
-      for (const entry of await this.subscriptionStore.entries()) {
+      for (const entry of await this.subscriptionStore.entries({ cardId })) {
         if (entry.value.subscription.cardId === cardId) {
           await this.subscriptionStore.delete(entry.key);
         }
@@ -765,7 +765,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     if (isActiveDependencyTarget(child, { allowStatusOnly: options.allowStatusOnlyActiveChild })) {
       throw new Error("active child cards cannot gain parent dependencies.");
     }
-    if (await this.dependsOn(parent.id, child.id)) {
+    if (await this.store.dependsOn(parent.id, child.id)) {
       throw new Error("dependency link would create a cycle.");
     }
     const linkTo = (card: WorkboardCard, targetCardId: string, type: "parent" | "child") => {
@@ -817,23 +817,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       return "scheduled";
     }
     return parentsDone ? "ready" : "todo";
-  }
-
-  private async dependsOn(cardId: string, targetParentId: string): Promise<boolean> {
-    const cards = new Map((await this.list()).map((entry) => [entry.id, entry]));
-    const seen = new Set<string>();
-    const visit = (id: string): boolean => {
-      if (id === targetParentId) {
-        return true;
-      }
-      if (seen.has(id)) {
-        return false;
-      }
-      seen.add(id);
-      const card = cards.get(id);
-      return Boolean(card && cardParentIds(card).some(visit));
-    };
-    return visit(cardId);
   }
 
   protected async recordOrchestrationCandidate(

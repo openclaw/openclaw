@@ -199,6 +199,7 @@ export class StorageConversations extends StorageIngestion {
     access: VaultAccess,
     listedAt?: number,
     recoverOnly = false,
+    truncatedCount?: number,
   ): Promise<Receipt & { alreadyPublished?: true; checkpointReceipt?: Receipt }> {
     if (
       !Check(FinishConversationInput, input) ||
@@ -300,11 +301,16 @@ export class StorageConversations extends StorageIngestion {
       throw new Error("The checkpoint already covers a newer source window.");
     }
     const refreshId = published && listedAt !== undefined ? randomUUID() : undefined;
+    const effectiveTruncatedCount =
+      truncatedCount ?? (cursor?.through === input.through ? cursor.truncatedCount : undefined);
     const items: BatchInput["items"] = [
       {
         key: "checkpoint",
         kind: "page",
-        input: { type: "note", ...write(input.through, listedAt, requestId, refreshId) },
+        input: {
+          type: "note",
+          ...write(input.through, listedAt, requestId, refreshId, effectiveTruncatedCount),
+        },
       },
     ];
     if (published && refreshId && listedAt !== undefined) {
