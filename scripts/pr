@@ -1566,6 +1566,72 @@ pr_load_anchor_components() {
   esac
 }
 
+pr_canonical_wrapper_matches() {
+  local expected_wrapper_revision="$1" canonical_wrapper_revision
+  shift
+  canonical_wrapper_revision=$(
+    pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "$@" 2>/dev/null || true
+  ) &&
+    [ "$expected_wrapper_revision" = "$canonical_wrapper_revision" ] &&
+    pr_git -C "$canonical_repo_root" -c core.preloadIndex=false diff --quiet HEAD -- "${@/#/:(top)}"
+}
+
+pr_scan_wrapper_candidates() {
+  pr_use_matching_canonical_wrapper=0
+  linked_inventory=$(pr_git -C "$script_parent_dir" show HEAD:scripts/pr-lib/wrapper-components.txt)
+  pr_load_anchor_components "$linked_inventory"
+  pr_wrapper_components=("${anchor_components[@]}")
+  if ! pr_git -C "$script_parent_dir" -c core.preloadIndex=false diff --quiet HEAD -- "${pr_wrapper_components[@]/#/:(top)}"; then
+    echo "scripts/pr wrapper files have uncommitted changes in this worktree." >&2
+    echo "Refusing to run unreviewed wrapper code from: $script_parent_dir" >&2
+    exit 1
+  fi
+  linked_commit=$(pr_git -C "$script_parent_dir" rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || linked_commit=""
+  linked_wrapper_revision=$(
+    [ -n "$linked_commit" ] &&
+      pr_batch_wrapper_git revisions "$script_parent_dir" "$linked_commit" "${pr_wrapper_components[@]}" 2>/dev/null
+  ) || linked_wrapper_revision=""
+  if [ "$script_self" != "$canonical_self" ] && [ -z "$PR_WORKFLOW_PR" ] && [ -n "$linked_wrapper_revision" ] &&
+    pr_canonical_wrapper_matches "$linked_wrapper_revision" "${pr_wrapper_components[@]}"; then
+    pr_use_matching_canonical_wrapper=1
+    return 0
+  fi
+  # The canonical checkout can be parked on another branch or carry local
+  # edits (release trains move it); maintainer-controlled origin/main is the
+  # trust anchor then. Matching code can run in place when its command
+  # does not need the materialized dependency context.
+  # refs/remotes/... explicitly: bare "origin/main" is a DWIM name that a
+  # local branch or tag named origin/main could shadow, spoofing the anchor.
+  anchor_commit="${PR_WORKFLOW_SOURCE_REVISION:-$(pr_git -C "$script_parent_dir" rev-parse --verify refs/remotes/origin/main^{commit} 2>/dev/null || true)}"
+  anchor_description="origin/main"
+  anchor_reference="refs/remotes/origin/main"
+  if [ -n "$PR_WORKFLOW_BINDING_OID" ]; then
+    anchor_description="retained PR #$PR_WORKFLOW_PR workflow $anchor_commit"
+    anchor_reference="$anchor_description"
+  fi
+  anchor_wrapper_revision=""
+  if [ -n "$anchor_commit" ] &&
+    anchor_inventory=$(pr_git -C "$script_parent_dir" show "$anchor_commit:scripts/pr-lib/wrapper-components.txt" 2>/dev/null); then
+    # A newer anchor can add helpers outside the caller's inventory. Its own
+    # closure governs canonical substitution as well as extraction below.
+    if [ "$linked_inventory" != "$anchor_inventory" ]; then
+      pr_load_anchor_components "$anchor_inventory"
+    elif [ "$linked_commit" = "$anchor_commit" ]; then
+      anchor_wrapper_revision="$linked_wrapper_revision"
+    fi
+    if [ -z "$anchor_wrapper_revision" ]; then
+      anchor_wrapper_revision=$(
+        pr_batch_wrapper_git revisions "$script_parent_dir" "$anchor_commit" "${anchor_components[@]}" 2>/dev/null || true
+      )
+    fi
+  fi
+  linked_matches_anchor=0
+  if [ -n "$linked_wrapper_revision" ] &&
+    [ "$linked_wrapper_revision" = "$anchor_wrapper_revision" ]; then
+    linked_matches_anchor=1
+  fi
+}
+
 # Select trusted wrapper code independently from the canonical repository root;
 # a linked wrapper may be removed by merge-run or gc before supervision ends.
 canonical_repo_root="$script_parent_dir/.."
@@ -1609,61 +1675,11 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
   canonical_self="$canonical_repo_root/scripts/$(basename "${BASH_SOURCE[0]}")"
   pr_time_phase workflow-selection pr_read_workflow_binding "$@"
   if [ "$PR_WORKFLOW_BOOTSTRAP" != 1 ] && [ -x "$canonical_self" ] && { [ "$script_self" != "$canonical_self" ] || [ -n "$PR_WORKFLOW_PR" ]; }; then
-    linked_inventory=$(pr_git -C "$script_parent_dir" show HEAD:scripts/pr-lib/wrapper-components.txt)
-    pr_load_anchor_components "$linked_inventory"
-    pr_wrapper_components=("${anchor_components[@]}")
-    if ! pr_git -C "$script_parent_dir" -c core.preloadIndex=false diff --quiet HEAD -- "${pr_wrapper_components[@]/#/:(top)}"; then
-      echo "scripts/pr wrapper files have uncommitted changes in this worktree." >&2
-      echo "Refusing to run unreviewed wrapper code from: $script_parent_dir" >&2
-      exit 1
-    fi
-    linked_commit=$(pr_git -C "$script_parent_dir" rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || linked_commit=""
-    linked_wrapper_revision=$(
-      [ -n "$linked_commit" ] &&
-        pr_batch_wrapper_git revisions "$script_parent_dir" "$linked_commit" "${pr_wrapper_components[@]}" 2>/dev/null
-    ) || linked_wrapper_revision=""
-    if [ "$script_self" != "$canonical_self" ] && [ -z "$PR_WORKFLOW_PR" ] && [ -n "$linked_wrapper_revision" ] &&
-      canonical_wrapper_revision=$(
-        pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${pr_wrapper_components[@]}" 2>/dev/null || true
-      ) &&
-      [ "$linked_wrapper_revision" = "$canonical_wrapper_revision" ] &&
-      pr_git -C "$canonical_repo_root" -c core.preloadIndex=false diff --quiet HEAD -- "${pr_wrapper_components[@]/#/:(top)}"; then
+    # Keep this call out of an OR-list so a required inventory read still aborts.
+    pr_time_phase wrapper-selection pr_scan_wrapper_candidates
+    if [ "$pr_use_matching_canonical_wrapper" = "1" ]; then
       pr_bind_git_invocation || exit 1
       exec "$canonical_self" "$@"
-    fi
-    # The canonical checkout can be parked on another branch or carry local
-    # edits (release trains move it); maintainer-controlled origin/main is the
-    # trust anchor then. Matching code can run in place when its command
-    # does not need the materialized dependency context.
-    # refs/remotes/... explicitly: bare "origin/main" is a DWIM name that a
-    # local branch or tag named origin/main could shadow, spoofing the anchor.
-    anchor_commit="${PR_WORKFLOW_SOURCE_REVISION:-$(pr_git -C "$script_parent_dir" rev-parse --verify refs/remotes/origin/main^{commit} 2>/dev/null || true)}"
-    anchor_description="origin/main"
-    anchor_reference="refs/remotes/origin/main"
-    if [ -n "$PR_WORKFLOW_BINDING_OID" ]; then
-      anchor_description="retained PR #$PR_WORKFLOW_PR workflow $anchor_commit"
-      anchor_reference="$anchor_description"
-    fi
-    anchor_wrapper_revision=""
-    if [ -n "$anchor_commit" ] &&
-      anchor_inventory=$(pr_git -C "$script_parent_dir" show "$anchor_commit:scripts/pr-lib/wrapper-components.txt" 2>/dev/null); then
-      # A newer anchor can add helpers outside the caller's inventory. Its own
-      # closure governs canonical substitution as well as extraction below.
-      if [ "$linked_inventory" != "$anchor_inventory" ]; then
-        pr_load_anchor_components "$anchor_inventory"
-      elif [ "$linked_commit" = "$anchor_commit" ]; then
-        anchor_wrapper_revision="$linked_wrapper_revision"
-      fi
-      if [ -z "$anchor_wrapper_revision" ]; then
-        anchor_wrapper_revision=$(
-          pr_batch_wrapper_git revisions "$script_parent_dir" "$anchor_commit" "${anchor_components[@]}" 2>/dev/null || true
-        )
-      fi
-    fi
-    linked_matches_anchor=0
-    if [ -n "$linked_wrapper_revision" ] &&
-      [ "$linked_wrapper_revision" = "$anchor_wrapper_revision" ]; then
-      linked_matches_anchor=1
     fi
     # Node resolves helper imports from their source directory, not the Git owner.
     # Reuse the verified materializer for code-only linked PR operations.
@@ -1691,11 +1707,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
         # to the fetched origin/main anchor, exec-ing it runs exactly the trusted
         # anchor code; announce the substitution so it is never silent.
         if [ "$script_self" != "$canonical_self" ] && [ -n "$anchor_wrapper_revision" ] &&
-          canonical_wrapper_revision=$(
-            pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${anchor_components[@]}" 2>/dev/null || true
-          ) &&
-          [ "$canonical_wrapper_revision" = "$anchor_wrapper_revision" ] &&
-          pr_git -C "$canonical_repo_root" -c core.preloadIndex=false diff --quiet HEAD -- "${anchor_components[@]/#/:(top)}"; then
+          pr_time_phase wrapper-selection pr_canonical_wrapper_matches "$anchor_wrapper_revision" "${anchor_components[@]}"; then
           anchor_helper=$(pr_time_phase wrapper-verify pr_batch_wrapper_git handoff-verify "$canonical_repo_root" "$anchor_commit" "$canonical_repo_root" scripts/pr scripts/pr-lib) || exit 1
           if [ "$anchor_helper" != bootstrap ]; then
             pr_time_phase workflow-selection hold_pr_workflow_selection "$anchor_commit" "$canonical_repo_root" || exit 1
