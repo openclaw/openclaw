@@ -1,4 +1,6 @@
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createMockIncomingRequest, createMockServerResponse } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const resolveOptionMock = vi.hoisted(() => vi.fn());
@@ -8,6 +10,12 @@ type InteractionOptions = Parameters<
 >[0];
 const createInteractionHandlerMock = vi.hoisted(() =>
   vi.fn((_options: InteractionOptions) => async () => {}),
+);
+const registerRouteMock = vi.hoisted(() =>
+  vi.fn(
+    (_options: Parameters<typeof import("./runtime-api.js").registerPluginHttpRoute>[0]) =>
+      () => {},
+  ),
 );
 
 vi.mock("openclaw/plugin-sdk/question-gateway-runtime", () => ({
@@ -28,7 +36,7 @@ vi.mock("./monitor-interaction-dispatch.js", async (importOriginal) => ({
 }));
 vi.mock("./runtime-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./runtime-api.js")>()),
-  registerPluginHttpRoute: vi.fn(() => () => {}),
+  registerPluginHttpRoute: registerRouteMock,
 }));
 
 const { registerMattermostInteractions } = await import("./monitor-interactions.js");
@@ -40,11 +48,12 @@ const resolveChannelInfoMock = vi.fn(async () => ({ id: "chan-1", type: "O" }));
 const error = vi.fn();
 const picker = vi.fn(async (): Promise<{ ephemeral_text: string } | null> => null);
 const denied = { ok: false, denyReason: "channel-no-allowlist", roomLabel: "#town-square" };
-function captureHandlers() {
+function captureHandlers(readConfig?: () => OpenClawConfig) {
   registerMattermostInteractions({
     monitor: {
       account: { accountId: "main", config: {} },
       cfg: {},
+      readConfig,
       client: {},
       core: {
         channel: {
@@ -64,19 +73,27 @@ function captureHandlers() {
     allowedSourceIps: ["127.0.0.1"],
     handleModelPickerInteraction: picker,
   } as never);
-  const options = createInteractionHandlerMock.mock.calls[0]?.[0];
-  if (
-    !options?.handleInteraction ||
-    !options.authorizeButtonClick ||
-    !options.dispatchButtonClick
-  ) {
-    throw new Error("registration did not supply interaction handlers");
+  const registration = registerRouteMock.mock.calls.at(-1)?.[0];
+  if (!registration) {
+    throw new Error("registration did not supply an HTTP handler");
   }
-  return {
-    dispatch: options.handleInteraction,
-    authorize: options.authorizeButtonClick,
-    click: options.dispatchButtonClick,
+  const nextRequest = () => {
+    void registration.handler(createMockIncomingRequest([]), createMockServerResponse());
+    const options = createInteractionHandlerMock.mock.calls.at(-1)?.[0];
+    if (
+      !options?.handleInteraction ||
+      !options.authorizeButtonClick ||
+      !options.dispatchButtonClick
+    ) {
+      throw new Error("registration did not supply interaction handlers");
+    }
+    return {
+      dispatch: options.handleInteraction,
+      authorize: options.authorizeButtonClick,
+      click: options.dispatchButtonClick,
+    };
   };
+  return { ...nextRequest(), nextRequest };
 }
 let handlers: ReturnType<typeof captureHandlers>;
 function expectPrompt(response: Awaited<ReturnType<typeof handlers.dispatch>>, text: string) {
@@ -102,6 +119,43 @@ const questionContext = {
   question_id: QUESTION_ID,
   option_index: 1,
 };
+
+it.each(["question", "model picker"])(
+  "keeps the authorized snapshot for a %s and refreshes the next request",
+  async (kind) => {
+    const admitted: OpenClawConfig = { session: { dmScope: "per-channel-peer" } };
+    const replacement: OpenClawConfig = { session: { dmScope: "main" } };
+    let published = admitted;
+    const request = captureHandlers(() => published);
+    const click = {
+      payload: { channel_id: "chan-1", post_id: "post-1", user_id: "user-1" },
+      post: { id: "post-1" },
+      actionId: "question-1",
+    };
+    await request.authorize(click);
+    published = replacement;
+    const interaction = questionInteraction(kind === "question" ? questionContext : {});
+    await request.dispatch(interaction);
+    if (kind === "question") {
+      expect(resolveOptionMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cfg: admitted }),
+      );
+    } else {
+      expect(picker).toHaveBeenLastCalledWith(interaction, admitted);
+    }
+    expect(authorizeMock.mock.calls.every(([params]) => params.cfg === admitted)).toBe(true);
+    const next = request.nextRequest();
+    await next.authorize(click);
+    await next.dispatch(interaction);
+    if (kind === "question") {
+      expect(resolveOptionMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cfg: replacement }),
+      );
+    } else {
+      expect(picker).toHaveBeenLastCalledWith(interaction, replacement);
+    }
+  },
+);
 
 beforeEach(() => {
   vi.clearAllMocks();

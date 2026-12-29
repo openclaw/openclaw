@@ -49,21 +49,17 @@ export function registerMattermostInteractions(params: {
       hasControlCommand: false,
       turn,
     });
-  return registerPluginHttpRoute({
-    path: params.interactionPath,
-    fallbackPath: "/mattermost/interactions/default",
-    auth: "plugin",
-    handler: createMattermostInteractionHandler({
+  const createHandler = (cfg: MattermostMonitorContext["cfg"]) =>
+    createMattermostInteractionHandler({
       client,
       accountId: account.accountId,
       allowedSourceIps: params.allowedSourceIps,
       trustedProxies: monitor.cfg.gateway?.trustedProxies,
       allowRealIpFallback: monitor.cfg.gateway?.allowRealIpFallback === true,
       handleInteraction: async (interaction) => {
-        const cfg = readConfig();
         const selection = parseMattermostQuestionContext(interaction.context);
         if (!selection) {
-          return await params.handleModelPickerInteraction(interaction);
+          return await params.handleModelPickerInteraction(interaction, cfg);
         }
         const decide = () =>
           authorizeClick(
@@ -114,7 +110,7 @@ export function registerMattermostInteractions(params: {
         return response;
       },
       authorizeButtonClick: async ({ payload, post, actionId }) => {
-        const eventMonitor = { ...monitor, cfg: readConfig() };
+        const eventMonitor = { ...monitor, cfg };
         const eventPlan = await buildMattermostEventPlan(eventMonitor, {
           channelId: payload.channel_id,
           senderId: payload.user_id,
@@ -173,7 +169,12 @@ export function registerMattermostInteractions(params: {
         });
       },
       log: (message) => runtime.log?.(message),
-    }),
+    });
+  return registerPluginHttpRoute({
+    path: params.interactionPath,
+    fallbackPath: "/mattermost/interactions/default",
+    auth: "plugin",
+    handler: (req, res) => createHandler(readConfig())(req, res),
     pluginId: "mattermost",
     source: "mattermost-interactions",
     accountId: account.accountId,

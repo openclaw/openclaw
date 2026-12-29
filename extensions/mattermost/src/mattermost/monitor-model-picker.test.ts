@@ -343,6 +343,10 @@ it("records a DM picker against its conversation's agent", async () => {
   const monitor: MattermostMonitorContext = {
     account: resolveMattermostAccount({ cfg }),
     cfg,
+    readConfig: () => ({
+      ...cfg,
+      bindings: [{ agentId: "ops", match: { channel: "mattermost", accountId: "default" } }],
+    }),
     core,
     client,
     resources,
@@ -359,12 +363,15 @@ it("records a DM picker against its conversation's agent", async () => {
     await vi.importActual<typeof import("./monitor-event-plan.js")>("./monitor-event-plan.js");
   mocks.buildEventPlan.mockImplementationOnce(buildMattermostEventPlan);
   mocks.buildPreparedModelsProviderData.mockResolvedValueOnce({ providers: [] });
-  await createMattermostModelPickerInteractionHandler(monitor)({
-    payload: { channel_id: "dm-1", post_id: "picker-1", team_id: "team-1", user_id: "user-1" },
-    userName: "tester",
-    context: {},
-    post: { id: "picker-1", channel_id: "dm-1", message: "picker" },
-  });
+  await createMattermostModelPickerInteractionHandler(monitor)(
+    {
+      payload: { channel_id: "dm-1", post_id: "picker-1", team_id: "team-1", user_id: "user-1" },
+      userName: "tester",
+      context: {},
+      post: { id: "picker-1", channel_id: "dm-1", message: "picker" },
+    },
+    cfg,
+  );
   expect(mocks.recordDeliveredCommandExchange).toHaveBeenCalledWith(
     expect.objectContaining({
       agentId: "chat",

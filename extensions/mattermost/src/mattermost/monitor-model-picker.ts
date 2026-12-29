@@ -1,4 +1,3 @@
-import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   recordDeliveredCommandExchange,
@@ -26,28 +25,29 @@ import { dispatchMattermostInteractionReply } from "./monitor-interaction-dispat
 import type { MattermostMonitorContext } from "./monitor-types.js";
 import { buildPreparedModelsProviderData } from "./runtime-api.js";
 
-export type MattermostModelPickerInteractionHandler = (params: {
-  payload: {
-    channel_id: string;
-    post_id: string;
-    team_id?: string;
-    user_id: string;
-    trigger_id?: string;
-  };
-  userName: string;
-  context: Record<string, unknown>;
-  post: MattermostPost;
-}) => Promise<MattermostInteractionResponse | null>;
+export type MattermostModelPickerInteractionHandler = (
+  params: {
+    payload: {
+      channel_id: string;
+      post_id: string;
+      team_id?: string;
+      user_id: string;
+      trigger_id?: string;
+    };
+    userName: string;
+    context: Record<string, unknown>;
+    post: MattermostPost;
+  },
+  cfg?: MattermostMonitorContext["cfg"],
+) => Promise<MattermostInteractionResponse | null>;
 
 export function createMattermostModelPickerInteractionHandler(
   monitor: MattermostMonitorContext,
 ): MattermostModelPickerInteractionHandler {
-  const readConfig = monitor.readConfig ?? createRuntimeConfigReader(monitor.cfg);
   const { account, core, pairing, resources, runtime } = monitor;
   const { resolveChannelInfo, updateModelPickerPost } = resources;
 
-  return async (params) => {
-    const cfg = readConfig();
+  return async (params, cfg = monitor.cfg) => {
     const pickerState = parseMattermostModelPickerContext(params.context);
     if (!pickerState) {
       return null;
