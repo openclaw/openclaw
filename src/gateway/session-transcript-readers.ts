@@ -106,7 +106,7 @@ export async function readSessionTranscriptAccountingAsync(
 ) {
   const captured: SessionTranscriptAccountingOptions = {
     includeByteSize: options.includeByteSize,
-    includeCompactionCount: options.includeCompactionCount,
+    includeContextBoundary: options.includeContextBoundary,
     includeUsage: options.includeUsage,
     ...(Object.hasOwn(options, "includeTurnTaint")
       ? { includeTurnTaint: options.includeTurnTaint }

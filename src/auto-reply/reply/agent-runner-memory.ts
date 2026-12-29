@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { resolveDefaultAgentId } from "../../agents/agent-scope-config.js";
 import { MemoryFlushToolsUnavailableError } from "../../agents/agent-tools.memory-flush.js";
@@ -133,13 +134,18 @@ export async function runMemoryFlushIfNeeded(
     storePath: params.storePath,
     abortSignal,
   };
-  const { compactionCount: savedCompactions = 0 } = await readSessionLogSnapshot({
+  const { contextBoundary } = await readSessionLogSnapshot({
     ...transcriptSource,
     includeByteSize: false,
-    includeCompactionCount: true,
+    includeContextBoundary: true,
     includeUsage: false,
   });
-  compactionCount = Math.max(compactionCount, savedCompactions);
+  if (contextBoundary) {
+    compactionCount = Number.parseInt(
+      sha256HexPrefixCore(`${contextBoundary}\0${compactionCount}`, 12),
+      16,
+    );
+  }
   if (!entry || entry.memoryFlush?.compactionCount === compactionCount) {
     assertMemoryFlushCurrent();
     return { sessionEntry: entry, outcome: "skipped" };

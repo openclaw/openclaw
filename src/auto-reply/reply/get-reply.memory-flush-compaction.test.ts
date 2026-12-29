@@ -269,6 +269,34 @@ it(
 );
 
 it(
+  "finishes the turn when the memory flush fails before each of several compactions",
+  { timeout: 180_000 },
+  () =>
+    withLedgerChat(
+      "flush-failing",
+      async ({ sent, compactions, finishAfter, respondWith, send }) => {
+        finishAfter(3);
+        respondWith(async ({ kind }) =>
+          kind === "flush"
+            ? Response.json({ error: { message: "notes model rejected" } }, { status: 400 })
+            : undefined,
+        );
+        expect(await send()).toMatchObject({ text: "Ledger read." });
+        const foreground = sent.slice(0, sent.findLastIndex(({ kind }) => kind === "ordinary") + 1);
+        expect(compactions()).toBe(3);
+        expect(foreground.flatMap(({ kind }) => (kind === "ordinary" ? [] : [kind]))).toEqual([
+          "flush",
+          "summary",
+          "flush",
+          "summary",
+          "flush",
+          "summary",
+        ]);
+      },
+    ),
+);
+
+it(
   "flushes the next compaction cycle after a crash between a summary and its count",
   { timeout: 180_000 },
   () =>

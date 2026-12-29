@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import {
   afterAll,
   afterEach,
@@ -28,7 +29,8 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions.js";
-import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
+import { loadSessionEntry, loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
+import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { projectCompactionAccountingPatch } from "../../config/sessions/session-entry-projection.js";
 import * as transcriptAccounting from "../../config/sessions/session-transcript-accounting.js";
 import {
@@ -543,68 +545,90 @@ describe("runMemoryFlushIfNeeded", () => {
     expect(loadMainSessionEntry(storePath).memoryFlush).toBeUndefined();
   });
 
-  it.each([
-    {
-      label: "flushes when the history holds a summary the saved count missed",
-      saved: 1,
-      history: ["compaction", "compaction"],
-      flushedAt: 1,
-      expected: { outcome: "completed", flushedAt: 2 },
-    },
-    {
-      label: "uses the saved count when the engine writes no summaries",
-      saved: 3,
-      history: [],
-      flushedAt: 2,
-      expected: { outcome: "completed", flushedAt: 3 },
-    },
-    {
-      label: "does not flush twice when the saved count is above the summaries",
-      saved: 5,
-      history: ["compaction", "compaction"],
-      flushedAt: 5,
-      expected: { outcome: "skipped", flushedAt: 5 },
-    },
-    {
-      label: "ignores summaries from before a reset",
-      saved: 1,
-      history: ["compaction", "compaction", "reset", "compaction"],
-      flushedAt: 1,
-      expected: { outcome: "skipped", flushedAt: 1 },
-    },
-  ] as const)("$label", async ({ saved, history, flushedAt, expected }) => {
+  async function createCheckpointChat(saved: number, flushedAt: number, summaries: number) {
     const scope = sessionScope("agent:main:main");
     const { sessionKey, storePath } = scope;
-    const sessionEntry = createFlushSessionEntry({
-      compactionCount: saved,
-      memoryFlush: { kind: "succeeded", compactionCount: flushedAt },
-    });
-    await writeTestSessionStore(storePath, sessionKey, sessionEntry);
-    const transcript = SessionManager.open(scope, rootDir);
-    for (const [index, kind] of history.entries()) {
-      const kept = transcript.appendMessage(makeUserMessage(`Message ${index}`, index + 1));
-      if (kind === "reset") {
-        transcript.appendResetBoundary("new");
-      } else {
-        transcript.appendCompaction(`Summary ${index}`, kept, 120);
-      }
-    }
-    const result = await runDefaultMemoryFlush(sessionEntry, {
-      followupRun: createTestFollowupRun({
-        workspaceDir: rootDir,
-        sessionId: "session",
-        sessionKey,
-      }),
-      recoveryContextTokenBudget: 8_192,
-      sessionKey,
+    await writeTestSessionStore(
       storePath,
-    });
-    expect(result.outcome).toBe(expected.outcome);
-    expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(expected.outcome === "completed" ? 1 : 0);
-    expect(loadSessionEntry({ sessionKey, storePath })?.memoryFlush).toEqual({
-      kind: "succeeded",
-      compactionCount: expected.flushedAt,
-    });
+      sessionKey,
+      createFlushSessionEntry({
+        compactionCount: saved,
+        memoryFlush: { kind: "succeeded", compactionCount: flushedAt },
+      }),
+    );
+    let timestamp = 0;
+    const summarize = () => {
+      const transcript = SessionManager.open(scope, rootDir);
+      const kept = transcript.appendMessage(makeUserMessage("More work", ++timestamp));
+      transcript.appendCompaction("Summary", kept, 120);
+    };
+    for (let index = 0; index < summaries; index += 1) {
+      summarize();
+    }
+    const readEntry = () => expectDefined(loadSessionEntry({ sessionKey, storePath }), "session");
+    return {
+      scope,
+      summarize,
+      setSavedCount: async (compactionCount: number) =>
+        await writeTestSessionStore(storePath, sessionKey, { ...readEntry(), compactionCount }),
+      checkpoint: async () =>
+        (
+          await runDefaultMemoryFlush(readEntry(), {
+            followupRun: createTestFollowupRun({
+              workspaceDir: rootDir,
+              sessionId: "session",
+              sessionKey,
+            }),
+            recoveryContextTokenBudget: 8_192,
+            sessionKey,
+            storePath,
+          })
+        ).outcome,
+    };
+  }
+
+  it.each([
+    { label: "saved count below the summaries", saved: 1, summaries: 2 },
+    { label: "saved count equal to the summaries", saved: 2, summaries: 2 },
+    { label: "saved count above the summaries", saved: 5, summaries: 2 },
+  ])("saves notes for every later summary with the $label", async ({ saved, summaries }) => {
+    const chat = await createCheckpointChat(saved, saved, summaries);
+    expect(await chat.checkpoint()).toBe("completed");
+    expect(await chat.checkpoint()).toBe("skipped");
+    chat.summarize();
+    expect(await chat.checkpoint()).toBe("completed");
+    chat.summarize();
+    expect(await chat.checkpoint()).toBe("completed");
+    expect(await chat.checkpoint()).toBe("skipped");
+  });
+
+  it("follows the saved count when the engine writes no summaries", async () => {
+    const chat = await createCheckpointChat(3, 2, 0);
+    expect(await chat.checkpoint()).toBe("completed");
+    expect(await chat.checkpoint()).toBe("skipped");
+    await chat.setSavedCount(4);
+    expect(await chat.checkpoint()).toBe("completed");
+  });
+
+  it("does not match an old flush after a reset or a rewritten history", async () => {
+    const chat = await createCheckpointChat(1, 1, 1);
+    expect(await chat.checkpoint()).toBe("completed");
+    SessionManager.open(chat.scope, rootDir).appendResetBoundary("new");
+    await chat.setSavedCount(0);
+    expect(await chat.checkpoint()).toBe("completed");
+    chat.summarize();
+    await chat.setSavedCount(1);
+    expect(await chat.checkpoint()).toBe("completed");
+    expect(await chat.checkpoint()).toBe("skipped");
+
+    const events = await loadTranscriptEvents(chat.scope);
+    const last = expectDefined(events.at(-1), "latest summary");
+    expect(last).toMatchObject({ type: "compaction" });
+    await replaceTranscriptEvents(chat.scope, [
+      ...events.slice(0, -1),
+      { ...(last as Record<string, unknown>), id: "summary-after-rewrite" },
+    ]);
+    expect(await chat.checkpoint()).toBe("completed");
   });
 
   it("does not retry a failed checkpoint before the next compaction", async () => {
