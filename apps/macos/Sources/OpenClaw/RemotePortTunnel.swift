@@ -140,8 +140,13 @@ final class RemotePortTunnel: @unchecked Sendable {
         guard hostsLocalGateway || local else { return [] }
         let apps = (root["mcp"] as? [String: Any])?["apps"] as? [String: Any]
         let sandboxPort = (apps?["sandboxPort"] as? NSNumber)?.intValue
-        let installed = local ? GatewayLaunchAgentManager.installedGatewayPort() : nil
-        let servicePort = installed ?? localGatewayPort
+        let servicePort = if local {
+            GatewayLaunchAgentManager.installedGatewayPort()
+                ?? OpenClawConfigFile.gatewayPort(root: root)
+                ?? AppProfile.current.defaultGatewayPort
+        } else {
+            localGatewayPort
+        }
         return [localGatewayPort, servicePort, sandboxPort ?? servicePort + 1]
     }
 

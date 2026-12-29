@@ -12,6 +12,7 @@ struct PrimaryGatewayConnectionDraftTests {
     private func withSavedConnection(
         remote: [String: Any]? = nil,
         localPort: Int? = nil,
+        appPort: String? = nil,
         mode: String = "remote",
         hostsLocalGateway: Bool = false,
         _ body: @MainActor (AppState, [String: Any]) async throws -> Void) async throws
@@ -22,7 +23,7 @@ struct PrimaryGatewayConnectionDraftTests {
             launchAgentHomeDirectory: directory,
             env: [
                 "OPENCLAW_CONFIG_PATH": directory.appendingPathComponent("openclaw.json").path,
-                "OPENCLAW_GATEWAY_PORT": nil,
+                "OPENCLAW_GATEWAY_PORT": appPort,
             ],
             defaults: [
                 "gatewayPort": nil,
@@ -116,7 +117,7 @@ struct PrimaryGatewayConnectionDraftTests {
     }
 
     @Test func explicitSSHListenerSurvivesReopenAndRejectedPortChange() async throws {
-        try await self.withSavedConnection(remote: [:], localPort: 18789, mode: "local") { state, _ in
+        try await self.withSavedConnection(remote: [:], localPort: 18789, appPort: "29876", mode: "local") { state, _ in
             func selection(_ port: Int) -> PrimaryGatewayControlConfiguration {
                 .ssh(
                     target: "user@saved.example.test", remotePort: 18792, localPort: port,
@@ -125,6 +126,7 @@ struct PrimaryGatewayConnectionDraftTests {
             try state.setPrimaryGateway(selection(18793))
             let tunnel = try RemotePortTunnel.configuration()
             #expect(tunnel.preferredLocalPort == 18793)
+            #expect(tunnel.reservedLocalPorts.contains(18789))
             #expect(throws: PrimaryGatewayControlError.self) { try state.setPrimaryGateway(selection(18789)) }
             #expect(RemotePortTunnel.localPort(root: OpenClawConfigFile.loadDict()) == 18793)
         }
