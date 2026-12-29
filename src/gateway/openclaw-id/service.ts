@@ -25,7 +25,7 @@ import {
 import type { LinkCommit, LinkPreparation, OpenClawIdAuthority } from "./authority.js";
 import type { ClawNameRequest } from "./claw-name-check.js";
 import type { OpenClawIdAccount, StoredClaw } from "./claw-store.js";
-import { pendingInitialSetup } from "./client-trust.js";
+import { pendingInitialSetup, type ClientTrust } from "./client-trust.js";
 import { createOpenClawIdConnectionAccess } from "./connection-identity.js";
 import { setDeviceTokenBindingOwner } from "./device-token-binding.js";
 import { createEndpointKeyPin } from "./endpoint-key-pin.js";
@@ -123,6 +123,23 @@ function authorityFailureStatus(error: unknown) {
         ? error.guidance
         : "OpenClaw ID couldn't start on the Gateway. Check the Gateway log for the cause, fix it, then restart the Gateway.";
   return { state: "failed" as const, reason };
+}
+
+function endedEnrollments(previous: ClientTrust, next: ClientTrust): string[] {
+  return previous.subjects.flatMap((s) =>
+    s.devices
+      .filter(
+        (d) =>
+          !next.subjects.some(
+            (n) =>
+              n.registration.grantId === s.registration.grantId &&
+              n.devices.some(
+                (peer) => peer.peerKey === d.peerKey && peer.keys.ed25519 === d.keys.ed25519,
+              ),
+          ),
+      )
+      .map((d) => d.peerKey),
+  );
 }
 
 export function createOpenClawIdService(params: {
@@ -429,6 +446,16 @@ export function createOpenClawIdService(params: {
     if (firstObserver) {
       let priorTrust = current.current()?.client_trust;
       let revision = priorTrust?.revision;
+      current.setBeforeTrustChange(async (previous, next) => {
+        const replaced = endedEnrollments(previous, next);
+        if (replaced.length) {
+          await Promise.resolve(getEffects())
+            .then((effects) => effects?.deletePushSubscriptions?.(replaced))
+            .catch(() =>
+              params.log.warn("openclaw-id: could not delete a replaced device's notifications"),
+            );
+        }
+      });
       stopAuthorityChanges = current.onPeopleChanged(() => {
         const trust = current.current()?.client_trust;
         const previous = priorTrust;
@@ -478,21 +505,7 @@ export function createOpenClawIdService(params: {
               );
               runtime?.pushMembership(trust.revision, admittedBrowser.admitted);
             }
-            const replaced = previous.subjects.flatMap((s) =>
-              s.devices
-                .filter(
-                  (d) =>
-                    !trust.subjects.some(
-                      (n) =>
-                        n.registration.grantId === s.registration.grantId &&
-                        n.devices.some(
-                          (peer) =>
-                            peer.peerKey === d.peerKey && peer.keys.ed25519 === d.keys.ed25519,
-                        ),
-                    ),
-                )
-                .map((d) => d.peerKey),
-            );
+            const replaced = endedEnrollments(previous, trust);
             void (async () => {
               const sink = effects ?? (await getEffects());
               if (replaced.length) {

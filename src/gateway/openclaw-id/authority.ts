@@ -49,7 +49,7 @@ import {
   createClientRecoveryOperations,
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
-import type { ResetScheduler } from "./client-trust.js";
+import type { ClientTrust, ResetScheduler } from "./client-trust.js";
 import { registrationForRun } from "./exclusive-registration.js";
 import { nextPeopleExpiry } from "./invite-expiry.js";
 import {
@@ -141,6 +141,7 @@ export function createOpenClawIdAuthority(
   let loading: Promise<StoredClaw | undefined> | undefined;
   let writeFailure: Error | undefined;
   const peopleListeners = new Set<() => void>();
+  let beforeTrustChange: ((previous: ClientTrust, next: ClientTrust) => Promise<void>) | undefined;
   let queue: Promise<unknown> = Promise.resolve();
   const settleRoles = (roles: readonly PreparedMemberRole[], recoveredCommit = false) =>
     Promise.all(
@@ -295,6 +296,10 @@ export function createOpenClawIdAuthority(
       assertCurrent?.();
     };
     assertCommitCurrent();
+    const trust = previous?.client_trust;
+    if (trust && next.client_trust && trust.digest !== next.client_trust.digest) {
+      await beforeTrustChange?.(trust, next.client_trust);
+    }
     try {
       try {
         await store.write(next, assertCommitCurrent, prepared.roles, install);
@@ -564,6 +569,9 @@ export function createOpenClawIdAuthority(
 
     currentV2Peer,
     currentV2Person,
+    setBeforeTrustChange(next: typeof beforeTrustChange) {
+      beforeTrustChange = next;
+    },
     memberProfiles: profiles.read,
     memberBrowserRequest: createBrowserRequestHandler({ serialize, load, commit }),
     inviteProfiles: profiles.inviteProfiles,

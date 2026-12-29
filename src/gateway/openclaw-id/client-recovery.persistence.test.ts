@@ -3239,7 +3239,7 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     const capture = vi.fn(() => ["browser"]);
     const close = vi.fn();
     const cancelRuns = vi.fn(async (ids: readonly string[]) => ids.length);
-    const deletePushSubscriptions = vi.fn(async () => {});
+    const deletePushSubscriptions = vi.fn(async (_peerKeys: readonly string[]) => {});
     service.bindEffects(async () => ({
       deletePushSubscriptions,
       captureConnections: capture,
@@ -3388,6 +3388,16 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
       peerKey: peer(19),
     }))!;
     expect(replacedSession.isCurrent()).toBe(true);
+    const savedKey = async () =>
+      (await readStoredClaw())!
+        .client_trust!.subjects.flatMap((s) => s.devices)
+        .find((d) => d.peerKey === peer(19))!.keys.ed25519;
+    const oldKey = await savedKey();
+    const deletedWhileOldKeysSaved: boolean[] = [];
+    deletePushSubscriptions.mockImplementation(async () => {
+      deletedWhileOldKeysSaved.push((await savedKey()) === oldKey);
+      throw new Error("subscription store unavailable");
+    });
     const replacement = await proveClientRecoveryEnrollment(
       issued.kit,
       await clientRecoveryEnrollmentForRequest(again),
@@ -3404,7 +3414,9 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     });
     expect(cancelRuns).not.toHaveBeenCalled();
     service.refreshBrowserChannels();
-    expect(deletePushSubscriptions).toHaveBeenCalledExactlyOnceWith([peer(19)]);
+    expect(deletePushSubscriptions.mock.calls).toEqual([[[peer(19)]], [[peer(19)]]]);
+    expect(deletedWhileOldKeysSaved).toEqual([true, false]);
+    deletePushSubscriptions.mockImplementation(async () => {});
     expect(admitRecordedOpenClawIdPrincipal(subscriber, "device")).toEqual(subscriber);
     expect(admitRecordedOpenClawIdPrincipal(subscriber)).toEqual(subscriber);
     expect(tunnel.push).toHaveBeenLastCalledWith(3, [peer(19)]);
