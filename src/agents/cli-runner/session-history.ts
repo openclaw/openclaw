@@ -376,16 +376,19 @@ async function loadCliSessionBranch({
   }
   await waitForSessionTranscriptProjection(sessionTarget, abortSignal);
   try {
+    // A chat too long for the limits is read without the messages its newest reset or compaction replaced.
+    const options = {
+      signal: abortSignal,
+      maxBytes: MAX_CLI_SESSION_HISTORY_BYTES,
+      maxEvents: MAX_CLI_SESSION_HISTORY_EVENTS,
+      omitReplacedMessages: true as const,
+      onTruncated: () =>
+        cliBackendLog.warn(
+          `cli session history truncated to bounded active context: ${sessionTarget.sessionId}`,
+        ),
+    };
     const manager = await withSessionTranscriptHydrationCaller("cli-context", () =>
-      SessionManager.openBoundedAsync(sessionTarget, {
-        signal: abortSignal,
-        maxBytes: MAX_CLI_SESSION_HISTORY_BYTES,
-        maxEvents: MAX_CLI_SESSION_HISTORY_EVENTS,
-        onTruncated: () =>
-          cliBackendLog.warn(
-            `cli session history truncated to bounded active context: ${sessionTarget.sessionId}`,
-          ),
-      }),
+      SessionManager.openBoundedAsync(sessionTarget, options),
     );
     return { entries: manager.getBranch(), manager };
   } catch (error) {
