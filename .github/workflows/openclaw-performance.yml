@@ -101,5 +101,14 @@ jobs:
             exit 1
           fi
           cmp python-reuse/shape.json node-reuse/shape.json
+          mkdir -p physical/sub lexical
+          ln -s "$scratch/physical/sub" lexical/link
+          ln -s "$source" physical/origin.git
+          python3 baseline.py lexical/link/../reference/. --history lexical/link/../origin.git > reference-path.json
+          node candidate.mjs lexical/link/../candidate/. --history lexical/link/../origin.git > candidate-path.json
+          cmp physical/reference/shape.json physical/candidate/shape.json
+          ln -s missing-root physical/new-link
+          node candidate.mjs physical/new-link --history "$source" > linked-path.json
+          cmp physical/reference/shape.json physical/missing-root/shape.json
           jq -c '{upstream,first,second,synthetic,stablePaths,logicalStableBytes,historyCommits,gitVersion}' node.json
           echo "Both full fixture shapes match. Node reuse preserved the source entries, bytes, mtimes, modes and refs."
