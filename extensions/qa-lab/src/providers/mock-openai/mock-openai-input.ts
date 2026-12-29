@@ -47,8 +47,15 @@ export function* scenarioHistory(input: ResponsesInputItem[], taskOrigin?: Respo
   const lastUser = input.findLastIndex(isUserTurn);
   const origin = taskOrigin ?? input.findLast(isResponsesToolCallOutput);
   const originIndex = origin ? input.lastIndexOf(origin) : -1;
+  // Compaction can omit the call and keep its receipt. A resume before
+  // that receipt still belongs to the same uninterrupted user turn.
+  let beforeUnanchoredReceipt =
+    origin !== undefined && originIndex > lastUser && isResponsesToolCallOutput(origin);
   for (let index = lastUser; index >= 0; index--) {
     const item = input[index];
+    if (item && isResponsesToolCallOutput(item)) {
+      beforeUnanchoredReceipt = false;
+    }
     if (item && isUserTurn(item)) {
       const { current, history } = splitMockConversationContext(extractInputText(item.content));
       yield {
@@ -56,6 +63,7 @@ export function* scenarioHistory(input: ResponsesInputItem[], taskOrigin?: Respo
         // A later resume can follow the authored turn that replaced a tool.
         // Without an origin, don't turn historical prompts into fresh tasks.
         currentUser: originIndex === -1 ? index === lastUser : index > originIndex,
+        beforeUnanchoredReceipt,
         item,
         text: current.replace(/^\[user sender=\{[^\n]*\}\]\n/u, ""),
       };

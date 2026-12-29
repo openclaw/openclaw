@@ -1388,6 +1388,7 @@ describe("qa mock openai server", () => {
         [exec, ferryPrompt],
         [pending, ferryPrompt],
         [ferryPrompt, pending],
+        [ferryPrompt, "Continue after compaction."],
       ].entries()) {
         const late = options("late-wait-" + index);
         const lateWait = findToolCall(await respondOpenAi(server, running, late), "wait");
@@ -2020,7 +2021,7 @@ describe("qa mock openai server", () => {
   });
   const waitingYield = { status: "waiting", runId: "yield" };
   it.each(["pending", "unknown"])(
-    "does not poll a self-yield after a replacement with a %s receipt",
+    "does not poll a self-yield after a replacement (%s receipt)",
     async (kind) => {
       const server = await startMockServer();
       const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "late-yield" } };
@@ -2055,7 +2056,7 @@ describe("qa mock openai server", () => {
     expectNoTool(await respondOpenAi(server, replay, next));
   });
 
-  it.each(["echo", "omitted", "conflict"])(
+  it.each(["echo", "omitted", "conflict", "unknown"])(
     "retires ordinary read waits on a replacement (%s)",
     async (order) => {
       const server = await startMockServer();
@@ -2072,11 +2073,13 @@ describe("qa mock openai server", () => {
       const active = receipt(pollId, "read");
       findToolCall(await respondOpenAi(server, [active], options), "wait");
       const input =
-        order === "omitted"
-          ? userInputs(ferryPrompt, pending)
-          : order === "conflict"
-            ? userInputs(...running, ferryPrompt, wait, wrong)
-            : userInputs(exec, ferryPrompt, pending);
+        order === "unknown"
+          ? userInputs(ferryPrompt, toolResult("unknown", "old"))
+          : order === "omitted"
+            ? userInputs(ferryPrompt, pending)
+            : order === "conflict"
+              ? userInputs(...running, ferryPrompt, wait, wrong)
+              : userInputs(exec, ferryPrompt, pending);
       const reply = await respondOpenAi(server, input, options);
       expectNoTool(reply);
       expect(outputText(reply)).toBe("FERRY-OK");
