@@ -923,7 +923,6 @@ export async function reloadGatewayPlugins(
             : undefined;
         if (waiting) {
           waiting.waitUntilIdle = new Set(saved.keys());
-          facts.phase = "drain";
         }
         if (!(error instanceof GatewayConfigReloadSupersededError)) {
           for (const [id, versions] of saved) {
@@ -957,13 +956,14 @@ export async function reloadGatewayPlugins(
             announceUpdate();
           }
         }
+        const phase = waiting && facts.phase === "prepare" ? "drain" : facts.phase;
         throw new PluginRuntimeApplicationError(
-          `Plugin operation failed during ${facts.phase}: ${formatErrorMessage(failure)}`,
+          `Plugin operation failed during ${phase}: ${formatErrorMessage(failure)}`,
           {
             operationId: lifecycle.operationId,
             generation: getPluginRuntimeGeneration(),
             pluginIds: [...changedPluginIds].toSorted(),
-            phase: facts.phase,
+            phase,
             committed: facts.committed,
             ...(runtimeRestorationFailed ? { runtimeRestorationFailed: true } : {}),
           },

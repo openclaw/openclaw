@@ -550,7 +550,7 @@ export function startGatewayConfigReloader(
             `config source revision ${initialEpoch} accepted (${candidate?.origin ?? "file"})`,
           );
           opts.onReloadEnabledChange?.(nextSettings.mode !== "off");
-          if (runtimeApplied && !pluginDrainRetry && !pluginLifecycle) {
+          if (runtimeApplied && !pluginLifecycle && (unchanged || !pluginDrainRetry)) {
             opts.onPluginInstallsSettled?.(nextPluginInstallRecords, "applied");
           }
           if (changedPaths.length > 0) {

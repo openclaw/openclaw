@@ -62,7 +62,15 @@ export function createGatewayPluginRuntimeGeneration(params: {
       if (!update) {
         return undefined;
       }
-      const retirement = [...blocked].find((entry) => entry.pluginId === entryId)?.retirement.state;
+      let retirement: "pending" | "failed" | undefined;
+      for (const entry of blocked) {
+        if (entry.pluginId === entryId && entry.retirement.state !== "retired") {
+          retirement = entry.retirement.state;
+          if (retirement === "failed") {
+            break;
+          }
+        }
+      }
       const reason =
         update.status === "waiting"
           ? "Waiting for active work or cleanup to finish"
