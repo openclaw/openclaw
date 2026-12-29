@@ -130,9 +130,11 @@ export async function runRemoteGatewayInferenceOnboarding(
     try {
       // The Gateway starts a new provider sign-in through its own method; the other one refuses it.
       const signIn = params.kind === "provider-auth";
-      let lastContact = performance.now();
+      let lastContact = 0;
       const contact = () => {
-        lastContact = performance.now();
+        if (signIn) {
+          lastContact = performance.now();
+        }
       };
       const offlineBudgetMs = () =>
         lastContact + GATEWAY_RESTART_WAIT_TIMEOUT_MS - performance.now();
@@ -153,8 +155,11 @@ export async function runRemoteGatewayInferenceOnboarding(
         try {
           return await send(answer);
         } catch (error) {
-          gatewayOffline = isGatewayTransportError(error) && offlineBudgetMs() <= 0;
-          if (!signIn || gatewayOffline || !isGatewayTransportError(error)) {
+          if (!signIn || !isGatewayTransportError(error)) {
+            throw error;
+          }
+          gatewayOffline = offlineBudgetMs() <= 0;
+          if (gatewayOffline) {
             throw error;
           }
           return undefined;
