@@ -10,9 +10,17 @@ import {
 type ConversationWindow = {
   updatedAt: number | undefined;
   visits: number;
-  state: "pending" | "covered" | "published" | "empty" | "missing" | "incomplete";
-  cursor?: { through: number; recoverBoundary?: true };
+  state: "pending" | "covered" | "published" | "partial" | "empty" | "missing" | "incomplete";
+  cursor?: {
+    through: number;
+    recoverBoundary?: true;
+    partialBefore?: number;
+    resumeAfter?: number;
+    coveredFrom?: number;
+  };
   through?: number;
+  oldestThrough?: number;
+  coveredFrom?: number;
   nextOffset?: number;
   complete?: boolean;
   exhausted?: boolean;
@@ -22,7 +30,55 @@ type ConversationWindow = {
   hasMessages?: boolean;
 };
 
-type TruncatedPublication = { listedAt?: number; truncatedCount: number };
+type PublicationMetadata = {
+  listedAt?: number;
+  truncatedCount?: number;
+  partialBefore?: number;
+  coveredFrom?: number;
+};
+
+function startOfLocalDayMs(
+  timezone: string | undefined,
+  day: Intl.DateTimeFormat,
+  today: string,
+): number {
+  const [year, month, date] = today.split("-").map(Number);
+  const targetUtc = Date.UTC(year!, month! - 1, date!, 0, 0, 0);
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  const zonedUtc = (ms: number) => {
+    const map: Record<string, number> = {};
+    for (const part of parts.formatToParts(ms)) {
+      if (part.type !== "literal") {
+        map[part.type] = Number(part.value);
+      }
+    }
+    return Date.UTC(
+      map.year!,
+      map.month! - 1,
+      map.day!,
+      map.hour === 24 ? 0 : map.hour!,
+      map.minute!,
+      map.second!,
+    );
+  };
+  let guess = targetUtc;
+  for (let i = 0; i < 2; i++) {
+    const next = guess + (targetUtc - zonedUtc(guess));
+    if (i === 0 || day.format(next) === today) {
+      guess = next;
+    }
+  }
+  return guess;
+}
 
 function validActivity(updatedAt: number | undefined): updatedAt is number {
   return updatedAt !== undefined && Number.isSafeInteger(updatedAt) && updatedAt >= 0;
@@ -73,6 +129,7 @@ export class ConversationScribeWork {
     private readonly activeOnly: boolean,
     private readonly eligible: (row: Record<string, unknown>) => boolean,
     private readonly isCarryover?: (row: Record<string, unknown>) => boolean,
+    private readonly defaultAfter?: number,
   ) {}
 
   static fromPrompt(
@@ -123,6 +180,12 @@ export class ConversationScribeWork {
       today !== undefined &&
       earliestDay !== undefined &&
       earliestDay < today;
+    const defaultAfter =
+      earliest !== undefined
+        ? earliest - 1
+        : day && earliestDay
+          ? startOfLocalDayMs(timezone, day, earliestDay) - 1
+          : undefined;
     return new ConversationScribeWork(
       sessionKey,
       Number(/^- Each run: learn up to (\d+) pending conversations\.$/m.exec(prompt)?.[1] ?? 0),
@@ -149,6 +212,7 @@ export class ConversationScribeWork {
             Number.isFinite(row.updatedAt) &&
             day.format(row.updatedAt) < today
         : undefined,
+      defaultAfter,
     );
   }
 
@@ -288,6 +352,16 @@ export class ConversationScribeWork {
           window.cursor = {
             through: cursor.through,
             ...(cursor.recoverBoundary === true ? { recoverBoundary: true } : {}),
+            ...(typeof cursor.partialBefore === "number" &&
+            Number.isSafeInteger(cursor.partialBefore)
+              ? { partialBefore: cursor.partialBefore }
+              : {}),
+            ...(typeof cursor.resumeAfter === "number" && Number.isSafeInteger(cursor.resumeAfter)
+              ? { resumeAfter: cursor.resumeAfter }
+              : {}),
+            ...(typeof cursor.coveredFrom === "number" && Number.isSafeInteger(cursor.coveredFrom)
+              ? { coveredFrom: cursor.coveredFrom }
+              : {}),
           };
         }
       }
@@ -336,7 +410,15 @@ export class ConversationScribeWork {
       window.exhaustedOffset = undefined;
       if (reset || data.offset === 0) {
         window.complete = false;
-        window.through = undefined;
+        window.through =
+          window.cursor?.partialBefore !== undefined || this.needsWiderCoverage(window.cursor)
+            ? window.cursor?.through
+            : undefined;
+        window.oldestThrough = undefined;
+        window.coveredFrom =
+          window.cursor?.coveredFrom !== undefined && !this.needsWiderCoverage(window.cursor)
+            ? window.cursor.coveredFrom
+            : undefined;
         window.nextOffset = undefined;
         window.hasMessages = false;
         window.truncatedCount = undefined;
@@ -395,14 +477,30 @@ export class ConversationScribeWork {
       if (truncated) {
         window.truncatedCount = (window.truncatedCount ?? 0) + 1;
       }
+      if (read?.bounded === true && this.defaultAfter !== undefined) {
+        if (
+          !window.cursor ||
+          (window.cursor.partialBefore !== undefined && window.cursor.resumeAfter === undefined) ||
+          this.needsWiderCoverage(window.cursor)
+        ) {
+          window.coveredFrom = this.defaultAfter;
+        }
+      }
       window.hasMessages ||= data.messages.length > 0;
-      if (window.complete && !window.hasMessages) {
+      if (
+        window.complete &&
+        !window.hasMessages &&
+        window.cursor?.partialBefore === undefined &&
+        !this.needsWiderCoverage(window.cursor)
+      ) {
         window.state = "empty";
       }
       for (const message of data.messages) {
         const stamp = asOptionalRecord(message)?.timestamp;
         if (typeof stamp === "number" && Number.isSafeInteger(stamp)) {
           window.through = Math.max(stamp, window.through ?? 0);
+          window.oldestThrough =
+            window.oldestThrough === undefined ? stamp : Math.min(stamp, window.oldestThrough);
         }
       }
     } else if (
@@ -415,10 +513,15 @@ export class ConversationScribeWork {
       data.items.some((item) => asOptionalRecord(item)?.key === "checkpoint")
     ) {
       const window = this.windows.get(data.sessionKey);
-      if (window?.state === "pending" && window.complete && data.through === window.through) {
+      const isPartial = typeof data.partialBefore === "number";
+      if (
+        window?.state === "pending" &&
+        data.through === window.through &&
+        (isPartial ? !window.complete && window.nextOffset !== undefined : window.complete)
+      ) {
         delete window.released;
-        window.state = "published";
-        if (window.updatedAt !== this.listed.get(data.sessionKey)) {
+        window.state = isPartial ? "partial" : "published";
+        if (!isPartial && window.updatedAt !== this.listed.get(data.sessionKey)) {
           this.invalidatePlan();
         }
         this.published++;
@@ -434,15 +537,46 @@ export class ConversationScribeWork {
     }
   }
 
+  private needsWiderCoverage(cursor: ConversationWindow["cursor"]): boolean {
+    return (
+      cursor?.coveredFrom !== undefined &&
+      (this.defaultAfter === undefined || this.defaultAfter < cursor.coveredFrom)
+    );
+  }
+
+  requiredAfter(): number | undefined {
+    return this.defaultAfter;
+  }
+
   historyAfter(key: string, result?: object) {
     const activity = this.listed.get(key);
-    if (result && this.batch) {
+    if (result && (this.batch || this.defaultAfter !== undefined)) {
       conversationReadActivity.set(result, {
         scan: this.inventoryScan,
         activity: validActivity(activity) ? activity : null,
       });
     }
-    return this.windows.get(key)?.cursor?.through;
+    const cursor = this.windows.get(key)?.cursor;
+    if (cursor?.partialBefore !== undefined) {
+      return this.needsWiderCoverage(cursor)
+        ? this.defaultAfter
+        : (cursor.resumeAfter ?? this.defaultAfter);
+    }
+    if (this.needsWiderCoverage(cursor)) {
+      return this.defaultAfter;
+    }
+    return cursor?.through ?? this.defaultAfter;
+  }
+
+  historySkipWindow(key: string): { after: number; through: number } | undefined {
+    const cursor = this.windows.get(key)?.cursor;
+    if (cursor?.partialBefore !== undefined) {
+      return { after: cursor.partialBefore, through: cursor.through };
+    }
+    if (this.needsWiderCoverage(cursor)) {
+      return { after: cursor!.coveredFrom!, through: cursor!.through };
+    }
+    return undefined;
   }
 
   recoverBoundary(key: string, offset: number): boolean {
@@ -558,6 +692,7 @@ export class ConversationScribeWork {
       unavailable: this.snapshot.unavailable,
       offset: this.snapshot.offset,
       batchLimit: Math.max(0, slots),
+      ...(this.defaultAfter !== undefined ? { requiredAfter: this.defaultAfter } : {}),
     };
   }
 
@@ -590,13 +725,42 @@ export class ConversationScribeWork {
   publicationWindow(
     key: string,
     through: number,
-  ): number | "covered" | TruncatedPublication | undefined {
+    partial = false,
+  ): number | "covered" | PublicationMetadata | undefined {
     const window = this.windows.get(key);
     if (
+      !partial &&
       (window?.state === "covered" || window?.state === "published") &&
       window.through === through
     ) {
       return "covered";
+    }
+    if (partial) {
+      if (
+        !this.listed.has(key) ||
+        (this.batch > 0 && this.published >= this.batch) ||
+        window?.released ||
+        window?.state !== "pending" ||
+        window.complete ||
+        window.nextOffset === undefined ||
+        !window.hasMessages ||
+        window.through !== through ||
+        window.oldestThrough === undefined
+      ) {
+        throw new Error(
+          "No contiguous unread pages of this planned source match the proposed partial checkpoint. Nothing was published.",
+        );
+      }
+      const priorPartial = window.cursor?.partialBefore;
+      if (priorPartial !== undefined && window.oldestThrough >= priorPartial) {
+        throw new Error(
+          "No additional unread pages of this planned source match the proposed partial checkpoint. Nothing was published.",
+        );
+      }
+      return {
+        ...(window.updatedAt !== undefined ? { listedAt: window.updatedAt } : {}),
+        partialBefore: window.oldestThrough,
+      };
     }
     if (
       !this.listed.has(key) ||
@@ -610,12 +774,17 @@ export class ConversationScribeWork {
         "No complete read of this planned source matches the proposed checkpoint. Nothing was published.",
       );
     }
-    return window.truncatedCount
-      ? {
-          ...(window.updatedAt !== undefined ? { listedAt: window.updatedAt } : {}),
-          truncatedCount: window.truncatedCount,
-        }
-      : window.updatedAt;
+    const effectiveCoveredFrom =
+      window.coveredFrom ??
+      (!this.needsWiderCoverage(window.cursor) ? window.cursor?.coveredFrom : undefined);
+    if (window.truncatedCount || effectiveCoveredFrom !== undefined) {
+      return {
+        ...(window.updatedAt !== undefined ? { listedAt: window.updatedAt } : {}),
+        ...(window.truncatedCount ? { truncatedCount: window.truncatedCount } : {}),
+        ...(effectiveCoveredFrom !== undefined ? { coveredFrom: effectiveCoveredFrom } : {}),
+      };
+    }
+    return window.updatedAt;
   }
 
   get trackingBatch() {
@@ -631,6 +800,7 @@ export class ConversationScribeWork {
       return undefined;
     }
     let released = 0;
+    let partialRemaining = 0;
     let unfinished = 0;
     let skipped = 0;
     let incomplete = this.unavailable;
@@ -642,7 +812,9 @@ export class ConversationScribeWork {
         released++;
         continue;
       }
-      if (window.state === "empty" || window.state === "missing") {
+      if (window.state === "partial") {
+        partialRemaining++;
+      } else if (window.state === "empty" || window.state === "missing") {
         skipped++;
       } else if (window.state === "incomplete") {
         incomplete++;
@@ -660,7 +832,7 @@ export class ConversationScribeWork {
     const remaining =
       this.remaining === undefined
         ? undefined
-        : this.remaining + unfinished + this.deferred.size + released;
+        : this.remaining + unfinished + partialRemaining + this.deferred.size + released;
     const deferred = this.uncertain
       ? ", remaining unknown — the list changed during paging; retry next run"
       : remaining === undefined
@@ -699,9 +871,6 @@ export class ConversationScribeWork {
     const incomplete = [...this.windows].filter(
       ([key, window]) => this.listed.has(key) && !window.released && window.state === "incomplete",
     );
-    if (!this.batch && allowIncomplete && !incomplete.length) {
-      return undefined;
-    }
     let hint: string | undefined;
     if (this.more) {
       hint = `Finish the in-scope sessions_list pagination from offset ${this.listOffset} before ending.`;
@@ -736,7 +905,9 @@ export class ConversationScribeWork {
           hint =
             "The readable source " +
             JSON.stringify(key) +
-            " does not have a published checkpoint for its last read. Finish its window with knowledge_finish_conversation, or report the genuine failure. Do not repeat completed writes.";
+            " does not have a published checkpoint for its last read. Finish its window with knowledge_finish_conversation" +
+            (window.through !== undefined ? ` (through: ${window.through})` : "") +
+            ", or report the genuine failure. Do not repeat completed writes.";
         }
         break;
       }
@@ -780,6 +951,7 @@ export function createConversationScribeToolBindings(
       getWork()?.recoverBoundary(key, offset),
     knowledge_conversation_history_after: (key: string, result: object) =>
       getWork()?.historyAfter(key, result),
+    knowledge_conversation_skip_window: (key: string) => getWork()?.historySkipWindow(key),
     knowledge_conversation_exhausted: (key: string, offset: number) =>
       getWork()?.recoveryExhausted(key, offset),
     knowledge_conversation_scan: (
@@ -804,9 +976,10 @@ export function createConversationScribeToolBindings(
       return true;
     },
     knowledge_conversation_carryover: () => getWork()?.carryoverSources() ?? [],
+    knowledge_conversation_required_after: () => getWork()?.requiredAfter(),
     knowledge_plan_conversations: (key: string, updatedAt: number) =>
       getWork()?.isListedAt(key, updatedAt) ?? true,
-    knowledge_finish_conversation: (key: string, through: number) =>
-      getWork()?.publicationWindow(key, through),
+    knowledge_finish_conversation: (key: string, through: number, partial?: boolean) =>
+      getWork()?.publicationWindow(key, through, partial),
   };
 }
