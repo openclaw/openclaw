@@ -201,7 +201,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
           params.uncompactedEffectiveTools.some(
             (t) =>
               t.name === tool.name &&
-              getPluginToolMeta(t)?.alwaysLoadedRank !== undefined &&
+              getPluginToolMeta(t) !== undefined &&
               !getPluginToolMeta(t)?.mcp,
           )
         ) {

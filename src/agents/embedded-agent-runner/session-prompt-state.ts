@@ -705,9 +705,10 @@ export function prepareSessionToolSurface(
         pinned.push(unavailable(name));
       }
     }
-    const namesFor = createSessionToolNameResolver(bindings, reserved, () =>
-      collectAllowedToolNames(params),
-    );
+    const namesFor = createSessionToolNameResolver(
+      bindings,
+      reserved,
+    )(() => collectAllowedToolNames(params));
     for (const tool of rebuilding ? params.tools : (additions ?? [])) {
       if (rebound?.has(tool)) {
         continue;

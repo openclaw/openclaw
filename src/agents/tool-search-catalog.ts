@@ -717,9 +717,10 @@ export function applyToolCatalogCompaction(
     return (
       (source === "mcp" && aliases?.has(tool.name)) ||
       (params.selectPluginTools !== undefined &&
-        getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined &&
-        (catalogRef.directClientToolNames?.has(tool.name) === true ||
-          (catalogRef.hasSessionToolListing === true &&
+        ((getPluginToolMeta(tool) !== undefined &&
+          catalogRef.directClientToolNames?.has(normalizeToolPolicyName(tool.name)) === true) ||
+          (getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined &&
+            catalogRef.hasSessionToolListing === true &&
             !catalogRef.sessionPinnedToolNames?.has(tool.name)))) ||
       selected({ source, name: tool.name })
     );
@@ -738,20 +739,29 @@ export function applyToolCatalogCompaction(
         ? createToolExecutionMatcher(params.toolExecutionAllow)
         : undefined;
       const direct = new Set<string>();
-      const clientNames =
-        catalogRef.directClientToolNames &&
-        new Set(Array.from(catalogRef.directClientToolNames, normalizeToolPolicyName));
       const required = (tool: AnyAgentTool) =>
         !catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name);
       const resolve = catalogRef.resolvePluginNames;
-      const project = resolve
-        ? (extra: readonly string[]) =>
-            resolve(marked, () => [...tools.filter(required).map((t) => t.name), ...extra])
-        : undefined;
-      const published = project?.([]);
+      const mandatory = resolve ? tools.filter(required).map((t) => t.name) : [];
+      const index =
+        resolve && new Map(marked.map((tool, position) => [tool.name, { tool, position }]));
+      const project =
+        resolve && index
+          ? (extra: readonly string[]) => {
+              const names = [...mandatory, ...extra];
+              const active = names
+                .flatMap((n) => index.get(n) ?? [])
+                .toSorted((a, b) => a.position - b.position);
+              return resolve(
+                active.map((t) => t.tool),
+                () => names,
+              );
+            }
+          : undefined;
+      const published = resolve?.(marked, () => mandatory);
       const eligible = marked.filter((tool) => {
         if (
-          catalogRef.directClientToolNames?.has(tool.name) ||
+          catalogRef.directClientToolNames?.has(normalizeToolPolicyName(tool.name)) ||
           published?.get(tool.name)?.length === 0
         ) {
           return false;
@@ -762,7 +772,6 @@ export function applyToolCatalogCompaction(
         }
         return (
           unique.has(tool.name) &&
-          !clientNames?.has(normalizeToolPolicyName(tool.name)) &&
           isAgentToolExecutionAvailable(tool) &&
           (!allowed || toolPolicyNames(tool).some(allowed))
         );

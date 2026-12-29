@@ -48,41 +48,46 @@ export function sessionToolMcpIdentity(tool: Pick<AnyAgentTool, "name">): string
 export function createSessionToolNameResolver(
   bindings: ReadonlyMap<string, string | undefined> | undefined,
   reserved: ReadonlySet<string>,
-  allowedNames: () => Iterable<string>,
+  rebindSaved = false,
 ) {
-  let occupied: Set<string> | undefined;
-  return (tool: AnyAgentTool, rebindSaved = false) => {
-    const identity = sessionToolMcpIdentity(tool);
-    const own: string[] = [];
-    for (const [name, id] of bindings ?? []) {
-      if (id === identity && (rebindSaved || !reserved.has(name.toLowerCase()))) {
-        own.push(name);
+  const byIdentity = new Map<string, string[]>();
+  for (const [name, id] of bindings ?? []) {
+    if (id && (rebindSaved || !reserved.has(name.toLowerCase()))) {
+      const names = byIdentity.get(id) ?? [];
+      names.push(name);
+      byIdentity.set(id, names);
+    }
+  }
+  return (allowedNames: () => Iterable<string>) => {
+    let occupied: Set<string> | undefined;
+    return (tool: AnyAgentTool) => {
+      const identity = sessionToolMcpIdentity(tool);
+      const own = identity === null ? undefined : byIdentity.get(identity);
+      if (own?.length) {
+        return own;
       }
-    }
-    if (own.length) {
-      return own;
-    }
-    if (!reserved.has(tool.name.toLowerCase())) {
-      return [tool.name];
-    }
-    const mcp = getPluginToolMeta(tool)?.mcp;
-    const node = getAgentToolNodeInvocation(tool);
-    const serverName = mcp?.safeServerName ?? (node && sanitizeNodeIdFragment(node.nodeId));
-    if (!serverName) {
-      return [];
-    }
-    occupied ??= normalizeReservedToolNames([
-      ...reserved,
-      ...(bindings?.keys() ?? []),
-      ...allowedNames(),
-    ]);
-    const name = buildSafeToolName({
-      serverName,
-      toolName: mcp?.toolName ?? tool.name,
-      reservedNames: occupied,
-    });
-    occupied.add(name.toLowerCase());
-    return [name];
+      if (!reserved.has(tool.name.toLowerCase())) {
+        return [tool.name];
+      }
+      const mcp = getPluginToolMeta(tool)?.mcp;
+      const node = getAgentToolNodeInvocation(tool);
+      const serverName = mcp?.safeServerName ?? (node && sanitizeNodeIdFragment(node.nodeId));
+      if (!serverName) {
+        return [];
+      }
+      occupied ??= normalizeReservedToolNames([
+        ...reserved,
+        ...(bindings?.keys() ?? []),
+        ...allowedNames(),
+      ]);
+      const name = buildSafeToolName({
+        serverName,
+        toolName: mcp?.toolName ?? tool.name,
+        reservedNames: occupied,
+      });
+      occupied.add(name.toLowerCase());
+      return [name];
+    };
   };
 }
 

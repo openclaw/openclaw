@@ -138,9 +138,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     if (definitions) {
       names = new Set();
       let mcpNames: Set<string> | undefined;
-      const clients =
-        catalogRef?.directClientToolNames &&
-        new Set(Array.from(catalogRef.directClientToolNames, normalizeToolPolicyName));
+      const clients = catalogRef?.directClientToolNames;
       const listed = new Map(definitions.map((tool) => [tool.name, tool.mcpIdentity]));
       const identities = new Map(listed);
       available = indexSessionTools(tools);
@@ -158,9 +156,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
             (aliases ??= new Set()).add(name);
           } else if (
             !clients?.has(normalizeToolPolicyName(name)) ||
-            !tools.some(
-              (t) => t.name === name && getPluginToolMeta(t)?.alwaysLoadedRank !== undefined,
-            )
+            !getPluginToolMeta(available.get(name) ?? { name })
           ) {
             names.add(name);
           }
@@ -178,12 +174,13 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       }
       if (additive && catalogRef && aliases?.size) {
         const { bindings, requesterChanged } = snapshot;
+        const resolve = createSessionToolNameResolver(bindings, reserved, !requesterChanged);
         catalogRef.resolvePluginNames = (marked, occupied) => {
-          const namesFor = createSessionToolNameResolver(bindings, reserved, () => [
+          const namesFor = resolve(() => [
             ...occupied(),
             ...(input.bundleTools.clientTools ?? []).map((t) => t.function.name),
           ]);
-          return new Map(marked.map((tool) => [tool.name, namesFor(tool, !requesterChanged)]));
+          return new Map(marked.map((tool) => [tool.name, namesFor(tool)]));
         };
       }
     }
@@ -218,7 +215,8 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
               .filter(
                 (name) =>
                   search.mode === "directory" || !deferredBySelector?.({ source: "client", name }),
-              ),
+              )
+              .map(normalizeToolPolicyName),
           )
         : undefined;
     }
