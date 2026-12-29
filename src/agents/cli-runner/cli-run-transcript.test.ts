@@ -200,6 +200,44 @@ it.each([
     ]);
   },
 );
+it("keeps streamed narration in recoverable history before an unbound final", async () => {
+  const { persist, target } = await transcriptFixture("streamed-narration");
+  const note = "Reading the file.";
+  const answer = "Second answer.";
+  const deliveryText = ["First answer.", note, answer].join("\n\n");
+  await persist(
+    resolveCliAssistantRows({
+      output: {
+        text: deliveryText,
+        answerNativeIds: { 0: [] },
+        resultOnlyClose: true,
+        preToolText: [{ text: note, offset: deliveryText.indexOf(note), timestamp: 10, line: 2 }],
+      },
+      deliveryText,
+      nativeFallbackParts: ["First answer.", ""],
+      nativeReplies: [],
+      finalMessageText: answer,
+      sourceReplyWasDelivered: false,
+    }),
+  );
+  const messages = await transcriptMessages(target);
+  expect(messages[1]).toMatchObject({ endTurn: false, excludeFromContext: true });
+  const history = projectChatDisplayMessagesWithState(messages, {
+    activity: false,
+    includeCommentaryFallbacks: true,
+  }).messages;
+  expect(history.map((message) => extractAssistantTranscriptSourceText(message))).toEqual([
+    "First answer.",
+    note,
+    answer,
+  ]);
+  expect(history[1]).not.toHaveProperty("openclawStreamFallback");
+  expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toMatchObject([
+    { content: [{ text: "First answer." }] },
+    { content: [{ text: answer }] },
+  ]);
+});
+
 it("saves missing narration outside model context and gives transcript hooks each original reply", async () => {
   const { persist, target } = await transcriptFixture("tool-narration");
   const registry = createEmptyPluginRegistry();

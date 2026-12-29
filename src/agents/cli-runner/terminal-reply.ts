@@ -162,11 +162,12 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     textParts: cleanedParts ?? (text === output.text ? output.textParts : undefined),
     finalMessageText,
     nativeFallbackParts: recoveredParts,
-    nativeFinalText:
-      finalMessageText ??
-      (prepared.terminalReply.disposition === "silent" && output.rawFinalText === undefined
-        ? output.text
-        : undefined),
+    nativeFinalText: recoveredParts?.at(-1)
+      ? undefined
+      : (finalMessageText ??
+        (prepared.terminalReply.disposition === "silent" && output.rawFinalText === undefined
+          ? output.text
+          : undefined)),
     terminalReply:
       prepared.terminalReply.disposition === "visible"
         ? sanitizeAgentRunTerminalReply(finalText)

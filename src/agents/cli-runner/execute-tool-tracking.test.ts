@@ -8,7 +8,15 @@ import {
 } from "../../gateway/mcp-http.loopback-runtime.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import type { CliNativeReply } from "../cli-output-contracts.js";
-import { createClaudeParser, joinJsonlFrames } from "../cli-output.test-helpers.js";
+import {
+  claudeBlockStart,
+  claudeBlockStop,
+  claudeMessageStart,
+  claudeMessageStop,
+  claudeTextDelta,
+  createClaudeParser,
+  joinJsonlFrames,
+} from "../cli-output.test-helpers.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
 import type { RunModelWorkState } from "../embedded-agent-runner/run/retry-budget.js";
@@ -1275,6 +1283,56 @@ describe("CLI message send evidence", () => {
       ]);
       expect(rows.text).toBe("Closing.");
       expect(rows.nativeIdentity).toBeUndefined();
+    },
+  );
+
+  it.each(["repeat", "narration"])(
+    "persists a result-only close once after an interim answer: %s",
+    (mode) => {
+      const context = buildPreparedCliRunContext();
+      const replies: CliNativeReply[] = [];
+      const parser = createClaudeParser({
+        omitPreToolText: true,
+        onNativeReply: (r) => replies.push(r),
+      });
+      const result = { type: "result", subtype: "success", session_id: "session" };
+      const note = "Reading the file.";
+      const repeat = mode === "repeat";
+      parser.push(
+        joinJsonlFrames(
+          { type: "system", subtype: "init", session_id: "session" },
+          { ...result, result: "First answer.", openclaw_interim_result: true },
+          ...(repeat
+            ? [{ ...result, result: "Second answer.", openclaw_interim_result: true }]
+            : [
+                claudeMessageStart(),
+                claudeTextDelta(note),
+                claudeBlockStart({ type: "tool_use", id: "read", name: "Read", input: {} }, 1),
+                claudeBlockStop(1),
+                claudeMessageStop(),
+                claudeMessageStart(),
+                claudeTextDelta("Second answer."),
+              ]),
+          { ...result, result: "Second answer." },
+          "",
+        ),
+      );
+      parser.finish();
+      const output = parser.getOutput()!;
+      const prepared = prepareCliRunTerminalReply(context, output);
+      const rows = resolveCliAssistantRows({
+        output,
+        cliSessionId: "session",
+        nativeReplies: replies,
+        deliveryText: output.streamedTextParts?.join("\n\n"),
+        nativeFallbackParts: prepared.nativeFallbackParts,
+        finalMessageText: prepared.nativeFinalText,
+        sourceReplyWasDelivered: false,
+      });
+      expect(rows.nativeIdentity).toBeUndefined();
+      expect([...rows.nativeReplies.map((row) => row.text), rows.text]).toEqual(
+        repeat ? ["First answer.", "Second answer."] : ["First answer.", note, "Second answer."],
+      );
     },
   );
 

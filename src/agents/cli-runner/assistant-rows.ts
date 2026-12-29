@@ -8,14 +8,11 @@ import { cliNativeReplyKey } from "./assistant-identity.js";
 
 function includeStreamedNarration(
   replies: CliNativeReply[],
-  terminal: Pick<CliNativeReply, "cliSessionId" | "externalId" | "text">,
+  terminal: Pick<CliNativeReply, "cliSessionId" | "externalId"> | undefined,
   delivery: string,
   observations: CliPreToolText[],
 ): (CliNativeReply | CliPreToolText)[] {
-  if (!terminal.text || delivery === terminal.text) {
-    return replies;
-  }
-  const terminalKey = cliNativeReplyKey(terminal);
+  const terminalKey = terminal && cliNativeReplyKey(terminal);
   const late = replies.filter(
     (reply) => reply.sourceText !== undefined && cliNativeReplyKey(reply) !== terminalKey,
   );
@@ -415,15 +412,13 @@ export function resolveCliAssistantRows(params: {
     }
   }
   const receipt = params.sourceReplyWasDelivered ? output.sourceReplyCheckpoint : undefined;
-  if (
-    params.finalMessageText &&
-    !params.sourceReplyWasDelivered &&
+  const resultOnlyText =
     output.resultOnlyClose &&
+    !params.sourceReplyWasDelivered &&
     !output.terminalInterruption &&
     !output.yielded
-  ) {
-    return { text: params.finalMessageText, nativeReplies: [...prefix, ...replies] };
-  }
+      ? params.finalMessageText
+      : undefined;
   const checkpointId = receipt?.resultId ?? finalId;
   const terminal =
     !output.yielded &&
@@ -437,10 +432,11 @@ export function resolveCliAssistantRows(params: {
           cliSessionId: params.cliSessionId,
           externalId: checkpointId,
         }
-      : !params.sourceReplyWasDelivered && !output.pendingNativeText
+      : !resultOnlyText && !params.sourceReplyWasDelivered && !output.pendingNativeText
         ? replies.at(-1)
         : undefined;
-  let persistedText = terminal?.text;
+  const terminalText = resultOnlyText ?? terminal?.text;
+  let persistedText = terminalText;
   if (
     terminal &&
     !params.preserveNativeWrites &&
@@ -495,8 +491,9 @@ export function resolveCliAssistantRows(params: {
     ...(terminal && receipt ? { sourceReplyCheckpointKey: receipt.mirrorKey } : {}),
     nativeReplies: [
       ...prefix,
-      ...(terminal &&
+      ...(terminalText &&
       params.deliveryText &&
+      params.deliveryText !== terminalText &&
       output.preToolText?.length &&
       !params.sourceReplyWasDelivered &&
       !output.terminalInterruption &&

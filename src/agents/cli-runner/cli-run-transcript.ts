@@ -467,7 +467,7 @@ export async function persistCliAssistantTranscript(params: {
                 {
                   type: "text",
                   text: params.text,
-                  ...((narration || params.phase) &&
+                  ...(params.phase &&
                     params.stopReason === "stop" && {
                       textSignature: JSON.stringify({
                         v: 1,
