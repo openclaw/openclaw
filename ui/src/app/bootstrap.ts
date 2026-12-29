@@ -73,7 +73,6 @@ import type { EarlyApplicationGateway } from "./early-gateway.ts";
 import { startGatewayPageActivation } from "./gateway-page-activation.ts";
 import { startGatewayPresenceActivity } from "./gateway-presence-activity.ts";
 import { createApplicationGateway } from "./gateway-store.ts";
-import type { ApplicationGatewayOptions } from "./gateway.ts";
 import { createGuestWelcome } from "./guest-welcome-handle.ts";
 import { startControlUiInteractionTiming } from "./interaction-timing.ts";
 import { startLinkReaderRouting } from "./link-reader-routing.ts";
@@ -82,7 +81,6 @@ import { isMobileNavLayout, usesBrowserDrawer } from "./mobile-nav-layout.ts";
 import { createNativeChatDrafts } from "./native-bridge.ts";
 import type { NativeConversationBridge } from "./native-conversation-types.ts";
 import { prepareNativeUpdateFallback, startNativeLinkRouting } from "./native-link-routing.ts";
-import { setNativeControlHost } from "./native-web-chrome.ts";
 import { createApplicationOverlays } from "./overlays.ts";
 import { isBrowserPanelAvailable } from "./panel-availability.ts";
 import {
@@ -92,13 +90,9 @@ import {
 import { applyServerUiPrefs } from "./server-prefs-reconcile.ts";
 import { extractProfileUiPrefs, PROFILE_UI_PREFERENCE_KEYS } from "./server-prefs-state.ts";
 import { createApplicationPlacementStartup } from "./session-placement-startup.ts";
-import {
-  loadGatewaySessionSelection,
-  loadSettings,
-  patchSettings,
-  resolveGatewayCredentialsForUrlEdit,
-} from "./settings.ts";
+import { loadGatewaySessionSelection, loadSettings, patchSettings } from "./settings.ts";
 import { createSidebarAttentionStore } from "./sidebar-attention-store.ts";
+import { createStartupGatewaySelection } from "./startup-gateway-selection.ts";
 import { createStartupLifecycle, type StartupStep } from "./startup-lifecycle.ts";
 import { bindUpdateConfigWriteInterlock } from "./update-config-interlock.ts";
 import { bindUpdateToast } from "./update-toast.ts";
@@ -131,8 +125,7 @@ export function bootstrapApplication(
   const connectionBootstrap = createConnectionBootstrapCoordinator();
   const pendingNativeControlAuth = startup.pendingNativeControlAuth ?? null;
   const deferredNativeStart = pendingNativeControlAuth?.deferBrowserStart === true;
-  const connectionClientOptions: ApplicationGatewayOptions["clientOptions"] =
-    startup.nativeClient ?? (pendingNativeControlAuth ? {} : undefined);
+  const selection = createStartupGatewaySelection(startup);
   const gateway = createApplicationGateway(
     settings,
     startup.password ?? "",
@@ -141,7 +134,7 @@ export function bootstrapApplication(
       earlyGateway,
       connectionBootstrap,
       persistDefaultConnectionSettings: documentMode === null,
-      deferConnectionStart: pendingNativeControlAuth?.deferBrowserStart === true,
+      deferConnectionStart: deferredNativeStart,
       ownsWarmBoot,
       resourceBasePath,
       get chatTimeouts() {
@@ -157,7 +150,8 @@ export function bootstrapApplication(
       ...(!hasPendingGateway && startup.pendingBootstrapProfile
         ? { bootstrapProfile: startup.pendingBootstrapProfile }
         : {}),
-      ...(connectionClientOptions ? { clientOptions: connectionClientOptions } : {}),
+      ...(startup.nativeClient ? { clientOptions: startup.nativeClient } : {}),
+      nativeAuthForGateway: selection.nativeAuthForGateway,
     },
   );
   const getGatewayAuth = () => ({
@@ -442,17 +436,6 @@ export function bootstrapApplication(
   let routerStarted = false;
   let pendingRouterStartNavigation: { location: RouteLocation; mode: "push" | "replace" } | null =
     null;
-  let pendingGatewayConnection =
-    startup.pendingGatewayUrl !== null
-      ? {
-          gatewayUrl: startup.pendingGatewayUrl,
-          token: startup.pendingGatewayToken,
-          bootstrapToken: startup.pendingBootstrapToken ?? "",
-          ...(startup.pendingBootstrapProfile
-            ? { bootstrapProfile: startup.pendingBootstrapProfile }
-            : {}),
-        }
-      : null;
   let lastPostConnectClient: GatewayBrowserClient | null = null;
   let lastRecoveryClient: GatewayBrowserClient | null = null;
   let browserBootstrapAttempted = Boolean(
@@ -505,32 +488,6 @@ export function bootstrapApplication(
     lastRecoveryClient = client;
     placementStartup.resumeRecovery();
   });
-  const confirmPendingGatewayConnection = () => {
-    const pending = pendingGatewayConnection;
-    if (!pending) {
-      return false;
-    }
-    if (gateway.isConnectionDeferred?.()) {
-      return false;
-    }
-    pendingGatewayConnection = null;
-    const credentials = resolveGatewayCredentialsForUrlEdit(
-      gateway.connection.gatewayUrl,
-      pending.gatewayUrl,
-      gateway.connection,
-    );
-    gateway.connect({
-      gatewayUrl: pending.gatewayUrl,
-      token: pending.bootstrapToken ? "" : (pending.token ?? credentials.token),
-      password: credentials.password,
-      bootstrapToken: pending.bootstrapToken,
-      bootstrapProfile: pending.bootstrapProfile,
-    });
-    return true;
-  };
-  const cancelPendingGatewayConnection = () => {
-    pendingGatewayConnection = null;
-  };
   const pluginLanding =
     firstRunDefaultLanding && !initial.startupLocationChanged
       ? createPluginLanding({
@@ -666,25 +623,17 @@ export function bootstrapApplication(
       }
     });
     void pending.admitted.then((admittedGatewayUrl) => {
-      if (startupLifecycle.signal.aborted || !connectionClientOptions) {
+      if (startupLifecycle.signal.aborted) {
         return;
       }
-      if (pending.deferBrowserStart && gateway.isConnectionDeferred?.() === false) {
+      const previousGatewayUrl = gateway.connection.gatewayUrl;
+      if (!selection.admit(gateway, admittedGatewayUrl)) {
         return;
       }
       if (timeout !== null) {
         clearTimeout(timeout);
       }
-      const previousGatewayUrl = gateway.connection.gatewayUrl;
       const admittedSelection = loadGatewaySessionSelection(admittedGatewayUrl);
-      connectionClientOptions.nativeConnectAuth = pending.nativeConnectAuth;
-      setNativeControlHost(true);
-      gateway.releaseDeferredConnection?.();
-      gateway.connect({
-        gatewayUrl: admittedGatewayUrl,
-        token: "",
-        password: "",
-      });
       if (
         !deferredNativeStart &&
         isPersistedSessionLanding(applicationLocation, basePath) &&
@@ -734,10 +683,10 @@ export function bootstrapApplication(
     },
     focusLocation,
     get pendingGatewayConnection() {
-      return pendingGatewayConnection;
+      return selection.pending;
     },
-    confirmPendingGatewayConnection,
-    cancelPendingGatewayConnection,
+    confirmPendingGatewayConnection: () => selection.confirm(gateway),
+    cancelPendingGatewayConnection: () => selection.cancel(),
     setShell: (owner) => {
       shell = owner;
     },

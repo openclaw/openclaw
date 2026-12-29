@@ -166,12 +166,15 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
     loginConnection();
     return false;
   });
-  const [pendingGatewayUrl, setPendingGatewayUrl] = createSignal(
-    runtime.pendingGatewayConnection?.gatewayUrl ?? null,
-  );
+  const [dialogDismissed, setDialogDismissed] = createSignal(false);
+  const pendingGatewayUrl = () => {
+    // Admission publishes through the Gateway snapshot. Never cache the pre-admission URL.
+    snapshot();
+    return dialogDismissed() ? null : runtime.pendingGatewayConnection?.gatewayUrl;
+  };
   const cancelPendingGatewayConnection = () => {
     runtime.cancelPendingGatewayConnection();
-    setPendingGatewayUrl(null);
+    setDialogDismissed(true);
   };
   const nativeAdmissionRecoveryText = () => {
     if (snapshot().nativeAdmissionPending) {
@@ -778,16 +781,8 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
                     nativeAdmissionTimeout:
                       snapshot().lastErrorCode === NATIVE_ADMISSION_TIMEOUT_CODE,
                     onConfirm: () => {
-                      let confirmed = runtime.confirmPendingGatewayConnection();
-                      if (
-                        confirmed === false &&
-                        snapshot().lastErrorCode === NATIVE_ADMISSION_TIMEOUT_CODE
-                      ) {
-                        releaseDeferredForBrowserSignIn();
-                        confirmed = runtime.confirmPendingGatewayConnection();
-                      }
-                      if (confirmed !== false) {
-                        setPendingGatewayUrl(null);
+                      if (runtime.confirmPendingGatewayConnection() !== false) {
+                        setDialogDismissed(true);
                       }
                     },
                     onCancel: cancelPendingGatewayConnection,

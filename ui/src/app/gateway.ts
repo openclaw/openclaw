@@ -68,6 +68,7 @@ export type ApplicationGatewayConnectOptions = Partial<ApplicationGatewayConnect
 export type ApplicationGatewayOptions = {
   persistDefaultConnectionSettings?: boolean;
   deferConnectionStart?: boolean;
+  nativeAuthForGateway?: (url: string) => GatewayBrowserClientOptions["nativeConnectAuth"];
   ownsWarmBoot?: boolean;
   resourceBasePath?: string;
   bootstrapProfile?: ControlUiBootstrapProfileHint;

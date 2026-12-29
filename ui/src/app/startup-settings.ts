@@ -219,7 +219,12 @@ export function resolveApplicationStartupSettings(
     ? null
     : (params.get("gatewayUrl") ?? hashParams.get("gatewayUrl"));
   const nextGatewayUrl = normalizeOptionalString(gatewayUrlRaw) ?? "";
-  const gatewayUrlChanged = Boolean(nextGatewayUrl && nextGatewayUrl !== settings.gatewayUrl);
+  // Until Android admission resolves, even the saved destination is only a proposal.
+  // Keep its credentials with the link; do not reset or persist a browser session yet.
+  const requiresConfirmation = Boolean(
+    nextGatewayUrl &&
+    (pendingNativeControlAuth?.deferBrowserStart || nextGatewayUrl !== settings.gatewayUrl),
+  );
   const queryToken = params.get("token");
   const hashToken = hashParams.get("token");
   const hasTokenParam = hashToken != null || queryToken != null;
@@ -233,14 +238,14 @@ export function resolveApplicationStartupSettings(
     location.pathname,
     inferBasePathFromPathname(location.pathname),
   );
-  const shouldResetSessionForToken = Boolean(token && !sessionPath && !gatewayUrlChanged);
+  const shouldResetSessionForToken = Boolean(token && !sessionPath && !requiresConfirmation);
   if (hasTokenParam) {
     if (queryToken != null) {
       console.warn(
         "[openclaw] Auth token passed as query parameter (?token=). Use URL fragment instead: #token=<token>. Query parameters may appear in server logs.",
       );
     }
-    if (token && gatewayUrlChanged) {
+    if (token && requiresConfirmation) {
       pendingGatewayToken = token;
     } else if (token) {
       updateSettings({ token });
@@ -262,9 +267,9 @@ export function resolveApplicationStartupSettings(
     });
   }
 
-  if (gatewayUrlRaw != null) {
-    pendingGatewayUrl = gatewayUrlChanged ? nextGatewayUrl : null;
-    if (!gatewayUrlChanged || pendingBootstrapToken) {
+  if (requiresConfirmation) {
+    pendingGatewayUrl = nextGatewayUrl;
+    if (pendingBootstrapToken) {
       pendingGatewayToken = null;
     }
   }

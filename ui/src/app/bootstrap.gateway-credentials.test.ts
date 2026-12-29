@@ -841,6 +841,92 @@ describe("pending Gateway credentials", () => {
     }
   });
 
+  it.each([
+    { linkGatewayUrl: "wss://saved.example", action: "confirm" },
+    { linkGatewayUrl: "wss://gateway.example", action: "match" },
+    { linkGatewayUrl: "wss://saved.example", action: "cancel" },
+    { linkGatewayUrl: "wss://saved.example", action: "bootstrap" },
+  ])(
+    "reconciles an explicit Gateway link against the admitted native destination ($action)",
+    async ({ linkGatewayUrl, action }) => {
+      const expectedPending = action !== "match";
+      vi.stubGlobal("navigator", {
+        language: "en-US",
+        platform: "Linux armv8l",
+        userAgent:
+          "Mozilla/5.0 (Linux; Android 10; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/153.0.0.0 Mobile Safari/537.36",
+      });
+      vi.stubGlobal("WebSocket", MockWebSocket);
+      vi.stubGlobal("crypto", webcrypto);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Response.json({ basePath: "" })),
+      );
+      const savedGatewayUrl = "wss://saved.example";
+      const pageGatewayUrl = "wss://gateway.example";
+      saveSettings({ ...loadSettings(), gatewayUrl: savedGatewayUrl });
+      const seen: GatewayBrowserClientOptions[] = [];
+      captureGatewayClients((_client, options) => {
+        seen.push(options);
+      });
+      const credential =
+        action === "bootstrap" ? "bootstrapToken=link-bootstrap" : "token=link-token";
+      window.history.replaceState(
+        {},
+        "",
+        `/settings/appearance?gatewayUrl=${encodeURIComponent(linkGatewayUrl)}#${credential}&nativeControlAuth=${encodeURIComponent(pageGatewayUrl)}`,
+      );
+      runtime = bootstrapApplication();
+      expect(runtime.pendingGatewayConnection?.gatewayUrl).toBe(linkGatewayUrl);
+      expect(runtime.confirmPendingGatewayConnection()).toBe(false);
+      expect(loadSettings().token).not.toBe("link-token");
+      vi.spyOn(runtime.router, "start").mockResolvedValue(undefined);
+      await runtime.start();
+      expect(seen).toHaveLength(0);
+      const channel = new MessageChannel();
+      try {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: JSON.stringify({
+              type: "openclaw.native-control-auth",
+              gatewayUrl: pageGatewayUrl,
+            }),
+            origin: "",
+            ports: [channel.port2 as unknown as MessagePort],
+          }),
+        );
+        await vi.waitFor(() => expect(seen).toHaveLength(1));
+        expect(seen[0]?.nativeConnectAuth).toBeTypeOf("function");
+        expect(runtime.context.gateway.connection).toMatchObject({ token: "", bootstrapToken: "" });
+        expect(runtime.context.gateway.connection.gatewayUrl).toBe(pageGatewayUrl);
+        expect(runtime.pendingGatewayConnection?.gatewayUrl ?? null).toBe(
+          expectedPending ? linkGatewayUrl : null,
+        );
+        if (action === "cancel") {
+          runtime.cancelPendingGatewayConnection();
+          expect(runtime.confirmPendingGatewayConnection()).toBe(false);
+          expect(seen).toHaveLength(1);
+          expect(loadSettings().token).not.toBe("link-token");
+        } else if (expectedPending) {
+          expect(runtime.confirmPendingGatewayConnection()).toBe(true);
+          expect(runtime.context.gateway.connection.gatewayUrl).toBe(linkGatewayUrl);
+          expect(seen).toHaveLength(2);
+          expect(seen[1]?.nativeConnectAuth).toBeUndefined();
+          expect(runtime.context.gateway.connection).toMatchObject({
+            token: action === "bootstrap" ? "" : "link-token",
+            bootstrapToken: action === "bootstrap" ? "link-bootstrap" : "",
+          });
+          expect(runtime.pendingGatewayConnection).toBeNull();
+        } else {
+          expect(runtime.confirmPendingGatewayConnection()).toBe(false);
+        }
+      } finally {
+        channel.port1.close();
+        channel.port2.close();
+      }
+    },
+  );
+
   it("retains a pending Gateway confirmation while native admission is deferred", () => {
     vi.stubGlobal("navigator", {
       language: "en-US",
@@ -890,69 +976,82 @@ describe("pending Gateway credentials", () => {
     expect(store.clients).toHaveLength(1);
   });
 
-  it("times out deferred WebView admission through the startup timer", async () => {
-    vi.stubGlobal("navigator", {
-      language: "en-US",
-      platform: "Linux armv8l",
-      userAgent:
-        "Mozilla/5.0 (Linux; Android 10; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/153.0.0.0 Mobile Safari/537.36",
-    });
-    vi.stubGlobal("WebSocket", MockWebSocket);
-    vi.stubGlobal("crypto", webcrypto);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => Response.json({ basePath: "" })),
-    );
-    window.history.replaceState(
-      {},
-      "",
-      `/settings/appearance#nativeControlAuth=${encodeURIComponent("wss://gateway.example")}`,
-    );
-    const seen: GatewayBrowserClientOptions[] = [];
-    captureGatewayClients((_client, options) => {
-      seen.push(options);
-    });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      runtime = bootstrapApplication();
-      vi.spyOn(runtime.router, "start").mockResolvedValue(undefined);
-      await runtime.start();
-      expect(runtime.context.gateway.snapshot.nativeAdmissionPending).toBe(true);
-      expect(runtime.context.gateway.isConnectionDeferred?.()).toBe(true);
-      await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
-      expect(runtime.context.gateway.snapshot).toMatchObject({
-        phase: "offline",
-        lastErrorCode: NATIVE_ADMISSION_TIMEOUT_CODE,
-        nativeAdmissionPending: false,
+  it.each([false, true])(
+    "handles late admission after timeout (browser takeover: %s)",
+    async (takeover) => {
+      vi.stubGlobal("navigator", {
+        language: "en-US",
+        platform: "Linux armv8l",
+        userAgent:
+          "Mozilla/5.0 (Linux; Android 10; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/153.0.0.0 Mobile Safari/537.36",
       });
-      expect(runtime.context.gateway.isConnectionDeferred?.()).toBe(true);
-      const channel = new MessageChannel();
+      vi.stubGlobal("WebSocket", MockWebSocket);
+      vi.stubGlobal("crypto", webcrypto);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Response.json({ basePath: "" })),
+      );
+      window.history.replaceState(
+        {},
+        "",
+        `/settings/appearance${takeover ? "?gatewayUrl=wss%3A%2F%2Fbrowser.example" : ""}#nativeControlAuth=${encodeURIComponent("wss://gateway.example")}`,
+      );
+      const seen: GatewayBrowserClientOptions[] = [];
+      captureGatewayClients((_client, options) => {
+        seen.push(options);
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
-        window.dispatchEvent(
-          new MessageEvent("message", {
-            data: JSON.stringify({
-              type: "openclaw.native-control-auth",
-              gatewayUrl: "wss://gateway.example",
+        runtime = bootstrapApplication();
+        vi.spyOn(runtime.router, "start").mockResolvedValue(undefined);
+        await runtime.start();
+        expect(runtime.context.gateway.snapshot.nativeAdmissionPending).toBe(true);
+        expect(runtime.context.gateway.isConnectionDeferred?.()).toBe(true);
+        await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
+        expect(runtime.context.gateway.snapshot).toMatchObject({
+          phase: "offline",
+          lastErrorCode: NATIVE_ADMISSION_TIMEOUT_CODE,
+          nativeAdmissionPending: false,
+        });
+        expect(runtime.context.gateway.isConnectionDeferred?.()).toBe(true);
+        if (takeover) {
+          expect(runtime.confirmPendingGatewayConnection()).toBe(true);
+          expect(seen).toHaveLength(1);
+          expect(seen[0]?.url).toBe("wss://browser.example");
+        }
+        const channel = new MessageChannel();
+        try {
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              data: JSON.stringify({
+                type: "openclaw.native-control-auth",
+                gatewayUrl: "wss://gateway.example",
+              }),
+              origin: "",
+              ports: [channel.port2 as unknown as MessagePort],
             }),
-            origin: "",
-            ports: [channel.port2 as unknown as MessagePort],
-          }),
-        );
-        await vi.advanceTimersByTimeAsync(0);
-        expect(seen).toHaveLength(1);
-        expect(seen[0]?.nativeConnectAuth).toBeTypeOf("function");
-        expect(seen[0]?.url).toBe("wss://gateway.example");
-        expect(runtime.context.gateway.isConnectionDeferred?.()).toBe(false);
+          );
+          await vi.advanceTimersByTimeAsync(0);
+          expect(seen).toHaveLength(1);
+          if (takeover) {
+            expect(seen[0]?.nativeConnectAuth).toBeUndefined();
+            expect(runtime.context.gateway.connection.gatewayUrl).toBe("wss://browser.example");
+          } else {
+            expect(seen[0]?.nativeConnectAuth).toBeTypeOf("function");
+            expect(seen[0]?.url).toBe("wss://gateway.example");
+          }
+          expect(runtime.context.gateway.isConnectionDeferred?.()).toBe(false);
+        } finally {
+          channel.port1.close();
+          channel.port2.close();
+        }
       } finally {
-        channel.port1.close();
-        channel.port2.close();
+        vi.useRealTimers();
+        runtime?.stop();
+        runtime = undefined;
       }
-    } finally {
-      vi.useRealTimers();
-      runtime?.stop();
-      runtime = undefined;
-    }
-  });
+    },
+  );
 
   it("keeps automatic browser sign-in recovery when a native hint is pending", async () => {
     window.history.replaceState(

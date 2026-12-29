@@ -482,7 +482,8 @@ export function createApplicationGateway(
       instanceId:
         options.clientOptions?.instanceId ?? early?.transport.client.instanceId ?? generateUUID(),
       scopes: options.clientOptions?.scopes,
-      nativeConnectAuth: options.clientOptions?.nativeConnectAuth,
+      nativeConnectAuth:
+        options.clientOptions?.nativeConnectAuth ?? options.nativeAuthForGateway?.(nextGatewayUrl),
       get includeSessionMessageBodies() {
         return messageBodies.connectPreference;
       },
