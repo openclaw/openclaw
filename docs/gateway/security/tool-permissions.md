@@ -42,7 +42,7 @@ Reading a web page or other outside content doesn't take tools away from a turn.
 
 - An owner can ask the agent to read a web page and then make a change in the same turn, for example look up a GitHub profile and assign a role.
 - An owner's own [automation](/automation/cron-jobs) keeps the owner-only tools, such as `nodes`, `portal` and `gateway`. This applies when it runs in its own session and the owner's saved sign-in still has admin access at the start of the run. For trusted-proxy and Tailscale sign-ins, `gateway.auth.identityScopes` must grant that access.
-- Other work that runs on someone's saved admin sign-in keeps `automations`, `gateway` and `plugins`. This covers automations that run inside an existing chat, automations saved with someone else's sign-in, and work resumed after a restart.
+- Any other automation keeps the tools it started with. For example, an admin's automation that is linked to a chat keeps `gateway`, `plugins` and `automations`.
 
 To keep these tools away from a job, limit its [tool list](/automation/cron-jobs/payloads#param-tools).
 
