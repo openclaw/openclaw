@@ -12,6 +12,7 @@ import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
 import { hasManagedComputerOverride } from "../gateway/desktop/computer-target.js";
 import type { ComputerUseCapabilityDescriptor } from "../plugins/computer-use-contract.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import type { WizardPrompter } from "./prompts.js";
 import { readSetupConfigAuthority, writeWizardConfigFile } from "./setup.shared.js";
 
@@ -197,7 +198,9 @@ async function readDesktopTarget(
           assertCurrent: assertSetupCurrent,
           onCommitting: (result) => {
             receipt = result;
-            scope?.onDesktopCommit?.(result, binding !== null, recovery);
+            if (binding !== null || (cleanupOnly && current.desktop?.computer === "off")) {
+              scope?.onDesktopCommit?.(result, binding !== null, recovery);
+            }
           },
         },
         async (computer, beforeCommit) => {
@@ -206,17 +209,53 @@ async function readDesktopTarget(
             await beforeCommit?.();
             return current;
           }
-          const committed = await writeWizardConfigFile(
-            { ...next, desktop: { ...current.desktop, computer } },
-            {
-              baseSnapshot: snapshot,
-              mergeBase: current,
-              allowConfigSizeDrop: false,
-              writeOptions: { assertConfigPathForWrite: assertSetupCurrent, beforeCommit },
-            },
-          );
-          published = committed;
-          return committed.nextConfig;
+          const off =
+            computer === "off" && scope?.onDesktopCommit
+              ? createDeferredCore<boolean | undefined>()
+              : undefined;
+          const incomplete = () => off?.resolve(undefined);
+          let unsubscribe: (() => void) | undefined;
+          try {
+            const committed = await writeWizardConfigFile(
+              { ...next, desktop: { ...current.desktop, computer } },
+              {
+                baseSnapshot: snapshot,
+                mergeBase: current,
+                allowConfigSizeDrop: false,
+                writeOptions: {
+                  assertConfigPathForWrite: assertSetupCurrent,
+                  beforeCommit: off
+                    ? async () => {
+                        const { registerRuntimeConfigWriteListener } =
+                          await import("../config/runtime-snapshot.js");
+                        assertSetupCurrent();
+                        signal.addEventListener("abort", incomplete, { once: true });
+                        scope?.onDesktopCommit?.(off.promise, false, recovery);
+                        await beforeCommit?.();
+                        assertSetupCurrent();
+                        unsubscribe = registerRuntimeConfigWriteListener((event) => {
+                          if (
+                            event.configPath === configPath &&
+                            event.sourceConfig.desktop?.computer === "off"
+                          ) {
+                            off.resolve(true);
+                          }
+                        });
+                      }
+                    : beforeCommit,
+                },
+              },
+            );
+            published = committed;
+            if (committed.nextConfig.desktop?.computer === "off") {
+              off?.resolve(true);
+            }
+            return committed.nextConfig;
+          } finally {
+            unsubscribe?.();
+            signal.removeEventListener("abort", incomplete);
+            incomplete();
+          }
         },
       ).catch(async (error: unknown) => {
         if (

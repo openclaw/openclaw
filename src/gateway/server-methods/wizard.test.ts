@@ -176,6 +176,123 @@ it.each(["wizard.next", "wizard.cancel", "wizard.status"] as const)(
   },
 );
 
+async function withHostedDesktop(
+  run: (
+    fixture: ReturnType<typeof desktopRpc> & {
+      file: string;
+      check: ReturnType<
+        typeof vi.fn<typeof import("../desktop/computer-process.js").checkNativeGatewayDesktop>
+      >;
+    },
+  ) => Promise<void>,
+  manual = false,
+) {
+  const { withTempHome } = await import("openclaw/plugin-sdk/test-env");
+  const { resolveConfigPath } = await import("../../config/paths.js");
+  const { resetConfigRuntimeState } = await import("../../config/io.js");
+  const machine = await import("../../infra/current-machine-identity.js");
+  const processOwner = await import("../desktop/computer-process.js");
+  const { computerCapabilities } = await import("../desktop/computer.test-support.js");
+  const { createGatewayComputerService } = await import("../desktop/computer-service.js");
+  const { closeOpenClawStateDatabaseAsync } = await import("../../state/openclaw-state-db.js");
+  const path = await import("node:path");
+  const { mockProcessPlatform } = await import("../../test-utils/vitest-spies.js");
+  const platform = mockProcessPlatform("linux");
+  try {
+    await withTempHome(async (home) => {
+      const dir = path.join(home, ".openclaw");
+      await fs.mkdir(dir, { recursive: true });
+      vi.stubEnv("OPENCLAW_STATE_DIR", dir);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(dir, "openclaw.json"));
+      resetConfigRuntimeState();
+      const file = resolveConfigPath();
+      const cfg = {
+        gateway: { mode: "local" as const },
+        ...(manual ? { plugins: { entries: { "cua-computer": { enabled: true } } } } : {}),
+        agents: { defaults: { model: "openai/gpt-6-astra" } },
+      };
+      await fs.writeFile(file, JSON.stringify(cfg));
+      using identity = vi
+        .spyOn(machine, "readProcessMachineIdentity")
+        .mockReturnValue("example-host");
+      using check = vi
+        .spyOn(processOwner, "checkNativeGatewayDesktop")
+        .mockResolvedValue(
+          computerCapabilities({ id: "cua-computer", label: "Example", generation: "test" }, [
+            "screenshot",
+            "type",
+            "left_click",
+          ]),
+        );
+      const registry = createEmptyPluginRegistry();
+      const service = createGatewayComputerService({
+        getConfig: () => cfg,
+        getPluginRegistry: () => registry,
+      });
+      const runner = vi.fn();
+      const context = { ...createWizardContext(runner), gatewayComputerService: service };
+      const client = authorizationClient("desktop", ["operator.admin"], {
+        internal: { isLocalClient: true },
+      });
+
+      const authority = captureGatewayDeviceRevocation(
+        context,
+        { deviceId: "fixture" },
+        () => true,
+      );
+      try {
+        await run({ ...desktopRpc(context, client, authority.isCurrent), file, check });
+        if (!manual) {
+          expect(identity).toHaveBeenCalled();
+        }
+        expect(runner).not.toHaveBeenCalled();
+      } finally {
+        authority.release();
+        await cancelWizardSessions(context.wizardSessions);
+        await service.close();
+        await closeOpenClawStateDatabaseAsync();
+      }
+    });
+  } finally {
+    platform.mockRestore();
+    vi.unstubAllEnvs();
+    resetConfigRuntimeState();
+  }
+}
+function desktopRpc(
+  context: WizardTestContext,
+  client: ReturnType<typeof authorizationClient>,
+  isCurrent: () => boolean,
+) {
+  let caller = client;
+  const rpc = async (method: string, params: Record<string, unknown>) =>
+    readSuccessfulResponse(await callWizard(method, params, context, vi.fn(), isCurrent, caller));
+  const start = async (desktopAction: string) => {
+    const initial = await rpc("wizard.start", { flow: "desktop", desktopAction });
+    const sessionId = initial.sessionId;
+    let result = initial;
+    const next = async (value?: string) => {
+      result = await rpc("wizard.next", {
+        sessionId,
+        ...(result.step?.type === "progress" ? {} : { answer: { stepId: result.step?.id, value } }),
+      });
+      return result;
+    };
+    expect(initial.step?.type).toBe("note");
+    expect(initial.step?.message).not.toContain("configure --section");
+    expect((await next()).step?.initialValue).toBe("skip");
+    return { next, sessionId };
+  };
+
+  return {
+    context,
+    rpc,
+    start,
+    switchToRemote: () => {
+      caller = authorizationClient("remote", ["operator.admin"]);
+    },
+  };
+}
 it.each([
   { remoteOff: false, permission: "accessibility", pane: "Accessibility" },
   { remoteOff: true, permission: "screenRecording", pane: "Screen & System Audio Recording" },
@@ -183,178 +300,210 @@ it.each([
 ] as const)(
   "runs the desktop-only wizard with explicit local consent and reports the durable outcome ($permission, remote Off: $remoteOff)",
   async ({ remoteOff, permission, pane }) => {
-    const { withTempHome } = await import("openclaw/plugin-sdk/test-env");
-    const { resolveConfigPath } = await import("../../config/paths.js");
-    const { resetConfigRuntimeState } = await import("../../config/io.js");
-    const machine = await import("../../infra/current-machine-identity.js");
-    const processOwner = await import("../desktop/computer-process.js");
-    const { computerCapabilities } = await import("../desktop/computer.test-support.js");
-    const { createGatewayComputerService } = await import("../desktop/computer-service.js");
     const { hasStoredComputerConsent } = await import("../desktop/computer-consent.js");
     const { closeOpenClawStateDatabaseAsync } = await import("../../state/openclaw-state-db.js");
-    const path = await import("node:path");
-    const { mockProcessPlatform } = await import("../../test-utils/vitest-spies.js");
-    const platform = mockProcessPlatform("linux");
-    try {
-      await withTempHome(async (home) => {
-        const dir = path.join(home, ".openclaw");
-        await fs.mkdir(dir, { recursive: true });
-        vi.stubEnv("OPENCLAW_STATE_DIR", dir);
-        vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(dir, "openclaw.json"));
-        resetConfigRuntimeState();
-        const file = resolveConfigPath();
-        const cfg = {
-          gateway: { mode: "local" as const },
-          agents: { defaults: { model: "openai/gpt-6-astra" } },
-        };
-        await fs.writeFile(file, JSON.stringify(cfg));
-        using identity = vi
-          .spyOn(machine, "readProcessMachineIdentity")
-          .mockReturnValue("example-host");
-        using check = vi
-          .spyOn(processOwner, "checkNativeGatewayDesktop")
-          .mockResolvedValue(
-            computerCapabilities({ id: "cua-computer", label: "Example", generation: "test" }, [
-              "screenshot",
-              "type",
-              "left_click",
-            ]),
-          );
-        const registry = createEmptyPluginRegistry();
-        const service = createGatewayComputerService({
-          getConfig: () => cfg,
-          getPluginRegistry: () => registry,
-        });
-        const runner = vi.fn();
-        const context = { ...createWizardContext(runner), gatewayComputerService: service };
-        const client = authorizationClient("desktop", ["operator.admin"], {
-          internal: { isLocalClient: true },
-        });
-        let caller = client;
-        const rpc = async (method: string, params: Record<string, unknown>) =>
-          readSuccessfulResponse(
-            await callWizard(method, params, context, vi.fn(), undefined, caller),
-          );
-        const start = async (desktopAction: string) => {
-          const initial = await rpc("wizard.start", { flow: "desktop", desktopAction });
-          const sessionId = initial.sessionId;
-          let result = initial;
-          const next = async (value?: string) => {
-            result = await rpc("wizard.next", {
-              sessionId,
-              ...(result.step?.type === "progress"
-                ? {}
-                : { answer: { stepId: result.step?.id, value } }),
-            });
-            return result;
-          };
-          expect(initial.step?.type).toBe("note");
-          expect(initial.step?.message).not.toContain("configure --section");
-          expect((await next()).step?.initialValue).toBe("skip");
-          return { next, sessionId };
-        };
-        try {
-          expectRpcError(
-            await callWizard(
-              "wizard.start",
-              { flow: "desktop", desktopAction: "setup" },
-              context,
-              vi.fn(),
-              undefined,
-              authorizationClient("remote", ["operator.admin"]),
-            ),
-            { code: "UNAVAILABLE" },
-          );
-          const skip = await start("setup");
-          expect((await skip.next("off")).error).toContain("offered");
-          expect(await skip.next("skip")).toMatchObject({
-            done: true,
-            desktopOutcome: "unchanged",
-          });
-          expect(check).not.toHaveBeenCalled();
-          {
-            const blocked = await start("setup");
-            const pending = createDeferred<AbortSignal>();
-            const nextPermission = createDeferred();
-            check.mockImplementationOnce(async (options) => {
-              const { signal } = options;
-              options.update("private fixture diagnostic");
-              pending.resolve(signal);
-              await nextPermission.promise;
-              options.update("private fixture diagnostic", permission);
-              return await new Promise<never>((_, reject) => {
-                signal.throwIfAborted();
-                signal.addEventListener(
-                  "abort",
-                  () => reject(new Error("Desktop check cancelled")),
-                  { once: true },
-                );
-              });
-            });
-            const checking = await blocked.next("allow");
-            expect(checking.step?.type).toBe("progress");
-            const waiting = await pending.promise;
-            const generic = await blocked.next();
-            expect(generic.step?.message).toContain("Checking desktop access");
-            expect(generic.step?.message).not.toContain("private fixture");
-            nextPermission.resolve();
-            const guidance = await blocked.next();
-            expect(guidance.step?.message).toContain(
-              `System Settings → Privacy & Security → ${pane}`,
-            );
-            expect(guidance.step?.message).toContain("Gateway Mac");
-            expect(guidance.step?.message).toContain("OpenClaw Gateway Desktop");
-            expect(guidance.step?.message).not.toContain("private fixture");
-            expect(waiting.aborted).toBe(false);
-            const live = getSession(context, blocked.sessionId);
-            expect(await rpc("wizard.cancel", { sessionId: blocked.sessionId })).toMatchObject({
-              status: "cancelled",
-              desktopOutcome: "unchanged",
-            });
-            await whenAdmittedWizardSessionSettled(live);
-            expect(waiting.aborted).toBe(true);
-            expect(await hasStoredComputerConsent(file)).toBe(false);
-            expect(check).toHaveBeenCalledOnce();
-            check.mockClear();
-          }
-          const grant = await start("setup");
-          let view = await grant.next("allow");
-          while (view.step?.type === "progress") {
-            view = await grant.next();
-          }
-          expect(view.step?.initialValue).toBe("continue");
-          const session = getSession(context, grant.sessionId);
-          const stopped = await rpc("wizard.cancel", { sessionId: grant.sessionId });
-          expect(stopped).toMatchObject({ status: "cancelled", desktopOutcome: "saved" });
-          expect(stopped.error).not.toContain("configure --section");
-          await whenAdmittedWizardSessionSettled(session);
-          await closeOpenClawStateDatabaseAsync();
-          expect(await hasStoredComputerConsent(file)).toBe(true);
-          if (remoteOff) {
-            caller = authorizationClient("remote", ["operator.admin"]);
-          }
-          const off = await start("off");
-          expect((await off.next("off")).step?.message).toContain("as Off");
-          expect(await off.next()).toMatchObject({ done: true, desktopOutcome: "off" });
-          await closeOpenClawStateDatabaseAsync();
-          expect(await hasStoredComputerConsent(file)).toBe(false);
-          expect(check).toHaveBeenCalledOnce();
-          expect(identity).toHaveBeenCalled();
-          expect(runner).not.toHaveBeenCalled();
-        } finally {
-          await cancelWizardSessions(context.wizardSessions);
-          await service.close();
-          await closeOpenClawStateDatabaseAsync();
-        }
+    await withHostedDesktop(async ({ context, rpc, start, check, file, switchToRemote }) => {
+      expectRpcError(
+        await callWizard(
+          "wizard.start",
+          { flow: "desktop", desktopAction: "setup" },
+          context,
+          vi.fn(),
+          undefined,
+          authorizationClient("remote", ["operator.admin"]),
+        ),
+        { code: "UNAVAILABLE" },
+      );
+      const skip = await start("setup");
+      expect((await skip.next("off")).error).toContain("offered");
+      expect(await skip.next("skip")).toMatchObject({
+        done: true,
+        desktopOutcome: "unchanged",
       });
-    } finally {
-      platform.mockRestore();
-      vi.unstubAllEnvs();
-      resetConfigRuntimeState();
-    }
+      expect(check).not.toHaveBeenCalled();
+      {
+        const blocked = await start("setup");
+        const pending = createDeferred<AbortSignal>();
+        const nextPermission = createDeferred();
+        check.mockImplementationOnce(async (options) => {
+          const { signal } = options;
+          options.update("private fixture diagnostic");
+          pending.resolve(signal);
+          await nextPermission.promise;
+          options.update("private fixture diagnostic", permission);
+          return await new Promise<never>((_, reject) => {
+            signal.throwIfAborted();
+            signal.addEventListener("abort", () => reject(new Error("Desktop check cancelled")), {
+              once: true,
+            });
+          });
+        });
+        const checking = await blocked.next("allow");
+        expect(checking.step?.type).toBe("progress");
+        const waiting = await pending.promise;
+        const generic = await blocked.next();
+        expect(generic.step?.message).toContain("Checking desktop access");
+        expect(generic.step?.message).not.toContain("private fixture");
+        nextPermission.resolve();
+        const guidance = await blocked.next();
+        expect(guidance.step?.message).toContain(`System Settings → Privacy & Security → ${pane}`);
+        expect(guidance.step?.message).toContain("Gateway Mac");
+        expect(guidance.step?.message).toContain("OpenClaw Gateway Desktop");
+        expect(guidance.step?.message).not.toContain("private fixture");
+        expect(waiting.aborted).toBe(false);
+        const live = getSession(context, blocked.sessionId);
+        expect(await rpc("wizard.cancel", { sessionId: blocked.sessionId })).toMatchObject({
+          status: "cancelled",
+          desktopOutcome: "unchanged",
+        });
+        await whenAdmittedWizardSessionSettled(live);
+        expect(waiting.aborted).toBe(true);
+        expect(await hasStoredComputerConsent(file)).toBe(false);
+        expect(check).toHaveBeenCalledOnce();
+        check.mockClear();
+      }
+      const grant = await start("setup");
+      let view = await grant.next("allow");
+      while (view.step?.type === "progress") {
+        view = await grant.next();
+      }
+      expect(view.step?.initialValue).toBe("continue");
+      const session = getSession(context, grant.sessionId);
+      const stopped = await rpc("wizard.cancel", { sessionId: grant.sessionId });
+      expect(stopped).toMatchObject({ status: "cancelled", desktopOutcome: "saved" });
+      expect(stopped.error).not.toContain("configure --section");
+      await whenAdmittedWizardSessionSettled(session);
+      await closeOpenClawStateDatabaseAsync();
+      expect(await hasStoredComputerConsent(file)).toBe(true);
+      if (remoteOff) {
+        switchToRemote();
+      }
+      const off = await start("off");
+      expect((await off.next("off")).step?.message).toContain("as Off");
+      expect(await off.next()).toMatchObject({ done: true, desktopOutcome: "off" });
+      await closeOpenClawStateDatabaseAsync();
+      expect(await hasStoredComputerConsent(file)).toBe(false);
+      expect(check).toHaveBeenCalledOnce();
+    });
   },
   30000,
 );
+
+it.each([
+  "manual",
+  "manual-failure",
+  "failure",
+  "cancel",
+  "revoke",
+  "published",
+  "managed",
+  "inline",
+])("settles hosted Off at routing publication: %s", async (scenario) => {
+  const manual = scenario.startsWith("manual");
+  const failure = scenario.endsWith("failure");
+  const { resetConfigRuntimeState } = await import("../../config/io.js");
+  const shared = await import("../../wizard/setup.shared.js");
+  const { hasStoredComputerConsent } = await import("../desktop/computer-consent.js");
+  const { closeOpenClawStateDatabaseAsync } = await import("../../state/openclaw-state-db.js");
+  await withHostedDesktop(async ({ context, rpc, start, check, file }) => {
+    const read = async (): Promise<import("../../config/types.openclaw.js").OpenClawConfig> =>
+      JSON.parse(await fs.readFile(file, "utf8"));
+    const release = createDeferred();
+    try {
+      let inline;
+      if (!manual) {
+        const setup = await start("setup");
+        let view = await setup.next("allow");
+        while (view.step?.type === "progress") {
+          view = await setup.next();
+        }
+        expect(view.step?.initialValue).toBe("continue");
+        if (scenario === "inline") {
+          inline = setup;
+        } else {
+          expect((await setup.next("continue")).desktopOutcome).toBe("saved");
+        }
+        expect(await hasStoredComputerConsent(file)).toBe(true);
+      }
+      if (scenario === "managed") {
+        await fs.writeFile(
+          file,
+          JSON.stringify({ desktop: { host: { enabled: true, managed: true } } }),
+        );
+        resetConfigRuntimeState();
+      }
+      const prior = await read();
+      const off = inline ?? (await start("off"));
+      const session = getSession(context, off.sessionId);
+      const entered = createDeferred();
+      const write = shared.writeWizardConfigFile;
+      using publish = vi
+        .spyOn(shared, "writeWizardConfigFile")
+        .mockImplementationOnce(async (cfg, opts) => {
+          if (scenario === "published") {
+            const result = await write(cfg, opts);
+            entered.resolve();
+            await release.promise;
+            return result;
+          }
+          return write(cfg, {
+            ...opts,
+            writeOptions: {
+              ...opts?.writeOptions,
+              beforeCommit: async () => {
+                await opts?.writeOptions?.beforeCommit?.();
+                entered.resolve();
+                if (failure) {
+                  throw new Error("fixture publication refused");
+                }
+                await release.promise;
+              },
+            },
+          });
+        });
+      const pending = off.next("off");
+      if (scenario === "managed") {
+        expect((await pending).step?.message).toContain("managed desktop is unchanged");
+        expect((await off.next()).desktopOutcome).toBe("unchanged");
+        expect(publish).not.toHaveBeenCalled();
+      } else {
+        await entered.promise;
+        if (failure) {
+          expect(await pending).toMatchObject({ status: "error", desktopOutcome: "unknown" });
+        } else if (scenario === "revoke") {
+          invalidateGatewayDeviceRevocation(context, "fixture");
+          release.resolve();
+          expect((await pending).desktopOutcome).toBe("unknown");
+        } else {
+          const stopped = await rpc("wizard.cancel", { sessionId: off.sessionId });
+          expect(stopped).toMatchObject({
+            status: "cancelled",
+            desktopOutcome: scenario === "published" ? "off" : "unknown",
+          });
+          release.resolve();
+          await pending;
+        }
+      }
+      await whenAdmittedWizardSessionSettled(session);
+      await closeOpenClawStateDatabaseAsync();
+      expect(await hasStoredComputerConsent(file)).toBe(false);
+      if (scenario === "published") {
+        expect((await read()).desktop?.computer).toBe("off");
+      } else {
+        expect(await read()).toEqual(prior);
+      }
+      if (!["managed", "published", "revoke"].includes(scenario)) {
+        const retry = await start("off");
+        expect((await retry.next("off")).step?.message).toContain("as Off");
+        expect((await retry.next()).desktopOutcome).toBe("off");
+        expect((await read()).desktop?.computer).toBe("off");
+      }
+      expect(check).toHaveBeenCalledTimes(manual ? 0 : 1);
+    } finally {
+      release.resolve();
+    }
+  }, manual);
+});
 
 describe("hosted wizard runtime isolation", () => {
   it.each([true, false])(
