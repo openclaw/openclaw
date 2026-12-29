@@ -5,7 +5,11 @@ import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
 import { twoFrames } from "./chat-presentation.test-support.ts";
-import { dockChatSidePanel, focusChatSidePanel } from "./chat-side-panel.test-support.ts";
+import {
+  dockChatSidePanel,
+  focusChatSidePanel,
+  waitForPanelGeometry,
+} from "./chat-side-panel.test-support.ts";
 import {
   createControlUiE2eSuite,
   createControlUiE2eContextOptions,
@@ -194,59 +198,40 @@ suite.define(() => {
     );
   });
 
-  it("keeps the conversation at least 400px wide with a bottom panel at 960 px", async () => {
-    await suite.withPage(
-      { ...createControlUiE2eContextOptions(), viewport: { width: 960, height: 878 } },
-      async ({ page }) => {
-        await openChat(page);
-        await openSidebarFromRail(page);
-        await twoFrames(page);
-        await page.waitForTimeout(300);
-        const closedWidth = await composerWidth(page);
-
-        await page.locator(".chat-pane__panels-toggle").first().click();
-        await page.locator(".sidebar-region--side-visible").waitFor();
-        await expectSidebar(page, "open");
-        await expect.poll(() => conversationWidth(page)).toBeGreaterThanOrEqual(400);
-
-        await page.locator(".chat-pane__panels-toggle").first().click();
-        await page.locator(".sidebar-region--side-visible").waitFor({ state: "hidden" });
-        await expectSidebar(page, "open");
-        await expect.poll(() => composerWidth(page)).toBe(closedWidth);
-      },
-    );
-  });
-
-  it("collapses the sidebar while a panel narrows the chat at 991 px", async () => {
-    const width = 991;
-    await suite.withPage(
-      { ...createControlUiE2eContextOptions(), viewport: { width, height: 878 } },
-      async ({ page }) => {
-        await openChat(page);
-        await openSidebarFromRail(page);
-        await twoFrames(page);
-        await page.waitForTimeout(300);
-        const closedWidth = await composerWidth(page);
-
-        await page.locator(".chat-pane__panels-toggle").first().click();
-        await page.locator(".sidebar-region--side-visible").waitFor();
-        await expectSidebar(page, "collapsed");
-        await expect.poll(() => conversationWidth(page)).toBeGreaterThanOrEqual(400);
-
-        await openSidebarFromRail(page);
-        for (const next of [width + 24, width + 8, width]) {
-          await page.setViewportSize({ width: next, height: 878 });
+  it.each([960, 991])(
+    "collapses the sidebar while a panel narrows the chat at %i px",
+    async (width) => {
+      await suite.withPage(
+        { ...createControlUiE2eContextOptions(), viewport: { width, height: 878 } },
+        async ({ page }) => {
+          await openChat(page);
+          await openSidebarFromRail(page);
           await twoFrames(page);
-          await expectSidebar(page, "open");
-        }
+          await page.waitForTimeout(300);
+          const closedWidth = await composerWidth(page);
 
-        await page.locator(".chat-pane__panels-toggle").first().click();
-        await page.locator(".sidebar-region--side-visible").waitFor({ state: "hidden" });
-        await expectSidebar(page, "open");
-        await expect.poll(() => composerWidth(page)).toBe(closedWidth);
-      },
-    );
-  });
+          await page.locator(".chat-pane__panels-toggle").first().click();
+          await page.locator(".sidebar-region--side-visible").waitFor();
+          await waitForPanelGeometry(page);
+          await expectSidebar(page, "collapsed");
+          await expect.poll(() => conversationWidth(page)).toBeGreaterThanOrEqual(400);
+
+          await openSidebarFromRail(page);
+          for (const next of [width + 24, width + 8, width]) {
+            await page.setViewportSize({ width: next, height: 878 });
+            await twoFrames(page);
+            await expectSidebar(page, "open");
+          }
+
+          await page.locator(".chat-pane__panels-toggle").first().click();
+          await page.locator(".sidebar-region--side-visible").waitFor({ state: "hidden" });
+          await waitForPanelGeometry(page);
+          await expectSidebar(page, "open");
+          await expect.poll(() => composerWidth(page)).toBe(closedWidth);
+        },
+      );
+    },
+  );
 
   it("projects a split column when only one pane opens a panel", async () => {
     const keys = ["agent:main:left", "agent:main:right"];
@@ -275,6 +260,7 @@ suite.define(() => {
 
         const left = page.locator(".chat-split-view__cell").first();
         await left.locator(".chat-pane__panels-toggle").click();
+        await waitForPanelGeometry(page, left.locator(".sidebar-region").first());
         await expectSidebar(page, "collapsed");
         await expect.poll(() => conversationWidth(left)).toBeGreaterThanOrEqual(400);
 
