@@ -23,6 +23,7 @@ import {
 import { projectOmlxModelDefaults } from "../../config/omlx-model-defaults.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ModelRegistry } from "../../llm/model-registry.js";
 import type { Api, Model } from "../../llm/types.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import {
@@ -288,6 +289,7 @@ export function applyConfiguredProviderOverrides(params: {
   manifestAlias: ManifestModelCatalogProviderAliasMetadata;
   providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps;
   runtimeHooks?: ProviderRuntimeHooks;
+  modelRegistry?: Pick<ModelRegistry, "find">;
   preferDiscoveredModelMetadata?: boolean;
   preferDiscoveredTransport?: boolean;
   inlineRegistryModel?: ProviderRuntimeModel;
@@ -582,10 +584,8 @@ export function applyConfiguredProviderOverrides(params: {
   if (
     configuredModel &&
     params.preferDiscoveredModelMetadata &&
-    discoveredModel?.maxTokensSource === "configured" &&
-    discoveredModel.compat &&
-    (!catalogModel || !modelTransportRoutesMatch(catalogModel, resolvedTransport)) &&
-    modelTransportRoutesPhysicallyMatch(discoveredModel, resolvedTransport)
+    matchingDiscovery?.maxTokensSource === "configured" &&
+    (!catalogModel || !modelTransportRoutesMatch(catalogModel, resolvedTransport))
   ) {
     const routes = resolveProviderModelRoutes({ provider: params.provider, modelId, env: {} });
     if (
@@ -593,12 +593,19 @@ export function applyConfiguredProviderOverrides(params: {
       routes.routes.some(
         (route) =>
           route.authRequirement === "subscription" &&
-          modelTransportRoutesPhysicallyMatch(route, discoveredModel),
+          modelTransportRoutesPhysicallyMatch(route, resolvedTransport),
       )
     ) {
+      const registered = params.modelRegistry?.find(params.provider, modelId);
+      const donor =
+        registered &&
+        modelTransportRoutesMatch(registered, resolvedTransport, params.providerMetadataOwners)
+          ? registered
+          : undefined;
       catalogModel = {
-        ...discoveredModel,
-        compat: { ...discoveredModel.compat, ...metadataOverrideModel?.compat },
+        ...matchingDiscovery,
+        compat: { ...donor?.compat, ...metadataOverrideModel?.compat },
+        thinkingLevelMap: donor?.thinkingLevelMap,
       };
       matchingDiscovery = catalogModel;
       hasCatalogOwnedModel = true;
