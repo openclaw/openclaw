@@ -4,6 +4,7 @@ import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatOutboxAttachment
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
+import ai.openclaw.app.chat.ChatRunRetry
 import ai.openclaw.app.chat.OUTBOX_BRANCH_CHANGED_ERROR
 import ai.openclaw.app.chat.chatOutboxDisplayError
 import ai.openclaw.app.chat.imageLoadKey
@@ -324,20 +325,26 @@ private fun linkPreviewDomain(url: String): String =
 
 /** Assistant placeholder shown while a run is active but no text has streamed yet. */
 @Composable
-fun ChatTypingIndicatorBubble(
+internal fun ChatTypingIndicatorBubble(
   runKey: String,
   observedAtElapsedMs: Long,
   outputTokens: Long? = null,
+  retry: ChatRunRetry? = null,
 ) {
   val elapsedMs = rememberWorkingElapsedMs(observedAtElapsedMs)
-  val phrase = workingPhraseText(seed = runKey, elapsedMs = elapsedMs)
+  val phrase =
+    when {
+      retry == null -> workingPhraseText(seed = runKey, elapsedMs = elapsedMs)
+      retry.attempt != null && retry.maxAttempts != null -> "${nativeString("Retrying automatically")} ${retry.attempt}/${retry.maxAttempts}"
+      else -> retry.message ?: nativeString("Retrying automatically")
+    }
   val tokens = outputTokens?.let { localizedChatOutputTokens(it) }
   ChatBubbleContainer(
     user = false,
     speaker = nativeString("OpenClaw"),
   ) {
     Row(
-      modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = nativeString("Working") },
+      modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = if (retry == null) nativeString("Working") else phrase.orEmpty() },
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {

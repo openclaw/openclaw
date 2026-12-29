@@ -433,7 +433,14 @@ internal val defaultChatThinkingLevelSelection =
     isGatewayProvided = false,
   )
 
+internal data class ChatRunRetry(
+  val attempt: Long?,
+  val maxAttempts: Long?,
+  val message: String?,
+)
+
 internal data class ChatActiveRunPresentation(
+  val retry: ChatRunRetry? = null,
   val count: Int = 0,
   val runId: String? = null,
   val clockKey: String? = null,

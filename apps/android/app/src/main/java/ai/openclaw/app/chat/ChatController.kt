@@ -831,6 +831,7 @@ class ChatController internal constructor(
     val highestSequence: Long,
     val outputTokens: Long? = null,
     val terminalAtHistoryRequest: Long? = null,
+    val retry: ChatRunRetry? = null,
   ) {
     val terminal: Boolean get() = terminalAtHistoryRequest != null
   }
@@ -3762,6 +3763,7 @@ class ChatController internal constructor(
           runId = selectedRunId,
           clockKey = clockKey,
           outputTokens = selectedRunId?.let { telemetry[it]?.outputTokens },
+          retry = selectedRunId?.let { telemetry[it]?.retry },
         )
     }
   }
@@ -3795,6 +3797,30 @@ class ChatController internal constructor(
     }
   }
 
+  private fun recordLiveRunStatus(
+    runId: String,
+    sequence: Long,
+    data: JsonObject,
+  ): Boolean {
+    val phase = data.nonBlankString("phase") ?: return false
+    val retry =
+      if (phase == "retrying") {
+        ChatRunRetry(
+          attempt = data["attempt"].asPositiveJsonLongOrNull(),
+          maxAttempts = data["maxAttempts"].asPositiveJsonLongOrNull(),
+          message = data.nonBlankString("message"),
+        )
+      } else {
+        null
+      }
+    return synchronized(liveRunTelemetryLock) {
+      val current = liveRunTelemetryByRunId[runId] ?: LiveRunTelemetryState(highestSequence = 0L)
+      if (current.terminal || sequence <= current.highestSequence) return@synchronized false
+      liveRunTelemetryByRunId[runId] = current.copy(highestSequence = sequence, retry = retry)
+      current.retry != retry
+    }
+  }
+
   private fun recordLiveRunUsage(
     runId: String,
     sequence: Long,
@@ -3810,6 +3836,7 @@ class ChatController internal constructor(
         LiveRunTelemetryState(
           highestSequence = sequence,
           outputTokens = nextOutputTokens,
+          retry = current?.retry,
         )
       nextOutputTokens != current?.outputTokens
     }
@@ -3870,6 +3897,7 @@ class ChatController internal constructor(
         } else {
           LiveRunTelemetryState(
             highestSequence = maxOf(old.highestSequence, existing.highestSequence),
+            retry = if (old.highestSequence > existing.highestSequence) old.retry else existing.retry,
             outputTokens = listOfNotNull(old.outputTokens, existing.outputTokens).maxOrNull(),
             terminalAtHistoryRequest = listOfNotNull(old.terminalAtHistoryRequest, existing.terminalAtHistoryRequest).maxOrNull(),
           )
@@ -7537,6 +7565,12 @@ class ChatController internal constructor(
 
     val stream = payload["stream"].asStringOrNull()
     val data = payload["data"].asObjectOrNull()
+    if (stream == "run_status") {
+      val statusRunId = runId?.takeIf(::ownsLiveRunTelemetry) ?: return
+      val sequence = payload["seq"].asPositiveJsonLongOrNull() ?: return
+      if (recordLiveRunStatus(statusRunId, sequence, data ?: return)) publishRunPresentation()
+      return
+    }
     if (stream == "usage") {
       val usageRunId = runId?.takeIf(::ownsLiveRunTelemetry) ?: return
       val sequence = payload["seq"].asPositiveJsonLongOrNull() ?: return

@@ -52,6 +52,41 @@ class ChatControllerUsageStreamTest {
     phase: String,
   ): String = """{"sessionKey":"main","runId":"$runId","seq":$sequence,"ts":11,"stream":"lifecycle","data":{"phase":"$phase"}}"""
 
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun retryStatusFollowsRunOwnershipAndSequenceWithoutResettingUsage() =
+    runTest {
+      val (controller, _, runId) = startRun()
+      val presentation = controller.selectedActiveRunPresentation
+
+      fun status(
+        id: String,
+        seq: Long,
+        data: String,
+      ) {
+        controller.handleGatewayEvent("agent", """{"sessionKey":"main","runId":"$id","seq":$seq,"ts":12,"stream":"run_status","data":$data}""")
+      }
+
+      val counted = """{"phase":"retrying","attempt":2,"maxAttempts":4}"""
+      val resumed = """{"phase":"starting_model"}"""
+      status("foreign", 1L, counted)
+      assertNull(presentation.value.retry)
+      controller.handleGatewayEvent("agent", usagePayload(runId, 1L, "12"))
+      val working = presentation.value
+      status(runId, 3L, counted)
+      status(runId, 2L, resumed)
+      assertEquals(working.copy(retry = ChatRunRetry(2L, 4L, null)), presentation.value)
+
+      val message = "Waiting for rate limit. Retrying in 12s."
+      status(runId, 4L, """{"phase":"retrying","message":"$message"}""")
+      controller.handleGatewayEvent("agent", usagePayload(runId, 5L, "15"))
+      assertEquals(working.copy(outputTokens = 15L, retry = ChatRunRetry(null, null, message)), presentation.value)
+
+      status(runId, 6L, resumed)
+      status(runId, 6L, counted)
+      assertEquals(working.copy(outputTokens = 15L), presentation.value)
+    }
+
   private fun advertise(vararg runIds: String): String = """{"reason":"patch","session":{"key":"main","agentId":"main","hasActiveRun":${runIds.isNotEmpty()},"activeRunIds":[${runIds.joinToString(",") { "\"$it\"" }}]}}"""
 
   @Test
