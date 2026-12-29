@@ -598,6 +598,9 @@ export function buildGatewayCronService(params: {
           });
         }
       } else if (evt.action === "finished") {
+        if (jobSnapshot?.schedule.kind === "on-exit" && jobSnapshot.enabled) {
+          void reconcileExitWatchers();
+        }
         if (jobSnapshot?.enabled === false) {
           void routeStreamWatcherMutation(evt.jobId, "finished").catch((err: unknown) => {
             cronLogger.warn(

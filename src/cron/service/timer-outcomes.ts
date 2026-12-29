@@ -543,7 +543,8 @@ export function applyJobResult(
     } else if (
       job.schedule.kind === "on-exit" &&
       opts.onExitWatcherCompletion &&
-      result.status === "error"
+      result.status === "error" &&
+      result.failureNotificationDetail?.kind !== "sender-not-owner"
     ) {
       job.enabled = false;
       job.state.nextRunAtMs = undefined;

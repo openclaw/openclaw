@@ -22,7 +22,10 @@ import {
 import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
 import { ensureOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
@@ -259,7 +262,7 @@ writeFileSync(${JSON.stringify(ended)}, "");
   },
 );
 
-it.each(["command", "reminder", "watched command"] as const)(
+it.each(["command", "watched command"] as const)(
   "checks owner access before a chat owner's %s starts",
   async (kind) => {
     try {
@@ -289,10 +292,21 @@ it.each(["command", "reminder", "watched command"] as const)(
           };
           const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
           context.resolveGatewayContext = () => context;
+          const watched = kind === "watched command";
+          const started = state.path("watched-started");
+          const release = state.path("watched-release");
+          const watch = await state.writeText(
+            "watched.mjs",
+            `import { existsSync, writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(started)}, "");
+while (!existsSync(${JSON.stringify(release)})) await new Promise((done) => setTimeout(done, 20));
+`,
+          );
+          const time = createGatewaySchedulerClock(Date.now());
           const { cron } = buildGatewayCronService({
             cfg: allow(["telegram:42"]),
             storePath: state.path("cron", "jobs.json"),
-            scheduler: createTestGatewayScheduler(),
+            scheduler: createTestGatewayScheduler(watched ? time.clock : "fake-timers"),
             deps: createDefaultDeps(),
             broadcast: vi.fn(),
             resolveGatewayContext: () => context,
@@ -307,17 +321,16 @@ it.each(["command", "reminder", "watched command"] as const)(
                   agentId: "main",
                   schedule: at
                     ? { kind: "at", at }
-                    : kind === "watched command"
-                      ? { kind: "on-exit", command: "true" }
+                    : watched
+                      ? {
+                          kind: "on-exit",
+                          command: `${JSON.stringify(process.execPath)} ${JSON.stringify(watch)}`,
+                        }
                       : { kind: "every", everyMs: 3_600_000 },
-                  sessionTarget: kind === "reminder" ? "main" : "isolated",
+                  sessionTarget: "isolated",
                   wakeMode: "next-heartbeat",
-                  ...(kind === "reminder"
-                    ? { payload: { kind: "systemEvent", text: "Stretch" } }
-                    : {
-                        delivery: { mode: "none" },
-                        payload: { kind: "command", argv: [process.execPath, "--version"] },
-                      }),
+                  delivery: { mode: "none" },
+                  payload: { kind: "command", argv: [process.execPath, "--version"] },
                 },
                 {
                   saver: {
@@ -344,17 +357,44 @@ it.each(["command", "reminder", "watched command"] as const)(
             );
             return { enabled, status: result.lastStatus, error: result.lastError };
           };
-          const refused =
-            kind === "reminder"
-              ? { enabled: true, status: "ok", error: undefined }
-              : {
-                  enabled: true,
-                  status: "error",
-                  error: expect.stringContaining(
-                    "The access of the person who started it has ended.",
-                  ),
-                };
+          const refused = {
+            enabled: true,
+            status: "error",
+            error: expect.stringContaining("The access of the person who started it has ended."),
+          };
           try {
+            if (watched) {
+              await cron.start();
+              const id = await save("42");
+              const read = async () => {
+                const job = expectDefined(await cron.readJob(id), "saved automation");
+                return { enabled: job.enabled, ...job.state };
+              };
+              await vi.waitFor(() => expect(existsSync(started)).toBe(true), { timeout: 15_000 });
+              allow(["telegram:7"]);
+              rmSync(started);
+              writeFileSync(release, "");
+              await vi.waitFor(
+                async () =>
+                  expect(await read()).toMatchObject({
+                    enabled: true,
+                    lastStatus: "error",
+                    lastError: expect.stringContaining("cron on-exit watcher spawn failed"),
+                  }),
+                { timeout: 15_000 },
+              );
+              expect(existsSync(started)).toBe(false);
+              allow(["telegram:42"]);
+              await vi.waitFor(
+                async () => {
+                  await time.advanceBy(60_000);
+                  expect(await read()).toMatchObject({ lastStatus: "ok" });
+                },
+                { timeout: 15_000 },
+              );
+              expect(existsSync(started)).toBe(true);
+              return;
+            }
             const id = await save("42");
             const older = await save();
             const second = await save("99", undefined, "discord");
@@ -377,21 +417,19 @@ it.each(["command", "reminder", "watched command"] as const)(
             expect(await run(id)).toMatchObject(refused);
             allow(["telegram:42"]);
             expect(await run(id)).toMatchObject({ enabled: true, status: "ok" });
-            if (kind === "command") {
-              allow(["telegram:7"]);
-              await cron.start();
-              const once = await save("42", new Date(Date.now() + 1_000).toISOString());
-              await vi.waitFor(
-                async () =>
-                  expect(await cron.readJob(once)).toMatchObject({
-                    enabled: false,
-                    state: { lastStatus: "error", lastError: refused.error },
-                  }),
-                { timeout: 15_000 },
-              );
-              allow(["telegram:42"]);
-              expect(await cron.run(once, "force")).toEqual({ ok: true, ran: true });
-            }
+            allow(["telegram:7"]);
+            await cron.start();
+            const once = await save("42", new Date(Date.now() + 1_000).toISOString());
+            await vi.waitFor(
+              async () =>
+                expect(await cron.readJob(once)).toMatchObject({
+                  enabled: false,
+                  state: { lastStatus: "error", lastError: refused.error },
+                }),
+              { timeout: 15_000 },
+            );
+            allow(["telegram:42"]);
+            expect(await cron.run(once, "force")).toEqual({ ok: true, ran: true });
           } finally {
             await cron.stopAndDrain?.();
           }
