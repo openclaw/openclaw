@@ -4656,100 +4656,112 @@ it.each(
   });
 });
 
-it.each(["single", "whitespace", "identity", "decision"])(
-  "queued tool repair arguments: %s",
-  async (mode) => {
-    const whitespace = mode === "whitespace";
-    const split = mode === "identity" || mode === "decision";
-    const start = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
-    const source = createAssistantMessageEventStream();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnPromoteStandaloneTextToolCalls(
-        (_model, _context, options) => {
-          const observation = providerRequestObservation.get(options);
-          if (observation && split) {
-            observation.admittedToolAt = () => tool;
-          }
-          return source;
-        },
-        new Set(["read"]),
-      ),
-      {
-        runId: "queued-tool",
-        provider: openRouterModel.provider,
-        api: openRouterModel.api,
-        model: openRouterModel.id,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "queued-tool",
+it.each([
+  "single",
+  "whitespace",
+  "identity",
+  "decision",
+  "shared 257",
+  "unobserved 257",
+  "implicit 257",
+])("queued tool repair arguments: %s", async (mode) => {
+  const whitespace = mode === "whitespace";
+  const split = mode === "identity" || mode === "decision";
+  const many = mode.endsWith("257");
+  const disabled = mode === "unobserved 257";
+  if (disabled) {
+    setDiagnosticsEnabledForProcess(false);
+  }
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const source = createAssistantMessageEventStream();
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    wrapStreamFnPromoteStandaloneTextToolCalls(
+      (_model, _context, options) => {
+        const observation = providerRequestObservation.get(options);
+        if (observation && split) {
+          observation.admittedToolAt = () => tool;
+        }
+        return source;
       },
-    )(openRouterModel, { messages: [] });
-    const marker = "<function=read><parameter=path>pending";
-    const tool: ToolCall = {
-      type: "toolCall",
-      id: "actual",
-      name: "read",
-      arguments: { path: "here" },
-    };
-    const message = makeAssistantMessageFixture({
-      stopReason: "toolUse",
-      content: [{ type: "text", text: marker }, tool],
-    });
-    clock.mockReturnValue(start + 20);
-    source.push({ type: "text_delta", contentIndex: 0, delta: marker });
-    clock.mockReturnValue(start + 40);
-    if (split) {
-      source.push(
-        {
-          type: "toolcall_delta",
-          contentIndex: 1,
-          partial: makeAssistantMessageFixture({
-            content: [
-              { type: "text", text: marker },
-              { ...tool, id: mode === "identity" ? "before" : tool.id },
-            ],
-          }),
-          delta: '{"path":',
-        },
-        { toolAcceptance: { confirmed: mode === "identity" } },
-      );
-    }
-    if (whitespace) {
-      source.push({
-        type: "toolcall_delta",
-        contentIndex: 1,
-        partial: message,
-        delta: "  ",
-        buffered: true,
-      });
-    }
-    clock.mockReturnValue(start + 60);
+      new Set(["read"]),
+    ),
+    {
+      runId: "queued-tool",
+      provider: openRouterModel.provider,
+      api: openRouterModel.api,
+      model: openRouterModel.id,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "queued-tool",
+    },
+  )(openRouterModel, { messages: [] });
+  const marker = "<function=read><parameter=path>pending";
+  const tool: ToolCall = {
+    type: "toolCall",
+    id: "actual",
+    name: "read",
+    arguments: { path: many ? "a".repeat(246) : "here" },
+  };
+  const message = makeAssistantMessageFixture({
+    stopReason: "toolUse",
+    content: [{ type: "text", text: marker }, tool],
+  });
+  clock.mockReturnValue(start + 20);
+  source.push({ type: "text_delta", contentIndex: 0, delta: marker });
+  clock.mockReturnValue(start + 40);
+  if (split) {
     source.push(
       {
         type: "toolcall_delta",
         contentIndex: 1,
-        partial: message,
-        delta: split ? '"here"}' : JSON.stringify(tool.arguments),
+        partial: makeAssistantMessageFixture({
+          content: [
+            { type: "text", text: marker },
+            { ...tool, id: mode === "identity" ? "before" : tool.id },
+          ],
+        }),
+        delta: '{"path":',
       },
-      split ? { toolAcceptance: { confirmed: true } } : undefined,
+      { toolAcceptance: { confirmed: mode === "identity" } },
     );
-    clock.mockReturnValue(start + 100);
-    source.push({ type: "done", reason: "toolUse", message });
-    source.end(message);
-    const deltas = [];
-    for await (const event of stream) {
-      if (event.type === "toolcall_delta") {
-        deltas.push(event.delta);
-      }
+  }
+  if (whitespace) {
+    source.push({
+      type: "toolcall_delta",
+      contentIndex: 1,
+      partial: message,
+      delta: "  ",
+      buffered: true,
+    });
+  }
+  clock.mockReturnValue(start + 60);
+  const raw = JSON.stringify(tool.arguments);
+  const fragments = many ? Array.from(raw) : [split ? '"here"}' : raw];
+  if (many) {
+    expect(fragments).toHaveLength(257);
+  }
+  const timing =
+    split || (many && mode !== "implicit 257")
+      ? { toolAcceptance: { confirmed: true } }
+      : undefined;
+  for (const delta of fragments) {
+    source.push({ type: "toolcall_delta", contentIndex: 1, partial: message, delta }, timing);
+  }
+  clock.mockReturnValue(start + 100);
+  source.push({ type: "done", reason: "toolUse", message });
+  source.end(message);
+  const deltas = [];
+  for await (const event of stream) {
+    if (event.type === "toolcall_delta") {
+      deltas.push(event.delta);
     }
-    expect(deltas.join("")).toEqual((whitespace ? "  " : "") + JSON.stringify(tool.arguments));
-    if (!split) {
-      expect(deltas).toHaveLength(1);
-    }
-    expect((await stream.result()).content).toEqual([tool]);
-    expect(await exportedTiming()).toEqual({ first: 60, bound: undefined, generation: 40 });
-  },
-);
+  }
+  expect(deltas).toEqual([(whitespace ? "  " : "") + raw]);
+  expect((await stream.result()).content).toEqual([tool]);
+  expect(await exportedTiming(disabled)).toEqual(
+    disabled ? undefined : { first: 60, bound: undefined, generation: 40 },
+  );
+});
 
 it.each(["replaced", "renamed", "intermediate"])("runner identity transition: %s", async (mode) => {
   const start = 1_800_000_000_000;

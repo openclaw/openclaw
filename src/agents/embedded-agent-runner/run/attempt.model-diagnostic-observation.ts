@@ -364,6 +364,77 @@ function observeOutputMessageContent(
   }
 }
 
+function observeToolArrival(
+  state: ModelCallObservationState,
+  startedAt: number,
+  toolIndex: number,
+  value: Record<string, unknown>,
+  timing: ReturnType<typeof getAssistantEventTimes>,
+  elapsed: number,
+) {
+  const decision =
+    typeof timing?.pendingOutput === "object"
+      ? timing.pendingOutput
+      : (state.previews ??= new ModelToolPreviews()).observe(value, toolIndex, timing?.toolPreview);
+  const toolSnapshot =
+    timing?.snapshotAt !== undefined && !timing.provisional && timing.snapshotAt <= timing.first
+      ? timing.snapshotAt
+      : undefined;
+  const arrival = toolSnapshot === undefined ? elapsed : Math.max(0, toolSnapshot - startedAt);
+  if (
+    decision &&
+    ((value.type === "toolcall_delta" &&
+      typeof value.delta === "string" &&
+      value.delta.trim().length > 0) ||
+      (value.type === "toolcall_start" && value.buffered === true) ||
+      (value.type === "toolcall_end" && isNormalizedToolCall(value.toolCall)))
+  ) {
+    const tools = (state.pendingTools ??= []);
+    const previous = tools.at(-1);
+    const implicit = typeof timing?.pendingOutput !== "object";
+    const captured = timing?.toolPreview;
+    const partial =
+      implicit || captured !== undefined || value.type === "toolcall_end"
+        ? undefined
+        : value.partial;
+    const block: unknown =
+      captured !== undefined
+        ? captured
+        : value.type === "toolcall_end"
+          ? value.toolCall
+          : isRecord(partial) && Array.isArray(partial.content)
+            ? partial.content[toolIndex]
+            : undefined;
+    const identity = !implicit && isNormalizedToolCall(block) ? block : undefined;
+    const candidate = {
+      acceptance: decision,
+      elapsed: arrival,
+      order: timing?.order,
+      delivery: state.delivery,
+      buffered:
+        toolSnapshot !== undefined || value.type !== "toolcall_delta" || value.buffered === true,
+      snapshotsSeen: timing?.snapshotsSeen,
+      contentIndex: toolIndex,
+      implicit,
+      id: identity?.id,
+      name: identity?.name,
+    };
+    if (
+      previous &&
+      previous.acceptance === decision &&
+      previous.contentIndex === toolIndex &&
+      previous.id === candidate.id &&
+      previous.name === candidate.name
+    ) {
+      if (earlierOutput(previous, candidate) === candidate) {
+        tools[tools.length - 1] = candidate;
+      }
+    } else {
+      tools.push(candidate);
+    }
+  }
+}
+
 function observeModelResponse(
   state: ModelCallObservationState,
   startedAt: number,
@@ -388,22 +459,12 @@ function observeModelResponse(
     timing?.snapshotAt !== undefined && !timing.provisional && timing.snapshotAt <= timing.first
       ? timing.snapshotAt
       : undefined;
-  const decision =
-    observeTiming && toolIndex !== undefined && isRecord(value)
-      ? typeof timing?.pendingOutput === "object"
-        ? timing.pendingOutput
-        : (state.previews ??= new ModelToolPreviews()).observe(
-            value,
-            toolIndex,
-            timing?.toolPreview,
-          )
-      : undefined;
-  const toolSnapshot = decision ? snapshotAt : undefined;
   if (kind === "chunk" && !state.terminalEventEmitted) {
-    state.lastStreamActivityAtMs = Math.max(
-      state.lastStreamActivityAtMs ?? startedAt,
-      timing?.last ?? now,
-    );
+    const arrival = timing?.last ?? now;
+    state.lastStreamActivityAtMs =
+      isRecord(value) && value.type === "done"
+        ? arrival
+        : Math.max(state.lastStreamActivityAtMs ?? startedAt, arrival);
     state.delivery++;
     if (toolIndex === undefined && snapshotAt !== undefined && snapshotAt >= startedAt) {
       state.chunkSnapshot = earlierOutput(state.chunkSnapshot, {
@@ -423,59 +484,30 @@ function observeModelResponse(
       state.previews.reset();
     }
     if (toolIndex !== undefined && isRecord(value)) {
-      const arrival = toolSnapshot === undefined ? elapsed : Math.max(0, toolSnapshot - startedAt);
-      if (
-        decision &&
-        ((value.type === "toolcall_delta" &&
-          typeof value.delta === "string" &&
-          value.delta.trim().length > 0) ||
-          (value.type === "toolcall_start" && value.buffered === true) ||
-          (value.type === "toolcall_end" && isNormalizedToolCall(value.toolCall)))
-      ) {
-        const tools = (state.pendingTools ??= []);
-        const previous = tools.at(-1);
-        const implicit = typeof timing?.pendingOutput !== "object";
-        const captured = timing?.toolPreview;
-        const partial =
-          implicit || captured !== undefined || value.type === "toolcall_end"
-            ? undefined
-            : value.partial;
-        const block: unknown =
-          captured !== undefined
-            ? captured
-            : value.type === "toolcall_end"
-              ? value.toolCall
-              : isRecord(partial) && Array.isArray(partial.content)
-                ? partial.content[toolIndex]
-                : undefined;
-        const identity = !implicit && isNormalizedToolCall(block) ? block : undefined;
-        const candidate = {
-          acceptance: decision,
-          elapsed: arrival,
-          order: timing?.order,
-          delivery: state.delivery,
-          buffered:
-            toolSnapshot !== undefined ||
-            value.type !== "toolcall_delta" ||
-            value.buffered === true,
-          snapshotsSeen: timing?.snapshotsSeen,
-          contentIndex: toolIndex,
-          implicit,
-          id: identity?.id,
-          name: identity?.name,
-        };
+      if (observeTiming) {
+        const parts = timing?.toolArrivals;
         if (
-          previous &&
-          previous.acceptance === decision &&
-          previous.contentIndex === toolIndex &&
-          previous.id === candidate.id &&
-          previous.name === candidate.name
+          parts?.length &&
+          value.type === "toolcall_delta" &&
+          typeof value.delta === "string" &&
+          parts.at(-1)?.end === value.delta.length
         ) {
-          if (earlierOutput(previous, candidate) === candidate) {
-            tools[tools.length - 1] = candidate;
+          for (const part of parts) {
+            observeToolArrival(
+              state,
+              startedAt,
+              toolIndex,
+              {
+                type: value.type,
+                delta: value.delta.slice(part.start, part.end),
+                buffered: part.buffered,
+              },
+              part.timing,
+              Math.max(0, part.timing.first - startedAt),
+            );
           }
         } else {
-          tools.push(candidate);
+          observeToolArrival(state, startedAt, toolIndex, value, timing, elapsed);
         }
       }
     } else if (timing?.pendingOutput && isRecord(value)) {

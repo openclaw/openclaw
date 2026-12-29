@@ -42,6 +42,7 @@ export type PlainTextToolCallMessageNormalization =
   | undefined;
 
 export type PlainTextToolCallStreamNormalizerOptions = {
+  queueToolTiming?: (group: object, source: object, start: number, end: number) => void;
   projectEventTiming?: (
     source: object,
     target: Record<string, unknown>,
@@ -174,7 +175,6 @@ function queuePendingEvent(
     typeof previous?.delta === "string" &&
     typeof record.delta === "string" &&
     previous.type === record.type &&
-    !(record.type === "toolcall_delta" && previous.delta.trim() && record.delta.trim()) &&
     eventContentIndex(previous) === eventContentIndex(record)
   ) {
     const firstVisible =
@@ -1177,13 +1177,29 @@ export async function* normalizePlainTextToolCallStreamEvents(
     }
     const queued = queuePendingEvent(pending, record);
     if (auxiliarySources && projectionSource) {
-      if (queued) {
-        auxiliarySources.set(queued, { first: projectionSource, last: projectionSource });
-      } else {
-        const tail = pending.entries.at(-1);
-        const timing = tail && auxiliarySources.get(tail);
+      const tail = pending.entries.at(-1);
+      if (tail) {
+        const timing = queued
+          ? { first: projectionSource, last: projectionSource }
+          : auxiliarySources.get(tail);
         if (timing) {
           timing.last = projectionSource;
+          if (queued) {
+            auxiliarySources.set(queued, timing);
+          }
+          if (
+            record.type === "toolcall_delta" &&
+            typeof record.delta === "string" &&
+            typeof tail.delta === "string" &&
+            record.delta
+          ) {
+            options.queueToolTiming?.(
+              timing,
+              projectionSource,
+              tail.delta.length - record.delta.length,
+              tail.delta.length,
+            );
+          }
         }
       }
     }

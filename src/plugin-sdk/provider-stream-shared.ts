@@ -10,7 +10,7 @@ import {
   createEmptyTransportUsage,
   resolveOpenAIReasoningEffortMap,
 } from "@openclaw/ai/transports";
-import { copyAssistantEventTimes } from "@openclaw/llm-core/event-stream";
+import { copyAssistantEventTimes, queueToolTiming } from "@openclaw/llm-core/event-stream";
 import {
   asOptionalObjectRecord,
   asOptionalRecord,
@@ -187,6 +187,7 @@ function wrapPlainTextToolCallStream(
     try {
       const normalizedEvents = normalizePlainTextToolCallStreamEvents(source, {
         projectEventTiming: copyAssistantEventTimes,
+        queueToolTiming,
         createPromotedToolCallEvents: createPromotedPlainTextToolCallEvents,
         matcher,
         normalizeTerminalMessage: ({ allowPromotion, message, preserveEmptyTextBlocks }) =>

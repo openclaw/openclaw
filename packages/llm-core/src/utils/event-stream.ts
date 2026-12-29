@@ -84,7 +84,9 @@ type LiveAppend = {
   previous?: LiveAppend;
 };
 
+type ToolArrival = { start: number; end: number; timing: AssistantEventTiming; buffered: boolean };
 type AssistantEventTiming = {
+  toolArrivals?: ToolArrival[];
   first: number;
   last: number;
   toolPreview?: ToolCall | null;
@@ -311,6 +313,36 @@ export function updateAssistantTextPrefix(
   }
 }
 
+const queuedToolArrivals = new WeakMap<object, ToolArrival[]>();
+
+export function queueToolTiming(group: object, source: object, start: number, end: number) {
+  const timing = assistantEventTimes.get(source);
+  if (!timing || timing.toolPreview === undefined) {
+    return;
+  }
+  const ranges = queuedToolArrivals.get(group) ?? [];
+  const previous = ranges.at(-1);
+  const buffered = "buffered" in source && source.buffered === true;
+  if (
+    previous &&
+    typeof timing.pendingOutput === "object" &&
+    timing.pendingOutput === previous.timing.pendingOutput &&
+    timing.toolPreview?.id === previous.timing.toolPreview?.id &&
+    timing.toolPreview?.name === previous.timing.toolPreview?.name &&
+    timing.snapshotAt === undefined &&
+    previous.timing.snapshotAt === undefined &&
+    buffered === previous.buffered &&
+    previous.end === start
+  ) {
+    previous.end = end;
+    return;
+  }
+  ranges.push({ start, end, timing, buffered });
+  if (!previous) {
+    queuedToolArrivals.set(group, ranges);
+  }
+}
+
 export function copyAssistantEventTimes(
   source: object,
   target: Record<string, unknown>,
@@ -333,16 +365,25 @@ export function copyAssistantEventTimes(
   if (times) {
     if (queued) {
       const last = assistantEventTimes.get(queued.last);
-      assistantEventTimes.set(
-        target,
-        last === undefined
-          ? times
-          : { ...times, last: last.last, lastOrder: last.lastOrder ?? last.order },
-      );
+      const arrivals = queuedToolArrivals.get(queued);
+      assistantEventTimes.set(target, {
+        ...times,
+        last: last?.last ?? times.last,
+        lastOrder: last?.lastOrder ?? last?.order ?? times.lastOrder,
+        toolArrivals: arrivals && arrivals.length > 1 ? arrivals : times.toolArrivals,
+      });
     } else if (typeof projection === "function" && times.toolPreview && !buffered) {
       const toolPreview = { ...times.toolPreview };
       projection(toolPreview);
-      assistantEventTimes.set(target, { ...times, toolPreview });
+      const toolArrivals = times.toolArrivals?.map((part) => {
+        if (!part.timing.toolPreview) {
+          return part;
+        }
+        const projected = { ...part.timing.toolPreview };
+        projection(projected);
+        return { ...part, timing: { ...part.timing, toolPreview: projected } };
+      });
+      assistantEventTimes.set(target, { ...times, toolPreview, toolArrivals });
     } else {
       assistantEventTimes.set(target, buffered ? replayTiming(times) : times);
     }
