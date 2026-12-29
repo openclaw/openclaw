@@ -40,7 +40,6 @@ import { resolveSessionWorkerPlacementContext } from "../session-worker-placemen
 import { resolveSessionWorkspaceRoots } from "../session-workspace-roots.js";
 import type { WorkerSessionPlacementRecord } from "../worker-environments/placement-record.js";
 import { readSessionWorkerPlacementAsync } from "../worker-environments/session-placement-lifecycle.js";
-import { formatForLog } from "../ws-log.js";
 import {
   buildAssistantReplyContentFromInputs,
   hasAssistantDisplayMediaContent,
@@ -279,9 +278,7 @@ export async function withPreparedWebchatReplyMedia<T>(
               localRoots,
               assertCurrent: captureChannelReadAuthority(),
               onLocalAudioAccessDenied: (err) => {
-                params.logGateway?.warn(
-                  `webchat audio embedding denied local path: ${formatForLog(err)}`,
-                );
+                params.logGateway?.warn(`webchat audio embedding denied local path: ${err.code}`);
               },
             },
           );
@@ -295,9 +292,9 @@ export async function withPreparedWebchatReplyMedia<T>(
             abortSignal: params.abortSignal,
             includeSensitiveMedia: params.includeSensitiveMedia,
             includeSensitiveDisplay: params.includeSensitiveDisplay,
-            onManagedMediaPrepareError: (message) => {
+            onManagedMediaPrepareError: () => {
               managedMediaPrepareFailed = true;
-              params.logGateway?.warn(`webchat media embedding skipped attachment: ${message}`);
+              params.logGateway?.warn("webchat media embedding skipped attachment");
             },
             onSensitiveDisplayPrepareError: (message) => {
               params.logGateway?.warn(`webchat sensitive display skipped attachment: ${message}`);

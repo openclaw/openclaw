@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import JSZip from "jszip";
 import { onTestFinished, afterEach, beforeEach, assert, expect, it, vi } from "vitest";
@@ -285,6 +286,89 @@ it("preserves named rejection outcomes and metadata beside trusted local audio",
     attachmentError("unsupported-format", "script.js", "document", "text/javascript"),
     attachmentError("file-not-found", "missing.json", "document", "application/json"),
   ]);
+});
+
+it.each(["prepared path", "file URL", "padded list", "no logger", "relative"] as const)(
+  "keeps denied audio private in Gateway warnings and actionable in chat (%s)",
+  async (source) => {
+    const { cfg } = createMediaTestContext();
+    const file = testState.path("private", "personal.mp3");
+    await createAudioFile(file);
+    const scope = await captureWebchatReplyMediaScope({
+      cfg,
+      sessionKey: TEST_SESSION_KEY,
+      agentId: "main",
+      sessionLoadOptions: { agentId: "main" },
+    });
+    onTestFinished(scope.release);
+    const payload: ReplyMediaPayload = { trustedLocalMedia: true };
+    if (source === "padded list") {
+      payload.mediaUrls = [`  ${file}  `];
+    } else if (source === "file URL") {
+      payload.mediaUrl = pathToFileURL(file).href;
+    } else {
+      payload.mediaUrl = source === "relative" ? "personal.mp3" : file;
+    }
+    const warnings: string[] = [];
+    const result = await prepareWebchatReplyMediaForDisplay({
+      scope,
+      inputs: [
+        source === "prepared path"
+          ? {
+              kind: "prepared",
+              plan: expectDefined(createStructuredOutboundPayloadPlan([payload])[0], "audio plan"),
+            }
+          : { kind: "raw", payload },
+      ],
+      logGateway:
+        source === "no logger" ? undefined : { warn: (message) => warnings.push(message) },
+    });
+    const error = attachmentError("delivery-failed", "personal.mp3", "audio", "audio/mpeg");
+    expect(result.assistantContent).toContainEqual(error);
+    expect(result.persistedAssistantContent).toContainEqual(error);
+    if (source === "relative") {
+      expect(warnings).toEqual(["webchat media embedding skipped attachment"]);
+      return;
+    }
+    expect(warnings).toEqual(
+      source === "no logger"
+        ? []
+        : [
+            "webchat audio embedding denied local path: path-not-allowed",
+            "webchat media embedding skipped attachment",
+          ],
+    );
+  },
+);
+
+it.each([
+  ["allowed", "allowed.mp3"],
+  ["untrusted", "untrusted.mp3"],
+  ["omitted", undefined],
+  ["empty", ""],
+  ["blank", "  "],
+  ["data", "data:audio/mpeg;base64,YQ=="],
+  ["image", dataImageUrl],
+  ["malformed", "file://["],
+  ["remote", "https://example.invalid/voice.mp3"],
+  ["remote file", "file://example.invalid/share/voice.mp3"],
+  ["reasoning", "reasoning.mp3"],
+] as const)("does not report a local audio denial for %s", async (kind, source) => {
+  const root = testState.path("allowed");
+  let mediaUrl: string | undefined = source;
+  if (kind === "allowed" || kind === "untrusted" || kind === "reasoning") {
+    mediaUrl = path.join(kind === "allowed" ? root : testState.path("private"), source);
+    await createAudioFile(mediaUrl);
+  }
+  const denied = vi.fn();
+  const message = await buildWebchatAssistantMessageFromReplyPayloads(
+    [{ mediaUrl, trustedLocalMedia: kind !== "untrusted", isReasoning: kind === "reasoning" }],
+    { localRoots: [root], onLocalAudioAccessDenied: denied },
+  );
+  expect(denied).not.toHaveBeenCalled();
+  expect(message?.content.some((block) => block.type === "attachment") ?? false).toBe(
+    kind === "allowed",
+  );
 });
 
 it("saves an embedded audio caption without the rejected file receipt", async () => {
