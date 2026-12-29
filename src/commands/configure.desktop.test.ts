@@ -954,6 +954,84 @@ it.each(["local", "hosted"])(
   },
 );
 
+it("requires an existing approval for repair and retest and never grants from either", async () => {
+  await fixture(vision, async ({ attempt, check, read }) => {
+    const mac = await import("../gateway/desktop/mac-gateway-desktop.js");
+    using inspect = vi.spyOn(mac, "inspectMacGatewayDesktop").mockResolvedValue("unverified");
+    using repair = vi.spyOn(mac, "repairMacGatewayDesktop").mockImplementation(async (options) => {
+      expect(options.repairConfirmed).toBe(true);
+      await options.requireConsent();
+      options.assertCurrent();
+    });
+    const run = async (action: "test" | "repair", choice: string) =>
+      setupGatewayDesktop({
+        config: await read(),
+        configPath: resolveConfigPath(),
+        manage: true,
+        action,
+        prompter: createWizardPrompter({}, { selectValues: [choice] }),
+      });
+    await expect(run("test", "test")).rejects.toThrow("approval");
+    await expect(run("repair", "repair")).rejects.toThrow("approval");
+    expect(check).not.toHaveBeenCalled();
+    check.mockResolvedValue(checked);
+    await attempt(["allow"]);
+    const prior = await read();
+    await closeOpenClawStateDatabaseAsync();
+    const platform = mockProcessPlatform("darwin");
+    try {
+      await run("repair", "skip");
+      expect(inspect).not.toHaveBeenCalled();
+      expect(repair).not.toHaveBeenCalled();
+      await run("repair", "repair");
+      expect(repair).toHaveBeenCalledOnce();
+      expect(check).toHaveBeenCalledTimes(2);
+    } finally {
+      platform.mockRestore();
+    }
+    await run("test", "test");
+    expect(check).toHaveBeenCalledTimes(3);
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(await read()).toEqual(prior);
+    await closeOpenClawStateDatabaseAsync();
+    expect(await hasComputerConsent(prior.desktop!.computer!)).toBe(true);
+  });
+});
+
+it("returns only the failed permission and safe guidance to a desktop wizard", async () => {
+  const config = { agents: { ...vision.agents, entries: { main: {} } } };
+  await fixture(config, async ({ read, check }) => {
+    check.mockRejectedValueOnce(
+      Object.assign(new Error("COMPUTER_DRIVER_UNAVAILABLE: private fixture diagnostic"), {
+        reason: "screenRecording",
+      }),
+    );
+    const prompter = createWizardPrompter({}, { selectValues: ["allow", "skip"] });
+    const onTest = vi.fn();
+    await setupGatewayDesktop({
+      config: await read(),
+      configPath: resolveConfigPath(),
+      manage: true,
+      action: "setup",
+      onTest,
+      prompter,
+    });
+    expect(onTest).toHaveBeenCalledWith(config, {
+      outcome: "failed",
+      step: "screenRecording",
+      atMs: expect.any(Number),
+    });
+    expect(prompter.note).toHaveBeenLastCalledWith(
+      expect.stringContaining("Screen Recording"),
+      expect.any(String),
+    );
+    expect(JSON.stringify(vi.mocked(prompter.note).mock.calls)).not.toContain(
+      "private fixture diagnostic",
+    );
+    expect(await read()).toEqual(config);
+  });
+});
+
 it("reports the saved local grant and profile-specific recovery on cancellation", async () => {
   await fixture(vision, async ({ read, check }) => {
     vi.stubEnv("OPENCLAW_PROFILE", "example");

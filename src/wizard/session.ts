@@ -290,9 +290,25 @@ export class WizardSession {
 
   private desktopCommit?: Promise<void>;
   private desktopOutcome?: string;
+  private desktopResult?: ProtocolWizardNextResult["desktopOutcome"];
+
+  beginDesktopSetup() {
+    this.desktopResult = "unchanged";
+  }
+  getDesktopOutcome() {
+    return this.status === "running" ? undefined : this.desktopResult;
+  }
 
   trackDesktopCommit(result: Promise<boolean | undefined>, enabled: boolean, recovery: string) {
     this.desktopCommit = result.then((committed) => {
+      if (this.desktopResult !== undefined) {
+        if (committed === undefined) {
+          this.desktopResult = "unknown";
+        } else if (committed) {
+          this.desktopResult = enabled ? "saved" : "off";
+        }
+        return;
+      }
       if (committed === undefined) {
         this.desktopOutcome =
           "Desktop access could not be confirmed. Review it with " + recovery + ".";
@@ -316,6 +332,7 @@ export class WizardSession {
       done: true,
       status: this.status,
       error: this.getError(),
+      ...(this.desktopResult ? { desktopOutcome: this.desktopResult } : {}),
       ...(this.failureReason ? { reason: this.failureReason } : {}),
       ...(this.configuredAccounts
         ? {
@@ -362,6 +379,13 @@ export class WizardSession {
         return undefined;
       }
       throw new Error("wizard: no pending step");
+    }
+    if (
+      this.desktopResult &&
+      this.currentStep?.type === "select" &&
+      !this.currentStep.options?.some((option) => option.value === value)
+    ) {
+      return "Choose one of the offered options.";
     }
     const normalizedValue = pending.text ? normalizeTextAnswer(value) : value;
     if (pending.text && normalizedValue === undefined) {

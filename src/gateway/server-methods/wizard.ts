@@ -94,6 +94,7 @@ async function readWizardStatus(session: WizardSession) {
   return {
     status: session.getStatus(),
     error: session.getError(),
+    ...(session.getDesktopOutcome() ? { desktopOutcome: session.getDesktopOutcome() } : {}),
   };
 }
 
@@ -145,48 +146,78 @@ export const wizardHandlers: GatewayRequestHandlers = {
     const flow = params.flow ?? "setup";
     const operatorProfile =
       flow === "channels" ? await resolveChannelSetupOperatorProfile(request) : undefined;
+    const action = params.desktopAction;
+    const service = context.gatewayComputerService;
+    if (
+      flow === "desktop" &&
+      (!service ||
+        !action ||
+        (action !== "off" &&
+          (request.client?.internal?.isLocalClient !== true ||
+            request.client.internal.remoteIngressPrincipal)))
+    ) {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          "Use the Gateway computer for desktop setup, testing or repair.",
+        ),
+      );
+      return;
+    }
     const createSession = (assertCurrent: () => void, authority?: AbortSignal) =>
       new WizardSession((prompter, signal, wizardSession) =>
-        runHostedWizard((runtime) =>
-          flow === "channels"
-            ? context.channelWizardRunner(
-                {
-                  channel: params.channel,
-                  onConfigured: (accounts) => wizardSession.setConfiguredAccounts(accounts),
-                  beforePersistentEffect: async () => wizardSession.lockCancellation(),
-                  assertPersistentEffectCurrent: () =>
-                    wizardSession.assertPersistentEffectCurrent(),
-                  ...(operatorProfile ? { operatorProfile } : {}),
-                },
-                runtime,
-                prompter,
-              )
-            : context.wizardRunner(
-                {
-                  mode: params.mode,
-                  workspace: params.workspace,
-                  installDaemon: params.installDaemon,
-                  desktopSetupScope: {
-                    onDesktopCommit: (result, enabled, recovery) =>
-                      wizardSession.trackDesktopCommit(result, enabled, recovery),
-                    signal: authority ? AbortSignal.any([signal, authority]) : signal,
-                    assertCurrent() {
-                      authority?.throwIfAborted();
-                      assertCurrent();
-                      wizardSession.assertPersistentEffectCurrent();
-                    },
-                  },
-                },
-                runtime,
-                prompter,
-              ),
-        ),
+        runHostedWizard(async (runtime) => {
+          if (flow === "channels") {
+            return context.channelWizardRunner(
+              {
+                channel: params.channel,
+                onConfigured: (accounts) => wizardSession.setConfiguredAccounts(accounts),
+                beforePersistentEffect: async () => wizardSession.lockCancellation(),
+                assertPersistentEffectCurrent: () => wizardSession.assertPersistentEffectCurrent(),
+                ...(operatorProfile ? { operatorProfile } : {}),
+              },
+              runtime,
+              prompter,
+            );
+          }
+          const desktopSetupScope: NonNullable<OnboardOptions["desktopSetupScope"]> = {
+            onDesktopCommit: (result, enabled, recovery) =>
+              wizardSession.trackDesktopCommit(result, enabled, recovery),
+            signal: authority ? AbortSignal.any([signal, authority]) : signal,
+            assertCurrent() {
+              authority?.throwIfAborted();
+              assertCurrent();
+              wizardSession.assertPersistentEffectCurrent();
+            },
+          };
+          if (flow === "desktop") {
+            if (!service || !action) {
+              throw new Error("Desktop setup unavailable");
+            }
+            wizardSession.beginDesktopSetup();
+            const { runGatewayDesktopWizard } = await import("../desktop/computer-setup-wizard.js");
+            return runGatewayDesktopWizard(action, service, prompter, desktopSetupScope);
+          }
+          return context.wizardRunner(
+            {
+              mode: params.mode,
+              workspace: params.workspace,
+              installDaemon: params.installDaemon,
+              desktopSetupScope,
+            },
+            runtime,
+            prompter,
+          );
+        }),
       );
     await startGatewayWizard({
       request,
       sessionId,
       closeInputOnDisconnect: flow === "channels",
-      lockSetupTarget: flow === "setup",
+      connectionBound: flow === "desktop",
+      lockSetupTarget: flow !== "channels",
       createSession,
       respondStarted: async (session) => {
         const result = await session.next();

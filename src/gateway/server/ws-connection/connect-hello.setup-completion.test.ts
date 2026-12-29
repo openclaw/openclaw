@@ -403,6 +403,7 @@ it("emits legacy, full and compact feature catalogs through the hello response",
   expect(legacy.features).toMatchObject({ methods: ["chat.history"], events: ["chat"] });
 
   expect(full.features.capabilities).toContain("control-ui-dashboard-panels");
+  expect(full.features.capabilities).toContain("computer-desktop-setup-v1");
   for (const controlUi of [{ enabled: false }, { root: "/custom-ui" }]) {
     const other = await sendHello(catalogRevision, undefined, false, controlUi);
     expect(other.features.capabilities).not.toContain("control-ui-dashboard-panels");

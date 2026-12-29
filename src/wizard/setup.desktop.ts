@@ -1,4 +1,8 @@
 import { hostname } from "node:os";
+import type {
+  DesktopAction,
+  DesktopTestResult,
+} from "../../packages/gateway-protocol/src/schema/computer.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
 import { resolveIsConfigReadOnly } from "../config/paths.js";
@@ -239,6 +243,8 @@ export async function setupGatewayDesktop(params: {
   agentId?: string;
   resolveAgentId?: () => Promise<string>;
   manage?: boolean;
+  action?: DesktopAction;
+  onTest?: (target: OpenClawConfig, result: DesktopTestResult) => void;
   scope?: DesktopSetupScope;
 }): Promise<OpenClawConfig> {
   const { config, prompter, manage, scope } = params;
@@ -246,7 +252,9 @@ export async function setupGatewayDesktop(params: {
   const selection = config.desktop?.computer;
   const host = terminalText`${hostname()}`;
   const title = `Gateway desktop: ${host}`;
-  const resume = await formatUserCliCommand("configure --section desktop");
+  const resume = params.action
+    ? "Gateway desktop settings"
+    : await formatUserCliCommand("configure --section desktop");
   if (config.gateway?.mode === "remote") {
     if (manage) {
       await prompter.note(
@@ -281,7 +289,9 @@ export async function setupGatewayDesktop(params: {
       [
         `Agents with the computer tool can see private content on ${host}, open apps, click and type, even from chat on another device.`,
         "OpenClaw starts a helper when needed. Stay at that computer to approve permissions and let OpenClaw click and enter text in a temporary test window.",
-        `To retry or turn this off later, run ${resume} on ${host}.`,
+        params.action
+          ? "You can retry or turn off access in Gateway desktop settings."
+          : `To retry or turn this off later, run ${resume} on ${host}.`,
       ].join("\n"),
       title,
     );
@@ -295,29 +305,64 @@ export async function setupGatewayDesktop(params: {
       ? "Finish clearing the previous desktop approval"
       : "Turn off Gateway desktop control",
   };
-  const choice = await prompter.select({
-    message: managedOnly
-      ? "Clear the previous approval for this computer’s signed-in desktop?"
-      : managing
-        ? "How should this Gateway use the signed-in desktop?"
-        : "Allow OpenClaw to see and control this computer?",
-    initialValue: "skip",
-    options: managedOnly
-      ? [{ value: "skip", label: "Keep current settings" }, offOption]
-      : managing
-        ? [
-            { value: "skip", label: "Keep current settings" },
-            { value: "test", label: `Allow and test the signed-in desktop on ${host}` },
-            offOption,
-          ]
-        : [
-            { value: "skip", label: "Skip for now" },
-            { value: "allow", label: `Allow and test on ${host}` },
-            ...(canTurnOff ? [offOption] : []),
-          ],
-  });
+  const requested = params.action;
+  if (requested === "off" && !canTurnOff) {
+    await prompter.note("No local desktop approval needs clearing.", title);
+    return config;
+  }
+  const requestedChoice = requested === "setup" ? "allow" : requested;
+  const choice = requested
+    ? await prompter.select({
+        message:
+          requested === "off"
+            ? "Turn off Gateway desktop control on this computer?"
+            : requested === "repair"
+              ? "Repair the signed desktop helper and test access? The previous helper will be kept."
+              : requested === "test"
+                ? "Test the saved desktop approval?"
+                : "Allow OpenClaw to see and control this computer?",
+        initialValue: "skip",
+        options: [
+          { value: "skip", label: "Skip for now" },
+          requested === "off"
+            ? offOption
+            : {
+                value: requestedChoice,
+                label:
+                  requested === "repair"
+                    ? "Repair and test"
+                    : requested === "test"
+                      ? "Test desktop access"
+                      : `Allow and test on ${host}`,
+              },
+        ],
+      })
+    : await prompter.select({
+        message: managedOnly
+          ? "Clear the previous approval for this computer’s signed-in desktop?"
+          : managing
+            ? "How should this Gateway use the signed-in desktop?"
+            : "Allow OpenClaw to see and control this computer?",
+        initialValue: "skip",
+        options: managedOnly
+          ? [{ value: "skip", label: "Keep current settings" }, offOption]
+          : managing
+            ? [
+                { value: "skip", label: "Keep current settings" },
+                { value: "test", label: `Allow and test the signed-in desktop on ${host}` },
+                offOption,
+              ]
+            : [
+                { value: "skip", label: "Skip for now" },
+                { value: "allow", label: `Allow and test on ${host}` },
+                ...(canTurnOff ? [offOption] : []),
+              ],
+      });
+  if (requested && choice !== requestedChoice) {
+    return config;
+  }
   const off = choice === "off" && canTurnOff;
-  if (!off && (managedOnly || choice !== (managing ? "test" : "allow"))) {
+  if (!off && (managedOnly || (!requested && choice !== (managing ? "test" : "allow")))) {
     return config;
   }
   const target = await readDesktopTarget(params.configPath, config, resume, scope);
@@ -412,6 +457,13 @@ export async function setupGatewayDesktop(params: {
     return config;
   }
   if (modelIssue) {
+    if (params.action) {
+      await prompter.note(
+        "Choose a permitted model with vision and tool support in Model Setup, then retry. No desktop settings changed.",
+        title,
+      );
+      return config;
+    }
     const configure = await formatUserCliCommand("configure --section model");
     await prompter.note(
       `${modelIssue} The computer tool needs to see screenshots. Run ${configure} to choose a model that accepts images and supports tools for this agent, then retry with ${resume}. No desktop settings changed.`,
@@ -422,7 +474,24 @@ export async function setupGatewayDesktop(params: {
   const { resolveBundledDesktopProvider } = await import("../gateway/desktop/computer-provider.js");
   const isApproved = () =>
     managing && selection && hasComputerConsent(selection, params.configPath);
+  const retest = requested === "test" || requested === "repair";
+  const requireConsent = async () => {
+    effects.assertCurrent();
+    if (!managing || !selection) {
+      throw new Error("Desktop approval required");
+    }
+    const { captureComputerConsent } = await import("../gateway/desktop/computer-consent.js");
+    const read = await captureComputerConsent(selection, params.configPath);
+    if (!read || !(await read(effects.signal))) {
+      throw new Error("Desktop approval required");
+    }
+    effects.assertCurrent();
+  };
+  let repairPending = requested === "repair";
   for (;;) {
+    if (retest) {
+      await requireConsent();
+    }
     if (resolveIsConfigReadOnly() && !(await isApproved())) {
       assertConfigWriteAllowedInCurrentMode({ configPath: params.configPath });
     }
@@ -434,6 +503,19 @@ export async function setupGatewayDesktop(params: {
       return config;
     }
 
+    if (repairPending) {
+      if (process.platform !== "darwin" || resolveIsConfigReadOnly()) {
+        throw new Error("Desktop repair unavailable");
+      }
+      const { inspectMacGatewayDesktop, repairMacGatewayDesktop } =
+        await import("../gateway/desktop/mac-gateway-desktop.js");
+      effects.assertCurrent();
+      if ((await inspectMacGatewayDesktop(effects)) !== "verified") {
+        await repairMacGatewayDesktop({ ...effects, repairConfirmed: true, requireConsent });
+      }
+      repairPending = false;
+      await requireConsent();
+    }
     const progress = prompter.progress(`Checking desktop access on ${host}…`);
     let failure: string | undefined;
     let checked: ComputerUseCapabilityDescriptor | undefined;
@@ -450,15 +532,32 @@ export async function setupGatewayDesktop(params: {
       effects.assertCurrent();
       checked = await checkNativeGatewayDesktop({
         ...effects,
-        update: (step) => progress.update(terminalText`${host}: ${step}`),
+        update: (step) =>
+          progress.update(
+            params.action ? `Checking desktop access on ${host}…` : terminalText`${host}: ${step}`,
+          ),
       });
     } catch (error) {
-      effects.assertCurrent();
       const message = error instanceof Error ? error.message : "";
       const step = /^DESKTOP_CHECK_FAILED:([a-z]+)$/u.exec(message)?.[1];
+      const reason = error instanceof Error && "reason" in error ? error.reason : undefined;
+      const permission =
+        reason === "accessibility" || reason === "screenRecording" || reason === "eventPosting"
+          ? reason
+          : undefined;
+      params.onTest?.(current, {
+        outcome: effects.signal.aborted || step === "cancelled" ? "cancelled" : "failed",
+        step: permission ?? (step && checkGuidance.has(step) ? step : "provider"),
+        atMs: Date.now(),
+      });
+      effects.assertCurrent();
       failure =
+        (params.action &&
+          permission &&
+          `Review ${permission === "accessibility" ? "Accessibility" : permission === "screenRecording" ? "Screen Recording" : "Event Posting"} for OpenClaw Gateway Desktop on the Gateway Mac.`) ||
         (step && checkGuidance.get(step)) ||
-        (message.startsWith("COMPUTER_DRIVER_UNAVAILABLE: ") &&
+        (!params.action &&
+          message.startsWith("COMPUTER_DRIVER_UNAVAILABLE: ") &&
           terminalText`${message.slice("COMPUTER_DRIVER_UNAVAILABLE: ".length)}`) ||
         (process.platform === "darwin"
           ? "Check the signed OpenClaw Gateway Desktop helper, Accessibility and Screen Recording on this Mac."
@@ -469,14 +568,20 @@ export async function setupGatewayDesktop(params: {
     effects.assertCurrent();
     if (!failure && binding && checked) {
       if (!(await gatewayAllowsComputer(current, checked))) {
+        params.onTest?.(current, { outcome: "passed", atMs: Date.now() });
         await prompter.note(
-          terminalText`No supported computer action is available for the selected agent to start. Ask the Gateway administrator to review permitted actions in tools.gatewayPolicy. Retry with ${resume}. No new OpenClaw approval was saved. Any OS permissions you granted still apply.`,
+          params.action
+            ? "No permitted action can start desktop control. Review the Gateway tool policy. No new approval was saved."
+            : terminalText`No supported computer action is available for the selected agent to start. Ask the Gateway administrator to review permitted actions in tools.gatewayPolicy. Retry with ${resume}. No new OpenClaw approval was saved. Any OS permissions you granted still apply.`,
           title,
         );
         return config;
       }
       effects.assertCurrent();
       const confirmed = await isApproved();
+      if (retest && !confirmed) {
+        throw new Error("Desktop approval changed");
+      }
       effects.assertCurrent();
       const reportSaved = async (error: unknown): Promise<never> => {
         if (!scope?.onDesktopCommit && (await target.approvalCommitted())) {
@@ -488,6 +593,7 @@ export async function setupGatewayDesktop(params: {
         throw error;
       };
       const saved = confirmed ? current : await save(plugin.config, binding).catch(reportSaved);
+      params.onTest?.(saved, { outcome: "passed", atMs: Date.now() });
       const message = [
         `Desktop test passed on ${host}.`,
         process.platform === "linux"

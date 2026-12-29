@@ -94,6 +94,9 @@ export async function readDesktopSetupStatus(
   if (route !== "managed" && !manual && config.gateway?.mode !== "remote") {
     if (approval === "valid" && enabled) {
       actions.push("test");
+      if (process.platform === "darwin" && writable) {
+        actions.push("repair");
+      }
     } else if (writable) {
       actions.push("setup");
     }

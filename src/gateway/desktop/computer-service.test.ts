@@ -426,7 +426,7 @@ describe("Gateway computer service", () => {
         approval: "valid",
         availability: "unknown",
         lastTest: null,
-        actions: ["test", "off"],
+        actions: ["test", "repair", "off"],
       });
       f.service.desktopTests.record(f.config, resolveConfigPath(), {
         outcome: "failed",
