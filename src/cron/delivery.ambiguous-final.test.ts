@@ -162,6 +162,23 @@ describe("automation results after an ambiguous transport failure", () => {
     failureNotification: { status: "not-requested" },
   } as const;
 
+  async function recoverLosingAckReply() {
+    const [pending] = await loadPendingDeliveries(fixtures.tmpDir());
+    if (!pending) {
+      throw new Error("Expected the native pending delivery");
+    }
+    const reply = holdAcknowledgementReply(pending.id);
+    const recovery = recover();
+    try {
+      await reply.held;
+      await reply.lose();
+      expect((await recovery).failed).toBe(1);
+    } finally {
+      reply.restore();
+      reply.release();
+    }
+  }
+
   function recover() {
     return recoverPendingDeliveries({
       cfg: {},
@@ -211,7 +228,7 @@ describe("automation results after an ambiguous transport failure", () => {
     ]);
   });
 
-  it.each(["current", "replaced", "legacy", "unconfirmed"] as const)(
+  it.each(["current", "lost-reply", "replaced", "legacy", "unconfirmed"] as const)(
     "settles only the confirmed failure alert after queue recovery: %s",
     async (scenario) => {
       const channel = register(1, connectionRefused, scenario === "unconfirmed");
@@ -250,9 +267,29 @@ describe("automation results after an ambiguous transport failure", () => {
       expect(before?.lastFailureNotificationDeliveryStatus).toBe("unknown");
       vi.setSystemTime(Date.now() + 600_001);
       const confirmed = scenario !== "unconfirmed";
-      expect(await recover()).toMatchObject(
-        confirmed ? { recovered: 1, failed: 0 } : { recovered: 0, failed: 1 },
-      );
+      if (scenario === "lost-reply") {
+        const cron = new CronService(cronTestDeps({ storePath }));
+        await cron.start();
+        try {
+          expect((await cron.readJob(job.id))?.state).toMatchObject({
+            lastFailureNotificationDeliveryStatus: "unknown",
+            lastFailureNotificationDeliveryError: "connect ECONNREFUSED",
+          });
+          await recoverLosingAckReply();
+          const live = (await cron.readJob(job.id))?.state;
+          expect((await readState())?.lastFailureNotificationDeliveryStatus).toBe("delivered");
+          expect(live?.lastFailureNotificationDeliveryStatus).toBe("delivered");
+          expect(live?.lastFailureNotificationDeliveryError).toBeUndefined();
+          expect(await recover()).toMatchObject({ recovered: 0, failed: 0 });
+        } finally {
+          cron.stop();
+          await cron.waitForIdle();
+        }
+      } else {
+        expect(await recover()).toMatchObject(
+          confirmed ? { recovered: 1, failed: 0 } : { recovered: 0, failed: 1 },
+        );
+      }
       expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
       expect(channel.attempts()).toBe(2);
       const pending = await loadPendingDeliveries(fixtures.tmpDir());
@@ -262,7 +299,7 @@ describe("automation results after an ambiguous transport failure", () => {
         expect(pending).toMatchObject([{ recoveryState: "unknown_after_send" }]);
       }
       const after = await readState();
-      if (scenario === "current") {
+      if (scenario === "current" || scenario === "lost-reply") {
         expect(after).toMatchObject({
           lastRunStatus: "error",
           lastDeliveryStatus: "not-delivered",
@@ -387,20 +424,7 @@ describe("automation results after an ambiguous transport failure", () => {
       }
       vi.setSystemTime(Date.now() + 600_001);
       if (combined) {
-        const [pending] = await loadPendingDeliveries(fixtures.tmpDir());
-        if (!pending) {
-          throw new Error("Expected the native pending delivery");
-        }
-        const reply = holdAcknowledgementReply(pending.id);
-        const recovery = recover();
-        try {
-          await reply.held;
-          await reply.lose();
-          expect((await recovery).failed).toBe(1);
-        } finally {
-          reply.restore();
-          reply.release();
-        }
+        await recoverLosingAckReply();
       } else if (ordering === "inline-recovery") {
         expect(
           await withoutWaiting(

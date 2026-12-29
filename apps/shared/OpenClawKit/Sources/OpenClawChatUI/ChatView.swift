@@ -46,7 +46,7 @@ public struct OpenClawChatView: View {
     @State private var scrollCommand = ChatScrollCommand()
     @State private var activitySheet: ChatActivitySheet?
     @State private var dismissedProgressCards: Set<String> = []
-    @State private var scroll = ChatScrollFollowState()
+    @State var scroll = ChatScrollFollowState()
     #if os(iOS)
     @State private var youTubePlayback = ChatYouTubePlayback()
     #endif
@@ -94,6 +94,7 @@ public struct OpenClawChatView: View {
     private let assistantRecoveryName: String?
     private let assistantAvatarText: String?
     private let assistantAvatarTint: Color?
+    private let assistantAvatarImage: OpenClawPlatformImage?
     private let showsAssistantAvatars: Bool
     private let composerChrome: ComposerChrome
     private let showsComposer: Bool
@@ -136,6 +137,7 @@ public struct OpenClawChatView: View {
         assistantRecoveryName: String? = nil,
         assistantAvatarText: String? = nil,
         assistantAvatarTint: Color? = nil,
+        assistantAvatarImage: OpenClawPlatformImage? = nil,
         showsAssistantAvatars: Bool = true,
         composerChrome: ComposerChrome = .full,
         showsComposer: Bool = true,
@@ -167,6 +169,7 @@ public struct OpenClawChatView: View {
         self.assistantRecoveryName = assistantRecoveryName
         self.assistantAvatarText = assistantAvatarText
         self.assistantAvatarTint = assistantAvatarTint
+        self.assistantAvatarImage = assistantAvatarImage
         self.showsAssistantAvatars = showsAssistantAvatars
         self.composerChrome = composerChrome
         self.showsComposer = showsComposer
@@ -409,7 +412,8 @@ extension OpenClawChatView {
             name: self.assistantName,
             recoveryName: self.assistantRecoveryName,
             avatarText: self.assistantAvatarText,
-            avatarTint: self.assistantAvatarTint))
+            avatarTint: self.assistantAvatarTint,
+            avatarImage: self.assistantAvatarImage))
         .environment(
             \.openClawOpenChatSession,
             ChatOpenSessionAction(owner: ObjectIdentifier(self.viewModel)) { [viewModel = self.viewModel] in
@@ -664,6 +668,7 @@ extension OpenClawChatView {
                 .modifier(ChatWorkingLineExit(
                     self.showsWorkingIndicator,
                     answer: self.hasVisibleStreamingAssistantText))
+                .modifier(ChatFullListing(viewModel: self.viewModel, scroll: self.scroll))
                 .chatOlderHistoryTrigger(
                     self.olderHistory,
                     viewModel: self.viewModel,
@@ -1000,7 +1005,13 @@ extension OpenClawChatView {
         }
         let latestReply = cells.last { $0.part?.boundaryID == nil }?.id
         let previousReply = cells.last { $0.id != .live && $0.part?.boundaryID == nil }?.id
-        let shown = self.viewModel.showsLatestRowsOnly ? cells.latest(filling: ChatLaunchRows.height) : cells[...]
+        let shown = if self.viewModel.showsLatestRowsOnly {
+            cells.latest(filling: ChatLaunchRows.height)
+        } else if self.scroll.fullyListedSession != self.viewModel.currentSessionTarget, !self.isSearchPresented {
+            self.scroll.newestRows(of: cells, isHeld: self.viewModel.olderHistoryCanPublish?() == false)
+        } else {
+            cells[...]
+        }
         ForEach(shown.dropLast(ungroupedLiveCell == nil ? 0 : 1)) { cell in
             ChatDeferredContent {
                 VStack(alignment: .leading, spacing: 0) {
@@ -2080,7 +2091,7 @@ extension OpenClawChatView {
     /// A reply line's original: shown under the header, and the reader stops following the end.
     private func revealReplyOriginal(_ messageID: UUID) {
         let rowID = ChatReplyAttribution.displayedRow(for: messageID, in: self.transcriptPresentation.rows)
-        guard !self.scroll.revealReplyOriginal(rowID) else { return }
+        guard !self.scroll.revealReplyOriginal(rowID, in: self.viewModel.currentSessionTarget) else { return }
         self.moveScrollPosition(to: rowID, anchor: .top)
     }
 

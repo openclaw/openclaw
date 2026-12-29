@@ -422,6 +422,9 @@ export function appendProviderErrorDetail(
   ) {
     return copy;
   }
+  if (code === "openclaw.provider_headers_timeout") {
+    return copy.includes(raw) ? copy : `${copy}${ERROR_DETAILS_SEPARATOR}${raw}`;
+  }
   const genericTimeout =
     reason === "timeout" && /^(?:request|llm request)?\s*timed? out[.!]?$/iu.test(raw.trim());
   const watchdogDetail = reason === "timeout" ? readTimeoutWatchdogDetail(raw) : undefined;

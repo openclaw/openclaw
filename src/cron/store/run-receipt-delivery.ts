@@ -66,29 +66,25 @@ export function resolveCompletedCronDeliveryInDatabase(
   return { delivered, status: delivered ? "delivered" : "unknown" };
 }
 
-export function recordFailureAlertDeliveryInDatabase(
-  db: EngineConnection,
+export function ownsPendingFailureAlert(
   job: CronStoredJob,
-  cycle: Omit<CronRuntimeMutationInputs["cron.recordFailureAlertOutcome"], "outcome">,
-  outcome: CronFailureNotificationDelivery,
+  cycle: Pick<
+    CronRuntimeMutationInputs["cron.recordFailureAlertOutcome"],
+    "runAtMs" | "alertAtMs" | "notificationId"
+  >,
 ): boolean {
-  const state = job.state;
-  const ownsCycle =
+  const { state } = job;
+  return (
     (state.lastRunAtMs === cycle.runAtMs ||
-      (state.lastRunStatus === "skipped" &&
+      ((state.lastRunStatus === "skipped" ||
+        state.lastRunStatus === "error" ||
+        state.failureAlertIncident?.renewalAlert !== undefined) &&
         cycle.notificationId !== undefined &&
         cycle.alertAtMs !== undefined)) &&
     state.lastFailureAlertAtMs === cycle.alertAtMs &&
     state.lastFailureNotificationId === cycle.notificationId &&
-    state.lastFailureNotificationDeliveryStatus === "unknown";
-  if (!ownsCycle) {
-    return false;
-  }
-  state.lastFailureNotificationDelivered = outcome.delivered;
-  state.lastFailureNotificationDeliveryStatus = outcome.status;
-  state.lastFailureNotificationDeliveryError = outcome.error;
-  updateCronRuntimeRow(db, cycle.storeKey, job);
-  return true;
+    state.lastFailureNotificationDeliveryStatus === "unknown"
+  );
 }
 
 export function settleRecoveredFailureAlertInDatabase(
@@ -104,10 +100,14 @@ export function settleRecoveredFailureAlertInDatabase(
   }
   const rows = loadCronRows(db, receipt.storeKey, new Set([receipt.jobId]));
   const job = loadedCronStoreFromRows(rows).store.jobs[0];
-  return job &&
-    recordFailureAlertDeliveryInDatabase(db, job, receipt, { delivered: true, status: "delivered" })
-    ? receipt.storeKey
-    : undefined;
+  if (!job || !ownsPendingFailureAlert(job, receipt)) {
+    return undefined;
+  }
+  job.state.lastFailureNotificationDelivered = true;
+  job.state.lastFailureNotificationDeliveryStatus = "delivered";
+  delete job.state.lastFailureNotificationDeliveryError;
+  updateCronRuntimeRow(db, receipt.storeKey, job);
+  return receipt.storeKey;
 }
 
 export function settleCronDeliveryInDatabase(

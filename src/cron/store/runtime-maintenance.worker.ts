@@ -3,6 +3,7 @@ import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-con
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import { reserveRenewalNotice, retireRenewalAlert } from "../service/failure-alert-state.js";
 import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import { loadedCronStoreFromRows, loadCronRows, updateCronRuntimeRow } from "./row-codec.js";
@@ -12,7 +13,7 @@ import {
   readCronRunRecordsInDatabase,
 } from "./run-history.kernel.js";
 import type { CronRunRecord } from "./run-history.types.js";
-import { recordFailureAlertDeliveryInDatabase } from "./run-receipt-delivery.js";
+import { ownsPendingFailureAlert } from "./run-receipt-delivery.js";
 import { readActiveCronRunReceiptsInDatabase } from "./run-receipt-read.js";
 import { listActiveCronRunReceiptJobIdsInDatabase } from "./run-receipt-store.js";
 import { prepareCronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
@@ -179,12 +180,15 @@ export function recordCronFailureAlertOutcomeInWorker(
           jobIds: repairJobIds,
         });
       }
+      if (!job) {
+        return { outcome: {} };
+      }
       if ("rejectedRepairId" in input.outcome) {
         const { rejectedRepairId } = input.outcome;
-        const rejected = job?.state.checkFailures?.filter(
+        const rejected = job.state.checkFailures?.filter(
           (check) => check.repairId === rejectedRepairId,
         );
-        if (!job || !rejected?.length) {
+        if (!rejected?.length) {
           return { outcome: {} };
         }
         for (const check of rejected) {
@@ -193,8 +197,52 @@ export function recordCronFailureAlertOutcomeInWorker(
         updateCronRuntimeRow(db, input.storeKey, job);
         return { outcome: { job } };
       }
-      const ownsCycle = job && recordFailureAlertDeliveryInDatabase(db, job, input, input.outcome);
-      return { outcome: { job: ownsCycle ? job : undefined } };
+      const incident = job.state.failureAlertIncident;
+      const renewal = incident?.renewalAlert;
+      const { outcome, notificationId, reserveRenewalAtMs } = input;
+      // A late confirmed miss releases its own private reservation even when
+      // a different alert has since taken ownership of the routed receipt.
+      const missedId =
+        "missedRenewalId" in outcome
+          ? outcome.missedRenewalId
+          : outcome.status === "not-delivered" && reserveRenewalAtMs === undefined
+            ? notificationId
+            : undefined;
+      const outcomes = incident?.renewalOutcomes;
+      const missedScope =
+        missedId && (["run", "trigger"] as const).find((key) => outcomes?.[key]?.id === missedId);
+      if (outcomes && missedScope) {
+        delete outcomes[missedScope];
+      }
+      const ownsCycle = ownsPendingFailureAlert(job, input);
+      if ("missedRenewalId" in outcome || !ownsCycle) {
+        if (!missedScope) {
+          return { outcome: {} };
+        }
+        updateCronRuntimeRow(db, input.storeKey, job);
+        return { outcome: { job } };
+      }
+      const reserved =
+        reserveRenewalAtMs !== undefined &&
+        incident &&
+        renewal &&
+        notificationId &&
+        reserveRenewalNotice(incident, renewal, notificationId, reserveRenewalAtMs);
+      const ownerPostSuppressed = reserveRenewalAtMs !== undefined && !reserved;
+      if (ownerPostSuppressed && outcome.status === "not-requested") {
+        retireRenewalAlert(job);
+      } else {
+        job.state.lastFailureNotificationDelivered = reserved ? undefined : outcome.delivered;
+        job.state.lastFailureNotificationDeliveryStatus = reserved ? "unknown" : outcome.status;
+        job.state.lastFailureNotificationDeliveryError = outcome.error;
+      }
+      updateCronRuntimeRow(db, input.storeKey, job);
+      return {
+        outcome: {
+          job,
+          ...(ownerPostSuppressed ? { ownerPostSuppressed: true as const } : {}),
+        },
+      };
     },
     { database, path: database.path, env: getSqliteWorkerStateContext().environment },
     { operationLabel: "cron.failure-alert-outcome" },
