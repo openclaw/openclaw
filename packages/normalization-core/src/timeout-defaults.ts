@@ -1,7 +1,5 @@
-import type { MAX_TIMER_TIMEOUT_MS as NumericTimerLimitMs } from "./number-coercion.ts";
+import { MAX_TIMER_TIMEOUT_MS } from "./number-coercion.ts";
 import { isRecord } from "./record-coerce.ts";
-
-export const MAX_TIMER_TIMEOUT_MS = 2_147_000_000 satisfies typeof NumericTimerLimitMs;
 
 type TimeoutSettings = { timeouts?: Readonly<Record<string, number>> };
 const timeoutSettingsKey = "openclaw.timeoutDefaults";
