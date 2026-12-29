@@ -590,7 +590,7 @@ export async function syncWorkspaceSkills(params: {
           if (
             previous &&
             usage &&
-            (previous.runtime.kind !== "bundled" || params.sandboxRuntime.implicitDefault) &&
+            (previous.runtime.kind !== "bundled" || params.sandboxRuntime.usesDefaultImage) &&
             (!params.sandboxRuntime.backend ||
               (retainedAdmission && retainedAdmission.kind !== "pending"))
           ) {
