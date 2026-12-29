@@ -84,6 +84,8 @@ describe("edit tool", () => {
     ["port = 8080\n", "port = 80 ", "port = 443", notFound],
     ["server:\n  port = 8080\n", "server:\n  port = 80 ", "port = 443", notFound],
     ["“foo” \n“foo” bar\n", '"foo" ', '"bar" ', /Found 2 occurrences/],
+    ["alt_port = 80\nport = 80\t# main\n", "port = 80 ", "port = 443", /Found 2 occurrences/],
+    ["foo bar\n", "foo  ", "baz", notFound],
     ["a\u00a0b\n", " ", "X", /trimmed-whitespace boundary/],
   ])("rejects unsafe fuzzy edits in %j", async (original, oldText, newText, error) => {
     const filePath = await createTempFile(original);
@@ -99,6 +101,7 @@ describe("edit tool", () => {
     ["“Hello”   \n“Hello”!\n", '"Hello" ', '"Hi" ', '"Hi"   \n“Hello”!\n'],
     ["“Hello” ", '"Hello" ', '"Hi" ', '"Hi" '],
     ["foo\t\n", "foo ", "bar", "bar\t\n"],
+    ["foo\tbar\n", "foo ", "baz", "baz\tbar\n"],
   ])("respects fuzzy whitespace in %j", async (original, oldText, newText, expected) => {
     await expectEdit(original, [{ oldText, newText }], expected);
   });
