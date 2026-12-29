@@ -108,7 +108,7 @@ function assertCodexThreadInferenceAuthority(
       : "This Codex connection cannot enforce your operator role's model policy. Use an OpenClaw-managed connection with an owned inference route; no turn was sent.";
     return new AgentHarnessPreflightError(
       message,
-      accessOnly ? { userMessage: message } : undefined,
+      accessOnly ? { userMessage: message, summaryAsTitle: true } : undefined,
     );
   };
   if (!host.retainSourceAuthority) {

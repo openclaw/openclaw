@@ -716,6 +716,7 @@ describe("Codex native configuration lifecycle", () => {
           restriction === "Access-only role at admission"
             ? "This Codex connection can't enforce your role's Access limits. Ask an admin to change the Access programs allowed for your role or choose a compatible connection. No turn was sent. Learn more: https://docs.openclaw.ai/gateway/operator-scopes#access-program-grants"
             : undefined,
+        summaryAsTitle: restriction === "Access-only role at admission" ? true : undefined,
       });
       expect(
         fixture.request.mock.calls.some(([method]) =>

@@ -33,8 +33,9 @@ it.each([
   expect(onRetry).toHaveBeenCalledOnce();
 });
 
-it("bounds a title-only failure without admitting card controls", () => {
-  const title = "a".repeat(81);
+it("keeps recovery links in a long title without admitting card controls", () => {
+  const title =
+    "This connection cannot enforce the Access limits for your role. Ask an admin to review your access. Learn more: https://example.test/access.";
   const view = render(() => (
     <ChatRunFailureNotice title={title} actions={[{ id: "retry", run: vi.fn() }]} />
   ));
@@ -42,7 +43,8 @@ it("bounds a title-only failure without admitting card controls", () => {
   expect(notice.querySelector(".chat-run-failure__title")?.textContent).toBe(
     "Couldn’t finish this reply",
   );
-  expect(view.getByText(title, { exact: true }).tagName).toBe("P");
+  expect(notice.querySelector(".chat-run-failure__description")?.textContent).toBe(title);
+  expect(view.getByRole("link").getAttribute("href")).toBe("https://example.test/access");
   expect(notice.matches(".chat-run-failure--card")).toBe(false);
   expect(view.queryByRole("button")).toBeNull();
 });

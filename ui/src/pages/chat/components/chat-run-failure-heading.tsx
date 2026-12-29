@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, Show } from "solid-js";
+import { LinkedText } from "../../../components/config-error.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { takeGraphemes } from "../../../lib/graphemes.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
@@ -37,7 +38,7 @@ export function ChatRunFailureHeading(props: {
       <Show when={overlongTitle()}>
         {(title) => (
           <p class="chat-run-failure__description" dir="auto">
-            {title()}
+            <LinkedText text={title()} />
           </p>
         )}
       </Show>
