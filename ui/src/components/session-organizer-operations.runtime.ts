@@ -482,7 +482,7 @@ export async function createChildSession(
             ? { forkFrom: "last-completed" as const }
             : {}),
         }
-      : { sidebarRoot: false }),
+      : { nestUnderParent: true as const }),
     agentId,
   };
   if (

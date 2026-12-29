@@ -177,6 +177,7 @@ export type CreateGatewaySessionParams = {
   };
   succeedsParent?: boolean;
   sidebarRoot?: boolean;
+  nestUnderParent?: true;
   emitCommandHooks?: boolean;
   resetMainWhenUnspecified?: boolean;
   commandSource: string;

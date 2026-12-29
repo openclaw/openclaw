@@ -182,7 +182,7 @@ If the call returns `UNAVAILABLE`, you are not subscribed; retry.
 | `surface`                                  | `"side-chat"` for a fork that normally copies only the current model context, or `"plugin-dock"` for a plugin dock. Saved as `createdSurface`; grants no access.                                          |
 | `emitCommandHooks: true`, `succeedsParent` | With `parentSessionKey`: `succeedsParent: true` ends the parent with `session_end`; `false` keeps it and emits only `session_start`. Omitted keeps the legacy rollover. A fork cannot succeed its parent. |
 | `sidebarRoot: true`                        | Lists new sessions at the top level of the sidebar. `parentSessionKey` still supplies settings and hooks. Ignored when adopting existing sessions; rejected for hidden subagent runs.                     |
-| `sidebarRoot: false`                       | Lists a new ungrouped chat under `parentSessionKey` when both are persistent chats of the same agent. Otherwise, or when `sidebarRoot` is omitted, no placement is saved.                                 |
+| `nestUnderParent: true`                    | Files a new ungrouped chat under `parentSessionKey` when both are persistent chats of the same agent. Otherwise it is created without a placement. Cannot be combined with `sidebarRoot: true`.           |
 | `idempotencyKey`                           | Replays creation for five minutes. Reuse only with identical parameters.                                                                                                                                  |
 
 - `runStarted: false` with `runError`: creation succeeded but the first message was refused. Resend it to the returned key.

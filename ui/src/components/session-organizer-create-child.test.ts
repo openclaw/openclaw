@@ -48,7 +48,7 @@ describe("persistent child-session creation", () => {
         {
           parentSessionKey: parent.key,
           agentId: "main",
-          ...(fork ? { fork: true, forkFrom: "last-completed" } : { sidebarRoot: false }),
+          ...(fork ? { fork: true, forkFrom: "last-completed" } : { nestUnderParent: true }),
         },
         { signal: h.scope.signal },
       );

@@ -940,7 +940,7 @@ async function createGatewaySessionInScope(
         };
         if (
           createdNewEntry &&
-          params.sidebarRoot === false &&
+          params.nestUnderParent &&
           explicitParentSessionKey &&
           currentParentSessionEntry &&
           parentSelectedAgentId === target.agentId &&

@@ -320,7 +320,10 @@ export function resolveSessionCreateLifecycleIntentError(
 }
 
 export function resolveSessionCreateChildIntentError(
-  params: Pick<CreateGatewaySessionParams, "fork" | "forkFrom" | "spawnDepth" | "spawnToolPolicy">,
+  params: Pick<
+    CreateGatewaySessionParams,
+    "fork" | "forkFrom" | "nestUnderParent" | "sidebarRoot" | "spawnDepth" | "spawnToolPolicy"
+  >,
   parentSessionKey: string | undefined,
 ): ErrorShape | undefined {
   if (params.fork === true && !parentSessionKey) {
@@ -328,6 +331,12 @@ export function resolveSessionCreateChildIntentError(
   }
   if (params.forkFrom && params.fork !== true) {
     return errorShape(ErrorCodes.INVALID_REQUEST, "forkFrom requires fork=true");
+  }
+  if (params.nestUnderParent && (!parentSessionKey || params.sidebarRoot)) {
+    return errorShape(
+      ErrorCodes.INVALID_REQUEST,
+      "nestUnderParent requires parentSessionKey and excludes sidebarRoot",
+    );
   }
   if (params.spawnDepth !== undefined) {
     if (!Number.isInteger(params.spawnDepth) || params.spawnDepth < 1) {

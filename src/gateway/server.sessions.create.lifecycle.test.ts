@@ -216,14 +216,14 @@ test("sessions.create refuses top-level placement for a hidden subagent run", as
 });
 
 test.each([
-  { parent: "agent:main:dashboard:project", params: { sidebarRoot: false }, placed: true },
+  { parent: "agent:main:dashboard:project", params: { nestUnderParent: true }, placed: true },
   { parent: "agent:main:dashboard:project", params: {}, placed: false },
   {
     parent: "agent:main:dashboard:project",
-    params: { sidebarRoot: false, category: "Work" },
+    params: { nestUnderParent: true, category: "Work" },
     placed: false,
   },
-  { parent: "agent:main:main", params: { sidebarRoot: false }, placed: false },
+  { parent: "agent:main:main", params: { nestUnderParent: true }, placed: false },
 ])("sessions.create files a child of $parent with $params", async ({ parent, params, placed }) => {
   await seedMain("placement-parent", undefined, parent);
   const created = await createSession({ parentSessionKey: parent, ...params }, adminClient());
@@ -233,6 +233,15 @@ test.each([
   expect(child?.$sidebarParentKey).toBe(placed ? parent : undefined);
   expect(child?.sidebarRoot).toBeUndefined();
 });
+
+test.each([{}, { parentSessionKey: "agent:main:dashboard:project", sidebarRoot: true }])(
+  "sessions.create refuses nestUnderParent with %o",
+  async (params) => {
+    await seedMain("placement-parent", undefined, "agent:main:dashboard:project");
+    const created = await createSession({ nestUnderParent: true, ...params }, adminClient());
+    expect(created.error?.message).toContain("nestUnderParent requires parentSessionKey");
+  },
+);
 
 test("concurrent sessions.create requests adopt one canonical keyed session", async () => {
   const key = "agent:main:dashboard:concurrent-keyed-session";
