@@ -455,6 +455,9 @@ const HTTP_DIAGNOSTIC_FIELDS = [
   "error_description",
 ] as const;
 
+// A selected attempt can add a wrapper, an attempt and its details at each level.
+const MAX_HTTP_DIAGNOSTIC_DEPTH = 16;
+
 type HttpResponseClassification = {
   parameterRejected: boolean;
   attemptLabels?: { code?: string; type?: string };
@@ -548,7 +551,7 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
   const headerTiming = parseRetryAfterHeadersTiming(params.headers, nowMs, params.status);
   const rawBody = params.bodyText ?? "";
   const decoded = timingDetails(safeParseJson(rawBody) ?? rawBody);
-  const body = normalizeHttpRetryRecord(decoded, 12);
+  const body = normalizeHttpRetryRecord(decoded, MAX_HTTP_DIAGNOSTIC_DEPTH);
   const records: Record<string, unknown>[] = [];
   function collect(value: unknown, depth: number): HttpResponseClassification | undefined {
     const envelope = asOptionalRecord(value);
