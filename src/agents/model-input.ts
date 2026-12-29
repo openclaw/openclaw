@@ -111,13 +111,29 @@ export function hasAuthoredInputWithoutAudio(params: {
   );
 }
 
-export function mayReceiveOggVoiceNotes(params: ConfiguredModelRef): boolean {
-  const configured = configuredInput(params);
-  // A reply can leave through another channel, so any scope denial keeps original recordings here.
-  const scope = params.cfg?.tools?.media?.audio?.scope;
-  const denied = scope?.default === "deny" || scope?.rules?.some((rule) => rule.action === "deny");
+export function mayReceiveOggVoiceNotes(
+  params: ConfiguredModelRef & { baseUrl: string; transportConfig?: OpenClawConfig },
+): boolean {
+  if (params.api !== "openai-responses" || !params.baseUrl) {
+    return false;
+  }
+  const allows = (cfg: OpenClawConfig | undefined) => {
+    const configured = configuredInput({ ...params, cfg });
+    const scope = cfg?.tools?.media?.audio?.scope;
+    return (
+      configured.ogg === true &&
+      Boolean(configured.baseUrl) &&
+      modelTransportRoutesPhysicallyMatch(params, configured) &&
+      scope?.default !== "deny" &&
+      !scope?.rules?.some((rule) => rule.action === "deny")
+    );
+  };
+  // Recovery can replace the endpoint without replacing the admitted model metadata.
   return (
-    (params.api ?? configured.api) === "openai-responses" && configured.ogg === true && !denied
+    allows(params.cfg) &&
+    (!params.transportConfig ||
+      params.transportConfig === params.cfg ||
+      allows(params.transportConfig))
   );
 }
 

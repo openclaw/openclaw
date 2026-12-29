@@ -717,7 +717,9 @@ export async function prepareEmbeddedAttemptSessionManager(
           latestPersistedUserMessage ?? latestUserTurnTranscriptRecorder?.getPersistedMessage?.();
         const runtimeMessage =
           latestRuntimeUserMessage ??
-          (attempt.suppressNextUserMessagePersistence ? transcriptMessage : undefined);
+          (attempt.suppressNextUserMessagePersistence || prepareInitialUserTurnReplay
+            ? transcriptMessage
+            : undefined);
         return userTranscriptContextRegistry.list(
           runtimeMessage,
           transcriptMessage,

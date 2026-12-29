@@ -436,3 +436,46 @@ it.each(["escaped caption", "blocked image"])(
     });
   },
 );
+
+it("limits Ogg to the originally authorized and still opted-in destination", async () => {
+  const { mayReceiveOggVoiceNotes } = await import("../../agents/model-input.js");
+  const endpoint = "http://127.0.0.1:18001/v1";
+  const other = "http://127.0.0.1:18002/v1";
+  const config = (baseUrl: string, ogg: boolean): OpenClawConfig => ({
+    models: {
+      providers: {
+        hears: {
+          baseUrl,
+          api: "openai-responses",
+          models: [
+            {
+              id: "voice",
+              name: "voice",
+              input: ["text", "audio"],
+              reasoning: false,
+              maxTokens: 1024,
+              contextWindow: 32000,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              mediaInput: { audio: { ogg } },
+            },
+          ],
+        },
+      },
+    },
+  });
+  const allowed = (baseUrl: string, transportConfig: OpenClawConfig) => {
+    const params = {
+      provider: "hears",
+      modelId: "voice",
+      api: "openai-responses",
+      cfg: config(endpoint, true),
+      baseUrl,
+      transportConfig,
+    };
+    return mayReceiveOggVoiceNotes(params);
+  };
+  expect(allowed(endpoint, config(endpoint, true))).toBe(true);
+  expect(allowed(other, config(other, false))).toBe(false);
+  expect(allowed(other, config(other, true))).toBe(false);
+  expect(allowed(endpoint, config(endpoint, false))).toBe(false);
+});

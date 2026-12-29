@@ -878,3 +878,30 @@ it("preserves prompt and transcript bytes when the context engine needs no prese
     }
   });
 });
+
+it("retains only the admitted user input on a persisted retry", async () => {
+  await withInterruptedTurn(
+    false,
+    async (fixture) => {
+      const prepared = await fixture.prepare();
+      try {
+        const admit = expectDefined(
+          await prepared.prepareInitialUserTurnReplay?.(),
+          "prepared replay admission",
+        );
+        await admit(() => {});
+        const inputs = prepared.userMessageBoundary.getUserTranscriptContexts();
+        expect(inputs).toHaveLength(1);
+        expect(inputs?.[0]?.transcriptMessage).toBe(
+          fixture.attempt.userTurnTranscriptRecorder?.getPersistedMessage?.(),
+        );
+      } finally {
+        await cleanupEmbeddedAttemptResources({
+          sessionManager: prepared.sessionManager,
+          flushPendingToolResultsAfterIdle: async () => {},
+        });
+      }
+    },
+    { selectedOwner: true, admittedReceipt: true, settledPrefix: true },
+  );
+});

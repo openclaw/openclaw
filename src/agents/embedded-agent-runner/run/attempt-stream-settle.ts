@@ -635,6 +635,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
           supportsNativeAudio &&
           mayReceiveOggVoiceNotes({
             cfg: attempt.config,
+            baseUrl: attempt.model.baseUrl,
+            transportConfig: attempt.transportConfig,
             provider: attempt.provider,
             modelId: attempt.modelId,
             api: attempt.model.api,
