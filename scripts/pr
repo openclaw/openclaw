@@ -1598,7 +1598,7 @@ if [ -n "${OPENCLAW_PR_ANCHOR_REPO_ROOT:-}" ]; then
   fi
   # Older parents pin only their own dependency set. The anchored child owns
   # completing its installation before any loader, supervisor, or lock starts.
-  pr_materialize_dependencies "$script_parent_dir/pr-lib/materialize-dependencies.mjs" \
+  pr_time_phase dependency-reentry pr_materialize_dependencies "$script_parent_dir/pr-lib/materialize-dependencies.mjs" \
     "$script_parent_dir/../node_modules"
 elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
   canonical_repo_root="$(dirname "$common_git_dir")"
@@ -1818,7 +1818,7 @@ readonly canonical_repo_root
 
 # Ordinary installed-checkout runs also drain abandoned cache work. Recovery and
 # read-only discovery retain their independent, non-mutating bootstrap contract.
-pr_collect_dependencies "$script_parent_dir/pr-lib/cache-lifetime.mjs"
+pr_time_phase dependency-collection pr_collect_dependencies "$script_parent_dir/pr-lib/cache-lifetime.mjs"
 
 if is_dependency_recovery_command; then
   if [ "$requested_subcommand" = dependency-cache-recover ]; then
@@ -2379,7 +2379,7 @@ main() {
       return 1
     fi
     [ -z "$PR_WORKFLOW_PR" ] || ensure_gh_api_auth
-    admit_pr_workflow_binding "$locked_pr"
+    pr_time_phase workflow-qualification admit_pr_workflow_binding "$locked_pr"
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 131' QUIT

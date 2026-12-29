@@ -1310,8 +1310,22 @@ echo UNEXPECTED_SUCCESS
     f.git(f.canonical, "checkout", "--detach", f.head);
     f.git(f.canonical, "update-ref", "-d", "refs/remotes/origin/main");
     f.configure({ moveAfterFirstFetch: true });
+    f.env.OPENCLAW_PR_PHASE_TIMINGS = "1";
+    f.env.LC_ALL = "C";
     const result = f.run("review-checkout-main");
     expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toContain("openclaw-pr-timing");
+    const phases = Array.from(
+      result.stderr.matchAll(/^openclaw-pr-timing phase=(\S+) seconds=\d+\.\d{3}$/gm),
+      ([, phase]) => phase,
+    );
+    const expected = [
+      "dependency-collection",
+      "operation-lock",
+      "workflow-qualification",
+      "review-checkout-main",
+    ];
+    expect([...new Set(phases)].filter((phase) => expected.includes(phase))).toEqual(expected);
     expect(
       f
         .events()
