@@ -220,9 +220,12 @@ describe("runTui progressive non-blocking startup", () => {
 
   it("shows a renamed agent in the footer without reconnecting", async () => {
     const { ctrl, runPromise, term } = await startTui("agent:main:main");
+    vi.mocked(ctrl.backend.loadHistory).mockImplementation(async ({ sessionKey }) => ({
+      messages: [],
+      sessionInfo: { key: sessionKey },
+    }));
     ctrl.backend.onConnected?.();
     ctrl.resolveAgents();
-    ctrl.resolveMainHistory();
     try {
       await vi.waitFor(() => expect(term.renderedText()).toContain("local ready"));
       for (const [field, main, other] of [
