@@ -24,7 +24,12 @@ import { updateCall } from "./mutations.js";
 import { endCall } from "./outbound.js";
 import { appendCallReplayKey, rememberManagerReplayKey } from "./replay-keys.js";
 import { addTranscriptEntry, copyCallRecord, transitionState } from "./state.js";
-import { findCallByProviderCallIdInStore, findCallInStore, persistCallRecord } from "./store.js";
+import {
+  findCallByProviderCallIdInStore,
+  findCallInStore,
+  persistCallRecord,
+  persistInboundRefusal,
+} from "./store.js";
 import { resolveTranscriptWaiter, startMaxDurationTimer } from "./timers.js";
 
 const log = createSubsystemLogger("voice-call/events");
@@ -420,7 +425,7 @@ async function processEventInQueue(
           record.processedEventIds = processedEventIds;
           record.metadata = { ...record.metadata, rejectionReason };
         }
-        await persistCallRecord(ctx.storePath, record, ctx.stateRuntime);
+        await persistInboundRefusal(ctx.storePath, record, ctx.stateRuntime);
       } catch (error) {
         ctx.rejectedProviderCallIds.delete(pid);
         settlement.reject(error);

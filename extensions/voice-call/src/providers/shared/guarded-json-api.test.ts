@@ -108,6 +108,26 @@ describe("guardedJsonApiRequest", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it("preserves a rejected carrier status when its diagnostic body cannot be read", async () => {
+    const response = new Response(
+      new ReadableStream({
+        pull(controller) {
+          controller.error(new Error("response stream failed"));
+        },
+      }),
+      { status: 422 },
+    );
+    const createError = vi.fn((status: number, detail: string) =>
+      Object.assign(new Error(detail), { status }),
+    );
+    await expect(request(response, { createError })).rejects.toMatchObject({
+      status: 422,
+      message: "(response body unavailable)",
+    });
+    expect(createError).toHaveBeenCalledWith(422, "(response body unavailable)");
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects oversized json success bodies and cancels unread overflow", async () => {
     const tracked = cancelTrackedTextResponse("x".repeat(1024 * 1024 + 1), { status: 200 });
     await expect(request(tracked.response)).rejects.toThrow(

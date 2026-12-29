@@ -80,6 +80,12 @@ function validateDtmfDigits(digits: string): string | null {
 const PLACEMENT_RECOVERY_GRACE_MS = 5_000;
 const STREAM_RECOVERY_TTL_MARGIN_MS = 5_000;
 
+function effectiveRingTimeoutMs(ctx: CallManagerContext): number {
+  return ctx.provider?.name === "telnyx"
+    ? Math.max(5, Math.min(Math.floor(ctx.config.ringTimeoutMs / 1_000), 600)) * 1_000
+    : ctx.config.ringTimeoutMs;
+}
+
 function armPlacementRecoveryExpiry(ctx: CallManagerContext, callRecord: CallRecord): void {
   const currentCall = ctx.activeCalls.get(callRecord.callId);
   if (
@@ -92,7 +98,7 @@ function armPlacementRecoveryExpiry(ctx: CallManagerContext, callRecord: CallRec
   startMaxDurationTimer({
     ctx,
     callId: callRecord.callId,
-    timeoutMs: ctx.config.ringTimeoutMs + PLACEMENT_RECOVERY_GRACE_MS,
+    timeoutMs: effectiveRingTimeoutMs(ctx) + PLACEMENT_RECOVERY_GRACE_MS,
     onTimeout: async (timedOutCallId): Promise<CallEndResult> => {
       const current = ctx.activeCalls.get(timedOutCallId);
       if (!current || current.answeredAt || TerminalStates.has(current.state)) {
@@ -267,7 +273,7 @@ export async function initiateCall(
             direction: "outbound",
             ttlMs:
               VOICE_CALL_PROVIDER_API_TIMEOUT_MS +
-              ctx.config.ringTimeoutMs +
+              effectiveRingTimeoutMs(ctx) +
               PLACEMENT_RECOVERY_GRACE_MS +
               STREAM_RECOVERY_TTL_MARGIN_MS,
           })
@@ -334,9 +340,10 @@ export async function initiateCall(
       ctx.releaseStreamSession?.(issuedStreamSession.token);
     }
     let errorMessage = formatErrorMessage(err);
-    if (placementOutcomeUnresolved || providerIdWriteFailed) {
+    const recoverAcceptedTelnyxCall = providerIdWriteFailed && ctx.provider.name === "telnyx";
+    if (placementOutcomeUnresolved || recoverAcceptedTelnyxCall) {
       if (
-        providerIdWriteFailed &&
+        recoverAcceptedTelnyxCall &&
         acceptedProviderCallId &&
         ctx.activeCalls.get(callId) === callRecord &&
         !callRecord.providerCallId
@@ -346,9 +353,9 @@ export async function initiateCall(
       }
       armPlacementRecoveryExpiry(ctx, callRecord);
       if (placementOutcomeUnresolved) {
-        errorMessage = `Telnyx placement outcome is unconfirmed: ${errorMessage}. The carrier may have placed call ${callId}; check or end that call before dialing again.`;
+        errorMessage = `${ctx.provider.name} placement outcome is unconfirmed: ${errorMessage}. The carrier may have placed call ${callId}; check it with openclaw voicecall status --call-id ${callId} before dialing again. Ending is available only after a carrier callback binds the provider call ID; otherwise the unanswered recovery timer clears the local call.`;
       } else {
-        errorMessage = `Telnyx accepted call ${callId}${acceptedProviderCallId ? ` (provider call ${acceptedProviderCallId})` : ""}, but saving the call failed: ${errorMessage}. The call may remain active for carrier callback recovery; check or end it before dialing again.`;
+        errorMessage = `Telnyx accepted call ${callId}${acceptedProviderCallId ? ` (provider call ${acceptedProviderCallId})` : ""}, but saving the call failed: ${errorMessage}. The call may remain active for carrier callback recovery; check with openclaw voicecall status --call-id ${callId} or end with openclaw voicecall end --call-id ${callId} before dialing again.`;
       }
     } else {
       await ctx.mutationQueue.enqueue("state", () =>

@@ -28,6 +28,7 @@ import {
   getCallHistoryFromStore as history,
   loadActiveCallsFromStore as restore,
   persistCallRecord,
+  persistInboundRefusal,
 } from "./store.js";
 
 const { sleepMock } = vi.hoisted(() => ({ sleepMock: vi.fn() }));
@@ -337,6 +338,36 @@ async function seedCallSnapshots(
   );
   await closeStore();
 }
+
+it("keeps the last restorable snapshot when capacity refusals fill a separate store", async () => {
+  const env = { OPENCLAW_STATE_DIR: storePath };
+  const active = makeCall({ callId: "active-before-refusal", state: "ringing" });
+  const bytes = Buffer.from(JSON.stringify(active));
+  const eventRows = Array.from({ length: 1_000 }, (_, index) => ({
+    key: "seed:" + String(index).padStart(4, "0"),
+    createdAt: index + 1,
+    value: { chunkCount: 1, byteLength: bytes.length },
+  }));
+  await seedCallSnapshots(bytes, eventRows);
+  const refusal = makeCall({
+    callId: "provider-refused",
+    providerCallId: "provider-refused",
+    state: "hangup-bot",
+    direction: "inbound",
+    endedAt: Date.now(),
+    endReason: "hangup-bot",
+    metadata: { rejectionReason: "max-concurrent-calls" },
+  });
+  await persistInboundRefusal(storePath, refusal);
+  expect((await restore(storePath)).activeCalls.get(active.callId)).toEqual(active);
+  expect(await findCallByProviderCallId(storePath, refusal.providerCallId!)).toEqual(refusal);
+  const events = createVoiceCallStateRuntimeForTests().openKeyedStoreV2({
+    namespace: EVENTS,
+    maxEntries: 1_100,
+    env,
+  });
+  await expect(events.count()).resolves.toBe(1_000);
+});
 
 it("prunes old snapshot chunks while retaining later in-process call updates", async () => {
   const env = { OPENCLAW_STATE_DIR: storePath };

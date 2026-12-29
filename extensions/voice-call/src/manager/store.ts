@@ -13,6 +13,7 @@ import {
 
 const CALL_RECORD_EVENTS_NAMESPACE = "call-record-events";
 const CALL_RECORD_EVENT_CHUNKS_NAMESPACE = "call-record-event-chunks";
+const INBOUND_REFUSALS_NAMESPACE = "inbound-call-refusals";
 export const MAX_CALL_RECORD_EVENTS = 1000;
 const CALL_RECORD_EVENT_META_MAX_ENTRIES = MAX_CALL_RECORD_EVENTS + 100;
 const MAX_CHUNKS_PER_CALL_RECORD_EVENT = 48;
@@ -65,6 +66,33 @@ function createCallRecordStateStores(
       env,
     }),
   };
+}
+
+function openInboundRefusals(
+  storePath: string,
+  stateRuntime?: VoiceCallStateRuntime["state"],
+): PluginStateKeyedStore<CallRecord, 2> {
+  const state = stateRuntime ?? getOptionalVoiceCallStateRuntime()?.state;
+  if (!state) {
+    throw new Error("Voice Call state runtime not initialized");
+  }
+  return state.openKeyedStoreV2<CallRecord>({
+    namespace: INBOUND_REFUSALS_NAMESPACE,
+    maxEntries: MAX_CALL_RECORD_EVENTS,
+    env: { ...process.env, OPENCLAW_STATE_DIR: storePath },
+  });
+}
+
+// Terminal inbound refusals must not prune the bounded history used to restore live calls.
+export async function persistInboundRefusal(
+  storePath: string,
+  call: CallRecord,
+  stateRuntime?: VoiceCallStateRuntime["state"],
+): Promise<void> {
+  await openInboundRefusals(storePath, stateRuntime).register(
+    call.providerCallId ?? call.callId,
+    call,
+  );
 }
 
 function tryCreateCallRecordStateStores(
@@ -373,11 +401,13 @@ export async function findCallInStore(
   callId: string,
   stateRuntime?: VoiceCallStateRuntime["state"],
 ): Promise<CallRecord | undefined> {
+  const refusal = await openInboundRefusals(storePath, stateRuntime).lookup(callId);
   const calls = await readCallRecordEvents(createCallRecordStateStores(storePath, stateRuntime));
   const match =
     calls.findLast((call) => call.callId === callId) ??
     calls.findLast((call) => call.providerCallId === callId);
-  return match ? calls.findLast((call) => call.callId === match.callId) : undefined;
+  const latest = match ? calls.findLast((call) => call.callId === match.callId) : undefined;
+  return refusal && (!latest || latest.callId === refusal.callId) ? refusal : latest;
 }
 
 export async function findCallByProviderCallIdInStore(
@@ -386,11 +416,13 @@ export async function findCallByProviderCallIdInStore(
   stateRuntime?: VoiceCallStateRuntime["state"],
   fallbackCallId?: string,
 ): Promise<CallRecord | undefined> {
+  const refusal = await openInboundRefusals(storePath, stateRuntime).lookup(providerCallId);
   const calls = await readCallRecordEvents(createCallRecordStateStores(storePath, stateRuntime));
   const match =
     calls.findLast((call) => call.providerCallId === providerCallId) ??
     (fallbackCallId ? calls.findLast((call) => call.callId === fallbackCallId) : undefined);
-  return match ? calls.findLast((call) => call.callId === match.callId) : undefined;
+  const latest = match ? calls.findLast((call) => call.callId === match.callId) : undefined;
+  return refusal && (!latest || latest.callId === refusal.callId) ? refusal : latest;
 }
 
 export async function getCallHistoryFromStore(

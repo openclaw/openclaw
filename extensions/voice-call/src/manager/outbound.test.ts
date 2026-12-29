@@ -626,6 +626,39 @@ it("keeps the issued Telnyx stream credential after an inconclusive gateway time
   expect(ctx.activeCalls.get(result.callId)).toBe(activeCall);
 });
 
+it("uses the carrier-capped ring deadline for Telnyx recovery and stream credentials", async () => {
+  const { ctx, initiateProviderCall } = dial(
+    { realtime: { enabled: true }, ringTimeoutMs: 900_000 },
+    "telnyx",
+  );
+  const streamSessionIssuer = vi.fn(() => ({
+    token: "token",
+    streamUrl: "wss://example.test/stream",
+  }));
+  initiateProviderCall.mockRejectedValueOnce(new Error("placement timed out"));
+  const result = await initiateCall({ ...ctx, streamSessionIssuer } as never, "+14155550123");
+  expect(result.success).toBe(false);
+  expect(result.error).toContain("openclaw voicecall status --call-id " + result.callId);
+  expect(result.error).toContain("Ending is available only after a carrier callback");
+  expect(streamSessionIssuer).toHaveBeenCalledWith(expect.objectContaining({ ttlMs: 640_000 }));
+  expect(timers.startMaxDurationTimer).toHaveBeenCalledWith(
+    expect.objectContaining({ callId: result.callId, timeoutMs: 605_000 }),
+  );
+});
+
+it("does not apply Telnyx recovery to a different carrier's provider-ID write failure", async () => {
+  const { ctx } = dial({}, "twilio");
+  persist
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error("call record write failed"))
+    .mockResolvedValue(undefined);
+  const result = await initiateCall(ctx as never, "+14155550123");
+  expect(result.success).toBe(false);
+  expect(result.error).toContain("call record write failed");
+  expect(result.error).not.toContain("Telnyx");
+  expect(ctx.activeCalls.has(result.callId)).toBe(false);
+});
+
 it("keeps the issued Telnyx stream credential when placement outcome is unresolved", async () => {
   const { ctx, initiateProviderCall } = dial({ realtime: { enabled: true } }, "telnyx");
   const credentials = {

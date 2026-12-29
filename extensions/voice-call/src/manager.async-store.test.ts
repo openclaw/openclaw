@@ -114,7 +114,11 @@ async function createDelayedStore(
         return {
           ...store,
           async register(...args: Parameters<typeof store.register>) {
-            if (options.namespace === "call-record-events" && nextWrite) {
+            if (
+              (options.namespace === "call-record-events" ||
+                options.namespace === "inbound-call-refusals") &&
+              nextWrite
+            ) {
               const hold = nextWrite;
               nextWrite = undefined;
               await hold();

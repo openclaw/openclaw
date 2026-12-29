@@ -44,9 +44,15 @@ export async function guardedJsonApiRequest<T = unknown>(params: {
         await response.body?.cancel().catch(() => undefined);
         return undefined as T;
       }
-      const prefix = await readResponseTextPrefix(response, PROVIDER_ERROR_RESPONSE_MAX_BYTES);
-      const text = redactSensitiveText(prefix.text, { mode: "tools" });
-      const errorText = prefix.truncated ? `${text.trimEnd()}... [truncated]` : text;
+      let errorText: string;
+      try {
+        const prefix = await readResponseTextPrefix(response, PROVIDER_ERROR_RESPONSE_MAX_BYTES);
+        const text = redactSensitiveText(prefix.text, { mode: "tools" });
+        errorText = prefix.truncated ? `${text.trimEnd()}... [truncated]` : text;
+      } catch {
+        // Preserve the authoritative HTTP status if its diagnostic body fails to read.
+        errorText = "(response body unavailable)";
+      }
       throw params.createError
         ? params.createError(response.status, errorText)
         : new ProviderHttpError(

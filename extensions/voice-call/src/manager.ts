@@ -30,6 +30,7 @@ import {
   findCallInStore,
   getCallHistoryFromStore,
   loadActiveCallsFromStore,
+  persistInboundRefusal,
   persistCallRecord,
 } from "./manager/store.js";
 import { resolveVoiceCallSecondsTimerDelayMs } from "./manager/timer-delays.js";
@@ -801,13 +802,13 @@ export class CallManager {
           ) {
             const record = copyCallRecord(retained);
             record.metadata = { ...record.metadata, rejectionReason: "max-concurrent-calls" };
-            await persistCallRecord(this.storePath, record, this.stateRuntime);
+            await persistInboundRefusal(this.storePath, record, this.stateRuntime);
           }
           return;
         }
         const now = params.timestamp ?? Date.now();
         const callId = providerCallId;
-        await persistCallRecord(
+        await persistInboundRefusal(
           this.storePath,
           {
             callId,
