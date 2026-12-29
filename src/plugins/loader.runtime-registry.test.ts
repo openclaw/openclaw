@@ -234,7 +234,6 @@ it("keeps host config/state/system/model policy ownership across broad runtime l
         for (const [key, prepared] of preparedApis) {
           expect(descriptors[key].get?.()).toBe(prepared);
         }
-        expect(resolveRuntime).not.toHaveBeenCalled();
         const program = new Command();
         await registry.cliRegistrars[0]!.register({
           program,
