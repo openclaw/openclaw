@@ -17,6 +17,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import {
   AUTOMATION_RESULT_MODEL,
+  AUTOMATION_RESULT_OUTPUT_FIELD,
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
   type SUBAGENT_COMPLETION_RESULT_KIND,
@@ -28,10 +29,33 @@ type BackgroundSessionResultCommit = { ok: true } | { ok: false; reason: string 
 
 export type BackgroundSessionTurn = { startedAtMs: number; endedAtMs: number };
 
+/** What printed a cron result that is not an agent's reply: a command or a script. */
+export type CronResultOutput = "command" | "script";
+
 export type BackgroundSessionResultProvenance =
-  | { kind: "cron"; jobId: string; runId: string; turn?: BackgroundSessionTurn }
+  | {
+      kind: "cron";
+      jobId: string;
+      runId: string;
+      turn?: BackgroundSessionTurn;
+      /** Set when the text is a command's or script's output rather than an agent's reply. */
+      output?: CronResultOutput;
+    }
   | { kind: typeof SUBAGENT_COMPLETION_RESULT_KIND }
   | { kind: "session"; sessionKey: string };
+
+// The producer marker keeps the shape released rows already have; program output is named
+// beside it, the one fact replay needs to show that text to the model as untrusted data.
+function provenanceFields(provenance: BackgroundSessionResultProvenance | undefined) {
+  if (!provenance) {
+    return {};
+  }
+  if (provenance.kind !== "cron" || !provenance.output) {
+    return { openclawAutomation: provenance };
+  }
+  const { output, ...producer } = provenance;
+  return { openclawAutomation: producer, [AUTOMATION_RESULT_OUTPUT_FIELD]: output };
+}
 
 export async function commitBackgroundResultToSession(params: {
   agentId: string;
@@ -134,10 +158,11 @@ export async function commitBackgroundResultToSession(params: {
               : isSessionControllerWorkActive(storePath, [sessionKey, sessionId], params.agentId)
                 ? { excludeFromContext: true, openclawModelPlacement: "pending" as const }
                 : {}),
-            ...(params.provenance ? { openclawAutomation: params.provenance } : {}),
+            ...provenanceFields(params.provenance),
           } satisfies SessionTranscriptAssistantMessage & {
             idempotencyKey: string;
             openclawAutomation?: BackgroundSessionResultProvenance;
+            openclawAutomationOutput?: CronResultOutput;
             openclawModelPlacement?: "pending";
           };
           owner.assertCurrent();
@@ -158,7 +183,7 @@ export async function commitBackgroundResultToSession(params: {
                   ? {
                       ...priorMessage,
                       content: message.content,
-                      ...(params.provenance ? { openclawAutomation: params.provenance } : {}),
+                      ...provenanceFields(params.provenance),
                     }
                   : message,
                 idempotencyLookup: "scan",
