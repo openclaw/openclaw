@@ -23,6 +23,7 @@ type LocalTurnBucket = {
   turns: readonly LocalTurn[];
   cursor: number;
   timestampedByTime: Array<{ index: number; timestamp: number }>;
+  recordedByTime: Array<{ index: number; timestamp: number }>;
   allFrom: number[];
   openFrom: number[];
 };
@@ -39,22 +40,28 @@ function suffixCounts(
   return counts;
 }
 
-function createLocalTurnBucket(turns: readonly LocalTurn[]): LocalTurnBucket {
-  const timestampedByTime = turns
-    .flatMap((turn, index) =>
-      [turn.timestamp, turn.recordTimestamp].flatMap((timestamp) =>
-        timestamp === undefined ? [] : [{ index, timestamp }],
-      ),
-    )
+function sortTurnsByTime(
+  turns: readonly LocalTurn[],
+  read: (turn: LocalTurn) => number | undefined,
+): Array<{ index: number; timestamp: number }> {
+  return turns
+    .flatMap((turn, index) => {
+      const timestamp = read(turn);
+      return timestamp === undefined ? [] : [{ index, timestamp }];
+    })
     .toSorted((left, right) =>
       left.timestamp === right.timestamp
         ? left.index - right.index
         : left.timestamp - right.timestamp,
     );
+}
+
+function createLocalTurnBucket(turns: readonly LocalTurn[]): LocalTurnBucket {
   return {
     turns,
     cursor: 0,
-    timestampedByTime,
+    timestampedByTime: sortTurnsByTime(turns, (turn) => turn.timestamp),
+    recordedByTime: sortTurnsByTime(turns, (turn) => turn.recordTimestamp),
     allFrom: suffixCounts(turns, () => true),
     openFrom: suffixCounts(turns, (turn) => turn.externalIdentity !== true),
   };
@@ -186,25 +193,19 @@ function takeAlignedLocalTurn(
   timestamp: number | undefined,
   acceptedOrder: number,
   excludeExternalIdentity: boolean,
+  byRecordTime: boolean,
 ): number | undefined {
-  if (timestamp !== undefined && bucket.timestampedByTime.length > 0) {
-    const start = firstTimestampIndex(
-      bucket.timestampedByTime,
-      timestamp - DEDUPE_TIMESTAMP_WINDOW_MS,
-      false,
-    );
-    const end = firstTimestampIndex(
-      bucket.timestampedByTime,
-      timestamp + DEDUPE_TIMESTAMP_WINDOW_MS,
-      true,
-    );
+  const byTime = byRecordTime ? bucket.recordedByTime : bucket.timestampedByTime;
+  if (timestamp !== undefined && byTime.length > 0) {
+    const start = firstTimestampIndex(byTime, timestamp - DEDUPE_TIMESTAMP_WINDOW_MS, false);
+    const end = firstTimestampIndex(byTime, timestamp + DEDUPE_TIMESTAMP_WINDOW_MS, true);
     let matched: number | undefined;
     for (let index = start; index < end; index += 1) {
-      const turnIndex = bucket.timestampedByTime[index]?.index;
+      const turnIndex = byTime[index]?.index;
       if (turnIndex === undefined) {
         continue;
       }
-      if (turnIndex === matched || !isEligibleTurn(bucket, turnIndex, excludeExternalIdentity)) {
+      if (!isEligibleTurn(bucket, turnIndex, excludeExternalIdentity)) {
         continue;
       }
       if (matched !== undefined) {
@@ -247,6 +248,7 @@ type ImportedCoverageNote = {
   matchedLocalTurn?: number;
   matchedLocalText?: string | null;
   matchedByIdentity?: boolean;
+  matchedByRecordTime?: boolean;
   excludeExternalIdentity?: boolean;
   toolResult?: boolean;
   hasText?: boolean;
@@ -324,6 +326,7 @@ export function createCliAssistantCoverage(): {
               entry.timestamp ?? undefined,
               entry.matchedLocalTurn,
               entry.excludeExternalIdentity === true,
+              entry.matchedByRecordTime === true,
             )
           : undefined;
         return {};

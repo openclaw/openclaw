@@ -114,49 +114,52 @@ describe("imported Claude history merge", () => {
     },
   );
 
-  it("prefers a send-time match over an earlier prompt recorded nearby", () => {
-    const start = 1_798_485_480_287;
-    const local = [
-      retry(start, start + 11 * minute, "local-only"),
-      retry(start + 12 * minute, start + 12 * minute, "sent"),
-    ];
-    const imported = user("Retry", start + 12 * minute + 2_000, cliMeta("claude-user"));
-    for (const messages of mergeBoth(local, [imported])) {
-      expect(linkedRuns(messages)).toEqual(["sent:user"]);
-    }
-  });
-
-  it("hides the stored reply covered by a queued turn's native segments", () => {
-    const start = 1_798_485_480_287;
-    const sentAt = start + 10 * minute;
-    const recordedAt = sentAt + 11 * minute;
-    const reply = (content: string, timestamp: number, idempotencyKey: string) => ({
-      role: "assistant",
-      content,
-      timestamp,
-      idempotencyKey,
-    });
-    const local = [
-      retry(start, start, "local-only"),
-      reply("Earlier.", start + 1_000, "cli-assistant:local-only"),
-      retry(sentAt, recordedAt, "queued"),
-      reply("Checking. Done.", recordedAt + 9_000, "cli-assistant:queued"),
-    ];
-    const imported = [
-      user("Retry", recordedAt + 2_000, cliMeta("claude-user")),
-      { ...answer(recordedAt + 5_000, "segment-1"), content: "Checking." },
-      { ...answer(recordedAt + 8_000, "segment-2"), content: "Done." },
-    ];
-    const messages = mergeImportedChatHistoryMessages({
-      localMessages: local,
-      importedMessages: imported,
-    });
-    expect(messages.map((message) => asOptionalRecord(message)?.content)).toEqual([
-      "Retry",
-      "Earlier.",
-      "Retry",
-      "Checking.",
-      "Done.",
-    ]);
-  });
+  it.each([
+    {
+      name: "a send-time match over an earlier prompt recorded nearby",
+      earlierRecordedAfter: 11 * minute,
+      sentAfter: 12 * minute,
+      waited: 0,
+    },
+    {
+      name: "a queued turn's record-time match over an earlier prompt",
+      earlierRecordedAfter: 0,
+      sentAfter: 10 * minute,
+      waited: 11 * minute,
+    },
+  ])(
+    "links the native prompt and covered reply to $name",
+    ({ earlierRecordedAfter, sentAfter, waited }) => {
+      const start = 1_798_485_480_287;
+      const sentAt = start + sentAfter;
+      const recordedAt = sentAt + waited;
+      const reply = (content: string, timestamp: number, runId: string) => ({
+        role: "assistant",
+        content,
+        timestamp,
+        idempotencyKey: `cli-assistant:${runId}`,
+      });
+      const local = [
+        retry(start, start + earlierRecordedAfter, "earlier"),
+        reply("Earlier.", start + 1_000, "earlier"),
+        retry(sentAt, recordedAt, "target"),
+        reply("Checking. Done.", recordedAt + 9_000, "target"),
+      ];
+      const imported = [
+        user("Retry", recordedAt + 2_000, cliMeta("claude-user")),
+        { ...answer(recordedAt + 5_000, "segment-1"), content: "Checking." },
+        { ...answer(recordedAt + 8_000, "segment-2"), content: "Done." },
+      ];
+      const [saved = [], incognito = []] = mergeBoth(local, imported);
+      expect(linkedRuns(saved)).toEqual(["target:user"]);
+      expect(linkedRuns(incognito)).toEqual(["target:user"]);
+      expect(saved.map((message) => asOptionalRecord(message)?.content)).toEqual([
+        "Retry",
+        "Earlier.",
+        "Retry",
+        "Checking.",
+        "Done.",
+      ]);
+    },
+  );
 });

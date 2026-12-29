@@ -272,6 +272,7 @@ export class CliSessionHistoryIndex {
     imported: Pick<HistoryRow, "id" | "role" | "text" | "timestamp" | "metadata" | "external_key">,
     match?: HistoryMatch,
     byIdentity = false,
+    byRecordTime = false,
   ): void {
     const matchedUser = match?.role === "user" ? match : undefined;
     const noted = this.coverage.noteImported({
@@ -282,6 +283,7 @@ export class CliSessionHistoryIndex {
       matchedLocalTurn: matchedUser?.id,
       matchedLocalText: matchedUser ? decodeIndexedHistoryText(matchedUser.text) : undefined,
       matchedByIdentity: byIdentity && matchedUser !== undefined,
+      matchedByRecordTime: byRecordTime,
       excludeExternalIdentity: imported.external_key !== null,
       toolResult: this.nativeToolResultImports[imported.id] === true,
       hasText: imported.text !== null,
@@ -450,8 +452,8 @@ export class CliSessionHistoryIndex {
       matchers,
       consume,
       onMatch: this.hasAggregates
-        ? (imported, matched, byIdentity) =>
-            this.noteImportedCoverage(imported, matched, byIdentity)
+        ? (imported, matched, byIdentity, byRecordTime) =>
+            this.noteImportedCoverage(imported, matched, byIdentity, byRecordTime)
         : undefined,
       minimumOrder: (role, text) =>
         this.readOrderFloor({ role: role ?? "", text })?.minimum_order ?? 0,
