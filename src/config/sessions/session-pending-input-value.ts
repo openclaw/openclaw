@@ -38,6 +38,9 @@ export function parseSessionPendingInputMessage(
       if (!fact || typeof fact.path !== "string") {
         throw new Error("Pending input media is missing before redelivery");
       }
+      if (location.source === "quote") {
+        fact.source = "quote";
+      }
       fact.path = location.path;
       if (location.url === undefined) {
         delete fact.url;

@@ -76,7 +76,10 @@ export async function identifyInboundMedia(media: readonly unknown[], cwd?: stri
   const legacyIdentities: unknown[] = [];
   let hasHostIdentity = false;
   let hasExistingIdentity = false;
-  const locations: ({ path: string; url?: string; workspaceDir?: string } | undefined)[] = [];
+  const locations: (
+    | { path: string; url?: string; workspaceDir?: string; source?: "quote" }
+    | undefined
+  )[] = [];
   for (const entry of media) {
     const fact = asOptionalRecord(entry);
     if (
@@ -102,6 +105,7 @@ export async function identifyInboundMedia(media: readonly unknown[], cwd?: stri
         hasExistingIdentity ||= !identity.hostInputRoot;
         locations.push({
           path: location,
+          ...(fact.source === "quote" ? { source: "quote" as const } : {}),
           ...(url !== undefined ? { url } : {}),
           ...(workspaceDir !== undefined ? { workspaceDir } : {}),
         });

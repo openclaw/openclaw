@@ -388,32 +388,45 @@ it("keeps pre-upgrade workspace-staged receipt hashes valid", async () => {
   await settleUserTurnPendingInput(retry.recorder);
 });
 
-it("keeps the pre-upgrade mixed digest and exact-media receipt valid", async () => {
-  const direct = await download("abcd", false);
-  const staged = await download();
-  const receipt = await failFirstAppend([direct.fact, staged.fact]);
-  const message = parseSessionPendingInputMessage(String(receipt?.message_json));
-  const media = message["__openclaw"]?.media;
-  assert(Array.isArray(media) && media.length === 2);
-  const verified = await identifyInboundMedia([media[0]]);
-  assert(verified);
-  const legacyHash = sourceTurnMediaRequestHash(message, [
-    verified.identities[0],
-    { exact: media[1] },
-  ]);
-  openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
-    .db.prepare("UPDATE session_pending_inputs SET request_hash = ? WHERE input_id = ?")
-    .run(legacyHash, String(receipt?.input_id));
-  const legacyReceipt = storedRow();
-  await expect(
-    attempt("replacement-path", [direct.fact, (await download()).fact]).stage(),
-  ).rejects.toThrow("idempotency key conflicts");
-  expect(storedRow()).toEqual(legacyReceipt);
-  const retry = await answer([direct.fact, staged.fact]);
-  expect(storedRow()).toEqual({ ...legacyReceipt, run_id: "ingress-attempt-2", state: "queued" });
-  await retry.recorder.persistApproved();
-  await settleUserTurnPendingInput(retry.recorder);
-});
+it.each(["none", "direct", "staged", "both"])(
+  "keeps the pre-upgrade mixed digest and exact-media receipt valid (quote: %s)",
+  async (quoted) => {
+    const direct = await download("abcd", false);
+    const staged = await download();
+    const receipt = await failFirstAppend([direct.fact, staged.fact]);
+    const message = parseSessionPendingInputMessage(String(receipt?.message_json));
+    const media = message["__openclaw"]?.media;
+    assert(Array.isArray(media) && media.length === 2);
+    const verified = await identifyInboundMedia([media[0]]);
+    assert(verified);
+    const legacyHash = sourceTurnMediaRequestHash(message, [
+      verified.identities[0],
+      { exact: media[1] },
+    ]);
+    openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
+      .db.prepare("UPDATE session_pending_inputs SET request_hash = ? WHERE input_id = ?")
+      .run(legacyHash, String(receipt?.input_id));
+    const legacyReceipt = storedRow();
+    const retryFacts = (second: MediaFact) =>
+      [direct.fact, second].map((fact, index) =>
+        quoted === "both" || quoted === (index ? "staged" : "direct")
+          ? Object.assign({}, fact, { source: "quote" as const })
+          : fact,
+      );
+    await expect(
+      attempt("replacement-path", retryFacts((await download()).fact)).stage(),
+    ).rejects.toThrow("idempotency key conflicts");
+    expect(storedRow()).toEqual(legacyReceipt);
+    const facts = retryFacts(staged.fact);
+    const retry = await answer(facts);
+    const restored = (await retry.recorder.resolveMessage())["__openclaw"]?.media;
+    assert(Array.isArray(restored));
+    expect(restored.map((fact) => fact.source)).toEqual(facts.map((fact) => fact.source));
+    expect(storedRow()).toEqual({ ...legacyReceipt, run_id: "ingress-attempt-2", state: "queued" });
+    await retry.recorder.persistApproved();
+    await settleUserTurnPendingInput(retry.recorder);
+  },
+);
 
 it("does not reclaim media consumed by a collected turn", async () => {
   const original = await download();
@@ -508,3 +521,54 @@ it("collects a reclaimed first photo and a second queued attachment in source or
     await settleUserTurnPendingInput(aggregate);
   }
 });
+
+it("reclaims a restaged attachment from before quote provenance and keeps it quoted", async () => {
+  const original = await download();
+  await failFirstAppend([original.fact]);
+  await original.remove();
+  const retry = await download();
+  const redelivery = await answer([{ ...retry.fact, source: "quote" }]);
+  expect((await redelivery.recorder.resolveMessage())["__openclaw"]?.media).toMatchObject([
+    { source: "quote" },
+  ]);
+});
+it("does not make an accepted quote direct on redelivery", async () => {
+  const original = await download();
+  await failFirstAppend([{ ...original.fact, source: "quote" }]);
+  await original.remove();
+  const retry = await download();
+  await expect(attempt("ingress-attempt-2", [retry.fact]).stage()).rejects.toThrow(/conflict/);
+});
+
+it.each([false, true])(
+  "reclaims a video receipt without mediaSourceRecorded (quoted: %s)",
+  async (quoted) => {
+    const file = await download("abcd", false);
+    const video = {
+      ...file.fact,
+      contentType: "video/mp4",
+      kind: "video" as const,
+      fileName: "sample.mp4",
+    };
+    const receipt = await failFirstAppend([video]);
+    const message = parseSessionPendingInputMessage(String(receipt?.message_json));
+    const meta = message["__openclaw"];
+    assert(meta && Array.isArray(meta.media));
+    expect(Reflect.get(meta, "mediaSourceRecorded")).toBe(true);
+    Reflect.deleteProperty(meta, "mediaSourceRecorded");
+    const verified = await identifyInboundMedia(meta.media);
+    assert(verified);
+    const legacy = sourceTurnMediaRequestHash(message, verified.identities);
+    openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
+      .db.prepare(
+        "UPDATE session_pending_inputs SET request_hash = ?, message_json = ? WHERE input_id = ?",
+      )
+      .run(legacy, JSON.stringify(message), String(receipt?.input_id));
+    const retry = await answer([quoted ? { ...video, source: "quote" } : video]);
+    const restored = (await retry.recorder.resolveMessage())["__openclaw"];
+    expect(restored?.mediaSourceRecorded).toBeUndefined();
+    expect(restored?.media).toMatchObject([quoted ? { source: "quote" } : { kind: "video" }]);
+    await retry.recorder.persistApproved();
+    await settleUserTurnPendingInput(retry.recorder);
+  },
+);

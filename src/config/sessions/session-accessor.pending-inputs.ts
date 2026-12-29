@@ -538,14 +538,47 @@ async function stagePreparedPendingInput(
           )))
     ) {
       let sourceHash = sourceTurnMediaRequestHash(message, options.sourceMedia.identities);
-      // Older mixed-media receipts hashed host-staged entries as exact facts.
-      if (!fresh && sourceHash !== existing?.request_hash && options.sourceMedia.legacyIdentities) {
-        const legacyHash = sourceTurnMediaRequestHash(
-          message,
-          options.sourceMedia.legacyIdentities,
-        );
-        if (legacyHash === existing?.request_hash) {
-          sourceHash = legacyHash;
+      // Earlier receipts may use exact host paths, omit quote provenance, or both.
+      const { locations, identities, legacyIdentities } = options.sourceMedia;
+      if (!fresh && sourceHash !== existing?.request_hash && legacyIdentities) {
+        const mixed = sourceTurnMediaRequestHash(message, legacyIdentities);
+        if (mixed === existing?.request_hash) {
+          sourceHash = mixed;
+        }
+      }
+      if (
+        cancelledSourceTurn &&
+        sourceHash !== cancelledSourceTurn.request_hash &&
+        (message["__openclaw"]?.mediaSourceRecorded === true ||
+          locations.some((location) => location?.source === "quote"))
+      ) {
+        // A legacy receipt must not acquire verified provenance merely by being retried.
+        const metadata = { ...message["__openclaw"] };
+        delete metadata.mediaSourceRecorded;
+        const legacyMessage = { ...message, __openclaw: metadata };
+        const withoutQuote = (value: unknown, index: number) => {
+          const item = asOptionalRecord(value);
+          if (!item || locations[index]?.source !== "quote") {
+            return value;
+          }
+          const field = "exact" in item ? "exact" : "metadata";
+          const fact = asOptionalRecord(item[field]);
+          if (fact?.source !== "quote") {
+            return value;
+          }
+          const legacy = { ...fact };
+          delete legacy.source;
+          return { ...item, [field]: legacy };
+        };
+        for (const shape of [identities, legacyIdentities]) {
+          if (
+            shape &&
+            sourceTurnMediaRequestHash(legacyMessage, shape.map(withoutQuote)) ===
+              cancelledSourceTurn.request_hash
+          ) {
+            sourceHash = cancelledSourceTurn.request_hash;
+            break;
+          }
         }
       }
       if (
