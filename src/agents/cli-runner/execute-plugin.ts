@@ -381,7 +381,7 @@ export async function executePluginOwnedProcess(params: {
         getInjection: () => messageInjection,
         signal,
         context: params.context,
-        onInputSubmitted: (recorder) => {
+        onInputSubmitted: (recorder, completionReport) => {
           const retire = recordCliSubmittedInput(
             run.admittedRunContext.operationalRunInstance,
             imageOrigin
@@ -391,6 +391,7 @@ export async function executePluginOwnedProcess(params: {
             run.senderIsOwner === true,
             imageOrigin ?? run.requesterOrigin,
             run.replyOperation,
+            completionReport,
           );
           params.mcpCapture?.onInputSubmitted?.(recorder);
           return retire;

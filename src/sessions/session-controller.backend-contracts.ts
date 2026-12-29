@@ -46,6 +46,7 @@ export type ReplyBackendQueueMessageOptions = {
   steeringTiming?: "after-tool";
   isInboundUserMessage?: boolean;
   isInboundUserReply?: boolean;
+  completionReport?: boolean;
   allowPendingUserInputAnswer?: false;
   terminalReplyExpectation?: ReplyExpectation;
   toolAuthorityFingerprint?: string;

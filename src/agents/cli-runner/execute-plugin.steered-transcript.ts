@@ -36,7 +36,10 @@ export function createSteeredCliMessageInjection(params: {
     beforeModelRequest?: PreparedCliRunContext["beforeModelRequest"];
     submittedUserTurns?: PreparedCliRunContext["submittedUserTurns"];
   };
-  onInputSubmitted?: (recorder: UserTurnTranscriptRecorder | undefined) => void | (() => void);
+  onInputSubmitted?: (
+    recorder: UserTurnTranscriptRecorder | undefined,
+    completionReport: boolean,
+  ) => void | (() => void);
 }): ReplyBackendMessageInjectionV2 {
   const gate = params.context.beforeModelRequest;
   let lastInput: Promise<void> = Promise.resolve();
@@ -125,7 +128,10 @@ export function createSteeredCliMessageInjection(params: {
               if (recorder) {
                 params.context.submittedUserTurns?.push(recorder);
               }
-              retire = params.onInputSubmitted?.(fromUser ? recorder : undefined);
+              retire = params.onInputSubmitted?.(
+                fromUser ? recorder : undefined,
+                !fromUser && options?.completionReport === true,
+              );
             });
           } catch (cause) {
             if (submitted) {

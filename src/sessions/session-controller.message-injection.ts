@@ -664,6 +664,7 @@ async function beginPreparedReplyMessageInjectionTarget(
   let nativeInputIdentity: NativeSteerInputIdentity | undefined;
   const runtimeQueueOptions: ReplyBackendQueueMessageOptions = {
     ...queueOptions,
+    ...(options?.childReport ? { completionReport: true } : {}),
     isInboundUserReply: queueOptions?.isInboundUserMessage === true,
     ...(allowPendingUserInputAnswer === false
       ? {

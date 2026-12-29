@@ -9,6 +9,7 @@ import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
+import { isCompletionReportInputProvenance } from "../../sessions/input-provenance.js";
 import type {
   ReplyMessageInjectionOutcome,
   ReplyMessageInjectionRejectionReason,
@@ -435,6 +436,9 @@ export async function runActiveReplySteer(
       steeringMode: "all",
       steeringTiming: followupRun.controllerInput?.steer?.timing,
       isInboundUserMessage,
+      ...(isCompletionReportInputProvenance(followupRun.run.inputProvenance)
+        ? { completionReport: true }
+        : {}),
       allowPendingUserInputAnswer: steeringAuthority.allowPendingUserInputAnswer,
       terminalReplyExpectation: followupRun.run.terminalReplyExpectation,
       toolAuthorityFingerprint: steeringAuthority.toolAuthorityFingerprint,

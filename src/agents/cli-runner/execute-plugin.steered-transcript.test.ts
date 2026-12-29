@@ -14,6 +14,9 @@ it("retires only definitively refused image contributors without restoring tool 
   const operation = {};
   const submit = () =>
     recordCliSubmittedInput(run, "opener", undefined, true, undefined, operation);
+  recordCliSubmittedInput(run, "opener", undefined, true, undefined, operation, true);
+  expect(captureSubmittedImageCheck(run)()).toBe(true);
+  expect(hasMixedCliInput(run)).toBe(true);
   const first = submit();
   const second = submit();
   const eligible = captureSubmittedImageCheck(run);

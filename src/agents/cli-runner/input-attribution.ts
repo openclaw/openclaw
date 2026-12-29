@@ -12,15 +12,17 @@ export function recordCliSubmittedInput(
   owner: boolean,
   origin: RequesterOrigin | undefined,
   operation?: object,
+  completionReport = false,
 ): (() => void) | undefined {
   let retire: (() => void) | undefined;
   const incoming = input?.requesterOrigin();
   const sameRequester =
     opener && input && resolveRequesterPrincipalKey({ requesterOrigin: incoming }) === opener;
   if (
-    !sameRequester ||
-    !matchesImageSender(origin, incoming) ||
-    (input.inputProvenance && input.inputProvenance.kind !== "external_user")
+    !completionReport &&
+    (!sameRequester ||
+      !matchesImageSender(origin, incoming) ||
+      (input.inputProvenance && input.inputProvenance.kind !== "external_user"))
   ) {
     retire = recordMixedImageInput(run, operation);
   }
