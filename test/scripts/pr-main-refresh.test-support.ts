@@ -249,6 +249,7 @@ export function createMainRefreshFixture(
     unsupportedNoLazy: false,
     prIdentityDriftAfterAcquisition: "" as "" | "oid" | "branch" | "repository",
     prHeadDriftsAfterCheckout: false,
+    moveReviewWorktreeOnMetadata: false,
     wrongPrAcquisition: false,
     failDetach: false,
     failFetchAt: 0,
@@ -611,6 +612,11 @@ if (args[0] === 'pr' && args[1] === 'view') {
       status: file.changeType === 'DELETED' ? 'removed' : file.changeType.toLowerCase(),
     }))];
   } else if (endpoint === 'repos/fixture/repo/pulls/' + control.metadata.number) {
+    if (control.moveReviewWorktreeOnMetadata) {
+      runGit(['-C', canonical, 'worktree', 'move', ${JSON.stringify(worktree)}, ${JSON.stringify(join(root, 'moved-review'))}]);
+      control.moveReviewWorktreeOnMetadata = false;
+      writeFileSync(controlFile, JSON.stringify(control));
+    }
     const baseSha = control.remoteOnlyBase || control.metadata.baseRefOid;
     value = {
       ...pick(control.metadata, ['number', 'title', 'body', 'labels', 'assignees', 'additions', 'deletions']),
