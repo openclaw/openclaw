@@ -548,6 +548,14 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     }
   }
 
+  protected override holdsSavedModel(): boolean {
+    return Boolean(
+      !this.selected &&
+      this.pendingPreference?.model &&
+      (this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length),
+    );
+  }
+
   restoreDraftSelection(selection: DurableDraftModelSelection | undefined) {
     this.pendingDraftSelection = selection;
     if (!selection) {

@@ -15,6 +15,7 @@ import {
   thinkingLevels as levels,
 } from "./model-control-view-queries.test-support.ts";
 import { contextWith, renderControl } from "./model-control.test-support.ts";
+import { NewSessionModelControl } from "./model-control.ts";
 import type { ModelSelectionChange, NewSessionModelLoadOptions } from "./model-selection.ts";
 import * as modelTarget from "./model-target.ts";
 import { loadNewSessionPreference, replaceBrowserPreference } from "./preferences.ts";
@@ -1420,4 +1421,28 @@ it.each([
     sessionsResult: null,
   });
   expect(options.map(({ value }) => value).join(",")).toBe(expected);
+});
+
+it.each([
+  ["keeps the remembered model", ["remembered"], false],
+  ["saves the Effort choice", [], true],
+])("%s when Effort changes with %j providers pending", async (_name, pendingProviders, saved) => {
+  const state = contextWith([{ provider: "example", id: "default", name: "Default" }]);
+  state.request.mockResolvedValue({
+    models: [{ provider: "example", id: "default", name: "Default", reasoning: true }],
+    pendingProviders,
+  });
+  const onSelectionChange = vi.fn();
+  const control = new NewSessionModelControl(() => undefined, onSelectionChange);
+  const agent = { id: "main", model: { primary: "example/default" } };
+  const preference = { model: "remembered/model", thinkingLevel: "high" };
+  control.load(state.context, "main", true, { agent, preference });
+  await vi.waitFor(() => expect(state.request).toHaveBeenCalled());
+  await control.metadataRead;
+  onSelectionChange.mockClear();
+  (control as unknown as { selectThinkingLevel: (value: string) => void }).selectThinkingLevel(
+    "low",
+  );
+  expect(onSelectionChange.mock.calls.length > 0).toBe(saved);
+  control.reset();
 });
