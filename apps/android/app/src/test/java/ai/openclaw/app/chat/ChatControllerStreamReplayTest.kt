@@ -1531,6 +1531,74 @@ class ChatControllerStreamReplayTest {
       )
     }
 
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private fun TestScope.joinFinishedDraft(
+    messages: String = "[]",
+    duringRead: (ChatController) -> Unit = {},
+  ): ChatController {
+    val gateway = ScriptedGateway(json)
+    val history = CompletableDeferred<String>()
+    gateway.respond("chat.history") { history.await() }
+    val controller = backgroundScope.createChatController(requestGateway = gateway::request)
+    controller.load("main")
+    runCurrent()
+    assertEquals(1, gateway.callCount("chat.history"))
+    duringRead(controller)
+    assertTrue(controller.attachedRows().isEmpty())
+    val result =
+      """,
+        {"sessionKey":"main","runId":"remote","stream":"tool","ts":3,"data":{"phase":"result","toolCallId":"call","name":"exec","isError":true,"result":{"text":"Report missing"}}},
+        {"sessionKey":"main","runId":"remote","stream":"item","ts":4,"data":{"kind":"tool","itemId":"tool:call","toolCallId":"call","name":"exec","title":"Exec","phase":"end","status":"failed","commandBearing":true}}
+      """
+    val page = json.parseToJsonElement(runningDraftHistory(result)).jsonObject
+    history.complete(JsonObject(page + ("messages" to json.parseToJsonElement(messages))).toString())
+    runCurrent()
+    assertTrue(controller.pendingToolCalls.value.isEmpty())
+    return controller
+  }
+
+  @Test
+  fun savedInvocationAcceptsOnlyItsOwnRecoveredFailure() =
+    runTest {
+      for (run in listOf("remote", "other")) {
+        val saved = """[{"role":"assistant","__openclaw":{"id":"invocation","runId":"$run"},"content":[{"type":"toolCall","id":"call","name":"exec","arguments":{"command":"check draft"}}]}]"""
+        val row = joinFinishedDraft(saved).attachedRows().single()
+        assertEquals(if (run == "remote") "Report missing" else null, row.result)
+        assertEquals(if (run == "remote") "Failed" else null, completedToolResultPresentation(row).outcome)
+      }
+    }
+
+  @Test
+  fun preparedEndCanRecoverMissingOutputWithoutReplacingItsStatus() =
+    runTest {
+      val controller =
+        joinFinishedDraft { chat ->
+          chat.attachedFrame("item", """{"kind":"tool","itemId":"tool:call","toolCallId":"call","name":"exec","title":"Exec","phase":"end","status":"blocked","commandBearing":true}""")
+        }
+      val row = controller.attachedRows().single()
+      assertEquals("Report missing", row.result)
+      assertEquals("Blocked", completedToolResultPresentation(row).outcome)
+      assertEquals("check draft", completedCommandText(row))
+    }
+
+  @Test
+  fun finishedRunRecoversItsInputWithoutRestoringSupersededOrClearedOutput() =
+    runTest {
+      for (answer in listOf("Newer failure", "")) {
+        val controller =
+          joinFinishedDraft { chat ->
+            chat.attachedFrame("tool", """{"phase":"result","name":"exec","toolCallId":"call","result":{"text":"$answer"}}""")
+            chat.attachedFrame("item", """{"kind":"tool","itemId":"tool:call","toolCallId":"call","name":"exec","title":"Exec","phase":"end","status":"failed","commandBearing":true}""")
+            chat.attachedFrame("lifecycle", """{"phase":"end"}""")
+          }
+        val row = controller.attachedRows().single()
+        assertEquals("check draft", completedCommandText(row))
+        assertEquals(answer.ifBlank { null }, row.result)
+        assertEquals("Failed", completedToolResultPresentation(row).outcome)
+        assertEquals(0, controller.pendingRunCount.value)
+      }
+    }
+
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
   fun abortDuringFirstHistoryReadCannotRestoreACommandWithoutAResult() =

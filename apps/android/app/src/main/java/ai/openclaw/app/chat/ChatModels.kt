@@ -305,8 +305,10 @@ data class ChatPendingToolCall(
   val commandSummary: String? = null,
   val liveOutput: String? = null,
   val commandGated: Boolean = false,
+  val receivedEmptyResult: Boolean = false,
 ) {
   internal val showsProgress: Boolean get() = !hideFromChannelProgress && activity?.isVisible != false
+  internal val needsResult: Boolean get() = isComplete && !receivedEmptyResult && result == null && isError == null && !exitedNonzero
 
   internal fun presentationKey(): Pair<String, String?> = (if (runId == null) "live" else presentationId ?: "$runId:$toolCallId") to toolCallId
 }
@@ -652,8 +654,7 @@ data class ChatCommandEntry(
 data class ChatInFlightRun(
   val runId: String,
   val text: String,
-  internal val commands: List<ChatPendingToolCall> = emptyList(),
-  internal val endedCommands: List<ChatPendingToolCall> = emptyList(),
+  internal val commands: Map<String, ChatPendingToolCall> = emptyMap(),
 )
 
 /** Gateway placement for nested task activity; the physical cursor never uses display order. */
