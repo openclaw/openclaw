@@ -639,15 +639,26 @@ it("passes a shared checklist to the agent and preserves it in a reply", async (
     {
       checklist: {
         title: "Trip",
+        title_entities: [
+          { type: "text_link", offset: 0, length: 4, url: "https://example.com/trip" },
+        ],
         tasks: [
-          { id: 1, text: "Pack", completion_date: 1700000000 },
+          {
+            id: 1,
+            text: "Pack",
+            text_entities: [
+              { type: "text_link", offset: 0, length: 4, url: "https://example.com/pack" },
+            ],
+            completion_date: 1700000000,
+          },
           { id: 2, text: "Check in", completion_date: 0 },
         ],
       },
     },
     false,
   );
-  const expected = "[Checklist] Trip\n[x] Pack\n[ ] Check in";
+  const expected =
+    "[Checklist] [Trip](https://example.com/trip)\n[x] [Pack](https://example.com/pack)\n[ ] Check in";
   await receive(bot, list);
   expect(agentInput()?.BodyForAgent).toBe(expected);
   await receive(bot, {
@@ -655,6 +666,7 @@ it("passes a shared checklist to the agent and preserves it in a reply", async (
     reply_to_message: { ...list, reply_to_message: undefined },
   });
   expect(agentInput(1)?.ReplyToBody).toBe(expected);
+  expect(agentInput(1)).not.toHaveProperty("ReplyToQuoteSourceText", expect.any(String));
 });
 
 it("passes the title, description and score text of a shared game to the agent", async () => {
@@ -667,7 +679,9 @@ it("passes the title, description and score text of a shared game to the agent",
           title: "Pairs",
           description: "Match cards",
           text: "Score 3",
-          text_entities: [],
+          text_entities: [
+            { type: "text_link", offset: 0, length: 5, url: "https://example.com/score" },
+          ],
           animation: {
             file_id: "animation",
             file_unique_id: "animation-u",
@@ -681,7 +695,9 @@ it("passes the title, description and score text of a shared game to the agent",
       false,
     ),
   );
-  expect(agentInput()?.BodyForAgent).toBe("[Game] Pairs\nMatch cards\nScore 3");
+  expect(agentInput()?.BodyForAgent).toBe(
+    "[Game] Pairs\nMatch cards\n[Score](https://example.com/score) 3",
+  );
 });
 
 it("does not activate a group from a checklist title", async () => {

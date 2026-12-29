@@ -300,13 +300,17 @@ export function getTelegramTextParts(msg: TelegramTextMessage): {
     };
   }
   if (msg.checklist) {
+    const title = renderTelegramTextEntities(msg.checklist.title, msg.checklist.title_entities);
     const tasks = msg.checklist.tasks.map(
-      (task) => `[${task.completion_date ? "x" : " "}] ${task.text}`,
+      (task) =>
+        `[${task.completion_date ? "x" : " "}] ${renderTelegramTextEntities(task.text, task.text_entities)}`,
     );
-    return telegramCardText([`[Checklist] ${msg.checklist.title}`, ...tasks]);
+    return telegramCardText([`[Checklist] ${title}`, ...tasks]);
   }
   if (msg.game) {
-    return telegramCardText([`[Game] ${msg.game.title}`, msg.game.description, msg.game.text]);
+    const { title, description, text: score, text_entities } = msg.game;
+    const detail = score && renderTelegramTextEntities(score, text_entities);
+    return telegramCardText([`[Game] ${title}`, description, detail]);
   }
   if (msg.poll) {
     return { text: formatTelegramPollText(msg.poll), entities: [] };
