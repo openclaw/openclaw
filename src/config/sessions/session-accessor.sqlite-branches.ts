@@ -217,7 +217,9 @@ export function advanceSessionBranchScan(
   const movedOn =
     current &&
     (current.generation === progress.generation
-      ? !current.scan || (current.maxSeq ?? -1) >= (progress.maxSeq ?? -1)
+      ? current.scan
+        ? (current.maxSeq ?? -1) >= (progress.maxSeq ?? -1)
+        : !previous || previous.scan || (current.maxSeq ?? -1) > (previous.maxSeq ?? -1)
       : current.generation !== previous?.generation);
   if (movedOn) {
     return cloneBranchSnapshot(current);

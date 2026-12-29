@@ -38,6 +38,7 @@ function* readNavigationRows(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   after = -1,
+  lastSeq = -1,
   limit?: number,
 ): Generator<NavigationRow & { seq: number }> {
   const db = getSessionKysely(database.db);
@@ -49,9 +50,15 @@ function* readNavigationRows(
     .orderBy("seq", "asc")
     .select((eb) =>
       eb
-        .selectFrom("transcript_event_identities")
-        .select((identity) => identity.fn.countAll<number>().as("count"))
-        .where("session_id", "=", sessionId)
+        .case()
+        .when("seq", ">=", lastSeq)
+        .then(
+          eb
+            .selectFrom("transcript_event_identities")
+            .select((identity) => identity.fn.countAll<number>().as("count"))
+            .where("session_id", "=", sessionId),
+        )
+        .end()
         .as("identity_count"),
     )
     .$if(limit !== undefined, (bounded) => bounded.limit(limit ?? 0));
@@ -200,7 +207,7 @@ export function readSessionBranchSummaries(
     typeof lastSeq === "number"
       ? Math.max(MIN_BRANCH_SCAN_ROWS, Math.floor(after * BRANCH_SCAN_GROWTH))
       : undefined;
-  const rows = [...readNavigationRows(database, sessionId, after, limit)];
+  const rows = [...readNavigationRows(database, sessionId, after, lastSeq ?? -1, limit)];
   const last = rows.at(-1);
   if (last && last.seq < (lastSeq ?? -1)) {
     const chunk = zstdCompressSync(JSON.stringify(rows.map(({ entry }) => entry ?? null)));

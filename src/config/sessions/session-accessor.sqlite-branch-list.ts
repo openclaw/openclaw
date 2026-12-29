@@ -71,12 +71,11 @@ export async function listSessionBranches(
       const { runSessionBranchSummaryWorkerRequest } =
         await import("./session-transcript-worker-runtime.js");
       let previous: SessionBranchSummarySnapshot | undefined = cached;
-      let whole = false;
       const read = async () => {
         for (;;) {
           params.signal?.throwIfAborted();
           const result = await runSessionBranchSummaryWorkerRequest(
-            { database, sessionKey: sourceKey, previous, whole },
+            { database, sessionKey: sourceKey, previous, whole: !params.signal },
             params.signal,
           );
           if (result.status === "ok") {
@@ -85,7 +84,6 @@ export async function listSessionBranches(
           if (result.status !== "partial") {
             return result;
           }
-          whole ||= Boolean(previous?.scan) && previous?.generation !== result.generation;
           previous = advanceSessionBranchScan(database.path, sourceKey, previous, result);
         }
       };

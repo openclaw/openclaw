@@ -540,17 +540,17 @@ describe("SQLite session branches", () => {
     "finishes a long branch list from where a timed-out request stopped (chat %s)",
     async (chat) => {
       const { scope } = await createSession();
-      const events = (text: string) => [
+      const events = (text: string, forks: Record<number, number>) => [
         { type: "session", id: scope.sessionId, version: 3 },
         ...Array.from({ length: 11_000 }, (_, index) =>
           branchMessage(
             `event-${index}`,
-            index === 0 ? null : `event-${index === 5_500 ? 4_000 : index - 1}`,
+            index === 0 ? null : `event-${forks[index] ?? index - 1}`,
             `${text} ${index}`,
           ),
         ),
       ];
-      await replaceTranscriptEvents(scope, events("text"));
+      await replaceTranscriptEvents(scope, events("text", { 5_500: 4_000 }));
       const read = transcriptWorker.runSessionBranchSummaryWorkerRequest;
       const starts: Array<number | null | undefined> = [];
       const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
@@ -589,24 +589,50 @@ describe("SQLite session branches", () => {
           message: { role: "user", content: "text new" },
         });
       } else if (chat === "rewritten") {
-        await replaceTranscriptEvents(scope, events("other"));
+        await replaceTranscriptEvents(scope, events("other", { 100: 50, 5_500: 4_000 }));
       }
       starts.length = 0;
       const retry = new AbortController();
       const active = {
         unchanged: summary("event-10999", "text 10999", 9_501, true),
         extended: summary("event-new", "text new", 9_502, true),
-        rewritten: summary("event-10999", "other 10999", 9_501, true),
+        rewritten: summary("event-10999", "other 10999", 9_452, true),
       }[chat];
       const listed = requireBranches(await listSessionBranches({ ...scope, signal: retry.signal }));
       expect(listed).toMatchObject([
         { ...active },
-        summary("event-5499", `${chat === "rewritten" ? "other" : "text"} 5499`, 5_500),
+        ...(chat === "rewritten"
+          ? [summary("event-5499", "other 5499", 5_451), summary("event-99", "other 99", 100)]
+          : [summary("event-5499", "text 5499", 5_500)]),
       ]);
       expect(starts[0]).toBe(stoppedAt);
       reads.mockRestore();
     },
   );
+
+  it("refreshes a long listed chat in parts after a side branch was added", async () => {
+    const { scope } = await createSession();
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      ...Array.from({ length: 11_000 }, (_, index) =>
+        branchMessage(`event-${index}`, index === 0 ? null : `event-${index - 1}`, `text ${index}`),
+      ),
+    ]);
+    const list = async () =>
+      requireBranches(await listSessionBranches({ ...scope, signal: AbortSignal.timeout(30_000) }));
+    expect(await list()).toMatchObject([summary("event-10999", "text 10999", 11_000, true)]);
+    await appendTranscriptMessage(scope, {
+      eventId: "event-side",
+      parentId: "event-9",
+      message: { role: "user", content: "side text" },
+    });
+    const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
+    expect(await list()).toMatchObject([
+      summary("event-side", "side text", 11, true),
+      summary("event-10999", "text 10999", 11_000),
+    ]);
+    expect(reads).toHaveBeenCalledTimes(3);
+  });
 
   it("recomputes summaries after physical database replacement with identical watermarks", async () => {
     const { env } = await createSession();
