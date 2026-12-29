@@ -20,18 +20,14 @@ import {
   type OpenClawPluginApi,
 } from "./api.js";
 import { VOICE_CALL_CLI_DESCRIPTOR } from "./cli-output-mode.js";
+import { voiceCallConfigSchema } from "./fast-context-api.js";
 import { createVoiceCallRuntime, type VoiceCallRuntime } from "./runtime-entry.js";
 import { resolveCallSessionCreation } from "./src/call-session-creation.js";
 import {
   createVoiceCallCommandService,
   VoiceCallCommandInputError,
 } from "./src/command-service.js";
-import {
-  normalizeVoiceCallConfig,
-  resolveVoiceCallConfig,
-  validateProviderConfig,
-  type VoiceCallConfig,
-} from "./src/config.js";
+import { resolveVoiceCallConfig, validateProviderConfig } from "./src/config.js";
 import { TELEPHONY_DEFAULT_TTS_TIMEOUT_MS } from "./src/telephony-tts.js";
 import { voiceCallOperationFields, VoiceCallToolSchema } from "./src/tool-schema.js";
 
@@ -45,18 +41,6 @@ type VoiceCallContinueOperationResultPayload =
   | { operationId: string; status: "pending"; pollTimeoutMs: number }
   | { operationId: string; status: "completed"; result: { success: true; transcript?: string } }
   | { operationId: string; status: "failed"; error: string };
-
-const voiceCallConfigSchema = {
-  parse(value: unknown): VoiceCallConfig {
-    const config = asOptionalRecord(value) ?? {};
-    const enabled = typeof config.enabled === "boolean" ? config.enabled : true;
-    return normalizeVoiceCallConfig({
-      ...config,
-      enabled,
-      provider: config.provider ?? (enabled ? "mock" : undefined),
-    });
-  },
-};
 
 function isCliOnlyProcess(): boolean {
   return process.env.OPENCLAW_CLI === "1" && !process.argv.slice(2).includes("gateway");

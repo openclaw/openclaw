@@ -24,7 +24,7 @@ openclaw models set-image <model-or-alias>
 openclaw models scan
 ```
 
-Bare `openclaw models` runs `openclaw models status`, with or without `--json`.
+`models [--json|--status-json|--status-plain] [--agent <id>]` runs `status`.
 
 `status`, `list`, and `auth` subcommands accept `--agent <id>`. Without it, status and list use `agents.defaults.systemAgent.agentId`, or the only configured agent. Commands that change credentials require `--agent <id>` when you have multiple agents.
 

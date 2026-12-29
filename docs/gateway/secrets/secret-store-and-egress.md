@@ -80,7 +80,7 @@ In **Settings → Secrets**, open the entry's menu and choose **Edit allowed hos
 
 Hosts are exact lowercase names. Wildcards and ports are not supported. A secret with no allowed hosts is never used by the proxy.
 
-Running commands keep the values and hosts they started with. After a change, start a new command. To revoke access at once, stop the running command.
+Running commands keep the values and hosts they started with. After a change, start a new command. To revoke access at once, stop the running command. Everything a command starts shares its access. If it leaves processes behind, that access ends when the last one OpenClaw tracks stops. If OpenClaw [tracks none of them](/gateway/background-process), it ends with the command.
 
 ### Configuration
 
@@ -112,6 +112,19 @@ The proxy then forwards only to hosts in this list, hosts allowed for one of the
 
 A command can ignore the proxy variables and connect directly, so this is not a firewall. A command that bypasses the proxy has only the placeholder, not the secret.
 
+### Run a command without the proxy
+
+Some programs outlive the command that starts them, for example a daemon that detaches itself. If the program needs no protected secret, the agent can start it with `secretProxy: false`:
+
+```json
+{ "tool": "exec", "command": "codex remote-control --json start", "secretProxy": false }
+```
+
+- The command keeps the Gateway's own network settings, including any `HTTPS_PROXY`. It gets no placeholders, and the secret egress proxy does not check or record its requests.
+- With `background: true`, it can [survive a Gateway restart](/gateway/background-process#durable-processes).
+- The approval prompt and the command result say that the proxy is off.
+- It is refused while `secrets.egressProxy.allowedHosts` is set.
+
 ### Limits
 
 - Only commands that run on the Gateway host get placeholders. Sandbox, `node`, [durable](/gateway/background-process#durable-processes), and provider-native commands do not.
@@ -124,13 +137,13 @@ A command can ignore the proxy variables and connect directly, so this is not a 
 
 ### Troubleshooting
 
-| Symptom                                  | Fix                                                                                             |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `407 Proxy Authentication Required`      | The command's access ended, for example after a Gateway restart. Start a new command.           |
-| `503` on an upload                       | The proxy is busy with other uploads. Retry when they finish.                                   |
-| Certificate errors in one client         | The client ignores the certificate variables. Set its proxy and trusted CA explicitly.          |
-| Certificate warning in `openclaw status` | Check the system clock and OpenSSL, then restart the Gateway. Do not turn off TLS verification. |
-| Proxy settings saved in an old service   | Run `openclaw doctor --fix`, or `openclaw gateway install --force`.                             |
+| Symptom                                  | Fix                                                                                                                                                                          |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `407 Proxy Authentication Required`      | The command's access ended, for example after a Gateway restart. Start a new command. For a daemon, see [Run a command without the proxy](#run-a-command-without-the-proxy). |
+| `503` on an upload                       | The proxy is busy with other uploads. Retry when they finish.                                                                                                                |
+| Certificate errors in one client         | The client ignores the certificate variables. Set its proxy and trusted CA explicitly.                                                                                       |
+| Certificate warning in `openclaw status` | Check the system clock and OpenSSL, then restart the Gateway. Do not turn off TLS verification.                                                                              |
+| Proxy settings saved in an old service   | Run `openclaw doctor --fix`, or `openclaw gateway install --force`.                                                                                                          |
 
 For a machine-readable check, run `openclaw doctor --lint --only core/doctor/gateway-health --json`.
 

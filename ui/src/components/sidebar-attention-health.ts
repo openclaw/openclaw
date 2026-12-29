@@ -110,6 +110,7 @@ function listJoinRequests(link: OpenClawIdPeopleLink) {
             name,
             requestedAt: pending.requestedAt,
             decideByMs: pending.decideBy * 1000,
+            v2: false,
           },
         ]
       : [];
@@ -140,6 +141,7 @@ function joinRequestAttention(
       }),
     },
     arrivedAtMs: request.requestedAt ? request.requestedAt * 1000 : undefined,
+    v2: request.v2,
     action: {
       kind: "navigate",
       routeId: "access",
@@ -246,6 +248,7 @@ async function readOpenClawIdAttention(
                   name: invite.label,
                   requestedAt: (invite.pending.requestedAtMs ?? 0) / 1000,
                   decideByMs: invite.expiresAtMs,
+                  v2: true,
                 },
               ]
             : [],

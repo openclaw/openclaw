@@ -293,9 +293,15 @@ export function registerWaitingStatusCases({
       delivered: true,
     },
     { label: "a failed run", acceptedSessionSpawns: [], delivered: false },
+    {
+      label: "a failed run on a card that closes itself",
+      acceptedSessionSpawns: [],
+      delivered: false,
+      fail: vi.fn(),
+    },
   ])(
     "hands the progress card to a media-run continuation with $label",
-    async ({ acceptedSessionSpawns, runtimePolicySessionKey, delivered }) => {
+    async ({ acceptedSessionSpawns, runtimePolicySessionKey, delivered, fail }) => {
       onTestFinished(resetGeneratedMediaTaskActivityForTests);
       let handle: MediaGenerationTaskHandle | undefined;
       runEmbeddedAgentMock.mockImplementationOnce(
@@ -331,7 +337,7 @@ export function registerWaitingStatusCases({
       expect(onReplyPending).toHaveBeenCalledOnce();
       await onPendingContinuation.mock.calls[0]?.[0]?.settle(true);
       assert(result && !Array.isArray(result) && handle);
-      const draft = { push: vi.fn(), retire: vi.fn() };
+      const draft = { push: vi.fn(), retire: vi.fn(), fail };
       expect(getReplyPayloadMetadata(result)?.progressContinuation?.adopt(draft)).toBe(true);
       const item = { itemId: handle.runId, kind: "subagent", title: "Image generation" };
       expect(draft.push.mock.calls).toEqual([[{ ...item, phase: "update", status: "running" }]]);
@@ -343,6 +349,9 @@ export function registerWaitingStatusCases({
         lifecycle.failTaskRun({ handle });
         expect(draft.push.mock.calls.at(-1)).toEqual([{ ...item, phase: "end", status: "failed" }]);
         expect(draft.retire).not.toHaveBeenCalled();
+        if (fail) {
+          expect(fail.mock.calls).toEqual([[]]);
+        }
       }
     },
   );

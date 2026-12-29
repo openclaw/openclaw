@@ -34,7 +34,10 @@ import { defaultRuntime } from "../../runtime.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
-import { deferSessionControllerClaimBeforeExecution } from "../../sessions/session-controller.mailbox-claim.js";
+import {
+  commitQueuedReplyTakeover,
+  deferSessionControllerClaimBeforeExecution,
+} from "../../sessions/session-controller.mailbox-claim.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import {
   sanitizeSessionRunError,
@@ -288,6 +291,7 @@ export function createFollowupRunner(
       }
       const admittedGoalBudget = captureSessionGoalBudget(turn.session.current()?.goal);
       executionEntered = true;
+      commitQueuedReplyTakeover(queued.controllerClaim ?? queued.controllerInput?.claim);
       const execution = await runWithReplyOperationLifecycleAdmission(turn.operation, () =>
         executeFollowupTurn({
           turn,
@@ -653,6 +657,9 @@ export function createFollowupRunner(
       if (disposition.kind === "consumed") {
         if (claim) {
           claim.retryBeforeExecution = false;
+          if (!claim.operation && completion.kind === "failed") {
+            claim.failedBeforeExecution = true;
+          }
         }
         completeFollowupRunLifecycle(queued);
       }

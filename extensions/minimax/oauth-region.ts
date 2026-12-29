@@ -24,7 +24,9 @@ export function getOAuthEndpoints(region: MiniMaxRegion) {
   };
 }
 
-function resolveMiniMaxRegionFromBaseUrl(baseUrl: string | undefined): MiniMaxRegion | undefined {
+export function resolveMiniMaxRegionFromBaseUrl(
+  baseUrl: string | undefined,
+): MiniMaxRegion | undefined {
   let hostname: string;
   try {
     hostname = new URL(baseUrl ?? "").hostname.toLowerCase();

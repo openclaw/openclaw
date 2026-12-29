@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { ExecExitDelivery } from "../auto-reply/reply/session-event-contract.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
@@ -19,6 +20,7 @@ type OwedOriginFacts = Readonly<{
   operatorSource?: QueuedOperatorRecoverySource;
   sourceRunId?: string;
   mcpTask?: true;
+  execDelivery?: ExecExitDelivery;
 }>;
 
 export type Owed = {

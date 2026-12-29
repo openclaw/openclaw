@@ -6,9 +6,17 @@ import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import { loadSessionEntryForAdmission } from "../../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import * as sessionEntryRead from "../../../config/sessions/session-entry-read-runtime.js";
+import {
+  admittedSessionSnapshot,
+  forceKillTestContext,
+  forceKillWithSnapshot,
+} from "../../../gateway/session-force-kill.test-support.js";
 import type { Message } from "../../../llm/types.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
-import { runSessionMutation } from "../../../sessions/session-controller.lifecycle.js";
+import {
+  runSessionMutation,
+  SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+} from "../../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
@@ -26,6 +34,7 @@ import {
 } from "../registry/subagent-control-kill.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { createSubagentRegistryRestorer } from "../registry/subagent-registry-restore.js";
+import { findSubagentStopMarks, isSubagentStartStopped } from "../registry/subagent-stop-mark.js";
 import {
   restoreSavedChildStatuses,
   settleSubagentCompletionInHistory,
@@ -257,6 +266,49 @@ it.each(["delete", "private completion", "private input", "incognito"] as const)
       expect(saved?.content).toContain("PARSER FIXED");
     }),
 );
+
+it("force-kill lets a recovered chat start helpers while an old result is still saving", () =>
+  withOpenClawTestState({ label: "child-status-force-kill" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    seedSubagentCompletionOwner({ subagent: child });
+    const saving = createDeferred();
+    const release = createDeferred();
+    const append = sessionAccessor.appendSessionTranscriptReport;
+    using observer = vi.spyOn(sessionAccessor, "appendSessionTranscriptReport");
+    observer.mockImplementationOnce(async (...args) => {
+      saving.resolve();
+      await release.promise;
+      return append(...args);
+    });
+    const save = settleSubagentCompletionInHistory({ subagent: child });
+    await saving.promise;
+    const next = { ...child, runId: "new-run", childSessionKey: "agent:main:subagent:new" };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await forceKillWithSnapshot({
+        context: forceKillTestContext(),
+        sessionKey: scope.sessionKey,
+        snapshot: admittedSessionSnapshot(scope),
+      });
+      expect(isSubagentStartStopped(next)).toBe(true);
+      await vi.advanceTimersByTimeAsync(SESSION_CONTROLLER_DRAIN_TIMEOUT_MS);
+      expect(isSubagentStartStopped(next)).toBe(false);
+      expect(isSubagentStartStopped(child)).toBe(true);
+      vi.useRealTimers();
+      await vi.waitFor(
+        () => expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("not_required"),
+        { timeout: 30_000 },
+      );
+    } finally {
+      vi.useRealTimers();
+      release.resolve();
+      await Promise.all(findSubagentStopMarks(child).map((mark) => mark.lifted));
+    }
+    await expect(save).resolves.toBe(false);
+    expect(await customRows(scope, "subagent-completion")).toEqual([]);
+  }));
 
 it.each(["write", "lookup"] as const)(
   "makes Stop wait for a save held up in its %s, then leaves the result out",
@@ -558,6 +610,61 @@ it("waits for a result that a refused group delivery is still saving", () =>
     expect(waited).toBe(false);
     releaseSave.resolve();
     await Promise.all([settling, waiting]);
+  }));
+
+it("makes Stop wait for a paused subagent notice that is still being saved", () =>
+  withOpenClawTestState({ label: "child-status-paused-stop" }, async (state) => {
+    setRuntimeConfigSnapshot({});
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const input = armRequesterWake({ subagent: completedChild(scope) });
+    const child = input.subagent;
+    child.pauseReason = "sessions_yield";
+    child.execution.outcome = undefined;
+    child.delivery = { status: "pending" };
+    child.requesterSettleWake!.pauseNotice = { acknowledgment: "Which grammar should I use?" };
+    seedSubagentCompletionOwner(input);
+    const saving = createDeferred();
+    const releaseSave = createDeferred();
+    const append = sessionAccessor.appendSessionTranscriptReport;
+    using observer = vi.spyOn(sessionAccessor, "appendSessionTranscriptReport");
+    observer.mockImplementationOnce(async (...args) => {
+      saving.resolve();
+      await releaseSave.promise;
+      return append(...args);
+    });
+    const settling = settleRequesterCompletionBatch({
+      entries: [child],
+      outcome: { delivered: false, path: "direct", error: refusal },
+    });
+    await saving.promise;
+    const reported = createDeferred();
+    const onSaveWait = vi.fn(() => reported.resolve());
+    let stopped = false;
+    const stopping = killSessionSubagentRuns({
+      cfg: {},
+      sessionKey: scope.sessionKey,
+      agentId: scope.agentId,
+      storePath: scope.storePath,
+      onSaveWait,
+    }).finally(() => {
+      stopped = true;
+    });
+    try {
+      await Promise.race([reported.promise, stopping]);
+      expect(onSaveWait).toHaveBeenCalledOnce();
+      await Promise.race([
+        stopping,
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, 1_000);
+        }),
+      ]);
+      expect(stopped).toBe(false);
+    } finally {
+      releaseSave.resolve();
+      await Promise.allSettled([settling, stopping]);
+    }
+    await expect(stopping).resolves.toMatchObject({ status: "ok" });
   }));
 
 function setPendingGeneration(runId: string, generation: number) {

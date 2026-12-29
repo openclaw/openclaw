@@ -94,6 +94,7 @@ export async function runPreparedEmbeddedLoop(
     () =>
       prepareEmbeddedRunRuntime({
         ...input,
+        rateLimitRotation: refresh.providerRetries.rateLimitRotation,
         assertCurrent: input.laneController.throwIfAborted,
         getAuthDeadline: input.laneController.getExecutionDeadline,
         hookContext: preReplyGeneration?.assertCurrent
@@ -250,6 +251,7 @@ export async function runPreparedEmbeddedLoop(
       transcriptContinuation ? { replayInvalid: true, hadPotentialSideEffects: true } : undefined,
     );
     const attemptCarryover = createAttemptCarryover();
+    let nextHandoff = transcriptContinuation;
     while (true) {
       abortSignal?.throwIfAborted();
       if (!assertAdmittedActive) {
@@ -322,11 +324,11 @@ export async function runPreparedEmbeddedLoop(
       const accounting = contextRecoveryState.beginAttempt(abortSignal);
       const attemptRunInput: PreparedEmbeddedRunInput = {
         ...admittedRunInput,
-        runParams: {
+        runParams: refresh.withDeliveryCallbacks({
           ...params,
           onCompactionRequestBudget: accounting.onCompactionRequestBudget,
           onContextAccountingEvent: accounting.onContextAccountingEvent,
-        },
+        }),
       };
       const terminalBase = (activeErrorContext: { provider: string; model: string }) => ({
         rateLimitRetriesExhausted: failoverRetryController.rateLimitRetriesExhausted,
@@ -344,6 +346,8 @@ export async function runPreparedEmbeddedLoop(
         resolvedToolResultFormat: input.resolvedToolResultFormat,
       });
       let dispatch: Awaited<ReturnType<typeof prepareAndDispatchEmbeddedRunAttempt>>;
+      const dispatchHandoff = nextHandoff;
+      nextHandoff = undefined;
       try {
         const dispatchAttempt = () =>
           prepareAndDispatchEmbeddedRunAttempt(
@@ -407,9 +411,15 @@ export async function runPreparedEmbeddedLoop(
       } catch (error) {
         accounting.close();
         providerReview.failure(error);
+        const canReprepareHandoff =
+          dispatchHandoff !== undefined &&
+          sessionPromptState.activePrompt.persisted &&
+          (sessionPromptState.activePrompt.internal ||
+            sessionPromptState.activePrompt.replayCurrentTranscript) &&
+          getAgentRunContext(params.runId)?.transcriptContinuation === dispatchHandoff;
         if (
           error instanceof PreparedModelRuntimeSupersededBeforeRequestError &&
-          transcriptContinuation === undefined &&
+          ((!transcriptContinuation && !dispatchHandoff) || canReprepareHandoff) &&
           params.pluginRuntimeRefreshContinuation !== true &&
           refresh.supersededRuntimeRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES
         ) {
@@ -532,6 +542,10 @@ export async function runPreparedEmbeddedLoop(
           normalizedAttempt,
           runtimePlan,
           sessionPromptState,
+          onTranscriptContinuation: (handoff) => {
+            nextHandoff = handoff;
+            refresh.retainAttempt(attempt, handoff);
+          },
           failoverRetryController,
           compactionRuntime,
           contextEngine,
@@ -625,6 +639,9 @@ export async function runPreparedEmbeddedLoop(
         overloadProfileRotations = assistantFailureOutcome.overloadProfileRotations;
         lastRetryFailoverReason = assistantFailureOutcome.lastRetryFailoverReason;
         if (assistantFailureOutcome.action === "retry") {
+          if (recovery.settledToolContinuation === "same_model") {
+            refresh.retainAttempt(attempt);
+          }
           continue;
         }
         let assistantProfileFailureReason = assistantFailureOutcome.assistantProfileFailureReason;

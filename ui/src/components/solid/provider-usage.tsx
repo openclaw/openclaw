@@ -298,6 +298,13 @@ function BilledCost(props: { history: CostHistory }) {
   );
 }
 
+function resetDetail(window: UsageWindow) {
+  const { date, relative } = resetText(window);
+  return date
+    ? t("usage.providerUsage.resets", { date: relative ? `${date} · ${relative}` : date })
+    : undefined;
+}
+
 export function ProviderUsagePanel(props: { usage: ProviderUsageDetails; compact?: boolean }) {
   const groups = createMemo(() => [...groupUsageWindows(props.usage.windows)]);
   const history = () =>
@@ -325,13 +332,7 @@ export function ProviderUsagePanel(props: { usage: ProviderUsageDetails; compact
                   })}
                   tone={remainingTone(window())}
                   mark={<UsageWindowMeter window={window()} />}
-                  detail={
-                    resetText(window()).date
-                      ? t("usage.providerUsage.resets", {
-                          date: `${resetText(window()).date} · ${resetText(window()).relative}`,
-                        })
-                      : undefined
-                  }
+                  detail={resetDetail(window())}
                 />
               )}
             </For>

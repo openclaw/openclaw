@@ -157,7 +157,10 @@ function AppSidebarContent(
     owner.attentionQuestions,
     host,
     () => props.navigationVisible,
-    () => owner.sessionData.sidebarContinuation?.synchronize(true),
+    () => {
+      owner.sessionData.sidebarContinuation?.synchronize(true);
+      context.unreadBadge?.report(owner);
+    },
   );
   const scroll = (owner.scroll = createSidebarScroll(owner));
   const contextual = createMemo(() => {
@@ -236,6 +239,7 @@ function AppSidebarContent(
         }),
         context.chatSubmissions.subscribeCreate(refresh),
         context.gateway.subscribe(refresh),
+        context.sidebarAttention.subscribe(() => current.snapshot.capture()),
         context.theme.subscribe(notify),
         context.config.subscribe(notify),
         context.agentIdentity.subscribe(current.sessionData.requestSessionDataUpdate),
