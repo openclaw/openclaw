@@ -48,6 +48,7 @@ type RuntimePostBuildParams = {
   repoRoot?: string;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
   fs?: typeof fs;
   timings?: boolean | "verbose";
   warn?: (message: string) => void;
@@ -551,9 +552,12 @@ export async function runRuntimePostBuild(params: RuntimePostBuildParams = {}) {
   const perPhaseEnabled = timingsSetting === "verbose" || timingsSetting === true;
   const phaseTimings: Array<{ label: string; durationMs: number }> = [];
   const runPhase = async <T,>(label: string, action: () => T): Promise<Awaited<T>> => {
+    params.signal?.throwIfAborted();
     const startedAt = performance.now();
     try {
-      return await action();
+      const result = await action();
+      params.signal?.throwIfAborted();
+      return result;
     } finally {
       const durationMs = Math.round(performance.now() - startedAt);
       phaseTimings.push({ label, durationMs });
@@ -621,7 +625,9 @@ export async function runRuntimePostBuild(params: RuntimePostBuildParams = {}) {
   await runPhase("build provenance", () => writeBuildInfo({ rootDir, env: params.env }));
   // Git/source installs activate dist without prepack. Publish the same verified
   // skill manifest and offline archive before any runtime stamp can be written.
-  await runPhase("bundled sandbox skill runtime", () => preparePackagedSandboxRuntime(rootDir));
+  await runPhase("bundled sandbox skill runtime", () =>
+    preparePackagedSandboxRuntime(rootDir, params.signal),
+  );
   logSummary();
 }
 

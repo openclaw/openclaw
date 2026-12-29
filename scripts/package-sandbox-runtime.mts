@@ -82,11 +82,17 @@ export function readOfficialSandboxNodePayload(archivePath: string, arch: LinuxN
   return payload;
 }
 
-async function downloadNodeArchive(destination: string, arch: LinuxNodeRuntimeArch): Promise<void> {
+async function downloadNodeArchive(
+  destination: string,
+  arch: LinuxNodeRuntimeArch,
+  signal?: AbortSignal,
+): Promise<void> {
   const name = `node-v${NODE_RUNTIME_VERSION}-linux-${arch}.tar.gz`;
+  const timeout = AbortSignal.timeout(120_000);
+  const downloadSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const response = await fetch(`https://nodejs.org/dist/v${NODE_RUNTIME_VERSION}/${name}`, {
     redirect: "error",
-    signal: AbortSignal.timeout(120_000),
+    signal: downloadSignal,
   });
   if (!response.ok || !response.body) {
     throw new Error(`Sandbox Node ${arch} source download failed: HTTP ${response.status}.`);
@@ -106,17 +112,20 @@ async function downloadNodeArchive(destination: string, arch: LinuxNodeRuntimeAr
       },
     }),
     createWriteStream(destination, { flags: "wx", mode: 0o600 }),
+    { signal: downloadSignal },
   );
 }
 
-async function prepareSandboxNodeArchive(output: string): Promise<void> {
+async function prepareSandboxNodeArchive(output: string, signal?: AbortSignal): Promise<void> {
   const arches = Object.keys(LINUX_NODE_RUNTIME_TARGETS) as LinuxNodeRuntimeArch[];
   const destination = path.join(output, SANDBOX_NODE_ARCHIVE);
   try {
     for (const arch of arches) {
       await readSandboxNodePayload(destination, arch);
+      signal?.throwIfAborted();
     }
   } catch (error) {
+    signal?.throwIfAborted();
     if (!hasErrnoCode(error, "ENOENT")) {
       throw error;
     }
@@ -124,18 +133,22 @@ async function prepareSandboxNodeArchive(output: string): Promise<void> {
     await settleWithCleanup(
       (async () => {
         for (const arch of arches) {
+          signal?.throwIfAborted();
           const downloaded = path.join(temporary, `${arch}.tar.gz`);
-          await downloadNodeArchive(downloaded, arch);
+          await downloadNodeArchive(downloaded, arch, signal);
+          signal?.throwIfAborted();
           const payload = readOfficialSandboxNodePayload(downloaded, arch);
           await fs.mkdir(path.join(temporary, arch, "bin"), { recursive: true });
           await fs.writeFile(path.join(temporary, arch, "bin/node"), payload.executable, {
             flag: "wx",
             mode: 0o555,
+            signal,
           });
           if (arch === arches[0]) {
             await fs.writeFile(path.join(temporary, "LICENSE"), payload.license, {
               flag: "wx",
               mode: 0o444,
+              signal,
             });
           }
         }
@@ -156,10 +169,13 @@ async function prepareSandboxNodeArchive(output: string): Promise<void> {
             },
           }),
           createWriteStream(prepared, { flags: "wx", mode: 0o644 }),
+          { signal },
         );
         for (const arch of arches) {
+          signal?.throwIfAborted();
           await readSandboxNodePayload(prepared, arch);
         }
+        signal?.throwIfAborted();
         await fs.rename(prepared, destination);
       })(),
       () => fs.rm(temporary, { recursive: true, force: true }),
@@ -168,15 +184,24 @@ async function prepareSandboxNodeArchive(output: string): Promise<void> {
   }
 }
 
-export async function preparePackagedSandboxRuntime(rootDir: string): Promise<void> {
+export async function preparePackagedSandboxRuntime(
+  rootDir: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
   const declarations = await collectBundledSandboxSkills(rootDir);
+  signal?.throwIfAborted();
   const output = path.join(rootDir, SANDBOX_NODE_ASSETS);
   await fs.mkdir(output, { recursive: true });
+  signal?.throwIfAborted();
   if (Object.keys(declarations.skills).length > 0) {
-    await prepareSandboxNodeArchive(output);
+    await prepareSandboxNodeArchive(output, signal);
   } else {
     await fs.rm(path.join(output, SANDBOX_NODE_ARCHIVE), { force: true });
   }
+  // The caller retains its publication lease until preparation and cleanup settle.
+  // Do not publish a manifest for interrupted preparation.
+  signal?.throwIfAborted();
   // An empty manifest records withdrawn declarations without acquiring runtime assets.
   writeTextFileIfChanged(
     path.join(output, SANDBOX_SKILL_MANIFEST),

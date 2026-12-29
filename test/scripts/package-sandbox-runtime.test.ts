@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
+import { createServer } from "node:http";
 import path from "node:path";
 import { gzipSync, zstdCompressSync } from "node:zlib";
 import { root } from "@openclaw/fs-safe/root";
 import { Header } from "tar/raw";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeUpdateCompatibilityBuildFixture } from "./update-compat-chunks.test-support.js";
 
@@ -246,6 +249,69 @@ it("refuses unavailable declared assets and settles preparation without publishi
   await expect(preparePackagedSandboxRuntime(directory)).rejects.toThrow("HTTP 503");
   expect(fetchSource).toHaveBeenCalledOnce();
   expect(await fs.readdir(path.join(directory, SANDBOX_NODE_ASSETS))).toEqual([]);
+});
+
+it("does not publish or acquire assets for already canceled preparation", async () => {
+  const directory = await packageFixture(true);
+  const stopped = new Error("preparation canceled");
+  const fetchSource = vi.fn();
+  vi.stubGlobal("fetch", fetchSource);
+  await expect(preparePackagedSandboxRuntime(directory, AbortSignal.abort(stopped))).rejects.toBe(
+    stopped,
+  );
+  expect(fetchSource).not.toHaveBeenCalled();
+  await expect(fs.access(path.join(directory, SANDBOX_NODE_ASSETS))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
+it("cancels source postbuild and settles a real streaming download without publishing assets", async () => {
+  const directory = await packageFixture(true);
+  writeUpdateCompatibilityBuildFixture(directory);
+  const controller = new AbortController();
+  const started = createDeferred();
+  const disconnected = createDeferred();
+  const server = createServer((request, response) => {
+    request.socket.once("close", () => disconnected.resolve());
+    response.writeHead(200);
+    response.write("partial controlled archive");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Controlled download server did not bind a TCP port.");
+  }
+  const nativeFetch = globalThis.fetch;
+  let downloadSignal: AbortSignal | null | undefined;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: unknown, init?: RequestInit) => {
+      downloadSignal = init?.signal;
+      const response = await nativeFetch(`http://127.0.0.1:${address.port}/runtime`, init);
+      started.resolve();
+      return response;
+    }),
+  );
+  const attempt = runRuntimePostBuild({
+    rootDir: directory,
+    timings: false,
+    signal: controller.signal,
+  }).catch((error: unknown) => error);
+  try {
+    await Promise.race([started.promise, attempt]);
+    controller.abort(new Error("source command interrupted"));
+    expect(downloadSignal?.aborted).toBe(true);
+    expect(await attempt).toBeInstanceOf(Error);
+    await disconnected.promise;
+    expect(await fs.readdir(path.join(directory, SANDBOX_NODE_ASSETS))).toEqual([]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+    await attempt;
+  }
 });
 
 it("withdraws a previous declaration and its unused generated archive", async () => {
