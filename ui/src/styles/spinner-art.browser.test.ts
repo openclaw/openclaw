@@ -17,6 +17,8 @@ const hasBrowserLayout = !navigator.userAgent.toLowerCase().includes("jsdom");
 const fixture = `
   <span class="session-glyph"><span id="ring" data-art="--spinner-mask-avatar" class="spinner-art session-glyph__ring"></span></span>
   <span class="session-glyph session-glyph--bare"><span id="bare-ring" data-art="--spinner-mask" class="spinner-art session-glyph__ring"></span></span>
+  <span class="session-glyph"><span id="waiting" class="spinner-art session-glyph__ring session-glyph__ring--waiting"></span></span>
+  <span class="session-glyph session-glyph--bare"><span id="bare-waiting" class="spinner-art session-glyph__ring session-glyph__ring--waiting"></span></span>
   <button class="btn" type="button"><span id="btn" data-art="--spinner-mask" class="btn__spinner"></span>Saving</button>
   <span id="run" data-art="--spinner-mask" class="session-run-spinner"></span>
   <div id="row" data-art="--spinner-mask-small" class="session-row__spinner"></div>
@@ -81,6 +83,17 @@ describe.skipIf(!hasBrowserLayout)("spinner art", () => {
       );
       expect(paint(spinner, "::before")).toBe(
         `${id}::before: none | ${tokenMask(dataset.art!)} | ${color} | ${width} ${height}`,
+      );
+    }
+
+    const waitingMask = tokenMask("--spinner-mask-waiting");
+    expect(waitingMask).toMatch(/^url\(/);
+    for (const id of ["waiting", "bare-waiting"]) {
+      const waiting = document.querySelector<HTMLElement>(`#${id}`)!;
+      const { color, width, height } = getComputedStyle(waiting);
+      expect(paint(waiting)).toBe(`${id}: none | none | rgba(0, 0, 0, 0) | ${width} ${height}`);
+      expect(paint(waiting, "::before")).toBe(
+        `${id}::before: none | ${waitingMask} | ${color} | ${width} ${height}`,
       );
     }
 

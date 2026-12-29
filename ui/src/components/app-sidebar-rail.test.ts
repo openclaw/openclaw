@@ -414,6 +414,26 @@ describe("personal navigation rail", () => {
     }
   });
 
+  it("marks only a shortcut's yielded wait with the waiting ring", async () => {
+    const { sidebar, publish } = await fixture({
+      sidebarEntries: ["session-rail:agent:main:mine"],
+    });
+    const show = async (patch: Partial<GatewaySessionRow>) => {
+      publish({ yieldWaitReasons: ["background-command"], ...patch });
+      await sidebar.updateComplete;
+      const ring = rail(sidebar, "session-rail:agent:main:mine")!.querySelector(
+        ".session-glyph__ring",
+      );
+      return [
+        ring?.getAttribute("aria-label"),
+        ring?.classList.contains("session-glyph__ring--waiting"),
+      ];
+    };
+    expect(await show({})).toEqual(["Waiting for a background command", true]);
+    expect(await show({ hasActiveRun: true, status: "running" })).toEqual(["Active run", false]);
+    expect(await show({ hasActiveRun: true, status: "queued" })).toEqual(["Queued", false]);
+  });
+
   it("supports native page drop, direct pin reordering, and context-menu unpin with unloaded refs retained", async () => {
     const retained = ["person:offline", "session-rail:agent:other:unloaded"];
     const { sidebar, dom } = await fixture({ sidebarEntries: retained });

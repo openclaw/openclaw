@@ -3348,10 +3348,21 @@ openclaw-tooltip:last-child > .refresh-button,
 }
 
 .session-glyph__ring--queued,
+.session-glyph__ring--waiting,
 :where(.session-glyph__trace--queued) .session-glyph__trace-run {
   color: var(--muted);
   stroke: var(--muted);
   animation: none;
+}
+
+.session-glyph .session-glyph__ring--waiting {
+  --spinner-art: var(--spinner-mask-waiting);
+}
+
+:where(.session-glyph__trace--waiting) .session-glyph__trace-track {
+  opacity: 1;
+  stroke: var(--muted);
+  stroke-dasharray: 5.45px 4.46px;
 }
 
 @media (forced-colors: active) {

@@ -330,13 +330,16 @@ it("adds a ring for accepted child waits, not just busy visible descendants", ()
   expect(dom.query(".sidebar-recent-session__link")?.getAttribute("aria-describedby")).toBeNull();
 
   const ring = () => dom.query(".sidebar-session-indicator .session-glyph__ring");
+  const waiting = () => ring()?.classList.contains("session-glyph__ring--waiting");
   setCurrent({ ...session, yieldWaitReasons: ["children", "background-command"] });
   flush();
   expect(ring()?.getAttribute("aria-label")).toBe("Waiting for subagents");
+  expect(waiting()).toBe(false);
   expect(dom.all(".sidebar-session-indicator .session-glyph__ring")).toHaveLength(1);
   setCurrent({ ...session, yieldWaitReasons: ["background-command"] });
   flush();
   expect(ring()?.getAttribute("aria-label")).toBe("Waiting for a background command");
+  expect(waiting()).toBe(true);
   setCurrent({ ...session, yieldWaitReasons: ["message"] });
   flush();
   expect(ring()).toBeNull();
@@ -345,6 +348,34 @@ it("adds a ring for accepted child waits, not just busy visible descendants", ()
   flush();
   expect(ring()?.getAttribute("aria-label")).toBe("Active run");
   expect(dom.query('[aria-label="Waiting for a message"]')).toBeNull();
+});
+
+it("draws the still ring only while nothing works", () => {
+  const { dom, session, setCurrent } = mountRow({ icon: "book" });
+  const activeRun = { hasActiveRun: true, isRunVisuallyActive: true };
+  const attention = {
+    kind: "agent",
+    icon: "hand",
+    note: "Pick a date",
+    sourceSessionKey: session.key,
+  } as const;
+  for (const [state, label, waiting] of [
+    [{}, "Waiting for a background command", true],
+    [{ attention }, "Waiting for a background command", true],
+    [{ ...activeRun, status: "running" }, "Active run", false],
+    [{ ...activeRun, status: "queued" }, "Queued", false],
+    [{ hasActiveSubagentRun: true }, "Waiting for a background command", false],
+    [{ runningChildCount: 1 }, "Waiting for a background command", false],
+    [{ yieldWaitReasons: ["children"] }, "Waiting for subagents", false],
+  ] satisfies [Partial<typeof session>, string, boolean][]) {
+    setCurrent({ ...session, yieldWaitReasons: ["background-command"], ...state });
+    flush();
+    const ring = dom.query(".sidebar-session-indicator .session-glyph__ring")!;
+    expect([
+      ring.getAttribute("aria-label"),
+      ring.classList.contains("session-glyph__ring--waiting"),
+    ]).toEqual([label, waiting]);
+  }
 });
 
 it.each(["owner", "icon"] as const)(

@@ -189,4 +189,17 @@ describe.skipIf(!hasBrowserLayout)("sidebar glyph geometry", () => {
     expect(trace.querySelector(".session-glyph__trace-run")).not.toBeNull();
     expect(trace.getAnimations({ subtree: true })).toEqual([]);
   });
+
+  it("draws one still dashed trace around a pair that waits", () => {
+    const { container } = mountSolid(() => (
+      <SessionGlyph content={undefined} running waiting ring="pair" />
+    ));
+    const trace = container.querySelector(".session-glyph__trace")!;
+    expect(trace.querySelector(".session-glyph__trace-run")).toBeNull();
+    expect(trace.getAnimations({ subtree: true })).toEqual([]);
+    expect(getComputedStyle(trace.querySelector(".session-glyph__trace-track")!)).toMatchObject({
+      opacity: "1",
+      strokeDasharray: "5.45px, 4.46px",
+    });
+  });
 });

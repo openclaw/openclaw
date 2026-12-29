@@ -34,7 +34,7 @@ import {
 } from "./app-sidebar-render.tsx";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { personActivityLink, personActivityRouting } from "./person-activity-link.ts";
-import { resolveSessionYieldWaitLabel } from "./session-leading-indicator.ts";
+import { resolveSessionYieldWaitLabel, showsSessionWaitRing } from "./session-leading-indicator.ts";
 import { Icon } from "./solid/icon.tsx";
 import { Popover, type PopoverHandle } from "./solid/popover.tsx";
 import { SessionOwnerAvatar } from "./solid/session-owner-chip.tsx";
@@ -650,6 +650,7 @@ function RailSessionGlyph(props: { session: SidebarRecentSession; label: string 
       running={running()}
       runningLabel={runningLabel()}
       queued={ownRunActive() && props.session.status === "queued" && !subagentsWorking()}
+      waiting={showsSessionWaitRing(props.session)}
       badge={
         props.session.unread && !ownRunActive() && (awaitingMessage() || !waitLabel())
           ? renderSessionUnreadBadge()
