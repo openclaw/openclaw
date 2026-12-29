@@ -40,7 +40,7 @@ changing the source or accepting new permissions.
 
 For reinstalls, specific releases, external install-only references and shared
 skill installs, give the owner the [exact handoff](#exact-handoff) to review and
-run. For new installs, offer a card with `message` for the user to review and
+run. For other installs, offer a card with `message` for the user to review and
 install. Omit `channel` and `target`:
 
 - A named app: `message(action: "send", clawhub: {query: "Gmail", kind: "app"})`.
