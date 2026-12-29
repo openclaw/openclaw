@@ -315,7 +315,7 @@ export async function checkGatewayComputerReadiness(options: {
   } catch {
     return { ready: false, step: "cleanup" };
   }
-  if (cancelled.aborted) {
+  if (options.signal.aborted || (!verified && deadline.aborted)) {
     return { ready: false, step: options.signal.aborted ? "cancelled" : "timeout" };
   }
   if (!verified) {

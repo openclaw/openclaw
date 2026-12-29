@@ -62,7 +62,7 @@ function windowImage(field: string, fault?: string) {
   }
 }
 
-function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
+function setup(fault?: string, env: NodeJS.ProcessEnv = {}, release?: () => Promise<unknown>) {
   const caps = computerCapabilities({ id: "cua-computer", label: "Test", generation: "one" }, [
     "screenshot",
     "list_windows",
@@ -202,6 +202,9 @@ function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
         }
         return { ok: true };
       case "__close_execution":
+        if (release) {
+          return release();
+        }
         if (fault === "cleanup") {
           throw new Error("close failed");
         }
@@ -226,7 +229,7 @@ function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
     });
   const requests = () => invoke.mock.calls.map(([request]) => request);
   const actions = () => requests().map(({ params, command }) => params.action ?? command);
-  return { run, close, requests, actions };
+  return { run, close, requests, actions, stop };
 }
 
 it.each(["darwin", "win32"] as const)("requires a new click on %s", async (platform) => {
@@ -451,6 +454,48 @@ it.each([
   expect(f.requests().at(-1)?.params.action).toBe("__close_execution");
   expect(f.close).toHaveBeenCalledOnce();
 });
+
+it.each(["close", "release", "cancel", "cleanup timeout", "close rejected", "unknown release"])(
+  "separates verified interaction from cleanup: %s",
+  async (scenario) => {
+    const interaction = new AbortController();
+    const cleanup = new AbortController();
+    vi.spyOn(AbortSignal, "timeout")
+      .mockReturnValueOnce(interaction.signal)
+      .mockReturnValueOnce(cleanup.signal);
+    const started = createDeferredCore();
+    const finish = createDeferredCore();
+    const f = setup(undefined, {}, async () => {
+      started.resolve();
+      if (scenario === "release") {
+        await finish.promise;
+      }
+      return scenario === "unknown release" ? {} : { ok: true };
+    });
+    if (scenario !== "release") {
+      f.close.mockImplementation(() => finish.promise);
+    }
+    const result = f.run();
+    await started.promise;
+    interaction.abort();
+    if (scenario === "cancel") {
+      f.stop.abort();
+    }
+    if (scenario === "cleanup timeout") {
+      cleanup.abort();
+    }
+    if (scenario === "close rejected") {
+      finish.reject(new Error("Window still open"));
+    } else {
+      finish.resolve();
+    }
+    expect(await result).toEqual(
+      scenario === "close" || scenario === "release"
+        ? { ready: true }
+        : { ready: false, step: scenario === "cancel" ? "cancelled" : "cleanup" },
+    );
+  },
+);
 
 it("times out waiting for independent focus confirmation without typing", async () => {
   const deadline = new AbortController();
