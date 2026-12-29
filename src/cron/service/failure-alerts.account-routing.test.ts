@@ -411,6 +411,21 @@ it("moves a last-used-chat report away from an agent that is no longer configure
   });
 });
 
+async function resolveAlertTarget(fixture: CronGatewayFixture, job: CronJob) {
+  const route = expectDefined(resolveFailureAlert(fixture.state, job), "failure alert");
+  const { conversationKey, ...session } = resolveCronFailureAlertSessionRoute(
+    cronNotificationJob(job),
+    "main",
+    route,
+  );
+  return await resolveDeliveryTarget(
+    fixture.cfg,
+    "main",
+    { ...route, ...session },
+    { boundConversationKey: conversationKey },
+  );
+}
+
 it("sends the alert to the report's topic after clearing the recipient", async () => {
   await withCronGatewayState(async (fixture) => {
     const sessionKey = "agent:main:report";
@@ -431,24 +446,9 @@ it("sends the alert to the report's topic after clearing the recipient", async (
     );
     await fixture.cron.update(job.id, { delivery: { to: null } });
     const stored = expectDefined(await readJob(fixture, job.id), "edited job");
-    const route = expectDefined(resolveFailureAlert(fixture.state, stored), "failure alert");
-    const selected = resolveCronFailureAlertSessionRoute(
-      cronNotificationJob(stored),
-      "main",
-      route,
-    );
     const [report, alert] = await Promise.all([
       resolveDeliveryTarget(fixture.cfg, "main", { ...stored.delivery, sessionKey }),
-      resolveDeliveryTarget(
-        fixture.cfg,
-        "main",
-        {
-          ...route,
-          sessionKey: selected.sessionKey,
-          sourceConversation: selected.sourceConversation,
-        },
-        { boundConversationKey: selected.conversationKey },
-      ),
+      resolveAlertTarget(fixture, stored),
     ]);
     const topic = { ok: true, to: "-1002222222222", threadId: 77 };
     expect(report).toMatchObject(topic);
@@ -523,6 +523,26 @@ it.each([
     expect(await fixture.cron.add(moved)).toMatchObject({ id, updated: true });
     expect((await readJob(fixture, id))?.failureAlert).toEqual(kept ? failureAlert : policy);
     expect(await fixture.cron.add(moved)).toMatchObject({ id, updated: false });
+  });
+});
+
+it("sends a re-declared alert to the creating chat through that chat's account", async () => {
+  const made = { channel: "telegram", to: "8", accountId: "telegram-reports" };
+  const routes = { ...declaredChats, "agent:main:made": made };
+  await withLastChats(routes, async (fixture) => {
+    const input = makeCronJob({
+      ...inSlack,
+      id: crypto.randomUUID(),
+      declarationKey: "report",
+      agentId: "main",
+      delivery: telegram,
+      failureAlert: { accountId: "telegram-ops" },
+    });
+    const sourceConversation = { sessionKey: "agent:main:made", sessionId: "made" };
+    const { id } = await fixture.cron.add(input, { sourceConversation });
+    await fixture.cron.add({ ...input, delivery: last });
+    const stored = expectDefined(await readJob(fixture, id), "re-declared job");
+    expect(await resolveAlertTarget(fixture, stored)).toMatchObject({ ok: true, ...made });
   });
 });
 
