@@ -731,7 +731,10 @@ export function applyToolCatalogCompaction(
         : undefined;
       const direct = new Set<string>();
       const eligible = marked.filter((tool) => {
-        if (catalogRef.directClientToolNames?.has(tool.name)) {
+        if (
+          catalogRef.directClientToolNames?.has(tool.name) ||
+          (aliases?.has(tool.name) && !getPluginToolMeta(tool)?.mcp)
+        ) {
           return false;
         }
         if (!catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name)) {

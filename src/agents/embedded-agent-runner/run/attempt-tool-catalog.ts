@@ -5,6 +5,7 @@ import {
   logCodeModeDiagnostic,
 } from "../../../logging/code-mode-diagnostic.js";
 import { copyPluginToolMeta, getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { normalizeReservedToolNames } from "../../agent-bundle-mcp-names.js";
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
@@ -159,8 +160,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       }
     } else if (snapshot?.bindings) {
       names = new Set();
+      const reserved =
+        snapshot.requesterChanged && legacyRefusalAliases
+          ? normalizeReservedToolNames(legacyRefusalAliases)
+          : undefined;
       for (const [name, identity] of snapshot.bindings) {
-        if (identity && !(snapshot.requesterChanged && legacyRefusalAliases?.has(name))) {
+        if (identity && !reserved?.has(name.toLowerCase())) {
           placeVerified(name, identity);
         }
       }
@@ -555,11 +560,9 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           next = first;
         }
         catalogRef.sessionPinnedToolNames = next;
-        if (
-          !catalogChanged &&
-          next &&
-          (previous || catalogRef.hasSessionToolListing || (!additive && next.size))
-        ) {
+        if (!catalogChanged && next && additive && !previous && !catalogRef.hasSessionToolListing) {
+          catalogChanged = entries.some((entry) => next.has(entry.name) && !entry.directVisible);
+        } else if (!catalogChanged && next) {
           const pinnedMcp = selectDirectMcpToolNames(tools, next, toolSearchConfig);
           catalogChanged = entries.some((entry) =>
             entry.source === "mcp"
