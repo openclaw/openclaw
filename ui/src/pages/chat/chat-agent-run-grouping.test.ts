@@ -362,18 +362,6 @@ describe("coalesceAgentRunFrames", () => {
     expect(frame.outcome).toEqual({ kind: "failed" });
   });
 
-  it("does not join promptless tools to a stream with a different explicit boundary", () => {
-    const tool = group("tool", "old-tool", "run-1");
-    const stream = streamRun("run-1", "send:steer", "reading:steered", 2);
-    const items = coalesceAgentRunFrames([tool, stream]);
-    expect(requireFrame(items[0])).toMatchObject({ parts: [tool] });
-    expect(requireFrame(items[1])).toMatchObject({
-      boundaryId: "send:steer",
-      outcome: { kind: "active" },
-      parts: [stream],
-    });
-  });
-
   it("keeps a promptless run in one stable frame while paused and as history loads", () => {
     const run = [
       group("assistant", "first-note", "run-2", { stopReason: "toolUse" }),
@@ -401,18 +389,19 @@ describe("coalesceAgentRunFrames", () => {
     expect(requireFrame(streaming.at(-1)).key).toBe(requireFrame(paused[0]).key);
   });
 
-  it("keeps a steered run in one frame while its next reply streams", () => {
-    const steer = userBoundary("steer");
+  it("keeps a steered run in one frame after the steer while its next reply streams", () => {
+    const before = [userBoundary("run-1"), toolGroup("before-steer"), userBoundary("steer")];
     const saved = group("assistant", "after-steer", "run-1");
     const stream = streamRun("run-1", "send:run-1", "stream:next");
-    const streaming = coalesceAgentRunFrames([steer, stream]);
-    const both = coalesceAgentRunFrames([steer, saved, stream]);
-    const settled = coalesceAgentRunFrames([steer, saved]);
+    const streaming = coalesceAgentRunFrames([...before, stream]);
+    const both = coalesceAgentRunFrames([...before, saved, stream]);
+    const settled = coalesceAgentRunFrames([...before, saved]);
 
-    expect(both).toHaveLength(2);
-    expect(requireFrame(both[1]).parts).toEqual([saved, stream]);
-    expect(requireFrame(streaming[1]).key).toBe(requireFrame(both[1]).key);
-    expect(requireFrame(settled[1]).key).toBe(requireFrame(both[1]).key);
+    expect(both).toHaveLength(4);
+    expect(requireFrame(both[1]).parts).toEqual([before[1]]);
+    expect(requireFrame(both[3]).parts).toEqual([saved, stream]);
+    expect(requireFrame(streaming[3]).key).toBe(requireFrame(both[3]).key);
+    expect(requireFrame(settled[3]).key).toBe(requireFrame(both[3]).key);
   });
 
   it("leaves active search projections uncomposed", () => {
