@@ -6,15 +6,11 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { detectChangedScope } from "../../scripts/ci-changed-scope.mjs";
-import { isDirectRunPath } from "../../scripts/lib/direct-run.mjs";
+import { isDirectRunPath, isDirectRunUrl } from "../../scripts/lib/direct-run.mjs";
 import * as managedChild from "../../scripts/lib/managed-child-process.mts";
 import { scriptModuleEntrypoints } from "../../scripts/script-module-runtime.test-support.mjs";
 import { resolveRuntimeWorkerUrl } from "../../src/infra/runtime-worker-url.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { isProcessAlive } from "../helpers/process-wait.js";
 import { withinTest } from "../helpers/promise.js";
 import type { runNodeScript } from "../helpers/run-node-script.js";
@@ -53,21 +49,14 @@ function expectExit(result: Awaited<ReturnType<typeof runNodeScript>>, code: num
   expect(result.status, details).toBe(code);
 }
 
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts?.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "if-opened");
 
 async function implementationReadyBeforeSettlement(
   pidPath: string,
   operation: PromiseLike<unknown>,
 ): Promise<number> {
-  // Require the published PID record before reading it for termination.
   const recorded = () => existsSync(pidPath) && readFileSync(pidPath, "utf8").trim() !== "";
-  await fixtureReadyBeforeSettlement(receipts, pidPath, operation, recorded);
+  await fixtureReadyBeforeSettlement(getReceipts(), pidPath, operation, recorded);
   return Number.parseInt(readFileSync(pidPath, "utf8"), 10);
 }
 
@@ -92,6 +81,79 @@ function writeTsxFixture(modulesDir: string, marker: string) {
 }
 
 describe("script direct-run entrypoints", () => {
+  it.for([
+    { outcome: "failure", code: 1 },
+    { outcome: "SIGTERM", code: 143 },
+  ])(
+    "closes singleton smoke leases before removing its home after $outcome",
+    async ({ outcome, code }) => {
+      await withShimFixture(
+        TSX_SHIM_WRAPPERS[0],
+        async ({ checkoutRoot, fixtureRoot, runNode }) => {
+          const script = "scripts/test-built-plugin-singleton.mts";
+          for (const file of [
+            script,
+            "scripts/lib/build-smoke-env.mts",
+            "scripts/lib/repo-root.mjs",
+            "scripts/process-warning-filter.mts",
+          ]) {
+            writeFileSync(path.join(checkoutRoot, file), readFileSync(file));
+          }
+          writeFileSync(path.join(checkoutRoot, "package.json"), '{"type":"module"}');
+          writeFileSync(path.join(checkoutRoot, "pnpm-workspace.yaml"), "packages: []\n");
+          writeFileSync(
+            path.join(checkoutRoot, "scripts/lib/dist-artifact-ownership.mts"),
+            "export async function withDistArtifactOwnership(root, run) { return run(); }\n",
+          );
+          writeFileSync(
+            path.join(checkoutRoot, "scripts/stage-bundled-plugin-runtime.mts"),
+            "export function prepareBundledPluginRuntime() { throw new Error('unexpected staging'); }\n",
+          );
+          const entry = path.join(checkoutRoot, "dist/plugins/build-smoke-entry.js");
+          const receipt = path.join(fixtureRoot, "smoke-home");
+          mkdirSync(path.dirname(entry), { recursive: true });
+          writeFileSync(
+            entry,
+            `
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+const home = process.env.OPENCLAW_HOME;
+const db = new DatabaseSync(path.join(home, "lease.sqlite"));
+process.once("exit", () => {
+  const present = fs.existsSync(home);
+  db.close();
+  fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ home, present, closed: !db.isOpen }));
+});
+${outcome === "SIGTERM" ? 'process.emit("SIGTERM");' : 'throw new Error("fixture import failed");'}
+`,
+          );
+          const result = await runNode(
+            [path.join(checkoutRoot, script)],
+            {
+              ...testRunnerFixtureEnv(),
+              TMPDIR: fixtureRoot,
+              TMP: fixtureRoot,
+              TEMP: fixtureRoot,
+            },
+            checkoutRoot,
+          );
+          expectExit(result, code);
+          if (outcome === "failure") {
+            expect(result.stderr).toContain("fixture import failed");
+          }
+          const closed = JSON.parse(readFileSync(receipt, "utf8")) as {
+            home: string;
+            present: boolean;
+            closed: boolean;
+          };
+          expect(closed).toMatchObject({ present: true, closed: true });
+          expect(existsSync(closed.home)).toBe(false);
+        },
+      );
+    },
+  );
+
   it
     .skipIf(process.platform === "win32")
     .for(["scripts/run-vitest.mjs", "scripts/check-changed.mjs"] as const)(
@@ -102,8 +164,6 @@ describe("script direct-run entrypoints", () => {
         const ownerPath = path.join(fixtureRoot, "owner.pid");
         const settledPath = path.join(fixtureRoot, "cleanup-settled");
         const clockPath = path.join(fixtureRoot, "supervisor-clock.mjs");
-        // Scale both owners equally: a competing 5s or 10s cutoff must still fail.
-        // Readiness and the test harness retain real time.
         writeFileSync(
           clockPath,
           `const realSetTimeout = globalThis.setTimeout;
@@ -114,7 +174,7 @@ globalThis.setTimeout = (callback, delay, ...args) =>
         writeFileSync(
           implementationPath,
           `import fs from "node:fs";
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 const keepAlive = setInterval(() => {}, 1000);
 process.once("SIGTERM", () => {
   setTimeout(() => {
@@ -366,7 +426,6 @@ process.exitCode = child.status ?? 1;
       mkdirSync(binDir);
       mkdirSync(home);
       mkdirSync(state);
-      // A failed version probe must fail before managed installation can download anything.
       writeFileSync(path.join(state, "tools"), "managed installation disabled for this fixture\n");
       const responses = {
         "--version": `crabbox ${fixtureVersion}`,
@@ -409,7 +468,6 @@ process.stdout.write(response + "\n");
         CRABBOX_PROVIDER: "ssh",
         OPENCLAW_CRABBOX_WRAPPER_IGNORE_REPO_BINARY: "1",
       };
-      // Preserve the real wrapper and Job lifecycle; compile its graph before the deadline.
       const result = await runNode(
         [path.resolve("scripts/crabbox-wrapper.mjs"), "--version"],
         preparedScriptWrapperEnv(
@@ -468,6 +526,26 @@ process.stdout.write(response + "\n");
     ).toBe(true);
   });
 
+  it.each([
+    [
+      "drive",
+      "C:\\repo\\scripts\\android-app-i18n.ts",
+      "file:///C:/repo/scripts/android-app-i18n.ts",
+    ],
+    [
+      "UNC",
+      "\\\\server\\share\\scripts\\android-app-i18n.ts",
+      "file://server/share/scripts/android-app-i18n.ts",
+    ],
+  ])("matches Windows %s module URLs", (_kind, directPath, moduleUrl) => {
+    expect(isDirectRunUrl(directPath, moduleUrl, "win32")).toBe(true);
+  });
+
+  it("compares POSIX file URLs case-sensitively on every host", () => {
+    expect(isDirectRunUrl("/repo/Tool.mjs", "file:///repo/Tool.mjs", "linux")).toBe(true);
+    expect(isDirectRunUrl("/repo/tool.mjs", "file:///repo/Tool.mjs", "linux")).toBe(false);
+  });
+
   it.each(["scripts/verify-docker-attestations.mjs"])(
     "routes %s through Windows CI",
     (changedPath) => {
@@ -477,7 +555,6 @@ process.stdout.write(response + "\n");
 });
 
 it("retains fixture evidence when command cleanup is unconfirmed", async () => {
-  // Fault injection is limited to the receipt: real OS cleanup failure is unsafe to force.
   const failure = Object.assign(new Error("child cleanup unverified"), {
     code: "EPROCESSGROUP_CLEANUP_FAILED",
     processTreeState: "indeterminate",
@@ -509,7 +586,6 @@ it("retains fixture evidence when command cleanup is unconfirmed", async () => {
     expect(output).toContain("EPROCESSGROUP_CLEANUP_FAILED");
   } finally {
     spy.mockRestore();
-    // The real command has joined; only the injected receipt prevents removal.
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -538,3 +614,46 @@ it("joins commands before deleting a rejected fixture", async () => {
   expect(result.stdout).toBe("completed");
   expect(existsSync(root)).toBe(false);
 });
+
+it.each(["aggregate", "cause"] as const)(
+  "retains fixture evidence for nested %s cleanup failures",
+  async (kind) => {
+    const failure = Object.assign(new Error("child cleanup unverified"), {
+      processTreeState: "indeterminate",
+    });
+    const bodyFailure = new Error("fixture assertion failed");
+    const nested =
+      kind === "aggregate"
+        ? new AggregateError([bodyFailure, failure], "body and cleanup failed")
+        : new Error("cleanup wrapper", { cause: failure });
+    let root = "";
+    try {
+      const error = await withShimFixture(
+        TSX_SHIM_WRAPPERS[0],
+        async ({ fixtureRoot, runNode }) => {
+          root = fixtureRoot;
+          writeFileSync(path.join(root, "evidence"), "keep");
+          const result = await runNode(
+            ["-e", 'process.stdout.write("joined stdout"); process.stderr.write("joined stderr");'],
+            testRunnerFixtureEnv(),
+            root,
+          );
+          expectExit(result, 0);
+          throw nested;
+        },
+      ).catch((cause: unknown) => cause);
+      expect(existsSync(root), "nested unverified custody retains the fixture").toBe(true);
+      expect(readFileSync(path.join(root, "evidence"), "utf8")).toBe("keep");
+      expect(error).toMatchObject({ message: expect.stringContaining(root), cause: nested });
+      expect((error as Error & { cause?: unknown }).cause).toBe(nested);
+      expect(managedChild.hasUnjoinedWork(error)).toBe(true);
+      const output = readFileSync(path.join(root, "command-output.log"), "utf8");
+      expect(output).toContain("joined stdout");
+      expect(output).toContain("joined stderr");
+    } finally {
+      if (root) {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  },
+);

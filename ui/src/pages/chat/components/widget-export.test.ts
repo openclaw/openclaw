@@ -127,6 +127,31 @@ it("starts clipboard writing before the snapshot resolves", async () => {
   await expect(result).resolves.toBe("png");
 });
 
+it.each(["snapshot", "clipboard"] as const)(
+  "preserves the %s error after immediate clipboard failure",
+  async (failure) => {
+    const clipboardError = new Error("clipboard denied");
+    const png = Promise.withResolvers<Blob>();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ blob: () => png.promise }));
+    vi.stubGlobal("ClipboardItem", vi.fn());
+    const write = vi.fn(() => {
+      throw clipboardError;
+    });
+    vi.stubGlobal("navigator", { clipboard: { write } });
+
+    const { reply, result } = snapshot("Current widget", "copy");
+    const rejection = expect(result).rejects.toThrow(
+      failure === "snapshot" ? "snapshot failed" : clipboardError,
+    );
+    expect(write).toHaveBeenCalledOnce();
+    reply(failure === "snapshot" ? { error: "snapshot failed" } : undefined);
+    await rejection;
+    if (failure === "clipboard") {
+      png.reject(new Error("PNG read failed"));
+    }
+  },
+);
+
 it.each([
   ["bridge error", { error: "canvas is not exportable" }],
   ["JPEG", { dataUrl: "data:image/jpeg;base64,aW1hZ2U=" }],
@@ -141,4 +166,21 @@ it.each([
   reply(payload);
   await expect(result).rejects.toThrow(error ?? "widget returned an invalid snapshot");
   expect(fetchDocument).not.toHaveBeenCalled();
+});
+
+it("exports a frameless document as HTML and asks to render it again for an image", async () => {
+  const downloads = watchDownloads();
+  const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:loader");
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const documentHtml = "<p>Inlined canvas</p>";
+
+  await expect(exportWidget("copy", undefined, "Loader canvas", { documentHtml })).resolves.toBe(
+    "rerender-required",
+  );
+  await expect(
+    exportWidget("download", undefined, "Loader canvas", { documentHtml }),
+  ).resolves.toBe("html");
+
+  expect(createUrl.mock.calls[0]?.[0]).toMatchObject({ size: 21, type: "text/html" });
+  expect(downloads()).toEqual([["blob:loader", "Loader-canvas.html"]]);
 });

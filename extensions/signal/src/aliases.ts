@@ -125,8 +125,6 @@ export function resolveSignalDeliveredConversationKey(params: {
   accountId?: string | null;
   to: string;
 }): string | null {
-  // Delivery already succeeded, so conversation-key recovery is fail-soft.
-  // Approval route revalidation stays fail-closed in approval-reactions.ts.
   try {
     return (
       resolveSignalTarget({

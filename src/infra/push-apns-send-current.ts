@@ -8,7 +8,6 @@ function throwIfApnsSendAborted(signal: AbortSignal | undefined): void {
   }
 }
 
-/** Recheck cancellation after the asynchronous registration-ownership check. */
 export async function requireCurrentApnsSend(params: {
   signal?: AbortSignal;
   isCurrent?: () => Promise<boolean>;

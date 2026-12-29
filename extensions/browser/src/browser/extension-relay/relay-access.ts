@@ -5,14 +5,12 @@ export type BorrowedRelayAccess = {
   ownership: "borrowed";
   port: number;
   token: string;
-  /** The requesting profile's policy; the listener's policy is never changed. */
   allowLegacyAuth: boolean;
   client: RelayOwnerClient;
   close: () => Promise<void>;
 };
 export type ExtensionRelayResource = ExtensionRelayHandle | BorrowedRelayAccess;
 
-// Prepared by the profile lifecycle only. This registry never discovers keys or listeners.
 const borrowedCdpAccess = new Map<string, BorrowedRelayAccess>();
 
 export function registerBorrowedRelayCdpAccess(

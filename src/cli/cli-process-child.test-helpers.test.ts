@@ -345,7 +345,6 @@ it.for(["launcher-alive", "launcher-exited", "finite", "identity-unavailable"])(
       identityProbe?.mockRestore();
       await fixture.verifyCleanup(async () => {
         try {
-          // The private control path can stop this fixture even if PID identity discovery failed.
           fs.writeFileSync(`${receipt}.stop`, "stop");
           await Promise.allSettled([identityReady]);
           if (descendantPid === undefined) {
@@ -388,6 +387,7 @@ it("reports missing markers and captured stderr when the child exits", async () 
 it("matches split markers, removes its listeners, and retains trailing stderr", async () => {
   const result = await runScript({
     script: [
+      "if (process.execArgv.includes('--js-base-64')) throw new Error('CLI fixtures must retain production byte API defaults');",
       "process.stderr.write('phase ');",
       "process.stdin.once('data', () => {",
       "  process.stderr.write('entered');",

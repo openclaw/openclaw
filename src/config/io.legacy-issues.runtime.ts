@@ -16,7 +16,6 @@ export async function collectInvalidConfigLegacyIssues(
   if (!raw || typeof raw !== "object") {
     return [];
   }
-  // Known core repairs must not wait for executable plugin diagnostics or their state reads.
   const coreIssues = findLegacyConfigIssues(raw, sourceRaw);
   if (options.coreOnly || coreIssues.length > 0) {
     return coreIssues;

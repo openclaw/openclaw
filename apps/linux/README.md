@@ -3,8 +3,8 @@
 The desktop app is a Tauri v2 shell for Linux and Windows, supporting local and remote OpenClaw Gateways. It discovers nearby Gateways over Bonjour, installs the CLI when local setup needs it, delegates local Gateway service management to `openclaw gateway`, opens the selected Gateway's Control UI, and stays available in the system tray.
 
 On Windows, the native [Windows Hub](https://docs.openclaw.ai/platforms/windows#recommended-windows-hub)
-is the recommended desktop app. This cross-platform Tauri app is the backup,
-with a local Windows Gateway through bundled Bun or a remote Gateway connection.
+is the recommended desktop app. Stable Windows downloads for this cross-platform
+Tauri app are paused; see [Windows](#windows) for source-build requirements.
 
 On macOS, the Tauri build is named **OpenClaw-Tauri** so it can be installed alongside the native **OpenClaw** app. It retains its separate bundle identity when updated and requires macOS 26.2 or later.
 
@@ -21,13 +21,19 @@ Quick Chat places the latest reply above a single bottom composer. Its disclosur
 button collapses the reply while retaining streamed text, widget contents, and
 the next draft. Return sends; Shift-Return adds a newline. The next draft remains
 editable while a reply streams, and sending becomes available when that turn
-finishes. **Open dashboard** opens the Primary Gateway's full interface.
+finishes. `/btw` and `/side` answers appear in this same temporary reply area without
+entering conversation history. **Open dashboard** opens the Primary Gateway's full interface.
 
 During remote setup or in Connection Settings, choose token or password under
 **Authentication**. **Show credential** reveals only what you entered; changing
 authentication types clears that draft and masks the new field. Press Enter or
 **Connect to Gateway** to connect. Leave credentials blank in Connection Settings
 to reuse saved credentials for the same endpoint.
+
+SSH targets accept a hostname or IPv4 address with an optional port, such as
+`operator@host:2222`. For IPv6, use `operator@2001:db8::beef` without a port,
+or brackets when including one: `operator@[2001:db8::beef]:2222`. Bracketed
+IPv6 without a port uses the SSH configuration's default, just like a hostname.
 
 The tray's **Stop Gateway** and **Restart Gateway** actions request graceful shutdown. Running work can delay completion; **Start Gateway** brings a stopped local Gateway back online.
 
@@ -106,6 +112,39 @@ The capability uses the existing native device-settings transport and its
 document token, origin/path, and generation checks. Reading tabs receive no
 access. Failed actions show the dashboard's native notice.
 
+## ClawHub review links
+
+The Tauri companion accepts these identity-only links:
+
+- `openclaw://plugins/install?name=<package>`
+- `openclaw://skills/install?name=<skill>`
+- `openclaw://templates/install?name=<package>`
+
+Names are lowercase package identities (optionally `@owner/name`), at most 214
+UTF-8 bytes. Skills preserve the canonical `@owner/slug` identity; supported
+unscoped skill names also remain unscoped. Encode the name as one query value.
+The links reject credentials, ports, fragments, extra query parameters, traversal
+in names, and other actions. Invalid or unrelated links only focus the app;
+`openclaw://dashboard` retains its existing dashboard behavior.
+The existing Tauri plugin supplies parsed URLs, so these checks apply after URL
+normalization; original path dot segments and empty userinfo are not available
+to the handler. Package-name traversal is rejected after query decoding.
+
+Review opens in the **main window's currently selected, ready Gateway**, retaining
+its base path, trusted authentication fragment, and existing authentication
+session. External-link fragments remain rejected. It reuses the Gateway window
+navigation owner: plugins open `/plugins/ch_<base64url-name>`, skills open
+`/skills?clawhub=<encoded-name>`, and Templates open
+`/templates/packages/<encoded-name>`. Links cannot select a Gateway, supply
+authentication, install a package, or enable anything. If the main dashboard is
+not ready (including cold startup), connect first and open the link again; the
+link itself does not start connection or setup work. Installation and consent
+remain in the Gateway's review UI.
+
+This is shared Tauri source support for Linux and the Windows backup app, not
+verification of OS URL dispatch or a live Linux/Windows install flow. It does not
+describe or verify the separate native Windows Hub.
+
 ## Omarchy
 
 The optional Omarchy 4 bar plugin provides agents, sessions, and quick prompts.
@@ -116,9 +155,11 @@ for installation, app handoff, shortcuts, and troubleshooting.
 ## Windows
 
 For the recommended native app, use [Windows Hub](https://docs.openclaw.ai/platforms/windows#recommended-windows-hub).
-The Tauri backup's Windows x64 NSIS installers ship beside Linux bundles in regular OpenClaw
-releases. The Windows updater uses the `windows-stable` channel and verifies
-Tauri updater signatures. Installer Authenticode signing is opt-in through the
+Windows Tauri publication is paused in `.github/workflows/linux-app-release.yml`: regular
+releases do not currently ship the Windows x64 NSIS installer or publish the
+`windows-stable` channel. Opt-in desktop-test bundles can still include a Windows
+test installer. The setup notes below describe Windows builds, not an available
+stable download. Installer Authenticode signing is opt-in through the
 release workflow's Foundation Azure signing job; no credentials are needed for
 non-publishing builds.
 
@@ -190,6 +231,22 @@ and rebuilds the artifact. WebKitGTK and Mesa then use one compatible host
 stack.
 
 ## Develop and build
+
+On Linux, microphone requests from the active Gateway dashboard open a native
+consent dialog. The default is **Deny**; **Allow** permits that audio request.
+Camera and display capture are not granted by this prompt. Navigation or closing
+the dashboard cancels a pending prompt. [Talk](https://docs.openclaw.ai/nodes/talk)
+over the WebRTC transport requires a WebRTC-capable browser runtime. Gateway
+relay and provider WebSocket use Web Audio for microphone input and require a
+compatible provider. The regression below verifies microphone consent.
+
+Run the native microphone regression with a display (synthetic capture devices
+only; no real microphone is recorded):
+
+```bash
+cd apps/linux/src-tauri
+cargo test --locked --bin openclaw-desktop microphone_linux::tests::webkit_microphone_consent -- --ignored --test-threads=1
+```
 
 The companion frontend is static HTML, CSS, and JavaScript. Install repository dependencies once
 before building:
@@ -506,7 +563,7 @@ CLI launchers without a managed marker for the rollback selection.
 
 ## Updates
 
-The companion checks the latest GitHub release shortly after launch and from **Check for Updates** in the tray menu. AppImage installs download and verify the signed update in place, then wait for **Restart to update**. Package-managed installs such as `.deb` stay owned by the system package manager and link to the release download page instead of replacing installed files. Windows uses the regular `windows-stable` channel, downloads the update first, and runs its installer only after **Restart to update**. The macOS test build uses the separate opt-in desktop-test channel and self-updates like the AppImage build.
+The companion checks the latest GitHub release shortly after launch and from **Check for Updates** in the tray menu. AppImage installs download and verify the signed update in place, then wait for **Restart to update**. Package-managed installs such as `.deb` stay owned by the system package manager and link to the release download page instead of replacing installed files. The Windows updater is configured for `windows-stable`, but publication to that channel is paused. When a Windows update is available, it verifies the Tauri signature, downloads the update first, and runs its installer only after **Restart to update**. The macOS test build uses the separate opt-in desktop-test channel and self-updates like the AppImage build.
 
 All desktop platforms offer numbered correction releases such as `2026.9.3-1`
 as updates to `2026.9.3`.
@@ -593,7 +650,7 @@ credential store and uncheck it again to save the off preference.
 
 Quick Chat advertises the Gateway `inline-widgets` capability and renders hosted `show_widget` results in isolated child WebViews. The parent Quick Chat WebView is the only one granted Tauri commands; widget WebViews match no capability and therefore have no IPC access. Quick Chat accepts only assistant-message widget previews under the capability-scoped `/__openclaw__/canvas/documents/` route, blocks navigation away from the original document, uses nonpersistent WebViews, and keeps stable widget instances while switching among multiple previews. Connections that require a custom Gateway TLS leaf pin remain text-only because the platform WebView cannot bind that pin. Like the other native clients, Quick Chat does not expose the Control UI `sendPrompt` bridge.
 
-Retrying an unchanged Quick Chat draft after a connection error reuses its original request key to prevent duplicate sends while the Gateway and agent remain unchanged. If the Gateway confirms the turn already completed, Quick Chat attempts to recover the matching reply from bounded session history instead of resending it. Unavailable or incomplete history produces an error; further retries of that unchanged draft on the same configured Gateway only retry recovery. Widget previews can refresh access after reconnecting to the same configured Gateway, but switching Gateways prevents old previews from using the new connection's access, even after switching back to the original URL.
+Retrying an unchanged Quick Chat draft after a connection error reuses its original request key to prevent duplicate sends while the Gateway and agent remain unchanged. If the Gateway confirms the turn already completed, Quick Chat attempts to recover the matching reply from bounded session history instead of resending it. A display-clipped prompt does not block recovery when its turn identity remains intact. Quick Chat asks the Gateway whether the original run finished silently when history has neither a complete reply nor displayable output for that run. Intact tool activity and separately identified posts in the same session still allow this check, including posts with clipped display text. A complete, intact final for the original run recovers the turn even when its text is empty. If there is no such final, an unidentified assistant record can hide the missing reply and blocks the silent receipt check. Truncated records identified as part of the original reply keep the draft available. Confirmed silence clears the draft. If recovery fails, the draft stays available and retrying it on the same Gateway only retries recovery. Widget previews can refresh access after reconnecting to the same configured Gateway, but switching Gateways prevents old previews from using the new connection's access, even after switching back to the original URL.
 
 Quick Chat pins its native request identity before sending, so activity from other runs cannot evict its buffered reply while the acknowledgment is pending. If an earlier retry prefix was already lost, a complete snapshot or recovered history can restore it; otherwise Quick Chat reports incomplete text instead of silently completing an empty reply.
 
@@ -623,7 +680,7 @@ AppImage's existing compatibility floor.
 macOS Tauri stages its own runtime, separately from the native macOS app.
 Windows stages its signed fork payload from the same
 pin; release builds install the CLI through Bun. Unsigned dry-run builds are not
-eligible. See [Bun compatibility](https://docs.openclaw.ai/install/bun-compatibility) for runtime
+eligible. See [Bun](https://docs.openclaw.ai/install/bun) for runtime
 admission and the shared pin's repin gates.
 
 JIT builds on Linux, Windows, and macOS stage the same source commit's core

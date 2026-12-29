@@ -7,6 +7,7 @@ import {
   parseCrabboxCleanupProfile,
   resolveCrabboxWarmImageProfile,
 } from "./crabbox-worker-profile.js";
+import { inspectWithContext } from "./crabbox-worker-provision-commands.js";
 import type { createCrabboxWarmImageManager } from "./crabbox-worker-warm-image.js";
 
 export function createCrabboxWorkerTeardown(dependencies: {
@@ -27,7 +28,6 @@ export function createCrabboxWorkerTeardown(dependencies: {
   ): Promise<void> => {
     await heartbeats.stop(context.id);
     context.assertCurrent?.();
-    // Cleanup has its own deadline. Confirmed stop or absence releases allocation/image ownership.
     await stopCrabboxLease({
       ...context,
       warn,
@@ -42,8 +42,6 @@ export function createCrabboxWorkerTeardown(dependencies: {
     async destroy(this: void, lease: Parameters<WorkerProvider["destroy"]>[0]): Promise<void> {
       lease.signal?.throwIfAborted();
       assertCrabboxLeaseId(lease.leaseId);
-      // An admitted image capture still owns the source. Plain teardown fences
-      // renewal immediately; capture transfers it until the waiting stop below.
       if (parseCrabboxCleanupProfile(lease.profile).warmImage === false) {
         await heartbeats.stop(lease.leaseId);
       }
@@ -62,8 +60,10 @@ export function createCrabboxWorkerTeardown(dependencies: {
           throw new Error("Crabbox exact resource teardown authority is unavailable");
         }
         lease.assertCurrent();
-        // Receipt-bound Sandbox disks never enter reusable-image capture. The CLI checks
-        // its exact claim/resource binding and waits for confirmed deletion.
+        if (context.retention) {
+          await inspectWithContext({ ...context, signal: lease.signal, exactTeardown: true });
+          lease.assertCurrent();
+        }
         await stopLease(
           {
             ...context,
@@ -104,8 +104,6 @@ export function createCrabboxWorkerTeardown(dependencies: {
           `Crabbox warm image capture failed for lease ${context.id}: ${coerceErrorMessage(error)}; next step: crabbox stop --provider ${context.provider} ${context.id}`,
         );
       }
-      // A claimed capture releases the reclaim caller through the notification,
-      // while the lifecycle owner keeps this promise until stop is confirmed.
       await stopLease(context, onCleanupAccepted, lease.signal);
     },
   };

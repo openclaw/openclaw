@@ -2,10 +2,10 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { WorkerTaskPoolCore } from "@openclaw/worker-runtime";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import { loggingState } from "../../logging/state.js";
 import { resolveInstalledPluginIndexPolicyHash } from "../../plugins/installed-plugin-index-policy.js";
@@ -25,8 +25,8 @@ import {
   type SkillsHomeEnvSnapshot,
 } from "../test-support/home-env.test-support.js";
 import { writePluginWithSkill } from "../test-support/skill-plugin-fixtures.test-support.js";
+import { resolveWorkshopSkillsDir } from "../test-support/workshop-config.test-support.js";
 import type { OpenClawSkillMetadata, SkillEligibilityContext } from "../types.js";
-import { resolveWorkshopSkillsDir } from "../workshop/skills-root.js";
 import { captureWarningLogger } from "./loading.test-support.js";
 import {
   loadVisibleSkills,
@@ -59,14 +59,7 @@ describe("prompt asynchronous binary preparation", () => {
     setActiveDegradedSecretOwners([]);
   });
 
-  async function fixture(
-    skills: Array<{ name: string; metadata: OpenClawSkillMetadata }>,
-    selection: {
-      agentId?: string;
-      skillFilter?: string[];
-      skillOverrides?: Record<string, boolean>;
-    } = {},
-  ) {
+  async function fixture(skills: Array<{ name: string; metadata: OpenClawSkillMetadata }>) {
     const workspaceDir = await createTempWorkspaceDir();
     const binDir = path.join(workspaceDir, "bin");
     const bundledSkillsDir = path.join(workspaceDir, ".bundled");
@@ -85,10 +78,12 @@ describe("prompt asynchronous binary preparation", () => {
         metadata: JSON.stringify({ openclaw: skill.metadata }),
       });
     }
-    const config: OpenClawConfig = { plugins: { enabled: false }, browser: { enabled: false } };
+    const config: OpenClawConfig = {
+      plugins: { allow: ["skill-workshop"] },
+      browser: { enabled: false },
+    };
     const eligibility: SkillEligibilityContext = {};
     const options = {
-      ...selection,
       config,
       eligibility,
       bundledSkillsDir,
@@ -105,7 +100,7 @@ describe("prompt asynchronous binary preparation", () => {
       ).eligible;
       return entries.map((entry) => entry.skill.name);
     };
-    return { binDir, config, eligibility, resolve };
+    return { binDir, config, resolve };
   }
 
   function degrade(name: string) {
@@ -236,6 +231,23 @@ function createWorkspacePluginRegistry(workspaceDir: string): PluginManifestRegi
       configSchema: manifest.configSchema,
     });
   }
+  const workshopRoot = path.join(extensionsRoot, "skill-workshop");
+  plugins.push({
+    id: "skill-workshop",
+    origin: "bundled",
+    enabledByDefault: true,
+    agentSkillsDir: "workshop-skills",
+    channels: [],
+    providers: [],
+    cliBackends: [],
+    legacyPluginIds: [],
+    kind: [],
+    skills: [],
+    hooks: [],
+    rootDir: workshopRoot,
+    source: workshopRoot,
+    manifestPath: path.join(workshopRoot, "openclaw.plugin.json"),
+  });
   return { plugins, diagnostics: [] };
 }
 
@@ -401,18 +413,26 @@ describe("loadWorkspaceSkills", () => {
       ]);
     }
     const options = {
-      config: { plugins: { enabled: false } },
+      config: { plugins: { allow: ["skill-workshop"] } },
       managedSkillsDir: path.join(workspaceDir, ".managed"),
       bundledSkillsDir: "",
       pluginSkillsDir: path.join(workspaceDir, ".plugin-skills"),
     };
     const scoped = (executionWorkspaceDir: string) => ({ ...options, executionWorkspaceDir });
-    const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
+    const tasks = vi.spyOn(WorkerTaskPoolCore.prototype, "run");
+    const accesses = vi.spyOn(fs, "access");
     const completePassiveScan = async () => {
       tasks.mockClear();
+      accesses.mockClear();
       let settledTasks = 0;
+      let settledAccesses = 0;
       for (let elapsed = 0; elapsed < 30 * 60_000 + 50; elapsed += 60_000) {
         await vi.advanceTimersByTimeAsync(Math.min(60_000, 30 * 60_000 + 50 - elapsed));
+        while (settledAccesses < accesses.mock.results.length) {
+          const pending = accesses.mock.results.slice(settledAccesses);
+          settledAccesses += pending.length;
+          await withinTest(Promise.allSettled(pending.map((result) => result.value)), signal);
+        }
         while (settledTasks < tasks.mock.results.length) {
           const pending = tasks.mock.results.slice(settledTasks);
           settledTasks += pending.length;
@@ -462,6 +482,7 @@ describe("loadWorkspaceSkills", () => {
       }
       expect(getSkillsSnapshotVersion(workspaceDir)).toBeGreaterThan(version);
     } finally {
+      accesses.mockRestore();
       tasks.mockRestore();
     }
   });

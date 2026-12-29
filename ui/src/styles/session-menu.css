@@ -4,6 +4,8 @@
 }
 
 .session-menu__panel {
+  --oc-overlay-enter-scale: 1;
+
   min-width: 220px;
   max-width: min(264px, calc(100dvw - 16px));
 }
@@ -14,7 +16,6 @@
   gap: 6px;
 }
 
-/* Contributed dropdown rows share the menu typography without renderer-specific classes. */
 :is(.session-menu .oc-menu-item, .session-menu__item, .sidebar-session-sort-menu__item) {
   font: inherit;
   font-size: calc(13px * var(--control-ui-text-scale));
@@ -37,6 +38,10 @@
   text-align: left;
 }
 
+:where(.session-menu__item) + :where(.session-menu__item) {
+  margin-block-start: var(--menu-item-gap);
+}
+
 .row.session-menu__label {
   gap: 6px;
 }
@@ -55,14 +60,28 @@
   white-space: normal;
 }
 
-/* Canonical Menu rows own their states; keep these rules for plain session rows
-   without changing their specificity or depending on stylesheet load order. */
 .session-menu__item:where(:not(.oc-menu-item)):hover:not(:disabled):not([aria-disabled="true"]),
 .session-menu__item:where(:not(.oc-menu-item))[aria-expanded="true"],
 .session-menu__item:where(:not(.oc-menu-item)):focus-visible,
 .sidebar-session-sort-menu__item:where(:not(.oc-menu-item)):hover,
 .sidebar-session-sort-menu__item:where(:not(.oc-menu-item)):focus-visible {
   background: var(--bg-hover);
+}
+
+.session-menu__item:where(:not(.oc-menu-item))[aria-pressed]:is(:hover, :focus-visible):not(
+    :disabled
+  ):not([aria-disabled="true"]) {
+  background: var(--menu-hover);
+}
+
+.session-menu__item:where(:not(.oc-menu-item))[aria-pressed="true"] {
+  background: var(--menu-selected);
+}
+
+.session-menu__item:where(:not(.oc-menu-item))[aria-pressed="true"]:is(:hover, :focus-visible):not(
+    :disabled
+  ):not([aria-disabled="true"]) {
+  background: var(--surface-selected-hover);
 }
 
 .session-menu__item:where(:not(.oc-menu-item)):disabled,
@@ -95,7 +114,6 @@
   color: var(--muted);
 }
 
-/* Identity choices need room for recognizable faces, not action-sized glyphs. */
 .session-menu__avatar,
 .session-menu__avatar .viewer-avatar {
   width: 24px;
@@ -103,17 +121,11 @@
   font-size: 10px;
 }
 
-/* Icon templates only carry paths; without an explicit stroke rule the SVGs
-   render as solid black fills (invisible-blob chips in dark mode). */
 .session-menu__icon svg,
 .session-menu__check svg {
   width: 15px;
   height: 15px;
-  stroke: currentColor;
-  fill: none;
   stroke-width: 1.75px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .new-session-page__trigger-chevron svg,
@@ -121,11 +133,24 @@
 .new-session-page__browser-nav svg {
   width: 14px;
   height: 14px;
-  stroke: currentColor;
-  fill: none;
   stroke-width: 1.7px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+}
+
+.project-picker-icon {
+  display: inline-flex;
+  width: 100%;
+  height: 100%;
+}
+
+.workspace-icon {
+  width: 100%;
+  height: 100%;
+  border-radius: 2px;
+  object-fit: contain;
+}
+
+.workspace-icon-fallback {
+  display: contents;
 }
 
 .session-menu__item[data-new-tab-action]:not(:disabled, [aria-disabled="true"]) {

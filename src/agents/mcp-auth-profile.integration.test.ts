@@ -24,7 +24,6 @@ function createChildEnv(root: string): NodeJS.ProcessEnv {
   }
   const configPath = path.join(state, "openclaw.json");
   fs.writeFileSync(configPath, "{}\n");
-  // A fresh process must not inherit operator credentials, test mocks, or Node preloads.
   return {
     PATH: process.env.PATH,
     SystemRoot: process.env.SystemRoot,
@@ -49,7 +48,6 @@ describe("MCP profile auth through real credential owners", () => {
     "%s: %s",
     async (scenario) => {
       const root = tempDirs.make("openclaw-mcp-auth-demand-");
-      // Child isolation also keeps neighboring suites' store/provider mocks out of this proof.
       const { stdout } = await execFileAsync(
         nodeExecutable,
         [...resolveRuntimeWorkerArgv(fixtureUrl, nodeExecutable), scenario, root],

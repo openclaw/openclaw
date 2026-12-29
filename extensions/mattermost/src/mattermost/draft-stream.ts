@@ -31,7 +31,6 @@ export function createMattermostDraftStream(params: {
   let terminalAcceptedDeliveryError: Error | undefined;
   const retainAcceptedDeliveryFailure = (err: unknown) => {
     if (isChannelPartialDeliveryError(err)) {
-      // Publish terminal state before warning hooks can re-enter delivery.
       const acceptedDeliveryError = toErrorObject(err, "Mattermost accepted delivery failed");
       streamState.stopped = true;
       terminalAcceptedDeliveryError = acceptedDeliveryError;
@@ -48,10 +47,10 @@ export function createMattermostDraftStream(params: {
     postId?: string;
     lastSentText: string;
     lastProviderText?: string;
-    // A boundary can arrive after pending text flushed. Keep the full source so sealing can
-    // replace the ellipsized preview with lossless chunks instead of retaining truncation.
     latestSourceText: string;
     latestAssistantText?: string;
+    lastSentAssistantSource?: string;
+    newerPostId?: string;
     ready: Promise<void>;
   };
   let currentGeneration: DraftGeneration = {
@@ -64,6 +63,7 @@ export function createMattermostDraftStream(params: {
 
   const sendOrEditStreamMessage = async (text: string): Promise<boolean> => {
     const target = currentGeneration;
+    const isAssistantText = text === target.latestAssistantText;
     const trimmed = text.trim();
     const normalized = trimmed
       ? truncateWithMarker(trimmed, MATTERMOST_STREAM_MAX_CHARS, {
@@ -82,6 +82,15 @@ export function createMattermostDraftStream(params: {
     if (normalized === target.lastSentText) {
       return true;
     }
+    const extendsSentAnswer =
+      target.lastSentAssistantSource !== undefined &&
+      text.startsWith(target.lastSentAssistantSource);
+    if (target.postId && isAssistantText && !extendsSentAnswer) {
+      target.newerPostId ??= await findPostAfter(target.postId).catch(() => undefined);
+      if (target.newerPostId) {
+        return true;
+      }
+    }
     try {
       if (target.postId) {
         const updated = await updateMattermostPost(params.client, target.postId, {
@@ -98,9 +107,9 @@ export function createMattermostDraftStream(params: {
         target.lastProviderText = sent.message ?? normalized;
       }
       target.lastSentText = normalized;
+      target.lastSentAssistantSource = isAssistantText ? text : undefined;
       return true;
     } catch (err) {
-      // Stop immediately so a discarded background failure cannot queue a second visible post.
       streamState.stopped = true;
       const acceptedDeliveryError = retainAcceptedDeliveryFailure(err);
       params.warn?.(
@@ -143,8 +152,6 @@ export function createMattermostDraftStream(params: {
     if (streamState.stopped || streamState.final) {
       return Promise.resolve();
     }
-    // Agent boundary callbacks are fire-and-forget. Swap generations synchronously; the new
-    // generation waits for the old send and seal so posts stay in publication order.
     const pendingText = loop.takePending();
     const inFlightAtBoundary = loop.waitForInFlight();
     const sealed = currentGeneration;
@@ -186,7 +193,6 @@ export function createMattermostDraftStream(params: {
         if (sealed.postId) {
           if (assistantText && (sealed.lastProviderText || sealed.lastSentText)) {
             const publishedContent = sealed.lastProviderText ?? sealed.lastSentText;
-            // The existing preview remains visible if its lossless boundary edit fails.
             recordPublishedAssistantPart(sealed.postId, publishedContent, 0);
           }
           let providerFirstChunk = sealed.lastProviderText ?? firstChunk;
@@ -220,8 +226,6 @@ export function createMattermostDraftStream(params: {
         const acceptedDeliveryError = retainAcceptedDeliveryFailure(err);
         const publishedAssistantPrefix = assistantText?.slice(0, publishedAssistantOffset).trim();
         if (publishedAssistantPrefix) {
-          // A later physical chunk failed after this exact source prefix became durable.
-          // Strip only that proven prefix; unlike a completed block, its suffix is inline.
           sealedAssistantTexts.push({
             text: publishedAssistantPrefix,
             requiresBlockBoundary: false,
@@ -274,7 +278,6 @@ export function createMattermostDraftStream(params: {
         },
       },
     );
-    // Claim retirement before yielding; replacement sends wait without reusing the deleted post.
     currentGeneration = { lastSentText: "", latestSourceText: "", ready: retirement };
     loop.resetThrottleWindow();
     await retirement;
@@ -310,8 +313,6 @@ export function createMattermostDraftStream(params: {
         return { kind: "full" as const, text, publishedParts };
       }
       const suffix = remainingText.slice(completed.length);
-      // Canonical assistant block aggregation uses newline separators. A plain-space
-      // suffix can be a block-local final that merely shares the prior block's prefix.
       if (sealedText.requiresBlockBoundary && suffix && !/^\r?\n/.test(suffix)) {
         return { kind: "full" as const, text, publishedParts };
       }
@@ -327,10 +328,6 @@ export function createMattermostDraftStream(params: {
       : { kind: "already-delivered" as const, publishedParts };
   };
 
-  // Generations publish in order, so the current preview is this draft's newest post: anything
-  // after it came from someone else (message tool, a person, another bot). Without collapsed
-  // threads every reply renders in the channel stream, so root-level previews check the whole
-  // channel. Accepted gap: 200+ newer channel posts outside a threaded preview's thread.
   const findPostAfter = async (postId: string): Promise<string | undefined> => {
     const { messages } = await fetchMattermostChannelPosts(params.client, params.channelId, {
       after: postId,

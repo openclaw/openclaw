@@ -1,4 +1,3 @@
-// Real-reader setup reruns retain the selected fleet owner across mutation and reopen.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
@@ -72,7 +71,6 @@ describe("local setup fleet owner persistence", () => {
           alpha: { model: "fixture/alpha", workspace: path.join(home, "alpha-workspace") },
           beta: { model: "fixture/beta", agentDir },
         };
-        // The legacy default is deliberately neither the first nor lexical agent.
         const list = [
           { id: "alpha", ...entries.alpha },
           { id: "beta", default: true, ...entries.beta },
@@ -99,7 +97,6 @@ describe("local setup fleet owner persistence", () => {
         const canonicalEntries = { ...entries, beta: { ...entries.beta, workspace } };
         let setupIncludeRaw = includeRaw;
         if (include) {
-          // Repair the root-owned roles before re-splitting the included roster.
           await write(before.sourceConfig);
           resetConfigRuntimeState();
         }
@@ -136,7 +133,6 @@ describe("local setup fleet owner persistence", () => {
               profileId,
               credential: { type: "api_key", provider: "fixture", key: "synthetic-setup-key" },
             });
-            // Keep included entries file-owned; edit root-owned models.
             return include
               ? { ...nextConfig }
               : applyOnboardingPrimaryModel(nextConfig, target, selected);

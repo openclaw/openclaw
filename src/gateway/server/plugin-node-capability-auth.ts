@@ -1,4 +1,3 @@
-// Plugin node capability auth lets node-issued route capabilities supplement normal bearer gateway auth.
 import type { IncomingMessage } from "node:http";
 import { AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET, type AuthRateLimiter } from "../auth-rate-limit.js";
 import {
@@ -6,7 +5,8 @@ import {
   type GatewayAuthResult,
   type ResolvedGatewayAuth,
 } from "../auth.js";
-import { getBearerToken, resolveHttpBrowserOriginPolicy } from "../http-auth-utils.js";
+import { resolveHttpBrowserOriginPolicy } from "../http-auth-utils.js";
+import { selectGatewayHttpAuthorization } from "../http-header-value.js";
 import {
   prepareGatewayIngressAttribution,
   PROXY_ATTRIBUTION_REQUIRED_REASON,
@@ -18,9 +18,6 @@ import {
 import { withSerializedCredentialFallbackAttempt } from "../rate-limit-attempt-serialization.js";
 import type { GatewayWsClient } from "./ws-types.js";
 
-/**
- * Authorizes plugin HTTP routes that can be reached by node-issued capabilities.
- */
 export async function authorizePluginNodeCapabilityRequest(params: {
   req: IncomingMessage;
   auth: ResolvedGatewayAuth;
@@ -50,17 +47,20 @@ export async function authorizePluginNodeCapabilityRequest(params: {
   const attribution = prepareGatewayIngressAttribution({
     req,
     trustedProxies,
+    trustedProxy: auth.trustedProxy,
     allowRealIpFallback,
   });
   if (attribution.kind === "unattributable-proxy") {
     return { ok: false, reason: PROXY_ATTRIBUTION_REQUIRED_REASON };
   }
-  const token = getBearerToken(req);
+  const selected = selectGatewayHttpAuthorization(req);
+  if (!selected.ok) {
+    return selected;
+  }
+  const token = selected.token;
   const run = async (): Promise<GatewayAuthResult> => {
     let lastAuthFailure: GatewayAuthResult | null = null;
     if (token) {
-      // Bearer gateway auth wins when present; capability auth is only a fallback
-      // for nodes that still own the route surface after bearer auth completes.
       const authResult = await authorizeHttpGatewayConnect({
         auth: { ...auth, allowTailscale: false },
         connectAuth: { token, password: token },
@@ -68,8 +68,6 @@ export async function authorizePluginNodeCapabilityRequest(params: {
         trustedProxies,
         allowRealIpFallback,
         rateLimiter,
-        // The capability is part of this request's terminal credential set. A
-        // stale bearer must not poison the shared bucket when the fallback wins.
         deferRateLimitFailure: Boolean(capability),
         browserOriginPolicy: resolveHttpBrowserOriginPolicy(req),
       });

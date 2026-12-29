@@ -3,6 +3,7 @@ import path from "node:path";
 import { MessagePort, type Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
+import { withWorkerPreload } from "../../test/helpers/runtime-preload.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { createSessionWorkerExecutionSource } from "../config/sessions/session-worker-execution-source.js";
@@ -52,19 +53,13 @@ vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
       filename: string | URL,
       options: ConstructorParameters<typeof Worker>[1],
     ) {
-      const worker = actual.createCpuTrackedWorker(filename, {
-        ...options,
-        execArgv: [
-          ...(options?.execArgv ?? []),
-          "--import",
-          `data:text/javascript,${encodeURIComponent(preload)}`,
-        ],
-        workerData: {
-          ...options?.workerData,
+      const worker = actual.createCpuTrackedWorker(
+        filename,
+        withWorkerPreload(options, preload, {
           registrationReceiptAgent: lostReceipt.agentId,
           registrationReceiptControl: lostReceipt.control,
-        },
-      });
+        }),
+      );
       worker.once("exit", (code) => {
         if (code === 37) {
           lostReceipt.events.push("native-exit");
@@ -148,7 +143,6 @@ describe("agent registration native settlement", () => {
         expect(Atomics.load(control, 1)).toBe(1);
         expect(lostReceipt.events).toEqual(["native-exit", "read-rejected"]);
         expect(registrations()).toEqual([expect.objectContaining({ agentId, path: storePath })]);
-        // Unknown registration settlement revokes this lease; a fresh read discovers the store.
         expect(() => prepared.readCurrent(cfg)).toThrow(SessionMutationFactsUnavailableError);
         expect(observed.facts).toEqual([true]);
         const current = await prepareSessionMutationFacts({ cfg, agentId, sessionKey });
@@ -200,7 +194,6 @@ describe("agent registration native settlement", () => {
         const { errors: receiptErrors, spy: registration } = observeRegistrationErrors();
         let execution: ReturnType<typeof captureOpenClawAgentDatabaseExecution> | undefined;
         let opening: Promise<unknown> | undefined;
-        // Intercept the physical owner's receipt, independently of a caller's admission.
         // oxlint-disable-next-line typescript/unbound-method -- Forwarded below with the intercepted native MessagePort receiver.
         const on = MessagePort.prototype.on;
         const receive = vi.spyOn(MessagePort.prototype, "on").mockImplementation(function (
@@ -221,7 +214,6 @@ describe("agent registration native settlement", () => {
               isRecord(facts.registration) &&
               facts.registration.agentId === fixture.target.agentId
             ) {
-              // Pause before the normal receiver handles the real post-COMMIT receipt.
               deliverCommitted = () => listener(message);
               endScope.resolve();
             } else {

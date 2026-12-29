@@ -14,7 +14,6 @@ const fixture = fileURLToPath(new URL("../../test/fixtures/web-output-provider/"
 const expectedTextSha256 = "11676c445927c8cab4e9e4ef114c9839e36f150d00e2eaa827360ec9bd23d053";
 const providerId = "qa-web-output";
 
-// Node documents POSIX pipes as asynchronous; Windows pipe writes are synchronous.
 describe.skipIf(process.platform === "win32")("web CLI failure output completion", () => {
   it.each([
     ["infer", "fetch", "--url", "https://example.invalid/failure"],
@@ -56,8 +55,6 @@ describe.skipIf(process.platform === "win32")("web CLI failure output completion
         child.stdin.end();
         let onReadable: () => void = () => {};
         try {
-          // Deliberate backpressure starts at real output, not process startup.
-          // The helper separately observes EOF and the natural terminal status.
           await new Promise<void>((resolve) => {
             onReadable = () => {
               if (child.stdout.readableLength > 0) {

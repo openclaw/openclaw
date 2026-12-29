@@ -21,7 +21,6 @@ function registerGuidedTools(order: readonly string[]) {
       .registerTool(() => null, { name: `${id}_tool`, promptGuidance: `## ${id} guidance` });
   }
   setActivePluginRegistry(builder.registry);
-  return builder.registry;
 }
 
 afterEach(() => {
@@ -35,7 +34,6 @@ describe("tool-gated prompt guidance", () => {
       buildAgentSystemPrompt({ workspaceDir: "/isolated/workspace", ...params });
 
     expect(prompt({ toolNames: ["read", "alpha_tool"] })).toContain("## alpha guidance");
-    // Tool Search keeps a deferred tool callable without listing it.
     expect(prompt({ toolNames: ["read"], capabilityToolNames: ["alpha_tool"] })).toContain(
       "## alpha guidance",
     );
@@ -53,6 +51,32 @@ describe("tool-gated prompt guidance", () => {
     expect(ordered.indexOf("## alpha guidance")).toBeLessThan(ordered.indexOf("## beta guidance"));
   });
 
+  it("keeps prompt bytes stable when a factory declares its names in a different order", () => {
+    const render = (names: string[]) => {
+      const builder = createTestPluginRegistry();
+      const record = createPluginRecord({
+        id: "multi",
+        source: "/synthetic/multi.ts",
+        origin: "global",
+        enabled: true,
+        configSchema: false,
+        contracts: { tools: ["alpha", "middle", "zebra"] },
+      });
+      builder.registry.plugins.push(record);
+      const api = builder.createApi(record, { config: {} });
+      api.registerTool(() => null, { names, promptGuidance: "## grouped guidance" });
+      api.registerTool(() => null, { name: "middle", promptGuidance: "## middle guidance" });
+      setActivePluginRegistry(builder.registry);
+      const prompt = buildAgentSystemPrompt({ workspaceDir: "/w", toolNames: ["middle", "zebra"] });
+      expect(builder.registry.tools[0]?.names).toEqual(names);
+      return prompt;
+    };
+    const prompt = render(["alpha", "zebra"]);
+    expect(prompt).toContain("## grouped guidance");
+    expect(prompt).toContain("## middle guidance");
+    expect(render(["zebra", "alpha"])).toBe(prompt);
+  });
+
   it("keeps the tool but drops its guidance when prompt injection is disabled", () => {
     const builder = createTestPluginRegistry();
     const record = createPluginRecord({
@@ -65,7 +89,7 @@ describe("tool-gated prompt guidance", () => {
     });
     builder.registry.plugins.push(record);
     builder
-      .createApi(record, { config: {}, hookPolicy: { allowPromptInjection: false } })
+      .createApi(record, { config: {}, hookPolicy: { allowPromptModification: false } })
       .registerTool(() => null, { name: "quiet_tool", promptGuidance: "## quiet guidance" });
     setActivePluginRegistry(builder.registry);
 
@@ -74,7 +98,7 @@ describe("tool-gated prompt guidance", () => {
       "## quiet guidance",
     );
     expect(builder.registry.diagnostics).toMatchObject([
-      { level: "warn", message: expect.stringContaining("allowPromptInjection=false") },
+      { level: "warn", message: expect.stringContaining("allowPromptModification=false") },
     ]);
   });
 

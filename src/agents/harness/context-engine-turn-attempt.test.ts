@@ -55,7 +55,6 @@ async function seedTurnSession(
   target: Parameters<typeof patchSessionEntryCore>[0] & { sessionId: string },
 ) {
   const entry = { sessionId: target.sessionId, updatedAt: 1 };
-  // Queue assertions measure outbox settlement, independent of automatic session housekeeping.
   await patchSessionEntryCore(target, () => entry, {
     fallbackEntry: entry,
     skipMaintenance: true,
@@ -252,6 +251,15 @@ describe("accepted context-engine turn finalization", () => {
     database.db
       .prepare("DELETE FROM context_engine_turn_outbox WHERE advancement_key = ?")
       .run(facts.boundary.admission.logicalTurnId);
+    for (let index = 0; index < 16; index += 1) {
+      const sessionId = `orphaned-admission-${index}`;
+      enqueue({
+        ...facts.boundary.admission,
+        logicalTurnId: sessionId,
+        sessionId,
+        sessionKey: `agent:main:${sessionId}`,
+      });
+    }
     const retrySessionId = "retry-ready";
     enqueueContextEngineTurnCommit({
       database,
@@ -261,15 +269,6 @@ describe("accepted context-engine turn finalization", () => {
         messages: [],
       },
     });
-    for (let index = 0; index < 15; index += 1) {
-      const sessionId = `orphaned-admission-${index}`;
-      enqueue({
-        ...facts.boundary.admission,
-        logicalTurnId: sessionId,
-        sessionId,
-        sessionKey: `agent:main:${sessionId}`,
-      });
-    }
     enqueue();
 
     await finalize();
@@ -399,8 +398,6 @@ describe("accepted context-engine turn finalization", () => {
       .prepare("SELECT seq FROM transcript_event_identities WHERE session_id = ? AND event_id = ?")
       .get(target.sessionId, sibling.messageId) as { seq?: number } | undefined;
     assert(siblingIdentity?.seq !== undefined, "expected sibling transcript identity");
-    // Model a stale/concurrent projection that assigns a later active position
-    // to a sibling. Position order alone must not make it an accepted descendant.
     database.db
       .prepare(
         "INSERT INTO session_transcript_active_events (session_id, active_position, event_seq, message_position, context_eligible) VALUES (?, ?, ?, ?, 1)",
@@ -511,7 +508,6 @@ describe("accepted context-engine turn finalization", () => {
         await turn.finalize();
         expect(turn.readPayload()).toMatchObject({ state: "ready" });
       } else if (operation === "publication recovery") {
-        // Acceptance must survive a failed publication transaction for the next run to recover.
         const terminal = turn.database.db
           .prepare(
             "SELECT event.seq AS seq, event.event_json AS event_json FROM transcript_events AS event JOIN transcript_event_identities AS identity ON identity.session_id = event.session_id AND identity.seq = event.seq WHERE identity.session_id = ? AND identity.event_id = ?",
@@ -566,8 +562,6 @@ describe("accepted context-engine turn finalization", () => {
       const nextAdmission = { ...turn.admission, logicalTurnId: "logical-turn-after-pending" };
       const settling = recovery ? turn.drain(nextAdmission) : turn.finalize();
       try {
-        // Opening the worker facade can yield before submission; wait for the real
-        // write request, then prove it has not taken effect while the owner is held.
         await submitted.promise;
         expect(writeStarted).toBe(false);
         expect(turn.readPayload()).toMatchObject({
@@ -619,7 +613,6 @@ describe("accepted context-engine turn finalization", () => {
 
       const finalizing = finalize();
       await commitSettling.promise;
-      // Let the drain reach its settlement write without a timer.
       for (let hop = 0; hop < 20; hop += 1) {
         await Promise.resolve();
       }

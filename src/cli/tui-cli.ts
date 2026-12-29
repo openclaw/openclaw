@@ -1,4 +1,3 @@
-// Registers the terminal UI subcommand and normalizes its local-vs-gateway options.
 import type { Command } from "commander";
 import { CHAT_HISTORY_MAX_ENTRIES } from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -7,10 +6,13 @@ import type { TuiOptions } from "../tui/tui-types.js";
 import { formatDocsHelp } from "./help-format.js";
 import { parseOptionalPositiveInteger } from "./parse-positive-integer.js";
 import { parseTimeoutMs } from "./parse-timeout.js";
-import { resolveSessionTarget } from "./session-target.js";
+import { requireInteractiveTty, formatTuiRequiresTty } from "./run-main-policy.js";
 import { addTuiOptions } from "./tui-cli-options.js";
 
-type TuiCliOptions = Omit<TuiOptions, "timeoutMs" | "historyLimit" | "initialMessageTimeoutMs"> & {
+export type TuiCliOptions = Omit<
+  TuiOptions,
+  "timeoutMs" | "historyLimit" | "initialMessageTimeoutMs"
+> & {
   timeoutMs?: string;
   historyLimit?: string;
 };
@@ -20,6 +22,9 @@ export async function runTuiCliAction(
   opts: TuiCliOptions,
   invokedSubcommand = "tui",
 ): Promise<void> {
+  if (!requireInteractiveTty(formatTuiRequiresTty())) {
+    return;
+  }
   const invokedAsLocalAlias = invokedSubcommand === "terminal" || invokedSubcommand === "chat";
   const isLocal = Boolean(opts.local) || invokedAsLocalAlias;
   if (target && isLocal) {
@@ -52,7 +57,9 @@ export async function runTuiCliAction(
     tlsFingerprint: opts.tlsFingerprint,
   };
   const resolved = target
-    ? await resolveSessionTarget({
+    ? await (
+        await import("./session-target.js")
+      ).resolveSessionTarget({
         raw: target,
         requiredScope: "operator.admin",
         gateway,
@@ -66,6 +73,7 @@ export async function runTuiCliAction(
     session: resolved?.sessionKey ?? opts.session,
     ...(resolved ? { agentId: resolved.agentId } : {}),
     deliver: Boolean(opts.deliver),
+    screenReader: Boolean(opts.screenReader),
     thinking: opts.thinking,
     message: opts.message,
     timeoutMs,
@@ -73,7 +81,19 @@ export async function runTuiCliAction(
   });
 }
 
-/** Attach the `tui` command plus its `terminal`/`chat` aliases to the root CLI. */
+export async function runTuiCliCommand(
+  target: string | undefined,
+  opts: TuiCliOptions,
+  invokedSubcommand = "tui",
+): Promise<void> {
+  try {
+    await runTuiCliAction(target, opts, invokedSubcommand);
+  } catch (err) {
+    defaultRuntime.error(formatErrorMessage(err));
+    defaultRuntime.exit(1);
+  }
+}
+
 export function registerTuiCli(program: Command) {
   const command = program
     .command("tui")
@@ -85,20 +105,14 @@ export function registerTuiCli(program: Command) {
   addTuiOptions(command)
     .option("--session <key>", 'Session key (default: "main", or "global" when scope is global)')
     .option("--deliver", "Deliver assistant replies", false)
+    .option("--screen-reader", "Enable screen reader friendly output", false)
     .option("--thinking <level>", "Thinking level override")
     .option("--message <text>", "Send an initial message after connecting")
     .option("--timeout-ms <ms>", "Agent timeout in ms (defaults to agents.defaults.timeoutSeconds)")
     .option("--history-limit <n>", "History entries to load", "200")
     .addHelpText("after", () => formatDocsHelp("/cli/tui"))
     .action(async (target: string | undefined, opts: TuiCliOptions, cmd: Command) => {
-      try {
-        // `cmd.name()` always returns the canonical subcommand name (`tui`).
-        // Use the parsed parent args to see which alias the user actually typed.
-        const invokedSubcommand = cmd.parent?.args[0];
-        await runTuiCliAction(target, opts, invokedSubcommand);
-      } catch (err) {
-        defaultRuntime.error(formatErrorMessage(err));
-        defaultRuntime.exit(1);
-      }
+      const invokedSubcommand = cmd.parent?.args[0];
+      await runTuiCliCommand(target, opts, invokedSubcommand);
     });
 }

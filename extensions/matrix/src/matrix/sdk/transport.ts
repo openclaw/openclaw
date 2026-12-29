@@ -19,7 +19,6 @@ import {
 } from "openclaw/plugin-sdk/ssrf-dispatcher";
 import { MatrixMediaSizeLimitError } from "../media-errors.js";
 
-// The SDK retries every fetch error except AbortError, including stale host authority.
 class MatrixSdkAuthorityError extends Error {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : "Matrix request authority expired", { cause });
@@ -29,14 +28,8 @@ class MatrixSdkAuthorityError extends Error {
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "DELETE";
 
-// Default ceiling for non-raw JSON control-plane responses (whoami, receipts,
-// directory search, key-backup status, generic doRequest). Matrix homeservers
-// are untrusted, so bound the body the same way the raw media path is bounded
-// instead of buffering an unbounded stream via response.text().
 const MATRIX_JSON_RESPONSE_MAX_BYTES = 8 * 1024 * 1024;
 
-// matrix-js-sdk also uses the injected fetch for raw encrypted key bundles.
-// Keep that path bounded without applying the tighter control-plane JSON cap.
 const MATRIX_SDK_RESPONSE_MAX_BYTES = 64 * 1024 * 1024;
 
 type QueryValue =
@@ -91,7 +84,7 @@ function toFetchUrl(resource: RequestInfo | URL): string {
   return resource.url;
 }
 
-const MATRIX_STATE_AFTER_SYNC_PARAM = "org.matrix.msc4222.use_state_after";
+const MATRIX_STATE_AFTER_SYNC_PARAM = "use_state_after";
 
 function withoutMatrixStateAfterSyncParam(rawUrl: string): string {
   const url = new URL(rawUrl);
@@ -152,12 +145,12 @@ async function fetchWithMatrixGuardedRedirects(params: {
   dispatcherPolicy?: PinnedDispatcherPolicy;
   assertCurrent?: () => void;
   beforeDispatch?: () => Promise<void> | undefined;
-  assertSendCurrent?: () => void;
+  assertSendCurrent?: (phase?: "dispatch") => void;
 }): Promise<{ response: Response; release: () => Promise<void> }> {
   const effect = captureEffectAuthority();
-  const assertDispatchCurrent = () => {
+  const assertDispatchCurrent = (phase?: "dispatch") => {
     params.assertCurrent?.();
-    params.assertSendCurrent?.();
+    params.assertSendCurrent?.(phase);
   };
   assertDispatchCurrent();
   let currentUrl = new URL(params.url);
@@ -184,7 +177,6 @@ async function fetchWithMatrixGuardedRedirects(params: {
         signal,
       });
       dispatcher = createPinnedDispatcher(pinned, params.dispatcherPolicy, params.ssrfPolicy);
-      // The guard can persist dispatch custody, so reject stale requests before it runs.
       assertDispatchCurrent();
       signal?.throwIfAborted();
       await params.beforeDispatch?.();
@@ -198,13 +190,12 @@ async function fetchWithMatrixGuardedRedirects(params: {
         signal,
         dispatcher,
       };
-      // The runtime fetch preserves the validated pinned-address dispatcher.
       let entered = false;
       const response = await effect
         .initiate(() => {
           entered = true;
-          assertDispatchCurrent();
           signal?.throwIfAborted();
+          assertDispatchCurrent("dispatch");
           dispatched = true;
           return fetchWithRuntimeDispatcherOrMockedGlobal(fetchUrl, requestInit);
         })
@@ -271,21 +262,16 @@ async function fetchWithMatrixGuardedRedirects(params: {
         if (error instanceof PlatformMessageNotDispatchedError) {
           throw error;
         }
-        // The durable callback must precede I/O, but it is not proof of I/O.
-        // Roll back its queue marker if the final fence rejects the first fetch.
         const rejected = new PlatformMessageNotDispatchedError(
           error instanceof Error ? error.message : "Matrix request rejected before dispatch",
           { cause: error },
         );
-        if (error instanceof MatrixSdkAuthorityError) {
-          // Retain proven-unsent custody while stopping the SDK's network backoff.
+        if (error instanceof Error && error.name === "AbortError") {
           rejected.name = "AbortError";
         }
         throw rejected;
       }
       if (error instanceof PlatformMessageNotDispatchedError) {
-        // A later redirect fence describes only that hop, not the earlier request.
-        // Keep an unproven branch so the queue cannot misread it as a whole-send proof.
         throw new AggregateError(
           [error, new Error("An earlier Matrix request crossed the fetch boundary")],
           error.message,
@@ -307,7 +293,7 @@ export function createMatrixGuardedFetch(params: {
   captureSendCurrentness?: (
     resource: RequestInfo | URL,
     init?: RequestInit,
-  ) => (() => void) | undefined;
+  ) => ((phase?: "dispatch") => void) | undefined;
   signal?: AbortSignal;
   captureRequestSignal?: () => AbortSignal | undefined;
   beforeRequest?: (resource: RequestInfo | URL, init?: RequestInit) => Promise<void> | undefined;
@@ -340,7 +326,6 @@ export function createMatrixGuardedFetch(params: {
       assertSendCurrent,
       ssrfPolicy: params.ssrfPolicy,
       dispatcherPolicy: params.dispatcherPolicy,
-      // Redirects belong to the same original timeline operation and task owner.
       beforeDispatch: beforeRequest ? () => beforeRequest(resource, init) : undefined,
     });
 

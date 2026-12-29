@@ -55,7 +55,6 @@ async function seedExpiredSession(mode: "idle" | "daily") {
   await appendTranscriptMessage(target, {
     message: makeUserMessage("Before expiry: AMBER731", expiredAt),
   });
-  // Transcript setup must not make the deliberately expired row fresh.
   await replaceSessionEntry(target, entry);
   return target;
 }

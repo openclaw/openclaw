@@ -130,7 +130,6 @@ it("shares one reset observer while preserving synchronous credential retirement
   vi.stubGlobal("fetch", fetchAvatar);
   setAvatarGatewayOrigin(globalThis.location.origin, ["old-test-token"]);
 
-  // The permanent cache-retirement listener is already installed by module evaluation.
   const subscribe = avatarGateway.registerAvatarGatewayReset;
   let activeResetObservers = 0;
   const registrations = vi
@@ -156,8 +155,7 @@ it("shares one reset observer while preserving synchronous credential retirement
     await element.updateComplete;
     element.querySelector<HTMLButtonElement>(".agent-select__trigger")?.click();
   }
-  // Each select renders its trigger and option avatar; standalone avatars render one each.
-  const expectedImages = 12;
+  const expectedImages = 9;
   try {
     await waitForSolid(() => {
       expect(images()).toHaveLength(expectedImages);

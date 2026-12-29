@@ -36,7 +36,6 @@ async function readAllPollRelations(
     });
     relationEvents.push(...page.events);
     nextBatch = page.nextBatch ?? undefined;
-    // Encrypted pages may be empty; only a repeated cursor proves pagination cannot progress.
     if (nextBatch && seenCursors.has(nextBatch)) {
       throw new Error("Matrix poll pagination returned a repeated cursor");
     }

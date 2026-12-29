@@ -1,6 +1,9 @@
 {
   "id": "firecrawl",
   "categories": ["web"],
+  "homepage": "https://www.firecrawl.dev/",
+  "privacyPolicyUrl": "https://www.firecrawl.dev/privacy-policy",
+  "termsOfServiceUrl": "https://www.firecrawl.dev/terms-of-service",
   "activation": {
     "onStartup": false
   },
@@ -91,5 +94,9 @@
         }
       }
     }
-  }
+  },
+  "recommendedPrompts": [
+    "Check whether Firecrawl search and scraping are ready.",
+    "Research a question with Firecrawl and compare a few sources with citations."
+  ]
 }

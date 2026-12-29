@@ -5,7 +5,6 @@ import {
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import { canonicalizeVoiceCallMediaBase64 } from "../media-base64.js";
 
-/** Parse numeric timestamps sent as numbers or integer strings. */
 function parseTimestampMs(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isFinite(value)) {
     return value;
@@ -24,7 +23,6 @@ export class StreamFrameAdapter {
     this.streamSid = provider === "twilio" ? "" : undefined;
   }
 
-  /** Normalized inbound media stream frame. */
   parseInbound(rawMessage: string) {
     const msg = asNullableRecord(safeParseJson<unknown>(rawMessage));
     if (!msg) {

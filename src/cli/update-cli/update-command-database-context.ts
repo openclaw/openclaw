@@ -27,7 +27,7 @@ import {
   collectServiceInspectionFailureFacts,
   GatewayServiceUpdateOwnershipError,
 } from "./update-command-service-plan.js";
-import { assertUnavailableGatewayPackageConsumerStopped } from "./update-command-service-revalidation.js";
+import { inspectGatewayArtifactConsumer } from "./update-command-service-revalidation.js";
 import {
   maybeStopManagedServiceBeforeMutableUpdate,
   type PreManagedServiceStop,
@@ -37,6 +37,7 @@ type UpdateManagedServiceInspectionParams = {
   roots: readonly string[];
   updateInstallKind: "package" | "git";
   packageAlreadyCurrent?: boolean;
+  preparesRelease?: boolean;
   shouldRestart: boolean;
   jsonMode: boolean;
   timeoutMs: number;
@@ -56,7 +57,6 @@ function managedServicePreflightError(code: Parameters<typeof createUpdatePrefli
   return new UpdatePreMutationError("managed-service-preflight", failure.message, failure);
 }
 
-/** The installed process owns ancestry and coordination inspection before candidate code runs. */
 export async function inspectUpdateManagedServices(params: UpdateManagedServiceInspectionParams) {
   return await withCommandProcessScope(() => inspectUpdateManagedServicesInScope(params));
 }
@@ -106,9 +106,10 @@ async function inspectUpdateManagedServicesInScope(params: UpdateManagedServiceI
     if (
       params.updateInstallKind === "package" &&
       !params.packageAlreadyCurrent &&
+      !params.preparesRelease &&
       inspected.serviceUpdateVerdict?.kind === "unavailable"
     ) {
-      await assertUnavailableGatewayPackageConsumerStopped({
+      await inspectGatewayArtifactConsumer({
         roots: params.roots,
         env: process.env,
         timeoutMs: params.timeoutMs,
@@ -165,8 +166,6 @@ export async function inspectUpdateDatabaseContexts(
     const configValidation = params.candidateAdmissionChecks?.includes("config")
       ? ("candidate" as const)
       : undefined;
-    // Already-current updates skip candidate admission. Preview Doctor's repair for
-    // the selected config so maintenance can persist it through the normal writer.
     const legacyConfigPlan =
       params.legacyConfigPlan ??
       (params.packageAlreadyCurrent
@@ -182,7 +181,6 @@ export async function inspectUpdateDatabaseContexts(
       legacyConfigPlan,
       configValidation,
     });
-    // Redirected package replacement does not own the invoking installation's stores.
     const contexts = params.managedServiceRootRedirect
       ? []
       : [
@@ -205,7 +203,6 @@ export async function inspectUpdateDatabaseContexts(
   });
 }
 
-/** Check target schema support; native service effects validate their own authority. */
 export async function revalidateUpdateDatabaseContexts(
   params: Omit<Parameters<typeof inspectUpdateDatabaseContexts>[0], "roots" | "expectedServices">,
   admission: Awaited<ReturnType<typeof inspectUpdateDatabaseContexts>> | undefined,

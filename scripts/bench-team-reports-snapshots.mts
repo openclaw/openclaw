@@ -1,4 +1,3 @@
-/** Real Gateway RPC + Team Reports workers; synthetic one-commit HTTP fixture. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createWriteStream, mkdirSync, writeFileSync } from "node:fs";
@@ -184,7 +183,6 @@ try {
     const phase = `warm-${index + 1}`;
     setPhase(phase);
     const runId = await generate();
-    // Fixed one status read per action: faster completion must not change SQL counts.
     await delay(settleMs);
     assertComplete(await status(), runId);
     for (const period of periods) {

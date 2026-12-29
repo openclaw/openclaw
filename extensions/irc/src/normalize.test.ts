@@ -1,4 +1,3 @@
-// Irc tests cover normalize plugin behavior.
 import { describe, expect, it } from "vitest";
 import { createIrcIngressSubject } from "./ingress-identity.js";
 import { normalizeIrcAllowEntry, resolveIrcOutboundSessionRoute } from "./normalize.js";

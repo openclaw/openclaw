@@ -30,7 +30,6 @@ function discriminator(token: JsonPredicateToken | undefined, values: ReadonlySe
   return typeof value === "string" && values.has(value) ? value : null;
 }
 
-/** Query-only discriminators preserve SQLite's first member and legacy JS's last member. */
 export function deriveTranscriptPredicateFields(eventJson: string): TranscriptPredicateFields {
   const fields = scanJsonObjectFields(eventJson, ["type", "customType", "display", "message"]);
   if (!fields.valid || fields.maximumDepth > 1000) {
@@ -60,7 +59,6 @@ export function deriveTranscriptPredicateFields(eventJson: string): TranscriptPr
   };
 }
 
-/** Corrupt navigation must fail a selected read instead of becoming an empty result. */
 export function assertTranscriptNavigationValid(valid: number | undefined): void {
   if (valid === 0) {
     throw new Error(

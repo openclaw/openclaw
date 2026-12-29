@@ -12,7 +12,6 @@ import type {
 } from "../../src/plugin-sdk/codex-session-transcript-runtime.js";
 import type { TranscriptTurnAdmission } from "../../src/plugin-sdk/session-transcript-runtime.js";
 
-// Retains the v2026.9.8 synchronous Codex reader and validator signatures.
 type ReleasedReader = <T>(
   target: SessionTranscriptRuntimeTarget,
   read: (

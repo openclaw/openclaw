@@ -18,8 +18,6 @@ export function restoreRenderState(
   const { focusedId, focusedTab, tabScrollLeft, tabClientWidth } = snapshot;
   const tabBar = root.querySelector<HTMLElement>("nav.tab-bar");
   const sameWidth = tabBar?.clientWidth === tabClientWidth;
-  // A resized scrollport needs the focus handler's reveal to survive. Unchanged
-  // polling instead preserves the user's viewport, even after focus reveals a tab.
   if (tabBar && !sameWidth) {
     tabBar.scrollLeft = tabScrollLeft;
   }

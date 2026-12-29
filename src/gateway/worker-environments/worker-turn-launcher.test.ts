@@ -7,13 +7,11 @@ import {
   attachActiveEmbeddedRun,
 } from "../../agents/embedded-agent-runner/runs.js";
 import { createEmbeddedRunHandle } from "../../agents/embedded-agent-runner/runs.test-support.js";
-import { createModelRuntimeChoiceOwnerFixture } from "../../agents/model-runtime-choice.test-support.js";
-import * as preparedModelRuntime from "../../agents/prepared-model-runtime.js";
+import { prepareParticipationTestRun } from "../../agents/participation-ceiling.test-support.js";
 import {
   installSessionPlacementAdmissionProvider,
   prepareSessionPlacementSandbox,
   resolveSessionPlacementRuntimeOverride,
-  sessionPlacementUsesWorkerInference,
 } from "../../agents/session-placement-admission.js";
 import { resolveSessionPlacementForcedTerminalSettlement } from "../../agents/session-placement-forced-terminal-settlement.js";
 import { bindReplyAdmissionRelease } from "../../auto-reply/reply/reply-turn-admission-lifecycle.js";
@@ -21,11 +19,11 @@ import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
   loadSessionEntry,
   patchSessionEntryCore,
+  replaceSessionEntry,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { loadSessionEntryForAdmission } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import * as sessionEntryReader from "../../config/sessions/session-entry-read-runtime.js";
-import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { isCompetingSessionControllerWorkActive } from "../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
@@ -36,7 +34,6 @@ import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js"
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import {
   createLauncher,
-  executeTurn,
   expectUncalled,
   localResult,
   runIdentity,
@@ -69,6 +66,80 @@ describe("worker turn launcher local placement", () => {
   });
   afterEach(() => fx.cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
 
+  it.each(["active", "reclaimed"] as const)(
+    "refuses a sandbox-required turn on a recorded %s paired device without a required profile",
+    async (state) => {
+      const entry = loadSessionEntry(fx.sessionTarget);
+      assert.ok(entry);
+      await replaceSessionEntry(fx.sessionTarget, { ...entry, sandbox: "required" });
+      expect(loadSessionEntry(fx.sessionTarget)?.sandbox).toBe("required");
+      if (state === "active") {
+        await fx.seedActivePlacement();
+      } else {
+        await fx.seedReclaimedPlacement();
+      }
+      const original = fx.placements.get(fx.SESSION_ID);
+      const environments = fx.unusedEnvironments();
+      vi.mocked(environments.get).mockReturnValue({
+        ...fx.attachedEnvironment(),
+        providerId: "device",
+      });
+      const redispatchPlacement = vi.fn();
+      const provider = createLauncher({ environments, redispatchPlacement });
+      const runLocal = vi.fn(localResult);
+      const input = fx.turn("required-device");
+      await expect(provider.executeTurn(runIdentity(input.runId), input, runLocal)).rejects.toThrow(
+        "This session requires a sandbox",
+      );
+      expect(fx.placements.get(fx.SESSION_ID)).toEqual(original);
+      expectUncalled(runLocal, redispatchPlacement, environments.inspectTurnLease);
+    },
+  );
+
+  it("refuses participating remote-exec input before a worker claim or local fallback", async () => {
+    await fx.seedActivePlacement();
+    const original = fx.placements.get(fx.SESSION_ID);
+    const environments = fx.unusedEnvironments();
+    vi.mocked(environments.get).mockReturnValue(fx.attachedEnvironment());
+    const provider = createLauncher({ environments });
+    const runLocal = vi.fn(localResult);
+    const input = {
+      ...fx.turn("participant-worker"),
+      ...prepareParticipationTestRun({
+        kind: "send",
+        profileId: "guest",
+        sessionKey: fx.SESSION_KEY,
+      }),
+    };
+    await expect(provider.executeTurn(runIdentity(input.runId), input, runLocal)).rejects.toThrow(
+      "Participating inputs require Gateway-local OpenClaw execution. Worker placements cannot enforce their permission ceiling; use a Gateway-local OpenClaw session.",
+    );
+    expect(fx.placements.get(fx.SESSION_ID)).toEqual(original);
+    expectUncalled(
+      runLocal,
+      environments.acquireTurnCredential,
+      environments.startTunnel,
+      environments.ensureRetainedRunning,
+      environments.inspectTurnLease,
+    );
+  });
+
+  it("keeps participating Gateway-local turns on their own admitted execution path", async () => {
+    const runLocal = vi.fn(localResult);
+    const input = {
+      ...fx.turn("participant-local"),
+      ...prepareParticipationTestRun({
+        kind: "send",
+        profileId: "guest",
+        sessionKey: fx.SESSION_KEY,
+      }),
+    };
+    await expect(
+      localProvider.executeTurn(runIdentity(input.runId), input, runLocal),
+    ).resolves.toEqual(await localResult());
+    expect(runLocal).toHaveBeenCalledOnce();
+  });
+
   it("reads absent sandbox placement without caller-thread SQL", async () => {
     using cleanup = new DisposableStack();
     cleanup.defer(installSessionPlacementAdmissionProvider(localProvider));
@@ -77,65 +148,36 @@ describe("worker turn launcher local placement", () => {
     expect(prepared.sandbox).toBeNull();
     prepared.assertCurrent();
     sql.expectIdle();
-    await fx.seedActivePlacement("remote-exec");
+    await fx.seedActivePlacement();
     sql.clear();
-    expect(prepared.assertCurrent).toThrow("placement authority changed");
+    expect(prepared.assertCurrent).toThrow("placement changed");
     sql.expectIdle();
   });
 
-  it.each([
-    ["worker-turn", "inference"],
-    ["remote-exec", "inference"],
-    ["worker-turn", "runtime"],
-    ["remote-exec", "runtime"],
-  ] as const)(
-    "reads current %s %s placement facts without caller-thread SQL",
-    async (executionMode, kind) => {
-      const environment = {
-        ...fx.attachedEnvironment(),
-        providerId: "device",
-        profileSnapshot: { settings: { inference: "worker" } },
-      };
-      const provider =
-        kind === "inference"
-          ? createLauncher({ environments: { ...fx.unusedEnvironments(), get: () => environment } })
-          : localProvider;
-      const read =
-        kind === "inference"
-          ? sessionPlacementUsesWorkerInference
-          : resolveSessionPlacementRuntimeOverride;
-      const absent = kind === "inference" ? false : undefined;
-      const identity = { sessionId: fx.SESSION_ID, sessionKey: fx.SESSION_KEY, agentId: "main" };
-      {
-        using cleanup = new DisposableStack();
-        cleanup.defer(installSessionPlacementAdmissionProvider(provider));
-        using sql = scopedObservation(observeMainThreadSql());
-        expect(await read(identity)).toBe(absent);
-        sql.expectIdle();
-        await fx.seedActivePlacement(executionMode);
-        sql.clear();
-        const expected =
-          executionMode === "worker-turn" ? (kind === "inference" ? true : "openclaw") : absent;
-        expect(await read(identity)).toBe(expected);
-        if (kind === "runtime") {
-          expect(await read({ sessionId: fx.SESSION_ID })).toBe(expected);
-        }
-        for (const mismatch of [
-          { sessionId: "other-session" },
-          { sessionKey: "agent:main:other" },
-          { agentId: "other-agent" },
-        ]) {
-          expect(await read({ ...identity, ...mismatch })).toBe(absent);
-        }
-        if (kind === "inference") {
-          environment.ownerEpoch += 1;
-          expect(await read(identity)).toBe(false);
-        }
-        sql.expectIdle();
+  it("reads current remote-exec runtime placement facts without caller-thread SQL", async () => {
+    const read = resolveSessionPlacementRuntimeOverride;
+    const identity = { sessionId: fx.SESSION_ID, sessionKey: fx.SESSION_KEY, agentId: "main" };
+    {
+      using cleanup = new DisposableStack();
+      cleanup.defer(installSessionPlacementAdmissionProvider(localProvider));
+      using sql = scopedObservation(observeMainThreadSql());
+      expect(await read(identity)).toBeUndefined();
+      sql.expectIdle();
+      await fx.seedActivePlacement();
+      sql.clear();
+      expect(await read(identity)).toBeUndefined();
+      expect(await read({ sessionId: fx.SESSION_ID })).toBeUndefined();
+      for (const mismatch of [
+        { sessionId: "other-session" },
+        { sessionKey: "agent:main:other" },
+        { agentId: "other-agent" },
+      ]) {
+        expect(await read({ ...identity, ...mismatch })).toBeUndefined();
       }
-      expect(await read(identity)).toBe(absent);
-    },
-  );
+      sql.expectIdle();
+    }
+    expect(await read(identity)).toBeUndefined();
+  });
 
   it.each([
     ["missing incarnation", { sessionId: undefined }, "missing its transcript identity"],
@@ -251,7 +293,7 @@ describe("worker turn launcher local placement", () => {
           expect(await fx.placements.listAsync()).toEqual([]);
         } else {
           await expect(operation).rejects.toThrow(
-            change === "placement publication" ? "placement authority changed" : refusal.message,
+            change === "placement publication" ? "placement changed" : refusal.message,
           );
           expect(runLocal).not.toHaveBeenCalled();
         }
@@ -388,7 +430,6 @@ describe("worker turn launcher local placement", () => {
       }
       expect(runLocal).not.toHaveBeenCalled();
 
-      // Publication can retain the old repository row after an explicit move.
       await patchSessionEntryCore(
         fx.sessionTarget,
         (entry) => ({ ...entry, repositoryWorkspaceId: undefined }),
@@ -570,73 +611,10 @@ describe("worker turn launcher local placement", () => {
     expect(fx.placements.get(fx.SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
   });
 
-  it("rejects an active worker turn assigned to a configured CLI runtime", async () => {
-    const runtimeId = "claude-cli";
-    await fx.seedActivePlacement();
-    const getEnvironment = vi.fn(() => undefined);
-    const environments: fx.WorkerTurnEnvironmentService = {
-      ...fx.unusedEnvironments(),
-      get: getEnvironment,
-    };
-    const provider = createLauncher({ environments });
-    const runLocal = vi.fn(localResult);
-    const runId = `run-${runtimeId}`;
-    const config = {
-      agents: {
-        defaults: {
-          models: {
-            "openai/gpt-5.6-luna": { agentRuntime: { id: runtimeId } },
-          },
-        },
-      },
-    };
-    const release = vi.fn(async () => {});
-    using cleanup = new DisposableStack();
-    cleanup.use(
-      vi
-        .spyOn(preparedModelRuntime, "acquireAgentRunPreparedModelRuntime")
-        .mockImplementationOnce(async (input) => {
-          const metadataSnapshot = createEmptyPluginMetadataSnapshot(input.workspaceDir);
-          return {
-            snapshot: {
-              ...createModelRuntimeChoiceOwnerFixture(
-                config,
-                () => true,
-                { metadataSnapshot, modelCatalog: { entries: [], routeVariants: [] } },
-                { agentDir: input.agentDir, workspaceDir: input.workspaceDir },
-              ),
-              catalogOwner: undefined,
-              agentId: input.agentId,
-              createStores: () => {
-                throw new Error("unsupported runtime must not create model stores");
-              },
-            },
-            pluginGeneration: {
-              remoteCatalog: null,
-              pluginMetadataSnapshot: metadataSnapshot,
-              inlineProviderModels: [],
-              configuredCatalogEntries: [],
-            },
-            run: <T>(run: () => T): T => run(),
-            [Symbol.asyncDispose]: release,
-          };
-        }),
-    );
-
-    // The raw turn selects OpenClaw; admission must use the prepared owner's policy.
-    await expect(executeTurn(provider, runId, runLocal)).rejects.toThrow(
-      `Cloud worker turns require the OpenClaw runtime, not ${runtimeId}`,
-    );
-
-    expectUncalled(runLocal, environments.acquireTurnCredential, environments.startTunnel);
-    expect(fx.placements.get(fx.SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
-    expect(release).toHaveBeenCalledOnce();
-  });
-
   it.each(["current", "placement-replaced", "node-replaced"] as const)(
     "prepares an exact remote sandbox (%s)",
     async (scenario) => {
-      await fx.seedActivePlacement("remote-exec");
+      await fx.seedActivePlacement();
       const environment =
         scenario === "placement-replaced"
           ? fx.attachedEnvironment()
@@ -679,7 +657,7 @@ describe("worker turn launcher local placement", () => {
       if (scenario !== "current") {
         await expect(provider.prepareSandbox(sandboxInput())).rejects.toThrow(
           scenario === "placement-replaced"
-            ? "placement authority changed"
+            ? "placement changed"
             : "environment changed while preparing its sandbox",
         );
         return;

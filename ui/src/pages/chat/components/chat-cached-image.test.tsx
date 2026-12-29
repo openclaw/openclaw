@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatRowDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { MessageImageAction, MessageImages } from "./chat-message-images-solid.tsx";
+import { MessageImageAction } from "./chat-message-image-action.tsx";
+import { MessageImages } from "./chat-message-images-solid.tsx";
 import {
   imageResponse,
   managedSource,
@@ -59,6 +60,9 @@ it("retains scoped display-only thumbnail bytes without authorizing a read or ac
   try {
     let image = view.container.querySelector("img");
     expect(image?.getAttribute("src")).toBe("blob:cached-thumbnail");
+    expect(view.container.querySelector<HTMLElement>(".chat-image-frame")?.style.cssText).toContain(
+      "--chat-image-ratio: 400 / 200",
+    );
     const button = view.container.querySelector<HTMLButtonElement>(".chat-message-image-button")!;
     button.click();
     view.container.querySelector<HTMLButtonElement>(".catalog-image")!.click();
@@ -89,7 +93,6 @@ it("retains scoped display-only thumbnail bytes without authorizing a read or ac
 });
 
 it("records displayed bytes only from HTTP cache without replacing the live image", async () => {
-  vi.stubGlobal("IntersectionObserver", undefined);
   const source = `media://inbound/${crypto.randomUUID()}.png`;
   const key = JSON.stringify([null, source, 480]);
   const [facts, setFacts] = createSignal<ChatRowDisplayFacts>({});
@@ -105,7 +108,7 @@ it("records displayed bytes only from HTTP cache without replacing the live imag
   );
   vi.stubGlobal("fetch", fetch);
   const [live, setLive] = createSignal(true);
-  const mediaOwner = vi.fn();
+  const mediaOwner = {};
   const view = mountSolid(() => (
     <ChatRowDisplayContext value={() => row}>
       <MessageImages
@@ -117,6 +120,8 @@ it("records displayed bytes only from HTTP cache without replacing the live imag
   try {
     await waitForSolid(() => expect(view.container.querySelector("img")).not.toBeNull());
     const image = view.container.querySelector("img")!;
+    const frame = view.container.querySelector<HTMLElement>(".chat-image-frame")!;
+    const reservedSize = frame.style.cssText;
     const displayedSource = image.getAttribute("src");
     expect(displayedSource).toContain("mediaTicket=synthetic-live-ticket");
     Object.defineProperties(image, {
@@ -125,6 +130,8 @@ it("records displayed bytes only from HTTP cache without replacing the live imag
     });
     image.dispatchEvent(new Event("load"));
     await waitForSolid(() => expect(facts().images?.[key]?.thumbnail).toBeInstanceOf(Blob));
+    expect(facts().images?.[key]).toMatchObject({ width: 480, height: 240 });
+    expect(frame.style.cssText).toBe(reservedSize);
     expect(fetch).toHaveBeenCalledWith(expect.stringContaining("variant=thumbnail"), {
       cache: "only-if-cached",
       mode: "same-origin",

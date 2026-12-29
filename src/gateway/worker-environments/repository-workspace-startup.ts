@@ -1,6 +1,7 @@
 import type { GitHubCredentialReader } from "../../agents/github-credential-reader.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import type { SessionRepositoryWorkspaceRecord } from "../../state/session-repository-workspaces.types.js";
+import { prepareRepositoryCheckpointAdoption } from "./prepared-repository-checkpoint.js";
 import { prepareRepositoryGitHubIdentity } from "./repository-github-identity.js";
 import {
   stageSessionRepositoryCheckpoint,
@@ -12,7 +13,6 @@ import type {
   WorkerWorkspaceSyncRequest,
 } from "./tunnel-contract.js";
 
-/** Prepare source on the worker and durably accept its initial state before activation. */
 export async function syncSessionRepositoryWorkspace(params: {
   repository: SessionRepositoryWorkspaceRecord;
   tunnel: WorkerTunnelHandle;
@@ -22,6 +22,7 @@ export async function syncSessionRepositoryWorkspace(params: {
   generation: number;
   gitAuthor?: { name?: string; email?: string };
   runSetupScript?: boolean;
+  setupDisabled?: boolean;
   readNativeCredential?: GitHubCredentialReader;
   retainCredentialCleanup?: (revoke: () => Promise<void>) => void;
   preparedRepository?: PreparedRepositoryWorkspace;
@@ -30,6 +31,11 @@ export async function syncSessionRepositoryWorkspace(params: {
 }) {
   const store = getSessionRepositoryWorkspaceStore();
   let repository = params.repository;
+  if (repository.diskAuthority) {
+    throw new Error(
+      "Repository disk is already authoritative; resume the original resource instead of restoring a mirror",
+    );
+  }
   const prepared = params.preparedRepository;
   if (prepared && repository.baseCommit && prepared.baseCommit !== repository.baseCommit) {
     throw new Error("Prepared repository does not match the pinned session commit");
@@ -45,6 +51,7 @@ export async function syncSessionRepositoryWorkspace(params: {
     !prepared &&
     !repository.checkpointRef &&
     repository.runSetupScript &&
+    !params.setupDisabled &&
     params.runSetupScript !== true
   ) {
     throw new Error(
@@ -72,6 +79,7 @@ export async function syncSessionRepositoryWorkspace(params: {
       !prepared &&
       !repository.checkpointRef &&
       repository.runSetupScript &&
+      !params.setupDisabled &&
       params.runSetupScript === true,
     ...(github?.token ? { gitToken: github.token } : {}),
   };
@@ -89,9 +97,28 @@ export async function syncSessionRepositoryWorkspace(params: {
     return github ? await github.start(start) : await start();
   };
   params.markPhase?.("repositorySync");
-  const synced = repository.checkpointRef
-    ? await withSessionRepositoryCheckpoint({ workspaceId: repository.workspaceId }, sync)
-    : await sync();
+  const [binding, checkpoint] = await Promise.allSettled([
+    repository.checkpointRef
+      ? withSessionRepositoryCheckpoint({ workspaceId: repository.workspaceId }, sync)
+      : sync(),
+    prepared?.initialCheckpoint && !repository.checkpointRef
+      ? prepareRepositoryCheckpointAdoption({ repository, prepared, assertCurrent })
+      : undefined,
+  ]);
+  if (binding.status === "rejected" && checkpoint.status === "rejected") {
+    throw new AggregateError(
+      [binding.reason, checkpoint.reason],
+      "Repository startup failed. Retry dispatch.",
+    );
+  }
+  if (binding.status === "rejected") {
+    throw binding.reason;
+  }
+  if (checkpoint.status === "rejected") {
+    throw checkpoint.reason;
+  }
+  const synced = binding.value;
+  const acceptPreparedCheckpoint = checkpoint.value;
   assertCurrent();
   if (synced.mode !== "repository") {
     throw new Error("Repository preparation did not return a repository workspace");
@@ -123,6 +150,11 @@ export async function syncSessionRepositoryWorkspace(params: {
     if (synced.manifestRef !== repository.manifestHash) {
       throw new Error("Repository preparation did not restore the accepted checkpoint");
     }
+    return synced;
+  }
+  if (acceptPreparedCheckpoint) {
+    params.markPhase?.("repositoryPreparedAcceptance");
+    await acceptPreparedCheckpoint(repository.revision);
     return synced;
   }
   params.markPhase?.("repositoryQuiesce");

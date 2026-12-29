@@ -6,7 +6,6 @@ export type TwilioMediaMessage =
   | { event: "media"; payload: string }
   | { event: "mark"; name: string };
 
-/** Admit only the fields consumed by the stream owner; ignore unknown Twilio metadata. */
 export function decodeTwilioMediaMessage(value: unknown): TwilioMediaMessage | null {
   const message = asOptionalRecord(value);
   if (!message) {

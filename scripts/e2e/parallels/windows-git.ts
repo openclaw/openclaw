@@ -1,4 +1,3 @@
-// Windows Git script supports OpenClaw repository automation.
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import path from "node:path";
@@ -123,7 +122,6 @@ print(digest)`,
       zipPath,
     ],
     {
-      // curl can start one final 120s transfer at the retry-window edge.
       timeoutMs: 270_000,
     },
   );

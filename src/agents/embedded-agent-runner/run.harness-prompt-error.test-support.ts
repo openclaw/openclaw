@@ -74,6 +74,7 @@ describe("harness prompt failure presentation", () => {
 
       expect(runAttempt).toHaveBeenCalledOnce();
       expect(result.meta.error).toMatchObject({ message: error.message, fallbackSafe: false });
+      expect(result.meta.error?.notice).toBe(preflight ? userMessage : undefined);
       if (!known && !preflight) {
         expect(result.payloads).toBeUndefined();
       } else {
@@ -84,7 +85,7 @@ describe("harness prompt failure presentation", () => {
         expect(text).not.toContain(error.message);
         if (known) {
           expect(text).toContain(
-            "Choose another model in the Control UI or run `openclaw configure`.",
+            "Choose another model in the OpenClaw app or run `openclaw configure`.",
           );
         }
         if (hadPotentialSideEffects) {

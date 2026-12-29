@@ -40,8 +40,6 @@ suite.define(() => {
           },
         ],
       });
-      // Native downloads bypass Playwright routing. Keep preview and download on
-      // one real same-origin endpoint, proxying the unchanged production UI.
       const server = await reserveTestPortListener({
         offsets: [0],
         createListener: () =>
@@ -85,6 +83,12 @@ suite.define(() => {
         const panel = page.locator("openclaw-chat-detail-panel:visible");
         const reader = panel.locator(extension === "md" ? "article" : "pre");
         await reader.waitFor();
+        if (width === 1280 && extension === "md") {
+          const rail = await panel.locator(".sidebar-file-toolbar").boundingBox();
+          const content = await reader.boundingBox();
+          expect(content!.x - rail!.x).toBeCloseTo(16, 0);
+          expect(rail!.x + rail!.width - content!.x - content!.width).toBeCloseTo(16, 0);
+        }
         const downloadAction = panel.getByRole("link", {
           name: `Download ${filename}`,
           exact: true,
@@ -129,7 +133,7 @@ suite.define(() => {
           await scroller.evaluate((element) => {
             element.scrollTop = 0;
           });
-          await panel.getByRole("button", { name: "View Raw Text", exact: true }).click();
+          await panel.getByRole("button", { name: "View raw text", exact: true }).click();
         }
         expect(await panel.locator("pre").textContent()).toBe(text);
         expect(await panel.locator("script, iframe").count()).toBe(0);

@@ -87,8 +87,8 @@ class CommandPaletteLogicTest {
 
   @Test
   fun workspacePageRemainsReachableThroughPagesMenuAndSearchWithBackToOrigin() {
-    val page = nativeString("Dreaming")
-    val pageDescription = nativeString("Memory consolidation and dream diary.")
+    val page = nativeString("Usage")
+    val pageDescription = nativeString("Provider limits and quota health.")
     withShell(HomeDestination.Connect) { backDispatcher, assertRuntimeUnchanged ->
       composeRule.onNodeWithTag("sidebar-open-overview").performClick()
       composeRule.onNodeWithTag("sidebar-pages-menu").performClick()
@@ -167,7 +167,7 @@ class CommandPaletteLogicTest {
     assertEquals(providerSubtitle, categoryMatches.single { it.action == providerAction }.subtitle.resolveNativeText())
     val workspaceMatches = commandItems(query = nativeString("Workspace"), desktopObserveAvailable = false, providerSubtitle = providerSubtitle)
     assertTrue(workspaceMatches.any { it.action == CommandAction.Settings(SettingsRoute.CronJobs) })
-    assertTrue(workspaceMatches.any { it.action == CommandAction.Settings(SettingsRoute.Dreaming) })
+    assertTrue(workspaceMatches.any { it.action == CommandAction.Settings(SettingsRoute.Usage) })
     assertFalse(workspaceMatches.any { it.action == providerAction })
 
     // These destinations are outside the main Settings row group but still own routes.
@@ -310,7 +310,7 @@ class CommandPaletteLogicTest {
 
   @Test
   fun matchingThreadsReplaceEmptyActionsWithoutLosingQueryFocus() =
-    verifyThreadActivity(queued = false) { model ->
+    verifyThreadActivity(queued = false, recallHelper = true) { model ->
       val query = composeRule.onNode(hasSetTextAction())
       val searchResults = hasScrollAction() and hasAnyDescendant(hasSetTextAction())
       val actions = composeRule.onNodeWithText(nativeString("Quick actions"), ignoreCase = true)
@@ -332,9 +332,24 @@ class CommandPaletteLogicTest {
       composeRule.onNode(hasText(nativeString("Appearance")) and hasClickAction() and hasSetTextAction().not() and hasAnyAncestor(searchResults)).assertIsDisplayed()
       composeRule.onNodeWithText(nativeString("No matching threads yet.")).assertIsDisplayed()
 
-      query.performTextReplacement("")
-      actions.assertIsDisplayed()
-      composeRule.onNodeWithText(nativeString("Open Chat")).assertIsDisplayed()
+      val suggestions = listOf("Selected elsewhere", "Activity active", "Activity idle", "Activity finished", "Activity fifth")
+      val suggestionTitles = suggestions.map { hasText(it) }.reduce { left, right -> left or right }
+      for (blank in listOf("", " \t ")) {
+        query.performTextReplacement(blank)
+        actions.assertIsDisplayed()
+        composeRule.onNodeWithText(nativeString("Open Chat")).assertIsDisplayed()
+        composeRule.onNodeWithText("Activity recall").assertDoesNotExist()
+        composeRule.onNodeWithText("Activity sixth").assertDoesNotExist()
+        assertEquals(
+          suggestions,
+          composeRule
+            .onAllNodes(suggestionTitles and hasClickAction() and hasAnyAncestor(searchResults))
+            .fetchSemanticsNodes()
+            .map { it.config[SemanticsProperties.Text].first().text },
+        )
+      }
+      query.performTextReplacement("Activity recall")
+      composeRule.onNode(hasText("Activity recall") and hasSetTextAction().not() and hasAnyAncestor(searchResults)).assertExists()
       query.performTextReplacement("Activity")
       query.assertIsFocused().assertTextEquals("Activity")
       emptyActions.assertDoesNotExist()
@@ -358,6 +373,7 @@ class CommandPaletteLogicTest {
   private fun verifyThreadActivity(
     queued: Boolean,
     sidebar: Boolean = false,
+    recallHelper: Boolean = false,
     verifySearch: (MainViewModel) -> Unit = {},
   ) {
     val selectedKey = "agent:main:selected-elsewhere"
@@ -366,7 +382,13 @@ class CommandPaletteLogicTest {
     val finishedKey = "agent:main:activity-finished"
     val queuedKey = "agent:main:activity-queued"
     val runStatus = if (queued) "queued" else "running"
-    val expectedKeys = setOf(selectedKey, activeKey, idleKey, finishedKey) + if (queued) setOf(queuedKey) else emptySet()
+    val recallKey = "agent:main:active-memory:0123456789ab"
+    val expectedKeys =
+      setOf(selectedKey, activeKey, idleKey, finishedKey) +
+        (if (queued) setOf(queuedKey) else emptySet()) +
+        (if (recallHelper) setOf(recallKey, "agent:main:activity-fifth", "agent:main:activity-sixth") else emptySet())
+    val recallRow = if (recallHelper) """{"key":"$recallKey","agentId":"main","label":"Activity recall"},""" else ""
+    val suggestionRows = if (recallHelper) """,{"key":"agent:main:activity-fifth","agentId":"main","label":"Activity fifth"},{"key":"agent:main:activity-sixth","agentId":"main","label":"Activity sixth"}""" else ""
     val queuedRow = if (queued) """,{"key":"$queuedKey","agentId":"main","label":"Activity queued","hasActiveRun":true,"activeRunIds":["queued-run"],"status":"queued"}""" else ""
     lateinit var model: MainViewModel
     lateinit var controller: ChatController
@@ -388,7 +410,7 @@ class CommandPaletteLogicTest {
       return """{"sessionId":"selected-elsewhere","messages":[],${selectedState(busy)}$inFlight}"""
     }
 
-    fun sessions() = """{"sessions":[{"key":"$selectedKey","agentId":"main","label":"Selected elsewhere",${selectedState(selectedBusy.get())}},{"key":"$activeKey","agentId":"main","label":"Activity active","status":"$runStatus"},{"key":"$idleKey","agentId":"main","label":"Activity idle","hasActiveRun":false,"activeRunIds":[],"status":"$runStatus"},{"key":"$finishedKey","agentId":"main","label":"Activity finished","hasActiveRun":true,"activeRunIds":["stale-run"],"status":"done"}$queuedRow]}"""
+    fun sessions() = """{"sessions":[$recallRow{"key":"$selectedKey","agentId":"main","label":"Selected elsewhere",${selectedState(selectedBusy.get())}},{"key":"$activeKey","agentId":"main","label":"Activity active","status":"$runStatus"},{"key":"$idleKey","agentId":"main","label":"Activity idle","hasActiveRun":false,"activeRunIds":[],"status":"$runStatus"},{"key":"$finishedKey","agentId":"main","label":"Activity finished","hasActiveRun":true,"activeRunIds":["stale-run"],"status":"done"}$queuedRow$suggestionRows]}"""
     try {
       withShell(
         HomeDestination.Settings,

@@ -4,6 +4,7 @@ import type { SessionActorHotState, SessionActorTarget } from "./session-actor-s
 import type { SessionActorTranscriptReplica } from "./session-actor-transcript-replica.js";
 import type { SessionEntrySnapshotField } from "./session-entry-snapshot-values.js";
 import type { SessionRowDatabaseFacts } from "./session-row-facts.types.js";
+import type { SessionTranscriptAccountingSeed } from "./session-transcript-accounting.types.js";
 
 export type SessionActorEntryFacts = Pick<
   SessionActorHotState,
@@ -11,7 +12,6 @@ export type SessionActorEntryFacts = Pick<
 > &
   Partial<Pick<SessionActorHotState, "participants" | "members">> & {
     snapshots: "full" | readonly SessionEntrySnapshotField[];
-    /** Only a complete actor transcript snapshot proves archive absence. */
     coldArchiveAbsent?: boolean;
     projection?: Pick<SessionRowDatabaseFacts, "hasBoard" | "activitySummaryWatermark">;
   };
@@ -21,9 +21,11 @@ export type ReplicaCell = {
   target: SessionActorTarget;
   publicationScope: Parameters<typeof sessionChangeAffectsStoredRow>[1];
   snapshot?: SessionActorHotState;
+  accountingSeed?: SessionTranscriptAccountingSeed;
   entry?: SessionActorEntryFacts;
   transcript?: SessionActorTranscriptReplica;
   transcriptBytes: number;
+  sharedFields?: object[];
   generation?: string;
   handles: number;
   bytes: number;
@@ -31,6 +33,7 @@ export type ReplicaCell = {
 export type ReplicaPool = {
   cells: Map<string, ReplicaCell>;
   cellsBySessionKey: Map<string, Set<ReplicaCell>>;
+  sharedFields: Map<object, { bytes: number; references: number }>;
   snapshots: number;
   bytes: number;
   unsubscribe?: () => void;

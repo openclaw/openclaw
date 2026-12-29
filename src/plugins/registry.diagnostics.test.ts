@@ -1,9 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPluginRuntimeStore } from "../plugin-sdk/runtime-store.js";
+import { createHookRunner } from "./hooks.js";
 import { runPluginRegisterSyncInRegistry } from "./loader-module-runtime.js";
 import { createPluginRecord } from "./loader-records.js";
 import { PluginInstance } from "./plugin-instance.js";
+import type { OpenClawPluginServiceContextV3 } from "./plugin-registration.types.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
 import {
   clearActivePluginRegistry,
@@ -251,7 +253,6 @@ describe("plugin registration diagnostics", () => {
     const { record, api: ownerApi } = createPlugin("owner");
     let captured: OpenClawPluginApi | undefined;
     let coercions = 0;
-    // Exercise the existing unknown-hook path for untyped plugin input, not host-record accessors.
     const hookName = {
       toString() {
         coercions += 1;
@@ -358,6 +359,38 @@ describe("plugin service registration identity", () => {
     }
   });
 
+  it("delivers V3 session work through registration and retires it with the service", async () => {
+    const { builder, createRecord } = createRegistrationFixture();
+    const record = createRecord("session-work-owner");
+    const instance = new PluginInstance(record.id, { record, registry: builder.registry });
+    let received: OpenClawPluginServiceContextV3 | undefined;
+    instance.run(() =>
+      builder.createApi(record, { config: {} }).registerService({
+        apiVersion: 3,
+        id: "durable-service",
+        start(context) {
+          received = context;
+        },
+      }),
+    );
+    const services = await startPluginServices({ registry: builder.registry, config: {} });
+    try {
+      const context = expectDefined(received, "registered V3 service context");
+      expect(context.sessionWork.version).toBe(1);
+      expect(context.scheduler.signal.aborted).toBe(false);
+      await expect(context.sessionWork.run("", async () => "unused")).rejects.toThrow(
+        "bounded logical operation ID",
+      );
+      await services.stop();
+      expect(context.scheduler.signal.aborted).toBe(true);
+      await expect(context.sessionWork.run("job", async () => "unused")).rejects.toThrow(
+        "no longer active",
+      );
+    } finally {
+      await services.stop();
+    }
+  });
+
   it("contains unreadable IDs without leaking accessor errors", () => {
     const { builder, createRecord } = createRegistrationFixture();
     const record = createRecord("unreadable-owner");
@@ -446,5 +479,43 @@ describe("plugin service registration identity", () => {
     } finally {
       await handle.stop();
     }
+  });
+});
+
+describe("typed hook registration diagnostics", () => {
+  it("warns once for NaN and dispatches registered hooks in numeric priority order", async () => {
+    const { builder, createRecord } = createRegistrationFixture();
+    const record = createRecord("priority-plugin");
+    const order: string[] = [];
+    for (const [name, priority] of [
+      ["low", -10],
+      ["invalid", Number.NaN],
+      ["last", Number.NEGATIVE_INFINITY],
+      ["zero", 0],
+      ["first", Number.POSITIVE_INFINITY],
+      ["high", 10],
+    ] as const) {
+      builder.registerTypedHook(
+        record,
+        "before_tool_call",
+        () => {
+          order.push(name);
+        },
+        { priority },
+      );
+    }
+    expect(builder.registry.typedHooks[1]?.priority).toBeUndefined();
+    await createHookRunner(builder.registry).runBeforeToolCall(
+      { toolName: "example", params: {} },
+      { toolName: "example" },
+    );
+    expect(order).toEqual(["first", "high", "invalid", "zero", "low", "last"]);
+    expect(builder.registry.diagnostics).toEqual([
+      expect.objectContaining({
+        pluginId: record.id,
+        level: "warn",
+        message: 'typed hook "before_tool_call" ignores invalid priority',
+      }),
+    ]);
   });
 });

@@ -1,9 +1,8 @@
-// Fresh-process fixture: value imports stay outside OpenClaw until each scenario demands them.
 import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
 import type { IncomingHttpHeaders } from "node:http";
-import { registerHooks } from "node:module";
+import nodeModule from "node:module";
 import path from "node:path";
 import { text } from "node:stream/consumers";
 import type { FetchLike } from "@modelcontextprotocol/client";
@@ -23,7 +22,6 @@ const observerErrors: unknown[] = [];
 let inspectHook: ((owner: string, context?: HookContext) => void) | undefined;
 let authRuntimeEntered = false;
 
-// Shallow equality deliberately preserves callback, config, and registry identity.
 function assertFields<T extends object>(actual: T | undefined, expected: Partial<T>) {
   assert(actual);
   for (const key in expected) {
@@ -41,14 +39,12 @@ function credential(access: string, refresh: string, expires: number): OAuthCred
 }
 
 function observe(message: unknown): void {
-  // The generated fixture publishes this exact payload through Node's synchronous channel.
   const { kind, owner, context } = message as ProviderObservation;
   providerEvents.push({ kind, owner });
   if (kind !== "evaluated" && kind !== "registered") {
     try {
       inspectHook?.(owner, context);
     } catch (error) {
-      // Report scope failures after cleanup; subscriber throws become uncaught Node errors.
       observerErrors.push(error);
     }
   }
@@ -179,7 +175,6 @@ async function createHttpFixture() {
       const message: { id?: number; method?: string; params?: { protocolVersion: string } } = body
         ? JSON.parse(body)
         : {};
-      // This JSON-only endpoint declines the SDK's optional SSE stream.
       if (request.method === "GET" && request.headers.accept === "text/event-stream") {
         response.setHeader("allow", "POST");
         return send(405);
@@ -258,7 +253,7 @@ async function runExternalScenario(root: string): Promise<void> {
       );
     }
   };
-  const hooks = registerHooks({
+  const hooks = nodeModule.registerHooks({
     resolve(specifier, context, nextResolve) {
       observeModuleAttempt(specifier);
       const resolved = nextResolve(specifier, context);
@@ -381,7 +376,6 @@ async function runRefreshScenario(root: string): Promise<void> {
       agentDir: fixture.agentDir,
       tokenProjection,
     });
-  // Optional SSE GETs are independent of the ordered RPC POSTs under test.
   const mcpPosts = () => endpoint.requests.filter((request) => request.method === "POST");
   try {
     await client.connect(transport);
@@ -458,6 +452,7 @@ async function runScopeScenario(root: string): Promise<void> {
   const { getPluginRegistryState } = await import("../plugins/runtime-state.js");
   const { setActivePluginRegistry } = await import("../plugins/runtime.js");
   const generationScope = await import("../plugins/runtime/generation-scope.js");
+  const generationState = await import("../plugins/runtime/generation-state.js");
   const requestScope = await import("../plugins/runtime/gateway-request-scope.js");
   const { withMcpAuthProfileBearer } = await import("./mcp-auth-profile.js");
   const prepare = (fixture: ProviderFixture) =>
@@ -513,7 +508,7 @@ async function runScopeScenario(root: string): Promise<void> {
         pluginRegistry: generation.pluginRegistry,
         declaredProviderOwners: generation.metadataSnapshot.declaredProviderOwners,
       });
-      assert.equal(generationScope.getPluginRuntimeGenerationRegistry(), generation.pluginRegistry);
+      assert.equal(generationState.getPluginRuntimeGenerationRegistry(), generation.pluginRegistry);
       if (context) {
         assertFields(context, { config: fixture.config, agentDir: fixture.agentDir });
       }
@@ -562,7 +557,7 @@ async function runScopeScenario(root: string): Promise<void> {
     assert.equal(endpoint.requests.length, sent);
     assert(!providerEvents.some((event) => event.owner === "disabled"));
     assert.equal(requestScope.getPluginRuntimeGatewayRequestScope(), undefined);
-    assert.equal(generationScope.getPluginRuntimeGenerationRegistry(), undefined);
+    assert.equal(generationState.getPluginRuntimeGenerationRegistry(), undefined);
     assert.equal(getPluginRegistryState()?.activeRegistry, second.generation.pluginRegistry);
   } finally {
     inspectHook = undefined;
@@ -585,14 +580,12 @@ async function main(): Promise<void> {
     await run(root);
   } finally {
     try {
-      // A rejected cold import must not load auth owners merely to clean them up.
       if (authRuntimeEntered) {
         const { closeAuthProfileReadPool } = await import("./auth-profiles/sqlite.js");
         const { closeOpenClawAgentDatabasesForTest } =
           await import("../state/openclaw-agent-db.js");
         const { closeOpenClawStateDatabaseForTest } = await import("../state/openclaw-state-db.js");
         closeAuthProfileReadPool();
-        // Agent closure releases leases through shared state; close that owner last.
         closeOpenClawAgentDatabasesForTest();
         closeOpenClawStateDatabaseForTest();
       }

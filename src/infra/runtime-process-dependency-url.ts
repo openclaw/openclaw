@@ -3,12 +3,9 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { isEmbeddedStandaloneModule, resolveStandaloneNpmCliPath } from "../../cli-invocation.mjs";
-import {
-  pluginRuntimeProcessManifest,
-  runtimeProcessDependencyEntrypoints,
-} from "./runtime-process-manifest.ts";
+import { runtimeProcessDependencyEntrypoints } from "./runtime-process-dependency-manifest.ts";
+import { pluginRuntimeProcessManifest } from "./runtime-process-manifest.ts";
 
-/** Resolve dependency programs from the calling package, preserving its installed dependencies. */
 export function resolveRuntimeDependencyEntrypointUrl(
   name: keyof typeof runtimeProcessDependencyEntrypoints,
   moduleUrl: string,
@@ -38,7 +35,6 @@ type PluginAssetEntrypointName = {
     : never;
 }[keyof typeof pluginRuntimeProcessManifest];
 
-/** Copied plugin programs retain their source, bundled, and installed package layouts. */
 export function resolvePluginRuntimeProcessAssetUrl(
   name: PluginAssetEntrypointName,
   packageRoot: string,

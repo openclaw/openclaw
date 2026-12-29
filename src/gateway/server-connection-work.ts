@@ -1,25 +1,30 @@
+import {
+  getGatewayServiceInstallation,
+  withGatewayServiceInstallation,
+} from "../infra/gateway-service-installation-context.js";
 import { captureSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
 import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 
-/** Owns received work and connection cleanup until this Gateway generation settles. */
 export class GatewayConnectionWork extends AsyncWorkScope {
   private readonly spawnBroker = getSpawnBroker();
+  private readonly installationContext = { installation: getGatewayServiceInstallation() };
   private readonly runWithReadOnlyWorkers = captureSqliteReadOnlyWorkerScope();
   private readonly connections = new Set<() => void>();
   private failure: { error: unknown } | undefined;
 
   override track<T>(run: () => T | Promise<T>): Promise<T> {
-    // Socket callbacks retain this Gateway's workers without borrowing startup admission.
     return runWithSpawnBroker(this.spawnBroker, () =>
-      super.track(() => this.runWithReadOnlyWorkers(run)),
+      super.track(() =>
+        this.runWithReadOnlyWorkers(() =>
+          withGatewayServiceInstallation(this.installationContext, run),
+        ),
+      ),
     );
   }
 
   trackCleanup(run: () => Promise<void>): Promise<void> {
-    // Settled request errors are outcomes, not failed teardown. Only cleanup
-    // failure prevents the generation from declaring its dependencies releasable.
     return this.track(async () => {
       try {
         await run();
@@ -42,8 +47,6 @@ export class GatewayConnectionWork extends AsyncWorkScope {
 
   override async drain(): Promise<void> {
     this.beginClose();
-    // Connection-dependent owners finish their node cleanup before this boundary.
-    // Disconnect then settles ordinary invokes; their finalizers still belong to us.
     for (const close of this.connections) {
       this.connections.delete(close);
       try {

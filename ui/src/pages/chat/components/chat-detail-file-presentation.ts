@@ -1,6 +1,7 @@
 import { localEditorFilePath } from "../../../app/native-editor-locality.runtime.ts";
 import type { MarkdownFileLinkTarget } from "../../../components/markdown-file-links.ts";
 import { type EditorId, openEditor } from "../../../lib/editor-links.ts";
+import { isComposingKeyboardEvent } from "../../../lib/ime.ts";
 import { isSvgImageMediaPath } from "../../../lib/media-file-extension.ts";
 import type { createAttachmentDownload } from "./chat-attachment-download.ts";
 import type { createFileCopy } from "./chat-file-copy.ts";
@@ -29,6 +30,8 @@ type FilePresentationState = {
   fileSearchOpen: boolean;
   fileWrap: boolean;
   fileReadingMode: FileReadingMode;
+  fileReadingModeExplicit: boolean;
+  filePreviewRenderer?: FileViewControls["filePreviewRenderer"];
   fileWrapBeforeEdit: boolean | null;
   fileReadingModeBeforeEdit: FileReadingMode | null;
   fileReadingModeBeforeSearch: FileReadingMode | null;
@@ -46,6 +49,7 @@ export function createFilePresentationState(mobile: boolean): FilePresentationSt
     fileSearchOpen: false,
     fileWrap: mobile && loadFileWrapPreference(),
     fileReadingMode: "highlighted",
+    fileReadingModeExplicit: false,
     fileWrapBeforeEdit: null,
     fileReadingModeBeforeEdit: null,
     fileReadingModeBeforeSearch: null,
@@ -170,6 +174,9 @@ export function createFilePresentationActions(context: {
       return;
     }
     if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+      if (isComposingKeyboardEvent(event)) {
+        return;
+      }
       event.preventDefault();
       moveFileSearch(event.shiftKey ? -1 : 1);
     }
@@ -196,6 +203,7 @@ export function createFilePresentationActions(context: {
     if (mode === "preview") {
       closeFileSearch("outside");
     }
+    presentation.fileReadingModeExplicit = true;
     presentation.fileReadingMode = mode;
     context.invalidate();
   };
@@ -264,12 +272,14 @@ export function createFilePresentationActions(context: {
           content.mimeType !== "text/markdown" &&
           !isSvgImageMediaPath(content.name, content.mimeType);
     presentation.fileWrapBeforeEdit = null;
+    presentation.fileReadingModeExplicit = false;
     presentation.fileReadingMode =
       content?.kind === "file" &&
       navigation?.line == null &&
       content.line == null &&
       (/\.(?:md|markdown|mkd)$/i.test(content.name) ||
         content.mimeType === "text/markdown" ||
+        presentation.filePreviewRenderer ||
         (context.props.filePresentation !== "mobile" &&
           isSvgImageMediaPath(content.name, content.mimeType)))
         ? "preview"
@@ -338,7 +348,8 @@ export function createFilePresentationActions(context: {
         context.htmlPreview.showPreview();
       } else if (
         /\.(?:md|markdown|mkd)$/i.test(request.file.name) ||
-        request.file.mimeType === "text/markdown"
+        request.file.mimeType === "text/markdown" ||
+        presentation.filePreviewRenderer
       ) {
         changeFileReadingMode("preview");
       }
@@ -447,6 +458,7 @@ export function renderFilePanelPresentation(context: {
       workspace: context.props.fileWorkspace ?? undefined,
       onCloseSearch: context.actions.closeFileSearch,
       readingMode: presentation.fileReadingMode,
+      filePreviewRenderer: presentation.filePreviewRenderer,
       imagePreview:
         context.props.filePresentation !== "mobile" &&
         content?.kind === "file" &&
@@ -536,6 +548,7 @@ export function renderFilePanelPresentation(context: {
 }
 
 export const chatDetailPanelProperties = {
+  registerPanelHost: { default: undefined, attribute: false },
   attachmentChat: { default: undefined, attribute: false },
   onScrollPortRef: { default: undefined, attribute: false },
   panelPresentation: { default: undefined, attribute: false },

@@ -30,19 +30,34 @@ export function createContext(
     methods?: string[];
     scopes?: string[];
     runtimeConfig?: ReturnType<typeof createRuntimeConfigStub>;
-    /** Route query, e.g. "?skill=deploy" from a chat notice link. */
     search?: string;
+    withoutPlugin?: boolean;
   },
 ): ApplicationContext {
   const client = { request } as unknown as GatewayBrowserClient;
   const snapshot: ApplicationGatewaySnapshot = createApplicationGatewaySnapshot({
     client,
     phase: "connected",
-    hello: gatewayHelloForMethods(options?.methods ?? [], options?.scopes),
+    hello: gatewayHelloForMethods(
+      options?.withoutPlugin
+        ? (options.methods ?? [])
+        : ["skills.workshop.list", ...(options?.methods ?? [])],
+      options?.scopes,
+    ),
     assistantAgentId: "research",
     sessionKey: "global",
   });
   const subscribe = () => () => undefined;
+  const location = { pathname: "/skills/workshop", search: options?.search ?? "" };
+  const routeListeners = new Set<() => void>();
+  const go = (route: string, next?: { search?: string }) => {
+    if (route === "skill-workshop") {
+      location.search = next?.search ?? "";
+      for (const listener of routeListeners) {
+        listener();
+      }
+    }
+  };
   const selectionListeners = new Set<() => void>();
   const selectionState = { selectedId: "research" };
   return {
@@ -66,10 +81,7 @@ export function createContext(
         return () => selectionListeners.delete(listener);
       },
     },
-    agentIdentity: {
-      get: () => ({ agentId: "research", name: "Research" }),
-      subscribe,
-    },
+    agentIdentity: { get: () => ({ agentId: "research", name: "Research" }), subscribe },
     sessions: {
       state: { result: null, loading: false },
       presentation: {
@@ -80,11 +92,14 @@ export function createContext(
     },
     runtimeConfig: options?.runtimeConfig ?? createRuntimeConfigStub(),
     chatSubmissions: { retain: vi.fn() },
-    navigate: vi.fn(),
+    navigate: vi.fn(go),
+    replace: vi.fn(go),
     router: {
-      getState: () => ({
-        location: { pathname: "/skills/workshop", search: options?.search ?? "" },
-      }),
+      subscribe: (listener: () => void) => {
+        routeListeners.add(listener);
+        return () => routeListeners.delete(listener);
+      },
+      getState: () => ({ location: { ...location } }),
     },
   } as unknown as ApplicationContext;
 }

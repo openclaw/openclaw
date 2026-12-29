@@ -161,3 +161,7 @@
 .chat-machine__action--continue:hover:not(:disabled) {
   background: var(--primary-hover);
 }
+
+.chat-machine__action--continue:active:not(:disabled) {
+  background: var(--primary-active);
+}

@@ -84,8 +84,6 @@ it(
             result.type === "return" ? [result.value] : [],
           );
           expect(writers).toHaveLength(1);
-          // Turn completion does not drain diagnostic persistence. Keep the real
-          // writer live through replay, then join its FIFO before inspecting it.
           await writers[0]!.stop();
           const inspected = await client.request<AuditRunInspectResult>("audit.run.inspect", {
             runId,

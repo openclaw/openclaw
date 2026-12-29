@@ -40,6 +40,7 @@ const saveAccessToken = (identity: McpOAuthIdentity, accessToken: string) =>
       access_token: accessToken,
       token_type: "Bearer",
       expires_in: 3600,
+      issuer: "https://auth.example.test",
     });
   });
 

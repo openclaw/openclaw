@@ -12,8 +12,6 @@ import {
 import { createUpdateRun } from "./update-run-ledger.js";
 import type { UpdateRecoveryRecord } from "./update-run-recovery.js";
 
-/** Synthetic retained bytes, not a new capture/replay producer. Tests exercise
- * refusal of an existing journal even when its artifacts cannot be replayed. */
 export function retainedCheckpointBinding(record: UpdateRecoveryRecord) {
   const checkpointId = randomUUID();
   return {

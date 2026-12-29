@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { selectBackgroundSource } from "../../../packages/gateway-protocol/src/schema/background-preferences.ts";
+import { DEFAULT_SIDEBAR_ENTRIES } from "../app-navigation.ts";
 import { openSlot } from "../pages/chat/sidebar-layout.ts";
 import { createImportedCustomThemeFixture } from "../test-helpers/custom-theme.ts";
 import { createMediaQueryList } from "../test-helpers/media-query.ts";
@@ -11,6 +12,7 @@ import {
   setControlUiBasePath,
   setTestLocation,
 } from "../test-helpers/settings-node.ts";
+import { createApplicationNavigationPreferences } from "./bootstrap-navigation-preferences.ts";
 import { createApplicationTheme } from "./bootstrap-theme.ts";
 import { createGatewayStoreTestStore } from "./gateway-store.test-support.ts";
 import { isNativeMobileHost, setNativeControlHost } from "./native-web-chrome.ts";
@@ -19,11 +21,11 @@ import { resetServerUiPrefsSync } from "./server-prefs.ts";
 import { backgroundPreferenceStorageKey, saveBackgroundPreference } from "./settings-background.ts";
 import {
   loadGatewaySessionSelection,
-  loadLocalUserIdentity,
   loadSettings,
   loadUiPreferences,
   patchSettings,
   persistSessionToken,
+  readSettingsForGateway,
   resolvePageGatewaySettings,
   saveSettings,
 } from "./settings.ts";
@@ -186,7 +188,6 @@ describe("gateway settings and layout persistence", () => {
     try {
       expect(loadSettings().gatewayUrl).toBe("ws://[::1]:18789");
     } finally {
-      // Drop the development fact before the shared persistence cleanup.
       vi.unstubAllGlobals();
     }
   });
@@ -348,14 +349,13 @@ describe("gateway settings and layout persistence", () => {
     expect(loadSettings().navWidth).toBe(258);
     expect(readStored()).not.toHaveProperty("navCollapsed");
 
-    // Corrupt the persisted list; load falls back to the empty rail.
     writeStored({
       ...readStored(),
       railShortcuts: "route:tasks",
       navWidth: 220,
       navCollapsed: true,
     });
-    expect(loadSettings().sidebarEntries).toEqual([]);
+    expect(loadSettings().sidebarEntries).toEqual(DEFAULT_SIDEBAR_ENTRIES);
     expect(loadSettings().navWidth).toBe(258);
     expect(loadSettings().navCollapsed).toBe(false);
   });
@@ -389,13 +389,13 @@ describe("gateway settings and layout persistence", () => {
         themeMode: "dark",
         navWidth: 300,
       });
-      expect(settings.sidebarEntries).toEqual([]);
+      expect(settings.sidebarEntries).toEqual(DEFAULT_SIDEBAR_ENTRIES);
       saveSettings(settings);
       expect(readStored().sessionsByGateway).toEqual(sessionsByGateway);
       expect(readStored()).toMatchObject({
         sidebarEntries,
         sidebarPinnedRoutes,
-        railShortcuts: [],
+        railShortcuts: DEFAULT_SIDEBAR_ENTRIES,
       });
       expect(loadSettings()).toEqual(settings);
     },
@@ -411,14 +411,14 @@ describe("gateway settings and layout persistence", () => {
   it("preserves an older browser-panel preference through external opt-in, reload, and opt-out", () => {
     setTestLocation({ protocol: "https:", host: "gateway.example", pathname: "/" });
     const gatewayUrl = "wss://gateway.example";
-    // Pre-change browser settings have no external-link field.
     const retained = { openLinksInControlUiBrowser: true, navWidth: 312 };
     writeStored({ gatewayUrl, ...retained }, gatewayUrl);
     expect(loadSettings().openLinksExternally).not.toBe(true);
     for (const enabled of [true, false]) {
-      patchSettings({ openLinksExternally: enabled });
+      patchSettings({ openLinksExternally: enabled, openGitHubLinksExternally: !enabled });
       const reloaded = loadUiPreferences(gatewayUrl);
       expect(reloaded.openLinksExternally === true).toBe(enabled);
+      expect(reloaded.openGitHubLinksExternally).toBe(!enabled);
       expect(reloaded).toMatchObject(retained);
       expect(readStored(gatewayUrl)).toMatchObject(retained);
     }
@@ -434,6 +434,13 @@ describe("gateway settings and layout persistence", () => {
     const listener = vi.fn();
     theme.subscribe(listener);
     try {
+      const navigation = createApplicationNavigationPreferences(theme);
+      const { sidebarEntries: entries, pinnedAgentIds: pinnedAgents } = navigation.snapshot;
+      patchSettings({ sessionKey: "agent:main:second", lastActiveSessionKey: "agent:main:second" });
+      expect(theme.settings.sessionKey).toBe("agent:main:second");
+      expect(navigation.snapshot.sidebarEntries).toBe(entries);
+      expect(navigation.snapshot.pinnedAgentIds).toBe(pinnedAgents);
+      listener.mockClear();
       theme.refresh();
       expect(listener).not.toHaveBeenCalled();
       theme.refresh({ notify: true });
@@ -529,11 +536,22 @@ describe("gateway settings and layout persistence", () => {
 
       persistSessionToken(first.gatewayUrl, "synthetic-rotated-credential");
       credentialReads.mockClear();
-      patchSettings({ composerHoldToRecord: false });
+      localStorage.setItem(
+        key,
+        JSON.stringify({
+          ...JSON.parse(localStorage.getItem(key) ?? "{}"),
+          composerHoldToRecord: false,
+        }),
+      );
+      expect(loadSettings()).not.toHaveProperty("composerHoldToRecord");
+      credentialReads.mockClear();
+      patchSettings({ chatSendShortcut: "enter" });
       expect(credentialReads.mock.calls.map(([readKey]) => readKey)).toEqual([
         `openclaw.control.token.v1:${first.gatewayUrl}`,
       ]);
-      expect(theme.settings.composerHoldToRecord).toBe(false);
+      expect(JSON.parse(localStorage.getItem(key) ?? "{}")).not.toHaveProperty(
+        "composerHoldToRecord",
+      );
       expect(JSON.parse(localStorage.getItem(key) ?? "{}")).not.toHaveProperty("token");
       expect(loadSettings().token).toBe("synthetic-rotated-credential");
     } finally {
@@ -567,27 +585,16 @@ describe("gateway settings and layout persistence", () => {
     }
   });
 
+  it("rejects non-object settings instead of caching them as a gateway record", () => {
+    const gatewayUrl = expectedGatewayUrl("");
+    localStorage.setItem(`openclaw.control.settings.v1:${gatewayUrl}`, "[]");
+    expect(readSettingsForGateway(localStorage, gatewayUrl)).toBeNull();
+  });
+
   it("normalizes persisted text scale to the nearest supported stop", () => {
     writeStored({ gatewayUrl: expectedGatewayUrl(""), textScale: 123 });
     expect(loadSettings().textScale).toBe(125);
   });
-
-  it.each([
-    [
-      { name: "Buns", avatar: "🦞" },
-      { name: "Buns", avatar: "🦞" },
-    ],
-    [
-      { name: "  ", avatar: "https://example.com/avatar.png" },
-      { name: null, avatar: null },
-    ],
-  ])(
-    "normalizes local user identity independently from Gateway settings: %j",
-    (stored, expected) => {
-      localStorage.setItem("openclaw.control.user.v1", JSON.stringify(stored));
-      expect(loadLocalUserIdentity()).toEqual(expected);
-    },
-  );
 
   it("falls back to claw when persisted custom theme palettes are invalid", () => {
     writeStored({

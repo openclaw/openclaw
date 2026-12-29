@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
-import { runSessionTurnCountTests } from "./session-turn-commit.test-support.js";
+import {
+  runSessionTurnCountTests,
+  runSessionTurnReplyRecipientTests,
+} from "./session-turn-commit.test-support.js";
 import { useTempSessionsFixture } from "./test-helpers.js";
 
 const fixture = useTempSessionsFixture("openclaw-turn-count-");
@@ -10,4 +13,6 @@ afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
 
-runSessionTurnCountTests({ engine: "sqlite", storePath: fixture.storePath, run: (run) => run() });
+for (const runTests of [runSessionTurnCountTests, runSessionTurnReplyRecipientTests]) {
+  runTests({ engine: "sqlite", storePath: fixture.storePath, run: (run) => run() });
+}

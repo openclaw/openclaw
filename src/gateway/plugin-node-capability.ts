@@ -15,7 +15,6 @@ import {
   type GatewayPolicyClient,
 } from "./server/ws-policy-close.js";
 
-/** Path marker used to scope plugin-hosted node URLs with one-time capabilities. */
 export const PLUGIN_NODE_CAPABILITY_PATH_PREFIX = "/__openclaw__/cap";
 const PLUGIN_NODE_CAPABILITY_QUERY_PARAM = "oc_cap";
 export const DEFAULT_PLUGIN_NODE_CAPABILITY_TTL_MS = 10 * 60_000;
@@ -27,16 +26,13 @@ export type PluginNodeCapabilitySurface = {
 };
 
 export type PluginNodeCapabilityClient = {
-  /** Retired clients cannot back HTTP capability auth or its renewal while close is pending. */
   invalidated?: boolean;
-  /** Handshake-resolved host, retained so newly enabled surfaces need no reconnect. */
   pluginSurfaceBaseUrl?: string;
   pluginSurfaceUrls?: Record<string, string>;
   pluginNodeCapabilitySurfaces?: Record<string, PluginNodeCapabilitySurface>;
   pluginNodeCapabilities?: Record<string, { capability: string; expiresAtMs: number }>;
 };
 
-/** Prepare credentials before publication; the returned commit only swaps owned records. */
 function prepareClientPluginNodeCapabilities(params: {
   client: PluginNodeCapabilityClient;
   surfaces: readonly PluginNodeCapabilitySurface[];
@@ -94,7 +90,6 @@ function prepareClientPluginNodeCapabilities(params: {
   };
 }
 
-/** Index surfaces by normalized surface id, keeping the strictest TTL per surface. */
 export function indexPluginNodeCapabilitySurfaces(
   surfaces: readonly PluginNodeCapabilitySurface[],
 ): Record<string, PluginNodeCapabilitySurface> {
@@ -116,14 +111,11 @@ export function indexPluginNodeCapabilitySurfaces(
   return indexed;
 }
 
-/** Reconnect changed nodes so the handshake owns newly scoped URLs and capabilities. */
 export function reconcileClientPluginNodeCapabilities(
   client: PluginNodeCapabilityClient & GatewayPolicyClient & { connect: ConnectParams },
   surfaces: Record<string, PluginNodeCapabilitySurface>,
   close?: () => void,
 ): boolean {
-  // Legacy descriptor changes alter session protocol ceilings. Current nodes only
-  // need affected caps or URLs, including URLs retained after policy narrows caps.
   if (
     client.connect.role !== "node" ||
     (client.connect.maxProtocol < PROTOCOL_VERSION
@@ -144,7 +136,6 @@ export function reconcileClientPluginNodeCapabilities(
   return false;
 }
 
-/** Prepare one reload's credentials, then reconcile handshakes before swapping them. */
 export function preparePluginNodeCapabilityPublication(
   clients: Iterable<Parameters<typeof reconcileClientPluginNodeCapabilities>[0]>,
   surfaces: readonly PluginNodeCapabilitySurface[],
@@ -279,7 +270,6 @@ function pluginNodeCapabilityFromScopedHostUrl(rawUrl: string): string | undefin
   }
 }
 
-/** Detect conflicting scoped capabilities while allowing transport host rewriting. */
 export function pluginNodeCapabilityScopedHostUrlsConflict(first: string, second: string): boolean {
   const firstCapability = pluginNodeCapabilityFromScopedHostUrl(first);
   const secondCapability = pluginNodeCapabilityFromScopedHostUrl(second);
@@ -288,7 +278,6 @@ export function pluginNodeCapabilityScopedHostUrlsConflict(first: string, second
   );
 }
 
-/** Check whether a client's current scoped surface URL still has live authorization. */
 export function hasAuthorizedClientPluginNodeCapabilityUrl(params: {
   client: PluginNodeCapabilityClient;
   surface: PluginNodeCapabilitySurface;
@@ -307,7 +296,6 @@ export function hasAuthorizedClientPluginNodeCapabilityUrl(params: {
   );
 }
 
-/** Parse and rewrite scoped capability URLs into canonical paths plus query tokens. */
 export function normalizePluginNodeCapabilityScopedUrl(
   rawUrl: string,
 ): NormalizedPluginNodeCapabilityUrl {
@@ -320,20 +308,19 @@ export function normalizePluginNodeCapabilityScopedUrl(
     };
   }
   const prefix = `${PLUGIN_NODE_CAPABILITY_PATH_PREFIX}/`;
-  let scopedPath = false;
+  const scopedPath = url.pathname.startsWith(prefix);
   let malformedScopedPath = false;
   let capabilityFromPath: string | undefined;
   let rewrittenUrl: string | undefined;
 
-  if (url.pathname.startsWith(prefix)) {
-    scopedPath = true;
+  if (scopedPath) {
     const remainder = url.pathname.slice(prefix.length);
     const slashIndex = remainder.indexOf("/");
     if (slashIndex <= 0) {
       malformedScopedPath = true;
     } else {
       const encodedCapability = remainder.slice(0, slashIndex);
-      const canonicalPath = remainder.slice(slashIndex) || "/";
+      const canonicalPath = remainder.slice(slashIndex);
       let decoded: string | undefined;
       try {
         decoded = decodeURIComponent(encodedCapability);
@@ -341,12 +328,10 @@ export function normalizePluginNodeCapabilityScopedUrl(
         malformedScopedPath = true;
       }
       capabilityFromPath = normalizeOptionalString(decoded);
-      if (!capabilityFromPath || !canonicalPath.startsWith("/")) {
+      if (!capabilityFromPath || /^\/(?:\/|%2f|%5c)/i.test(canonicalPath)) {
         malformedScopedPath = true;
       } else {
         url.pathname = canonicalPath;
-        // The path is the minted node URL. A copied stale query must never
-        // override the capability the current scoped path authorizes.
         url.searchParams.set(PLUGIN_NODE_CAPABILITY_QUERY_PARAM, capabilityFromPath);
         rewrittenUrl = `${url.pathname}${url.search}`;
       }

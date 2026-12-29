@@ -6,29 +6,77 @@ import {
   getPluginCacheRetirementSignal,
   retainPluginCache,
   retirePluginCacheInstance,
+  withPluginCache,
+  type PluginCache,
 } from "./plugin-cache.js";
+import {
+  hasPluginGenerationSourceCustody,
+  withPluginGenerationSourceCustody,
+} from "./plugin-generation-source-lookup.js";
 import type { PreparedPluginGenerationArtifact } from "./plugin-generation-worker.js";
 import { isPluginSourceAcquisitionError } from "./plugin-instance-error.js";
 import { bindPluginInstanceModuleLoader } from "./plugin-instance-module-loader.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { resolveBundledPluginStateOperationCapture } from "./plugin-state-operation-module-loader.js";
+import { preparePluginLoaderAliases } from "./sdk-alias.js";
 
-function setupKey(record: PluginManifestRecord, source: string, stateOperations?: false) {
-  return `setup:${record.id}:${source}${stateOperations === false ? ":no-state-operations" : ""}`;
+export class PluginSetupPreparationRequiredError extends Error {
+  constructor(
+    readonly record: PluginManifestRecord,
+    readonly source: string,
+    readonly rootDir: string,
+    readonly stateOperations?: false,
+    readonly configRepairOnly?: boolean,
+    readonly cache: PluginCache = getPluginCache(),
+  ) {
+    super(`Plugin ${record.id} Doctor source must be prepared before loading`);
+  }
 }
 
-/** Setup callbacks belong to the inventory that loaded them. */
+export async function withPreparedPluginSetupRead<T>(read: () => T): Promise<T> {
+  return withPluginGenerationSourceCustody(() =>
+    withPluginSetupPreparation({}, async ({ cache, assertCurrent }) => {
+      for (;;) {
+        try {
+          return read();
+        } catch (error) {
+          if (!(error instanceof PluginSetupPreparationRequiredError)) {
+            throw error;
+          }
+          await withPluginCache(error.cache, () =>
+            preparePluginSetupModuleLoader(error.record, error.source, error.rootDir, {
+              stateOperations: error.stateOperations,
+              configRepairOnly: error.configRepairOnly,
+              assertCurrent: () => withPluginCache(cache, assertCurrent),
+            }),
+          );
+          assertCurrent();
+        }
+      }
+    }),
+  );
+}
+
+function setupKey(
+  record: PluginManifestRecord,
+  source: string,
+  { stateOperations, configRepairOnly }: SetupOptions,
+) {
+  return `setup:${record.id}:${source}${configRepairOnly ? ":config-repair" : stateOperations === false ? ":no-state-operations" : ""}`;
+}
+
+type SetupOptions = { stateOperations?: false; configRepairOnly?: boolean };
+
 export function getPluginSetupModuleLoader(
   record: PluginManifestRecord,
   source: string,
   rootDir: string,
-  options: {
-    stateOperations?: false;
+  options: SetupOptions & {
     preparedArtifact?: PreparedPluginGenerationArtifact;
   } = {},
 ) {
   const cache = getPluginCache();
-  const key = setupKey(record, source, options.stateOperations);
+  const key = setupKey(record, source, options);
   const cached = cache.setupModules.get(key);
   if (cached?.setupPreparationFailure) {
     throw cached.setupPreparationFailure;
@@ -36,13 +84,29 @@ export function getPluginSetupModuleLoader(
   if (!cached && cache.retirement) {
     throw new Error(`Plugin ${record.id} setup inventory has retired`);
   }
+  if (
+    !cached &&
+    hasPluginGenerationSourceCustody() &&
+    !options.preparedArtifact &&
+    isMainThread &&
+    (record.origin !== "bundled" ||
+      (options.stateOperations !== false &&
+        resolveBundledPluginStateOperationCapture({ rootDir, source })))
+  ) {
+    throw new PluginSetupPreparationRequiredError(
+      record,
+      source,
+      rootDir,
+      options.stateOperations,
+      options.configRepairOnly,
+      cache,
+    );
+  }
   const instance = cached ?? new PluginInstance(record.id, { cache });
   const discard = () => {
-    // Repeated inspections share callbacks already published by successful initialization.
     if (instance.controlPlaneInitialized) {
       return;
     }
-    // A retained failed loader cannot evict its replacement; the cache joins cleanup failures.
     if (cache.setupModules.get(key) === instance) {
       cache.setupModules.delete(key);
     }
@@ -80,7 +144,6 @@ export function getPluginSetupModuleLoader(
   });
 }
 
-/** Keep setup selection, awaited preparation, and binding under the same cache authority. */
 export async function withPluginSetupPreparation<T>(
   options: { assertCurrent?: () => void; signal?: AbortSignal },
   run: (scope: {
@@ -112,15 +175,14 @@ export async function withPluginSetupPreparation<T>(
   }
 }
 
-/** Prepare source under the selected inventory, then bind callbacks only after authority is current. */
 export async function preparePluginSetupModuleLoader(
   record: PluginManifestRecord,
   source: string,
   rootDir: string,
-  options: { stateOperations?: false; assertCurrent?: () => void; signal?: AbortSignal } = {},
+  options: SetupOptions & { assertCurrent?: () => void; signal?: AbortSignal } = {},
 ): Promise<void> {
   return await withPluginSetupPreparation(options, async ({ cache, assertCurrent }) => {
-    const key = setupKey(record, source, options.stateOperations);
+    const key = setupKey(record, source, options);
     if (cache.setupModules.has(key)) {
       return;
     }
@@ -137,7 +199,35 @@ export async function preparePluginSetupModuleLoader(
       }
       const { preparePluginGenerationArtifact } = await import("./plugin-generation-worker.js");
       assertCurrent();
-      prepared = await preparePluginGenerationArtifact(capture ?? { rootDir, source });
+      const hostRoot =
+        preparePluginLoaderAliases({
+          modulePath: source,
+          moduleUrl: import.meta.url,
+        }).packageRoot ?? undefined;
+      if (options.configRepairOnly) {
+        const { isPackageLocalConfigRepair } = await import("./doctor-config-repair-source.js");
+        assertCurrent();
+        prepared = await preparePluginGenerationArtifact({
+          rootDir,
+          source: rootDir,
+          standalone: true,
+          hostRoot,
+        });
+        assertCurrent();
+        if (!isPackageLocalConfigRepair(prepared.artifact, source)) {
+          const discard = prepared;
+          prepared = undefined;
+          await discard.artifact.disposeAsync();
+          assertCurrent();
+        }
+      }
+      prepared ??= await preparePluginGenerationArtifact({
+        ...(capture ??
+          (options.stateOperations === false
+            ? { rootDir, source: [source, rootDir], standalone: true }
+            : { rootDir, source })),
+        hostRoot,
+      });
       assertCurrent();
       if (cache.setupModules.has(key)) {
         await prepared.artifact.disposeAsync();

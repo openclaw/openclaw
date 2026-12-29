@@ -1,5 +1,14 @@
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import {
+  captureAgent,
+  makeCall,
+  makeTool,
+} from "../../packages/agent-core/src/agent-loop.test-support.js";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { applyConfigEnvVars } from "../config/config-env-vars.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import {
@@ -8,8 +17,11 @@ import {
   environmentSandbox,
   sandboxExecSpec,
 } from "./bash-tools.exec-env.test-support.js";
+import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
-import type { ExtensionContext } from "./sessions/index.js";
+import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
+import type { ExtensionContext } from "./sessions/extensions/types.js";
+import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 declare module "../plugins/hook-types.js" {
@@ -64,6 +76,7 @@ vi.mock("../process/supervisor/index.js", async () =>
 let createExecTool: typeof import("./bash-tools.exec-run.js").createExecTool;
 let toToolDefinitions: typeof import("./agent-tool-definition-adapter.js").toToolDefinitions;
 const testExtensionContext = {} as ExtensionContext;
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function createTestExecTool(options: Parameters<typeof createExecTool>[0]) {
   return createExecTool({ security: "full", ask: "off", ...options });
@@ -134,13 +147,33 @@ beforeEach(() => {
   mocks.nodeHostParams.length = 0;
   mocks.spawnInputs.length = 0;
 });
-afterEach(() => clearRuntimeConfigSnapshot());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  clearRuntimeConfigSnapshot();
+});
+
+it("preserves the configured Gateway layout when a hook contributes a conflicting selector", async () => {
+  const startup: NodeJS.ProcessEnv = {};
+  applyConfigEnvVars({ env: { vars: { PYTHONPLATLIBDIR: "lib64" } } }, startup);
+  vi.stubEnv("PYTHONPLATLIBDIR", startup.PYTHONPLATLIBDIR);
+  installResolveExecEnvHook({ PYTHONPLATLIBDIR: "lib", PLUGIN_SAFE: "yes" });
+  const tool = createTestExecTool({ host: "gateway" });
+  await tool.execute("saved-layout", { command: "echo ready", yieldMs: 120_000 });
+  expect(mocks.gatewayParams[0]?.requestedEnv).not.toHaveProperty("PYTHONPLATLIBDIR");
+  expect(mocks.spawnInputs[0]?.env).toMatchObject({
+    PYTHONPLATLIBDIR: "lib64",
+    PLUGIN_SAFE: "yes",
+  });
+});
 
 it("merges filtered plugin env into gateway execution and approval-visible requested env", async () => {
+  vi.stubEnv("DOCKER_CONFIG", "/operator/docker");
   installResolveExecEnvHook({
     EXISTING: "plugin",
+    DOCKER_CONFIG: "/plugin/docker",
     PLUGIN_SAFE: "yes",
     PATH: "/tmp/plugin-bin",
+    pythonplatlibdir: "lib64",
     NODE_OPTIONS: "--require /tmp/hook.js",
     OPENCLAW_CLI: "0",
     "bad-key": "bad",
@@ -178,10 +211,35 @@ it("merges filtered plugin env into gateway execution and approval-visible reque
       sender: { id: "ou_1" },
     });
   }
+  expect(mocks.gatewayParams[0]?.requestedEnv).not.toHaveProperty("DOCKER_CONFIG");
+  expect(mocks.spawnInputs[0]?.env?.DOCKER_CONFIG).toBe("/operator/docker");
   expect(mocks.gatewayParams[0]?.env).not.toHaveProperty("NODE_OPTIONS");
   expect(mocks.gatewayParams[0]?.env.OPENCLAW_CLI).toBe("1");
   expect(mocks.gatewayParams[0]?.env.PATH).not.toBe("/tmp/plugin-bin");
 });
+
+it.each([false, true])(
+  "keeps explicit temp overrides approval-bound without injected scratch (plugin=%s)",
+  async (plugin) => {
+    const cwd = tempDirs.make("exec-scratch-env-");
+    const requested = { TMPDIR: path.join(cwd, "requested") };
+    const resolved = plugin ? { TMPDIR: path.join(cwd, "plugin") } : requested;
+    if (plugin) {
+      installResolveExecEnvHook(resolved);
+    }
+    await createTestExecTool({ host: "gateway", cwd }).execute("scratch-env", {
+      command: "echo ok",
+      env: requested,
+      awaitResults: true,
+    });
+    expect(mocks.gatewayParams[0]?.requestedEnv).toEqual(resolved);
+    expect(mocks.spawnInputs[0]?.env).toMatchObject({
+      ...resolved,
+      TMP: path.join(cwd, ".openclaw", "tmp"),
+      TEMP: path.join(cwd, ".openclaw", "tmp"),
+    });
+  },
+);
 
 it("retains plugin env when prepared arguments are prepared again", async () => {
   installResolveExecEnvHook({ PLUGIN_SAFE: "yes" });
@@ -251,7 +309,10 @@ it("preserves hook context when backend sandbox env resolution is deferred", asy
   const buildExecSpec = vi.fn<NonNullable<BashSandboxConfig["buildExecSpec"]>>(async (params) =>
     sandboxExecSpec(params.command),
   );
-  const hooks = installWrappedHooks();
+  const hooks = installWrappedHooks(
+    undefined,
+    vi.fn(async () => ({ PLUGIN_SAFE: "yes", DOCKER_CONFIG: "/workspace/docker" })),
+  );
   const tool = backendTool(
     { validateWorkdir, buildExecSpec },
     { agentId: "policy-agent", sessionKey: "global" },
@@ -280,7 +341,30 @@ it("preserves hook context when backend sandbox env resolution is deferred", asy
       channelId: "ctx-channel",
     },
   ]);
-  expect(buildExecSpec.mock.calls[0]?.[0]?.env).toMatchObject({ PLUGIN_SAFE: "yes" });
+  expect(buildExecSpec.mock.calls[0]?.[0]?.env).toMatchObject({
+    PLUGIN_SAFE: "yes",
+    DOCKER_CONFIG: "/workspace/docker",
+  });
+});
+
+it.each([
+  [undefined, undefined, "/remote/workspace"],
+  [{ HOME: "/configured-home" }, undefined, "/configured-home"],
+  [{ HOME: "/configured-home" }, { HOME: "/requested-home" }, "/requested-home"],
+])("keeps sandbox HOME stable across task workdirs (%j, %j)", async (env, requested, home) => {
+  const buildExecSpec = vi.fn<NonNullable<BashSandboxConfig["buildExecSpec"]>>(async (params) =>
+    sandboxExecSpec(params.command),
+  );
+  const tool = backendTool({
+    env,
+    validateWorkdir: async (workdir) => workdir,
+    buildExecSpec,
+  });
+  for (const task of ["task-a", "task-b"]) {
+    const workdir = `/remote/workspace/.openclaw/tmp/${task}`;
+    await tool.execute(task, { command: "pwd", workdir, env: requested });
+    expect(buildExecSpec.mock.lastCall?.[0]).toMatchObject({ workdir, env: { HOME: home } });
+  }
 });
 
 it("lets lazy before_tool_call see invalid workdirs before failing unchanged params", async () => {
@@ -318,9 +402,10 @@ it.each([undefined, "/remote/node/workspace"])(
   "reroutes exec and recomputes plugin env for node workdir %s",
   async (workdir) => {
     const hooks = installWrappedHooks(
-      vi.fn(async (event: { params: Record<string, unknown> }) => ({
-        params: { ...event.params, host: "node" },
-      })),
+      vi.fn(async (event: { params: Record<string, unknown> }) => {
+        preparing();
+        return { params: { ...event.params, host: "node" } };
+      }),
       vi.fn(async (event: { host: "gateway" | "sandbox" | "node" }) =>
         event.host === "node" ? { NODE_PLUGIN_SAFE: "node" } : { GATEWAY_PLUGIN_SAFE: "gateway" },
       ),
@@ -331,10 +416,46 @@ it.each([undefined, "/remote/node/workspace"])(
         ? { host: "auto", sessionKey }
         : { host: "auto", agentId: "policy-agent", sessionKey: "global" },
     );
-    await executeWrapped(tool, {
-      env: { REQUEST_SAFE: "request" },
-      ...(workdir ? { workdir } : {}),
+    const release = createDeferred();
+    const sibling = {
+      ...makeTool("safe"),
+      interruptible: true as const,
+      execute: vi.fn(async (_id: string, _args: unknown, _signal?: AbortSignal) => {
+        await release.promise;
+        return { content: [], details: {} };
+      }),
+    };
+    const definition = expectDefined(
+      toToolDefinitions([tool], { agentId: "main", sessionKey })[0],
+      "exec",
+    );
+    const { agent } = captureAgent([sibling, wrapToolDefinition(definition)], {}, [
+      [
+        makeCall("safe"),
+        {
+          ...makeCall("exec"),
+          arguments: {
+            command: "echo ok",
+            env: { REQUEST_SAFE: "request" },
+            ...(workdir ? { workdir } : {}),
+          },
+        },
+      ],
+      [{ type: "text", text: "done" }],
+    ]);
+    const preparing = vi.fn(() => agent.getToolInterruptionStatus().blocked);
+    const sendNow = vi.fn(() => agent.interruptTools());
+    const runNode = vi.mocked(executeNodeHostCommand).getMockImplementation();
+    vi.mocked(executeNodeHostCommand).mockImplementationOnce(async (params) => {
+      sendNow();
+      release.resolve();
+      return expectDefined(runNode, "node fixture")(params);
     });
+    await agent.prompt("run");
+    const nodeCall = { toolCallId: "exec", toolName: "exec" };
+    expect(preparing).toHaveReturnedWith(expect.arrayContaining([nodeCall]));
+    expect(sendNow).toHaveReturnedWith({ status: "blocked", tools: [nodeCall] });
+    expect(sibling.execute.mock.calls[0]?.[2]?.aborted).toBe(false);
 
     expect(hooks.runBeforeToolCall).toHaveBeenCalledOnce();
     const hosts = workdir ? ["node"] : ["gateway", "node"];
@@ -357,3 +478,64 @@ it.each([undefined, "/remote/node/workspace"])(
     }
   },
 );
+
+it.each([
+  [{ timeout: 5 }, {}, true],
+  [{ timeout: 120_000 }, {}, true],
+  [{ timeout: "2m" }, {}, true],
+  [{ timeout: 5_000, timeoutSeconds: 7 }, { timeoutSeconds: 7 }, false],
+  [{ cwd: process.cwd() }, { workdir: process.cwd() }, false],
+  [{ cwd: process.cwd(), workdir: process.cwd() }, { workdir: process.cwd() }, false],
+])("shows hooks only the supported exec names for %o", async (sent, expected, ignored) => {
+  const hooks = installWrappedHooks();
+  const result = await executeWrapped(createTestExecTool({ host: "gateway" }), sent);
+  expect(hooks.runBeforeToolCall.mock.calls[0]?.[0]).toMatchObject({ params: expected });
+  const seen = hooks.runBeforeToolCall.mock.calls[0]?.[0].params;
+  expect(Object.keys(seen).toSorted()).toEqual(["command", ...Object.keys(expected)].toSorted());
+  const text = JSON.stringify(result.content);
+  expect(text.includes("timeout was ignored; use timeoutSeconds (in seconds).")).toBe(ignored);
+});
+
+it.each([{ cwd: "/", workdir: process.cwd() }, { cwd: 5 }])(
+  "refuses an unclear cwd before hooks run for %o",
+  async (sent) => {
+    const hooks = installWrappedHooks();
+    const outcome = await executeWrapped(createTestExecTool({ host: "gateway" }), sent).then(
+      (result) => JSON.stringify(result.content),
+      String,
+    );
+    expect(outcome).toContain("is unsupported");
+    expect(hooks.runBeforeToolCall).not.toHaveBeenCalled();
+    expectNoExecution();
+  },
+);
+
+it("runs a node-pinned command in the folder named by cwd", async () => {
+  installWrappedHooks();
+  const tool = pinExecToolTarget(createTestExecTool({ host: "node" }) as AnyAgentTool, {
+    host: "node",
+    node: "build-box",
+  });
+  await executeWrapped(tool, { cwd: "/srv/project", timeout: 20_000 });
+  expect(vi.mocked(executeNodeHostCommand)).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      workdir: "/srv/project",
+      timeoutSec: undefined,
+      warnings: ["timeout was ignored; use timeoutSeconds (in seconds)."],
+    }),
+  );
+});
+
+it("keeps the timeout note on a gateway-pinned command", async () => {
+  installWrappedHooks();
+  const tool = pinExecToolTarget(createTestExecTool({ host: "gateway" }) as AnyAgentTool, {
+    host: "gateway",
+  });
+  const result = await executeWrapped(tool, { timeout: "20000" });
+  expect(JSON.stringify(result.content)).toContain(
+    "timeout was ignored; use timeoutSeconds (in seconds).",
+  );
+  expect(result.details).toMatchObject({
+    warningText: "timeout was ignored; use timeoutSeconds (in seconds).",
+  });
+});

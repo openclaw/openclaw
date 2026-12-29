@@ -2,6 +2,7 @@ import { Type, type Static } from "typebox";
 import { TemporalFilters } from "./chronicle-contract.js";
 import { Summary } from "./inspection-contract.js";
 import { text, Envelope } from "./model.js";
+import { ClaimInput } from "./mutation-contract.js";
 import { QueryFreshness } from "./query-freshness.js";
 
 const filters = {
@@ -37,6 +38,12 @@ const locator = Type.Object({
   start_line: Type.Optional(Type.Integer()),
   end_line: Type.Optional(Type.Integer()),
 });
+const viaDescription =
+  "Set with matches=[superseded]: the query matched this earlier, superseded record, not the returned one, which is its current replacement. Pins the matched revision.";
+const Via = Type.Object(
+  { id: text(96), title: text(500), path: text(500), revision: Type.Integer(), hash: text(64) },
+  { description: viaDescription },
+);
 const hit = Type.Object({
   record: Summary,
   citation: Type.Object({
@@ -61,38 +68,19 @@ const hit = Type.Object({
     truncated: Type.Boolean(),
   }),
   matches: Type.Array(text(20), { maxItems: 4 }),
+  via: Type.Optional(Via),
   score: Type.Union([Type.Number(), Type.Null()]),
   attribution: text(1000),
   assertionOrigin: text(30),
   evidence: Type.Array(locator, { maxItems: 3 }),
   evidenceTruncated: Type.Boolean(),
 });
-/** Full ranked hit with citation, locators and evidence. */
 export type FullHit = Static<typeof hit>;
-/** Agent-default hit: identity, a short snippet and matched fields; no citation or evidence. */
-export const CompactHit = Type.Object(
-  {
-    record: Type.Pick(Summary, [
-      "id",
-      "title",
-      "kind",
-      "type",
-      "path",
-      "revision",
-      "lifecycle",
-      "valid",
-    ]),
-    snippet: Type.Object({
-      field: Type.Union([Type.Literal("title"), Type.Literal("aliases"), Type.Literal("body")]),
-      text: text(200),
-    }),
-    matches: Type.Array(text(20), { maxItems: 4 }),
-  },
-  { additionalProperties: false },
-);
-export type CompactHit = Static<typeof CompactHit>;
+export type WorkerSearchHit = FullHit & {
+  compactMatchOffset?: number;
+  compactCommentContinues?: true;
+};
 const common = {
-  // Page-local evidence count understood by Active Memory's custom-tool result gate.
   hits: Type.Array(hit, { maxItems: 50 }),
   resultCount: Type.Integer(),
   offset: Type.Integer(),
@@ -103,6 +91,9 @@ const common = {
 export const SearchOutput = Type.Object(
   {
     ...common,
+    writeFences: Type.Optional(
+      Type.Required(Type.Pick(ClaimInput, ["expectedVaultId", "expectedOntologyFingerprint"])),
+    ),
     mode: Type.Literal("keyword"),
     queryMode: Type.Union([Type.Literal("all"), Type.Literal("any"), Type.Literal("phrase")]),
     total: Type.Union([Type.Integer(), Type.Null()]),
@@ -135,17 +126,3 @@ export const LookupOutput = Type.Object(
   { additionalProperties: false },
 );
 export type LookupOutput = Static<typeof LookupOutput>;
-// Agent tool hits: full on `detail: "full"`, otherwise compact.
-const toolHits = Type.Array(Type.Union([hit, CompactHit]), { maxItems: 50 });
-/** knowledge_grep tool output: SearchOutput with full or compact hits. */
-export const ToolSearchOutput = Type.Object(
-  { ...SearchOutput.properties, hits: toolHits },
-  { additionalProperties: false },
-);
-export type ToolSearchOutput = Static<typeof ToolSearchOutput>;
-/** knowledge_lookup tool output: LookupOutput with full or compact hits. */
-export const ToolLookupOutput = Type.Object(
-  { ...LookupOutput.properties, hits: toolHits },
-  { additionalProperties: false },
-);
-export type ToolLookupOutput = Static<typeof ToolLookupOutput>;

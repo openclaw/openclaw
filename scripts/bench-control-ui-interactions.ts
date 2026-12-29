@@ -1,6 +1,4 @@
 import { execFileSync, spawn } from "node:child_process";
-// Production-renderer warm interactions. Trace once for attribution; compare untraced AB pairs.
-// --thread-cpu-time excludes renderer descheduling from duration metrics.
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -18,11 +16,13 @@ import {
   installMockGateway,
   resolvePlaywrightChromiumExecutablePath,
 } from "../ui/src/test-helpers/control-ui-e2e.ts";
+import { installNativePluginMockGateway } from "../ui/src/test-helpers/control-ui-plugin-e2e.ts";
 import type { ProjectionFixtureFacts } from "../ui/src/test-helpers/control-ui-projection-fixture-contract.ts";
 import { createControlUiSandboxFixtureServer } from "../ui/src/test-helpers/control-ui-sandbox-fixture-server.ts";
 import { createTeamScaleSidebarListOwner } from "../ui/src/test-helpers/control-ui-sidebar-list-fixture.ts";
 import { startControlUiBenchGatewayServer } from "./lib/control-ui-bench-gateway-server.ts";
 import { mapColdLoadCpuProfile, summarizeCpuProfile } from "./lib/control-ui-cold-load-trace.ts";
+import { frames as settle } from "./lib/control-ui-interaction-navigation.ts";
 import {
   createScenarioFixture,
   interactionScenarios,
@@ -35,6 +35,7 @@ import {
 } from "./lib/control-ui-interaction-scenarios.ts";
 import {
   clipInteractionCpuProfile,
+  collectInteractionStyleSheets,
   summarizeInteractionSelectors,
   summarizeInteractionTrace,
   summarizeLongTaskCpuProfiles,
@@ -63,6 +64,7 @@ import {
   createWorkboardResourceFixture,
   prepareWorkboardResourceSource,
 } from "./lib/control-ui-workboard-resource-fixture.ts";
+import { summarizeBenchmarkDistribution as distribution } from "./lib/perf-duration-distribution.ts";
 
 const { values } = parseArgs({
   options: {
@@ -169,26 +171,6 @@ const viewports = [
   { name: "mobile", width: 390, height: 844 },
 ].filter((viewport) => values.viewport === "both" || values.viewport === viewport.name);
 
-async function settle(page: Page) {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      }),
-  );
-}
-
-function distribution(numbers: number[]) {
-  const sorted = numbers.toSorted((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return {
-    median: sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2,
-    p95: sorted[Math.ceil(sorted.length * 0.95) - 1]!,
-    min: sorted[0]!,
-    max: sorted.at(-1)!,
-  };
-}
-
 type ProcessWakeupSample = {
   sampleStartMach: string;
   sampleEndMach: string;
@@ -206,7 +188,6 @@ type ProcessWakeupSample = {
   }>;
 };
 type ProcessWakeupSnapshot = {
-  // CDP supplies cumulative whole-process CPU seconds; rusage CPU units are not assumed.
   cdpProcesses: Array<{ id: number; type: string; cumulativeCpuSeconds: number }>;
   rusage: ProcessWakeupSample;
 };
@@ -236,7 +217,6 @@ async function readProcessWakeups(
   ) {
     throw new Error("The active owned browser did not supply one valid process set");
   }
-  // No process discovery: only this owned browser's explicit OS PIDs reach libproc.
   const rusage: ProcessWakeupSample = JSON.parse(
     execFileSync(reader, ids.map(String), { encoding: "utf8", timeout: 10_000 }),
   );
@@ -337,6 +317,7 @@ type Result = {
     after?: Awaited<ReturnType<typeof captureRetention>> & { artifact: string };
   };
   longTasks?: { count: number; totalMs: number; maxMs: number };
+  geometryReads?: { clientHeight: number; scrollHeight: number };
   cls?: number;
   requests?: Record<string, number>;
   scenarioEvidence?: InteractionEvidence;
@@ -401,7 +382,6 @@ if (values["process-wakeups"]) {
           .update(await readFile(source))
           .digest("hex"),
       };
-      // Build once before launching Chromium, never during an observation.
       execFileSync(processWakeupBuild.command, argv, { timeout: 30_000, stdio: "pipe" });
       processWakeupReader = executable;
     } catch (error) {
@@ -434,7 +414,6 @@ async function launchNativeVisibilityContext() {
       "--no-default-browser-check",
       "--password-store=basic",
       "--use-mock-keychain",
-      // Full Chrome headless still hides a natively minimized window; the headless shell does not.
       "--headless=new",
       ...memoryArgs,
       "about:blank",
@@ -494,8 +473,6 @@ async function launchNativeVisibilityContext() {
       };
       child.stderr.on("data", readEndpoint);
     });
-    // Playwright's normal contexts force focus/visibility even after minimization.
-    // Only this runner-owned fresh profile uses native browser visibility.
     nativeBrowser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
     const context = nativeBrowser.contexts()[0];
     if (!context) {
@@ -770,11 +747,9 @@ try {
               await page.bringToFront();
             }
             page.setDefaultTimeout(15_000 * cpuThrottle);
-            // tsx preserves names in serialized fixture callbacks, as in the cold-load runner.
             await page.addInitScript("globalThis.__name = (fn) => fn");
             await page.addInitScript(() => performance.setResourceTimingBufferSize(2048));
             await page.addInitScript(installInteractionNavigationPreloadObserver);
-            // Random per-load pets can repaint continuously; measure the selected interaction.
             await page.addInitScript(
               ({ key, gatewayUrl }) => {
                 if (window !== window.top) {
@@ -827,7 +802,6 @@ try {
             cdp = await context.newCDPSession(page);
             await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle });
             if (values["function-counts"]) {
-              // Starting after warmup can miss calls in already optimized functions.
               await cdp.send("Profiler.enable");
               await cdp.send("Profiler.startPreciseCoverage", { callCount: true, detailed: true });
               preciseCoverage = true;
@@ -838,7 +812,6 @@ try {
                 scenario.fixture?.browserResources ||
                 scenario.fixture?.workboardResources)
             ) {
-              // Native default contexts allow service workers, which hide fixture fetches from page.route.
               await cdp.send("Network.enable");
               await cdp.send("Network.setBypassServiceWorker", { bypass: true });
             }
@@ -857,7 +830,7 @@ try {
               viewerProfileId: "interaction-viewer",
               now: 1_800_000_000_000,
               defaults: { model: "model-0", modelProvider: "example", contextTokens: 128_000 },
-              owners: [],
+              owners: scenario.sessionOwners ?? [],
             });
             const boardResponse = createProjectionBoardResponses();
             const defaultRequestHandlers: Record<string, (params: unknown) => unknown> = {
@@ -878,11 +851,14 @@ try {
                 return sessions.list(params).result;
               },
             };
-            // Keep the same readiness contract with a timeout scaled for intentional throttling.
-            const gateway = await installMockGateway(
+            const installGateway = workboardSource
+              ? installNativePluginMockGateway
+              : installMockGateway;
+            const gateway = await installGateway(
               page,
               { ...fixture, awaitInitialRoster: false },
               {
+                nativeAssetLatencyMs: assetLatencyMs,
                 requestHandlers: {
                   ...defaultRequestHandlers,
                   ...scenario.createRequestHandlers?.(defaultRequestHandlers),
@@ -922,7 +898,6 @@ try {
                 scenario.projectionFamily,
                 values["projection-counts"],
               );
-              // Native instance fixtures have no shell or navigation prefetch owner.
               if (scenario.route !== "/instance-resource-fixture.html") {
                 await page.waitForFunction(() => window.openclawControlUi !== undefined);
                 await settleSidebarBackgroundWork(page);
@@ -931,7 +906,6 @@ try {
             if (scenario.route !== "/instance-resource-fixture.html") {
               result.navigationPreloads = await settleInteractionNavigationPreloads(page);
             }
-            // Slow CPUs can still be loading boot modules after the first ready frame.
             await page.waitForLoadState("networkidle");
             await page.evaluate(() => document.fonts.ready.then(() => undefined));
             await settle(page);
@@ -947,7 +921,6 @@ try {
             });
             if (values["retained-heap"]) {
               const artifact = `${artifactPrefix}.before.heapsnapshot`;
-              // Scenarios can retain request-count cursors from preparation.
               const initial = await captureRetention(page, cdp, path.join(artifactDir, artifact), {
                 preserveFixtureRequests: true,
               });
@@ -957,19 +930,7 @@ try {
               };
             }
             if (values["selector-stats"]) {
-              cdp.on(
-                "CSS.styleSheetAdded",
-                ({ header }: { header: InteractionStyleSheet & { styleSheetId: string } }) =>
-                  styleSheets.set(header.styleSheetId, {
-                    sourceURL: header.sourceURL,
-                    origin: header.origin,
-                    title: header.title,
-                    startLine: header.startLine,
-                    startColumn: header.startColumn,
-                  }),
-              );
-              await cdp.send("DOM.enable");
-              await cdp.send("CSS.enable");
+              await collectInteractionStyleSheets(cdp, styleSheets);
             }
             if (trace) {
               cdp.on("Tracing.dataCollected", ({ value }: { value: unknown[] }) =>
@@ -1003,7 +964,6 @@ try {
                 windowId,
                 bounds: { windowState: "minimized" },
               });
-              // Never simulate hidden: an unhidden or frozen renderer would make this idle measurement meaningless.
               const hidden = await page
                 .waitForFunction(() => document.visibilityState === "hidden", undefined, {
                   timeout: 1_000,
@@ -1099,7 +1059,28 @@ try {
                 observation.error = String(error);
               }
             }
-            const taskProbe = await page.evaluateHandle(() => {
+            const taskProbe = await page.evaluateHandle((countGeometry) => {
+              const geometryReads = { clientHeight: 0, scrollHeight: 0 };
+              const geometryProperties: Array<[keyof typeof geometryReads, PropertyDescriptor]> =
+                [];
+              if (countGeometry) {
+                for (const key of ["clientHeight", "scrollHeight"] as const) {
+                  const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, key)!;
+                  geometryProperties.push([key, descriptor]);
+                  Object.defineProperty(Element.prototype, key, {
+                    ...descriptor,
+                    get(this: Element): number {
+                      if (
+                        performance.getEntriesByName("interaction:start").length &&
+                        !performance.getEntriesByName("interaction:end").length
+                      ) {
+                        geometryReads[key] += 1;
+                      }
+                      return descriptor.get!.call(this);
+                    },
+                  });
+                }
+              }
               const durations: number[] = [];
               const observer = new PerformanceObserver((list) => {
                 durations.push(...list.getEntries().map((entry) => entry.duration));
@@ -1122,6 +1103,9 @@ try {
               shiftObserver?.observe({ type: "layout-shift" });
               return {
                 read() {
+                  for (const [key, descriptor] of geometryProperties) {
+                    Object.defineProperty(Element.prototype, key, descriptor);
+                  }
                   durations.push(...observer.takeRecords().map((entry) => entry.duration));
                   observer.disconnect();
                   if (shiftObserver) {
@@ -1138,7 +1122,6 @@ try {
                     if (shift.at < start || shift.at > end) {
                       continue;
                     }
-                    // CLS is the largest burst: less than 1s between shifts, at most 5s long.
                     if (shift.at - previousShift < 1_000 && shift.at - windowStart < 5_000) {
                       windowValue += shift.value;
                     } else {
@@ -1149,6 +1132,7 @@ try {
                     cls = Math.max(cls, windowValue);
                   }
                   return {
+                    geometryReads: countGeometry ? geometryReads : undefined,
                     longTasks: {
                       count: durations.length,
                       totalMs: durations.reduce((sum, duration) => sum + duration, 0),
@@ -1158,7 +1142,7 @@ try {
                   };
                 },
               };
-            });
+            }, values["function-counts"]);
             const before = await metrics(cdp);
             if (values["function-counts"]) {
               const artifact = `${artifactPrefix}.preparation-function-coverage.json`;

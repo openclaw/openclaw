@@ -65,7 +65,6 @@ it("remeasures skipped rows when automatic follow replaces smooth scrolling", as
   container.scrollTo = vi.fn();
   transcript.scrollToEnd({ source: "auto", behavior: "smooth" });
   row.style.height = "180px";
-  // TanStack suppresses ResizeObserver deliveries outside the smooth target's buffer.
   emitTranscriptResize(row, 800, 180);
   renderRows(rows);
   expect(transcriptSize(container)).toBe(before);
@@ -104,7 +103,6 @@ it.each([
     scrollHeight = total + padding;
     scrollReader(container, container.scrollHeight - container.clientHeight - distance);
     if (nativePending) {
-      // Native movement can precede the offset observer.
       container.scrollTop -= 100;
     }
     const readerOffset = container.scrollTop;
@@ -113,6 +111,14 @@ it.each([
     expect(scrollTo).not.toHaveBeenCalled();
     expect(container.scrollTop).toBe(readerOffset);
     scrollHeight += 100;
+    flushFrames();
+    await Promise.resolve();
+    for (const row of container.querySelectorAll(".chat-virtual-row")) {
+      emitTranscriptResize(row, 800, transcriptDomState.measuredRowHeight);
+    }
+    await Promise.resolve();
+    flushFrames();
+    await Promise.resolve();
     flushFrames();
     expect(container.scrollTop).toBe(
       distance === 0 && followEnabled && !nativePending ? readerOffset + 100 : readerOffset,

@@ -65,7 +65,6 @@ void runCliWithExitFinalization({
     const privateState = process.argv[2]!;
     const privateDatabase = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: privateState });
     fs.mkdirSync(path.dirname(privateDatabase), { recursive: true });
-    // The synthetic source is closed and checkpointed before creating the enclosing private view.
     fs.copyFileSync(resolveOpenClawStateSqlitePath(), privateDatabase);
     try {
       observed.push(

@@ -1,31 +1,43 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import process from "node:process";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
-import {
-  hasProviderTransportDispatcherPool,
-  stopActiveManagedProviderLocalServices,
-} from "../agents/provider-runtime-lifecycle.js";
-import { finalizeActiveDebugProxyCaptures } from "../proxy-capture/runtime-cleanup.js";
+import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
 
-// Match Gateway's harness/MCP shutdown grace; local-provider TERM/KILL already
-// consumes at most two 2-second waits. Keep command teardown bounded independently.
+const failureReporter = new AsyncLocalStorage<(name: string, error: unknown) => void>();
+export function withCliDisposerFailures<T>(
+  record: (name: string, error: unknown) => void,
+  run: () => T,
+): T {
+  return failureReporter.run(record, run);
+}
+
 const DISPOSER_TIMEOUT_MS = 5_000;
 const pendingDisposers = new Map<
   symbol,
   { name: string; operation: Promise<void>; deferred: boolean }
 >();
 
+function pauseNonTtyStdinForCliExit(): void {
+  const stdin = process.stdin;
+  if (stdin.isTTY) {
+    return;
+  }
+  try {
+    stdin.pause();
+  } catch {}
+}
+
 export function getPendingCliDisposers(): string[] {
   return [...pendingDisposers.values()].map(({ name }) => name);
 }
 
-/** Automatic process exit must join cleanup that outlived its reporting grace. */
 export async function waitForPendingCliDisposers(): Promise<void> {
   while (pendingDisposers.size > 0) {
     await Promise.allSettled([...pendingDisposers.values()].map(({ operation }) => operation));
   }
 }
 
-/** Preserve resources for overdue cleanup without making the command wait again. */
 export async function runCliDisposerAfterPending(
   name: string,
   dispose: () => Promise<void>,
@@ -37,8 +49,6 @@ export async function runCliDisposerAfterPending(
   const token = Symbol(name);
   const predecessors = pending.filter(({ deferred }) => deferred).map((entry) => entry.operation);
   const operation = Promise.resolve().then(async () => {
-    // Later deferred drains must not become mutual dependencies. Ordinary disposal can
-    // admit cleanup tails after its reporting deadline, so reselect those until idle.
     await Promise.allSettled(predecessors);
     for (;;) {
       const active = [...pendingDisposers.values()]
@@ -68,8 +78,8 @@ export async function runCliDisposer(
   const operation = Promise.resolve()
     .then(() => (runCleanup ? runCleanup(dispose) : dispose()))
     .catch(async (error: unknown) => {
+      failureReporter.getStore()?.(name, error);
       const { formatErrorMessage } = await import("../infra/errors.js");
-      // Observe failures even after the reporting deadline, without blocking later teardown.
       console.error(`CLI cleanup failed: ${name}: ${formatErrorMessage(error)}`);
     })
     .finally(() => pendingDisposers.delete(token));
@@ -78,6 +88,11 @@ export async function runCliDisposer(
     console.error(`CLI cleanup timed out: ${name} after ${timeoutMs}ms`);
   });
 }
+
+export const prepareCliResourceCleanup = createLazyRuntimeNamedExport(
+  () => import("./runtime-cleanup-resources.js"),
+  "finalizeCliResources",
+);
 
 export async function closeCliResources(cleanup?: CliHarnessCleanup): Promise<void> {
   const runCleanup = cleanup?.pluginResources?.runCleanup;
@@ -90,82 +105,49 @@ export async function closeCliResources(cleanup?: CliHarnessCleanup): Promise<vo
       await runCliDisposer("managed-proxy", cleanup.releaseManagedProxy, runCleanup);
     }
   }
-  const finalizers: Record<string, () => Promise<void>> = {
-    "agent-harnesses": async () => {
-      const { listRegisteredAgentHarnesses, disposeRegisteredAgentHarnesses } =
-        await import("../agents/harness/registry.js");
-      const registered = listRegisteredAgentHarnesses();
-      if (!cleanup) {
-        if (registered.length > 0) {
-          await disposeRegisteredAgentHarnesses();
-        }
-        return;
+  const finalize = await prepareCliResourceCleanup();
+  await finalize(cleanup);
+}
+
+export async function closeCliInvocationResources(
+  cleanup: CliHarnessCleanup | undefined,
+  closeRuntime: boolean,
+): Promise<void> {
+  const close = async () => {
+    try {
+      if (closeRuntime) {
+        await closeCliResources(cleanup);
       }
-      const { markPluginRegistryRetired } = await import("../plugins/registry-lifecycle.js");
-      try {
-        await Promise.all(
-          [...cleanup.harnesses].map(([harness, dispose]) =>
-            runCliDisposer(`agent-harness/${harness.id}`, dispose, runCleanup),
-          ),
-        );
-      } finally {
-        // Loader caches outlive operation metadata. Retire only registries used by
-        // this terminal process command so their disposed harnesses cannot be reused.
-        for (const registry of cleanup.registries) {
-          markPluginRegistryRetired(registry);
-        }
-        cleanup.harnesses.clear();
-        cleanup.registries.clear();
+    } finally {
+      const resources = cleanup?.pluginResources;
+      if (resources) {
+        await runCliDisposer("plugin-registration-resources", () => resources.release());
       }
-    },
-    "ai-session-resources": async () => {
-      // Keep the provider runtime outside the CLI bootstrap import graph.
-      const { cleanupSessionResources } = await import("@openclaw/ai/internal/runtime");
-      cleanupSessionResources();
-    },
-    "skills-watchers": async () => {
-      if (cleanup) {
-        // Only the executable owner retires process-wide skill observation.
-        await cleanup.closeSkillsWatchers();
-      }
-    },
-    "provider-local-services": stopActiveManagedProviderLocalServices,
-    "provider-transport-dispatchers": async () => {
-      if (hasProviderTransportDispatcherPool()) {
-        const { closeProviderTransportDispatcherPool } =
-          await import("../agents/provider-transport-dispatcher-pool.js");
-        await closeProviderTransportDispatcherPool();
-      }
-    },
-    "mcp-loopback": async () => {
-      const { getActiveMcpLoopbackRuntime } =
-        await import("../gateway/mcp-http.loopback-runtime.js");
-      if (getActiveMcpLoopbackRuntime()) {
-        const { closeMcpLoopbackServer } = await import("../gateway/mcp-http.js");
-        await closeMcpLoopbackServer();
-      }
-    },
-    memory: async () => {
-      const { hasMemoryRuntime } = await import("../plugins/memory-state.js");
-      if (hasMemoryRuntime()) {
-        const { closeActiveMemorySearchManagersCore } =
-          await import("../plugins/memory-runtime.js");
-        await closeActiveMemorySearchManagersCore();
-      }
-    },
-    "proxy-capture": finalizeActiveDebugProxyCaptures,
-    "agent-databases": async () => {
-      const { hasOpenClawAgentDatabaseAsyncResources } =
-        await import("../state/openclaw-agent-db-resources.js");
-      if (!hasOpenClawAgentDatabaseAsyncResources()) {
-        return;
-      }
-      const { closeOpenClawAgentDatabasesAsync } =
-        await import("../state/openclaw-agent-db-lifecycle.js");
-      await closeOpenClawAgentDatabasesAsync();
-    },
+      pauseNonTtyStdinForCliExit();
+    }
   };
-  for (const [name, finalize] of Object.entries(finalizers)) {
-    await runCliDisposer(name, finalize, runCleanup);
+  if (cleanup?.finishCommand) {
+    // The command deadline must cover this owner join, including scheduled or registered work.
+    cleanup.closeInvocation = async () => {
+      try {
+        await cleanup.pluginResources?.waitForRegistrations();
+      } finally {
+        await close();
+      }
+    };
+  } else {
+    await close();
+  }
+}
+
+export async function parseCliCommandWithRegistrations(
+  cleanup: CliHarnessCleanup | undefined,
+  parse: () => Promise<unknown>,
+): Promise<void> {
+  const resources = cleanup?.pluginResources;
+  await (resources ? resources.run(parse) : parse());
+  // A deferred command joins these registrations under its cleanup deadline.
+  if (!cleanup?.finishCommand) {
+    await resources?.waitForRegistrations();
   }
 }

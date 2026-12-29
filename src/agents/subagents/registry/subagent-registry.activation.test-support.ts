@@ -13,7 +13,6 @@ vi.mock("../../../gateway/server-methods/sessions-delete.js", async (importOrigi
     context,
     assertCurrent,
   }: Parameters<typeof deleteGatewaySession>[0]): ReturnType<typeof deleteGatewaySession> => {
-    // Both deletion entry points share this host fixture's controlled completion.
     assertCurrent?.();
     await expectDefined(
       context.lifecycleRuntime,

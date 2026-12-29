@@ -1,4 +1,3 @@
-/** User-facing audio config metadata; the help map owns the supported field paths. */
 export const MEDIA_AUDIO_FIELD_HELP = {
   "tools.media.audio.enabled":
     "Enable audio understanding so voice notes or audio clips can be transcribed for agent context.",

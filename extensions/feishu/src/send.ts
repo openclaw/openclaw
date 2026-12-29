@@ -46,12 +46,10 @@ function isWithdrawnReplyError(err: unknown): boolean {
   if (typeof err !== "object" || err === null) {
     return false;
   }
-  // SDK error shape: err.code
   const code = (err as { code?: number }).code;
   if (typeof code === "number" && WITHDRAWN_REPLY_ERROR_CODES.has(code)) {
     return true;
   }
-  // AxiosError shape: err.response.data.code
   const response = (err as { response?: { data?: { code?: number; msg?: string } } }).response;
   if (
     typeof response?.data?.code === "number" &&
@@ -59,7 +57,6 @@ function isWithdrawnReplyError(err: unknown): boolean {
   ) {
     return true;
   }
-  // Wrapped error shape from createFeishuApiError: err.cause holds the original error.
   const cause = (err as { cause?: unknown }).cause;
   if (cause && cause !== err) {
     return isWithdrawnReplyError(cause);
@@ -206,7 +203,6 @@ function parseFeishuMessageItem(
     senderId: item.sender?.id,
     senderOpenId: item.sender?.id_type === "open_id" ? item.sender?.id : undefined,
     senderType: item.sender?.sender_type,
-    // Text placeholders use item metadata; posts/cards already render native mention elements.
     content: msgType === "text" ? normalizeMentions(content, item.mentions) : content,
     contentType: msgType,
     createTime: parseStrictNonNegativeInteger(item.create_time),
@@ -233,7 +229,6 @@ export async function getMessageFeishu(params: {
       return null;
     }
 
-    // Support both list shape (including flattened merged forwards) and single-object shape.
     const responseItems = response.data?.items;
     const rawItem =
       responseItems?.find((item) => item.msg_type === "merge_forward" && !item.upper_message_id) ??
@@ -276,16 +271,10 @@ type FeishuThreadMessageInfo = Pick<
   "messageId" | "senderId" | "senderType" | "content" | "contentType" | "createTime"
 >;
 
-/**
- * List messages in a Feishu thread (topic).
- * Uses container_id_type=thread to directly query thread messages,
- * which includes both the root message and all replies (including bot replies).
- */
 export async function listFeishuThreadMessages(params: {
   cfg: ClawdbotConfig;
   threadId: string;
   currentMessageId?: string;
-  /** Exclude the root message (already provided separately as ThreadStarterBody). */
   rootMessageId?: string;
   limit?: number;
   accountId?: string;
@@ -303,7 +292,6 @@ export async function listFeishuThreadMessages(params: {
       params: {
         container_id_type: "thread",
         container_id: threadId,
-        // Feishu pages newest-first; reverse only after all accepted pages are gathered.
         sort_type: "ByCreateTimeDesc",
         page_size: Math.min(limit + 1, 50),
         ...(pageToken ? { page_token: pageToken } : {}),
@@ -358,7 +346,6 @@ export async function listFeishuThreadMessages(params: {
     pageToken = nextPageToken;
   }
 
-  // Restore chronological order (oldest first) since we fetched newest-first.
   results.reverse();
   return results;
 }
@@ -367,14 +354,12 @@ type SendFeishuMessageParams = {
   cfg: ClawdbotConfig;
   to: string;
   text: string;
-  /** The outbound adapter already projected and envelope-chunked this post text. @internal */
+  /** @internal */
   preparedPostText?: true;
   replyToMessageId?: string;
-  /** When true, reply creates a Feishu topic thread instead of an inline reply */
   replyInThread?: boolean;
   allowTopLevelReplyFallback?: boolean;
   mentions?: MentionTarget[];
-  /** Account ID (optional, uses default if not specified) */
   accountId?: string;
 };
 
@@ -462,7 +447,6 @@ export async function editMessageFeishu(params: {
   const normalizedText = materializeFeishuPostMarkdownSoftBreaks(messageText);
   const content = buildFeishuPostMessageContent({ messageText: normalizedText });
   assertFeishuPostWithinEnvelope(content, "Feishu message edit");
-  // Feishu's PATCH endpoint only edits cards; rich-post edits require the typed PUT endpoint.
   const response = await client.im.message.update({
     path: { message_id: messageId },
     data: { msg_type: "post", content },
@@ -475,7 +459,6 @@ export async function editMessageFeishu(params: {
 
 export type CardHeaderConfig = {
   title: string;
-  /** Feishu header color template (blue, green, red, orange, purple, grey, etc.). Defaults to "blue". */
   template?: string;
 };
 

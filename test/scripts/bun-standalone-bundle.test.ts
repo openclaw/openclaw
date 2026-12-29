@@ -7,7 +7,8 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 const configuredBun = process.env.OPENCLAW_BUN_PATH?.trim();
 const bunCommand = configuredBun || "bun";
-const hasBun = spawnSync(bunCommand, ["--version"], { timeout: 10_000 }).status === 0;
+const hasBun =
+  Boolean(configuredBun) || spawnSync(bunCommand, ["--version"], { timeout: 10_000 }).status === 0;
 
 function runBundleFixture(
   prefix: string,
@@ -26,7 +27,42 @@ function runBundleFixture(
   expect(result.stdout.trim()).toBe(expectedOutput);
 }
 
-it.skipIf(!configuredBun && !hasBun)(
+it.skipIf(!hasBun)("bundles staged packages when the output is inside the checkout", () => {
+  runBundleFixture(
+    "standalone-bundle-checkout-",
+    (root) => {
+      fs.writeFileSync(
+        path.join(root, "tsconfig.json"),
+        '{"compilerOptions":{"paths":{"example/*":["./src/*.ts"]}}}',
+      );
+      fs.mkdirSync(path.join(root, "src"));
+      fs.writeFileSync(path.join(root, "src/value.ts"), 'export const value = "checkout source";');
+      return `import fs from "node:fs";
+import path from "node:path";
+import { bundleStandaloneModules } from ${JSON.stringify(new URL("../../scripts/lib/bun-standalone-bundle.mjs", import.meta.url).href)};
+import { createStandaloneStagingRoot } from ${JSON.stringify(new URL("../../scripts/lib/bun-standalone-snapshot.mjs", import.meta.url).href)};
+const write = (filename, contents) => {
+  fs.mkdirSync(path.dirname(filename), { recursive: true });
+  fs.writeFileSync(filename, contents);
+  return filename;
+};
+const stage = createStandaloneStagingRoot(${JSON.stringify(path.join(root, "standalone-aot"))});
+const modules = path.join(stage, "runtime/node_modules/example");
+write(path.join(modules, "package.json"), '{"name":"example","type":"module","exports":{"./value":"./value.js"}}');
+write(path.join(modules, "value.js"), 'export const value = "staged package";');
+const entry = write(path.join(stage, "runtime/dist/entry.js"), 'export { value } from "example/value";');
+const built = await bundleStandaloneModules(
+  { root: stage, entrypoints: [entry], outdir: path.join(stage, "modules"), target: "bun", metafile: true },
+  Bun.build,
+);
+console.log((await import(built.outputs[0].path)).value);
+`;
+    },
+    "staged package",
+  );
+});
+
+it.skipIf(!hasBun)(
   "excludes orphan dynamic chunks while rejecting reachable unrendered module URLs",
   () => {
     runBundleFixture(
@@ -87,8 +123,7 @@ console.log("orphan removed; reachable and declared markers rejected");
   },
 );
 
-// Node-only CI does not provision Bun; an explicit compiler override must work.
-it.skipIf(!configuredBun && !hasBun)(
+it.skipIf(!hasBun)(
   "removes dead exports inside live chunks without removing namespace or declared exports",
   () => {
     runBundleFixture(
@@ -142,7 +177,7 @@ console.log("dead shared export removed; live namespace and declared exports pre
   },
 );
 
-it.skipIf(!configuredBun && !hasBun)(
+it.skipIf(!hasBun)(
   "rebases file-loader URLs when shared code moves into nested entry roots",
   () => {
     runBundleFixture(
@@ -189,7 +224,7 @@ console.log("both nested roots read their assets after shared chunks move");
   },
 );
 
-it.skipIf(!configuredBun && !hasBun).each([
+it.skipIf(!hasBun).each([
   { sourceAot: false, mode: "emitted JS" },
   { sourceAot: true, mode: "source AOT" },
 ])(
@@ -270,6 +305,63 @@ assert.deepEqual(results[0], results[1]);
 console.log("identical split modules and valid metafile inputs");
 `,
       "identical split modules and valid metafile inputs",
+    );
+  },
+);
+
+it.skipIf(!hasBun)(
+  "initializes SDK values when a CommonJS plugin requires the same SDK code",
+  () => {
+    runBundleFixture(
+      "standalone-bundle-commonjs-sdk-",
+      (root) => `import fs from "node:fs";
+import path from "node:path";
+import { createStandaloneSdkRequirePlugin } from ${JSON.stringify(new URL("../../scripts/lib/bun-standalone-imports.mjs", import.meta.url).href)};
+const root = ${JSON.stringify(root)};
+const outdir = path.join(root, "out");
+const write = (name, contents) => {
+  const filename = path.join(root, name);
+  fs.mkdirSync(path.dirname(filename), { recursive: true });
+  fs.writeFileSync(filename, contents);
+  return filename;
+};
+const entrypoints = [
+  write("dist/plugin-sdk/hints.js", 'export { hints } from "../hints.js";'),
+  write("dist/plugin-sdk/reply.js", 'import { hints } from "../hints.js"; export const first = () => hints[0];'),
+  write("dist/extensions/teams/index.cjs", 'const sdk = require("openclaw/plugin-sdk/reply"); Object.defineProperty(exports, "first", { enumerable: true, get: () => sdk.first });'),
+  write("dist/extensions/memory/index.js", 'export { joined } from "./joined.js";'),
+  write("dist/extensions/memory/joined.js", 'import { hints } from "openclaw/plugin-sdk/hints"; export const joined = hints.map((hint) => hint).join("|");'),
+];
+write("dist/hints.js", 'const last = "c"; export const hints = ["a", "b", last];');
+const built = await Bun.build({
+  root,
+  outdir,
+  entrypoints,
+  target: "bun",
+  format: "esm",
+  splitting: true,
+  naming: { entry: "[dir]/[name].[ext]", chunk: "chunks/[name]-[hash].[ext]" },
+  plugins: [
+    createStandaloneSdkRequirePlugin({
+      embeddedPaths: { "dist/plugin-sdk/reply.js": path.join(outdir, "dist/plugin-sdk/reply.js") },
+    }),
+    {
+      name: "sdk-imports",
+      setup(build) {
+        build.onResolve({ filter: /^openclaw\\/plugin-sdk\\// }, ({ path: specifier }) => ({
+          path: path.join(root, "dist", specifier.slice("openclaw/".length) + ".js"),
+        }));
+      },
+    },
+  ],
+});
+const chunks = await Promise.all(built.outputs.map(async (file) => [file.path, await file.text()]));
+const consumer = chunks.find(([, contents]) => contents.includes('.join("|")'))[0];
+const joined = Object.values(await import(consumer)).find((value) => typeof value === "string");
+const teams = await import(path.join(outdir, "dist/extensions/teams/index.js"));
+console.log(joined, teams.default.first());
+`,
+      "a|b|c a",
     );
   },
 );

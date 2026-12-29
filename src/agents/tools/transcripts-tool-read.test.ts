@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
-import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -10,12 +8,11 @@ import {
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { createTranscriptCaptureAppends } from "../../transcripts/capture-appends.js";
 import { activeSessions } from "../../transcripts/capture-startup.js";
-import type {
-  TranscriptSessionDescriptor,
-  TranscriptSourceProvider,
-} from "../../transcripts/provider-types.js";
+import type { TranscriptSourceProvider } from "../../transcripts/provider-types.js";
 import { type TranscriptsStore, transcriptSessionSelector } from "../../transcripts/store.js";
-import { summarizeTranscripts } from "../../transcripts/summary.js";
+import { summarizeTranscripts } from "../../transcripts/summary.test-helpers.js";
+import type { TranscriptSessionDescriptor } from "../../transcripts/types.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { createTranscriptsTool } from "./transcripts-tool.js";
 import { useTranscriptTestState } from "./transcripts-tool.test-support.js";
 
@@ -88,9 +85,47 @@ beforeEach(async () => {
 });
 
 describe("transcripts read actions", () => {
-  it("retains write-time chronology when a skill changes the warm worker timezone", async () => {
+  it.each([false, true])(
+    "bounds a sparse list and resumes after denied rows (partial=%s)",
+    async (partial) => {
+      for (let index = 0; index < 200; index++) {
+        await saveSession({
+          sessionId: `paged-${String(index).padStart(3, "0")}`,
+          startedAt: "2026-08-03T14:00:00.000Z",
+          source: partial && index === 0 ? session.source : foreignSource,
+        });
+      }
+      const authorize = vi.fn<Authorize>(async ({ source }) =>
+        source.guildId === "team" ? { ok: true, value: undefined } : { ok: false, error: "denied" },
+      );
+      provider(authorize);
+      const listed = await run({ action: "list", limit: 20 }, true);
+      expect(authorize).toHaveBeenCalledTimes(200);
+      expect(listed.details).toMatchObject({
+        sessions: partial ? [{ sessionId: "paged-000" }] : [],
+        nextOffset: 200,
+      });
+      expectNotes(listed, "offset=200");
+      authorize.mockClear();
+      const resumed = await run({ action: "list", limit: 20, offset: 200 }, true);
+      expect(authorize).toHaveBeenCalledOnce();
+      expect(resumed.details).toEqual({
+        sessions: [expect.objectContaining({ sessionId: "meeting" })],
+      });
+      expectNotes(resumed, "Weekly review");
+    },
+  );
+
+  it("retains write-time chronology when the warm worker timezone changes", async () => {
     const expected = [{ sessionId: "late" }, { sessionId: "early" }];
-    let releaseSkill = () => {};
+    const originalTimezone = process.env.TZ;
+    const restoreTimezone = () => {
+      if (originalTimezone === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = originalTimezone;
+      }
+    };
     try {
       for (const [sessionId, hour] of [
         ["early", "06"],
@@ -99,20 +134,15 @@ describe("transcripts read actions", () => {
         await store.writeSession({ ...session, sessionId, startedAt: `2026-08-20T${hour}:00:00Z` });
       }
       await expectList(expected);
-      releaseSkill = applySkillEnvOverridesFromSnapshot({
-        snapshot: { prompt: "", skills: [{ name: "chronology" }] },
-        config: { skills: { entries: { chronology: { env: { TZ: "Pacific/Honolulu" } } } } },
-      });
-      expect(process.env.TZ).toBe("Pacific/Honolulu");
+      process.env.TZ = "Pacific/Honolulu";
       await expectList(expected);
       const pending = store.listReadEntries({ limit: 2 });
-      releaseSkill();
-      releaseSkill = () => {};
+      restoreTimezone();
       const ordered = (await pending).entries.map(({ session: { sessionId } }) => ({ sessionId }));
       expect(ordered).toEqual(expected);
       await expectList(expected);
     } finally {
-      releaseSkill();
+      restoreTimezone();
       vi.unstubAllEnvs();
     }
   });
@@ -120,26 +150,24 @@ describe("transcripts read actions", () => {
   it("rejects notes rewritten while active source authorization is pending", async () => {
     await writeNotes("Authorized notes");
     registerActiveCapture();
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const authorize = vi.fn<Authorize>(async ({ source }) => {
       if (source.guildId !== "team") {
         return { ok: false, error: "denied" };
       }
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       return { ok: true, value: undefined };
     });
     provider(authorize);
     const params = { action: "show", selector };
     const reading = run(params, true);
     try {
-      await Promise.race([entered.promise, reading]);
+      await Promise.race([gate.entered, reading]);
       expect(authorize).toHaveBeenCalledOnce();
       const rewritten = { ...session, source: foreignSource };
       await store.writeSession(rewritten);
       await writeNotes("Other guild notes", rewritten);
-      release.resolve();
+      gate.release();
       const shown = await reading;
       expect(shown.details).toMatchObject({
         sessionId: session.sessionId,
@@ -152,7 +180,7 @@ describe("transcripts read actions", () => {
       await expect(run(params, true)).rejects.toThrow("session not found");
       expect(await store.readSession(params.selector)).toEqual(rewritten);
     } finally {
-      release.resolve();
+      gate.release();
       await reading.catch(() => undefined);
     }
   });
@@ -221,7 +249,6 @@ describe("transcripts read actions", () => {
       await store.appendUtteranceForSession(session, { text });
       const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
       const { db } = openOpenClawStateDatabase({ env });
-      // A pending SELECT would prevent the provider's committed write from checkpointing.
       db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
       return { ok: true, value: undefined };
     });
@@ -252,6 +279,11 @@ describe("transcripts read actions", () => {
     }
     const listed = await run({ action: "list", limit: 50 });
     expect(listed.details).toHaveProperty("sessions.length", 50);
+    expect(listed.details).toHaveProperty("nextOffset", 50);
+    const resumed = await run({ action: "list", limit: 50, offset: 50 });
+    expect(resumed.details).toEqual({
+      sessions: [expect.objectContaining({ sessionId: "meeting-9" })],
+    });
     expect(JSON.stringify(listed.content).length).toBeLessThan(4200);
   });
 });

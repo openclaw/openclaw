@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../../infra/sqlite-database-admission.js";
+import * as identity from "../../infra/sqlite-worker-identity.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -24,6 +25,18 @@ import {
 } from "./session-transcript-reconcile.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+it("does not capture the worker environment when no transcript rebuild is running", async () => {
+  const readUnrelatedEnvValue = vi.fn(() => "unused");
+  const env = Object.defineProperty({}, "OPENCLAW_TEST_UNRELATED_VALUE", {
+    enumerable: true,
+    get: readUnrelatedEnvValue,
+  });
+
+  await waitForSessionTranscriptProjection({ agentId: "main", sessionId: "ready", env });
+
+  expect(readUnrelatedEnvValue).not.toHaveBeenCalled();
+});
 
 async function seed(root: string) {
   const { options, scope } = fixtures.reconcileScope(root, "cold");
@@ -73,6 +86,53 @@ it("waits for a cold projection without superseding its native integrity admissi
     expect(parentChecks).toBe(0);
     expectRebuilt(options);
   }));
+
+it.each(["retire", "cancel", "read failure"] as const)(
+  "settles a cold projection when close interrupts capture (%s)",
+  (mode) =>
+    fixture(async ({ options, scope }) => {
+      const entered = createDeferred();
+      const resume = createDeferred();
+      const controller = new AbortController();
+      const failure = new Error("identity read failed");
+      const reason = new Error("caller cancelled");
+      const read = identity.readDatabasePathIdentity;
+      startSessionTranscriptIndexReconcile(options);
+      using inspection = vi
+        .spyOn(identity, "readDatabasePathIdentity")
+        .mockImplementationOnce(async (pathname) => {
+          expect(pathname).toBe(options.path);
+          entered.resolve();
+          await resume.promise;
+          if (mode === "read failure") {
+            throw failure;
+          }
+          return read(pathname);
+        });
+      const waiting = waitForSessionTranscriptProjection(scope, controller.signal);
+      let closing: Promise<boolean> | undefined;
+      try {
+        await awaitGateBeforeSettlement(entered.promise, waiting, "Expected a cold identity read");
+        closing = closeOpenClawAgentDatabaseByPathAsync(options.path, options.agentId);
+        if (mode === "cancel") {
+          controller.abort(reason);
+        }
+        resume.resolve();
+        if (mode === "read failure") {
+          await expect(waiting).rejects.toBe(failure);
+        } else if (mode === "cancel") {
+          await expect(waiting).rejects.toMatchObject({ name: "AbortError", cause: reason });
+        } else {
+          await expect(waiting).resolves.toBeUndefined();
+        }
+        expect(inspection).toHaveBeenCalledTimes(1);
+      } finally {
+        resume.resolve();
+        await closing;
+        await waitForSessionTranscriptIndexReconcile(options);
+      }
+    }),
+);
 
 it.each(["direct", "deferred"] as const)(
   "retains the operation environment before %s admission",

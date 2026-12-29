@@ -3,6 +3,7 @@ import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createOpenClawTools, createOpenClawToolsAsync } from "./openclaw-tools.js";
 import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
+import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import type { MediaGenerateToolOptions } from "./tools/media-generate-background.js";
 
@@ -28,7 +29,6 @@ const mocks = vi.hoisted(() => {
       success: true,
       audioPath: "/tmp/openclaw/tts-config-test.opus",
       provider: "microsoft",
-      voiceCompatible: true,
     })),
   };
 });
@@ -114,9 +114,15 @@ it.each([
   [qaKey, "agent:main:main", qaKey],
   ["agent:main:policy", "agent:work:run", "agent:main:policy"],
 ])(
-  "passes a separate durable requester key for background media from %s",
+  "passes the durable requester and recorded input to background media from %s",
   async (agentSessionKey, runSessionKey, taskSessionKey) => {
+    const recordedInputProvenance = {
+      kind: "inter_session",
+      sourceTool: "image_generate",
+      sourceSessionKey: "image_generate:tool:image_generate:review",
+    } as const;
     await createOpenClawToolsAsync({
+      recordedInputProvenance,
       disableMessageTool: true,
       disablePluginTools: true,
       authProfileStore: { version: 1, profiles: {} },
@@ -129,10 +135,13 @@ it.each([
       agentSessionKey,
       sandboxAgentId: "main",
       sandboxed: true,
+      sandboxRoot: "/sandbox",
+      sandboxFsBridge: createHostSandboxFsBridge("/sandbox"),
       runSessionKey,
       onYield: vi.fn(),
     });
     const expectedOptions = {
+      inputProvenance: recordedInputProvenance,
       agentSessionKey: taskSessionKey,
       requesterRunSessionKey: runSessionKey,
       sandboxSessionKey: agentSessionKey,

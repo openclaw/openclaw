@@ -246,8 +246,6 @@ export function createMemoryWikiImportRunStateStore(
         nextPathKeys.add(key);
         await store.register(key, pathRecord);
       }
-      // Path rows carry rollback recovery evidence. Commit the meta row last
-      // so phase fences and rolledBackAt never become visible ahead of it.
       const {
         createdPaths: _createdPaths,
         updatedPaths: _updatedPaths,

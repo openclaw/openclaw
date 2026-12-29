@@ -12,10 +12,13 @@ import {
   GOOGLE_GEMINI_MANIFEST_PROVIDER,
   GOOGLE_GEMINI_TEXT_MODEL_BY_ID,
   GOOGLE_GEMINI_TEXT_MODEL_IDS,
-  GOOGLE_GEMINI_COST,
   buildGoogleStaticCatalogProvider,
 } from "./provider-catalog.js";
-import { isGoogleTextGenerationModelId, resolveGoogleStaticModelId } from "./provider-models.js";
+import {
+  isGoogleGeminiTextModelId,
+  isGoogleTextGenerationModelId,
+  resolveGoogleStaticModelId,
+} from "./provider-models.js";
 
 const GOOGLE_GEMINI_MODELS_CACHE_TTL_MS = 60_000;
 const GOOGLE_GEMINI_MODELS_ENDPOINT = `${GOOGLE_GEMINI_MANIFEST_PROVIDER.baseUrl}/models?pageSize=1000`;
@@ -44,26 +47,25 @@ function buildGoogleLiveModel(row: unknown): ModelDefinitionConfig | undefined {
   if (
     !id ||
     !isGoogleTextGenerationModelId(id) ||
-    !Array.isArray(methods) ||
-    !methods.includes("generateContent") ||
+    (!isGoogleGeminiTextModelId(id) &&
+      (!Array.isArray(methods) || !methods.includes("generateContent"))) ||
     !contextWindow ||
     !maxTokens
   ) {
     return undefined;
   }
-  // Compat flags apply to evaluated weights only. Resolve discovered id
-  // variants (aliases, dated previews, -latest) to the bundled entry with the
-  // same weights; ids that do not resolve keep no compat (fail closed).
   const staticId = resolveGoogleStaticModelId(id, GOOGLE_GEMINI_TEXT_MODEL_IDS);
   const staticModel = staticId ? GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(staticId) : undefined;
   return {
     id,
-    name: normalizeOptionalString(record.displayName) ?? id,
-    reasoning: record.thinking === true,
-    // models.list omits modalities. Gemma has both text-only small variants and
-    // multimodal families, so keep this capability distinction explicit.
+    name:
+      (staticId === id ? staticModel?.name : undefined) ??
+      normalizeOptionalString(record.displayName) ??
+      id,
+    reasoning:
+      typeof record.thinking === "boolean" ? record.thinking : (staticModel?.reasoning ?? false),
     input: googleLiveModelInput(id),
-    cost: GOOGLE_GEMINI_COST,
+    cost: staticModel?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
     maxTokens,
     ...(staticModel?.compat ? { compat: staticModel.compat } : {}),
@@ -71,13 +73,19 @@ function buildGoogleLiveModel(row: unknown): ModelDefinitionConfig | undefined {
   };
 }
 
-export async function buildGoogleLiveCatalogProvider(params: {
+type GoogleLiveCatalogParams = {
   discoveryMode?: "strict";
   apiKey?: string;
   discoveryApiKey?: string;
-}): Promise<ModelProviderConfig> {
+};
+
+export async function loadGoogleLiveCatalog(params: GoogleLiveCatalogParams): Promise<{
+  provider: ModelProviderConfig;
+  listedModelIds?: string[];
+}> {
   const { models, ...providerConfig } = buildGoogleStaticCatalogProvider();
-  return await buildLiveModelProviderConfig({
+  let listedModelIds: string[] | undefined;
+  const provider = await buildLiveModelProviderConfig({
     providerId: "google",
     endpoint: GOOGLE_GEMINI_MODELS_ENDPOINT,
     providerConfig,
@@ -97,6 +105,10 @@ export async function buildGoogleLiveCatalogProvider(params: {
       ...((discoveryApiKey ?? apiKey) ? { "x-goog-api-key": discoveryApiKey ?? apiKey } : {}),
     }),
     projectRows(rows: readonly unknown[]): ModelDefinitionConfig[] {
+      listedModelIds = rows.flatMap((row) => {
+        const name = normalizeOptionalString(asOptionalRecord(row)?.name);
+        return name?.startsWith("models/") ? [name.slice("models/".length)] : [];
+      });
       const liveModels = rows
         .map(buildGoogleLiveModel)
         .filter((model): model is ModelDefinitionConfig => Boolean(model));
@@ -105,4 +117,5 @@ export async function buildGoogleLiveCatalogProvider(params: {
       );
     },
   });
+  return { provider, ...(listedModelIds ? { listedModelIds } : {}) };
 }

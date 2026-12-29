@@ -9,7 +9,6 @@ import { extractTranscriptIdentityFromSessionsMemoryHit } from "openclaw/plugin-
 import { isActiveMemoryRecallSession } from "../active-memory-recall-session.js";
 import type { MemorySourceFileStateRow } from "./manager-source-state.js";
 
-/** Classify indexed identities, without rendering transcripts or querying an embedding provider. */
 export async function resolveActiveMemoryRecallSources(params: {
   rows: readonly MemorySourceFileStateRow[];
   cfg: OpenClawConfig;
@@ -22,7 +21,6 @@ export async function resolveActiveMemoryRecallSources(params: {
   >();
   for (const row of params.rows) {
     const normalized = row.path.replace(/\\/g, "/");
-    // Older SQLite indexes used sessions/<agent>/<id> before adopting .jsonl references.
     const identity = extractTranscriptIdentityFromSessionsMemoryHit(
       /^sessions\/[^/]+\/[^/.]+$/.test(normalized) ? `${normalized}.jsonl` : normalized,
     );
@@ -44,8 +42,6 @@ export async function resolveActiveMemoryRecallSources(params: {
   }
   for (const [agentId, scope] of scopes) {
     const storePath = resolveStorePath(params.cfg.session?.store, { agentId });
-    // Missing historical metadata is allowed. Read failures deliberately propagate:
-    // an unavailable identity owner cannot establish that a source is eligible.
     const [sessions, archives] = await Promise.all([
       scope.live.size
         ? loadMemorySessionMetadataBatchAsync({
@@ -69,8 +65,6 @@ export async function resolveActiveMemoryRecallSources(params: {
         }
       }
     }
-    // Archive names identify generations. The same UUID can later belong to a
-    // different live transcript, so archive ownership never classifies a live-shaped hit.
     for (const archive of archives) {
       if (isActiveMemoryRecallSession(archive)) {
         for (const pathname of scope.archives.get(archive.archiveName) ?? []) {

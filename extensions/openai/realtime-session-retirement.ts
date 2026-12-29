@@ -35,7 +35,7 @@ export function createOpenAIRealtimeSessionLease(params: {
     },
     close: (
       session: OpenAIRealtimeSession,
-      disposition: RealtimeVoiceCloseDisposition = "abort",
+      disposition: RealtimeVoiceCloseDisposition = "detach",
       error?: Error,
       retry = false,
     ): Promise<void> => {
@@ -54,8 +54,6 @@ export function createOpenAIRealtimeSessionLease(params: {
       }
       clearTimeout(session.timer);
       const { promise: closing, resolve, reject } = createDeferred<void>();
-      // Retirement removes admission before callbacks; the cleanup capability and
-      // reservation remain owned until the remote operation actually settles.
       session.closing = closing;
       const complete = () => {
         retiringSessions.delete(session.token);
@@ -70,9 +68,10 @@ export function createOpenAIRealtimeSessionLease(params: {
         if (delay !== undefined) {
           session.retryIndex = (session.retryIndex ?? 0) + 1;
           session.retryTimer = setTimeout(() => {
-            void activeSessionLease.close(session, "abort", undefined, true).catch(() => undefined);
-          }, delay);
-          session.retryTimer.unref?.();
+            void activeSessionLease
+              .close(session, disposition, undefined, true)
+              .catch(() => undefined);
+          }, delay).unref();
           params.logger.warn("OpenAI realtime remote cleanup failed; retry remains scheduled");
         } else {
           params.logger.warn(
@@ -106,8 +105,7 @@ export function createOpenAIRealtimeSessionLease(params: {
       session.timer = setTimeout(
         () => void activeSessionLease.close(session).catch(() => undefined),
         Math.max(0, ttlMs),
-      );
-      session.timer.unref?.();
+      ).unref();
     },
     deliverAnswer: async (
       session: OpenAIRealtimeSession,
@@ -115,7 +113,6 @@ export function createOpenAIRealtimeSessionLease(params: {
       deliver: () => Promise<boolean>,
     ) => {
       if (!(await deliver()) || signal.aborted) {
-        // Late delivery joins retirement without resetting a failed attempt's retry budget.
         await (session.initialRetirement ?? activeSessionLease.close(session));
       }
     },

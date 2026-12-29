@@ -1,22 +1,36 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { formatAudioTranscriptForDisplay } from "../../../packages/media-understanding-common/src/format.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import {
   prepareUserTurnTranscriptAnnotation,
   readUserTurnTranscriptAnnotation,
 } from "../../sessions/user-turn-transcript-annotation-message.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { SessionPendingInputRow } from "./session-accessor.sqlite-pending-inputs.js";
 import { sanitizeTranscriptMessageForStorage } from "./session-accessor.sqlite-transcript-store.js";
+import { readOwedKind, withPendingInputContextExclusion } from "./session-pending-input-value.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 
 function resolvePendingInputRequestHash(
   message: Record<string, unknown>,
   requestFingerprint?: string,
 ): string {
-  return requestFingerprint ? `request:${requestFingerprint}` : sha256Hex(stableStringify(message));
+  if (requestFingerprint) {
+    return `request:${requestFingerprint}`;
+  }
+  // Aliases are derived sender identity, not request content; redelivery must hash the same.
+  const metadata = asOptionalRecord(message["__openclaw"]);
+  const origin = asOptionalRecord(metadata?.requesterOrigin);
+  if (!origin || !Object.hasOwn(origin, "senderAliases")) {
+    return sha256Hex(stableStringify(message));
+  }
+  const { senderAliases: _senderAliases, ...hashedOrigin } = origin;
+  return sha256Hex(
+    stableStringify({ ...message, __openclaw: { ...metadata, requesterOrigin: hashedOrigin } }),
+  );
 }
 
 function preparePendingInputMessage(
@@ -33,6 +47,42 @@ function preparePendingInputMessage(
   };
 }
 
+export function sourceTurnMediaRequestHash(
+  message: PersistedUserTurnMessage,
+  identities: readonly unknown[],
+) {
+  return preparePendingInputMessage({
+    ...message,
+    __openclaw: { ...message["__openclaw"], media: identities },
+  }).requestHash;
+}
+
+export function matchRedeliveredVoiceTranscript(
+  message: PersistedUserTurnMessage,
+  transcript: string,
+  identities: readonly unknown[],
+  accepted: PersistedUserTurnMessage["content"],
+  acceptedHash: string,
+): string | undefined {
+  const fact = asOptionalRecord(asOptionalRecord(identities[0])?.metadata);
+  if (
+    fact?.kind !== "audio" ||
+    fact.transcribed !== true ||
+    fact.audioCaption ||
+    message.content !== formatAudioTranscriptForDisplay({ transcript }) ||
+    typeof accepted !== "string"
+  ) {
+    return undefined;
+  }
+  const original = accepted.slice("Transcript:\n".length);
+  return original &&
+    !/\n\r?\n/u.test(original) &&
+    formatAudioTranscriptForDisplay({ transcript: original }) === accepted &&
+    sourceTurnMediaRequestHash({ ...message, content: accepted }, identities) === acceptedHash
+    ? original
+    : undefined;
+}
+
 function matchAcceptedPendingInputMessage(
   message: PersistedUserTurnMessage,
   acceptedHash: string,
@@ -45,8 +95,6 @@ function matchAcceptedPendingInputMessage(
   if (!origin) {
     return undefined;
   }
-  // Old requester origins hashed absent fields as undefined. Prove the whole
-  // accepted hash without returning that legacy shape to persistence or comparison.
   const legacy = preparePendingInputMessage({
     ...message,
     __openclaw: {
@@ -77,9 +125,7 @@ function matchAcceptedPendingInputMessage(
 export type PendingInputRequest = {
   message: PersistedUserTurnMessage;
   runId: string;
-  /** Authenticated ingress binds raw input before randomized media preparation. */
   requestFingerprint?: string;
-  /** Trusted frozen-cohort sources, checked against a receipt or whole committed input. */
   replaySourceSessionKeys?: readonly string[];
   prepareMessageAfterIdempotencyCheck?: (
     message: PersistedUserTurnMessage,
@@ -101,11 +147,16 @@ export function preparePendingInputRequest(params: PendingInputRequest) {
   };
 }
 
-/** Reconcile saved input variations only against their complete accepted hash. */
 export function resolvePendingInputReplayRequest(
   prepared: ReturnType<typeof preparePendingInputRequest>,
-  accepted?: Pick<SessionPendingInputRow, "request_hash" | "run_id">,
-) {
+  accepted?: Pick<SessionPendingInputRow, "request_hash" | "run_id"> &
+    Partial<Pick<SessionPendingInputRow, "message_json" | "state">>,
+): {
+  message: PersistedUserTurnMessage;
+  stableMessage: Omit<PersistedUserTurnMessage, "timestamp">;
+  requestHash: string;
+  owed?: true;
+} {
   const { message, replaySourceSessionKeys } = prepared;
   const original = {
     message,
@@ -113,6 +164,13 @@ export function resolvePendingInputReplayRequest(
     requestHash: prepared.requestHash,
   };
   if (!replaySourceSessionKeys) {
+    const owedKind =
+      accepted?.state === "queued" && accepted.message_json
+        ? readOwedKind(accepted.message_json)
+        : undefined;
+    if (accepted && owedKind && owedKind === message.provenance?.sourceTool) {
+      return { ...original, requestHash: accepted.request_hash, owed: true };
+    }
     if (
       accepted?.run_id === prepared.runId &&
       accepted.request_hash !== prepared.requestHash &&
@@ -139,8 +197,6 @@ export function resolvePendingInputReplayRequest(
   if (request) {
     return { message, ...request };
   }
-  // v2026.9.5 keyed the wave but attributed it to the scheduling sibling.
-  // Nothing else may vary, and an absent or unmatched receipt authorizes no substitution.
   for (const sourceSessionKey of new Set(replaySourceSessionKeys)) {
     const candidate = { ...message, provenance: { ...message.provenance, sourceSessionKey } };
     const candidateRequest = matchAcceptedPendingInputMessage(candidate, accepted.request_hash);
@@ -151,15 +207,12 @@ export function resolvePendingInputReplayRequest(
   return original;
 }
 
-/** Prove committed private input by its approved bytes, while hashing the raw retry. */
 export function resolveCommittedPendingInputRequestHash(
   options: PendingInputRequest,
   committedMessage: PersistedUserTurnMessage,
 ): string | undefined {
   let candidate = preparePendingInputRequest(options);
   if (options.replaySourceSessionKeys) {
-    // Consumption retired the raw receipt. The scoped transcript retains
-    // the run-bound key and approved bytes, not the original request hash.
     if (candidate.idempotencyKey !== `${options.runId}:user`) {
       throw new Error("Input completion retry conflicts with the accepted run");
     }
@@ -174,7 +227,6 @@ export function resolveCommittedPendingInputRequestHash(
     ) {
       throw new Error("Input completion committed source is outside the frozen settle cohort");
     }
-    // Preparation may erase provenance, so prove the committed source before invoking it.
     candidate = preparePendingInputRequest({
       ...options,
       message: {
@@ -183,16 +235,17 @@ export function resolveCommittedPendingInputRequestHash(
       },
     });
   }
-  // Source reconstruction is only a candidate until the whole approved payload matches.
   const prepared = options.prepareMessageAfterIdempotencyCheck
     ? options.prepareMessageAfterIdempotencyCheck(candidate.message)
     : candidate.message;
   if (!prepared) {
     return undefined;
   }
-  const storedPrepared = sanitizeTranscriptMessageForStorage(prepared);
+  const storedPrepared = withPendingInputContextExclusion(
+    sanitizeTranscriptMessageForStorage(prepared),
+    committedMessage,
+  );
   const annotation = readUserTurnTranscriptAnnotation(committedMessage, options.runId);
-  // Replay the same validated annotation, then compare every original message field too.
   const { timestamp: _preparedTimestamp, ...stablePrepared } = annotation
     ? prepareUserTurnTranscriptAnnotation(storedPrepared, annotation, options.runId)
     : storedPrepared;
@@ -211,8 +264,6 @@ export function matchesSessionPendingInputRequest(
   if (receipt.request_hash === requestHash) {
     return true;
   }
-  // Older collectors retain message-hash receipts. Matching one returns its
-  // recorded outcome; it must never reopen pre-upgrade execution custody.
   if (receipt.consumed_event_id == null) {
     return false;
   }
@@ -224,8 +275,6 @@ export function matchesSessionPendingInputRequest(
     return false;
   }
   const legacyMetadata = { ...metadata };
-  // Shipped collected receipts predate requester provenance. Only a consumed
-  // receipt can match this old shape; it returns an outcome, never live custody.
   delete legacyMetadata.requesterOrigin;
   const legacyMessage = { ...message };
   if (Object.keys(legacyMetadata).length) {
@@ -240,8 +289,6 @@ export function matchesSessionPendingInputRequest(
   if (!transport || !Object.hasOwn(transport, "clients")) {
     return false;
   }
-  // v2026.9.4 Gateway inputs have no client sources. Preserve every other
-  // request field while reconstructing their original serialized shape.
   const legacyTransport = { ...transport };
   delete legacyTransport.clients;
   if (Object.keys(legacyTransport).length) {

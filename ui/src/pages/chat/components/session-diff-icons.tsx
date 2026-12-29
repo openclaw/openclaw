@@ -1,7 +1,6 @@
 import { Show } from "solid-js";
 import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
 
-/** Approved Tabler eye-code glyph; kept local until the shared icon owner exports it. */
 export function SessionDiffOpenIcon() {
   return (
     <StrokeIcon

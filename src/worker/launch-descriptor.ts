@@ -24,6 +24,7 @@ import {
   WorkerTranscriptUserMessageSchema,
   WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH,
   WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE,
+  WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type {
   WorkerInferenceModelRef,
@@ -47,6 +48,7 @@ import {
   parseWorkerConnectionEndpoint,
   type WorkerConnectionEndpoint,
 } from "./worker-connection-endpoint.js";
+import { WorkerProcessRequesterSchema } from "./worker-process-observation.js";
 
 const LAUNCH_VERSION = 4;
 
@@ -87,16 +89,15 @@ const Sequence = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const AbsoluteHostPath = z
   .string()
   .refine((value) => path.posix.isAbsolute(value) || path.win32.isAbsolute(value));
-// Project preparation admits paths longer than the worker identifier limit.
 const WorkspacePath = AbsoluteHostPath.refine(
   (value) => value.trim() === value && value.length <= 4_096 && !value.includes("\0"),
 );
 const ExecAuthorityFields = {
+  memoryBoundary: z.literal("sandbox").optional(),
   mode: z.enum(["deny", "allowlist", "ask", "auto", "full"]).optional(),
   strictInlineEval: z.boolean().optional(),
   security: z.enum(["deny", "allowlist", "full"]),
   ask: z.enum(["off", "on-miss", "always"]),
-  // Host-specific approvals and default safe bins are not portable.
   safeBins: z.tuple([]).optional(),
 };
 const ExecAuthoritySchema = z
@@ -124,10 +125,23 @@ const ToolAuthoritySchema = workerProtocolObject({
     .array(Identifier)
     .max(256)
     .refine((names) => new Set(names).size === names.length),
-  // Legacy absence denies execution; workers never reconstruct permissive policy.
+  mcpTools: z
+    .array(
+      workerProtocolObject({
+        id: Identifier,
+        server: z.string().min(1),
+        tool: z.string().min(1),
+        allowElicitation: z.literal(true).optional(),
+      }),
+    )
+    .min(1)
+    .max(256)
+    .refine((tools) => new Set(tools.map((entry) => entry.id)).size === tools.length)
+    .optional(),
   exec: ExecAuthoritySchema.optional(),
-}).transform(({ exec, ...authority }) => ({
+}).transform(({ exec, mcpTools, ...authority }) => ({
   ...authority,
+  ...(mcpTools === undefined ? {} : { mcpTools }),
   ...(exec === undefined ? {} : { exec }),
 }));
 const BrowserLaunchSchema = workerProtocolObject({
@@ -201,14 +215,13 @@ export function parseWorkerGitHubLaunchBinding(
 }
 
 const AssignmentSchema = workerProtocolObject({
-  // Relay published 2026.9.8 assignments unchanged until the next supervisor dialect.
+  requester: WorkerProcessRequesterSchema.optional(),
   skillAuthoring: workerProtocolObject({ multipleProfiles: z.boolean() }).optional(),
   skillResources: z
     .custom<SkillResourceDelivery>((value) => Value.Check(SkillResourceDeliverySchema, value))
     .optional(),
   agentId: Identifier,
   operationalRunInstance: z.object({ instanceId: Identifier, runId: Identifier }).readonly(),
-  // The worker carries this opaque host-signed envelope without parsing private identity.
   agentRuntimeIdentityToken: z.string().min(1).max(16_384),
   runId: Identifier,
   turnId: Identifier,
@@ -297,6 +310,10 @@ function validateWorkerLaunchPlan(candidate: WorkerLaunchPlan): WorkerLaunchPlan
     !Value.Check(WorkerConnectRequestFrameSchema, frame) ||
     candidate.admission.sessionId === null ||
     candidate.admission.ownerEpoch < 1 ||
+    (candidate.assignment.toolAuthority.mcpTools &&
+      !candidate.admission.handshake.protocolFeatures.includes(
+        WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
+      )) ||
     (candidate.assignment.inference === "runtime-local" &&
       !candidate.admission.handshake.protocolFeatures.includes(
         WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE,

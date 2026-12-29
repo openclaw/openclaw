@@ -8,7 +8,6 @@ import { useFiles } from "./node-host.test-support.js";
 
 const { at, dir, file, seed, replacement } = useFiles("dir-fetch-test-", vi.restoreAllMocks);
 
-// dir-fetch needs /usr/bin/tar, unavailable on Windows CI.
 const HAS_TAR = process.platform !== "win32";
 
 type FetchParams = Parameters<typeof handleDirFetch>[0];

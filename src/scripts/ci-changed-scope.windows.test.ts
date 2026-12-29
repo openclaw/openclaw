@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { detectChangedScope } from "../../scripts/ci-changed-scope.mjs";
 
-// Each row reaches a separate Windows routing branch. Declared test inventory
-// completeness is covered by test/package-scripts.test.ts.
 describe("detectChangedScope Windows routing", () => {
   it.each([
     "src/infra/advertised-lan-host.test.ts",
@@ -25,6 +23,9 @@ describe("detectChangedScope Windows routing", () => {
     "src/gateway/worker-environments/workspace-result-git.ts",
     "src/shared/pid-alive.ts",
     "scripts/lib/ci-windows-test-plan.mts",
+    "scripts/check-deadcode-unused-files.mts",
+    "scripts/deadcode-knip-runner.mts",
+    "test/scripts/check-deadcode-unused-files.test.ts",
     "src/cli/completion-runtime.ts",
     "src/state/openclaw-state-db.ts",
     "src/secrets/resolve.ts",

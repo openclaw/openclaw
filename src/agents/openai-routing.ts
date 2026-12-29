@@ -1,8 +1,3 @@
-/**
- * OpenAI provider routing decisions shared by model selection, auth profiles, and runtime setup.
- *
- * Custom OpenAI-compatible base URLs intentionally bypass Codex-runtime defaults.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type {
   LegacyAgentListEntry,
@@ -13,6 +8,7 @@ import type {
   ProviderResolveModelRoutesContext,
   ProviderRouteOverridePresence,
 } from "../plugin-sdk/provider-model-types.js";
+import type { createProviderModelRoutesResolver } from "../plugins/provider-model-routes.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import {
   isDefaultAgentRuntimeId,
@@ -31,23 +27,19 @@ import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import { resolveOpenAIModelRoutes } from "./openai-model-routes.js";
 import { canonicalizeProviderModelId } from "./provider-model-route.js";
 
-/** Canonical provider id for OpenAI-hosted model routes. */
 export const OPENAI_PROVIDER_ID = "openai";
 
-/** Returns true for provider ids that normalize to OpenAI. */
 export function isOpenAIProvider(provider: string | undefined): boolean {
   const normalized = normalizeProviderId(provider ?? "");
   return normalized === OPENAI_PROVIDER_ID;
 }
 
-/** Canonicalizes shipped OpenAI model aliases at runtime boundaries. */
 export function canonicalizeOpenAIModelId(provider: string | undefined, modelId: string): string {
   return isOpenAIProvider(provider)
     ? canonicalizeProviderModelId(OPENAI_PROVIDER_ID, modelId)
     : modelId;
 }
 
-/** Resolves the provider-owned implicit runtime for one concrete OpenAI route. */
 export function resolveOpenAIImplicitAgentRuntime(
   params: {
     provider?: string;
@@ -60,6 +52,7 @@ export function resolveOpenAIImplicitAgentRuntime(
     routeIntent?: ProviderResolveModelRoutesContext["routeIntent"];
     runtimePolicy?: ReturnType<typeof resolveModelRuntimePolicy>;
   } & AgentRuntimePolicyScope,
+  resolveProviderRoutes?: ReturnType<typeof createProviderModelRoutesResolver>,
 ): "codex" | "openclaw" | null {
   if (!isOpenAIProvider(params.provider)) {
     return null;
@@ -84,21 +77,22 @@ export function resolveOpenAIImplicitAgentRuntime(
     params.requestTransportOverrides === "present" || hasConfiguredProviderRequestParams
       ? "present"
       : "none";
-  const resolution = resolveOpenAIModelRoutes({
-    provider: params.provider,
-    modelId,
-    api: params.api,
-    baseUrl: params.baseUrl,
-    config: params.config,
-    env: params.env,
-    agentId,
-    requestTransportOverrides,
-    primaryModel,
-    routeIntent: params.routeIntent ?? resolveModelRouteIntent({ ...params, primaryModel }),
-  });
+  const resolution = resolveOpenAIModelRoutes(
+    {
+      provider: params.provider,
+      modelId,
+      api: params.api,
+      baseUrl: params.baseUrl,
+      config: params.config,
+      env: params.env,
+      agentId,
+      requestTransportOverrides,
+      primaryModel,
+      routeIntent: params.routeIntent ?? resolveModelRouteIntent({ ...params, primaryModel }),
+    },
+    resolveProviderRoutes,
+  );
   if (!resolution) {
-    // Endpoint and adapter ownership stays in the provider artifact. Without
-    // that policy, keep credentials and traffic on the core OpenClaw runtime.
     return "openclaw";
   }
   return resolution.kind !== "incompatible" && resolution.defaultRuntimeId === "codex"
@@ -106,7 +100,6 @@ export function resolveOpenAIImplicitAgentRuntime(
     : "openclaw";
 }
 
-/** Parses the provider portion from a provider/model ref. */
 export function parseModelRefProvider(value: unknown): string | undefined {
   if (typeof value !== "string") {
     return undefined;
@@ -118,13 +111,11 @@ export function parseModelRefProvider(value: unknown): string | undefined {
   return normalizeProviderId(value.trim().slice(0, slashIndex));
 }
 
-/** Reads the retired whole-agent runtime opt-out from pre-admission plugin-setup config. */
 function resolveRetiredAgentRuntimeOptOut(params: {
   config?: OpenClawConfigWithLegacyRoster;
   agentId?: string;
 }): EmbeddedAgentRuntime | undefined {
   const agentId = params.agentId ? normalizeAgentId(params.agentId) : undefined;
-  // resolveAgentEntry returns the stored entry object, so retired fields survive on raw input.
   const entry: LegacyAgentListEntry | undefined =
     agentId && params.config ? resolveAgentEntry(params.config, agentId) : undefined;
   return normalizeOptionalAgentRuntimeId(
@@ -132,7 +123,6 @@ function resolveRetiredAgentRuntimeOptOut(params: {
   );
 }
 
-/** Returns true when selected model config should ensure the Codex plugin exists. */
 export function modelSelectionShouldEnsureCodexPlugin(params: {
   model?: string;
   config?: OpenClawConfigWithLegacyRoster;
@@ -157,8 +147,6 @@ export function modelSelectionShouldEnsureCodexPlugin(params: {
   }
   if (!configuredPolicy) {
     const agentRuntime = resolveRetiredAgentRuntimeOptOut(params);
-    // Any explicit model policy wins; without one, the shipped whole-agent
-    // opt-out still suppresses implicit Codex installation despite retirement.
     if (agentRuntime && !isDefaultAgentRuntimeId(agentRuntime)) {
       return agentRuntime === "codex";
     }

@@ -1,16 +1,20 @@
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import { sourceSettlements } from "./session-controller.context.js";
-import type { SessionEffectRef, SessionEffectInterrupt } from "./session-controller.contracts.js";
+import {
+  operationDefersImplicitReset,
+  type SessionEffectRef,
+  type SessionEffectInterrupt,
+} from "./session-controller.contracts.js";
 import {
   selectedClaims,
   selectedEffects,
   selectedOperations,
   allEffects,
 } from "./session-controller.lifecycle-projections.js";
+import { getSessionControllerOperation } from "./session-controller.state.js";
 import { targetFrom, type TargetInput, type SessionTarget } from "./session-controller.target.js";
 
-/** Awaits controller custody, rejecting with the caller's abort reason if it cancels first. */
 export async function waitUnlessAborted<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
   return await racePromiseWithAbortSignal(pending, signal, (aborted) =>
     aborted.reason instanceof Error
@@ -19,20 +23,17 @@ export async function waitUnlessAborted<T>(pending: Promise<T>, signal?: AbortSi
   );
 }
 
-/** Start work only after all retiring source cleanup has settled. */
 export async function runAfterRetiringSessionSources<T>(
   targets: readonly SessionTarget[],
   requiredSessionId: string | undefined,
   run: () => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
-  // Waiting inputs stay queued; only retiring inputs must settle before activation.
   for (;;) {
     const retiring = targets.flatMap((target) =>
       sourceSettlements(target, requiredSessionId, "retiring"),
     );
     if (!retiring.length) {
-      // Invoke in this frame so a withdrawal cannot slip between the check and activation.
       return await run();
     }
     await waitUnlessAborted(Promise.all(retiring), signal);
@@ -62,11 +63,28 @@ export function captureSessionControllerSettlement(params: TargetInput): Promise
     ...effects.map((effect) => effect.ref.released),
     ...operations.map((operation) => operation.ownerSettlement),
   ]).then(() => undefined);
-  // Captures may be discarded or joined later; preserve failures for callers
-  // without turning an unused settlement receipt into an unhandled rejection.
   void settled.catch(() => {});
   return settled;
 }
+export function shouldDeferImplicitReset(
+  target: SessionTarget,
+  staleSessionId: string | undefined,
+): boolean {
+  const active = getSessionControllerOperation(target.sessionKey, target);
+  if (!staleSessionId) {
+    return false;
+  }
+  if (active && operationDefersImplicitReset(active, staleSessionId)) {
+    return true;
+  }
+  for (const operation of selectedOperations([target])) {
+    if (operation !== active && operationDefersImplicitReset(operation, staleSessionId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isSessionControllerWorkActive(
   scope: string,
   identities: Iterable<string | undefined>,
@@ -81,7 +99,6 @@ export function isSessionControllerWorkActive(
     )
   );
 }
-/** Tokens are one-shot references stored on the exact effect owner, not admissions. */
 export function consumeSessionEffectHandoff(
   params: TargetInput & {
     handoffId: string;

@@ -20,12 +20,10 @@ type SkillsPromptParams = {
   preserveOrder?: boolean;
 };
 
-/** Render a deterministic skills catalog within the shared model-context budget. */
 export function formatSkillsForPromptBounded(params: SkillsPromptParams): string {
   return prepareSkillsForPrompt(params).prompt;
 }
 
-/** Keep resource selection tied to the exact catalog admitted by the prompt budget. */
 export function prepareSkillsForPrompt(params: SkillsPromptParams): {
   prompt: string;
   skills: Skill[];
@@ -44,8 +42,6 @@ export function prepareSkillsForPrompt(params: SkillsPromptParams): {
     format: SkillsPromptFormat,
     includeLimitNote = true,
   ): string | undefined => {
-    // resolveCodeModeSkills in src/agents/code-mode-skills.ts parses this exact format; update both together.
-    // The production-renderer parity test in src/agents/code-mode.skills.test.ts enforces this coupling.
     const truncated = skills.length < total;
     let limitNote = "";
     if (includeLimitNote) {
@@ -67,7 +63,6 @@ export function prepareSkillsForPrompt(params: SkillsPromptParams): {
             descriptionMaxChars: format.descriptionMaxChars,
           })
         : formatSkillsForPromptCore(skills);
-    // Reuse the catalog and limit notice when the optional remote note does not fit.
     const prompt = [limitNote, catalog].filter(Boolean).join("\n");
     if (
       params.remoteNote &&

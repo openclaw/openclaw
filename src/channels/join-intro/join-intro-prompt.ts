@@ -1,21 +1,13 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 
 export type ChannelJoinedRoomContext = {
-  /** Human room name, e.g. "#deploys" or "Design Team". */
   title?: string;
-  /** Room purpose/topic/description, when the platform has one. */
   purpose?: string;
-  /** Pinned or announcement text, when cheaply available. */
   pinned?: string;
-  /** Recent messages oldest-first. Empty/omitted when unreadable. */
   recentMessages?: Array<{ sender?: string; text: string }>;
-  /** Set when the platform structurally cannot read pre-join history. */
   historyUnavailable?: boolean;
 };
 
-// Roughly 3K snapshot tokens. Characterizing a room needs enough traffic to see recurring
-// topics, and this turn runs once per room lifetime rather than on every message, so the
-// budget buys grounding quality instead of recurring context cost.
 const CHANNEL_JOIN_INTRO_MAX_SNAPSHOT_CHARS = 12_000;
 
 function formatChannelJoinRoomSnapshot(params: {

@@ -7,7 +7,6 @@ import type { SpawnInput } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// Exec's assertCurrent() rethrows a fetch-timeout abort reason with this shape.
 function initiationTimeout() {
   const error = new Error("request timed out");
   error.name = "TimeoutError";
@@ -21,8 +20,8 @@ function ownedTreeSpawn(cwd: string, script: string, initiateSpawn?: SpawnInput[
     cwd,
     stdinMode: "pipe-closed",
     timeoutMs: 10_000,
-    // Host exec sets a memory limit, which routes through the owned-tree service-child relay.
-    memoryLimitBytes: 2 * 1024 * 1024 * 1024,
+    executionIntent: "agent-tool",
+    scopeKey: "prelaunch-initiation",
     ...(initiateSpawn ? { initiateSpawn } : {}),
   } satisfies SpawnInput;
 }
@@ -33,6 +32,7 @@ it.skipIf(process.platform === "win32")(
     const cwd = tempDirs.make("openclaw-prelaunch-initiation-");
     const ran = path.join(cwd, "ran");
     const supervisor = createProcessSupervisor();
+    supervisor.acquireScopeCleanup("prelaunch-initiation", { processTree: "required-all" });
     let launches = 0;
 
     const refused = supervisor.spawn(
@@ -46,7 +46,6 @@ it.skipIf(process.platform === "win32")(
     });
     expect(existsSync(ran)).toBe(false);
 
-    // Later work proceeds normally; the earlier refusal must not surface at close.
     const run = await supervisor.spawn(
       ownedTreeSpawn(cwd, "process.exit(0)", (launch) => {
         launches++;
@@ -55,8 +54,6 @@ it.skipIf(process.platform === "win32")(
     );
     await expect(run.wait()).resolves.toMatchObject({ reason: "exit", exitCode: 0 });
     expect(launches).toBe(1);
-    // Shutdown joins every owned run's confirmed extinction, so resolving here also
-    // proves the refused relay retired through its closing receipt.
     await expect(supervisor.shutdown()).resolves.toBeUndefined();
     expect(existsSync(ran)).toBe(false);
   },
@@ -64,10 +61,11 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "a refusal after the launch frame was written keeps the supervisor fenced",
+  "a refusal after the launch frame was written reports cleanup failure before later shutdown",
   async () => {
     const cwd = tempDirs.make("openclaw-postlaunch-initiation-");
     const supervisor = createProcessSupervisor();
+    supervisor.acquireScopeCleanup("prelaunch-initiation", { processTree: "required-all" });
 
     await expect(
       supervisor.spawn(
@@ -77,7 +75,7 @@ it.skipIf(process.platform === "win32")(
         }),
       ),
     ).rejects.toThrow("service child cleanup identity lost: TimeoutError: request timed out");
-    await expect(supervisor.shutdown()).rejects.toThrow("cleanup identity lost");
+    await expect(supervisor.shutdown()).resolves.toBeUndefined();
   },
   15_000,
 );

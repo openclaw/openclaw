@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
@@ -20,9 +20,9 @@ import { backupVerifyCommand, verifyBackupArchive } from "./backup-verify.js";
 import { backupCreateCommand } from "./backup.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
-vi.mock("tar", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("tar")>();
-  return { ...actual, t: vi.fn(actual.t), x: vi.fn(actual.x) };
+vi.mock("tar/raw", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("tar/raw")>();
+  return { ...actual, list: vi.fn(actual.list), x: vi.fn(actual.x) };
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -90,7 +90,7 @@ async function writeSmallArchive(
 }
 
 describe("standalone backup database completeness", () => {
-  it("refuses an ordinary backup in explicit local-companion restore mode before extraction", async () => {
+  it("distinguishes ordinary backups from SQLite-only companions before extraction", async () => {
     const fixture = await writeSmallArchive([], []);
     const target = path.join(fixture.root, "refused");
     await expect(
@@ -99,8 +99,24 @@ describe("standalone backup database completeness", () => {
         target,
         localCompanion: true,
       }),
-    ).rejects.toThrow("requires a local-companion checkpoint");
+    ).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message: expect.stringContaining("requires a local-companion checkpoint"),
+    });
     await expect(fs.stat(target)).rejects.toMatchObject({ code: "ENOENT" });
+    const manifest = await readManifest(fixture.root, fixture.archiveRoot);
+    manifest.profile = "local-companion";
+    manifest.postgresAnchors = [];
+    await writeJson(path.join(fixture.root, fixture.archiveRoot, "manifest.json"), manifest);
+    const archive = await repack(fixture.root, fixture.archiveRoot, "sqlite-companion");
+    await expect(
+      backupRestoreCommand(createTestRuntime(), {
+        archive,
+        target,
+        sourceEngine: "sqlite",
+        localCompanion: true,
+      }),
+    ).resolves.toMatchObject({ ok: true, profile: "local-companion" });
   });
 
   it.each([
@@ -116,6 +132,7 @@ describe("standalone backup database completeness", () => {
     "missing inventory",
   ])("verifies offline local-companion anchors and preserves namespaces (%s)", async (damage) => {
     const sourcePath = "/synthetic/state/state/openclaw.sqlite";
+    const namespace = "openclaw_team-reports_0123456789abcdef";
     const fixture = await writeSmallArchive([{ sourcePath, role: "global" }], []);
     const archivePath = buildBackupArchivePath(fixture.archiveRoot, sourcePath);
     const anchorPath = path.join(fixture.root, archivePath);
@@ -125,9 +142,9 @@ describe("standalone backup database completeness", () => {
       database.exec(
         "CREATE TABLE openclaw_engine_anchor (store_id TEXT, engine TEXT, schema TEXT)",
       );
-      database.exec(
-        "INSERT INTO openclaw_engine_anchor VALUES ('original-store', 'postgres', 'original_namespace')",
-      );
+      database
+        .prepare("INSERT INTO openclaw_engine_anchor VALUES ('original-store', 'postgres', ?)")
+        .run(namespace);
     }
     const manifestPath = path.join(fixture.root, fixture.archiveRoot, "manifest.json");
     const manifest: BackupManifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
@@ -139,7 +156,7 @@ describe("standalone backup database completeness", () => {
             {
               sourcePath,
               storeId: damage === "identity" ? "other-store" : "original-store",
-              namespace: damage === "namespace" ? "other_namespace" : "original_namespace",
+              namespace: damage === "namespace" ? "other_namespace" : namespace,
             },
           ];
     if (damage === "sidecar") {
@@ -160,6 +177,19 @@ describe("standalone backup database completeness", () => {
     if (damage === "unlisted export") {
       await fs.mkdir(`${anchorPath}.postgres`);
       await fs.writeFile(path.join(`${anchorPath}.postgres`, "database.sqlite"), "undeclared rows");
+    }
+    if (damage === "valid") {
+      const agentPath = "/synthetic/state/agents/main/openclaw-agent.sqlite";
+      const agentFile = path.join(
+        fixture.root,
+        buildBackupArchivePath(fixture.archiveRoot, agentPath),
+      );
+      await fs.mkdir(path.dirname(agentFile), { recursive: true });
+      using agent = new DatabaseSync(agentFile);
+      agent.exec(`CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, role TEXT,
+        schema_version INTEGER, agent_id TEXT);
+        INSERT INTO schema_meta VALUES ('primary', 'agent', 1, 'main')`);
+      manifest.sqliteSnapshots!.push({ sourcePath: agentPath, role: "agent", agentId: "main" });
     }
     await fs.writeFile(manifestPath, JSON.stringify(manifest));
     const archive = await repack(fixture.root, fixture.archiveRoot, "companion");
@@ -192,6 +222,15 @@ describe("standalone backup database completeness", () => {
     expect(verified.warnings).toEqual(
       expect.arrayContaining([expect.stringContaining("not disaster recovery")]),
     );
+    const refused = path.join(fixture.root, "sqlite-only");
+    await expect(
+      backupRestoreCommand(createTestRuntime(), {
+        archive,
+        target: refused,
+        sourceEngine: "sqlite",
+      }),
+    ).rejects.toThrow("requires a SQLite-only archive");
+    await expect(fs.stat(refused)).rejects.toMatchObject({ code: "ENOENT" });
     const target = path.join(fixture.root, "restored");
     await backupRestoreCommand(createTestRuntime(), { archive, target, localCompanion: true });
     using restored = new DatabaseSync(path.join(target, archivePath), { readOnly: true });
@@ -199,7 +238,7 @@ describe("standalone backup database completeness", () => {
       restored.prepare("SELECT store_id, schema FROM openclaw_engine_anchor").get(),
     ).toMatchObject({
       store_id: "original-store",
-      schema: "original_namespace",
+      schema: namespace,
     });
     await expect(fs.stat(path.join(target, `${archivePath}.postgres`))).rejects.toThrow();
   });
@@ -438,6 +477,7 @@ describe("standalone backup database completeness", () => {
 
 describe("archive PostgreSQL capsule verification", () => {
   it.each([
+    "global image",
     "truncated archive",
     "SQLite snapshot",
     "manifest mismatch",
@@ -452,9 +492,12 @@ describe("archive PostgreSQL capsule verification", () => {
     "inner anchor WAL",
     "outer anchor WAL",
   ])(
-    "rejects incomplete or damaged plugin-only PostgreSQL archives (%s) before restore",
+    "verifies PostgreSQL portable images and rejects damaged capsules before restore (%s)",
     async (damage) => {
-      const sourcePath = "/synthetic/plugins/workboard.sqlite";
+      const globalImage = damage === "global image";
+      const sourcePath = globalImage
+        ? "/synthetic/state/state/openclaw.sqlite"
+        : "/synthetic/plugins/workboard.sqlite";
       const fixture = await writeSmallArchive([], []);
       const anchorPath = buildBackupArchivePath(fixture.archiveRoot, sourcePath);
       const directoryPath = `${anchorPath}.postgres`;
@@ -473,6 +516,11 @@ describe("archive PostgreSQL capsule verification", () => {
       {
         using db = new DatabaseSync(path.join(directory, "database.sqlite"));
         db.exec("CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('retained')");
+        if (globalImage) {
+          db.exec(`CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, role TEXT);
+            INSERT INTO schema_meta VALUES ('primary', 'global');
+            CREATE TABLE agent_databases (agent_id TEXT, path TEXT)`);
+        }
       }
       using walWriter = damage.endsWith(" WAL")
         ? new DatabaseSync(
@@ -521,7 +569,7 @@ describe("archive PostgreSQL capsule verification", () => {
       const manifest = await readManifest(fixture.root, fixture.archiveRoot);
       const globalPath = `${fixture.payload}/state/openclaw.sqlite`;
       await fs.mkdir(path.dirname(path.join(fixture.root, globalPath)), { recursive: true });
-      {
+      if (!globalImage) {
         using db = new DatabaseSync(path.join(fixture.root, globalPath));
         db.exec(`CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, role TEXT);
           INSERT INTO schema_meta VALUES ('primary', 'global');
@@ -543,15 +591,15 @@ describe("archive PostgreSQL capsule verification", () => {
         archivePath: buildBackupArchivePath(fixture.archiveRoot, "/synthetic"),
       });
       await writeJson(archiveManifestPath, manifest);
-      const readsBefore = vi.mocked(tar.t).mock.calls.length;
+      const readsBefore = vi.mocked(tar.list).mock.calls.length;
       const extractsBefore = vi.mocked(tar.x).mock.calls.length;
+      using removed = vi.spyOn(fs, "rm");
       await expect(
         verifyBackupArchive(
           await repack(
             fixture.root,
             fixture.archiveRoot,
             "valid",
-            // The checkpointed control image is sealed without the open writer's sidecars.
             [
               anchorPath,
               `${directoryPath}/anchor.sqlite`,
@@ -560,8 +608,16 @@ describe("archive PostgreSQL capsule verification", () => {
           ),
         ),
       ).resolves.toMatchObject({ ok: true });
-      expect(tar.t).toHaveBeenCalledTimes(readsBefore + 1);
+      expect(tar.list).toHaveBeenCalledTimes(readsBefore + 1);
       expect(tar.x).toHaveBeenCalledTimes(extractsBefore);
+      if (globalImage) {
+        expect(
+          removed.mock.calls.some(([file]) =>
+            String(file).endsWith(path.join(directoryPath, "database.sqlite")),
+          ),
+        ).toBe(false);
+        return;
+      }
       if (damage === "SQLite snapshot") {
         const dbPath = path.join(fixture.root, globalPath);
         const bytes = await fs.readFile(dbPath);
@@ -570,8 +626,6 @@ describe("archive PostgreSQL capsule verification", () => {
       } else if (damage === "manifest mismatch") {
         manifest.assets[0]!.archivePath += "/missing";
         await writeJson(archiveManifestPath, manifest);
-      } else if (damage === "truncated archive") {
-        // Truncate the compressed stream after a complete, otherwise valid capture.
       } else if (walWriter) {
         walWriter.exec(
           damage === "database WAL"
@@ -593,7 +647,7 @@ describe("archive PostgreSQL capsule verification", () => {
         await fs.appendFile(path.join(directory, "database.sqlite"), "corrupt");
       } else if (damage === "manifest") {
         await fs.writeFile(manifestPath, '{"source":{"engine":"postgres"}}');
-      } else {
+      } else if (damage !== "truncated archive") {
         const file = damage === "inner anchor" ? path.join(directory, "anchor.sqlite") : anchor;
         {
           using db = new DatabaseSync(file);
@@ -628,7 +682,7 @@ describe("archive PostgreSQL capsule verification", () => {
               : /verification failed/,
       );
       expect(handles.filter((handle) => handle.fd !== -1)).toEqual([]);
-      expect(tar.t).toHaveBeenCalledTimes(readsBefore + 2);
+      expect(tar.list).toHaveBeenCalledTimes(readsBefore + 2);
       expect(tar.x).toHaveBeenCalledTimes(extractsBefore);
     },
   );

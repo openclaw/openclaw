@@ -4,6 +4,7 @@ import { buildControlUiUserAvatarPath } from "./control-ui-contract.js";
 export function buildAuthenticatedPresenceUser(params: {
   authenticatedUserId?: string;
   authenticatedUserIsTailscaleProvider?: boolean;
+  authenticatedUserIsGuest?: boolean;
   authenticatedUserProfile?: {
     profileId: string;
     displayName: string | null;
@@ -11,25 +12,20 @@ export function buildAuthenticatedPresenceUser(params: {
   };
 }): SystemPresence["user"] | undefined {
   if (!params.authenticatedUserProfile) {
-    if (!params.authenticatedUserId) {
-      return undefined;
-    }
-    return {
-      id: params.authenticatedUserId,
-      ...(params.authenticatedUserIsTailscaleProvider ? {} : { email: params.authenticatedUserId }),
-    };
+    const id = params.authenticatedUserId;
+    return id && (params.authenticatedUserIsTailscaleProvider || !id.includes("@"))
+      ? { id }
+      : undefined;
   }
   return {
     id: params.authenticatedUserProfile.profileId,
     identity: { type: "profile", id: params.authenticatedUserProfile.profileId },
-    ...(params.authenticatedUserId && !params.authenticatedUserIsTailscaleProvider
-      ? { email: params.authenticatedUserId }
+    ...(params.authenticatedUserIsGuest !== undefined
+      ? { isGuest: params.authenticatedUserIsGuest }
       : {}),
     ...(params.authenticatedUserProfile.displayName
       ? { name: params.authenticatedUserProfile.displayName }
       : {}),
-    // This authenticated route resolves uploaded avatars first and then the
-    // gateway-side Gravatar proxy, so it remains present without an upload.
     avatarUrl: buildControlUiUserAvatarPath(
       params.authenticatedUserProfile.profileId,
       params.authenticatedUserProfile.avatarRevision,

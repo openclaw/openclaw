@@ -1,6 +1,5 @@
 import { types } from "node:util";
 
-/** Bounded plain-data estimate, never serialization, plugin execution, or a heap snapshot. */
 export function estimateRetainedDataSize(roots: Iterable<unknown>): {
   approximateBytes: number;
   stringBytes: number;
@@ -28,10 +27,33 @@ export function estimateRetainedDataSize(roots: Iterable<unknown>): {
       seen.add(value);
       objects++;
       approximateBytes += 16;
-      // Proxies and custom instances can execute code during inspection. Only
-      // plain records/arrays expose data descriptors without invoking their owner.
       if (types.isProxy(value)) {
         truncated = true;
+        return;
+      }
+      if (value instanceof Map) {
+        const entries: IterableIterator<[unknown, unknown]> = Map.prototype.entries.call(value);
+        for (const [key, item] of entries) {
+          if (remaining < 0) {
+            truncated = true;
+            break;
+          }
+          approximateBytes += 24;
+          visit(key, depth + 1);
+          visit(item, depth + 1);
+        }
+        return;
+      }
+      if (value instanceof Set) {
+        const values: IterableIterator<unknown> = Set.prototype.values.call(value);
+        for (const item of values) {
+          if (remaining < 0) {
+            truncated = true;
+            break;
+          }
+          approximateBytes += 16;
+          visit(item, depth + 1);
+        }
         return;
       }
       const array = Array.isArray(value);

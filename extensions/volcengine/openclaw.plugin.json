@@ -1,6 +1,7 @@
 {
   "id": "volcengine",
   "categories": ["models"],
+  "homepage": "https://www.volcengine.com/lang/en",
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "activation": {
     "onStartup": false
@@ -11,6 +12,10 @@
     "volcengine",
     "volcengine-plan"
   ],
+  "providerNames": {
+    "volcengine": "Volcano Engine",
+    "volcengine-plan": "Volcano Engine Coding Plan"
+  },
   "setup": {
     "providers": [
       {

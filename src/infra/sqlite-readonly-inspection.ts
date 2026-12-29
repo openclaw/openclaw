@@ -1,18 +1,24 @@
 import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { sqlitePrimaryResultCode } from "./sqlite-error-diagnostics.js";
 import {
   isSqliteReadOnlyError,
   readSourceJournalMode,
   readSourceSidecars,
+  requiresPrivateRollbackRecovery,
   SqliteSourceChangedError,
 } from "./sqlite-readonly-location.js";
+import { readSqliteSchemaCookie } from "./sqlite-schema-contract.js";
 import { withSqliteSourceReadDatabase } from "./sqlite-source-handle.js";
 
-/** Inspect in a dedicated child: closing a source in the caller can release its POSIX locks. */
 export function tryInspectSqliteReadOnlyInProcess<T>(
   pathname: string,
   inspect: (database: DatabaseSync) => T,
-  options: { allowClosedWal?: boolean } = {},
+  options: {
+    allowClosedWal?: boolean;
+    preserveSourceArtifacts?: boolean;
+    snapshotAfterClosedWalFailure?: boolean;
+  } = {},
 ): { value: T } | undefined {
   const canonicalPath = fs.realpathSync.native(pathname);
   let mode: ReturnType<typeof readSourceJournalMode>;
@@ -25,21 +31,23 @@ export function tryInspectSqliteReadOnlyInProcess<T>(
     throw error;
   }
   const sidecars = readSourceSidecars(canonicalPath);
-  // A certified clean close needs no private recovery. Let SQLite create empty
-  // WAL sidecars and acquire real read locks; never use immutable mode on a live path.
-  const closedWal = options.allowClosedWal && !sidecars.wal && !sidecars.shm && !sidecars.journal;
-  if (mode === "empty" || (mode === "wal" && !(sidecars.wal && sidecars.shm) && !closedWal)) {
+  const preserve = options.preserveSourceArtifacts === true;
+  const closedWal =
+    !preserve && options.allowClosedWal && !sidecars.wal && !sidecars.shm && !sidecars.journal;
+  if (
+    mode === "empty" ||
+    (mode === "wal" && !(sidecars.wal && sidecars.shm) && !closedWal) ||
+    (preserve && (mode !== "wal" || sidecars.journal))
+  ) {
     return undefined;
   }
-  return withSqliteSourceReadDatabase(canonicalPath, "source", (database) => {
+  const read = (database: DatabaseSync) => {
     try {
       // sqlite-allow-raw -- SQLite connection policy and deferred read admission, not a row query.
       database.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF; BEGIN;");
       // sqlite-allow-raw -- Stepping this SQLite pragma pins the schema read snapshot.
       database.prepare("PRAGMA schema_version;").get();
     } catch (error) {
-      // Only changed WAL state or private rollback recovery can make a
-      // snapshot useful. Preserve busy/I/O failures without a second attempt.
       let currentMode: ReturnType<typeof readSourceJournalMode>;
       try {
         currentMode = readSourceJournalMode(canonicalPath);
@@ -52,7 +60,8 @@ export function tryInspectSqliteReadOnlyInProcess<T>(
       const currentSidecars = readSourceSidecars(canonicalPath);
       if (
         (currentMode === "wal" && !(currentSidecars.wal && currentSidecars.shm)) ||
-        (currentMode === "rollback" && currentSidecars.journal && isSqliteReadOnlyError(error))
+        (currentMode === "rollback" && currentSidecars.journal && isSqliteReadOnlyError(error)) ||
+        (preserve && isSqliteReadOnlyError(error))
       ) {
         return undefined;
       }
@@ -62,5 +71,36 @@ export function tryInspectSqliteReadOnlyInProcess<T>(
     // sqlite-allow-raw -- End the read-only snapshot without committing any source changes.
     database.exec("ROLLBACK;");
     return { value };
+  };
+  try {
+    return withSqliteSourceReadDatabase(canonicalPath, "source", read, { readOnlyShm: preserve });
+  } catch (error) {
+    if (mode === "wal" && closedWal && options.snapshotAfterClosedWalFailure) {
+      return undefined;
+    }
+    if (preserve && isSqliteCantOpenError(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+const SQLITE_CANTOPEN_RESULT_CODE = 14;
+
+function isSqliteCantOpenError(error: unknown): boolean {
+  return sqlitePrimaryResultCode(error) === SQLITE_CANTOPEN_RESULT_CODE;
+}
+
+export function requiresSqliteRollbackRecoveryInProcess(pathname: string): boolean {
+  return withSqliteSourceReadDatabase(pathname, "source", (database) => {
+    try {
+      readSqliteSchemaCookie(database);
+      return false;
+    } catch (error) {
+      if (!requiresPrivateRollbackRecovery(pathname, error)) {
+        throw error;
+      }
+      return true;
+    }
   });
 }

@@ -80,7 +80,6 @@ describe("Computer Use attempt startup", () => {
             "thread/start": threadStartResult("thread-1", "/repo"),
             "thread/unsubscribe": { status: "unsubscribed" },
           };
-          // Leave mcpServer/tool/call unanswered to exercise the real 60s timeout.
           if (Object.hasOwn(results, request.method)) {
             send({ id: request.id, result: results[request.method] });
           }
@@ -137,7 +136,6 @@ describe("Computer Use attempt startup", () => {
           readHarnessRequestMethods(harness).filter((method) => method === "thread/unsubscribe"),
         ).toHaveLength(2);
       } else {
-        // The unadvanced clock and held probe response prove startup does not await it.
         const { result, error } = await outcome;
         expect(error).toBeUndefined();
         expect(userStarts).toHaveLength(1);

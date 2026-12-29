@@ -5,29 +5,21 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { supportsContextEngineDurableTurnAdvancement } from "../../context-engine/host-compat.js";
 import type { ContextEngine, ContextEngineSessionTarget } from "../../context-engine/types.js";
+import type { QueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { rethrowIncognitoSessionError } from "../../state/incognito-session-error.js";
-import { runContextEngineMaintenance } from "../embedded-agent-runner/context-engine-maintenance.js";
 import type { ContextEngineLogicalTurnLease } from "./context-engine-logical-turn.js";
+import { runContextEngineTurnMaintenance } from "./context-engine-turn-authority.js";
 import { openContextEngineTurnOutboxWorkerStore } from "./context-engine-turn-outbox-store.js";
 import {
   drainContextEngineTurnOutbox,
-  type ContextEngineTurnRuntimeContext,
+  type ContextEngineTurnAttemptFacts,
 } from "./context-engine-turn-outbox.js";
+
+export type { ContextEngineTurnAttemptFacts } from "./context-engine-turn-outbox.js";
 
 const ACCEPTED_TURN_MAX_EVENTS = 20_000;
 const ACCEPTED_TURN_MAX_BYTES = 8 * 1024 * 1024;
-
-export type ContextEngineTurnAttemptFacts = {
-  boundary: TranscriptTurnBoundary;
-  sessionIdUsed: string;
-  sessionKey?: string;
-  sessionTarget?: ContextEngineSessionTarget;
-  promptError: boolean;
-  aborted: boolean;
-  yieldAborted: boolean;
-  runtimeContext?: ContextEngineTurnRuntimeContext;
-};
 
 export async function drainPendingContextEngineTurnsBeforeRun(params: {
   admission: TranscriptTurnBoundary["admission"] | undefined;
@@ -60,7 +52,6 @@ export async function drainPendingContextEngineTurnsBeforeRun(params: {
           sessionKey: target.sessionKey,
           storePath: target.storePath,
         });
-    // Outbox SQLite runs in the agent database worker; this thread only awaits it.
     const store = openContextEngineTurnOutboxWorkerStore({
       agentId: target.agentId,
       path: databasePath,
@@ -75,12 +66,10 @@ export async function drainPendingContextEngineTurnsBeforeRun(params: {
       admission: TranscriptTurnBoundary["admission"],
       write: () => Promise<T>,
     ) => {
-      // Register cleanup before synchronously joining the writer FIFO.
       const pending = new Promise<T>((resolve) => {
         params.lease.onDispose(
           JSON.stringify([databasePath, admission.logicalTurnId]),
           async () => {
-            // The database decides whether an uncertain write reached host acceptance.
             await pending.catch(() => {});
             if (await store.discardIntent({ ...owner, admission })) {
               warn(
@@ -93,8 +82,6 @@ export async function drainPendingContextEngineTurnsBeforeRun(params: {
       });
       return pending;
     };
-    // One worker transaction recovers, checks for advanceable rows, and records a
-    // known admission when none remain; only pending work needs the drain.
     const sessionId = target.sessionId;
     const prepare = () =>
       store.prepareRun({
@@ -124,7 +111,6 @@ export async function drainPendingContextEngineTurnsBeforeRun(params: {
       }
     }
     const enqueueAdmission = async (admission: TranscriptTurnBoundary["admission"]) => {
-      // Transcript fallback may persist after its provider run has already ended.
       if (params.lease.disposed) {
         return;
       }
@@ -181,7 +167,6 @@ function assertAcceptedTranscriptTarget(facts: ContextEngineTurnAttemptFacts): v
   }
 }
 
-/** Commit the accepted transcript range and offer acknowledged turns to host-owned maintenance. */
 export async function finalizeAcceptedContextEngineTurn(params: {
   config?: OpenClawConfig;
   facts: ContextEngineTurnAttemptFacts;
@@ -193,8 +178,6 @@ export async function finalizeAcceptedContextEngineTurn(params: {
   const implementsDurableAdvancement = supportsContextEngineDurableTurnAdvancement(
     params.lease.engine,
   );
-  // Legacy leaves persistence to SessionManager and owns neither side of this contract.
-  // Partial durable declarations remain invariant failures in the guarded path below.
   if (!declaresDurableAdvancement && !implementsDurableAdvancement) {
     return;
   }
@@ -219,9 +202,8 @@ export async function finalizeAcceptedContextEngineTurn(params: {
       engineId: params.lease.effectiveEngineId,
       ownerPluginId: params.lease.effectiveEnginePluginId,
       runtimeContext: params.facts.runtimeContext,
+      operatorSource: params.facts.operatorSource,
     };
-    // Acceptance commits before the fallible read and publication, so their
-    // failure leaves the turn accepted for the next recovery to advance.
     await store.acceptIntent(accepted);
     const closedTurnKind = await store.publishClosedTurn({
       ...accepted,
@@ -233,10 +215,12 @@ export async function finalizeAcceptedContextEngineTurn(params: {
     }
     const maintenanceBySession = new Map<
       string,
-      Parameters<typeof runContextEngineMaintenance>[0]
+      Parameters<typeof runContextEngineTurnMaintenance>[0]
     >();
-    const onCommitted = (turn: Parameters<NonNullable<ContextEngine["commitTurn"]>>[0]): void => {
-      // Retain only maintenance inputs, not the committed transcript batches.
+    const onCommitted = (
+      turn: Parameters<NonNullable<ContextEngine["commitTurn"]>>[0],
+      operatorSource?: QueuedOperatorRecoverySource,
+    ): void => {
       maintenanceBySession.set(turn.sessionId, {
         contextEngine: params.lease.engine,
         sessionId: turn.sessionId,
@@ -245,6 +229,7 @@ export async function finalizeAcceptedContextEngineTurn(params: {
         sessionFile: turn.admission.sessionKey,
         reason: "turn",
         runtimeContext: turn.runtimeContext,
+        operatorSource,
         runtimeSettings: turn.runtimeSettings,
         config: params.config,
         onDeferredMaintenance: (promise) => params.lease.deferDisposalUntil(promise),
@@ -262,8 +247,6 @@ export async function finalizeAcceptedContextEngineTurn(params: {
         warn,
       });
     await drainSession(admission.sessionId);
-    // Prioritize the accepted session, then preserve one bounded retry opportunity per
-    // other pending session without immediately retrying a failed accepted-session row.
     const retrySessionIds = await store.listPendingSessions({
       engineId: params.lease.effectiveEngineId,
       ownerPluginId: params.lease.effectiveEnginePluginId,
@@ -275,10 +258,8 @@ export async function finalizeAcceptedContextEngineTurn(params: {
       }
       await drainSession(sessionId, 1);
     }
-    // Finish draining before maintenance can read engine state. Replayed rows use their own
-    // target and latest model facts; one offer per session lets the scheduler own coalescing.
     for (const maintenance of maintenanceBySession.values()) {
-      await runContextEngineMaintenance(maintenance);
+      await runContextEngineTurnMaintenance(maintenance);
     }
   } catch (error) {
     rethrowIncognitoSessionError(error);

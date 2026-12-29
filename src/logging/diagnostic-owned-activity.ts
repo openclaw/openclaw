@@ -26,7 +26,6 @@ export function resolveCurrentDiagnosticOwner(
   return registration;
 }
 
-/** Retains a provider wait only while its logical run still owns this attempt. */
 export function beginDiagnosticRetryWait(params: {
   owner: DiagnosticEmbeddedRunOwner;
   deadlineAtMs: number;
@@ -92,7 +91,6 @@ export function beginDiagnosticRetryWait(params: {
 
 const FOREGROUND_AGENT_TOOL_NAMES = new Set(["Agent", "Task"]);
 
-/** Binds one backend attempt's quiet allowance to its exact live core owner. */
 export function beginDiagnosticBackendActivity(params: {
   owner: DiagnosticEmbeddedRunOwner;
   noOutputTimeoutMs: number;
@@ -188,7 +186,6 @@ export function beginDiagnosticBackendActivity(params: {
       const allowanceMs = active
         ? Math.max(noOutputTimeoutMs, BLOCKED_TOOL_CALL_ABORT_FLOOR_MS)
         : noOutputTimeoutMs;
-      // Work-state changes preserve the last output's origin, not a new progress clock.
       backendActivity.deadlineAtMs += allowanceMs - quietAllowanceMs;
       quietAllowanceMs = allowanceMs;
       ownedWait?.updateDeadline(backendActivity.deadlineAtMs);
@@ -196,7 +193,6 @@ export function beginDiagnosticBackendActivity(params: {
     close: () => {
       closed = true;
       ownedWait?.close();
-      // Compare-release remains valid after abort and cannot retire a later attempt.
       const current = activeDiagnosticOwners.get(owner.generation);
       if (current?.owner === owner && current.backendActivity === backendActivity) {
         delete current.backendActivity;

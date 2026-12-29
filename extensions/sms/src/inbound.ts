@@ -2,7 +2,7 @@ import type { ChannelIngressContextBinding } from "openclaw/plugin-sdk/channel-i
 import { createChannelPairingChallengeIssuer } from "openclaw/plugin-sdk/channel-pairing";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
-import { normalizeSmsPhoneNumber } from "./phone.js";
+import { looksLikeSmsPhoneNumber, normalizeSmsPhoneNumber } from "./phone.js";
 import { sendSmsTextChunks } from "./send.js";
 import type { ResolvedSmsAccount, SmsInboundMessage } from "./types.js";
 
@@ -30,6 +30,7 @@ export async function dispatchSmsInboundEvent(params: {
   log?: SmsLog;
 }): Promise<void> {
   const from = normalizeSmsPhoneNumber(params.msg.from);
+  const replyable = looksLikeSmsPhoneNumber(from);
   async function authorizeSmsSender(contextBinding?: ChannelIngressContextBinding) {
     const { cfg, account, channelRuntime } = params;
     const rawBody = params.msg.body;
@@ -53,7 +54,8 @@ export async function dispatchSmsInboundEvent(params: {
         id: from,
       },
       contextBinding,
-      event: { mayPair: true },
+      // A sender ID cannot receive the pairing code, so it never takes a pending pairing slot.
+      event: { mayPair: replyable },
       dmPolicy: account.dmPolicy,
       allowFrom: account.allowFrom,
       command: commandRequested
@@ -100,6 +102,10 @@ export async function dispatchSmsInboundEvent(params: {
     params.log?.warn?.(`SMS sender ${from} is not authorized`);
     return;
   }
+  if (!replyable) {
+    params.log?.warn?.(`SMS sender ${from} is a sender ID that cannot receive replies; skipped`);
+    return;
+  }
 
   const materialized =
     params.msg.media.length > 0 || (params.msg.unavailableMediaCount ?? 0) > 0
@@ -114,8 +120,13 @@ export async function dispatchSmsInboundEvent(params: {
         })
       : { body: params.msg.body, media: [], cleanup: async () => undefined };
   let adoptionState: "pending" | "deferred" | "adopted" | "abandoned" = "pending";
+  const releaseMedia = async (settle: () => void | Promise<void>) => {
+    adoptionState = "abandoned";
+    await materialized.cleanup();
+    await settle();
+  };
   try {
-    const turnAdoptionLifecycle =
+    const turnAdoptionLifecycle: typeof params.turnAdoptionLifecycle =
       materialized.media.length > 0 && params.turnAdoptionLifecycle
         ? {
             ...params.turnAdoptionLifecycle,
@@ -136,18 +147,17 @@ export async function dispatchSmsInboundEvent(params: {
               return deferred;
             },
             onAbandoned: () => {
-              adoptionState = "abandoned";
-              // Queue abandonment can be fire-and-forget. Start cleanup before
-              // releasing the durable claim and contain asynchronous failures.
-              void materialized
-                .cleanup()
-                .then(() => params.turnAdoptionLifecycle?.onAbandoned?.())
-                .catch((error: unknown) => {
+              void releaseMedia(() => params.turnAdoptionLifecycle?.onAbandoned?.()).catch(
+                (error: unknown) => {
                   params.log?.warn?.(
                     `Failed to abandon Twilio MMS ingress ${params.msg.messageSid}: ${String(error)}`,
                   );
-                });
+                },
+              );
             },
+            onDropped: params.turnAdoptionLifecycle?.onDropped
+              ? (reason) => releaseMedia(() => params.turnAdoptionLifecycle?.onDropped?.(reason))
+              : undefined,
           }
         : params.turnAdoptionLifecycle;
     const route = params.channelRuntime.routing.resolveAgentRoute({

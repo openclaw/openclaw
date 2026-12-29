@@ -199,6 +199,23 @@ describe("formatHealthChannelLines", () => {
     expectHealth(summary, "Matrix: ok (@sibling:1:1ms, @selected:9:12ms)", { accountMode: "all" });
   });
 
+  it("reports a logged-out sibling only for scopes that include it", () => {
+    const summary = createMultiAccountHealthSummary({
+      linked: false,
+      statusState: "not-linked",
+      healthState: "logged-out",
+    });
+    expectHealth(summary, "Matrix: logged-out");
+    expectHealth(summary, "Matrix: logged-out", { accountMode: "all" });
+    expectHealth(summary, "Matrix: ok (12ms)", { accountIdsByChannel: { matrix: ["main"] } });
+    for (const account of [
+      { linked: false },
+      { linked: false, healthState: "logged-out", enabled: false },
+      { linked: false, healthState: "logged-out", configured: false },
+    ]) {
+      expectHealth(createMultiAccountHealthSummary(account), "Matrix: ok (12ms)");
+    }
+  });
   it("does not promote stale failures from an intentionally disabled account", () => {
     const summary = createMultiAccountHealthSummary({
       healthState: "blocked",
@@ -305,6 +322,21 @@ it.each<[string, HealthSummary["deliveryQueues"], string | null]>([
       ],
     },
     "Delivery queue: warning (dead-lettered entries — outbound: 2; oldest 2h ago; ingress pressure — inbound line/default: 2 pressured lanes, 3 pending, 1 claimed, 2 blocked; oldest 1h ago)",
+  ],
+  [
+    "only unresolved failures contribute to the count and age",
+    {
+      failed: [
+        {
+          queueName: "outbound",
+          count: 3,
+          oldestFailedAt: 90_000,
+          retainedCount: 2,
+          oldestUnresolvedAt: 3_690_000,
+        },
+      ],
+    },
+    "Delivery queue: warning (dead-lettered entries — outbound: 1; oldest 1h ago)",
   ],
   ["no entries", undefined, null],
 ])("formatDeliveryQueueHealthLine: %s", (_name, queues, expected) => {

@@ -35,7 +35,6 @@ suite.define(() => {
           const setItem = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")
             ?.value as Storage["setItem"];
           Storage.prototype.setItem = function (key: string, value: string) {
-            // Reject pending-message payloads, not sessionStorage itself or saved drafts.
             if (key.startsWith("openclaw.control.chatComposer.v4:") && value.includes('"queue":')) {
               throw new DOMException("Synthetic pending payload quota", "QuotaExceededError");
             }
@@ -49,7 +48,8 @@ suite.define(() => {
         await page.locator(".new-session-page__message").fill(retainedText);
         await page.locator(".agent-chat__file-input").setInputFiles(file);
         await page.getByText(file.name, { exact: true }).first().waitFor();
-        const oldAssets = /\/assets\/private-composer-recovery-content-[^/]+\.js(?:\?.*)?$/u;
+        const oldAssets =
+          /\/assets\/(?:private-composer-recovery-content|sidebar-update-runtime|sidebar-notification-card|en-update-actions)-[^/]+\.(?:js|css)(?:\?.*)?$/u;
         expect(
           await page.evaluate(() =>
             performance
@@ -76,7 +76,6 @@ suite.define(() => {
         const pending = page.locator(".chat-group.user", { hasText: retainedText });
         await pending.getByText("Not sent", { exact: true }).waitFor();
         expect(await readOutboxQueue(page)).toEqual([]);
-        // A replaced build no longer serves unrequested old hashed assets.
         await (await recoveryReady).finished();
         await page.route(oldAssets, (route) =>
           route.fulfill({ status: 404, body: "Old build asset removed" }),
@@ -102,7 +101,7 @@ suite.define(() => {
         });
         await gateway.rejectDeferred("connect", {
           code: "UNAVAILABLE",
-          message: "protocol mismatch: Control UI updated; reload this page to continue",
+          message: "protocol mismatch: OpenClaw updated; reload this page to continue",
           details: {
             code: "PROTOCOL_MISMATCH",
             gatewayBuildId: "pending-input-replacement-build",
@@ -110,15 +109,17 @@ suite.define(() => {
           },
           retryable: false,
         });
-        const refresh = page.getByRole("button", { name: /Server updated/u });
+        const refresh = page
+          .getByRole("status")
+          .filter({ hasText: "OpenClaw was updated" })
+          .getByRole("button", { name: "Reload", exact: true });
         const blocked = page.getByText(
-          "A pending message is only saved in this tab. Keep this tab open until it is sent, or copy it before discarding it and reloading.",
+          "This pending message is only saved in this tab. Keep it open until the message is sent, or copy it before discarding and reloading.",
           { exact: true },
         );
         const outcome = await Promise.race([
           navigation,
           (async () => {
-            // Exercise the automatic build-recovery timer before requesting Refresh.
             await page.clock.runFor(2001).catch((error: unknown) => {
               if (reloads === 0) {
                 throw error;
@@ -176,7 +177,6 @@ suite.define(() => {
         await pending.waitFor();
         await refresh.click();
         await review.click();
-        // The next document represents the replacement build, whose assets are available.
         await page.unroute(oldAssets);
         const reloaded = page.waitForEvent("domcontentloaded");
         await dialog

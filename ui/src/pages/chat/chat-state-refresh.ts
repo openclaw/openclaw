@@ -1,8 +1,10 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelCatalogResult } from "../../api/types.ts";
-import type {
-  ChatMetadataResult,
-  ChatMetadataRefresh,
+import { pendingForegroundReply, pendingReconnectReply } from "../../app/connection-bootstrap.ts";
+import {
+  chatMetadataCache,
+  type ChatMetadataResult,
+  type ChatMetadataRefresh,
 } from "../../lib/chat/chat-metadata-cache.ts";
 import {
   peekChatMetadata,
@@ -31,10 +33,12 @@ import { refreshChatAvatar, resolveAgentIdForSession } from "./chat-avatar.ts";
 import { cacheChatComposerSnapshot } from "./chat-composer-snapshot.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
+import { startupCommandScope } from "./chat-history-request.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { flushChatQueueAfterIdleSessionReconciliation } from "./chat-queue-reconnect.ts";
 import { flushChatQueueForEvent } from "./chat-send-actions.ts";
+import { setSelectedChatSessionArchived } from "./chat-session-archive.ts";
 import { applyChatMetadataCommands } from "./chat-session-commands.ts";
 import {
   refreshCurrentChatSessionList,
@@ -47,6 +51,11 @@ import {
   reconcileChatRunFromSessionRow,
 } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
+import {
+  cacheChatSessionSnapshot,
+  readChatHistoryCursor,
+  readChatSessionSnapshot,
+} from "./session-message-cache.ts";
 
 type ChatRefreshOptions = {
   deferBranches?: boolean;
@@ -63,11 +72,11 @@ type ChatMetadataBinding = {
   version: number;
   sessionFactsInvalidated: boolean;
   catalogResult?: ModelCatalogResult;
-  // Only a reply received by this pane binding can suppress the informational hint.
   requiredWorkerInferenceProfileId?: string;
   sessionRefreshPending?: boolean;
   sessionFactsRetryPending?: boolean;
   sessionFactsRequest?: { version: number; promise: Promise<void> };
+  openingHistory?: Promise<unknown>;
   refreshPending?: { refresh: ChatMetadataRefresh; promise: Promise<void> };
   catalogRequest?: { controller: AbortController; promise: Promise<boolean> };
   isCurrent: () => boolean;
@@ -139,11 +148,48 @@ export function applyChatAgentOwnerTransition(
   host.chatAvatarStatus = null;
   host.chatAvatarReason = null;
   host.modelAuthStatusResult = null;
-  // Global chats retain their session key across agent selection. Replace agent-owned
-  // bindings now so their old fences reject later publications.
   void refreshChatMetadata(host);
   void refreshChatModelAuthStatus(host);
   void host.loadAssistantIdentity();
+}
+
+function retainHistoryCommands(host: ChatPageHost, { commands, revision }: ChatMetadataResult) {
+  if (!revision || !host.currentSessionId) {
+    return;
+  }
+  const cache = host.chatMessagesBySession;
+  const target = { sessionKey: host.sessionKey };
+  const snapshot = readChatSessionSnapshot(cache, host, target);
+  if (
+    !snapshot?.historyState ||
+    snapshot.sessionId !== host.currentSessionId ||
+    !snapshot.deltaCursor ||
+    snapshot.deltaCursor !== readChatHistoryCursor(host) ||
+    (snapshot.historyState.stateRevision.commands === revision &&
+      snapshot.historyState.commands !== undefined)
+  ) {
+    return;
+  }
+  const history = snapshot.historyState;
+  cacheChatSessionSnapshot(cache, host, target, {
+    ...snapshot,
+    historyState: {
+      ...history,
+      commands,
+      stateRevision: { ...history.stateRevision, commands: revision },
+    },
+  });
+}
+
+function retainStartupCommands(
+  host: ChatPageHost,
+  { commands, revision }: Pick<ChatMetadataResult, "commands" | "revision">,
+) {
+  const cache = host.client && chatMetadataCache.get(host.client);
+  const scope = startupCommandScope(host);
+  if (cache) {
+    cache.startupCommands = scope && revision ? { scope, revision, commands } : undefined;
+  }
 }
 
 function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
@@ -192,8 +238,17 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
         if (!binding.isCurrent()) {
           return;
         }
-        binding.requiredWorkerInferenceProfileId =
-          update.type === "result" ? update.result.requiredWorkerInferenceProfileId : undefined;
+        if (update.type === "worker-profile") {
+          binding.requiredWorkerInferenceProfileId = update.profileId;
+          return;
+        }
+        if (update.type === "result") {
+          binding.requiredWorkerInferenceProfileId =
+            update.result.requiredWorkerInferenceProfileId ??
+            binding.requiredWorkerInferenceProfileId;
+        } else if (update.type !== "loading" || update.startup) {
+          binding.requiredWorkerInferenceProfileId = undefined;
+        }
         if (update.type === "invalidated" || update.type === "loading") {
           binding.sessionRefreshPending =
             update.type === "invalidated" && update.scope === "session";
@@ -219,7 +274,6 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
           }
           binding.sessionFactsInvalidated ||= update.refreshSessionFacts;
           if (update.scope === "session" && binding.catalogRequest) {
-            // The foreground picker already owns replacement of its retired catalog read.
             return;
           }
           void refreshChatMetadata(host);
@@ -228,6 +282,10 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
         if (update.type !== "loading") {
           if (update.type === "result") {
             applyChatMetadataCommands(host, update.result);
+            retainHistoryCommands(host, update.result);
+            if (update.result.revision) {
+              retainStartupCommands(host, update.result);
+            }
           }
           if (binding.sessionFactsRetryPending) {
             binding.sessionFactsRetryPending = false;
@@ -248,6 +306,25 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
   return binding;
 }
 
+function presentCachedChatModelCatalog(host: ChatPageHost): void {
+  const fresh = applyChatModelCatalogSnapshot(host);
+  host.chatModelsLoading =
+    !fresh &&
+    (Boolean(host.chatModelCatalogError) ||
+      host.chatModelsLoading ||
+      host.chatModelCatalog.length === 0);
+  host.chatModelCatalogError = null;
+}
+
+export function resumeChatMetadata(host: ChatPageHost): void {
+  const binding = metadataBindings.get(host);
+  if (binding?.openingHistory && binding.isCurrent()) {
+    presentCachedChatModelCatalog(host);
+    return;
+  }
+  void refreshChatMetadata(host);
+}
+
 export async function refreshChatMetadata(
   host: ChatPageHost,
   options?: { startup?: boolean },
@@ -259,21 +336,22 @@ export async function refreshChatMetadata(
   if (host.chatMetadataIsPresented?.() === false) {
     return;
   }
+  const reply = pendingForegroundReply(binding.client);
+  if (
+    reply &&
+    (!(await reply) || !binding.isCurrent() || host.chatMetadataIsPresented?.() === false)
+  ) {
+    return;
+  }
   const refresh = loadChatMetadataRefresh(binding.client, binding.scope, {
     kind: options?.startup ? "startup" : undefined,
   });
-  const freshCatalog = applyChatModelCatalogSnapshot(host);
   if (binding.refreshPending?.refresh === refresh) {
+    applyChatModelCatalogSnapshot(host);
     return binding.refreshPending.promise;
   }
-  // Presentation changes owners; the model cache still owns the direct transport.
+  presentCachedChatModelCatalog(host);
   binding.catalogRequest = undefined;
-  host.chatModelsLoading =
-    !freshCatalog &&
-    (Boolean(host.chatModelCatalogError) ||
-      host.chatModelsLoading ||
-      host.chatModelCatalog.length === 0);
-  host.chatModelCatalogError = null;
   const ownsRefresh = () =>
     binding.isCurrent() && refresh.isCurrent() && binding.refreshPending?.refresh === refresh;
   const catalog = refresh.catalog
@@ -282,7 +360,6 @@ export async function refreshChatMetadata(
         if (!result || !binding.isCurrent() || binding.refreshPending?.refresh !== refresh) {
           return;
         }
-        // The receipt signals completion; the model owner supplies current or stale display data.
         applyCachedChatModelCatalog(host, binding);
         if (!ownsRefresh()) {
           return;
@@ -323,8 +400,6 @@ function refreshChatSessionFacts(host: ChatPageHost, binding: ChatMetadataBindin
   if (!agentId || !binding.isCurrent()) {
     return Promise.resolve();
   }
-  // A catalog changes descriptor facts, not roster membership. The row owner
-  // projects the accepted read into held windows without issuing new list queries.
   const observation = binding.sessions.observeRow(
     { key: binding.scope.sessionKey, agentId },
     () => {},
@@ -380,6 +455,10 @@ export async function refreshChatModelAuthStatus(host: ChatPageHost, runId?: str
     host.sessionKey === sessionKey &&
     resolveChatAgentId(host) === agentId;
   try {
+    const reply = pendingReconnectReply(client);
+    if (reply && (!(await reply) || !ownsRequest())) {
+      return;
+    }
     const result = await loadModelAuthStatus(client, { agentId, refreshUsage: Boolean(runId) });
     if (!ownsRequest()) {
       return;
@@ -389,7 +468,6 @@ export async function refreshChatModelAuthStatus(host: ChatPageHost, runId?: str
     if (!ownsRequest()) {
       return;
     }
-    // Auxiliary post-run failures must not erase the last displayed usage.
     if (!runId) {
       host.modelAuthStatusResult = { ts: 0, providers: [] };
     }
@@ -453,6 +531,7 @@ export function readChatModelCatalogState(host: ChatPageHost) {
       models: host.chatModelCatalog,
       refreshFailed: host.chatModelCatalogRefreshFailed,
       pendingProviders: host.chatModelCatalogPendingProviders,
+      recording: host.chatModelRecording,
       modelSelectionPolicy: host.chatModelSelectionPolicy,
     },
     {
@@ -470,6 +549,7 @@ function applyChatModelCatalog(host: ChatPageHost, result?: ModelCatalogResult) 
   host.chatModelCatalogInitialized =
     result !== undefined || hasUnrestrictedModelCatalogSnapshot(host.client);
   host.chatModelSelectionPolicy = result?.modelSelectionPolicy;
+  host.chatModelRecording = result?.recording;
   host.chatModelCatalogRetired = false;
   host.chatAccountSelection = result?.accountSelection ?? null;
   host.chatModelCatalogError = null;
@@ -500,7 +580,6 @@ function applyCachedChatModelCatalog(host: ChatPageHost, binding: ChatMetadataBi
   if (fresh) {
     cacheChatComposerSnapshot(host, result);
   }
-  // A stale display receipt cannot settle this pane's newer failed or pending read.
   if (!fresh) {
     host.chatModelCatalogError = previousError;
   }
@@ -533,7 +612,6 @@ export async function refreshChatModelCatalogOnDemand(host: ChatPageHost): Promi
     retireChatMetadataRefresh(binding.client, binding.scope);
   }
   if (binding && (await loadChatModelCatalog(host, binding)) && binding.isCurrent()) {
-    // Session-owned thinking/context facts must converge with the published model catalog.
     await refreshChatSessionFacts(host, binding);
   }
 }
@@ -543,26 +621,40 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
   const publication = binding
     ? beginChatMetadataPublication(binding.client, binding.scope)
     : undefined;
-  if (binding) {
-    void refreshChatMetadata(host, { startup: true });
+  if (binding && host.chatMetadataIsPresented?.() !== false) {
+    presentCachedChatModelCatalog(host);
   }
   const refreshOptions = { ...opts };
-  const onStartupMetadata = async (metadata: Partial<ChatMetadataResult> | undefined) => {
-    // The publication belongs to the shared scope, not the pane that started history.
-    // Final subscriber release or invalidation retires it; one pane closing must not.
-    if (!binding || !publication?.isCurrent()) {
+  const commandsDeferred = binding && pendingReconnectReply(binding.client);
+  const scope = binding && startupCommandScope(host);
+  const onStartupMetadata = async (history: ObservedChatHistoryResult | undefined) => {
+    if (!binding?.isCurrent() || !publication?.isCurrent() || scope !== startupCommandScope(host)) {
+      return;
+    }
+    const metadata = history?.metadata;
+    const revision = history?.stateRevision?.commands;
+    if (metadata?.commands !== undefined) {
+      retainStartupCommands(host, { commands: metadata.commands, revision });
+      publication.publish(metadata);
       return;
     }
     if (metadata) {
-      publication.publish(metadata);
-    } else {
-      // Startup can omit its bounded projection. Read the same session scope without history.
-      const fallback = loadChatMetadataRefresh(binding.client, binding.scope, {
-        kind: "metadata",
-        revalidateMetadata: () => publication.isCurrent(),
-      });
-      await fallback.completed;
+      if (metadata.requiredWorkerInferenceProfileId) {
+        publication.publishWorkerProfile(metadata.requiredWorkerInferenceProfileId);
+      }
+      if (!commandsDeferred && !revision) {
+        return;
+      }
     }
+    const reply = pendingReconnectReply(binding.client);
+    if (reply && (!(await reply) || !publication.isCurrent())) {
+      return;
+    }
+    const fallback = loadChatMetadataRefresh(binding.client, binding.scope, {
+      kind: "metadata",
+      revalidateMetadata: () => publication.isCurrent(),
+    });
+    await fallback.completed;
   };
   const refreshedSessions = host.sessions;
   const refreshConnectionIsCurrent = captureChatConnectionOwner(host);
@@ -580,6 +672,19 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
       deferBranches: refreshOptions?.deferBranches === true,
       startup: refreshOptions?.startup === true,
     });
+  if (binding) {
+    binding.openingHistory = historyLoad;
+    const refreshMetadata = () => {
+      if (binding.openingHistory !== historyLoad) {
+        return;
+      }
+      binding.openingHistory = undefined;
+      if (binding.isCurrent()) {
+        void refreshChatMetadata(host, { startup: true });
+      }
+    };
+    void historyLoad.then(refreshMetadata, refreshMetadata);
+  }
   const historyRefresh = historyLoad.finally(() => {
     if (refreshOptions?.scheduleScroll !== false) {
       scheduleChatScroll(host);
@@ -596,25 +701,17 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
     const admitted = history.observation.reconcile(history.sessionInfo, history.defaults, {
       resultAgentId: host.sessions.state.agentId ?? refreshedAgentId,
       selectedGlobalAgentId: refreshedAgentId,
-      // The routed chat remains visible after archive even though the active
-      // roster excludes it. Keep its descriptor in shared session state until
-      // navigation changes; otherwise the pane briefly falls back to the raw
-      // key while the sidebar lineage reload catches up.
       archivedFilter: history.sessionInfo.archived === true ? "all" : host.sessionsArchivedFilter,
     });
     if (!admitted || !ownsRefresh()) {
       return;
     }
     const presentation = host.sessions.presentation;
-    // The shared roster may belong to another agent. Keep this pane's accepted
-    // history separate rather than relabeling or borrowing that roster.
     const scopedHistory =
       host.sessions.state.agentId !== refreshedAgentId &&
       (isUiSelectedGlobalSessionKey(host, refreshedSessionKey) ||
         isPersistedSessionRow(history.sessionInfo));
     const matchesSession = createUiSessionRowMatcher(host, refreshedSessionKey);
-    // Reconciliation already projected the observed row into this pane. A bounded
-    // roster can omit it; retain that projection without overriding roster metadata.
     const retainObserved =
       !scopedHistory &&
       selectedChatSessionRow(host) &&
@@ -629,8 +726,6 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
             selectedGlobalAgentId: refreshedAgentId,
             archivedFilter: "all",
           },
-          // Defaults-only admission preserves the current descriptor even when history
-          // began before this refresh captured the pane's projection.
           admitted === "defaults-only" ||
             (host.sessionsResultAgentId === refreshedAgentId &&
               host.sessionsResult !== previousSessionsResult),
@@ -640,18 +735,16 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
         : presentation.result;
     host.sessionsResultAgentId =
       scopedHistory || retainObserved ? refreshedAgentId : presentation.agentId;
-    // Catalog and history arrive independently; persist the selection once both owners know it.
     const currentBinding = metadataBindings.get(host);
     if (currentBinding) {
       applyCachedChatModelCatalog(host, currentBinding);
     }
-    // Defaults-only admission cannot update descriptor flags or run state from stale history.
     if (admitted === "defaults-only") {
       return;
     }
     const sessionInfo = selectedChatSessionRow(host);
     if (sessionInfo) {
-      host.selectedChatSessionArchived = sessionInfo.archived === true;
+      setSelectedChatSessionArchived(host, sessionInfo.archived === true);
       host.selectedChatSessionIncognito = sessionInfo.incognito === true;
     }
     const snapshotRunId = history.inFlightRun?.runId?.trim();
@@ -663,8 +756,6 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
       (!Array.isArray(activeRunIds) || activeRunIds.includes(snapshotRunId)),
     );
     if (snapshotConfirmsCurrentRun) {
-      // History just adopted this authoritative active run. A newer catalog
-      // timestamp may still describe its prior terminal state during remount.
       return;
     }
     if (!sessionInfo) {
@@ -687,10 +778,7 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
   });
   const startupMetadataRefresh =
     refreshOptions.startup === true
-      ? historyLoad.then(
-          (history) => onStartupMetadata(history?.metadata),
-          () => onStartupMetadata(undefined),
-        )
+      ? historyLoad.then(onStartupMetadata, () => onStartupMetadata(undefined))
       : Promise.resolve();
   flushChatQueueAfterIdleSessionReconciliation(
     host,

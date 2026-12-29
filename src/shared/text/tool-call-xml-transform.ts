@@ -33,7 +33,6 @@ const ATTRIBUTE_NAME = "[A-Za-z_:][-A-Za-z0-9_:.]*";
 const ATTRIBUTE_VALUE = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+)`;
 const ATTRIBUTES = String.raw`(?:\s+${ATTRIBUTE_NAME}\s*=\s*${ATTRIBUTE_VALUE})*`;
 const TOOL_CALL_JSON_PAYLOAD_START_RE = new RegExp(String.raw`^${ATTRIBUTES}\s*[[{]`);
-// The same attribute grammar, with its final name/value allowed to be incomplete.
 const TOOL_CALL_JSON_PAYLOAD_PREFIX_RE = new RegExp(
   String.raw`^${ATTRIBUTES}(?:\s+${ATTRIBUTE_NAME}(?:\s*=(?:\s*(?:"[^"]*|'[^']*|[^\s"'=<>\x60]+))?)?)?\s*$`,
 );
@@ -45,7 +44,6 @@ type ToolCallPayloadKind = "json" | "xml" | null;
 export type ToolCallXmlProjection = {
   appendSafe: boolean;
   resolveCodeOwnership: typeof findCodeOwnership;
-  // With no code markers, only the delimiter boundary is needed for the next append.
   parameterText?: string;
   parameterOwnership?: ReturnType<typeof findCodeOwnership>;
 };
@@ -250,7 +248,6 @@ function unwrapStandaloneParameterTags(text: string, projection?: ToolCallXmlPro
     projection && /[`~\t]| {4}/u.test(text) ? projection.resolveCodeOwnership(text) : undefined;
   const codeRegions = projection ? (ownership?.regions ?? []) : findCodeRegions(text);
   if (projection) {
-    // XML removal can create Markdown syntax absent from the original source.
     projection.parameterText = ownership ? text : text.slice(-4);
     projection.parameterOwnership = ownership;
   }
@@ -331,7 +328,6 @@ export function stripToolCallXmlTagsInternal(
     return text;
   }
   const codeRegions = resolveCodeRegions(text);
-  // A lone transport opener is scaffolding unless Markdown owns it as code.
   if (/^\s*<tool_call>\s*$/i.test(text) && !isInsideCode(text.indexOf("<"), codeRegions)) {
     if (projection) {
       projection.appendSafe = false;

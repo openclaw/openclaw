@@ -8,7 +8,7 @@ const collectedPayloads = new FinalizationRegistry<MessagePort>((receipt) => {
   receipt.postMessage(
     {
       heap: getHeapStatistics().used_heap_size,
-      external: process.memoryUsage().external,
+      arrayBuffers: process.memoryUsage().arrayBuffers,
       threadId,
     },
     [],
@@ -25,11 +25,10 @@ serveWorkerTasks((input) => {
         ? Buffer.alloc(64 * 1024 * 1024, 37)
         : Array.from({ length: 16 * 1024 * 1024 }, () => 37);
     const before = getHeapStatistics().used_heap_size;
-    // Bun does not emit perf_hooks GC entries; acknowledge this payload's actual collection.
     collectedPayloads.register(payload, receipt);
     return {
       heap: before,
-      external: process.memoryUsage().external,
+      arrayBuffers: process.memoryUsage().arrayBuffers,
       checksum: payload[0]! + payload.at(-1)!,
       threadId,
       resourceLimits,
@@ -37,7 +36,7 @@ serveWorkerTasks((input) => {
   }
   return {
     heap: getHeapStatistics().used_heap_size,
-    external: process.memoryUsage().external,
+    arrayBuffers: process.memoryUsage().arrayBuffers,
     threadId,
     resourceLimits,
   };

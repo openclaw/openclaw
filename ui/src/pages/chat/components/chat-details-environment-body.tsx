@@ -20,13 +20,13 @@ type Props = ChatDetailsEnvironmentDesktopProps & {
   machineMenu: boolean | undefined;
   host: string | undefined;
   branchName: string | undefined;
+  worktree: boolean;
   diff: SessionsDiffResult | NonNullable<ChatDetailsEnvironmentDesktopProps["work"]>["branch"];
   changes: SessionsDiffResult | undefined;
   fallbackWork: ChatDetailsEnvironmentDesktopProps["work"];
   renderMachineIcon: () => JSX.Element;
 };
 
-/** The eager wrapper retains reads, section chrome, and first-arrival motion. */
 export function ChatDetailsEnvironmentBody(props: Props) {
   return (
     <>
@@ -81,7 +81,7 @@ export function ChatDetailsEnvironmentBody(props: Props) {
             >
               {props.branchName ?? t("chat.pullRequests.publishPr")}
             </span>
-            <Show when={props.details.selectedSession?.worktree}>
+            <Show when={props.worktree}>
               <small class="chat-details__badge">{t("chat.sessionDetails.worktree")}</small>
             </Show>
           </div>
@@ -116,7 +116,7 @@ export function ChatDetailsEnvironmentBody(props: Props) {
           </Show>
         </div>
       </Show>
-      <Show when={props.details.selectedSession?.worktree && !props.branchName}>
+      <Show when={props.worktree && !props.branchName}>
         <div class="chat-details__row chat-environment__row chat-environment__worktree">
           <Icon name="folder" />
           <span>{t("chat.sessionDetails.worktree")}</span>

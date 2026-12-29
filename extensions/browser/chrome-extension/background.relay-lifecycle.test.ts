@@ -52,7 +52,6 @@ const ownershipError = "Another debugger is already attached";
 
 type Background = Awaited<ReturnType<typeof loadBackground>>;
 function nativeDebugger(h: Background, targetIdFor: (tab: number) => string) {
-  // Tab lookup and native client ownership have independent lifetimes.
   const tabs = new Map<number, string>();
   const clients = new Map<string, { runtimeEnabled: boolean }>();
   const seed = (tab: number, runtimeEnabled = false) => {
@@ -151,13 +150,19 @@ describe("authenticated relay debugger lifetime", () => {
     f.seed(99, true);
     f.old.receive({ type: "auth.invalid" });
     await waitCalled(f.old.close);
+    expect(await runtime(f.h, "getStatus")).toMatchObject({
+      paired: true,
+      state: "error",
+      hint: expect.stringContaining("Pair manually"),
+    });
     const next = await f.replacement();
+    expect(await runtime(f.h, "getStatus")).not.toHaveProperty("hint");
     await f.attach(next);
     await enable(next, 2);
     expectRuntime(next);
     expect(f.h.debuggerDetach).toHaveBeenCalledWith({ targetId: "target-7" });
     expect(f.h.debuggerDetach).not.toHaveBeenCalledWith({ targetId: "target-99" });
-    expect(f.h.sessionStorageValues).not.toHaveProperty("deniedTabIdsV1");
+    expect(f.h.storageValues).not.toHaveProperty("deniedTabIdsV1");
     expect(await runtime(f.h, "getTabAccess", { tabId })).toMatchObject({
       accessible: true,
       denied: false,

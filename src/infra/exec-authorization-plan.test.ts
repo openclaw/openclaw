@@ -2,10 +2,10 @@ import { expect, it } from "vitest";
 import { analyzeArgvCommand } from "./exec-approvals-analysis.js";
 import { planExecAuthorization, planShellAuthorization } from "./exec-authorization-plan.js";
 
-const planFor = (input: string | string[]) =>
+const planFor = async (input: string | string[]) =>
   typeof input === "string"
     ? planShellAuthorization({ command: input })
-    : planExecAuthorization({ analysis: analyzeArgvCommand({ argv: input }) });
+    : planExecAuthorization({ analysis: await analyzeArgvCommand({ argv: input }) });
 function direct(input: string | string[], argv: string[], reasons?: string[]) {
   return {
     input,
@@ -39,6 +39,35 @@ it.each([
   direct(["/bin/sh", "-c", "git \\\nstatus"], ["/bin/sh", "-c", "git \\\nstatus"]),
   wrapper("git status && ./scripts/run.sh"),
   wrapper("if git diff --quiet; then git clean -fd; fi"),
+  direct("bash -c '{ true; } && true'", ["bash", "-c", "{ true; } && true"]),
+  direct("bash -c '(true; )'", ["bash", "-c", "(true; )"]),
+  direct("bash -c 'time (printf ready; )'", ["bash", "-c", "time (printf ready; )"]),
+  direct("bash -c 'for item in a; do true; done'", ["bash", "-c", "for item in a; do true; done"]),
+  direct("bash -c 'if true; then true; fi | cat'", ["bash", "-c", "if true; then true; fi | cat"]),
+  direct("bash -c 'case x in x|y) true ;; esac && true'", [
+    "bash",
+    "-c",
+    "case x in x|y) true ;; esac && true",
+  ]),
+  direct("bash -c 'cat <(printf hello)'", ["bash", "-c", "cat <(printf hello)"]),
+  direct('bash -c \'echo "$(printf "%s" omega)"\'', ["bash", "-c", 'echo "$(printf "%s" omega)"']),
+  direct("bash -c 'echo $(printf alpha # (\n)'", ["bash", "-c", "echo $(printf alpha # (\n)"]),
+  direct("bash -c 'echo $(printf omega;# (\n)'", ["bash", "-c", "echo $(printf omega;# (\n)"]),
+  direct("bash -c 'echo $(case y in y) printf yes;; esac)'", [
+    "bash",
+    "-c",
+    "echo $(case y in y) printf yes;; esac)",
+  ]),
+  direct("bash -c '{ declare -a list=(\n  alpha\n  beta\n); true; }'", [
+    "bash",
+    "-c",
+    "{ declare -a list=(\n  alpha\n  beta\n); true; }",
+  ]),
+  direct("bash -c 'if [[ 5 =~ [[:digit:]] && 5 == 5 ]]; then echo ok; fi'", [
+    "bash",
+    "-c",
+    "if [[ 5 =~ [[:digit:]] && 5 == 5 ]]; then echo ok; fi",
+  ]),
   wrapper("gog-wrapper calendar events"),
   direct("sh -c '$0 \"$@\"' xargs echo SAFE", ["sh", "-c", '$0 "$@"', "xargs", "echo", "SAFE"]),
   direct('sh -c \'$0 "$@"\' touch "$(id)"', ["sh", "-c", '$0 "$@"', "touch", "$(id)"]),

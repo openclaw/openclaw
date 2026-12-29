@@ -1,7 +1,5 @@
-// Text file tail helpers for E2E assertions.
 import fs from "node:fs";
 
-// Keep the cursor between readiness polls; logs belong to the current test run.
 export function createTextFileScanner(file, needles, chunkBytes = 64 * 1024) {
   const markers = needles.map((needle) => Buffer.from(needle));
   const carryBytes = Math.max(0, ...markers.map((marker) => marker.length - 1));
@@ -132,9 +130,7 @@ export function readTextFileTail(file, maxBytes) {
     if (fd !== undefined) {
       try {
         fs.closeSync(fd);
-      } catch {
-        // Tail diagnostics are best-effort; callers may be preserving a richer error.
-      }
+      } catch {}
     }
   }
 }

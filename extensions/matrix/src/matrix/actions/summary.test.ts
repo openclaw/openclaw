@@ -1,8 +1,18 @@
-// Matrix tests cover summary plugin behavior.
 import { describe, expect, it } from "vitest";
 import { summarizeMatrixRawEvent } from "./summary.js";
 
 describe("summarizeMatrixRawEvent", () => {
+  it.each(["x", 1, true, null, []])("ignores an invalid relation %j", (relation) => {
+    const summary = summarizeMatrixRawEvent({
+      event_id: "$message",
+      sender: "@alice:example.org",
+      type: "m.room.message",
+      origin_server_ts: 123,
+      content: { msgtype: "m.text", body: "hello", "m.relates_to": relation },
+    });
+    expect(summary).toMatchObject({ eventId: "$message", body: "hello", relatesTo: undefined });
+  });
+
   it.each([
     {
       name: "bare media filename",

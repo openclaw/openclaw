@@ -37,7 +37,6 @@ describe("New Session submission presentation", () => {
       start = () =>
         owner.presentSubmit!(async () => {
           await created.promise;
-          // The route owner retires presentation synchronously before the new DOM commits.
           lifetime.resolve();
           lifetime = Promise.withResolvers<void>();
           publish((value) => value + 1);
@@ -111,7 +110,6 @@ describe("New Session submission presentation", () => {
           : undefined;
       pending.reject(new Error("Old submission failed"));
       await rejection;
-      // Give fire-and-forget rejection reporting its own turn. Vitest fails on an unhandled promise.
       await new Promise((resolve) => {
         setTimeout(resolve, 0);
       });

@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: kimi-k3-2-flash
+  sources:
+    - uri: https://www.kimi.com/code/docs/en/kimi-code/models.html
+      revision: "2026-12-21"
+extends: openclaw/base
+appliesTo:
+  providers: [kimi, kimi-code, kimi-coding]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: high

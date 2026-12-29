@@ -32,6 +32,24 @@ export function registerCronRunWaitTests({
   getRuntimeConfig: Mock<() => OpenClawConfig>;
 }) {
   const invokeCron = createCronTestInvoker(handlers, getRuntimeConfig);
+  it("runs a padded exact job ID without caller scope", async () => {
+    const context = createCronTestContext(
+      createCronJob({ id: "cron-1", agentId: "ops" }),
+      getRuntimeConfig,
+    );
+    const { respond } = await invokeCron("cron.run", { id: " cron-1 " }, { context });
+    expect(context.cron.readJob).toHaveBeenCalledWith("cron-1");
+    expect(context.cron.enqueueRun).toHaveBeenCalledWith("cron-1", "force", {
+      commitGuard: expect.any(Function),
+    });
+    expectCronReply(respond, {
+      ok: true,
+      enqueued: true,
+      runId: "run-1",
+      processInstanceId: getGatewayProcessInstanceId(),
+    });
+  });
+
   it.each([
     { name: "main", job: { sessionTarget: "main" }, waits: false },
     {
@@ -69,13 +87,11 @@ export function registerCronRunWaitTests({
       waits: false,
     },
     {
-      // Quiet current jobs run detached and never commit into the conversation.
       name: "quiet current-session",
       job: { sessionTarget: "current", sessionKey: "agent:ops:main", delivery: { mode: "none" } },
       waits: true,
     },
     {
-      // The automations tool stamps the creator's session onto non-isolated jobs.
       name: "other named session created from the caller",
       job: { sessionTarget: "session:reports", sessionKey: "agent:ops:main" },
       waits: true,
@@ -98,8 +114,6 @@ export function registerCronRunWaitTests({
         },
       );
 
-      // The caller's turn holds the main lane and its own session lane, so those runs
-      // only start after this request returns; waiting would just burn the budget.
       expect(context.cron.waitForManualRun).toHaveBeenCalledTimes(waits ? 1 : 0);
       expect(respond).toHaveBeenCalledWith(
         true,
@@ -191,8 +205,6 @@ export function registerCronRunWaitTests({
       if (!command) {
         getRuntimeConfig.mockReturnValue({ session: { scope: "global" } });
       }
-      // Command jobs run as processes, so a target naming the caller's session never
-      // queues them behind the caller's turn.
       const client = callerClient(callerAgentId, undefined, callerSessionKey);
       const identity = client.internal!.agentRuntimeIdentity!;
       const authority = claimAgentRunDelegatedAuthority(identity.operationalRunInstance);
@@ -200,7 +212,7 @@ export function registerCronRunWaitTests({
       const scope = createCronCreatorAuthorityRunScope(
         identity.operationalRunInstance.runId,
         { kind: "local" },
-        { source: "control-ui-admin" },
+        { source: "operator" },
       );
       const context = createCronTestContext(
         createCronJob({

@@ -19,7 +19,6 @@ import {
   makeTui,
 } from "./tui-session-actions-test-support.js";
 
-// Keep the real protocol/deadline owner without host SSH or device-auth preparation.
 vi.mock("../gateway/client.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../gateway/client.js")>()),
   GatewayClient: (await import("../../packages/gateway-client/src/client.js")).GatewayClient,
@@ -131,8 +130,10 @@ async function createFixture(delayWrites = false) {
   const context = { client, state, chatLog, tui, setActivityStatus };
   const actions = createTestSessionActions(context);
   const commands = createCommandHandlers({
+    returnTextToEditor: vi.fn(),
     ...context,
     ...actions,
+    loadHistory: (reason) => actions.loadHistory({ preserveBtw: reason === "toggle-thinking" }),
     opts: {},
     deliverDefault: false,
     openOverlay: (component) => tui.showOverlay(component),
@@ -244,7 +245,7 @@ it.each(["send", "new"] as const)("%s waits through startup and writes once", as
   expect(settled).not.toHaveBeenCalled();
   expect(f.writes).toHaveLength(0);
   f.ready();
-  await vi.advanceTimersByTimeAsync(1_000);
+  await vi.advanceTimersToNextTimerAsync();
   await operation;
   expect(f.writes).toHaveLength(1);
   expect(new Set(f.attempts).size).toBe(1);

@@ -83,8 +83,6 @@ function selectQaFlowSuiteScenarios(params: {
     if (missingScenarioIds.length > 0) {
       throw new Error(`unknown QA scenario id(s): ${missingScenarioIds.join(", ")}`);
     }
-    // Requests are scheduled instances, not a set of labels. Distinct objects
-    // preserve repeated IDs through worker maps and evidence anchor assignment.
     const selectedScenarios = requestedScenarioIds.map((scenarioId) =>
       structuredClone(scenarioById.get(scenarioId)!),
     );
@@ -187,8 +185,6 @@ function collectQaSuitePluginIds(scenarios: QaSeedScenario[]) {
 
 const QA_GATEWAY_CONFIG_SELECTED_ACCOUNT_KEY = "$selectedAccount";
 
-// Scenario patches resolve this reserved object key against the adapter's selected account before
-// merging, so CLI account overrides cannot leave configuration on an inactive default account.
 function resolveQaGatewayConfigPatchSelectedAccount(
   patch: unknown,
   selectedAccountId: string,
@@ -217,11 +213,6 @@ function resolveQaGatewayConfigPatchSelectedAccount(
   return resolved;
 }
 
-// The patches stay an ordered list instead of one composed document: a merge
-// patch cannot express "delete this parent, then recreate part of it", so
-// composing a scenario's deletion with a later scenario's object would let the
-// baseline siblings it removed survive. Startup replays them in order against
-// the real config, which is the semantics a scenario author writes.
 function collectQaSuiteGatewayConfigPatches(
   scenarios: QaSeedScenario[],
   selectedAccountId = "sut",
@@ -243,7 +234,6 @@ function collectQaSuiteGatewayConfigPatches(
   return patches;
 }
 
-/** Applies collected scenario patches to a gateway config in scenario order. */
 function applyQaSuiteGatewayConfigPatches(
   config: unknown,
   patches: readonly Record<string, unknown>[],
@@ -328,9 +318,9 @@ function scenarioRequiresIsolatedQaSuiteWorker(scenario: QaSeedScenario) {
   }
   return (
     scenario.execution.suiteIsolation === "isolated" ||
+    scenario.execution.parallelSafe === false ||
     scenario.execution.runtime !== undefined ||
     scenario.execution.liveConfiguredRuntime !== undefined ||
-    // Transport policy is fixed when the gateway starts; sharing it would leak routing rules.
     scenario.execution.transportPolicy !== undefined ||
     scenario.execution.config?.agentE2e === true ||
     isRecord(scenario.gatewayConfigPatch) ||
@@ -430,7 +420,6 @@ async function mapQaSuiteWithConcurrency<T, U>(
     }),
     limit: Math.max(1, Math.floor(concurrency)),
     errorMode: "stop",
-    // Stop staggered workers too, but drain every started task before teardown.
     onTaskError: () => {
       stopped = true;
     },

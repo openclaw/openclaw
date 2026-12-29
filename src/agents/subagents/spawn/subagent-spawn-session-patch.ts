@@ -21,7 +21,10 @@ import {
 import type { InternalSessionEntry, SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { buildDashboardSessionTitleSource } from "../../../gateway/dashboard-session-title.js";
+import { deriveTaskSessionTitle } from "../../../gateway/derive-goal-session-title.js";
 import type { FreshChildSession } from "../../../gateway/in-process-session-run.js";
+import { captureOrdinaryOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
+import type { ProjectRequester } from "../../../gateway/project-access.js";
 import {
   normalizeTrustedGroupMetadata,
   resolveAgentSessionGroup,
@@ -44,10 +47,16 @@ import {
   normalizeSessionDeliveryState,
   type DeliveryContext,
 } from "../../../utils/delivery-context.shared.js";
+import type { AdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
+import { isDefaultAgentRuntimeId } from "../../agent-runtime-id.js";
 import { captureDelegatedToolPolicyAssertion } from "../../delegated-tool-policy.js";
+import { getSessionToolUsageRanking } from "../../embedded-agent-runner/session-prompt-state.js";
 import { inheritedToolAllowPatch, inheritedToolDenyPatch } from "../../inherited-tool-deny.js";
+import { resolvePersistedSessionRuntimeId } from "../../session-runtime-compat.js";
+import { readSessionToolUsageRankingSnapshot } from "../../session-tool-usage-snapshot.js";
 import type { resolveSpawnAdmission } from "../../spawn-plan.js";
 import type { PreparedSessionPermissionPolicy } from "../../tool-fs-policy.types.js";
+import { readToolUsageRankingSnapshot } from "../../tool-usage-ranking.js";
 import { captureSpawnParentLineage } from "./spawn-parent-lineage.js";
 import { withSubagentSessionSource } from "./subagent-session-source.js";
 import type { SpawnSubagentParams } from "./subagent-spawn-contract.js";
@@ -68,10 +77,12 @@ type InitialSubagentSession = {
 
 export async function createInitialSubagentSession(input: {
   cfg: OpenClawConfig;
+  projectRequester: ProjectRequester;
   requesterAgentId: string;
   targetAgentId: string;
   childSessionKey: string;
   label?: string;
+  task?: string;
   incognito: boolean;
   requesterInternalKey: string;
   parentTarget: GatewaySessionStoreTargetWithStore;
@@ -93,7 +104,9 @@ export async function createInitialSubagentSession(input: {
   >["childSessionPatch"];
   inheritedToolAllowlist?: string[];
   inheritedToolDenylist?: string[];
-  inheritedToolPolicySource?: "sender";
+  inheritedToolPolicySource?: SessionEntry["inheritedToolPolicySource"];
+  inheritedToolPolicyScope?: SessionEntry["inheritedToolPolicyScope"];
+  operatorAuthority?: AdmittedRunOperatorAuthority;
   delegatedToolPolicy?: SessionEntry["delegatedToolPolicy"];
   modelPatch: Partial<
     Extract<
@@ -118,22 +131,24 @@ export async function createInitialSubagentSession(input: {
   const initialChildSessionPatch: Partial<InternalSessionEntry> = {
     ...admissionPatch,
     ...(subagentRole ? { subagentRole } : {}),
-    // Explicit undefined keeps a reused child key from inheriting an earlier blind spawn.
     blindPrompt: params.blind ? true : undefined,
     inheritedToolPolicyVersion: 1,
     ...(params.delegatedToolPolicy ? { delegatedToolPolicy: params.delegatedToolPolicy } : {}),
     ...(params.inheritedToolPolicySource
       ? { inheritedToolPolicySource: params.inheritedToolPolicySource }
-      : {}),
+      : params.inheritedToolPolicyScope
+        ? { inheritedToolPolicyScope: params.inheritedToolPolicyScope }
+        : {}),
     ...inheritedToolAllowPatch(params.inheritedToolAllowlist),
     ...inheritedToolDenyPatch(params.inheritedToolDenylist),
     ...params.modelPatch,
+    ...(params.operatorAuthority?.participationCeiling
+      ? { delegatedOperatorSource: captureOrdinaryOperatorRecoverySource(params.operatorAuthority) }
+      : {}),
     ...(params.collect ? { swarmCollector: true } : {}),
     ...(params.outputSchema ? { swarmOutputSchema: params.outputSchema } : {}),
     ...(params.incognito ? { incognito: true } : {}),
   };
-  // Navigation and control lineage commit with the creation stamp so a
-  // launch failure cannot leave a durable but parentless child row.
   for (const [key, raw] of [
     ["spawnedBy", params.requesterInternalKey],
     ["completionOwnerSessionKey", params.completionOwnerSessionKey],
@@ -158,8 +173,22 @@ export async function createInitialSubagentSession(input: {
         let childMemory: SessionActorStorageBinding | undefined;
         try {
           const parentTarget = params.parentTarget;
-          // Request preparation joined participant writes and captured this complete row.
           const parentEntry = parentTarget.store[parentTarget.canonicalKey];
+          const parentRuntime = resolvePersistedSessionRuntimeId(parentEntry);
+          const parentSavesRanking =
+            isDefaultAgentRuntimeId(parentRuntime) || parentRuntime === "openclaw";
+          const toolUsageRankingSeed =
+            params.cfg.agents?.defaults?.experimental?.usageRankedToolIndex === true && parentEntry
+              ? (getSessionToolUsageRanking(parentEntry.sessionId) ??
+                (parentSavesRanking
+                  ? await readSessionToolUsageRankingSnapshot({
+                      agentId: params.requesterAgentId,
+                      sessionKey: params.requesterInternalKey,
+                      config: params.cfg,
+                      assertCurrent: () => params.assertActive?.(),
+                    })
+                  : readToolUsageRankingSnapshot(parentEntry.toolUsageRankingSeed)))
+              : undefined;
           const assertDraftCreationAllowed = () => {
             if (
               parentEntry?.visibility === "draft" &&
@@ -216,13 +245,10 @@ export async function createInitialSubagentSession(input: {
               throw new Error("Incognito child actor is unavailable");
             }
           }
-          // Spawn owns a fresh child lifecycle. Cleanup freezes both fields before
-          // launch so it cannot delete a reset successor that reuses the session id.
           const childSessionIdentity = {
             sessionId: randomUUID(),
             lifecycleRevision: randomUUID(),
           };
-          // The child key is newly minted: select its configured store without searching history.
           const childScope = {
             agentId: params.targetAgentId,
             sessionKey: params.childSessionKey,
@@ -241,7 +267,12 @@ export async function createInitialSubagentSession(input: {
               throw new Error("projectId cannot be combined with cwd");
             }
             const project = projectId
-              ? await resolveSessionProjectRoot(params.cfg, projectId, true)
+              ? await resolveSessionProjectRoot(
+                  params.cfg,
+                  projectId,
+                  true,
+                  params.projectRequester,
+                )
               : undefined;
             params.assertActive?.();
             if (project && !project.ok) {
@@ -261,6 +292,7 @@ export async function createInitialSubagentSession(input: {
                 !projectId && !params.spawnedCwd && parentTarget.agentId === params.targetAgentId
                   ? params.requesterInternalKey
                   : undefined,
+              projectRequester: params.projectRequester,
               name: params.worktree.worktreeName,
               baseRef: params.worktree.worktreeBaseRef,
               deferWorktree: true,
@@ -281,8 +313,10 @@ export async function createInitialSubagentSession(input: {
               throw new Error(prepared.error.message);
             }
             preparedWorktree = prepared.value;
-            initialChildSessionPatch.projectId = projectId;
+            initialChildSessionPatch.projectId = projectId ?? preparedWorktree.projectId;
             initialChildSessionPatch.pendingWorktree = preparedWorktree.pendingWorktree;
+          } else if (!params.label && params.task) {
+            initialChildSessionPatch.displayName = deriveTaskSessionTitle(params.task);
           }
           const commit = async (assertSourceCurrent?: SessionSourceAssertion) => {
             const write = () =>
@@ -293,7 +327,6 @@ export async function createInitialSubagentSession(input: {
                 },
                 {
                   ...initialChildSessionPatch,
-                  // Native spawn keeps agent RPC label semantics, not sessions.patch's uniqueness policy.
                   ...(params.label ? { label: params.label } : {}),
                   ...(params.sessionPermissionPolicy
                     ? {
@@ -301,22 +334,22 @@ export async function createInitialSubagentSession(input: {
                         ...(!params.worktree
                           ? {
                               sessionRoot: resolveUserPath(
-                                params.inheritedToolPolicySource === "sender"
-                                  ? params.sessionPermissionPolicy.root
-                                  : (params.spawnedWorkspaceDir ??
-                                      params.sessionPermissionPolicy.root),
+                                params.operatorAuthority?.participationCeiling?.source.root ??
+                                  (params.inheritedToolPolicySource === "sender"
+                                    ? params.sessionPermissionPolicy.root
+                                    : (params.spawnedWorkspaceDir ??
+                                      params.sessionPermissionPolicy.root)),
                               ),
                             }
                           : {}),
                       }
                     : {}),
                   ...childSessionIdentity,
-                  // Stamp after all request patches so model input cannot create a grant.
+                  ...(toolUsageRankingSeed ? { toolUsageRankingSeed } : {}),
                   ...parentLineage,
                   ...(parentEntry?.visibility === "draft" ? { visibility: "draft" as const } : {}),
                   ...(parentEntry?.skillLibrarySelections
                     ? {
-                        // Committed pins belong to the admitted turn, even if the parent refreshes.
                         skillLibrarySelections: parentEntry.skillLibrarySelections,
                       }
                     : {}),
@@ -363,14 +396,12 @@ export async function createInitialSubagentSession(input: {
                 ? {
                     freshChild: {
                       agentId: params.targetAgentId,
-                      // Lifecycle admission uses the store selector, not the physical database path.
                       storePath,
                       entry,
                     },
                   }
                 : {}),
             };
-            // Retain exact-child cleanup before source settlement can reject a committed write.
             params.onCreated?.(session);
             return session;
           };

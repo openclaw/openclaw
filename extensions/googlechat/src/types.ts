@@ -2,9 +2,7 @@ export type GoogleChatSpace = {
   name?: string;
   displayName?: string;
   type?: string;
-  /** Current Google Chat field that replaces the deprecated `type` field. */
   spaceType?: string;
-  /** True when the space is a 1:1 DM between a user and the Chat app. */
   singleUserBotDm?: boolean;
 };
 
@@ -45,6 +43,7 @@ export type GoogleChatAnnotation = {
 export type GoogleChatMessage = {
   name?: string;
   text?: string;
+  formattedText?: string;
   argumentText?: string;
   sender?: GoogleChatUser;
   thread?: {

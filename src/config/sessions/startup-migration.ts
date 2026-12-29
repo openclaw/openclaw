@@ -17,6 +17,7 @@ import {
   readLegacySessionStoreEntries,
   shouldFilterLegacySessionRecordsByTarget,
 } from "./legacy-store-inspection.js";
+import { isExistingLegacySessionStore } from "./legacy-store-source.js";
 import { SessionStoreMigrationRequiredError } from "./migration-required.js";
 import {
   resolveSqliteTargetFromSessionStorePath,
@@ -25,6 +26,7 @@ import {
 import {
   resolveAllAgentSessionStoreTargetsSync,
   resolveConfiguredAgentDatabaseTargets,
+  type SessionStoreTarget,
 } from "./targets.js";
 
 export function assertSessionStoreMigrationComplete(params: {
@@ -36,9 +38,14 @@ export function assertSessionStoreMigrationComplete(params: {
 }): void {
   const env = params.env ?? process.env;
   const readOptions = { env, registeredDatabases: params.registeredDatabases };
-  const targets = (
-    params.targets ?? resolveAllAgentSessionStoreTargetsSync(params.cfg, readOptions)
-  ).filter(
+  const legacyOnly: SessionStoreTarget[] = [];
+  const selected =
+    params.targets ??
+    resolveAllAgentSessionStoreTargetsSync(params.cfg, {
+      ...readOptions,
+      onLegacyOnlyTarget: (target) => legacyOnly.push(target),
+    });
+  const targets = [...selected, ...legacyOnly].filter(
     (target) => !target.agentId || !readAgentDatabaseAdmissionRefusal(target.agentId, { env }),
   );
   const sourcesByPath = new Map<string, typeof targets>();
@@ -46,8 +53,8 @@ export function assertSessionStoreMigrationComplete(params: {
     const sourcePath = path.resolve(target.storePath);
     sourcesByPath.set(sourcePath, [...(sourcesByPath.get(sourcePath) ?? []), target]);
   }
-  const legacySources = [...sourcesByPath].filter(
-    ([storePath]) => !storePath.endsWith(".sqlite") && fs.existsSync(storePath),
+  const legacySources = [...sourcesByPath].filter(([storePath]) =>
+    isExistingLegacySessionStore(storePath),
   );
   if (legacySources.length === 0) {
     return;
@@ -96,7 +103,6 @@ export function assertSessionStoreMigrationComplete(params: {
           `Session import receipt belongs to another database; serving live SQLite at ${destination}. Run openclaw doctor --fix to recover retained history.`,
         ]);
       }
-      // A foreign receipt leaves recovery inputs protected, not a migration veto on this database.
       const retained =
         (deletion !== undefined && deletion !== "unavailable") || Boolean(staleImport);
       owners.set(`${target.agentId}\0${destination}`, {
@@ -114,7 +120,6 @@ export function assertSessionStoreMigrationComplete(params: {
           }) !== undefined,
       });
     }
-    // A shared path still needs record-level ownership even when every candidate is held.
     if (
       [...owners.values()].every(
         ({ target, retained, imported }) =>
@@ -123,15 +128,11 @@ export function assertSessionStoreMigrationComplete(params: {
     ) {
       return false;
     }
-    // A roster entry is only a possible importer. Inspect retained source ownership
-    // here, never in runtime session access, and bind parsed bytes to every receipt.
     const issues: Array<{ code: string; message: string; sessionKey?: string }> = [];
     const source = readLegacySessionStoreEntries({ storePath }, issues);
     if (issues.some((issue) => issue.code !== "entry_invalid") || !source.bytes) {
       return [...owners.values()].some(({ imported, retained }) => !imported && !retained);
     }
-    // Empty indexes may have unindexed history: retain the existing requirement
-    // for every named owner's verified receipt rather than infer ownership here.
     const required = new Set<SourceOwner>(source.entries.length === 0 ? owners.values() : []);
     for (const sessionKey of [
       ...source.entries.map((entry) => entry.sessionKey),
@@ -147,6 +148,14 @@ export function assertSessionStoreMigrationComplete(params: {
       }
       required.add(matches[0]!);
     }
+    if (
+      params.operation !== "doctor" &&
+      source.entries.length === 0 &&
+      issues.length === 0 &&
+      listLegacySessionTranscriptFiles(path.dirname(storePath)).length === 0
+    ) {
+      return false;
+    }
     let hasUnindexedHistory: boolean | undefined;
     return [...required].some(({ target, destination, retained, imported }) => {
       if (
@@ -156,9 +165,6 @@ export function assertSessionStoreMigrationComplete(params: {
       ) {
         return false;
       }
-      // Owners without a database cannot have completed a core session import.
-      // Without a receipt or unindexed history, demanding one deadlocks startup:
-      // Doctor refuses to create a database just for the receipt.
       if (source.entries.length === 0 && !fs.existsSync(destination)) {
         hasUnindexedHistory ??=
           listLegacySessionTranscriptFiles(path.dirname(storePath)).length > 0;

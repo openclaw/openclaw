@@ -23,6 +23,7 @@ import { runOpenClawStateWriteTransaction } from "../../src/state/openclaw-state
 import {
   TEAM_SHAPE_RUN_SLOT_MS,
   teamShapeRootSessionCount,
+  teamShapeStressUnarchivedRootCount,
   waitForTeamShapeWriteBudget,
 } from "./team-shape-sessions.js";
 
@@ -33,6 +34,7 @@ type FixtureSession = { sessionKey: string; sessionId: string };
 
 export type TeamShapeExtrasOptions = {
   stateDir: string;
+  agentId?: string;
   sessions: FixtureSession[];
   retainedRuns: number;
   settledRuns?: boolean;
@@ -53,15 +55,22 @@ export type TeamShapeExtrasOptions = {
 };
 
 function retainedRun(index: number, options: TeamShapeExtrasOptions): SubagentRunRecord {
+  const agentId = options.agentId ?? "main";
   const rootCount = teamShapeRootSessionCount(options.sessions.length);
   const childCount = options.sessions.length - rootCount;
   const childOffset = index % childCount;
   const child = options.sessions[rootCount + childOffset]!;
-  // Keep collector fan-out on the same bounded parents the stress writer updates.
   const collector = options.teamStress && options.settledRuns;
-  const parent = options.sessions[childOffset % (collector ? Math.min(64, rootCount) : rootCount)]!;
+  // Collector parents stay unarchived: the Gateway archives the subagents of archived
+  // parents at startup (#218096), which would change the seeded shape. At the default
+  // 10,800 sessions this is the same 64 dashboards as before.
+  const collectorParents = Math.min(
+    64,
+    rootCount,
+    teamShapeStressUnarchivedRootCount(options.sessions.length),
+  );
+  const parent = options.sessions[childOffset % (collector ? collectorParents : rootCount)]!;
   const runId = `team-shape-run-${index}`;
-  // Collector retention is derived from completion time, not the stored archive deadline.
   const slotMs = collector
     ? Math.max(
         1,
@@ -91,10 +100,10 @@ function retainedRun(index: number, options: TeamShapeExtrasOptions): SubagentRu
   return {
     runId,
     childSessionKey: child.sessionKey,
-    childAgentId: "main",
+    childAgentId: agentId,
     childSessionIdentity: { sessionId: child.sessionId },
     requesterSessionKey: parent.sessionKey,
-    requesterAgentId: "main",
+    requesterAgentId: agentId,
     controllerSessionKey: parent.sessionKey,
     requesterDisplayKey: parent.sessionKey,
     task,
@@ -178,7 +187,6 @@ async function seedProjects(options: TeamShapeExtrasOptions) {
     await fs.mkdir(repoRoot, { recursive: true });
     await git("init", "--initial-branch=main");
     if (options.githubOptionsConnected) {
-      // The registry fingerprint includes the origin; set it before registration.
       await git("remote", "add", "origin", "https://github.com/openclaw-fixture/soak.git");
     }
     await fs.writeFile(path.join(repoRoot, "README.md"), `# Synthetic project ${index}\n`);
@@ -233,7 +241,6 @@ async function seedProjects(options: TeamShapeExtrasOptions) {
         "-m",
         "test: seed large synthetic inventory",
       );
-      // Move the base without materializing a second large checkout in the detached origin.
       await git("branch", "--force", "main", branch);
       await waitForTeamShapeWriteBudget();
     }
@@ -268,7 +275,6 @@ async function seedProjects(options: TeamShapeExtrasOptions) {
       }
     }
     if (options.worktreeLocalOrigin) {
-      // Keep the advertised default branch separate from the managed local refs.
       const origin = path.join(options.stateDir, "fixture-remotes", `${projectId}.git`);
       await fs.mkdir(path.dirname(origin), { recursive: true });
       await git("clone", "--bare", "--local", repoRoot, origin);
@@ -311,9 +317,17 @@ async function seedProjects(options: TeamShapeExtrasOptions) {
   return projectWorktrees;
 }
 
-/** Offline generation only: the caller owns a new state directory and binds its environment. */
 export async function seedTeamShapeExtras(options: TeamShapeExtrasOptions) {
+  if (
+    options.teamStress &&
+    options.settledRuns &&
+    options.retainedRuns > 0 &&
+    teamShapeStressUnarchivedRootCount(options.sessions.length) === 0
+  ) {
+    throw new Error("Collector fixtures require an unarchived root session");
+  }
   const started = performance.now();
+  const agentId = options.agentId ?? "main";
   if (options.sessions.length === 0 && (options.retainedRuns > 0 || options.approvals > 0)) {
     throw new Error("Retained runs and approvals require at least one fixture session");
   }
@@ -324,7 +338,7 @@ export async function seedTeamShapeExtras(options: TeamShapeExtrasOptions) {
   if (options.localPlacements) {
     runOpenClawStateWriteTransaction(({ db }) => {
       for (const session of options.sessions.slice(0, options.localPlacements)) {
-        ensureLocal(db, { ...session, agentId: "main" }, options.now);
+        ensureLocal(db, { ...session, agentId }, options.now);
       }
     });
   }
@@ -346,7 +360,7 @@ export async function seedTeamShapeExtras(options: TeamShapeExtrasOptions) {
   }
   const childIdentities = new Map<string, NonNullable<SubagentRunRecord["childSessionIdentity"]>>();
   const databaseOptions = {
-    agentId: "main",
+    agentId,
     env: { ...process.env, OPENCLAW_STATE_DIR: options.stateDir },
   };
   for (let offset = 0; offset < options.sessions.length; offset += 100) {
@@ -413,8 +427,6 @@ export async function seedTeamShapeExtras(options: TeamShapeExtrasOptions) {
       writeSubagentRunValuesInDatabase(database, runs, []);
     });
   }
-  // Startup deliberately cancels this previous epoch's pending approvals. The
-  // fixture exercises the real recovery backlog without granting live authority.
   for (let index = 0; index < options.approvals; index++) {
     const session = options.sessions[index % options.sessions.length]!;
     const result = insertOperatorApprovalInDatabase({
@@ -428,10 +440,10 @@ export async function seedTeamShapeExtras(options: TeamShapeExtrasOptions) {
           warningText: null,
           host: "gateway",
           nodeId: null,
-          agentId: "main",
+          agentId,
           allowedDecisions: ["allow-once", "deny"],
         },
-        source: { agentId: "main", ...session, toolName: "exec" },
+        source: { agentId, ...session, toolName: "exec" },
         audienceSessionKeys: [session.sessionKey],
         runtimeEpoch: "team-shape-offline-generation",
         createdAtMs: options.now - index * 1_000,
@@ -445,7 +457,7 @@ export async function seedTeamShapeExtras(options: TeamShapeExtrasOptions) {
   const jobs: CronStoredJob[] = Array.from({ length: options.cronJobs }, (_, index) => ({
     id: `team-shape-cron-${index}`,
     name: `Synthetic periodic inspection ${index}`,
-    agentId: "main",
+    agentId,
     enabled: false,
     createdAtMs: options.now - DAY_MS,
     updatedAtMs: options.now,

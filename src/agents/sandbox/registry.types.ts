@@ -11,11 +11,9 @@ export type SandboxRegistryEntry = {
   image: string;
   configLabelKind?: string;
   configHash?: string;
-  /** Original provider workspace, retained so pending cleanup can replay the same request. */
   workspaceDir?: string;
-  /** Allocation-owned classification used when recovering managed projection writes. */
   workspaceSource?: "managed-worktree";
-  /** Provisioning and removal state for backends that retain unfinished allocations. */
+  idleStoppedAtLastUsedMs?: number;
   runtimeState?: "pending" | "ready" | "removing" | "removing-pending";
 };
 
@@ -24,7 +22,6 @@ export type SandboxRegistry = {
 };
 
 export type SandboxBrowserRegistryEntry = {
-  /** Exact workspace mount retained before browser allocation for local reconciliation. */
   workspaceDir?: string;
   containerName: string;
   sessionKey: string;

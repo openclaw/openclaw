@@ -1,5 +1,3 @@
-// Source-run with: node --import ./scripts/tsx.mjs scripts/perf/pairing-channel-attribution.mts ...
-// Attribution only: --ingress configures pairing but does not assert a denial response.
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -58,10 +56,6 @@ type AttributionChannelConfig = {
   dm?: { [key: string]: unknown };
   accounts?: Record<string, AttributionChannelConfig | undefined>;
 };
-// Schema owners: Discord/Slack/Telegram/Signal config-schema.ts, Mattermost
-// config-schema-core.ts, core zod-schema.providers-whatsapp.ts, Zalo config-schema.ts.
-// Those seven use dmPolicy/allowFrom; Matrix config-schema.ts owns nested dm policy.
-// Apply the policy to existing account entries too, preserving credentials and transport leaves.
 function configurePairing(cfg: OpenClawConfig): OpenClawConfig {
   const current: AttributionChannelConfig = cfg.channels?.[channel] ?? {};
   const applyPolicy = (entry: AttributionChannelConfig): AttributionChannelConfig =>
@@ -150,7 +144,6 @@ try {
     providerBaseUrl: `${mock.baseUrl}/v1`,
     primaryModel,
     transport,
-    // Crabline owns provider URLs; the generic QA config still needs a local transport URL.
     transportBaseUrl: mock.baseUrl,
     controlUiEnabled: false,
     mutateConfig: values.ingress ? configurePairing : undefined,
@@ -172,7 +165,6 @@ try {
   await phase("idle");
   await delay(seconds * 1_000);
   idleCompleted = true;
-  // A single readiness RPC after idle confirms the interval was a live Gateway interval.
   await phase("status");
   await gateway.call("channels.status", { probe: false, timeoutMs: 5_000 });
   if (values.ingress) {
@@ -196,7 +188,6 @@ try {
         : channel === "slack"
           ? "DPAIRING001"
           : "pairing-attribution";
-    // These native bridges bind a direct conversation to its sender identity.
     const senderId = ["telegram", "signal", "mattermost", "whatsapp"].includes(channel)
       ? peerId
       : channel === "slack"
@@ -215,7 +206,6 @@ try {
   failures.push(summarizeError(error));
 } finally {
   await phase("shutdown");
-  // Match the QA host's ownership order: quiesce ingress, stop Gateway, then release provider.
   try {
     await transport?.cleanup?.();
   } catch (error) {

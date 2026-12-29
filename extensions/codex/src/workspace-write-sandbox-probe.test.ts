@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/health";
 import { runUtf8CommandWithTimeout, type SpawnResult } from "openclaw/plugin-sdk/process-runtime";
+import type { SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +13,10 @@ import { probeCodexWorkspaceWriteSandbox } from "./workspace-write-sandbox-probe
 vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/process-runtime")>()),
   runUtf8CommandWithTimeout: vi.fn(),
+}));
+vi.mock("openclaw/plugin-sdk/exec-approvals-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/exec-approvals-runtime")>()),
+  loadExecApprovalsReadOnlyAsync: () => Promise.resolve({ version: 1 }),
 }));
 vi.mock("openclaw/plugin-sdk/temp-path", () => ({ resolvePreferredOpenClawTmpDir: vi.fn() }));
 vi.mock("./app-server/managed-binary.js", async (importOriginal) => ({
@@ -63,11 +68,108 @@ describe("Codex workspace-write sandbox probe", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  async function probe(cfg = config(), env: NodeJS.ProcessEnv = {}) {
-    const result = await probeCodexWorkspaceWriteSandbox({ cfg, env, pluginRoot: "/plugin" });
+  async function probe(
+    cfg = config(),
+    env: NodeJS.ProcessEnv = {},
+    localAgentIds?: string[],
+    sessions: { sessionKey: string; entry: SessionEntry }[] = [],
+    sessionAgentIds?: string[],
+  ) {
+    const result = await probeCodexWorkspaceWriteSandbox({
+      cfg,
+      env,
+      pluginRoot: "/plugin",
+      localAgentIds,
+      sessionAgentIds,
+      hasLocalSession: (_agentId, matches) => sessions.some(matches),
+    });
     expect(await fs.readdir(root)).toEqual([]);
     return result;
   }
+
+  it.each([
+    ["workspace-write", { sandbox: "workspace-write" }, true],
+    ["guardian", { mode: "guardian" }, true],
+    ["default full access", {}, false],
+    ["proxy workspace over full access", { mode: "yolo", networkProxy: { enabled: true } }, true],
+    [
+      "proxy read-only over guardian",
+      { mode: "guardian", networkProxy: { enabled: true, baseProfile: "read-only" } },
+      false,
+    ],
+    ["explicit full access", { mode: "guardian", sandbox: "danger-full-access" }, false],
+  ] as const)("checks the effective local %s policy", async (_label, appServer, required) => {
+    const result = await probe(config(appServer), {}, ["main"]);
+    expect(result.status).toBe(required ? "ok" : "skipped");
+    expect(runner).toHaveBeenCalledTimes(required ? 1 : 0);
+  });
+
+  it("checks a saved guardian session over a full-access default, but not its remote siblings", async () => {
+    const cfg = config({ mode: "yolo" });
+    cfg.agents = { ...cfg.agents, entries: { work: {} } };
+    const sessionKey = "agent:work:existing";
+    const entry = { sessionId: "saved", updatedAt: 1, permissionMode: "guarded" as const };
+    const check = (override: Partial<SessionEntry>) =>
+      probe(cfg, {}, ["work"], [{ sessionKey, entry: { ...entry, ...override } }]);
+    expect((await check({ execHost: "node" })).status).toBe("skipped");
+    expect((await check({ sandbox: "required" })).status).toBe("skipped");
+    expect((await check({})).status).toBe("ok");
+    expect(runner).toHaveBeenCalledOnce();
+  });
+
+  it("checks a sandbox-all agent only when its saved session can run locally", async () => {
+    const cfg = config({ mode: "yolo", networkProxy: { enabled: true, profileName: "egress" } });
+    cfg.agents = { ...cfg.agents, entries: { work: { sandbox: { mode: "all" } } } };
+    const sessionKey = "agent:work:existing";
+    const check = (override: Partial<SessionEntry>) =>
+      probe(
+        cfg,
+        {},
+        [],
+        [{ sessionKey, entry: { sessionId: "saved", updatedAt: 1, ...override } }],
+        ["work"],
+      );
+    expect((await check({})).status).toBe("skipped");
+    expect((await check({ sandboxMode: "off", sandbox: "required" })).status).toBe("skipped");
+    expect((await check({ sandboxMode: "off", permissionMode: "read-only" })).status).toBe(
+      "skipped",
+    );
+    expect((await check({ sandboxMode: "off" })).status).toBe("ok");
+    expect(runner).toHaveBeenCalledOnce();
+  });
+
+  it("checks the installed launcher selected by a local turn instead of the package fallback", async () => {
+    resolveStart.mockImplementation(async (start, options) => ({
+      ...start,
+      command: options?.preferInstalled === false ? "/package/codex" : "/installed/codex",
+      commandSource: "resolved-managed",
+    }));
+    expect(await probe(config({ mode: "guardian" }), {}, ["main"])).toMatchObject({
+      status: "ok",
+      command: expect.stringContaining("/installed/codex sandbox"),
+    });
+  });
+
+  it("does not check a passive catalog for an agent using a different runtime", async () => {
+    const cfg = { ...config({ mode: "guardian" }), agents: config({}, false).agents };
+    expect((await probe(cfg, {}, ["main"])).status).toBe("skipped");
+    expect(runner).not.toHaveBeenCalled();
+  });
+
+  it.each(["node", "remote workspace"])(
+    "does not check the Gateway host for %s execution",
+    async (placement) => {
+      const cfg = config({
+        mode: "guardian",
+        ...(placement === "remote workspace" && { remoteWorkspaceRoot: "/remote/workspace" }),
+      });
+      if (placement === "node") {
+        cfg.tools = { exec: { host: "node" } };
+      }
+      expect((await probe(cfg, {}, ["main"])).status).toBe("skipped");
+      expect(runner).not.toHaveBeenCalled();
+    },
+  );
 
   it.each<[string | Partial<SpawnResult>, string]>([
     ["loopback: Failed RTM_NEWADDR: Operation not permitted", ""],

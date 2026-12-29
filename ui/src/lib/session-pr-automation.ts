@@ -1,3 +1,4 @@
+import type { CronAddResult } from "../../../packages/gateway-protocol/src/schema/cron.types.js";
 import {
   readCanonicalCronListPage,
   resolveCronListPageNextOffset,
@@ -16,7 +17,6 @@ import {
 
 export type CiAutomationJobs = Partial<Record<CiAutomationOption, CronJob>>;
 
-/** Cron owns durable settings, execution and access; this is only a scoped projection. */
 export async function loadCiAutomationJobs(
   client: GatewayBrowserClient,
   target: CiAutomationTarget,
@@ -40,7 +40,7 @@ export async function loadCiAutomationJobs(
         limit: 200,
         offset,
       },
-      { signal },
+      { signal, refresh: offset === 0 },
     );
     const page = readCanonicalCronListPage<CronJob>(response, 200);
     resolveCronListPageNextOffset(page, offset);
@@ -76,11 +76,12 @@ export async function setCiAutomationEnabled(
   option: CiAutomationOption,
   enabled: boolean,
   current: CronJob | undefined,
-): Promise<CronJob | undefined> {
+): Promise<{ job: CronJob; warning?: string } | undefined> {
   if (!current && !enabled) {
     return undefined;
   }
   let result: CronJob;
+  let warning: string | undefined;
   if (current) {
     if (!ciAutomationJobMatches(current, target, option) || !current.configRevision) {
       throw new Error("Refresh the automation before changing it.");
@@ -88,18 +89,23 @@ export async function setCiAutomationEnabled(
     result = await client.request<CronJob>("cron.update", {
       id: current.id,
       expectedConfigRevision: current.configRevision,
-      patch: { enabled },
+      patch: {
+        enabled,
+        ...(enabled && option === "autoFix"
+          ? { trigger: ciAutomationJobSpec(target, option).trigger }
+          : {}),
+      },
     });
   } else {
-    // Declaration convergence makes a lost create acknowledgement discoverable as the same job.
-    const response = await client.request<{ job: CronJob }>(
+    const response = await client.request<CronAddResult>(
       "cron.add",
       ciAutomationJobSpec(target, option),
     );
-    result = response.job;
+    result = "job" in response ? response.job : response;
+    warning = response.warning;
   }
   if (!result || !ciAutomationJobMatches(result, target, option)) {
     throw new Error("The automation changed while saving. Refresh to check its current state.");
   }
-  return result;
+  return { job: result, ...(warning ? { warning } : {}) };
 }

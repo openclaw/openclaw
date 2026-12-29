@@ -5,8 +5,74 @@ import { listen } from "../../lib/reactive/listener.ts";
 import { Icon } from "../solid/icon.tsx";
 import { PanelEmptyState } from "../solid/panel-empty-state.tsx";
 import { desktopCanvas } from "./desktop-client.ts";
+import { hostDesktopSetupCopy, type DesktopHostSetup } from "./host-desktop-setup.ts";
 
-/** Status chrome is a sibling of the retained remote surface, never its owner. */
+const HOST_SETUP_HINTS: Record<string, string> = {
+  "systems.desktopSetupEnableHint": "desktop.hostDesktopEnableHint",
+  "systems.screenSharingSetupHint": "desktop.hostScreenSharingSetupHint",
+  "systems.desktopServerSetupHint": "desktop.hostDesktopServerSetupHint",
+};
+
+export function DesktopHostSetupNotice(props: { setup: DesktopHostSetup; loading: boolean }) {
+  const state = () => props.setup.environment.desktopSetup?.state;
+  const ready = () => state() === "ready" || state() === "managed";
+  const mac = () => props.setup.environment.platform === "darwin";
+  const copy = () => hostDesktopSetupCopy(state(), mac(), false);
+  return (
+    <div class="desktop-status" role="status">
+      <div>{t("desktop.hostDesktopOff")}</div>
+      <h2>{t(copy().title)}</h2>
+      <div>{t(HOST_SETUP_HINTS[copy().hint] ?? copy().hint)}</div>
+      {state() === "needs-server" || state() === "ready" ? (
+        <div>{t(mac() ? "desktop.screenSharingNetwork" : "desktop.desktopServerNetwork")}</div>
+      ) : null}
+      {state() === "ready" ? (
+        <div>
+          {t(mac() ? "desktop.hostScreenSharingAccount" : "desktop.hostDesktopServerAccount")}
+        </div>
+      ) : null}
+      {state() === "unsupported" && props.setup.environment.desktopSetup?.detail ? (
+        <div>{props.setup.environment.desktopSetup.detail}</div>
+      ) : null}
+      {props.setup.error ? (
+        <div class="desktop-note--error" role="alert">
+          {props.setup.error}
+        </div>
+      ) : null}
+      {ready() ? (
+        <>
+          <button
+            class="desktop-button desktop-button--primary"
+            type="button"
+            disabled={!props.setup.canEnable || props.setup.busy}
+            onClick={() => props.setup.onEnable()}
+          >
+            {t(props.setup.busy ? "systems.desktopSetupEnabling" : "systems.enableDesktopAccess")}
+          </button>
+          <div>
+            {t(
+              props.setup.canEnable
+                ? "systems.desktopSetupApplyHint"
+                : "systems.desktopSetupAdminHint",
+            )}
+          </div>
+        </>
+      ) : null}
+      {}
+      {!ready() || !props.setup.canEnable ? (
+        <button
+          class="desktop-button"
+          type="button"
+          disabled={props.loading}
+          onClick={() => props.setup.onCheckAgain()}
+        >
+          {t(props.loading ? "desktop.refreshing" : "systems.desktopSetupCheckAgain")}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 export function DesktopStatusSurface(props: {
   heading: string;
   description?: string | null;
@@ -55,7 +121,6 @@ export function DesktopViewerHint(props: {
 }) {
   let hint!: HTMLSpanElement;
   const followsPointer = createMemo(() => props.active && props.fullscreen);
-  // Pointer position belongs to the current active fullscreen presentation.
   const [point, setPoint] = createSignal<{ x: number; y: number } | null>(() => {
     followsPointer();
     return null;

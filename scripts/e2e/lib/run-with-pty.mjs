@@ -119,8 +119,6 @@ for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) {
 }
 
 function terminatePtyTree(signal) {
-  // node-pty kill() targets only pty.pid on Unix; wrapper-owned shutdowns
-  // keep the captured child tree alive until ignored descendants drain.
   if (terminationPids.length === 0) {
     terminationPids = collectPtyProcessTreePids();
   }

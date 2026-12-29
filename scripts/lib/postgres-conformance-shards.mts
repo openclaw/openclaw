@@ -1,3 +1,54 @@
+import { isTestFileTarget } from "./changed-path-facts.mjs";
+
+const DATABASE_ENGINE_TARGET = "src/infra/database-engine";
+const additionalPostgresConformanceTargets = [
+  "extensions/clickclack/src/discussions/service-open.agent-storage.test.ts",
+  "extensions/workboard",
+  "extensions/logbook/src/postgres-store.test.ts",
+  "extensions/team-reports/src/postgres-store.test.ts",
+  "src/infra/postgres-sync",
+  DATABASE_ENGINE_TARGET,
+  "src/state/openclaw-state-lease-heartbeat.test.ts",
+  "src/infra/exec-approvals-native.test.ts",
+  "src/infra/client-credential-update.test.ts",
+  "src/infra/update-managed-service-handoff-engine.test.ts",
+  "src/channels/message/ingress-monitor.scheduling.test.ts",
+  "src/gateway/github-publication-runtime.test.ts",
+  "src/plugin-state/plugin-state-worker.test.ts",
+] as const;
+
+export function resolvePostgresConformanceTargets(testFiles: readonly string[]): string[] {
+  const targets = additionalPostgresConformanceTargets.flatMap((target) =>
+    target === DATABASE_ENGINE_TARGET
+      ? testFiles.filter(
+          (file) => file.startsWith(`${DATABASE_ENGINE_TARGET}/`) && file.endsWith(".test.ts"),
+        )
+      : [target],
+  );
+  return [
+    ...targets,
+    ...testFiles.filter(
+      (file) =>
+        file.endsWith(".postgres.test.ts") &&
+        !targets.some((target) => file === target || file.startsWith(`${target}/`)),
+    ),
+  ];
+}
+
+export function isPostgresConformanceTestTarget(file: string): boolean {
+  return (
+    isTestFileTarget(file) &&
+    (((file.startsWith("src/") || file.startsWith("extensions/")) &&
+      file.endsWith(".postgres.test.ts")) ||
+      additionalPostgresConformanceTargets.some((target) =>
+        isTestFileTarget(target)
+          ? file === target
+          : file.startsWith(`${target}/`) &&
+            (target !== DATABASE_ENGINE_TARGET || file.endsWith(".test.ts")),
+      ))
+  );
+}
+
 type PostgresConformanceTimings = {
   workers: number;
   preparationSeconds: { base: number; runtime: number };
@@ -6,7 +57,6 @@ type PostgresConformanceTimings = {
   files: Record<string, { group: string; seconds: number }>;
 };
 
-/** Measured metadata prices work; the runner's target inventory still selects it. */
 export function createPostgresConformanceEstimator(
   timings: PostgresConformanceTimings,
   sizeOf: (file: string) => number,
@@ -18,7 +68,6 @@ export function createPostgresConformanceEstimator(
       seconds: timing.seconds,
       size: sizeOf(file),
     }))
-    // Cold Vitest orders files by size, not by measured duration.
     .toSorted((a, b) => b.size - a.size || a.file.localeCompare(b.file));
   return (targets: readonly string[]) => {
     if (targets.length === 0) {
@@ -32,8 +81,9 @@ export function createPostgresConformanceEstimator(
         continue;
       }
       owners.forEach((target) => known.add(target));
+      const workerCount = group === "cli-process" ? 1 : timings.workers;
       const workers =
-        groups.get(group) ?? Array.from({ length: timings.workers }, () => ({ seconds: 0 }));
+        groups.get(group) ?? Array.from({ length: workerCount }, () => ({ seconds: 0 }));
       const lightest = workers.reduce((a, b) => (a.seconds <= b.seconds ? a : b));
       lightest.seconds += seconds;
       groups.set(group, workers);
@@ -41,7 +91,6 @@ export function createPostgresConformanceEstimator(
     const preparation = targets.some((target) => timings.runtimeTargets.includes(target))
       ? timings.preparationSeconds.runtime
       : timings.preparationSeconds.base;
-    // Configuration processes run sequentially; only files inside each share workers.
     return (
       preparation +
       [...groups].reduce(
@@ -56,13 +105,15 @@ export function createPostgresConformanceEstimator(
   };
 }
 
-/** Minimize the tail, breaking ties by total work so shared setup stays shared. */
 export function assignPostgresConformanceShards(
   targets: readonly string[],
   count: number,
   estimate: (targets: readonly string[]) => number,
 ): string[][] {
-  const shards = Array.from({ length: count }, () => ({ targets: new Array<string>(), weight: 0 }));
+  const shards = Array.from({ length: count }, () => ({
+    targets: new Array<string>(),
+    weight: 0,
+  }));
   const ordered = targets
     .map((target) => ({ target, weight: estimate([target]) }))
     .toSorted((a, b) => b.weight - a.weight || a.target.localeCompare(b.target));

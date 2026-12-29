@@ -100,7 +100,6 @@ export function executeSessionActorBoardCommand(
         ...applyBoardOps(snapshot, command.input.ops),
       };
       const names = new Set(next.widgets.map((widget) => widget.name));
-      // Durable board existence follows its tab rows, including the empty-board revision reset.
       state.board = next.tabs.length
         ? {
             snapshot: next,

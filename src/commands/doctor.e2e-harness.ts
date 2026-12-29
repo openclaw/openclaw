@@ -1,10 +1,11 @@
-/** Shared Vitest harness mocks and helpers for doctor command e2e-style tests. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { afterEach, beforeEach, vi } from "vitest";
 import type { LegacyStateDetection } from "../infra/state-migrations.types.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { MockFn } from "../test-utils/vitest-mock-fn.js";
 import {
@@ -42,7 +43,6 @@ const listPluginDoctorLegacyConfigRules = vi.fn(() => []);
 const runDoctorHealthContributions = vi.fn(defaultRunDoctorHealthContributions);
 const maybeRepairMemoryRecallHealth = vi.fn().mockResolvedValue(undefined);
 const noteMemorySearchHealth = vi.fn().mockResolvedValue(undefined);
-const noteMemoryRecallHealth = vi.fn().mockResolvedValue(undefined);
 const migrateLegacyConfig = vi.fn((raw: unknown) => ({
   config: raw as Record<string, unknown>,
   changes: ["Moved routing.allowFrom → channels.whatsapp.allowFrom."],
@@ -60,6 +60,7 @@ const legacyReadConfigFileSnapshot = vi.fn().mockResolvedValue(createLegacyConfi
 const createConfigIO = vi.fn(() => ({
   configPath: "/tmp/openclaw.json",
   readConfigFileSnapshot: legacyReadConfigFileSnapshot,
+  readConfigShrinkNotice: async () => null,
 }));
 
 const {
@@ -330,7 +331,10 @@ vi.mock("../daemon/inspect.js", () => ({
   renderGatewayServiceCleanupHints,
 }));
 
-vi.mock("../daemon/service-audit.js", () => ({
+// mock-isolation: The service audit reads host unit files; only its pure report decision stays real.
+vi.mock("../daemon/service-audit.js", async (importOriginal) => ({
+  reportableDefinitionError: (await importOriginal<typeof import("../daemon/service-audit.js")>())
+    .reportableDefinitionError,
   auditGatewayServiceConfig,
   needsNodeRuntimeMigration: vi.fn(() => false),
   readEmbeddedGatewayToken: readEmbeddedGatewayTokenForTest,
@@ -413,7 +417,6 @@ vi.mock("../flows/doctor-tool-schema-runtime.js", () => ({
   collectRuntimeToolSchemaFindings: vi.fn().mockResolvedValue([]),
 }));
 
-// Physical-store inspection has its own suites; these fixtures exercise command/config routing.
 vi.mock("./doctor-database-engine.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./doctor-database-engine.js")>()),
   noteDatabaseEngines: vi.fn().mockResolvedValue([]),
@@ -424,9 +427,9 @@ vi.mock("./doctor-browser.js", () => ({
   collectBrowserReadinessFindings: vi.fn().mockResolvedValue([]),
 }));
 
-vi.mock("./doctor-memory-recall.js", () => ({
+vi.mock("./doctor-memory-recall.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./doctor-memory-recall.js")>()),
   maybeRepairMemoryRecallHealth,
-  noteMemoryRecallHealth,
 }));
 
 vi.mock("./doctor-memory-search.js", () => ({
@@ -434,17 +437,23 @@ vi.mock("./doctor-memory-search.js", () => ({
 }));
 
 // mock-isolation: Isolate config repair discovery; recovery inventory remains real.
-vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>()),
-  withDeferredPluginDoctorMigrations: (_pluginIds: readonly string[], run: () => unknown) => run(),
-  applyPluginDoctorCompatibilityMigrations: (config: unknown) => ({
-    config,
-    changes: [],
-  }),
-  collectDoctorConfigRepairPluginIds: () => [],
-  resolvePluginDoctorProviderRenames: () => [],
-  listPluginDoctorLegacyConfigRules,
-}));
+vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  return {
+    ...actual,
+    withDeferredPluginDoctorMigrations: (_pluginIds: readonly string[], run: () => unknown) =>
+      run(),
+    collectDoctorConfigRepairPluginIds: () => [],
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "configRepair"
+        ? createPluginDoctorConfigContractsFixture({
+            legacyConfigRules: listPluginDoctorLegacyConfigRules,
+          })
+        : actual.readPluginDoctorContracts(params),
+  };
+});
 
 vi.mock("../channels/plugins/doctor-contract-api.js", () => ({
   loadBundledChannelDoctorContractApi: vi.fn(() => undefined),
@@ -561,14 +570,12 @@ vi.mock("../channels/plugins/lifecycle-startup.js", () => ({
   runChannelPluginStartupMaintenance,
 }));
 
-/** Configures the mocked doctor config snapshot with a partial snapshot override. */
 export function mockDoctorConfigSnapshot(params: DoctorConfigSnapshotFixtureParams = {}): void {
   applyMockDoctorConfigSnapshot(readConfigFileSnapshot, params);
 }
 
 export const createDoctorRuntime = createDoctorRuntimeFixture;
 
-/** Sets up temporary legacy state paths and mocked config for migration tests. */
 export async function arrangeLegacyStateMigrationTest(): Promise<{
   doctorCommand: unknown;
   runtime: { log: MockFn; error: MockFn; exit: MockFn };
@@ -599,11 +606,11 @@ beforeEach(() => {
   runDoctorHealthContributions.mockReset().mockImplementation(defaultRunDoctorHealthContributions);
   maybeRepairMemoryRecallHealth.mockReset().mockResolvedValue(undefined);
   noteMemorySearchHealth.mockReset().mockResolvedValue(undefined);
-  noteMemoryRecallHealth.mockReset().mockResolvedValue(undefined);
   legacyReadConfigFileSnapshot.mockReset().mockResolvedValue(createLegacyConfigSnapshot());
   createConfigIO.mockReset().mockImplementation(() => ({
     configPath: "/tmp/openclaw.json",
     readConfigFileSnapshot: legacyReadConfigFileSnapshot,
+    readConfigShrinkNotice: async () => null,
   }));
   runExec.mockReset().mockResolvedValue({ stdout: "", stderr: "" });
   runCommandWithTimeout.mockReset().mockResolvedValue(createCommandWithTimeoutResult());
@@ -655,7 +662,7 @@ beforeEach(() => {
   fs.mkdirSync(path.join(tempStateDir, "credentials"), { recursive: true });
 });
 
-afterEach(() => {
+afterEach(async () => {
   setDoctorStdinTty(originalIsTTY);
   if (originalStateDir === undefined) {
     delete process.env.OPENCLAW_STATE_DIR;
@@ -668,6 +675,8 @@ afterEach(() => {
     process.env.OPENCLAW_UPDATE_IN_PROGRESS = originalUpdateInProgress;
   }
   if (tempStateDir) {
+    const { closeStateDatabaseInDirForTest } = await import("../test-utils/database-cleanup.js");
+    await closeStateDatabaseInDirForTest(tempStateDir);
     fs.rmSync(tempStateDir, { recursive: true, force: true });
     tempStateDir = undefined;
   }
