@@ -92,6 +92,9 @@ Run an always-on OpenClaw Gateway on a Raspberry Pi. Models run in the cloud, so
     ```bash
     curl -fsSL https://openclaw.ai/install.sh | bash -s -- --no-onboard
     ```
+
+    If the next command fails with `openclaw: command not found`, run the `export PATH` line the installer printed or reconnect over SSH, then try again. If the error persists, see [Node.js troubleshooting](/install/node#troubleshooting).
+
   </Step>
 
   <Step title="Run onboarding">
