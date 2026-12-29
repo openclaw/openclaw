@@ -13,7 +13,6 @@ import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admissio
 import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
 import { createPrivateSqliteTempDirectory } from "./sqlite-private-directory.js";
 import {
-  acquireSqliteSnapshotToken,
   isSqliteSnapshotStagingName,
   isSqliteSnapshotTemporaryPayload,
   SQLITE_SNAPSHOT_PREFIX,
@@ -192,12 +191,18 @@ function isScratchFile(layout: ScratchLayout, name: string): boolean {
   }
 }
 
+type ScratchCopy = { directory: string; empty: boolean };
+
 async function inspectScratchPayload(
   directory: string,
   layout: ScratchLayout = "root",
-  copies?: string[],
+  copies?: ScratchCopy[],
 ): Promise<void> {
-  for (const name of await fs.readdir(directory)) {
+  const names = await fs.readdir(directory);
+  if (layout === "readonly") {
+    copies?.push({ directory, empty: names.length === 0 });
+  }
+  for (const name of names) {
     const location = path.join(directory, name);
     const item = await fs.lstat(location);
     if (process.getuid && item.uid !== process.getuid()) {
@@ -206,9 +211,6 @@ async function inspectScratchPayload(
     if (item.isDirectory()) {
       const nested = scratchChild(layout, name);
       if (nested) {
-        if (nested === "readonly") {
-          copies?.push(location);
-        }
         await inspectScratchPayload(location, nested, copies);
         continue;
       }
@@ -219,14 +221,21 @@ async function inspectScratchPayload(
   }
 }
 
-async function retireScratchCopies(boundary: Root, copies: string[]): Promise<void> {
+async function retireScratchCopies(
+  boundary: Root,
+  copies: ScratchCopy[],
+  scratchLocked: boolean,
+): Promise<void> {
   if (!copies.length) {
     return;
   }
   const held = new Set<string>();
   using cleanup = new DisposableStack();
-  const tokens = copies.map((directory) => {
-    const token = acquireSqliteSnapshotToken(directory, "reclaim");
+  const tokens = copies.map(({ directory, empty }) => {
+    // A crash can leave an empty directory between mkdir and owner token creation.
+    const token = acquireSqliteStagingToken(directory, "reclaim", {
+      allowMissing: scratchLocked && empty,
+    });
     cleanup.defer(token);
     const relative = path.relative(boundary.rootReal, directory);
     held.add(relative);
@@ -449,9 +458,9 @@ export async function maintainBackupScratch(params: {
           ) {
             throw new Error("Scratch directory identity changed");
           }
-          const copies: string[] = [];
+          const copies: ScratchCopy[] = [];
           await inspectScratchPayload(directory, "root", copies);
-          await retireScratchCopies(boundary, copies);
+          await retireScratchCopies(boundary, copies, release !== undefined);
           await removeBackupScratchPayload(boundary);
           release?.(true);
           const cleanup = await cleanupBackupScratchDirectory(directory, boundary, () => {});

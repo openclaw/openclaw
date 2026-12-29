@@ -402,6 +402,37 @@ it.each(["", "state-snapshot-no-legacy", "state-snapshot-attempt-1"])(
   },
 );
 
+it("reclaims an empty SQLite copy interrupted before token creation", async () => {
+  const root = await fs.realpath(dirs.make("backup-scratch-empty-copy-"));
+  const scratch = await createScratch(root);
+  const copy = path.join(
+    scratch.directory,
+    "state-snapshot-attempt-1",
+    "openclaw-sqlite-readonly-v2-Abc123",
+  );
+  await fs.mkdir(copy, { recursive: true });
+  scratch.release();
+
+  expect(await inspect(root)).toMatchObject({ reclaimed: [scratch.directory], warnings: [] });
+  expect(await fs.readdir(root)).toEqual([]);
+});
+
+it("preserves a populated SQLite copy without its owner token", async () => {
+  const root = await fs.realpath(dirs.make("backup-scratch-missing-token-"));
+  const scratch = await createScratch(root);
+  const copy = path.join(scratch.directory, "openclaw-sqlite-readonly-v2-Abc123");
+  await fs.mkdir(copy);
+  const file = path.join(copy, "database.sqlite");
+  await fs.writeFile(file, "keep");
+  scratch.release();
+
+  expect(await inspect(root, () => {})).toMatchObject({
+    reclaimed: [],
+    warnings: [expect.stringContaining("token ownership is unknown")],
+  });
+  await expectContents(file, "keep");
+});
+
 it("frees scratch payload before a nested SQLite retirement needs disk space", async () => {
   const root = await fs.realpath(dirs.make("backup-scratch-full-"));
   const scratch = await createScratch(root);
