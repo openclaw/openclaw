@@ -517,7 +517,7 @@ describe("config.patch hash-free ui.prefs LWW", () => {
       respond,
       retryable
         ? expect.stringContaining("config changed since last load")
-        : "config path owned by another writer",
+        : "config path owned by another writer; reload config and review the fresh configuration before saving again",
     );
     expect(respond).toHaveBeenCalledWith(
       false,

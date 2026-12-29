@@ -58,7 +58,9 @@ export function respondConfigMutationConflict(
     respond,
     ErrorCodes.INVALID_REQUEST,
     redactToolDetail(
-      error.retryable ? `${error.message}; re-run config.get and retry` : error.message,
+      error.retryable
+        ? `${error.message}; re-run config.get and retry`
+        : `${error.message}; reload config and review the fresh configuration before saving again`,
     ),
     { details: error.details, retryable: error.retryable },
   );

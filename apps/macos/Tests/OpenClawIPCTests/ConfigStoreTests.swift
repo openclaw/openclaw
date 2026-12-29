@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawKit
+import Synchronization
 import Testing
 @testable import OpenClaw
 
@@ -256,10 +257,23 @@ struct ConfigStoreTests {
         }
     }
 
-    @Test func `event gap during route bound config read permits offline editing`() async throws {
+    @Test(arguments: [AppState.ConnectionMode.local, .remote])
+    func `event gap interrupts the load owned read after health succeeds`(mode: AppState.ConnectionMode) async throws {
+        let methods = Mutex<[String]>([])
         let session = GatewayTestWebSocketSession(taskFactory: {
             GatewayTestWebSocketTask(sendHook: { socket, message, _ in
-                guard GatewayWebSocketTestSupport.requestMethod(from: message) == "config.get" else { return }
+                guard let method = GatewayWebSocketTestSupport.requestMethod(from: message),
+                      method == "health" || method == "config.get" else { return }
+                methods.withLock { $0.append(method) }
+                if method == "health" {
+                    guard let id = GatewayWebSocketTestSupport.requestID(from: message) else {
+                        Issue.record("Expected health request ID")
+                        return
+                    }
+                    socket.emitReceiveSuccess(.data(Data(
+                        #"{"type":"res","id":"\#(id)","ok":true,"payload":{}}"#.utf8)))
+                    return
+                }
                 socket.emitReceiveSuccess(.data(Data(#"{"type":"event","event":"tick","seq":1,"payload":{}}"#.utf8)))
                 socket.emitReceiveSuccess(.data(Data(#"{"type":"event","event":"tick","seq":3,"payload":{}}"#.utf8)))
             }, receiveHook: { socket, index in
@@ -272,23 +286,27 @@ struct ConfigStoreTests {
             configProvider: { (url: URL(string: "ws://127.0.0.1:1")!, token: nil, password: nil) },
             sessionBox: WebSocketSessionBox(session: session))
         do {
-            try await self.withOverrides(mode: .local, .init()) {
+            try await self.withOverrides(mode: mode, .init()) {
                 OpenClawConfigFile.saveDict(["browser": ["enabled": false]])
                 let route = try await gateway.captureRequiredRoute()
-                do {
-                    _ = try await gateway.request(method: "config.get", params: nil, ifCurrentRoute: route)
-                    Issue.record("Expected event gap to retire the socket")
-                } catch {
-                    #expect((error as NSError).domain == "Gateway")
-                    #expect((error as NSError).code == 8)
-                }
-                #expect(await gateway.isCurrentRoute(route))
                 var document = await ConfigStore.load(gateway: gateway)
+                #expect(methods.withLock { $0 } == ["health", "config.get"])
                 #expect(await gateway.isCurrentRoute(route))
-                #expect((document.root["browser"] as? [String: Any])?["enabled"] as? Bool == false)
-                document.root["browser"] = ["enabled": true]
-                try await ConfigStore.save(document)
-                #expect((OpenClawConfigFile.loadDict()["browser"] as? [String: Any])?["enabled"] as? Bool == true)
+                if mode == .remote {
+                    do {
+                        try await ConfigStore.save(document)
+                        Issue.record("Expected the load-owned event gap to prevent remote saving")
+                    } catch {
+                        #expect((error as NSError).domain == "Gateway")
+                        #expect((error as NSError).code == 8)
+                    }
+                } else {
+                    #expect((document.root["browser"] as? [String: Any])?["enabled"] as? Bool == false)
+                    document.root["browser"] = ["enabled": true]
+                    try await ConfigStore.save(document)
+                    #expect((OpenClawConfigFile.loadDict()["browser"] as? [String: Any])?["enabled"] as? Bool == true)
+                }
+                #expect(methods.withLock { $0 } == ["health", "config.get"])
             }
             await gateway.shutdown()
         } catch {
