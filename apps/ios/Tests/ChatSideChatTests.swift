@@ -8,7 +8,7 @@ import Testing
 struct ChatSideChatTests {
     @Test(arguments: [false, true])
     @MainActor func `quoted Side Chat follows the current roster without changing parent focus`(
-        incognito: Bool) throws
+        incognito: Bool) async throws
     {
         let app = NodeAppModel()
         app.connectedGatewayID = "quoted-side-" + UUID().uuidString
@@ -20,7 +20,8 @@ struct ChatSideChatTests {
         app.gatewayAgents = [bravo, charlie]
         let parent = app.chatSessionKey
         let key = "agent:bravo:dashboard:child"
-        let side = ChatSideChatVisit(key: key, appModel: app, incognito: incognito).model
+        let visit = ChatSideChatVisit(key: key, appModel: app, incognito: incognito)
+        let side = visit.model
         defer { side.detachTransport() }
         let focus = ChatExcerptFocus()
         app.gatewayAgents = []
@@ -54,6 +55,23 @@ struct ChatSideChatTests {
             #expect(side.outbox == nil)
             #expect(side.composerDraftStore == nil)
         }
+        app.gatewayAgents = [bravo]
+        #expect(!(visit.isComposerSendEnabled && side.canSend))
+        side.input = "/new with text"
+        #expect(!side.canSend)
+        side.input = "/new"
+        app.gatewayAgents = []
+        #expect(!visit.isComposerSendEnabled)
+        app.gatewayAgents = [bravo]
+        try #require(visit.isComposerSendEnabled && side.canSend)
+        let previous = side.sessionKey
+        await side.send()?.value
+        #expect(side.isNewChatDraft)
+        #expect(side.sessionKey != previous)
+        #expect(ChatSideChatVisit.agentID(for: side) == "bravo")
+        #expect(OpenClawChatSessionEntry(key: side.sessionKey).isIncognitoSession == incognito)
+        #expect(side.input.isEmpty)
+        #expect(side.replyTarget == nil)
         try #require(app.apply(.dropped, to: .operator, route: nil))
         #expect(!app.isOperatorGatewayConnected)
         #expect(!focus.startNewChat(in: side))

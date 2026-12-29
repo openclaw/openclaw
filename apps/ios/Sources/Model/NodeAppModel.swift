@@ -1187,8 +1187,12 @@ final class NodeAppModel {
             agents.first { $0 == self.gatewayDefaultAgentId } ?? agents.first
     }
 
+    private var usesNewChatRoster: Bool {
+        self.operatorConnected || self.isLocalChatFixtureEnabled
+    }
+
     var canStartNewChat: Bool {
-        self.operatorConnected ? !self.displayAgents.isEmpty :
+        self.usesNewChatRoster ? !self.displayAgents.isEmpty :
             self.hasVerifiedChatOfflineRoutingIdentity && self.offlineNewChatAgentID != nil
     }
 
@@ -4040,8 +4044,8 @@ extension NodeAppModel {
         guard !chat.isAttachmentOwnerPinned, self.canStartNewChat, self.chatPresentation.viewModel === chat,
               self.chatPresentation.isCurrent(appModel: self), chat.sessionKey == self.chatSessionKey
         else { return false }
-        let target = agentID ?? (self.operatorConnected ? self.activeAgentID : self.offlineNewChatAgentID)
-        if self.operatorConnected, !self.displayAgents.contains(where: { $0.id == target }) { return false }
+        let target = agentID ?? (self.usesNewChatRoster ? self.activeAgentID : self.offlineNewChatAgentID)
+        if self.usesNewChatRoster, !self.displayAgents.contains(where: { $0.id == target }) { return false }
         if let agents = self.confirmedAgentIDs, target.map(agents.contains) != true { return false }
         guard chat.startNewChatDraft(agentID: agentID, fallbackAgentID: target, focusComposer: focusComposer)
         else { return false }

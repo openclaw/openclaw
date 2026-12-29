@@ -57,6 +57,11 @@ enum ChatSideChat {
 struct ChatSideChatVisit: Identifiable {
     let id = UUID()
     let model: OpenClawChatViewModel
+    private let currentOwner: () -> NodeAppModel?
+
+    var isComposerSendEnabled: Bool {
+        self.model.isDraftSubmissionAllowed || self.currentOwner()?.canStartNewChat == true
+    }
 
     static func agentID(for model: OpenClawChatViewModel) -> String? {
         OpenClawChatSessionKey.agentID(from: model.sessionKey) ?? model.currentSessionTarget.agentID
@@ -80,17 +85,19 @@ struct ChatSideChatVisit: Identifiable {
         self.model.statusStrip.toasts = appModel.toasts
         let generation = appModel.operatorAuthorityGeneration
         self.model.usesIncognitoDrafts = isPrivate
-        self.model.allowsDraftSubmission = { [weak appModel, weak model = self.model] key in
+        self.currentOwner = { [weak appModel, weak model = self.model] in
             guard let appModel, let model, !model.isQuestionAuthorityRetired,
                   appModel.chatViewModelOwnerID == owner, appModel.operatorAuthorityGeneration == generation,
-                  appModel.isOperatorGatewayConnected, let agent = OpenClawChatSessionKey.agentID(from: key),
+                  appModel.isOperatorGatewayConnected else { return nil }
+            return appModel
+        }
+        self.model.allowsDraftSubmission = { [currentOwner] key in
+            guard let appModel = currentOwner(), let agent = OpenClawChatSessionKey.agentID(from: key),
                   !isPrivate || OpenClawChatSessionEntry(key: key).isIncognitoSession else { return false }
             return appModel.displayAgents.contains { $0.id == agent }
         }
-        self.model.openNewChatDraft = { [weak appModel, weak model = self.model] focusComposer in
-            guard let appModel, let model, !model.isQuestionAuthorityRetired,
-                  appModel.chatViewModelOwnerID == owner, appModel.operatorAuthorityGeneration == generation,
-                  appModel.isOperatorGatewayConnected else { return false }
+        self.model.openNewChatDraft = { [currentOwner, weak model = self.model] focusComposer in
+            guard let appModel = currentOwner(), let model else { return false }
             let agents = appModel.displayAgents
             let current = Self.agentID(for: model)
             guard let target = agents.first(where: { $0.id == current })?.id ??
@@ -159,7 +166,7 @@ struct ChatSideChatSheet: View {
                             agentID: ChatSideChatVisit.agentID(for: self.visit.model),
                             agentName: self.assistantName)
                             .id(self.visit.model.sessionKey)))
-                .environment(\.openClawChatSendEnabled, allowed)
+                .environment(\.openClawChatSendEnabled, self.visit.isComposerSendEnabled)
                 .onChange(of: self.recovery, initial: true) { _, status in
                     if let status {
                         self.visit.model.statusStrip.post(status)

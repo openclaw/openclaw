@@ -501,6 +501,36 @@ struct ChatSessionRoutingRestoreTests {
         #expect(owner.viewModel?.sessionKey == invitation)
     }
 
+    @Test(arguments: [false, true])
+    @MainActor func `Apple Review opens local drafts for new and Ask in New Chat`(ask: Bool) async throws {
+        let app = NodeAppModel()
+        app.enterAppleReviewDemoMode()
+        let owner = app.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            app.voiceWake.stop()
+        }
+        owner.sync(appModel: app, restoring: [])
+        let chat = try #require(owner.viewModel)
+        let original = chat.sessionKey
+        #expect(!app.isOperatorGatewayConnected)
+        #expect(!app.hasVerifiedChatOfflineRoutingIdentity)
+        #expect(!app.startNewChatDraft(in: chat, selecting: "other"))
+        if ask {
+            let focus = ChatExcerptFocus()
+            try #require(focus.startNewChat(in: chat))
+            #expect(chat.newChatDraft?.excerptFocus === focus)
+        } else {
+            chat.input = "/new"
+            await chat.send()?.value
+            #expect(chat.input.isEmpty)
+        }
+        #expect(chat.isNewChatDraft)
+        #expect(chat.sessionKey != original)
+        #expect(chat.currentSessionSnapshot().deliveryAgentID == "main")
+        #expect(chat.outbox == nil)
+    }
+
     @Test @MainActor func `only local new can leave a removed draft for an allowed agent`() async throws {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
