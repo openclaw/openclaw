@@ -37,6 +37,14 @@ function linkedImageIndices(tokens: readonly { type: string }[]): ReadonlySet<nu
   return linked;
 }
 
+function remoteImageUrl(src: string): URL | null {
+  if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(src)) {
+    return null;
+  }
+  const url = URL.parse(src);
+  return url && (url.protocol === "https:" || url.protocol === "http:") ? url : null;
+}
+
 function renderAssistantTranscriptRoleImageLabel(
   text: string,
   spans: ReadonlyArray<{ start: number; end: number }>,
@@ -71,12 +79,11 @@ export function installAssistantTranscriptRoleMarkdown(md: MarkdownIt): void {
     const roleMeta = (token.meta as AssistantTranscriptRoleImageMeta | undefined)
       ?.assistantTranscriptRoleImage;
     const linkedImage = linkedImageIndices(tokens).has(index);
-    if (!/^data:image\/[a-z0-9.+-]+;base64,/i.test(src) && env?.remoteImages !== true) {
+    if (env?.remoteImages !== true && !/^data:image\/[a-z0-9.+-]+;base64,/i.test(src)) {
       const renderedLabel = roleMeta
         ? renderAssistantTranscriptRoleImageLabel(roleMeta.text, roleMeta.spans)
         : escapeHtml(alt);
-      const url = URL.parse(src);
-      if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) {
+      if (!remoteImageUrl(src)) {
         return renderedLabel;
       }
       const label = `<span>${escapeHtml(t("chat.externalImage.notLoaded"))}: ${renderedLabel}</span>`;
@@ -93,6 +100,36 @@ export function installAssistantTranscriptRoleMarkdown(md: MarkdownIt): void {
     return roleMeta
       ? `${renderAssistantTranscriptRoleMarker(`${t("sessionsView.assistant")}:`)} ${interactiveImage}`
       : interactiveImage;
+  };
+  md.renderer.rules.link_close = (tokens, index, options, env, renderer) => {
+    const rendered = renderer.renderToken(tokens, index, options);
+    if (env?.remoteImages === true) {
+      return rendered;
+    }
+    let openIndex = index - 1;
+    while (openIndex >= 0 && tokens[openIndex]?.type !== "link_open") {
+      openIndex -= 1;
+    }
+    const open = tokens[openIndex];
+    if (!open) {
+      return rendered;
+    }
+    const href = String(open.attrGet("href") ?? "").trim();
+    const actions: string[] = [];
+    const seen = new Set<string>();
+    for (let cursor = openIndex + 1; cursor < index; cursor += 1) {
+      const token = tokens[cursor];
+      if (token?.type !== "image") {
+        continue;
+      }
+      const src = String(token.attrGet("src") ?? "").trim();
+      if (!src || src === href || seen.has(src) || !remoteImageUrl(src)) {
+        continue;
+      }
+      seen.add(src);
+      actions.push(` <a href="${escapeHtml(src)}">${escapeHtml(t("chat.externalImage.open"))}</a>`);
+    }
+    return actions.length ? `${rendered}${actions.join("")}` : rendered;
   };
 }
 

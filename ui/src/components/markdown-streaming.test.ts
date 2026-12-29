@@ -144,6 +144,26 @@ describe("toStreamingMarkdownParts", () => {
     expect(fragment.querySelector("a")?.getAttribute("href")).toBe("https://example.com/guide");
   });
 
+  it("invalidates streamed prefixes for multiline reference labels", () => {
+    const key = "multiline-link-reference";
+    const prefix = "See [docs][quick start] while text streams.\n\n";
+    const first = streamFragment(prefix, {}, key);
+    expect(first.querySelector("a")).toBeNull();
+    expect(splitStableStreamingMarkdown(prefix, key).boundary).toBe(prefix.length);
+    const partial = `${prefix}[quick\n`;
+    expect(splitStableStreamingMarkdown(partial, key).boundary).toBe(prefix.length);
+    expect(streamFragment(partial, {}, key).querySelector("a")).toBeNull();
+    const completed = `${partial}start]: /docs\n\n`;
+    expect(splitStableStreamingMarkdown(completed, key)).toMatchObject({
+      boundary: 0,
+      requiresWholeReplyParse: true,
+    });
+    const fragment = streamFragment(completed, {}, key);
+    expect(fragment.querySelector("a")?.getAttribute("href")).toBe("/docs");
+    expect(fragment.querySelector("a")?.textContent).toBe("docs");
+    expect(streamHtml(completed, {}, key)).toBe(streamHtml(completed));
+  });
+
   it("keeps completed prefixes when an inline link label spans chunks", () => {
     const key = "chunked-inline-link-label";
     const prefix = "Long formatted paragraph.\n\n".repeat(30);
@@ -178,6 +198,21 @@ describe("toStreamingMarkdownParts", () => {
       expect(workInputs.directDom.some((chars) => chars > 0)).toBe(true);
       expect(renderWorkChars()).toBeLessThan(source.length * 20);
     });
+  });
+
+  it("keeps the measured streaming budget for replies that require whole-reply reference parsing", () => {
+    const paragraph = `Paragraph with **bold** and [link](https://example.com/x). ${"detail ".repeat(120)}\n\n`;
+    const source = `See [guide][target].\n\n${paragraph.repeat(56)}[target]: https://example.com/guide\n`;
+    expect(source.length).toBeGreaterThan(40_000);
+    const streamed = streamFragment(
+      source,
+      { parseLimit: 140_000 },
+      "whole-reply-reference-budget",
+    );
+    expect(streamed.querySelector(".markdown-plain-text-fallback")).not.toBeNull();
+    const completed = htmlFragment(toSanitizedMarkdownHtml(source, { parseLimit: 140_000 }));
+    expect(completed.querySelector(".markdown-plain-text-fallback")).toBeNull();
+    expect(completed.querySelector('a[href="https://example.com/guide"]')).not.toBeNull();
   });
 
   it("retires rendered prefixes when display options, locale, or source change", async () => {
@@ -284,6 +319,8 @@ describe("toStreamingMarkdownParts", () => {
     ].map((suffix) => `1. one\n\n   continuation\n${suffix}`);
     const cases = [
       ...completedContainers,
+      "See [docs][quick start]\n\n[quick\nstart]: /docs\n\n",
+      "See [docs][quick\nstart]\n\n[quick\nstart]: /docs\n\n",
       "## Result\n\nA paragraph with `inline code`.\n\n<details>\n<summary>Logs</summary>\n\n```ts\nconst value = 1;\n```\n\nMore **text**\n\n</details>",
       "- first\n\n  continuation\n\n# Done\n\n- next\n\n+ changed marker\n\nAfter\n\n",
       "1. one\n\n    - nested\n\n        code\n\n# Done\n\nAfter\n\n",

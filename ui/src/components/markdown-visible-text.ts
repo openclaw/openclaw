@@ -1,6 +1,5 @@
 import type { MarkdownIt, Token } from "markdown-it";
 import { ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE } from "../../../packages/markdown-core/src/assistant-transcript.js";
-import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text/citation-control-markers.js";
 import type { SlashCommandDef } from "../lib/chat/commands.ts";
 import type { ChatMessageRenderPreparation } from "../lib/chat/message-display.ts";
 import { transcriptSkillReferences } from "../lib/chat/skill-references.ts";
@@ -13,8 +12,11 @@ import {
   normalizeMarkdownRenderOptions,
   type MarkdownRenderOptions,
 } from "./markdown-render-options.ts";
-import { normalizeMarkdownLineBreaks } from "./markdown-text.ts";
-import { appendMarkdownTruncationNotice, MARKDOWN_CHAR_LIMIT } from "./markdown.ts";
+import {
+  appendMarkdownTruncationNotice,
+  MARKDOWN_CHAR_LIMIT,
+  normalizeMarkdownInput,
+} from "./markdown.ts";
 
 let parser: MarkdownIt | undefined;
 const PLAIN_PROSE = /^(?:\p{L}[\p{L}\p{N} ,!?]*\.?(?:\n|$)|\n)*$/u;
@@ -171,13 +173,25 @@ export function markdownVisibleTexts(
   let sessionTexts: SessionTextPart[][] | undefined;
   let raw = markdown;
   let tree: string | undefined;
+  const humanMentions = prepared?.humanMentions;
+  const mentionSource =
+    humanMentions?.length && (document || markdown.length <= parseLimit)
+      ? prepareMarkdownHumanMentions(
+          markdown,
+          humanMentions,
+          (parser ??= createMarkdownParser()).utils.normalizeReference,
+        )
+      : { source: markdown, tokens: [] };
+  const normalizedMarkdown = normalizeMarkdownInput(mentionSource.source);
   const truncated =
-    document || markdown.length <= MARKDOWN_CHAR_LIMIT
+    document || normalizedMarkdown.length <= MARKDOWN_CHAR_LIMIT
       ? undefined
-      : truncateText(markdown, MARKDOWN_CHAR_LIMIT);
-  const limitText = truncated?.text ?? markdown;
+      : truncateText(normalizedMarkdown, MARKDOWN_CHAR_LIMIT);
+  const limitText = truncated?.text ?? normalizedMarkdown;
   const formatted = limitText.length <= parseLimit && !PLAIN_PROSE.test(limitText);
-  const formattedMarkdown = truncated ? appendMarkdownTruncationNotice(truncated) : markdown;
+  const formattedMarkdown = truncated
+    ? appendMarkdownTruncationNotice(truncated)
+    : normalizedMarkdown;
   const json = formatted ? parseMarkdownJson(formattedMarkdown) : null;
   if (json?.root && assistant) {
     tree = renderMarkdownJsonTree(json, "text");
@@ -185,15 +199,6 @@ export function markdownVisibleTexts(
     const parts: string[] = [];
     try {
       parser ??= createMarkdownParser();
-      const humanMentions = prepared?.humanMentions;
-      const selected = prepareMarkdownHumanMentions(
-        formattedMarkdown,
-        humanMentions ?? [],
-        parser.utils.normalizeReference,
-      );
-      const source = normalizeMarkdownLineBreaks(
-        stripUnsupportedCitationControlMarkers(selected.source),
-      );
       const environment = normalizeMarkdownRenderOptions({
         fileLinks: true,
         sessionLinks: true,
@@ -203,9 +208,15 @@ export function markdownVisibleTexts(
         assistantTranscriptRoleHeaders: assistant,
         skillReferences: transcriptSkillReferences(formattedMarkdown, options.userSkillCommands),
       });
-      environment.humanMentionTokens = selected.tokens;
+      environment.humanMentionTokens = mentionSource.tokens;
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
-      collectVisibleText(parser.parse(source, environment), parts, trees, sessionLinks, texts);
+      collectVisibleText(
+        parser.parse(formattedMarkdown, environment),
+        parts,
+        trees,
+        sessionLinks,
+        texts,
+      );
       raw = parts.join("");
       const projections = sessionLinks.length ? [trees?.length ? [...parts] : parts] : undefined;
       if (trees?.length) {

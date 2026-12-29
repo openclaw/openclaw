@@ -18,13 +18,16 @@ import {
   streamingMarkdownState,
   type FenceMarker,
   type StreamingMarkdownCursor,
+  type StreamingMarkdownLinkReferenceCandidate,
   type StreamingMarkdownSplit,
 } from "./markdown-streaming-state.ts";
 
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 const FENCE_CONTAINER_PREFIX_RE = /^[ \t]{0,3}(?:(?:>\s?)|(?:(?:[-+*]|\d{1,9}[.)])[ \t]+))/;
 const LIST_ITEM_OPEN_RE = /^[ \t]{0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/u;
-const LINK_REFERENCE_CANDIDATE_RE = /^[ \t]*\[(?:\\.|[^\\\]])+\]:/u;
+const LINK_REFERENCE_START_RE = /^[ \t]*\[/u;
+// CommonMark labels allow at most 999 code points; UTF-16 can use two units each.
+const MAX_LINK_REFERENCE_LABEL_LENGTH = 2_000;
 const DISCLOSURE_LINE_CANDIDATE_RE = /^[ \t]*<\/?(?:details|summary)(?=[\s>])/iu;
 const STREAMING_CONTAINER_TYPES = new Set([
   "bullet_list_open",
@@ -33,6 +36,62 @@ const STREAMING_CONTAINER_TYPES = new Set([
 ]);
 
 type StrippedMarkdownLine = { content: string; offset: number };
+
+function scanLinkReferenceLabel(
+  content: string,
+  initialLength: number,
+  openEnded: boolean,
+): { closed: boolean; definition: boolean; labelLength: number } | null {
+  let escaped = false;
+  let labelLength = initialLength;
+  for (let index = 0; index < content.length; index += 1) {
+    const char = content.charAt(index);
+    if (escaped) {
+      escaped = false;
+    } else if (char === "\\") {
+      escaped = true;
+    } else if (char === "[") {
+      return null;
+    } else if (char === "]") {
+      const next = content.charAt(index + 1);
+      if (next === ":") {
+        return { closed: true, definition: true, labelLength };
+      }
+      if (next !== "" || !openEnded) {
+        return { closed: true, definition: false, labelLength };
+      }
+      return { closed: false, definition: false, labelLength };
+    }
+    labelLength += 1;
+    if (labelLength > MAX_LINK_REFERENCE_LABEL_LENGTH) {
+      return null;
+    }
+  }
+  return { closed: false, definition: false, labelLength };
+}
+
+function scanLinkReferenceCandidate(
+  content: string,
+  pending: StreamingMarkdownLinkReferenceCandidate | null,
+  openEnded: boolean,
+): { definition: boolean; pending: StreamingMarkdownLinkReferenceCandidate | null } {
+  if (pending) {
+    const state = scanLinkReferenceLabel(content, pending.labelLength, openEnded);
+    return {
+      definition: Boolean(state?.closed && state.definition),
+      pending: state && !state.closed ? { labelLength: state.labelLength } : null,
+    };
+  }
+  const start = LINK_REFERENCE_START_RE.exec(content)?.[0];
+  if (start === undefined) {
+    return { definition: false, pending: null };
+  }
+  const state = scanLinkReferenceLabel(content.slice(start.length), 0, openEnded);
+  return {
+    definition: Boolean(state?.closed && state.definition),
+    pending: state && !state.closed ? { labelLength: state.labelLength } : null,
+  };
+}
 
 function stripMarkdownContainerPrefixes(line: string): StrippedMarkdownLine {
   let current = line;
@@ -193,6 +252,7 @@ function scanStableStreamingMarkdown(
     openFence: null,
     mathCloser: null,
     mathScanEnd: 0,
+    pendingLinkReference: null,
   },
 ): { cursor: StreamingMarkdownCursor; rawTail: boolean; result: StreamingMarkdownSplit } {
   let { boundary, containerOffset, hasLinkReferenceDefinition, index, lastLiteralOffset } = cursor;
@@ -200,6 +260,7 @@ function scanStableStreamingMarkdown(
   let openFence = cursor.openFence;
   let mathCloser = cursor.mathCloser;
   let mathScanEnd = cursor.mathScanEnd;
+  let pendingLinkReference = cursor.pendingLinkReference;
   const detailsStack: MarkdownDetailsFrame[] = [];
   const codeStart = cursor.openFence
     ? 0
@@ -239,6 +300,7 @@ function scanStableStreamingMarkdown(
         openFence,
         mathCloser,
         mathScanEnd,
+        pendingLinkReference,
       };
       continue;
     }
@@ -250,6 +312,7 @@ function scanStableStreamingMarkdown(
     let rawHtmlLine = false;
 
     if (openFence) {
+      pendingLinkReference = null;
       if (isFenceClose(line, openFence)) {
         openFence = null;
         lastLiteralOffset = lineEnd;
@@ -258,6 +321,7 @@ function scanStableStreamingMarkdown(
         }
       }
     } else if (mathCloser) {
+      pendingLinkReference = null;
       const content = line.trimStart();
       const closeIndex = findUnescapedMathDelimiter(content, mathCloser, 0);
       if (
@@ -282,22 +346,26 @@ function scanStableStreamingMarkdown(
         containerOffset = boundary;
       }
       if (rawHtmlLine) {
+        pendingLinkReference = null;
         lastLiteralOffset = lineEnd;
         const content = strippedLine.content.trimStart();
         rawTail = nextLineBreak === -1 && content.length > 0 && !content.startsWith("<");
       } else {
         const openingFence = getFenceMarker(line);
         if (openingFence) {
+          pendingLinkReference = null;
           openFence = openingFence;
           lastLiteralOffset = lineEnd;
         } else {
           const content = line.trimStart();
           const closer = displayMathCloser(content);
           if (closer && findUnescapedMathDelimiter(content, closer, 2) < 0) {
+            pendingLinkReference = null;
             mathCloser = closer;
             mathScanEnd = index + line.length - content.length + 2 + MAX_MATH_SCAN;
           }
           if (DISCLOSURE_LINE_CANDIDATE_RE.test(strippedLine.content)) {
+            pendingLinkReference = null;
             updateDetailsStack(
               line,
               detailsStack,
@@ -307,10 +375,18 @@ function scanStableStreamingMarkdown(
             );
           }
           if (detailsStack.length === 0) {
-            if (LINK_REFERENCE_CANDIDATE_RE.test(strippedLine.content)) {
+            const linkReference = scanLinkReferenceCandidate(
+              strippedLine.content,
+              pendingLinkReference,
+              nextLineBreak === -1,
+            );
+            pendingLinkReference = linkReference.pending;
+            if (linkReference.definition) {
               hasLinkReferenceDefinition = true;
+              pendingLinkReference = null;
             }
             if (/^[ \t]*$/u.test(line)) {
+              pendingLinkReference = null;
               boundary = lineEnd;
             }
           }
@@ -321,7 +397,8 @@ function scanStableStreamingMarkdown(
     if (
       detailsStack.length === 0 &&
       !rawHtmlLine &&
-      (nextLineBreak !== -1 || (!mathCloser && canResumeStreamingLine(line, lineFence)))
+      (nextLineBreak !== -1 ||
+        (pendingLinkReference === null && !mathCloser && canResumeStreamingLine(line, lineFence)))
     ) {
       lineMode = nextLineBreak === -1 ? (lineFence ? "fence" : "plain") : null;
       resumeCursor = {
@@ -334,6 +411,7 @@ function scanStableStreamingMarkdown(
         openFence,
         mathCloser,
         mathScanEnd,
+        pendingLinkReference,
       };
     }
   }
@@ -374,6 +452,7 @@ function scanStableStreamingMarkdown(
     result: {
       boundary,
       tailRepairStart: openFence || mathCloser ? null : Math.max(boundary, lastLiteralEnd),
+      requiresWholeReplyParse: hasLinkReferenceDefinition,
     },
   };
 }
@@ -404,7 +483,11 @@ export function splitStableStreamingMarkdown(
       ? {
           cursor: cached.cursor,
           rawTail: true,
-          result: { boundary: cached.result.boundary, tailRepairStart: stableMarkdown.length },
+          result: {
+            boundary: cached.result.boundary,
+            tailRepairStart: stableMarkdown.length,
+            requiresWholeReplyParse: cached.result.requiresWholeReplyParse,
+          },
         }
       : scanStableStreamingMarkdown(stableMarkdown, append ? cached.cursor : undefined);
   state.split = { ...scanned, markdown: stableMarkdown };

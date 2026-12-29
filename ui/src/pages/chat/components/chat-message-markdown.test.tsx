@@ -254,6 +254,52 @@ describe("message action projections", () => {
   );
 });
 
+describe("JSON classification budget", () => {
+  it.each([
+    ["user", false],
+    ["user", true],
+    ["assistant", false],
+    ["assistant", true],
+  ] as const)(
+    "keeps JSON detection independent of the chat parse budget for %s recovered=%s",
+    (role, recovered) => {
+      const cases = [
+        ["below the 40k JSON bound", 30_000, true],
+        ["above the 40k JSON bound", 45_000, false],
+        ["near the 140k chat limit", 139_000, false],
+      ] as const;
+      for (const [name, padding, classified] of cases) {
+        const markdown = JSON.stringify({ padding: "x".repeat(padding) });
+        expect(markdown.length, name).toBeLessThan(140_000);
+        const message = {
+          role,
+          content: recovered ? "Loading preview" : markdown,
+          __openclaw: recovered
+            ? { id: "json-matrix", seq: 1, truncated: true }
+            : { id: "json-matrix" },
+        };
+        const state = prepareGroupedMessage(prepareChatMessageRender(message), "json-matrix", {
+          isStreaming: false,
+          showReasoning: false,
+          ...(recovered
+            ? {
+                assistantMessageDisclosure: {
+                  expanded: true,
+                  markdown,
+                  message: { role, content: markdown },
+                  onRetryFullMessage: () => {},
+                },
+              }
+            : {}),
+        });
+        expect(Boolean(state.jsonResult), `${role}/${recovered}/${name}`).toBe(classified);
+        expect(state.markdownRenderOptions.parseLimit).toBe(140_000);
+        expect(state.markdownRenderOptions.remoteImages).toBe(false);
+      }
+    },
+  );
+});
+
 describe("user message disclosure", () => {
   it("batches and retains overflow measurements while observing content, fonts and lifetime", async () => {
     const fonts = Object.assign(new EventTarget(), { ready: Promise.resolve() });

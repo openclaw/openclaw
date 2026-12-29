@@ -3,9 +3,14 @@ import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 export type FenceMarker = { length: number; marker: "`" | "~"; container: boolean };
 const STREAMING_CACHE_LIMIT = 8;
 
+export type StreamingMarkdownLinkReferenceCandidate = {
+  labelLength: number;
+};
+
 export type StreamingMarkdownSplit = {
   boundary: number;
   tailRepairStart: number | null;
+  requiresWholeReplyParse: boolean;
 };
 
 export type StreamingMarkdownCursor = {
@@ -18,6 +23,7 @@ export type StreamingMarkdownCursor = {
   openFence: FenceMarker | null;
   mathCloser: "$$" | "\\]" | null;
   mathScanEnd: number;
+  pendingLinkReference: StreamingMarkdownLinkReferenceCandidate | null;
 };
 
 type StreamingMarkdownState = {

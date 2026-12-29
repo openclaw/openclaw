@@ -257,6 +257,14 @@ it("searches the formatted prefix of an oversized completed reply", () => {
   expect(searchMessage(assistant(markdown, 1_000), "Use blue now")).toHaveLength(1);
 });
 
+it("normalizes line endings before cutting the Find projection", () => {
+  const markdown = `${"a".repeat(138_900)}${"\r\n".repeat(1_000)}Use **blue** now`;
+  expect(markdown.length).toBeGreaterThan(140_000);
+  expect(markdown.replace(/\r\n/gu, "\n").length).toBeLessThan(140_000);
+  expect(markdown).not.toContain("Use blue now");
+  expect(searchMessage(user(markdown, 1_000), "Use blue now")).toHaveLength(1);
+});
+
 describe("recovered command output", () => {
   const recovered = {
     role: "custom",
