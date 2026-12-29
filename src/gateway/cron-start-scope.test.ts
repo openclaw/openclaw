@@ -123,5 +123,31 @@ it.each([
       }
     }
     expect(results).toEqual(expected);
+    const unrecorded = scheduledTestJob({
+      ...JOBS["agent turn on a time schedule"],
+      ownerProfileId: owner.id,
+      scopeLimit: [],
+    });
+    for (const config of [cfg, {}]) {
+      setRuntimeConfigSnapshot(config);
+      const occurrence = await admitScheduledOccurrence({
+        cfg: config,
+        job: unrecorded,
+        agentId: "main",
+        trigger: "cron",
+      });
+      const minted = await occurrence.mint({
+        cfg: config,
+        agentId: "main",
+        runId: "run-2",
+        runSessionKey: RUN_KEY,
+        toolsAllow: ["*"],
+      });
+      minted.release();
+      occurrence.release();
+      expect(JSON.stringify(minted.result)).toContain(
+        "Change its instructions or tools from your own chat or on the Automations page",
+      );
+    }
   });
 });

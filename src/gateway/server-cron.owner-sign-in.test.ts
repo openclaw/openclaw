@@ -327,7 +327,7 @@ it.each(["isolated turn", "session turn", "condition"] as const)(
             scheduler: createTestGatewayScheduler(),
             deps: createDefaultDeps(),
             broadcast: vi.fn(),
-            resolveGatewayContext: () => context,
+            resolveGatewayContext: context.resolveGatewayContext,
           });
           context.cron = cron;
           const sdkResources = new LegacyPluginSdkResourceHost();

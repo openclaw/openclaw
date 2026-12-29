@@ -44,6 +44,7 @@ import {
   readSessionEventTargetScheduledRequester,
   resolveSessionEventKey,
 } from "./session-event-target.js";
+import { bindRequesterProfile } from "../requester-profile.js";
 import { setChannelSourceTurnId } from "./source-turn-id.js";
 
 function prepareSessionEventInput(text: string, options: SessionEventOptions) {
@@ -396,6 +397,13 @@ export function buildSessionEventContext(params: {
       },
     });
   } else if (scheduled?.grant?.owner) {
+    if (scheduled.principal?.kind === "profile") {
+      bindRequesterProfile(ctx, {
+        id: scheduled.principal.profileId,
+        displayName: null,
+        isCurrent: () => true,
+      });
+    }
     bindCommandOwnerAuthority(ctx, {
       channelPrincipal: requesterPrincipal,
       isCurrent: () => {

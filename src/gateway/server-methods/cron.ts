@@ -41,6 +41,8 @@ import {
   getCronManagementAuthority,
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
+import { requesterCreatorProfileId } from "../../agents/requester-origin.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { AutomationEditError, CronPermissionRefusal } from "../operator-refusal.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
@@ -242,7 +244,8 @@ export const cronHandlers: GatewayRequestHandlers = {
     const editor =
       callerScope?.personalProfileId ??
       client?.internal?.operatorRunAuthority?.profileId ??
-      client?.authenticatedUserProfile?.profileId;
+      client?.authenticatedUserProfile?.profileId ??
+      (callerScope && requesterCreatorProfileId(getGatewayToolCallerIdentity()?.requesterOrigin));
     const ownerChange =
       patch.ownerProfileId !== undefined && patch.ownerProfileId !== currentJob.ownerProfileId;
     const othersJob =
