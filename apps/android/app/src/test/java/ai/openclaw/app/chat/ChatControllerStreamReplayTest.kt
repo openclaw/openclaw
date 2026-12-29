@@ -1470,6 +1470,76 @@ class ChatControllerStreamReplayTest {
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
+  fun replayedDispatcherShowsOneRunningChildAndKeepsIndependentCommands() =
+    runTest {
+      for (prepared in listOf(false, true)) {
+        val gateway = ScriptedGateway(json)
+        val history = CompletableDeferred<String>()
+        gateway.respond("chat.history") { history.await() }
+        val controller = backgroundScope.createChatController(requestGateway = gateway::request)
+        controller.load("main")
+        runCurrent()
+        if (prepared) controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:child","toolCallId":"child","name":"exec","phase":"start","title":"Exec","status":"running"}""")
+        history.complete(
+          """{
+            "sessionId":"session-1","messages":[],"sessionInfo":{"key":"main","sessionId":"session-1","hasActiveRun":true},
+            "inFlightRun":{"runId":"remote","text":"","events":[
+              {"sessionKey":"main","runId":"remote","stream":"tool","ts":1,"data":{"phase":"start","toolCallId":"outer","name":"dispatch_action","args":{"id":"openclaw:core:exec","args":{"command":"check draft"}}}},
+              {"sessionKey":"main","runId":"remote","stream":"tool","ts":2,"data":{"phase":"start","toolCallId":"child","parentToolCallId":"outer","name":"exec","args":{"command":"check draft"}}},
+              {"sessionKey":"main","runId":"remote","stream":"tool","ts":3,"data":{"phase":"start","toolCallId":"other","name":"exec","args":{"command":"check draft"}}},
+              {"sessionKey":"main","runId":"remote","stream":"tool","ts":4,"data":{"phase":"update","toolCallId":"outer","name":"dispatch_action","partialResult":{"text":"Draft checked"}}}
+            ]}
+          }""",
+        )
+        runCurrent()
+        val rows = controller.attachedRows()
+        assertEquals(listOf("child", "other"), rows.map { it.toolCallId })
+        assertEquals(listOf("Draft checked", null), rows.map { it.result })
+        controller.attachedFrame("tool", """{"phase":"update","toolCallId":"outer","name":"dispatch_action","partialResult":{"text":"Report ready"}}""")
+        assertEquals(listOf("Report ready", null), controller.attachedRows().map { it.result })
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun terminalDuringRefreshCanFillOnlyTheMatchingVisibleCommand() =
+    runTest {
+      for (answer in listOf(null, "Newer result", "")) {
+        val gateway = ScriptedGateway(json)
+        gateway.respondWith("chat.history", runningDraftHistory())
+        val controller = backgroundScope.createChatController(requestGateway = gateway::request)
+        controller.load("main")
+        runCurrent()
+        assertEquals("Draft checked", controller.attachedRows().single().result)
+        val refresh = CompletableDeferred<String>()
+        gateway.respond("chat.history") { refresh.await() }
+        controller.refresh()
+        runCurrent()
+        assertEquals(2, gateway.callCount("chat.history"))
+        if (answer != null) controller.attachedFrame("tool", """{"phase":"result","name":"exec","toolCallId":"call","result":{"text":"$answer"}}""")
+        controller.attachedFrame("lifecycle", """{"phase":"end"}""")
+        assertTrue(controller.pendingToolCalls.value.isEmpty())
+        refresh.complete(
+          runningDraftHistory(
+            """,
+              {"sessionKey":"main","runId":"remote","stream":"tool","ts":3,"data":{"phase":"result","toolCallId":"call","name":"exec","isError":true,"result":{"text":"Report missing"}}},
+              {"sessionKey":"main","runId":"remote","stream":"tool","ts":4,"data":{"phase":"result","toolCallId":"unknown","name":"exec","isError":true,"result":{"text":"Unrelated"}}}
+            """,
+          ),
+        )
+        runCurrent()
+        val row = controller.attachedRows().single()
+        assertEquals("call", row.toolCallId)
+        assertEquals(if (answer == null) "Report missing" else answer.ifEmpty { null }, row.result)
+        assertEquals(if (answer == null) "Failed" else null, completedToolResultPresentation(row).outcome)
+        assertTrue(controller.toolActivities.value.isEmpty())
+        assertEquals(0, controller.pendingRunCount.value)
+        assertNull(controller.selectedActiveRunPresentation.value.runId)
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
   fun preparedCommandCanRecoverItsOnlyPreviewWithOrWithoutLiveArguments() =
     runTest {
       for (started in listOf(false, true)) {

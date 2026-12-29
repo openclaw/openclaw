@@ -503,6 +503,9 @@ export function updateChatRunProgressSnapshot(
               }
             : { ...previousUsage?.data, ...data };
   if (isTool && mode === "full") {
+    if ((phase === "start" || phase === "result") && typeof data.parentToolCallId === "string") {
+      storedData.parentToolCallId = data.parentToolCallId;
+    }
     for (const field of toolFields) {
       storedData[field] = data[field];
     }

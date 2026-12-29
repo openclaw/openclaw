@@ -294,6 +294,26 @@ class ChatUnifiedToolActivityTest {
     val group = frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
     val row = group.tools.single()
     assertEquals(marker, row.activity.result)
+
+    val parent = second.copy(toolCallId = "outer", isComplete = true, dispatcher = true, result = "dispatcher preview")
+
+    fun preview(
+      wrapper: ChatPendingToolCall,
+      history: List<ChatMessage> = listOf(user, child),
+      extra: List<ChatPendingToolCall> = emptyList(),
+    ) = timeline(history, listOf(wrapper) + extra)
+      .items
+      .filterIsInstance<ChatTimelineItem.ToolActivity>()
+      .flatMap { it.tools }
+      .single { it.key == "run:exec" }
+      .activity.result
+
+    assertEquals("dispatcher preview", preview(parent))
+    assertEquals("temporary output", preview(parent, extra = listOf(live)))
+    assertEquals(marker, preview(parent, listOf(user, child, saved)))
+    assertEquals(marker, preview(parent.copy(hideFromChannelProgress = true)))
+    assertEquals(marker, preview(parent.copy(runId = "other")))
+    assertEquals(marker, preview(parent, extra = listOf(live.copy(toolCallId = "sibling"))))
   }
 
   @Test fun linkedDispatcherRetainsItsOwnPreparedOutcomeBesideTheChild() {

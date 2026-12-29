@@ -59,6 +59,26 @@ it.each(["full", "summary"] as const)(
   },
 );
 
+it.each(["full", "summary"] as const)("keeps command ancestry scoped to %s replay", (mode) => {
+  const state = createChatRunState();
+  const start = { phase: "start", name: "exec", toolCallId: "inner", parentToolCallId: "outer" };
+  const event = { runId: "r", stream: "tool" as const, ts: 1 };
+  state.recordProgressEvent(
+    "r",
+    { ...event, seq: 1, data: { ...start, args: { command: "x".repeat(70_000) } } },
+    mode,
+  );
+  state.recordProgressEvent(
+    "r",
+    { ...event, seq: 2, data: { ...start, toolCallId: "hidden", display: false } },
+    mode,
+  );
+  const events = projectInFlightRunSnapshot({ chatRunState: state, runId: "r" }).events;
+  expect(events?.map((item) => item.data)).toEqual([
+    mode === "full" ? start : { phase: "start", name: "exec", toolCallId: "inner" },
+  ]);
+});
+
 it("defers output replay decoding until recovery without rereading producers", () => {
   const state = createChatRunState();
   const tool = (seq: number, phase: string, toolCallId: string, data: Record<string, unknown>) =>

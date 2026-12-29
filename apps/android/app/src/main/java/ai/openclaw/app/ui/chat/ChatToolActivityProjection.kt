@@ -68,18 +68,34 @@ internal class ChatToolLinks(
     name: String,
   ): String? = if (completedToolKind(name) == CompletedToolKind.Command) singleParent(key)?.let(requests::get) else null
 
-  fun withVisibleCommand(
+  fun withLinkedCommand(
     row: ChatTimelineTool,
+    call: ChatPendingToolCall?,
     live: List<ChatPendingToolCall>,
   ): ChatToolActivity {
     val tool = row.activity
-    if (tool.parentToolCallId == null || tool.arguments != null || tool.detail != null || tool.requestedCommand != null || completedToolKind(tool.name) != CompletedToolKind.Command) return tool
-    val parent = history?.singleParent(row.identity) ?: return tool
-    if (parent in nested && nested[parent] != row.identity) return tool
+    if (live.isEmpty() || completedToolKind(tool.name) != CompletedToolKind.Command) return tool
+    val key = call?.let { toolIdentity(it.runId, it.toolCallId) } ?: row.identity
+    val parent = singleParent(key) ?: history?.singleParent(row.identity) ?: return tool
+    if (parent in nested && nested[parent] != key) return tool
+    if (history != null && parent in history.nested && history.nested[parent] != row.identity) return tool
     val dispatcher = live.singleOrNull { it.dispatcher && toolIdentity(it.runId, it.toolCallId) == parent } ?: return tool
     val display = unwrapToolCallForDisplay(dispatcher.name, dispatcher.args, dispatcher.activity?.name)
-    val requested = toolPresentationArguments(display.args).commandArgument() ?: return tool
-    return tool.copy(requestedCommand = requested)
+    val requested =
+      if (tool.parentToolCallId != null && tool.arguments == null && tool.detail == null && tool.requestedCommand == null) {
+        toolPresentationArguments(display.args).commandArgument()
+      } else {
+        tool.requestedCommand
+      }
+    val output =
+      when {
+        !dispatcher.showsProgress || display.name != tool.name || !hidesDispatcher(parent) || history?.hasDispatcherOutcome(parent) == true -> null
+        tool.activity?.isVisible == false || call?.showsProgress == false || call?.receivedEmptyResult == true || dispatcher.receivedEmptyResult -> null
+        row.savedResult == null && !tool.hasTerminalOutcome && call?.isComplete == false && !dispatcher.isComplete && tool.result == null -> dispatcher.liveOutput
+        tool.isOmittedChildResult && call?.result == null && dispatcher.isComplete -> dispatcher.result
+        else -> null
+      }
+    return tool.copy(requestedCommand = requested, result = output ?: tool.result)
   }
 
   fun expansionOwner(key: ToolKey): ToolKey? {
@@ -258,7 +274,7 @@ internal fun PreparedChatHistory.projectToolActivity(
         if (call?.isComplete == true || row.savedResult != null) {
           pendingDispatchers[owner]?.let { liveTools = liveTools + (owner to it) }
         }
-        row.copy(expansionOwner = owner, activity = links.withVisibleCommand(row, live))
+        row.copy(expansionOwner = owner, activity = links.withLinkedCommand(row, call, live))
       }
     val priorDisclosure =
       if (group.disclosureKey == "root" && live.isNotEmpty()) {
