@@ -12,7 +12,6 @@ import {
 import { listSessionChildEntriesReadOnly } from "./session-entry-children-read.js";
 import { withSessionRegistryEntriesInWorker } from "./session-entry-read-maintenance.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
-import { getSessionMaintenanceActivityAt } from "./store-maintenance-activity.js";
 import { collectActiveSessionWorkAdmissionKeys } from "./store-maintenance-preserve.js";
 import { pruneStaleEntries, shouldPreserveMaintenanceEntry } from "./store-maintenance.js";
 import type { SessionStoreTarget } from "./targets.js";
@@ -110,7 +109,7 @@ async function pruneSessionRegistryStore(
     ) {
       continue;
     }
-    const expiresAt = getSessionMaintenanceActivityAt(entry) + params.retentionMs + 1;
+    const expiresAt = entry.updatedAt + params.retentionMs + 1;
     const deadline = expiresAt <= now ? now + 60_000 : expiresAt;
     nextSweepAtMs = Math.min(nextSweepAtMs ?? Infinity, deadline);
   }

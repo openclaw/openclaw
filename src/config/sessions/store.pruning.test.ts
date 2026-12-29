@@ -46,6 +46,19 @@ const archived = (sessionId: string) => ({
 });
 
 describe("pruneStaleEntries", () => {
+  it("keeps the updatedAt cutoff for ordinary chats and individual cron runs", () => {
+    const now = Date.now();
+    const run = "agent:main:cron:daily:run:one";
+    const chat = "agent:main:chat";
+    const store = makeStore([
+      [run, makeEntry(now - 31 * DAY_MS, "run", { lastInteractionAt: now })],
+      [chat, makeEntry(now - 31 * DAY_MS, "chat", { lastActivityAt: now })],
+    ]);
+    expect(pruneStaleEntries(store, 30 * DAY_MS, { nowMs: now })).toBe(1);
+    expect(store[run]).toBeUndefined();
+    expect(store[chat]).toMatchObject(archived("chat"));
+  });
+
   it.each([
     ["agent:main:dashboard:child", { spawnedBy: "agent:main:main" }, "age-retention"],
     ["agent:main:subagent:child", {}, undefined],
