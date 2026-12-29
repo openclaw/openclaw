@@ -155,7 +155,7 @@ function roleFixture() {
   const cfg = roleConfig();
   const client = identifiedClient(profile.id);
   const context = { getRuntimeConfig: () => cfg };
-  return { profile, cfg, client, context, capture: (id = profile.id) => captureRole(id, context) };
+  return { profile, cfg, client, context };
 }
 
 function identifiedClient(profileId: string): GatewayClient {

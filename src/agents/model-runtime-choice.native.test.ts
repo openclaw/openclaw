@@ -18,6 +18,7 @@ import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { prepareModelChoice, preparePublishedModelRuntimeChoice } from "./model-runtime-choice.js";
 import { createModelRuntimeChoiceOwnerFixture } from "./model-runtime-choice.test-support.js";
 import { bindPreparedModelRuntimeAuth } from "./prepared-model-runtime-auth.js";
+import { recordPreparedModelCatalogReplacement } from "./prepared-model-runtime.lifecycle.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
@@ -767,6 +768,140 @@ it.each(["implicit", "configured"] as const)(
   },
 );
 
+it.each([
+  { chat: true, apiTwin: false },
+  { chat: false, apiTwin: false },
+  { chat: true, apiTwin: true },
+  { chat: false, apiTwin: true },
+])(
+  "checks native alias chat=$chat with an opposite API twin=$apiTwin",
+  async ({ chat, apiTwin }) => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: {
+          modelPolicy: { allow: ["fixture/*"] },
+          models: {
+            "fixture/voice": { alias: "shared", agentRuntime: { id: "native-test" } },
+          },
+        },
+      },
+    };
+    const base = { provider: "fixture", name: "Shared", nativeRuntime: "native-test" };
+    const entries: ModelCatalogEntry[] = [
+      { ...base, id: "shared", inference: { chat: true } },
+      { ...base, id: "voice", inference: { chat } },
+      { ...base, id: "backup" },
+    ];
+    const opposite = {
+      provider: base.provider,
+      id: "voice",
+      name: "API",
+      inference: { chat: !chat },
+    };
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, () => true, {
+      pluginRegistry: harnessRegistry("native-test", {
+        authBootstrap: "harness",
+        readModelCatalogReadiness: () => ({ accountType: "oauth" }),
+      }),
+      modelCatalog: {
+        entries: apiTwin
+          ? entries.map((entry) => (entry.id === opposite.id ? opposite : entry))
+          : entries,
+        routeVariants: apiTwin ? [opposite, ...entries] : entries,
+      },
+    });
+    bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+    published.owner = owner;
+    const choice = await prepareModelChoice({
+      cfg,
+      agentId: "main",
+      raw: "shared",
+      source: "override",
+    });
+    expect(choice).toMatchObject(
+      chat
+        ? { kind: "resolved", ref: { provider: "fixture", model: "voice" } }
+        : { kind: "unavailable", error: expect.stringContaining("doesn't support chat") },
+    );
+    const publishedChoice = await preparePublishedModelRuntimeChoice({
+      ...request,
+      cfg,
+      model: "voice",
+      runtimeId: "native-test",
+    });
+    expect(publishedChoice).toMatchObject(
+      chat
+        ? { kind: "ready", runtimeId: "native-test" }
+        : { kind: "unavailable", message: expect.stringContaining("doesn't support chat") },
+    );
+    const automatic = await prepareModelChoice({
+      cfg,
+      agentId: "main",
+      source: "automatic",
+      raw: "shared",
+      fallbacks: ["fixture/backup"],
+    });
+    expect(automatic).toMatchObject({
+      kind: chat ? "resolved" : "automatic",
+      ref: { provider: "fixture", model: "voice" },
+    });
+  },
+);
+
+it.each([true, false])(
+  "checks the selected API twin when a native row leads (chat=%s)",
+  async (chat) => {
+    let current = true;
+    const makeOwner = (apiChat: boolean, isCurrent = () => true) => {
+      const native = {
+        provider: "fixture",
+        name: "Native",
+        id: "model",
+        nativeRuntime: "native-test",
+        inference: { chat: !apiChat },
+      };
+      const api: ModelCatalogEntry = {
+        provider: "fixture",
+        id: "model",
+        name: "API",
+        api: "openai-completions",
+        inference: { chat: apiChat },
+      };
+      return createModelRuntimeChoiceOwnerFixture(custom, isCurrent, {
+        modelCatalog: { entries: [native], routeVariants: [native, api] },
+      });
+    };
+    const owner = makeOwner(chat, () => current);
+    published.owner = owner;
+    const choice = await preparePublishedModelRuntimeChoice({
+      ...request,
+      cfg: custom,
+      runtimeId: "openclaw",
+    });
+    if (!chat) {
+      expect(choice).toMatchObject({
+        kind: "unavailable",
+        message: expect.stringContaining("doesn't support chat"),
+      });
+      return;
+    }
+    expect(choice.kind).toBe("ready");
+    if (choice.kind !== "ready") {
+      throw new Error("API twin unavailable");
+    }
+    expect(choice.validate()).toBeUndefined();
+    current = false;
+    for (const available of [true, false]) {
+      const replacement = makeOwner(available);
+      recordPreparedModelCatalogReplacement(owner, replacement);
+      published.owner = replacement;
+      expect(choice.validate()).toEqual(
+        available ? undefined : expect.stringContaining("not available"),
+      );
+    }
+  },
+);
+
 it("renews an implicit native observation only when catalog preparation is allowed", async () => {
   const entry: ModelCatalogEntry = {
     provider: "fixture",
@@ -824,3 +959,62 @@ it("renews an implicit native observation only when catalog preparation is allow
     runtime: "native-test",
   });
 });
+
+it.each([
+  { ready: true, chat: true, sibling: false, error: undefined },
+  { ready: false, chat: true, sibling: false, error: "unavailable" },
+  { ready: true, chat: false, sibling: false, error: "doesn't support chat" },
+  { ready: true, chat: true, sibling: true, error: "no longer offers" },
+])(
+  "renews alias with ready=$ready chat=$chat sibling=$sibling",
+  async ({ ready, chat, sibling, error }) => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: {
+          modelPolicy: { allow: ["fixture/model"] },
+          models: { "fixture/model": { alias: "chosen" } },
+        },
+      },
+    };
+    const entry = { provider: "fixture", id: "model", name: "Model", nativeRuntime: "native-test" };
+    const initial = [{ ...entry, inference: { chat: true } }];
+    const renewed = [{ ...entry, id: sibling ? "fixture/model" : entry.id, inference: { chat } }];
+    let available = false;
+    const recheckNativeLogin = vi.fn(async () => {});
+    const loadNativeModelCatalog = vi.fn(async () => {
+      available = ready;
+      return { entries: renewed, routeVariants: renewed };
+    });
+    const owner = {
+      ...createModelRuntimeChoiceOwnerFixture(cfg, () => true, {
+        pluginRegistry: harnessRegistry("native-test", {
+          authBootstrap: "harness",
+          readModelCatalogReadiness: () => (available ? { accountType: "oauth" } : undefined),
+          loadModelCatalog: async () => renewed,
+        }),
+        modelCatalog: { entries: initial, routeVariants: initial },
+      }),
+      recheckNativeLogin,
+      loadNativeModelCatalog,
+    };
+    bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+    published.owner = owner;
+    const result = await prepareModelChoice({
+      cfg,
+      agentId: "main",
+      raw: "chosen",
+      source: "override",
+    });
+    expect(recheckNativeLogin).toHaveBeenCalledWith({ force: true });
+    expect(loadNativeModelCatalog).toHaveBeenCalledWith({
+      provider: "fixture",
+      modelId: "model",
+      runtime: "native-test",
+    });
+    expect(result).toMatchObject(
+      error
+        ? { kind: "unavailable", error: expect.stringContaining(error) }
+        : { kind: "resolved", ref: { provider: "fixture", model: "model" } },
+    );
+  },
+);

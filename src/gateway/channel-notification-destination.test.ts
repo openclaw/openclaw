@@ -190,7 +190,7 @@ async function deliver(
             : undefined,
       }) as never,
   });
-  destination.deliver(intent);
+  void destination.deliver(intent);
   for (let turn = 0; turn < 20; turn += 1) {
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
@@ -1004,7 +1004,7 @@ describe("channel notification destination", () => {
 
       await deliver(ownerIntent(recoveryUse));
       expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
-        "OpenClaw ID\nJosh used a recovery kit to add Firefox on Linux.\nhttps://claw.example/access?member=member&device=iroh%3Apeer",
+        "OpenClaw ID\nJosh used a recovery kit to set up Firefox on Linux.\nhttps://claw.example/access?member=member&device=iroh%3Apeer",
       );
 
       mocks.send.mockClear();

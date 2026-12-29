@@ -7,14 +7,15 @@ read_when:
 title: QQ bot
 ---
 
-QQ Bot connects to OpenClaw via the official QQ Bot API (WebSocket gateway).
-C2C private chat and group `@`-mentions are the primary chat types, with rich
-media (images, voice, video, files). Guild channel messages are supported for
-text and remote-URL images only; voice, video, file uploads, and local/Base64
-images are not available in guild channels. Reactions and threads are not
-supported anywhere.
+The QQ Bot plugin connects OpenClaw to QQ through the official QQ Bot API.
 
-Status: official downloadable plugin.
+| Chat type     | Support                           |
+| ------------- | --------------------------------- |
+| Private (C2C) | Text, images, voice, video, files |
+| Group         | Text, images, voice, video, files |
+| Guild channel | Text and remote-URL images only   |
+
+Reactions and threads are not supported.
 
 ## Install
 
@@ -46,22 +47,19 @@ openclaw channels add --channel qqbot --token "AppID:AppSecret"
 
 5. Check `openclaw channels status --probe`; start the Gateway if it is offline. Config changes follow [hot reload](/gateway/configuration/hot-reload).
 
-## Inbound durability
-
-For QQ gateway turn events, OpenClaw persists the raw event before advancing the saved gateway resume sequence. Pending or retryable turns survive a Gateway restart, remain serialized per conversation, and use the provider event ID to suppress duplicate queue entries while the active or retained completion record exists.
-
-If durable admission fails, OpenClaw terminates the current gateway socket without advancing the sequence. The reconnect/resume path can then request the uncommitted event again. Delivery is still at least once across the queue-to-agent boundary, so a crash during handoff can replay a turn.
-
 Interactive setup:
 
 ```bash
 openclaw channels add
 ```
 
-The wizard also offers QR-code binding as an alternative to typing AppID/AppSecret
-manually: scan the code with the phone app tied to the target QQ Bot to complete
-binding. OpenClaw persists the returned credentials under the account's config
-scope.
+The wizard can also bind the bot by QR code instead of AppID and AppSecret. Scan
+the code with the phone app tied to the QQ Bot.
+
+<a id="inbound-durability" />
+
+Received messages survive a Gateway restart. A crash at the wrong moment can make
+the agent process a message twice.
 
 ## Configure
 
@@ -85,10 +83,9 @@ These examples keep direct messages open with `dmPolicy: "open"` while the
 `openclaw:approval-disabled` marker leaves native approval actions disabled.
 To enable those actions, replace the marker with specific approver QQ OpenIDs.
 
-Default-account env vars (top-level account only):
-
-- `QQBOT_APP_ID`
-- `QQBOT_CLIENT_SECRET`
+For the top-level account, the AppSecret can come from the
+`QQBOT_CLIENT_SECRET` environment variable. Set `appId` in the config:
+with only `QQBOT_APP_ID` set, the account may not start.
 
 Use a [SecretRef](/gateway/secrets/secretref-contract) to keep the AppSecret out
 of the channel config. For an environment-backed secret:
@@ -139,16 +136,12 @@ For a file-backed AppSecret, configure a `singleValue` file provider:
 Notes:
 
 - `openclaw channels add --channel qqbot --token-file ...` sets the AppSecret
-  only; `appId` must already be set in config or `QQBOT_APP_ID`. Run
-  `openclaw doctor --fix` afterward to migrate the legacy file setting.
+  only; set `appId` in the config too. Run
+  `openclaw doctor --fix` afterward.
 - `clientSecret` accepts plaintext or an environment-, file-, exec-, or
-  store-backed SecretRef. OpenClaw resolves the reference before handing the
-  credential to the QQ Bot plugin.
-- `clientSecretFile` is a migration-only legacy setting. `openclaw doctor --fix`
-  replaces it with a file-backed `clientSecret` SecretRef. New configurations
-  should use `clientSecret` directly.
-- Top-level credentials and environment fallbacks belong only to the default
-  account. Named accounts configure their own `appId` and `clientSecret`.
+  store-backed SecretRef. `openclaw doctor --fix` converts an old
+  `clientSecretFile` setting.
+- Named accounts need their own `appId` and `clientSecret`.
 
 ### Streaming
 
@@ -165,9 +158,7 @@ Notes:
 }
 ```
 
-- `streaming.mode: "off"` disables block streaming for the account.
-- `streaming.nativeTransport: true` streams C2C (DM) replies through QQ's
-  official `stream_messages` API; group/channel targets are unaffected.
+- `streaming.nativeTransport` affects only DMs.
 - Legacy `streaming: true|false` scalars and the `streaming.c2cStreamApi` key
   migrate to this shape via `openclaw doctor --fix`.
 - `/bot-streaming on|off` toggles the same config from a DM.
@@ -180,11 +171,8 @@ Notes:
   `allowFrom` has a concrete (non-wildcard) entry, otherwise `open`.
   `groupPolicy` defaults to `allowlist` once either `groupAllowFrom` or
   `allowFrom` has a concrete entry, otherwise `open`.
-- `contextVisibility` controls quoted-message text that QQ supplies as
-  supplemental context. The default, `"all"`, keeps quoted text as received.
-  Set `"allowlist"` to include quoted bodies only when the quoted sender passes
-  the configured sender policy, or `"allowlist_quote"` to keep explicit quotes
-  while filtering other supplemental context. See [Groups](/channels/groups#context-visibility-and-allowlists).
+- `contextVisibility` controls whose quoted messages the agent sees: `"all"`
+  (default), `"allowlist"`, or `"allowlist_quote"`. See [Groups](/channels/groups#context-visibility-and-allowlists).
 - "Auth: allowlist" slash commands require an explicit non-wildcard entry in
   `allowFrom` (or `groupAllowFrom` for group invocations) regardless of
   `dmPolicy` / `groupPolicy` — see [Slash commands](#slash-commands).
@@ -216,16 +204,18 @@ Run multiple QQ bots under a single OpenClaw instance:
 }
 ```
 
-Each account owns an isolated WebSocket connection, API client, and token
-cache, keyed by `appId`. Log lines are tagged with the owning account id so
-diagnostics stay separable when you run several bots under one Gateway.
-
-At startup, a missing SecretRef value makes only its account unavailable;
-healthy siblings and the Gateway remain available. An explicit failed reference
-does not fall back to environment or plugin backup credentials. Malformed refs
-and unknown secret providers still fail startup or reload. On reload, an
-unchanged account can retain its last-known-good credential; see
+If one account's secret cannot be resolved at startup, only that account is
+unavailable. Malformed references and unknown secret providers stop startup. See
 [Secrets runtime model](/gateway/secrets/runtime-model).
+
+`channels.qqbot.enabled: false` turns off every account. To run only named
+accounts:
+
+1. If `channels.qqbot` has a top-level `appId` or `clientSecret`, save it
+   somewhere safe, then remove it.
+2. If `QQBOT_APP_ID` is set for the Gateway, remove it. Otherwise the top-level
+   account may start again.
+3. Set `channels.qqbot.enabled` to `true` and restart the Gateway.
 
 Add a second bot via CLI:
 
@@ -247,15 +237,13 @@ group, then mention it or configure the group to run without a mention.
       groups: {
         "*": {
           requireMention: true,
-          commandLevel: "all",
           historyLimit: 50,
-          tools: { deny: ["exec", "read", "write"] },
+          toolPolicy: "none",
         },
         GROUP_OPENID: {
           name: "Release room",
           requireMention: false,
           ignoreOtherMentions: true,
-          commandLevel: "safety",
           historyLimit: 20,
           prompt: "Keep replies short and operational.",
         },
@@ -268,39 +256,46 @@ group, then mention it or configure the group to run without a mention.
 `groups["*"]` sets defaults for every group; a concrete `groups.GROUP_OPENID`
 entry overrides those defaults for one group. Group settings:
 
-| Field                 | Default          | Description                                                                                           |
-| --------------------- | ---------------- | ----------------------------------------------------------------------------------------------------- |
-| `requireMention`      | `true`           | Require an `@`-mention before the bot replies.                                                        |
-| `commandLevel`        | `all`            | Which built-in slash commands can run in the group (see below).                                       |
-| `ignoreOtherMentions` | `false`          | Drop messages that mention someone else but not the bot.                                              |
-| `historyLimit`        | `50`             | Recent non-mention messages kept as context for the next mentioned turn. `0` disables history.        |
-| `tools`               | —                | Allow/deny tools for the whole group.                                                                 |
-| `toolsBySender`       | —                | Per-sender tool overrides; see [Groups](/channels/groups#group%2Fchannel-tool-restrictions-optional). |
-| `name`                | openid prefix    | Friendly label used in logs and group context.                                                        |
-| `prompt`              | built-in default | Per-group behavior prompt appended to the agent context.                                              |
+| Field                 | Default          | Description                                                                                    |
+| --------------------- | ---------------- | ---------------------------------------------------------------------------------------------- |
+| `requireMention`      | `true`           | Require an `@`-mention before the bot replies.                                                 |
+| `ignoreOtherMentions` | `false`          | Drop messages that mention someone else but not the bot.                                       |
+| `historyLimit`        | `50`             | Recent non-mention messages kept as context for the next mentioned turn. `0` disables history. |
+| `toolPolicy`          | `restricted`     | Tools for the whole group: `full` (all tools) or `none`. See the note on `restricted` below.   |
+| `name`                | openid prefix    | Friendly label used in logs and group context.                                                 |
+| `prompt`              | built-in default | Per-group behavior prompt appended to the agent context.                                       |
 
-`commandLevel` accepts:
+Older configs use `tools` and `toolsBySender` for groups. Run `openclaw doctor --fix` to migrate them to `toolPolicy`. Policies it can't map exactly become `none`, which turns off tools for messages in that group. Automations created in that group then fail, even ones that only send text. To keep them, recreate them in another chat, or allow all tools for that group only: set `toolPolicy: "full"` under its own ID, and under the lowercase ID too if it has uppercase letters. Under `"*"`, `full` would apply to every group without its own policy.
 
-| Level    | Behavior                                                                                                                                      |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `all`    | Existing built-in commands stay available. Some stay hidden from menus but authorized users can still run them in the group.                  |
-| `safety` | `/help`, `/btw`, `/stop` stay visible in the group; sensitive commands (`/config`, `/tools`, `/bash`, etc.) must be run in private chat.      |
-| `strict` | Only group-session controls needed for strict operation are allowed. `/stop` still works so an authorized sender can interrupt an active run. |
+`toolPolicy: "restricted"`, also the default, doesn't block any tools with plugin versions 2.0.1 to 2.0.5. Set `none` for groups that shouldn't use tools.
 
-Old QQBot `toolPolicy` entries are retired. Run `openclaw doctor --fix` to migrate them to `tools`.
+Plugin versions 2.0.3 and 2.0.5 look up a group's `toolPolicy` by its lowercase ID. If the ID has uppercase letters, put the policy under the lowercase ID too, and keep the group's other settings under the original ID:
 
-Activation modes are `mention` and `always`. `requireMention: true` maps to
-`mention`; `requireMention: false` maps to `always`. A session-level activation
-override, when present, wins over config.
+```json5
+{
+  channels: {
+    qqbot: {
+      groups: {
+        "0123ABCD": { requireMention: false, toolPolicy: "none" },
+        "0123abcd": { toolPolicy: "none" },
+      },
+    },
+  },
+}
+```
 
-The inbound queue is per peer. Group peers get a larger queue cap (50 vs. 20
-for direct peers), evict bot-authored messages before human ones when full,
-and merge bursts of normal group messages into one attributed turn. Slash
-commands run one by one, independent of any merge batch.
+You can also set `toolPolicy` under `"*"` for every group. When Doctor migrates an older `tools` limit to `none`, it adds the policy under the lowercase ID too. If it turns tools off under `"*"`, it does the same with `full` for groups that were allowed all tools. If that entry already has its own policy or can't be read, Doctor leaves it alone and names it.
+
+`commandLevel` is no longer supported, and Doctor removes it. If a group used
+`safety` or `strict`, Doctor also sets `groupPolicy: "disabled"` for that account.
+Check your group settings before you turn groups back on.
+
+When several people post in a group at once, the agent can receive those messages
+as one turn. Slash commands run one by one.
 
 ### Voice (STT / TTS)
 
-STT and TTS support two-level configuration with priority fallback:
+Plugin settings win over the shared ones:
 
 | Setting | Plugin-specific                                          | Framework fallback                               |
 | ------- | -------------------------------------------------------- | ------------------------------------------------ |
@@ -337,14 +332,12 @@ STT and TTS support two-level configuration with priority fallback:
 Set `enabled: false` on either to disable. Account-level TTS overrides use the
 same shape as `tts` and deep-merge over channel/global TTS config.
 
-STT requests time out after 60 seconds by default. Plugin-specific STT uses the
-selected `models.providers.<id>.timeoutSeconds` override. Framework audio STT
-uses the selected audio-capable `tools.media.models[]` entry's `timeoutSeconds`, then the selected provider override.
+STT requests time out after 60 seconds by default. Change it with
+`models.providers.<id>.timeoutSeconds`, or `timeoutSeconds` on the
+`tools.media.models[]` entry.
 
-Inbound QQ voice attachments are exposed to agents as audio media metadata
-while keeping raw voice files out of generic `MediaPaths`. `[[audio_as_voice]]`
-in a plain-text reply synthesizes TTS and sends a native QQ voice message when
-TTS is configured.
+When TTS is configured, `[[audio_as_voice]]` in a plain-text reply sends a native
+QQ voice message.
 
 Outbound audio upload/transcode behavior can also be tuned with
 `channels.qqbot.audioFormatPolicy`:
@@ -367,8 +360,6 @@ Each bot has its own set of user OpenIDs. An OpenID received by Bot A **cannot**
 
 ## Slash commands
 
-Built-in commands intercepted before the AI queue:
-
 | Command              | Auth      | Scope        | Description                                                                    |
 | -------------------- | --------- | ------------ | ------------------------------------------------------------------------------ |
 | `/bot-ping`          | —         | any          | Latency test                                                                   |
@@ -387,33 +378,16 @@ Append `?` to any command for usage help (for example `/bot-upgrade ?`).
 "Auth: allowlist" commands additionally require the sender's openid in an
 explicit non-wildcard `allowFrom` list (`groupAllowFrom` takes precedence for
 group-issued commands, falling back to `allowFrom`). A wildcard
-`allowFrom: ["*"]` permits chat but not these commands. Running one of them
-outside private chat, or without authorization, returns a hint rather than
-silently dropping the message.
+`allowFrom: ["*"]` permits chat but not these commands.
 
-`/bot-me`, `/bot-version`, and `/bot-upgrade` are private-chat-only but do not
-require the allowlist — any C2C sender can run them.
-
-When QQ Bot exec approvals use the default same-chat fallback, native approval
-button clicks follow the same explicit non-wildcard command allowlist. To
-grant approval-only access without broader command access, configure
-`channels.qqbot.execApprovals.approvers`. Native exec approvals are enabled by
-default.
+Native exec approvals are enabled by default, and approval buttons follow the same
+allowlist. To let someone approve without giving them these commands, set
+`channels.qqbot.execApprovals.approvers`.
 
 ## Media and storage
 
-- Inbound, outbound, and gateway-bridge media share one payload root under
-  `~/.openclaw/media/qqbot` (honoring `OPENCLAW_HOME` when set), so uploads,
-  downloads, and transcode caches stay under one guarded directory.
-- Rich media delivery for C2C and group targets goes through one `sendMedia`
-  path. Local files and in-memory buffers of 5&nbsp;MiB or more use QQ's
-  chunked upload endpoints; smaller payloads and remote-URL/Base64 sources use
-  the one-shot upload API.
-- If a hot upgrade interrupts the Gateway before it finishes writing
-  `openclaw.json`, the plugin restores the last-known `appId` / `clientSecret`
-  for that account from an internal snapshot on the next start (never
-  overwriting an intentional config change), so re-scanning the QR code is not
-  required.
+QQ Bot media is stored under `~/.openclaw/media/qqbot` (honoring `OPENCLAW_HOME`
+when set). `/bot-clear-storage` deletes cached downloads.
 
 ## Troubleshooting
 
@@ -422,15 +396,14 @@ default.
   A missing credential surfaces as "QQBot not configured (missing appId or
   clientSecret)".
 - **Setup with `--token-file` still shows unconfigured:** `--token-file` only
-  sets the AppSecret. `appId` must still be set in config or `QQBOT_APP_ID`.
-- **Bursty group replies collide:** the inbound queue evicts bot-authored
-  messages ahead of human ones when a peer's queue fills up, and merges
-  bursts of normal (non-command) group messages into one attributed turn, so
-  a flood of bot chatter should not starve human messages.
+  sets the AppSecret. Set `appId` in the config too.
 - **Proactive messages not arriving:** QQ may block bot-initiated messages if
   the user has not interacted recently.
-- **Voice not transcribed:** check that STT is configured and the provider is
-  reachable.
+- **Bot replies "gone to Mars":** correct `appId` and `clientSecret`, then
+  check `openclaw channels status --probe` after
+  [hot reload](/gateway/configuration/hot-reload).
+- **Voice not transcribed:** configure `channels.qqbot.stt` or
+  `tools.media.audio`, and check that the provider is reachable.
 
 ## Related
 

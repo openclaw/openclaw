@@ -3,6 +3,8 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
 import { resolveGlobalInstallTarget } from "../infra/update-global.js";
+import { finishUpdateRun, getUpdateRun } from "../infra/update-run-ledger.js";
+import { readUpdateRunStatus } from "../infra/update-run-status.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createCommandResult as commandResult } from "../test-utils/npm-spec-install-test-helpers.js";
@@ -23,6 +25,7 @@ import {
   serviceStart,
 } from "./update-cli-mocks.test-support.js";
 import {
+  createUpdateRun,
   defaultRuntime,
   ExitError,
   listUpdateRuns,
@@ -151,8 +154,10 @@ describe("update-cli", () => {
     expect(listUpdateRuns()).toEqual(runsBefore);
   });
 
-  it("refuses --tag main before dry-run package resolution", async () => {
+  it("refuses --tag main without replacing the last real update with a failed preview", async () => {
     mockPackageInstallStatus(createCaseDir("openclaw-update-main-refusal"));
+    const previous = createUpdateRun({ trigger: "cli" });
+    finishUpdateRun(previous.runId, { status: "succeeded" });
 
     await expect(
       updateCommand({ dryRun: true, json: true, tag: "main", yes: true }),
@@ -179,6 +184,16 @@ describe("update-cli", () => {
     expectNoSideEffects(resolveGlobalManager, replaceConfigFile, updateGitRelease);
     expect(defaultRuntime.exit).not.toHaveBeenCalled();
     expect(getErrorOutput()).toContain("openclaw update --channel dev");
+    expect(await readUpdateRunStatus()).toMatchObject({ lastRun: { runId: previous.runId } });
+    const preview = getUpdateRun(requireValue(result?.runId, "preview run ID"));
+    expect(preview).toMatchObject({
+      status: "skipped",
+      reason: "dry-run",
+      origin: { nextAction: expect.stringContaining("--tag main") },
+    });
+    expect(preview?.steps).toContainEqual(
+      expect.objectContaining({ step: "unsupported-package-target", status: "failed" }),
+    );
   });
 
   it("retains the exact package and launchers for explicit rollback after managed Doctor fails", async () => {

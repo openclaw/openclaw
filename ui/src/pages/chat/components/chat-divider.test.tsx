@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { projectChatSystemNotice } from "../chat-system-notice.ts";
+import { loadNoticeContent } from "../system-notice-kinds.ts";
 import { ChatNotice } from "./chat-notice-view.tsx";
 
 it("keeps row-specific provider presentation after the lazy notice icon resolves", async () => {
@@ -66,6 +67,37 @@ it.each([false, true])(
   },
 );
 
+it.each(["demo", "openai/demo"])(
+  "names the providers when a handoff routes the same model through %s",
+  (id) => {
+    const view = mountSolid(() => (
+      <ChatNotice
+        item={{
+          kind: "notice",
+          key: "route",
+          timestamp: 1,
+          text: "",
+          label: `Context handoff openai/demo → clawrouter/${id}`,
+          modelChange: { from: "openai/demo", to: `clawrouter/${id}` },
+          handoffDetail: "Context handoff done",
+        }}
+        modelCatalog={[
+          { provider: "openai", id: "demo", name: "Demo" },
+          { provider: "clawrouter", id, name: "Demo" },
+        ]}
+      />
+    ));
+    const rule = view.container.querySelector("[role=separator]")!;
+    expect([...rule.querySelectorAll("bdi")].map((node) => node.textContent)).toEqual([
+      "OpenAI",
+      "ClawRouter",
+    ]);
+    expect(rule.getAttribute("aria-label")).toBe(
+      "Context handoff OpenAI → ClawRouter, Context handoff done",
+    );
+  },
+);
+
 it("shows a handoff's prompt sizes on the line with one plain accessible label", () => {
   const view = mountSolid(() => (
     <ChatNotice
@@ -109,7 +141,8 @@ it.each(["queued", "cancelled", "history"] as const)(
   },
 );
 
-it("retains actionable update outcomes rather than collapsing them", () => {
+it("retains actionable update outcomes rather than collapsing them", async () => {
+  await loadNoticeContent.preload();
   const text =
     "Update failed. Run openclaw doctor to inspect the installation before trying again.";
   const [item] = projectChatSystemNotice({
@@ -125,6 +158,6 @@ it("retains actionable update outcomes rather than collapsing them", () => {
     throw new Error("Expected update outcome");
   }
   const view = mountSolid(() => <ChatNotice item={item} />);
-  expect(view.container.textContent).toContain(text);
-  expect(view.container.querySelector("details")).toBeNull();
+  expect(view.container.textContent).toContain("OpenClaw couldn’t finish the update");
+  expect(view.container.textContent).not.toContain("doctor");
 });

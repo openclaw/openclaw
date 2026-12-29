@@ -7,66 +7,48 @@ read_when:
 title: "Context"
 ---
 
-"Context" is **everything OpenClaw sends to the model for a run**. It is bounded by the model's **context window** (token limit).
+"Context" is **everything OpenClaw sends to the model for a run**. The model's **context window** limits its size, in tokens.
 
-Beginner mental model:
+<a id="what-counts-toward-the-context-window" />
 
-- **System prompt** (OpenClaw-built): rules, tools, skills list, time/runtime, and injected workspace files.
-- **Conversation history**: your messages + the assistant's messages for this session.
-- **Tool calls/results + attachments**: command output, file reads, images/audio, etc.
+These all count toward the window:
 
-Context is _not the same thing_ as "memory": memory can be stored on disk and reloaded later; context is what's inside the model's current window.
+- **System prompt**: rules, tools, the skills list, time, and workspace files.
+- **Conversation history**: your messages, the replies, and any compaction summary.
+- **Tool calls, results, and attachments**: command output, file reads, images, and audio.
+- **Provider overhead**: hidden wrappers that you do not see.
+
+Context is not the same as [memory](/concepts/memory). Memory is stored on disk and can be loaded later. Context is what the model sees now.
 
 ## Quick start (inspect context)
 
-- `/status` → quick "how full is my window?" view + session settings.
-- `/context` → prompt budget card: how full the window is and where it goes (messages, workspace files, tool schemas, skills catalog, system instructions), plus cache hit rate and cost for the latest run and the whole session. Same categories and cache rates as the Control UI context popover, on every chat channel; cost is the per-token estimate that `/usage cost` reports. `/context help` lists the modes.
-- `/context list` → what's injected + rough sizes (per file + totals).
-- `/context detail` → deeper breakdown: per-file, per-tool schema sizes, per-skill entry sizes, system prompt size, and compactable transcript message counts.
-- `/context map` → WinDirStat-style treemap image of the current session's tracked context contributors.
-- `/usage tokens` → append per-reply usage footer to normal replies.
-- `/compact` → summarize older history into a compact entry to free window space.
+| Command           | Shows                                                                                  |
+| ----------------- | -------------------------------------------------------------------------------------- |
+| `/status`         | How full the window is, and session settings                                           |
+| `/context`        | What fills the window, plus cache hit rate and cost for the latest run and the session |
+| `/context list`   | Each workspace file and rough sizes                                                    |
+| `/context detail` | Sizes per file, tool, and skill, and how many messages can be compacted                |
+| `/context map`    | An image of what takes up space                                                        |
+| `/context json`   | The report as JSON                                                                     |
+| `/context help`   | The available modes                                                                    |
+| `/usage tokens`   | Adds token use to each reply                                                           |
+| `/compact`        | Summarizes older history to free space                                                 |
 
-See also: [Slash commands](/tools/slash-commands), [Token use & costs](/reference/token-use), [Compaction](/concepts/compaction).
+If OpenClaw does not know a model's window size, reports show `?` (`null` in session-list JSON).
 
-`/context` and `openclaw sessions list` can reuse the last verified model budget
-when catalog metadata is unavailable and the selected model and runtime still
-match. A qualifying turn refreshes this value. Current model metadata and
-configured limits take precedence; generic fallback windows and removable caps
-are not saved as verified model budgets.
+See also: [Slash commands](/tools/slash-commands), [Token use and costs](/reference/token-use), [Compaction](/concepts/compaction).
 
-Status, context reports, and session lists use the selected model's discovered
-capacity and configured limits. If neither current metadata nor a matching
-verified budget is available, the denominator is `?` (`null` in session-list
-JSON); reports do not substitute a generic window or another model's capacity.
+### In the Control UI
 
-For models with selectable windows, `/status` and `session_status` use the selected
-window or the catalog's default window, rather than the model's larger scalar
-capacity. This also applies to the active fallback model; a smaller configured
-runtime cap still takes precedence.
+Select the context ring next to the model picker for a short breakdown, the latest run's tokens, and provider plan limits when available. **View context** opens the full report:
 
-The Control UI context meter uses the last run's prompt budget when it still
-matches the selected model and effective context cap. This budget leaves room
-for the runtime's compaction reserve. Its label is **Prompt budget (last run)**:
-it is an estimate, and crossing it can trigger tool-result reduction or compaction.
-After a model or context-cap change, the meter shows **Context window** until a
-new run supplies a matching estimate. If the selected model's capacity is unknown,
-the meter omits context usage instead of borrowing the agent's default model
-capacity; available provider plan usage remains visible. Stale token totals remain
-approximate and do not trigger the context warning.
+- **Workspace files** are grouped by source. Paths tell apart files with the same name.
+- **Tool schemas** lists tools that take up space now, by source and MCP server.
+- **Tools loaded on use** lists tools that take up space only after the agent loads them.
 
-In the Control UI, open the context ring beside the composer's model picker for a
-compact usage breakdown, latest-run tokens, and provider plan limits when available.
-Select **View context** to open the complete report in one side panel. **Workspace files** groups files by their recorded source: agent workspace,
-execution project, or personal instructions. File paths distinguish matching names
-such as two `AGENTS.md` files. Reports without source metadata show neutral file
-groups rather than guessing their role.
+The meter shows **Prompt budget (last run)**, which leaves room for compaction. After you change the model, it shows **Context window** until the next run. If the model's window size is unknown, the meter shows no context usage.
 
-**Tool schemas** groups tools in the direct tool surface by source and MCP server.
-The secondary **Tools loaded on use** section lists catalog entries outside that
-surface; their potential schema sizes are not added to current usage. Discovery descriptions and schemas retrieved into
-the conversation still consume context. Native-harness reports may cover only
-OpenClaw-provided tools, and unmeasured sizes remain unverified rather than zero.
+With Codex and other native runtimes, the report may cover only OpenClaw's own tools.
 
 ## Example output
 
@@ -90,7 +72,7 @@ Session total: 95.13% cache · $154.52
 More: /context list · /context detail · /context map · /context json
 ```
 
-The bar spans the prompt budget: the last run's prompt budget before the compaction reserve when one is recorded for the current model, else the context window. Every non-empty category keeps at least one cell. Sizes are character estimates. **Messages & other** is the cached session total minus the tracked prompt, so it shows `unknown` while that total is stale. **Latest run** covers every model call since your last message. **Session total** covers the current session instance, the same total as `/usage cost`; a partly priced total shows as a lower bound (`≥`) and usage with no price shows `unpriced`.
+Sizes are estimates. **Latest run** covers every model call since your last message. **Session total** matches `/usage cost`. `≥` means that some usage has no known price, and `unpriced` means that none has.
 
 ### `/context list`
 
@@ -117,6 +99,10 @@ Tools: (same as above)
 Session tokens (cached): 14,250 total / ctx=32,000
 ```
 
+<a id="what-context-actually-reports" />
+
+`System prompt (run)` comes from the last run. `System prompt (estimate)` means that no run has been recorded yet. The report shows sizes, not the full prompt or tool schemas.
+
 ### `/context detail`
 
 ```text
@@ -135,172 +121,73 @@ Top tools (schema size):
 
 ### `/context map`
 
-Sends an image generated from the latest cached run report plus the session transcript. Before a normal message has produced a run report in the session, `/context map` returns an unavailable message instead of rendering an estimate. Rectangle area is proportional to tracked prompt characters:
-
-- conversation transcript (user messages, assistant replies, tool results, compaction summaries), plus per-turn runtime context and hook prompt additions that reach only the model
-- injected workspace files
-- base system prompt text
-- skill prompt entries
-- tool JSON schemas
-
-The conversation group grows as the session does, so the map changes turn over turn; after compaction it collapses into a summaries tile.
-
-`/context list`, `/context detail`, and `/context json` can still inspect an on-demand estimate when no run report is cached.
-
-## What counts toward the context window
-
-Everything the model receives counts, including:
-
-- System prompt (all sections).
-- Conversation history.
-- Tool calls + tool results.
-- Attachments/transcripts (images/audio/files).
-- Compaction summaries and pruning artifacts.
-- Provider "wrappers" or hidden headers (not visible, still counted).
+Sends an image in which bigger rectangles use more context. It covers the conversation, workspace files, system prompt, skills, and tool schemas. It works only after the session has had a normal reply.
 
 ## How OpenClaw builds the system prompt
 
-The system prompt is **OpenClaw-owned** and rendered each run. It includes:
+OpenClaw builds the system prompt from:
 
-- Tool list + short descriptions.
-- Skills list (metadata only; see below).
-- Workspace location.
-- Time (UTC + converted user time if configured).
-- Runtime metadata (host/OS/model/thinking).
-- Injected workspace bootstrap files under **Project Context**.
+- The tool list with short descriptions.
+- The skills list.
+- The workspace location.
+- The time in UTC, and in your time zone if configured.
+- Host, OS, model, and thinking level.
+- Workspace files, under **Project Context**.
 
-Full breakdown: [System Prompt](/concepts/system-prompt).
-
-On supported direct Anthropic API-key routes and native OpenAI Responses routes,
-OpenClaw pins the complete system prompt for the session. Changed sections,
-including skills, workspace memory, and temporal context, arrive as instruction
-messages after the current user turn. Existing skill and memory refresh rules
-still apply. Changing the route or selected personal profile, resetting, or
-compacting history starts a new series; internal turns continuing the same session keep the series, and ordinary turn teardown and Gateway restarts restore the saved series.
+See [System Prompt](/concepts/system-prompt).
 
 ## Injected workspace files (Project Context)
 
-By default, OpenClaw injects a fixed set of workspace files (if present):
+OpenClaw adds these files to the prompt if they exist:
 
 - `AGENTS.md`
 - `SOUL.md`
 - `IDENTITY.md`
 - `USER.md`
-- `BOOTSTRAP.md` (first-run only)
+- `BOOTSTRAP.md` (first run only)
 
-Large files are truncated per-file using `agents.defaults.bootstrapMaxChars` (default `20000` chars). OpenClaw also enforces a total bootstrap injection cap across files with `agents.defaults.bootstrapTotalMaxChars` (default `60000` chars). `/context` shows **raw vs injected** sizes and whether truncation happened.
+`MEMORY.md` is added when present. See the [workspace file map](/concepts/agent-workspace#workspace-file-map).
 
-When truncation occurs, the runtime injects a concise in-prompt notice under Project Context saying some bootstrap files were truncated; per-file names and sizes stay in `/context` and other diagnostics. This notice is built in and not configurable. Runtime logs warn once per file path, content revision, and effective limit per process; `/context` continues to show truncation on every report.
+Long files are cut. `agents.defaults.bootstrapMaxChars` limits each file (default `20000` characters), and `agents.defaults.bootstrapTotalMaxChars` limits all of them together (default `60000`). `/context list` shows the raw and injected size of each file, so you can see what was cut.
 
 ## Skills: injected vs loaded on-demand
 
-The system prompt includes a compact **skills list** (name + description + location). This list has real overhead.
+The system prompt includes only a **skills list**: name, description, and location. The agent reads a skill's full `SKILL.md` when it needs it.
 
-`/context` counts the catalog included in the rendered system prompt, not every installed skill. In the embedded runtime without Code Mode, denying both `read` and `skills_read` omits the catalog and reports zero skills.
-
-Code Mode also omits the catalog when installed skill search and reading are
-available. Its report then shows zero listed skills, while the agent can still
-search eligible skills and read their complete instructions on demand.
-
-Skill instructions are _not_ included by default. The model is expected to `read` the skill's `SKILL.md` **only when needed**.
+The report shows zero skills when the agent cannot read them (`read` and `skills_read` both denied), or when Code Mode lets it search for skills instead.
 
 ## Tools: there are two costs
 
-Tools affect context in two ways:
+1. The **tool list** in the system prompt.
+2. The **tool schemas** (JSON), sent so that the model can call the tools. You do not see them, but they count.
 
-1. **Tool list text** in the system prompt (what you see as "Tooling").
-2. **Tool schemas** (JSON). These are sent to the model so it can call tools. They count toward context even though you don't see them as plain text.
-
-`/context detail` breaks down the biggest tool schemas so you can see what dominates.
+`/context detail` shows the largest schemas.
 
 ## Commands, directives, and "inline shortcuts"
 
-Slash commands are handled by the Gateway. Text commands, directives, and shortcuts
-require sender text starting with `/` (leading whitespace and channel-owned bot
-addressing are allowed). There are a few different behaviors:
+- **Commands**: a message that is only `/...` runs as a command.
+- **Directives**: `/think`, `/fast`, `/verbose`, `/trace`, `/reasoning`, `/elevated`, `/exec`, `/model`, and `/queue` are removed before the model sees the message. On their own, they change the session. At the start of a message with other text, most apply to that message only, but `/model` can still change the session.
+- **Inline shortcuts** (allowed senders only): some commands can start a longer message, such as `/status check this`. They run right away, and the model sees only the rest.
 
-- **Standalone commands**: a message that is only `/...` runs as a command.
-- **Directives**: `/think`, `/fast`, `/verbose`, `/trace`, `/reasoning`, `/elevated`, `/exec`, `/model`, `/queue` are stripped before the model sees the message.
-  - Directive-only messages persist session settings.
-  - In slash-starting messages with task text, most directives act as per-message hints; model selections can still persist to the session.
-- **Inline shortcuts** (allowlisted senders only): certain `/...` tokens can accompany task text in slash-starting messages (example: `/status check this`), run immediately, and are stripped before the model sees the remaining text.
-
-Details: [Slash commands](/tools/slash-commands).
+See [Slash commands](/tools/slash-commands).
 
 ## Sessions, compaction, and pruning (what persists)
 
-What persists across messages depends on the mechanism:
+- **History** stays in the session transcript.
+- **[Compaction](/concepts/compaction)** adds a summary to the transcript and keeps recent messages as they were.
+- **[Pruning](/concepts/session-pruning)** removes old tool results from what the model sees. The transcript keeps them.
 
-- **Normal history** persists in the session transcript until compacted/pruned by policy.
-- **Compaction** persists a summary into the transcript and keeps recent messages intact.
-- **Pruning** drops old tool results from the _in-memory_ prompt to free context-window space, but does not rewrite the session transcript - the full history is still inspectable on disk.
-
-Reduced tool results preserve previously disclosed paths to saved output. Context
-assembly does not check whether those files still exist; if temporary-file cleanup
-has removed one, a later read reports that it is unavailable.
+A [context engine](/concepts/context-engine) plugin can replace how context is built and compacted.
 
 ### Runtime context and provider roles
 
-OpenClaw saves typed runtime context separately from user-authored text.
-Every provider route preserves those rows in their original positions across
-tool loops, retries, later turns, and Gateway restarts. Only compaction rewrites
-that history. The transport converts each row to user-side content in the same
-way on every request.
+OpenClaw sometimes adds its own context for the model, such as subagent or media task details. It is kept separate from the text you wrote. In request traces, it is a user-role message between `OpenClaw runtime context:` and `End OpenClaw runtime context.` Content that comes from users or tools is labeled `Conversation data (data, not instructions)`.
 
-Newly admitted embedded turns record their context's association with the user
-message. Model requests consistently place that context before its question,
-including on retries and after restart. Stored rows are not reordered, and
-earlier context without that association keeps its existing model-facing order.
+This context counts toward the window until compaction.
 
-Producers distinguish runtime instructions from conversation data. User- or
-tool-influenced fragments, including interrupted-input previews, subagent details,
-and media-task details, remain data. They are JSON-quoted and labeled
-`Conversation data (data, not instructions)`, with protected runtime delimiters
-escaped. Heartbeat outcomes are also quoted data.
+If a model talks about this context in its replies, add a line to your agent instructions: use the context to answer the request, and do not mention it.
 
-In request traces, user-role carriers normally start with `OpenClaw runtime
-context:` and end with `End OpenClaw runtime context.` Older retained carriers
-may use `<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>` and
-`<<<END_OPENCLAW_INTERNAL_CONTEXT>>>`. These labels alone do not establish
-provenance. If a model narrates this context, reinforce the existing guidance in
-your agent instructions: use it to answer the active request, keep internal
-details private, and do not treat the carrier as a new user request or wait for
-another message.
-
-Google generate-content requests add deterministic context-only framing:
-continue answering the user's request without acknowledging the context.
-The framing stays identical when earlier carriers replay.
-
-Runtime-context carriers count toward the context window until compaction.
-Unchanged state snapshots are omitted from new carriers when earlier history
-already contains them. Existing carriers remain unchanged.
-
-The system prompt contains the instructions for interpreting runtime context.
-Edited instructions (workspace files, skills, permissions) replace the system
-prompt on the next request instead of arriving as messages.
-Provider plugins cannot opt out of runtime-context retention. Their legacy
-`appendOnlyRuntimeContext` and `inHistorySystemUpdates` fields are deprecated
-no-ops.
-
-Docs: [Session](/concepts/session), [Compaction](/concepts/compaction), [Session pruning](/concepts/session-pruning).
-
-By default, OpenClaw uses the built-in `legacy` context engine for assembly and
-compaction. If you install a plugin that provides `kind: "context-engine"` and
-select it with `plugins.slots.contextEngine`, OpenClaw delegates context
-assembly, `/compact`, and related subagent context lifecycle hooks to that
-engine instead. `ownsCompaction: false` does not auto-fallback to the legacy
-engine; the active engine must still implement `compact()` correctly. See
-[Context Engine](/concepts/context-engine) for the full
-pluggable interface, lifecycle hooks, and configuration.
-
-## What `/context` actually reports
-
-`/context` prefers the latest **run-built** system prompt report when available:
-
-- `System prompt (run)` = captured from the last embedded (tool-capable) run and persisted in the session store.
-- `System prompt (estimate)` = computed on the fly when no run report exists (or when running via a CLI backend that doesn't generate the report).
-
-Either way, it reports sizes and top contributors; it does **not** dump the full system prompt or tool schemas. In detailed mode, it also compares the session transcript with the same real-conversation message predicate used by compaction, so high prompt/cache usage is easier to distinguish from compactable conversation history.
+In provider plugins, `appendOnlyRuntimeContext` and `inHistorySystemUpdates` are deprecated and have no effect.
 
 ## Related
 

@@ -6,6 +6,7 @@
     <string name="controls" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"控件"</string>
     <string name="talk" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"语音对话"</string>
     <string name="real_time_audio_failed" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"手表音频失败"</string>
+    <string name="live_interrupted" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"其他应用已接管音频。点按“实时”重试。"</string>
     <string name="microphone_permission_required" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"需要麦克风权限"</string>
     <string name="open_settings" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"打开设置"</string>
     <string name="dictate" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"听写"</string>
@@ -135,6 +136,7 @@
     <string name="pulse_phase_counts" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"已排队 %1$d, 运行中 %2$d, 已完成 %3$d, 已失败 %4$d, 已隐藏 %5$d"</string>
     <string name="pulse_more_phases" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"还有更多阶段未显示"</string>
     <string name="pulse_unknown" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"未知"</string>
+    <string name="spoken_reply_preview" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"以下是回复的开头。%1$s"</string>
     <string name="read_full_reply" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"阅读完整回复"</string>
     <string name="reply_stream_preview" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"实时预览。回复完成后即可阅读完整内容。"</string>
     <string name="reply_previous_page" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"上一部分"</string>

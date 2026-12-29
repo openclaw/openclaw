@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as configRunner from "../cli/config-cli-runner.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -106,8 +106,7 @@ it(
 
     const runConfigOperations = configRunner.runConfigOperations;
     for (const revoke of [false, true]) {
-      const entered = createDeferred();
-      const resume = createDeferred();
+      const gate = createEnteredGate();
       value = revoke ? "error" : "warn";
       using _ = vi.spyOn(configRunner, "runConfigOperations").mockImplementation(async (params) => {
         if (
@@ -116,8 +115,7 @@ it(
           )
         ) {
           expect(params.beforePersistentApply).toBeTypeOf("function");
-          entered.resolve();
-          await resume.promise;
+          await gate.hold();
         }
         return runConfigOperations(params);
       });
@@ -134,11 +132,7 @@ it(
         { timeoutMs: 65_000 },
       );
       try {
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          terminal,
-          "write preparation was not reached",
-        );
+        await gate.waitForEntry(terminal, "write preparation was not reached");
         expect(await readConfig()).toEqual(before);
         if (revoke) {
           const current = await client.request<{ hash: string }>("config.get", {});
@@ -156,7 +150,7 @@ it(
           expect((await readConfig()).logging?.level).toBe("warn");
         }
         const beforeResume = await readConfig();
-        resume.resolve();
+        gate.release();
         expect(await terminal).toMatchObject({ status: "ok" });
         expect(hotReloadRecovery).not.toHaveBeenCalled();
         expect(errors).toEqual([]);
@@ -170,7 +164,7 @@ it(
           expect((await readConfig()).logging?.level).toBe("warn");
         }
       } finally {
-        resume.resolve();
+        gate.release();
         await terminal;
       }
     }

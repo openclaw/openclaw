@@ -4,8 +4,10 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
+  sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { SQLITE_BYTE_PAGE_ROWS } from "../../infra/sqlite-byte-page.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { DatabaseFileIdentity } from "../../infra/sqlite-worker-identity.js";
@@ -316,6 +318,53 @@ export function planSessionLifecycleArtifactCleanup(
   }
 }
 
+function readScopedLifecycleNodes(
+  database: OpenClawAgentReadOnlyDatabase,
+  params: LifecycleArtifactCleanupInput,
+) {
+  const db = getSessionKysely(database.db);
+  const nodes = db.selectFrom("session_nodes");
+  const inventory = nodes.select(["session_key", "current_session_id", "updated_at"]);
+  const matches = (key: string) =>
+    sessionKeySegmentStartsWith(key, params.sessionKeySegmentPrefix) &&
+    sessionKeyBelongsToAgent(key, params.agentId);
+  const fullInventory = () => {
+    const { rows } = executeSqliteQuerySync(database.db, inventory);
+    if (params.diagnostics) {
+      params.diagnostics.nodeRows = rows.length;
+    }
+    return rows.filter((row) => matches(row.session_key));
+  };
+  if (isPostgresSqlConnection(database.db)) {
+    return fullInventory();
+  }
+
+  // The key index covers discovery. Only visit the wide rows for matching keys.
+  const keys: string[] = [];
+  let count = 0;
+  for (const { session_key } of iterateSqliteQuerySync(database.db, nodes.select("session_key"))) {
+    count++;
+    if (matches(session_key)) {
+      keys.push(session_key);
+      if (keys.length > SQLITE_BYTE_PAGE_ROWS) {
+        break;
+      }
+    }
+  }
+  if (keys.length > SQLITE_BYTE_PAGE_ROWS) {
+    return fullInventory();
+  }
+  if (params.diagnostics) {
+    params.diagnostics.nodeRows = count;
+  }
+  return keys.length === 0
+    ? []
+    : executeSqliteQuerySync(
+        database.db,
+        inventory.where("session_key", "in", sqliteStringSet(keys)),
+      ).rows;
+}
+
 function* planSessionLifecycleArtifactCleanupPages(
   database: OpenClawAgentReadOnlyDatabase,
   params: LifecycleArtifactCleanupInput,
@@ -343,25 +392,14 @@ function* planSessionLifecycleArtifactCleanupPages(
   };
   try {
     const db = getSessionKysely(database.db);
-    const rows = executeSqliteQuerySync(
-      database.db,
-      db.selectFrom("session_nodes").select(["session_key", "current_session_id", "updated_at"]),
-    ).rows;
-
-    if (diagnostics) {
-      diagnostics.nodeRows = rows.length;
-    }
-    const candidates = rows.filter(
-      (row) =>
-        sessionKeyBelongsToAgent(row.session_key, params.agentId) &&
-        sessionKeySegmentStartsWith(row.session_key, params.sessionKeySegmentPrefix) &&
-        sqliteTranscriptStateIsReclaimable({
-          database,
-          sessionUpdatedAt: sqliteNumber(row.updated_at),
-          sessionId: row.current_session_id,
-          nowMs: params.nowMs,
-          orphanTranscriptMinAgeMs: params.orphanTranscriptMinAgeMs,
-        }),
+    const candidates = readScopedLifecycleNodes(database, params).filter((row) =>
+      sqliteTranscriptStateIsReclaimable({
+        database,
+        sessionUpdatedAt: sqliteNumber(row.updated_at),
+        sessionId: row.current_session_id,
+        nowMs: params.nowMs,
+        orphanTranscriptMinAgeMs: params.orphanTranscriptMinAgeMs,
+      }),
     );
     const removedSessionIds = new Set<string>();
     const entries: LifecycleArtifactCleanupPlan["entries"] = [];

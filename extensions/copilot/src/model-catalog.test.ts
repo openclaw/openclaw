@@ -1,4 +1,4 @@
-import type { CopilotClient } from "@github/copilot-sdk";
+import type { CopilotClient } from "@microsoft/copilot-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { createCopilotAgentHarness } from "../harness.js";
 import { tokenFingerprint } from "./auth-bridge.js";
@@ -56,82 +56,94 @@ describe("Copilot native model catalog", () => {
     }
   });
 
-  it("discovers account-enabled Fusion tiers through the SDK catalog", async () => {
-    const f = fixture();
-    f.list.mockImplementation(async () => {
-      expect(f.start).toHaveBeenCalledOnce();
-      return {
-        models: [
-          {
-            id: "fixture-chat",
-            name: "Fixture chat",
-            capabilities: {
-              supports: { vision: true, reasoningEffort: true },
-              limits: { max_context_window_tokens: 65536 },
+  it.each([
+    [undefined, "spawned-stdio"],
+    ["inprocess", "inprocess"],
+  ] as const)(
+    "discovers account-enabled Fusion tiers with connection %s",
+    async (connection, kind) => {
+      vi.stubEnv("COPILOT_SDK_DEFAULT_CONNECTION", connection);
+      const f = fixture();
+      f.list.mockImplementation(async () => {
+        expect(f.start).toHaveBeenCalledOnce();
+        return {
+          models: [
+            {
+              id: "fixture-chat",
+              name: "Fixture chat",
+              capabilities: {
+                supports: { vision: true, reasoningEffort: true },
+                limits: { max_context_window_tokens: 65536 },
+              },
             },
-          },
-          {
-            id: "fixture-disabled",
-            name: "Disabled",
-            capabilities: {},
-            policy: { state: "disabled" },
-          },
-        ],
-        auto: {
-          defaultTier: "quality",
-          tiers: [
-            { id: "fast", fusionTier: "standard", status: { enabled: true } },
-            { id: "quality", fusionTier: "high", status: { enabled: true } },
-            { id: "hidden", fusionTier: "max", status: { enabled: true, pickerVisible: false } },
+            {
+              id: "fixture-disabled",
+              name: "Disabled",
+              capabilities: {},
+              policy: { state: "disabled" },
+            },
           ],
-        },
-      };
-    });
-    try {
-      await expect(f.harness.loadModelCatalog!(scope)).resolves.toEqual({
-        entries: [
-          {
-            id: "fixture-chat",
-            name: "Fixture chat",
-            provider: "github-copilot",
-            nativeRuntime: "copilot",
-            input: ["text", "image"],
-            reasoning: true,
-            compat: { supportsReasoningEffort: true },
-            contextWindow: 65536,
+          auto: {
+            defaultTier: "quality",
+            tiers: [
+              { id: "fast", fusionTier: "standard", status: { enabled: true } },
+              { id: "quality", fusionTier: "high", status: { enabled: true } },
+              { id: "hidden", fusionTier: "max", status: { enabled: true, pickerVisible: false } },
+            ],
           },
-          {
-            id: "fusion",
-            name: "Copilot Fusion",
-            provider: "github-copilot",
-            nativeRuntime: "copilot",
-          },
-        ],
-        outcomes: [
-          {
-            provider: "github-copilot",
-            profileId: "github-copilot:test",
-            status: "ready",
-            listedModelIds: ["fixture-chat", "fusion"],
-          },
-        ],
+        };
       });
-      expect(f.sdkFactory).toHaveBeenCalledWith(
-        expect.objectContaining({ gitHubToken: "catalog-token", useLoggedInUser: false }),
-      );
-      expect(f.release).toHaveBeenCalledWith(
-        expect.objectContaining({
-          key: expect.objectContaining({
-            authProfileId: "github-copilot:test",
-            authProfileVersion: tokenFingerprint("catalog-token"),
+      try {
+        await expect(f.harness.loadModelCatalog!(scope)).resolves.toEqual({
+          entries: [
+            {
+              id: "fixture-chat",
+              name: "Fixture chat",
+              provider: "github-copilot",
+              nativeRuntime: "copilot",
+              input: ["text", "image"],
+              reasoning: true,
+              compat: { supportsReasoningEffort: true },
+              contextWindow: 65536,
+            },
+            {
+              id: "fusion",
+              name: "Copilot Fusion",
+              provider: "github-copilot",
+              nativeRuntime: "copilot",
+            },
+          ],
+          outcomes: [
+            {
+              provider: "github-copilot",
+              profileId: "github-copilot:test",
+              status: "ready",
+              listedModelIds: ["fixture-chat", "fusion"],
+            },
+          ],
+        });
+        expect(f.sdkFactory).toHaveBeenCalledWith(
+          expect.objectContaining({
+            mode: "coding-agent",
+            github: { token: "catalog-token", useLoggedInUser: false },
+            runtime: expect.objectContaining({ kind }),
           }),
-        }),
-      );
-    } finally {
-      await f.harness.dispose?.();
-      await f.pool.dispose();
-    }
-  });
+        );
+        expect(f.release).toHaveBeenCalledWith(
+          expect.objectContaining({
+            key: expect.objectContaining({
+              authProfileId: "github-copilot:test",
+              authProfileVersion: tokenFingerprint("catalog-token"),
+            }),
+          }),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+        await f.harness.dispose?.();
+        await f.pool.dispose();
+      }
+    },
+  );
 
   it("keeps effort capability separate from thinking and the list of levels", async () => {
     const f = fixture();

@@ -55,6 +55,7 @@ vi.mock("../skills/runtime/refresh.js", () => ({
 // mock-isolation: Startup tests observe scheduling without starting real cron maintenance.
 vi.mock("../cron/maintenance.js", () => ({ startCronMaintenance: mocks.startCronMaintenance }));
 
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { startGatewayEarlyRuntime } from "./server-startup-early.js";
 
 type StartGatewayEarlyRuntimeInput = Parameters<typeof startGatewayEarlyRuntime>[0];
@@ -170,12 +171,8 @@ describe("startGatewayEarlyRuntime", () => {
   it("registers skills changes before readiness and joins discovery during maintenance", async () => {
     const config = { skills: { load: { watch: false } } };
     let metadata = createEmptyPluginMetadataSnapshot("/initial");
-    const scanStarted = createDeferredCore();
-    const scanFinished = createDeferredCore();
-    mocks.refreshSkillsDiscovery.mockImplementationOnce(async () => {
-      scanStarted.resolve();
-      await scanFinished.promise;
-    });
+    const scanStartedGate = createEnteredGate();
+    mocks.refreshSkillsDiscovery.mockImplementationOnce(scanStartedGate.wait);
 
     const earlyRuntime = await startRuntime({
       getRuntimeConfig: () => config,
@@ -185,9 +182,9 @@ describe("startGatewayEarlyRuntime", () => {
     expect(mocks.registerSkillsChangeListener).toHaveBeenCalledOnce();
     metadata = createEmptyPluginMetadataSnapshot("/replacement");
     const starting = earlyRuntime.startMaintenance({});
-    await scanStarted.promise;
+    await scanStartedGate.entered;
     expect(mocks.startGatewayMaintenanceTimers).not.toHaveBeenCalled();
-    scanFinished.resolve();
+    scanStartedGate.release();
     await starting;
 
     expect(mocks.refreshSkillsDiscovery).toHaveBeenCalledExactlyOnceWith({

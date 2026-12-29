@@ -6,6 +6,7 @@
     <string name="controls" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"کنترل‌ها"</string>
     <string name="talk" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"گفتگو"</string>
     <string name="real_time_audio_failed" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"صدای ساعت با خطا مواجه شد"</string>
+    <string name="live_interrupted" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"برنامهٔ دیگری کنترل را در دست گرفت. برای تلاش دوباره، روی «زنده» بزنید."</string>
     <string name="microphone_permission_required" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"مجوز دسترسی به میکروفون لازم است"</string>
     <string name="open_settings" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"باز کردن تنظیمات"</string>
     <string name="dictate" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"تایپ صوتی"</string>
@@ -135,6 +136,7 @@
     <string name="pulse_phase_counts" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"در صف %1$d, در حال اجرا %2$d, انجام‌شده %3$d, ناموفق %4$d, پنهان %5$d"</string>
     <string name="pulse_more_phases" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"مراحل بیشتری نمایش داده نشده‌اند"</string>
     <string name="pulse_unknown" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"نامشخص"</string>
+    <string name="spoken_reply_preview" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"پاسخ این‌طور شروع می‌شود. %1$s"</string>
     <string name="read_full_reply" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"خواندن پاسخ کامل"</string>
     <string name="reply_stream_preview" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"پیش‌نمایش زنده. پس از تکمیل پاسخ، متن کامل آن را بخوانید."</string>
     <string name="reply_previous_page" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"بخش قبلی"</string>

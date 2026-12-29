@@ -17,10 +17,12 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { trajectoryLogPath } from "../../trajectory/runtime-log.js";
 import {
   appendSqliteTrajectoryRuntimeEvents,
   createTrajectoryEvent,
 } from "../../trajectory/runtime-store.test-support.js";
+import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import { measureSessionPhysicalDiskUsage } from "./disk-budget.js";
 import {
   applySessionEntryLifecycleMutation,
@@ -260,7 +262,13 @@ describe("SQLite transcript archive worker", () => {
       fs.realpathSync.native(path.join(tempDir, "backup", "sessions")),
     );
     expectArchive(archivePath, transcript);
-    const bytes = fs.statSync(archivePath).size;
+    const log = trajectoryLogPath(
+      resolveSqliteTargetFromSessionStorePath(storePath).path,
+      "retained",
+    );
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    fs.writeFileSync(log, "retained trajectory");
+    const bytes = fs.statSync(archivePath).size + fs.statSync(log).size;
     for (const selector of [storePath, resolveSqliteTargetFromSessionStorePath(storePath).path]) {
       const usage = await measureSessionPhysicalDiskUsage(selector);
       const databaseBytes = fs.statSync(
@@ -269,6 +277,27 @@ describe("SQLite transcript archive worker", () => {
       expect(usage.totalBytes).toBe(databaseBytes + usage.databaseWalBytes + bytes);
     }
   });
+
+  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+    "keeps the session until its trajectory directory allows deletion",
+    async () => {
+      const target = await seed("blocked-log");
+      const file = trajectoryLogPath(database().path, target.sessionId);
+      const directory = path.dirname(file);
+      fs.mkdirSync(directory, { recursive: true });
+      fs.writeFileSync(file, "retained trajectory");
+      fs.chmodSync(directory, 0o500);
+      try {
+        await expect(deletion(target.sessionKey)).rejects.toThrow(/EACCES|permission denied/i);
+        expect(loadSessionEntry(target)?.sessionId).toBe(target.sessionId);
+        expect(fs.readFileSync(file, "utf8")).toBe("retained trajectory");
+      } finally {
+        fs.chmodSync(directory, 0o700);
+      }
+      await expect(deletion(target.sessionKey)).resolves.toMatchObject({ deleted: true });
+      expect(fs.existsSync(file)).toBe(false);
+    },
+  );
 
   it("retains distinct transcript generations after a physical session id is restored", async () => {
     const sessionId = "restored-archive-session";
@@ -563,6 +592,7 @@ describe("SQLite transcript archive worker", () => {
     "window metadata",
     "non-archive append",
     "trajectory",
+    "trajectory log",
     "ACP parent-stream",
   ] as const)("keeps rows when %s changes after deletion planning", async (kind) => {
     const target = await seed("stale-snapshot", undefined, false);
@@ -604,6 +634,15 @@ describe("SQLite transcript archive worker", () => {
           touchTranscriptMutationInTransaction(transaction, sessionId);
         }),
       trajectory: () => appendSqliteTrajectoryRuntimeEvents(target, [trajectory(sessionId)]),
+      "trajectory log": async () => {
+        const recorder = await createTrajectoryRuntimeRecorder({
+          ...target,
+          sessionTarget: { ...target, agentId: "main" },
+        });
+        assert.ok(recorder);
+        recorder.recordEvent("session.started");
+        await recorder.flush();
+      },
       "ACP parent-stream": () => acp(target, "concurrent", "run-1"),
     };
     await mutations[kind]();

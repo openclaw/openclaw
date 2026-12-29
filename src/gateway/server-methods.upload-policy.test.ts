@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
 import {
   authorizationClient,
@@ -130,20 +130,18 @@ describe("Gateway upload admission", () => {
   });
   it("rejects an upload disabled while its lazy handler prepares", async () => {
     const test = setup();
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const lazy = createLazyCoreHandlers({
       methods: ["terminal.upload"],
       loadHandlers: async () => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return { "terminal.upload": test.handler };
       },
     });
     const pending = test.dispatch("terminal.upload", {}, lazy["terminal.upload"]);
-    await entered.promise;
+    await gate.entered;
     test.setConfig({ gateway: { uploads: { enabled: false } } });
-    release.resolve();
+    gate.release();
     expectDisabled(await pending);
     expect(test.handler).not.toHaveBeenCalled();
   });

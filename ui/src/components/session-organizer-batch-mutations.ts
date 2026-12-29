@@ -13,6 +13,7 @@ import {
   sessionAccessRowForBatch,
   type SessionMethodAccessRequest,
 } from "../lib/session-method-access.ts";
+import { expectedSessionPlacement } from "../lib/sessions/placement-guards.ts";
 import { setSessionInvolvement as writeSessionInvolvement } from "../lib/sessions/session-involvement-write.runtime.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
 import type {
@@ -34,21 +35,29 @@ export type SessionActionRow = Pick<
   | "label"
   | "pinned"
   | "archived"
-  | "active"
   | "category"
   | "sharingRole"
+  | "sidebarParentKey"
+  | "sidebarParentHidden"
+  | "updatedAt"
 > & {
+  /** Archive targets only: archiving stops work running in it (the prompt warns). */
+  active?: boolean;
   gatewayHasActiveRun?: boolean;
   hasActiveRun?: boolean;
   hasActiveSubagentRun?: boolean;
   isChild?: boolean;
-  pinnable?: boolean;
+  hasSidebarParent?: boolean;
   sidebarRoot?: boolean;
   hasArchiveDescendants?: boolean;
   hasAutomation?: boolean;
   archiveGuard?: Pick<
     SessionsPatchManyParams["targets"][number],
-    "expectedSidebarRoot" | "expectedCategory" | "expectedArchived" | "expectedSidebarAncestors"
+    | "expectedSidebarParentKey"
+    | "expectedSidebarRoot"
+    | "expectedCategory"
+    | "expectedArchived"
+    | "expectedSidebarAncestors"
   >;
 };
 
@@ -191,6 +200,7 @@ export async function patchSessionRows(
         key: row.key,
         agentId: resolveUiSessionRowAgentId(row, scope.selectedAgentId),
         ...(row.sessionId ? { expectedSessionId: row.sessionId } : {}),
+        ...(patch.sidebarRoot === true ? expectedSessionPlacement(row) : {}),
         ...(patch.archived === true ? row.archiveGuard : {}),
       })),
       patch,

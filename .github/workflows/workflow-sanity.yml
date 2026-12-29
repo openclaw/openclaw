@@ -38,7 +38,7 @@ jobs:
       - name: Setup supported Node runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
 
       # Conflict markers can occur anywhere, including docs-only changes.
@@ -54,7 +54,7 @@ jobs:
             const { matchesGlob } = require('node:path');
             const paths = ['.github/workflows/**', '.github/actions/**',
               '.github/actionlint*', '.github/zizmor.yml', '.pre-commit-config.yaml',
-              'scripts/check-composite-action-input-interpolation.py'];
+              'scripts/check-composite-action-input-interpolation.mjs'];
             let files;
             try {
               if (context.eventName === 'pull_request') {
@@ -105,7 +105,7 @@ jobs:
 
       - name: Setup Python
         if: steps.scope.outputs.changed == 'true'
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14.8"
 
@@ -245,7 +245,7 @@ jobs:
 
       - name: Disallow direct inputs interpolation in composite run blocks
         if: steps.scope.outputs.changed == 'true'
-        run: python3 scripts/check-composite-action-input-interpolation.py
+        run: node scripts/check-composite-action-input-interpolation.mjs
 
   generated-doc-baselines:
     if: github.event_name == 'workflow_dispatch'

@@ -48,7 +48,10 @@ function formatSlackGroupThreadReply(text: string, participant: { name: string }
 
 export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessage) {
   const setup = await createSlackDispatchSetup(prepared);
-  const beginSessionRun = () =>
+  const explicitlyAddressed =
+    prepared.ctxPayload.ChatType === "channel" &&
+    isSlackTurnExplicitlyAddressed(prepared.ctxPayload);
+  const beginSessionRun = (addressed = explicitlyAddressed) =>
     registerSlackSessionRun(
       prepared.ctx,
       {
@@ -66,15 +69,29 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
         ...prepared.route,
         sessionKey: prepared.ctxPayload.SessionKey ?? prepared.route.sessionKey,
       },
+      addressed,
     );
   const upstreamLifecycle = prepared.turnAdoptionLifecycle;
+  const { ThreadStarterBody, ThreadHistoryBodyForReusedSession, ThreadHistoryBody } =
+    prepared.ctxPayload;
+  const queuedBody =
+    ThreadStarterBody ?? ThreadHistoryBodyForReusedSession?.body ?? ThreadHistoryBody;
   let releaseDeferred: (() => void) | undefined;
   const turnAdoptionLifecycle = upstreamLifecycle && {
     ...upstreamLifecycle,
+    queuedThreadStarter:
+      prepared.readQueuedThreadStarter && queuedBody !== undefined
+        ? {
+            body: queuedBody,
+            history: !ThreadStarterBody,
+            label: prepared.ctxPayload.ThreadLabel,
+            read: prepared.readQueuedThreadStarter,
+          }
+        : undefined,
     onDeferred: () => {
       const accepted = upstreamLifecycle.onDeferred?.();
       if (accepted !== false) {
-        releaseDeferred ??= beginSessionRun();
+        releaseDeferred ??= beginSessionRun(false);
       }
       return accepted;
     },
@@ -121,17 +138,6 @@ async function dispatchSlackMessageWithSetup(
     suppressRoomEventTyping,
     useStreaming,
   } = setup;
-  const addressedThreadTs = setup.streamThreadHint ?? message.ts;
-  if (
-    prepared.ctxPayload.ChatType === "channel" &&
-    addressedThreadTs &&
-    isSlackTurnExplicitlyAddressed(prepared.ctxPayload)
-  ) {
-    recordSlackThreadParticipation(account.accountId, message.channel, addressedThreadTs, {
-      agentId: route.agentId,
-      teamId: prepared.eventScope?.teamId,
-    });
-  }
   let dispatchError: unknown;
   const delivery = createSlackStreamingDeliveryRuntime(setup);
   const progress = createSlackProgressRuntime({ setup, delivery });
@@ -168,6 +174,9 @@ async function dispatchSlackMessageWithSetup(
         ...payload,
         text: formatSlackGroupThreadReply(payload.text ?? "", info.participant),
       };
+    }
+    if (await progress.adoptProgressDraft(incomingPayload, info)) {
+      return { visibleReplySent: true };
     }
     if (
       info.kind === "final" &&
@@ -386,6 +395,7 @@ async function dispatchSlackMessageWithSetup(
     });
     return result.deliveryResult ?? { visibleReplySent: false };
   };
+  let joinedActiveRun = false;
   let agentRunOutcome: ReturnType<typeof readAgentRunTerminalOutcome>;
   let settledDispatchResult: Parameters<typeof hasVisibleInboundReplyDispatch>[0];
   try {
@@ -468,6 +478,8 @@ async function dispatchSlackMessageWithSetup(
         onReplyPending: progress.onReplyPending,
         onQueuedFollowupAdmitted: progress.onQueuedFollowupAdmitted,
         onQueuedFollowupSettled: progress.onQueuedFollowupSettled,
+        adoptQueuedFollowupProgressDraft: (payload, adopt) =>
+          progress.adoptProgressDraft(payload, { kind: "final", adoptProgressDraft: adopt }),
         onReasoningStream: async (payload) => {
           const visible = await progress.pushReasoningProgress(payload);
           if (statusReactionsEnabled) {
@@ -504,16 +516,18 @@ async function dispatchSlackMessageWithSetup(
             ? await progress.progressDraft.noteActivity()
             : await progress.progressDraft.pushItemEvent(payload);
         },
-        onPlanUpdate: async (payload) => {
-          if (payload.phase !== "update") {
-            return false;
-          }
-          return await progress.pushPlanProgress(
-            payload.steps,
-            payload.explanation,
-            payload.explanationFormat,
-          );
-        },
+        onPlanUpdate: progress.canRenderPlanProgress
+          ? async (payload) => {
+              if (payload.phase !== "update") {
+                return false;
+              }
+              return await progress.pushPlanProgress(
+                payload.steps,
+                payload.explanation,
+                payload.explanationFormat,
+              );
+            }
+          : undefined,
         onApprovalEvent: (payload) => progress.progressDraft.pushApprovalEvent(payload),
       },
     });
@@ -524,6 +538,11 @@ async function dispatchSlackMessageWithSetup(
       if (agentRunOutcome === "completed") {
         failurePolicy.complete();
       }
+      joinedActiveRun =
+        result.deferredToActiveRun === "steer" &&
+        prepared.ctxPayload.InboundEventKind !== "room_event" &&
+        !result.sendPolicyDenied &&
+        result.sourceReplyDeliveryMode !== "message_tool_only";
     }
   } catch (err) {
     dispatchError ??= err;
@@ -594,6 +613,9 @@ async function dispatchSlackMessageWithSetup(
     } else {
       await statusReactions.restoreInitial();
     }
+  }
+  if (joinedActiveRun) {
+    void setup.showJoinedReaction();
   }
 
   const participationThreadTs = delivery.usedReplyThreadTs ?? statusThreadTs;

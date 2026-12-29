@@ -2,27 +2,36 @@ import { execFile } from "node:child_process";
 import fsSync, { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import * as commandRunner from "../../process/exec-runner.js";
 import { isPidAlive } from "../../shared/pid-alive.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
-} from "../../state/openclaw-state-db.js";
+import { createCommandResult } from "../../test-utils/process-result.js";
 import { killPidIfAlive } from "../../test-utils/process-tree.js";
 import { InvalidWorktreeBaseRefError } from "./base-ref.js";
 import {
   createWorktreeCapacityStatfs,
   useInProcessWorktreeCapacityTransport,
 } from "./capacity.test-support.js";
+import * as worktreeCheckout from "./checkout.js";
 import { gitIdentity, isWorktreeAdd } from "./git-fixture.test-support.js";
 import * as worktreeGit from "./git.js";
 import { readPendingWorktrees } from "./pending-slots.js";
@@ -43,6 +52,7 @@ import {
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
+import { createSharedWorktreeStateFixture } from "./shared-state.test-support.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -90,16 +100,17 @@ async function addRemote(root: string, repo: string): Promise<string> {
 
 describe("ManagedWorktreeService", () => {
   const initializeRepository = useManagedWorktreeTestRepository();
+  const sharedState = createSharedWorktreeStateFixture("service-state-");
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
-    afterEach(async () => {
+    afterEach(async (ctx) => {
       vi.restoreAllMocks();
       runLeaseTesting.resetForTest();
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
+      await sharedState.afterEach(env, ctx.task.result?.state === "fail");
       clearRuntimeConfigSnapshot();
       cleanup();
     }),
   );
+  afterAll(() => sharedState.close(true));
   let stateDir: string;
   let root: string;
   let repo: string;
@@ -134,7 +145,7 @@ describe("ManagedWorktreeService", () => {
   beforeEach(async () => {
     root = await fs.realpath(tempDirs.make("openclaw-worktrees-"));
     repo = await initializeRepository(root);
-    stateDir = path.join(root, "state");
+    stateDir = await sharedState.beforeEach(root);
     env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
     now = Date.now();
     service = new ManagedWorktreeService({
@@ -159,6 +170,33 @@ describe("ManagedWorktreeService", () => {
       }),
     ).resolves.toBe(false);
     await expect(fs.stat(created.path)).resolves.toBeDefined();
+  });
+
+  it("materializes plain Git checkouts with parallel checkout workers", async () => {
+    const commandSpy = vi.spyOn(commandRunner, "runCommandWithTimeout");
+    const created = await service.create({ repoRoot: repo, name: "parallel-checkout" });
+
+    const checkouts = commandSpy.mock.calls
+      .map(([argv]) => argv)
+      .filter((argv) => argv[0] === "git" && argv.includes("read-tree") && argv.includes("-u"));
+    expect(checkouts).toHaveLength(1);
+    const configIndex = checkouts[0]!.indexOf("checkout.workers=0");
+    expect(checkouts[0]![configIndex - 1]).toBe("-c");
+    expect(configIndex).toBeLessThan(checkouts[0]!.indexOf("read-tree"));
+    expect(await git(created.path, "status", "--porcelain")).toBe("");
+  });
+
+  it("keeps a repository's explicit checkout worker setting", async () => {
+    await git(repo, "config", "checkout.workers", "1");
+    const commandSpy = vi.spyOn(commandRunner, "runCommandWithTimeout");
+    const created = await service.create({ repoRoot: repo, name: "serial-checkout" });
+
+    const checkouts = commandSpy.mock.calls
+      .map(([argv]) => argv)
+      .filter((argv) => argv[0] === "git" && argv.includes("read-tree") && argv.includes("-u"));
+    expect(checkouts).toHaveLength(1);
+    expect(checkouts[0]!.some((arg) => arg.startsWith("checkout.workers="))).toBe(false);
+    expect(await git(created.path, "status", "--porcelain")).toBe("");
   });
 
   it.skipIf(process.platform !== "linux").each(["ls-remote", "fetch"] as const)(
@@ -277,6 +315,615 @@ exec git-upload-pack "$1"
     expect(
       await git(created.path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"),
     ).toBe("origin/remote-only");
+  });
+
+  describe("config lock", () => {
+    const registrations = (command: MockInstance<typeof commandRunner.runCommandWithTimeout>) =>
+      command.mock.calls
+        .filter(([argv]) => isWorktreeAdd(argv))
+        .map(([argv]) => (argv.includes("-b") ? "create" : "attach"));
+    const branches = async () =>
+      (await git(repo, "for-each-ref", "--format=%(refname)", "refs/heads")).split("\n");
+    const upstreamOf = (checkout: string) =>
+      git(checkout, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}").catch(
+        () => undefined,
+      );
+    const holdLock = async () => {
+      const lock = path.join(repo, ".git", "config.lock");
+      await fs.writeFile(lock, "held\n", { flag: "wx" });
+      return lock;
+    };
+    const afterLockedCreate = (onFailure: () => Promise<void>) => {
+      const run = commandRunner.runCommandWithTimeout;
+      return vi
+        .spyOn(commandRunner, "runCommandWithTimeout")
+        .mockImplementation(async (...args) => {
+          const result = await run(...args);
+          if (isWorktreeAdd(args[0]) && args[0].includes("-b") && result.code !== 0) {
+            await onFailure();
+          }
+          return result;
+        });
+    };
+
+    it("attaches the branch Git created when the config stays locked", async () => {
+      await addRemote(root, repo);
+      await git(repo, "config", "branch.openclaw/config-locked.old.remote", "origin");
+      const before = await branches();
+      const lock = await holdLock();
+      const warnings = createWarnLogCapture("worktree-config-locked");
+      const inheritedLocale = "POSIX";
+      vi.stubEnv("LC_ALL", inheritedLocale);
+      const run = commandRunner.runCommandWithTimeout;
+      const locales: (string | undefined)[] = [];
+      const command = vi
+        .spyOn(commandRunner, "runCommandWithTimeout")
+        .mockImplementation(async (argv, options) => {
+          const result = await run(argv, options);
+          if (isWorktreeAdd(argv)) {
+            const commandEnv = typeof options === "number" ? undefined : options.env;
+            locales.push(commandEnv?.LC_ALL);
+            expect(commandEnv?.GIT_NO_LAZY_FETCH).toBe("1");
+            if (argv.includes("-b") && commandEnv?.LC_ALL === inheritedLocale) {
+              return {
+                ...result,
+                stderr: result.stderr.replace(
+                  /could not lock config file (.*): File exists/u,
+                  "Konnte Konfigurationsdatei $1 nicht sperren: Die Datei existiert bereits",
+                ),
+              };
+            }
+          }
+          return result;
+        });
+      try {
+        const created = await service.create({
+          repoRoot: repo,
+          name: "config-locked",
+          baseRef: "origin/main",
+        });
+        expect(await git(created.path, "rev-parse", "HEAD")).toBe(
+          await git(repo, "rev-parse", "origin/main"),
+        );
+        const ref = await git(created.path, "symbolic-ref", "HEAD");
+        expect(ref).toBe("refs/heads/openclaw/config-locked");
+        expect(await upstreamOf(created.path)).toBeUndefined();
+        expect((await branches()).toSorted()).toEqual([...before, ref].toSorted());
+        expect(registrations(command)).toEqual(["create", "attach"]);
+        expect(locales).toEqual(["C", inheritedLocale]);
+        expect(await warnings.findText("openclaw/config-locked was created while")).toContain(
+          "config.lock was left in place",
+        );
+        expect(await fs.readFile(lock, "utf8")).toBe("held\n");
+      } finally {
+        vi.unstubAllEnvs();
+        warnings.cleanup();
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it("creates 8 concurrent worktrees while an outside writer holds the config for 300 ms", async () => {
+      await addRemote(root, repo);
+      const before = await branches();
+      const lock = await holdLock();
+      const warnings = createWarnLogCapture("worktree-config-busy");
+      let release: Promise<void> | undefined;
+      const run = commandRunner.runCommandWithTimeout;
+      vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (...args) => {
+        const result = await run(...args);
+        if (isWorktreeAdd(args[0])) {
+          release ??= sleep(300).then(() => fs.rm(lock, { force: true }));
+        }
+        return result;
+      });
+      try {
+        const created = await Promise.all(
+          Array.from({ length: 8 }, (_, index) =>
+            service.create({ repoRoot: repo, name: `busy-${index}`, baseRef: "origin/main" }),
+          ),
+        );
+        const refs: string[] = [];
+        let attached = 0;
+        for (const worktree of created) {
+          const ref = await git(worktree.path, "symbolic-ref", "HEAD");
+          refs.push(ref);
+          const warning = await warnings.findText(
+            `${ref.slice("refs/heads/".length)} was created while`,
+          );
+          attached += warning ? 1 : 0;
+          expect(await upstreamOf(worktree.path)).toBe(warning ? undefined : "origin/main");
+        }
+        expect(attached).toBeGreaterThan(0);
+        expect((await branches()).toSorted()).toEqual([...before, ...refs].toSorted());
+      } finally {
+        warnings.cleanup();
+        await release;
+        await fs.rm(lock, { force: true });
+      }
+    }, 20_000);
+
+    it("attaches the previous branch base when tracking needs the locked config", async () => {
+      await addRemote(root, repo);
+      await git(repo, "checkout", "-b", "previous");
+      await git(repo, "commit", "--allow-empty", "-m", "previous only");
+      await git(repo, "checkout", "main");
+      await git(repo, "config", "branch.autoSetupMerge", "always");
+      expect(await git(repo, "rev-parse", "previous")).not.toBe(
+        await git(repo, "rev-parse", "main"),
+      );
+      const lock = await holdLock();
+      const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+      try {
+        const created = await service.create({
+          repoRoot: repo,
+          name: "config-previous",
+          baseRef: "-",
+        });
+        expect(await git(created.path, "rev-parse", "HEAD")).toBe(
+          await git(repo, "rev-parse", "previous"),
+        );
+        expect(registrations(command)).toEqual(["create", "attach"]);
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it.each<[string, string[], [string, string][]]>([
+      [
+        "two merge entries",
+        ["remote", "merge"],
+        [
+          ["remote", "origin"],
+          ["merge", "refs/heads/main"],
+          ["merge", "refs/heads/release"],
+        ],
+      ],
+      [
+        "the requested base as upstream",
+        ["remote", "merge"],
+        [
+          ["remote", "origin"],
+          ["merge", "refs/heads/main"],
+        ],
+      ],
+      ["only pushRemote", ["pushremote"], [["pushRemote", "origin"]]],
+      ["only rebase", ["rebase"], [["rebase", "true"]]],
+    ])("keeps but does not attach a branch with %s saved", async (_, keys, settings) => {
+      await addRemote(root, repo);
+      for (const [key, value] of settings) {
+        await git(repo, "config", "--add", `branch.openclaw/config-saved.${key}`, value);
+      }
+      const lock = await holdLock();
+      const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+      try {
+        await expect(
+          service.create({ repoRoot: repo, name: "config-saved", baseRef: "origin/main" }),
+        ).rejects.toThrow(
+          `it has saved settings (${keys.map((key) => `branch.openclaw/config-saved.${key}`).join(", ")})`,
+        );
+        expect(registrations(command)).toEqual(["create"]);
+        expect(await git(repo, "rev-parse", "refs/heads/openclaw/config-saved")).toBe(
+          await git(repo, "rev-parse", "origin/main"),
+        );
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-saved");
+        expect(await fs.readFile(lock, "utf8")).toBe("held\n");
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it.each([0, 1])("refuses a truncated settings read with exit code %i", async (code) => {
+      const lock = await holdLock();
+      const run = commandRunner.runCommandWithTimeout;
+      const command = vi
+        .spyOn(commandRunner, "runCommandWithTimeout")
+        .mockImplementation(async (...args) =>
+          args[0].includes("^branch\\.")
+            ? createCommandResult({
+                code,
+                stdout: "branch.main.remote\n",
+                stdoutTruncatedBytes: 32,
+              })
+            : await run(...args),
+        );
+      await expect(
+        service.create({ repoRoot: repo, name: "config-truncated", baseRef: "origin/main" }),
+      ).rejects.toThrow(
+        /could not lock config file[\s\S]*saved branch settings could not be read/u,
+      );
+      expect(registrations(command)).toEqual(["create"]);
+      expect(await git(repo, "rev-parse", "refs/heads/openclaw/config-truncated")).toBe(
+        await git(repo, "rev-parse", "origin/main"),
+      );
+      expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-truncated");
+      expect(await fs.readFile(lock, "utf8")).toBe("held\n");
+    });
+
+    it("names the kept branch and a retry that works while the config stays locked", async () => {
+      await addRemote(root, repo);
+      await git(repo, "config", "branch.openclaw/config-kept.pushRemote", "origin");
+      const lock = await holdLock();
+      try {
+        await expect(
+          service.create({ repoRoot: repo, name: "config-kept", baseRef: "origin/main" }),
+        ).rejects.toThrow(
+          "Managed worktree branch openclaw/config-kept was created and kept, but not attached because it has saved settings (branch.openclaw/config-kept.pushremote). Retry with a different worktree name, or omit the name to generate one;",
+        );
+        await expect(
+          service.create({ repoRoot: repo, name: "config-kept", baseRef: "origin/main" }),
+        ).rejects.toThrow("branch already exists: openclaw/config-kept");
+        const renamed = await service.create({
+          repoRoot: repo,
+          name: "config-kept-2",
+          baseRef: "origin/main",
+        });
+        expect(await git(renamed.path, "symbolic-ref", "HEAD")).toBe(
+          "refs/heads/openclaw/config-kept-2",
+        );
+        const generated = await service.create({ repoRoot: repo, baseRef: "origin/main" });
+        expect(await git(generated.path, "rev-parse", "HEAD")).toBe(
+          await git(repo, "rev-parse", "origin/main"),
+        );
+        expect(await fs.readFile(lock, "utf8")).toBe("held\n");
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it("detaches and keeps a branch whose checkout loads onbranch settings", async () => {
+      await addRemote(root, repo);
+      await git(repo, "update-ref", "refs/remotes/origin/release", "HEAD");
+      const include = path.join(root, "onbranch.gitconfig");
+      await fs.writeFile(
+        include,
+        '[branch "openclaw/config-onbranch"]\n\tremote = origin\n\tmerge = refs/heads/release\n',
+      );
+      await git(repo, "config", "includeIf.onbranch:openclaw/config-onbranch.path", include);
+      const lock = await holdLock();
+      const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+      try {
+        await expect(
+          service.create({ repoRoot: repo, name: "config-onbranch", baseRef: "origin/main" }),
+        ).rejects.toThrow(
+          "openclaw/config-onbranch was created and kept, but not attached because it has saved settings (branch.openclaw/config-onbranch.remote, branch.openclaw/config-onbranch.merge)",
+        );
+        expect(registrations(command)).toEqual(["create", "attach"]);
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-onbranch");
+        expect(await git(repo, "rev-parse", "refs/heads/openclaw/config-onbranch")).toBe(
+          await git(repo, "rev-parse", "origin/main"),
+        );
+        const renamed = await service.create({
+          repoRoot: repo,
+          name: "config-onbranch-2",
+          baseRef: "origin/main",
+        });
+        expect(await upstreamOf(renamed.path)).toBeUndefined();
+        expect(await fs.readFile(lock, "utf8")).toBe("held\n");
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it("detaches a checkout whose own gitdir loads branch settings", async () => {
+      await addRemote(root, repo);
+      const include = path.join(root, "gitdir.gitconfig");
+      await fs.writeFile(include, '[branch "openclaw/config-gitdir"]\n\tpushRemote = origin\n');
+      await git(repo, "config", "includeIf.gitdir:**/worktrees/config-gitdir.path", include);
+      expect(await git(repo, "config", "--get-regexp", "^branch\\.openclaw/").catch(() => "")).toBe(
+        "",
+      );
+      const lock = await holdLock();
+      try {
+        await expect(
+          service.create({ repoRoot: repo, name: "config-gitdir", baseRef: "origin/main" }),
+        ).rejects.toThrow("it has saved settings (branch.openclaw/config-gitdir.pushremote)");
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-gitdir");
+        expect(await git(repo, "rev-parse", "refs/heads/openclaw/config-gitdir")).toBe(
+          await git(repo, "rev-parse", "origin/main"),
+        );
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it.each(process.platform === "win32" ? ["GIT_CONFIG", "Git_Config"] : ["GIT_CONFIG"])(
+      "keeps a branch whose saved settings only %s hides from git config",
+      async (configKey) => {
+        await addRemote(root, repo);
+        await git(repo, "update-ref", "refs/remotes/origin/release", "HEAD");
+        const other = path.join(root, "other.gitconfig");
+        await fs.copyFile(path.join(repo, ".git", "config"), other);
+        await git(repo, "config", "branch.openclaw/config-env.remote", "origin");
+        await git(repo, "config", "branch.openclaw/config-env.merge", "refs/heads/release");
+        vi.stubEnv(configKey, other);
+        const lock = await holdLock();
+        const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+        try {
+          await expect(
+            service.create({ repoRoot: repo, name: "config-env", baseRef: "origin/main" }),
+          ).rejects.toThrow(
+            "it has saved settings (branch.openclaw/config-env.remote, branch.openclaw/config-env.merge)",
+          );
+          expect(registrations(command)).toEqual(["create"]);
+          expect(await git(repo, "rev-parse", "refs/heads/openclaw/config-env")).toBe(
+            await git(repo, "rev-parse", "origin/main"),
+          );
+          expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-env");
+          expect(await fs.readFile(lock, "utf8")).toBe("held\n");
+        } finally {
+          vi.unstubAllEnvs();
+          await fs.rm(lock, { force: true });
+        }
+      },
+    );
+
+    it("detaches a checkout whose own config cannot be parsed and keeps the branch", async () => {
+      await addRemote(root, repo);
+      const include = path.join(root, "broken.gitconfig");
+      await fs.writeFile(include, '[branch "x"\n');
+      await git(repo, "config", "includeIf.onbranch:openclaw/config-broken.path", include);
+      const lock = await holdLock();
+      const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+      try {
+        await expect(
+          service.create({ repoRoot: repo, name: "config-broken", baseRef: "origin/main" }),
+        ).rejects.toThrow(
+          "openclaw/config-broken was created and kept, but not attached because its saved branch settings could not be read",
+        );
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-broken");
+        const attach = command.mock.calls
+          .map(([argv]) => argv)
+          .find((argv) => isWorktreeAdd(argv) && !argv.includes("-b"));
+        const destination = attach?.[attach.indexOf("--") + 1];
+        expect(destination).toContain("config-broken");
+        await expect(fs.lstat(destination ?? "")).rejects.toThrow("ENOENT");
+        expect(await git(repo, "rev-parse", "refs/heads/openclaw/config-broken")).toBe(
+          await git(repo, "rev-parse", "origin/main"),
+        );
+        const renamed = await service.create({
+          repoRoot: repo,
+          name: "config-broken-2",
+          baseRef: "origin/main",
+        });
+        expect(await git(renamed.path, "symbolic-ref", "HEAD")).toBe(
+          "refs/heads/openclaw/config-broken-2",
+        );
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it.each(["repository", "checkout"] as const)(
+      "preserves caller cancellation during the %s settings read",
+      async (probe) => {
+        const lock = await holdLock();
+        const controller = new AbortController();
+        const cancelled = new Error("cancelled during the settings read");
+        const add = vi.spyOn(worktreeCheckout, "addManagedWorktree");
+        const run = commandRunner.runCommandWithTimeout;
+        const stopAt = probe === "repository" ? 1 : 2;
+        let reads = 0;
+        const command = vi
+          .spyOn(commandRunner, "runCommandWithTimeout")
+          .mockImplementation(async (...args) => {
+            const running = run(...args);
+            if (args[0].includes("^branch\\.") && ++reads === stopAt) {
+              controller.abort(cancelled);
+              const result = await running;
+              expect(result.termination).toBe("signal");
+              return result;
+            }
+            return await running;
+          });
+        await expect(
+          service.create({
+            repoRoot: repo,
+            name: "config-read-cancelled",
+            baseRef: "origin/main",
+            signal: controller.signal,
+          }),
+        ).rejects.toMatchObject({ code: "OPENCLAW_STATE_LEASE_ABORTED", cause: cancelled });
+        expect(reads).toBe(stopAt);
+        expect(registrations(command)).toEqual(
+          probe === "repository" ? ["create"] : ["create", "attach"],
+        );
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain(
+          "config-read-cancelled",
+        );
+        const ref = "refs/heads/openclaw/config-read-cancelled";
+        if (probe === "repository") {
+          expect(await git(repo, "rev-parse", ref)).toBe(
+            await git(repo, "rev-parse", "origin/main"),
+          );
+        } else {
+          expect(await branches()).not.toContain(ref);
+        }
+        expect(await fs.readFile(lock, "utf8")).toBe("held\n");
+        await expect(add.mock.results[0]?.value).rejects.toBe(cancelled);
+      },
+    );
+
+    it("keeps a branch moved by another writer and names the next step", async () => {
+      await addRemote(root, repo);
+      await git(repo, "config", "core.logAllRefUpdates", "false");
+      const moved = await git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "moved");
+      const ref = "refs/heads/openclaw/config-moved";
+      const lock = await holdLock();
+      const command = afterLockedCreate(async () => {
+        await git(repo, "update-ref", ref, moved);
+      });
+      try {
+        await expect(
+          service.create({ repoRoot: repo, name: "config-moved", baseRef: "origin/main" }),
+        ).rejects.toThrow(
+          /could not lock config file[\s\S]*openclaw\/config-moved was created and kept, but not attached because it no longer points at the requested base\. Retry with a different worktree name/u,
+        );
+        expect(registrations(command)).toEqual(["create"]);
+        expect(await git(repo, "rev-parse", ref)).toBe(moved);
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-moved");
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it("returns the lock error when the branch Git created is gone", async () => {
+      await addRemote(root, repo);
+      const ref = "refs/heads/openclaw/config-gone";
+      const lock = await holdLock();
+      const command = afterLockedCreate(async () => {
+        await git(repo, "update-ref", "-d", ref);
+      });
+      try {
+        await expect(
+          service.create({ repoRoot: repo, name: "config-gone", baseRef: "origin/main" }),
+        ).rejects.toThrow("could not lock config file");
+        expect(registrations(command)).toEqual(["create"]);
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-gone");
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it("reports the failed attach outcome alongside the original config lock", async () => {
+      const lock = await holdLock();
+      const run = commandRunner.runCommandWithTimeout;
+      const add = vi.spyOn(worktreeCheckout, "addManagedWorktree");
+      const command = vi
+        .spyOn(commandRunner, "runCommandWithTimeout")
+        .mockImplementation(async (...args) =>
+          isWorktreeAdd(args[0]) && !args[0].includes("-b")
+            ? createCommandResult({
+                code: null,
+                signal: "SIGTERM",
+                termination: "signal",
+                cleanup: "forced",
+                stderr: "attach interrupted\n",
+              })
+            : await run(...args),
+        );
+      await expect(
+        service.create({ repoRoot: repo, name: "config-interrupted", baseRef: "origin/main" }),
+      ).rejects.toThrow(
+        /signal SIGTERM[\s\S]*could not lock config file[\s\S]*attach interrupted[\s\S]*different worktree name/u,
+      );
+      await expect(add.mock.results[0]?.value).resolves.toMatchObject({
+        code: null,
+        termination: "signal",
+        cleanup: "forced",
+      });
+      expect(registrations(command)).toEqual(["create", "attach"]);
+      expect(await git(repo, "rev-parse", "refs/heads/openclaw/config-interrupted")).toBe(
+        await git(repo, "rev-parse", "origin/main"),
+      );
+      expect(await fs.readFile(lock, "utf8")).toBe("held\n");
+    });
+
+    it("registers nothing when the caller aborts as the locked create returns", async () => {
+      await addRemote(root, repo);
+      const lock = await holdLock();
+      const controller = new AbortController();
+      const command = afterLockedCreate(async () => {
+        controller.abort(new Error("cancelled at the lock failure"));
+      });
+      try {
+        await expect(
+          service.create({
+            repoRoot: repo,
+            name: "config-cancelled",
+            baseRef: "origin/main",
+            signal: controller.signal,
+          }),
+        ).rejects.toThrow();
+        expect(registrations(command)).toEqual(["create"]);
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain(
+          "config-cancelled",
+        );
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it("rolls back the attached checkout when the caller aborts right after it", async () => {
+      await addRemote(root, repo);
+      const lock = await holdLock();
+      const controller = new AbortController();
+      const run = commandRunner.runCommandWithTimeout;
+      const command = vi
+        .spyOn(commandRunner, "runCommandWithTimeout")
+        .mockImplementation(async (...args) => {
+          const result = await run(...args);
+          if (isWorktreeAdd(args[0]) && !args[0].includes("-b") && result.code === 0) {
+            controller.abort(new Error("cancelled after attach"));
+          }
+          return result;
+        });
+      try {
+        await expect(
+          service.create({
+            repoRoot: repo,
+            name: "config-attached",
+            baseRef: "origin/main",
+            signal: controller.signal,
+          }),
+        ).rejects.toThrow();
+        expect(registrations(command)).toEqual(["create", "attach"]);
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-attached");
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it("returns other registration failures after one attempt", async () => {
+      await addRemote(root, repo);
+      const run = commandRunner.runCommandWithTimeout;
+      const command = vi
+        .spyOn(commandRunner, "runCommandWithTimeout")
+        .mockImplementation(async (...args) =>
+          isWorktreeAdd(args[0])
+            ? createCommandResult({ code: 128, stderr: "fatal: simulated registration failure\n" })
+            : await run(...args),
+        );
+      await expect(
+        service.create({ repoRoot: repo, name: "other-failure", baseRef: "origin/main" }),
+      ).rejects.toThrow("fatal: simulated registration failure");
+      expect(registrations(command)).toEqual(["create"]);
+    });
+
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+      "returns the error when the config lock cannot be created",
+      async () => {
+        await addRemote(root, repo);
+        await service.create({ repoRoot: repo, name: "seed", baseRef: "origin/main" });
+        const gitDir = path.join(repo, ".git");
+        const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+        await fs.chmod(gitDir, 0o555);
+        try {
+          await expect(
+            service.create({ repoRoot: repo, name: "config-denied", baseRef: "origin/main" }),
+          ).rejects.toThrow("Permission denied");
+        } finally {
+          await fs.chmod(gitDir, 0o755);
+        }
+        expect(registrations(command)).toEqual(["create"]);
+      },
+    );
+
+    it("adds no Git calls to a healthy registration", async () => {
+      await addRemote(root, repo);
+      const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+      const created = await service.create({
+        repoRoot: repo,
+        name: "healthy",
+        baseRef: "origin/main",
+      });
+      expect(registrations(command)).toEqual(["create"]);
+      expect(await upstreamOf(created.path)).toBe("origin/main");
+      expect(
+        command.mock.calls.filter(
+          ([argv]) => argv.includes("rev-parse") && argv.includes("refs/heads/openclaw/healthy"),
+        ),
+      ).toEqual([]);
+    });
   });
 
   it("normalizes dashed refs and revision expressions before creating branches", async () => {

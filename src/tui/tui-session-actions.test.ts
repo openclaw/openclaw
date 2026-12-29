@@ -48,7 +48,7 @@ function createHarness({
   context?: HarnessContext | ((state: TuiStateAccess) => HarnessContext);
   chatLog?: ChatLog;
   mockChatMethods?: readonly ChatMockMethod[];
-} = {}) {
+}) {
   const state = createBaseState(stateOverrides);
   const client = makeTuiBackend(backend);
   const tui = makeTui();
@@ -89,8 +89,9 @@ function createHarness({
     spies,
     events: (overrides: Partial<Parameters<typeof createEventHandlers>[0]> = {}) =>
       createEventHandlers({ ...shared, loadHistory: actions.loadHistory, ...overrides }),
-    commands: (overrides: Partial<Parameters<typeof createCommandHandlers>[0]> = {}) =>
+    commands: (overrides: Partial<Parameters<typeof createCommandHandlers>[0]>) =>
       createCommandHandlers({
+        returnTextToEditor: vi.fn(),
         ...shared,
         ...actions,
         loadHistory: (reason) => actions.loadHistory({ preserveBtw: reason === "toggle-thinking" }),
@@ -105,28 +106,23 @@ function createHarness({
 }
 const renderChat = (chatLog: ChatLog) => chatLog.render(120).join("\n");
 const mainSession = { key: "agent:main:main", sessionId: "session-main" };
-const description = (
-  session: TuiSessionDescription["session"],
-  defaults: TuiSessionDescription["defaults"] = {},
-) => makeTuiSessionDescription({ session, defaults });
+const description = (session: TuiSessionDescription["session"]) =>
+  makeTuiSessionDescription({ session, defaults: {} });
 const session = (sessionId: string, fields: Record<string, unknown> = {}) => ({
   key: mainSession.key,
   sessionId,
   ...fields,
 });
-const historyResult = (messages: unknown[] = [], fields: Record<string, unknown> = {}) => ({
+const historyResult = (messages: unknown[], fields: Record<string, unknown>) => ({
   messages,
   ...fields,
 });
 const mockHistory = (messages: unknown[] = [], fields: Record<string, unknown> = {}) =>
   vi.fn().mockResolvedValue(historyResult(messages, fields));
-const selectedHistory = (
-  messages: unknown[] = [],
-  sessionId = "session-main",
-  info: Record<string, unknown> = {},
-) => historyResult(messages, { sessionId, sessionInfo: session(sessionId, info) });
+const selectedHistory = (messages: unknown[], sessionId: string, info: Record<string, unknown>) =>
+  historyResult(messages, { sessionId, sessionInfo: session(sessionId, info) });
 const selectHistoryHarness = (
-  messages: unknown[] = [],
+  messages: unknown[],
   info: Record<string, unknown> = {},
   state: Partial<TuiStateAccess> = {},
 ) =>
@@ -1858,4 +1854,64 @@ describe("tui session actions", () => {
       expect(Array.from(renderChat(chatLog).matchAll(/continue/g))).toHaveLength(copies);
     },
   );
+});
+
+it.each([
+  { role: "user", attachment: { kind: "document", url: "/invoice.pdf", label: "invoice.pdf" } },
+  { role: "user", attachment: { kind: "audio", url: "/recording.ogg", label: "recording.ogg" } },
+  {
+    role: "user",
+    attachment: { kind: "video", url: "/walkthrough.mp4", label: "walkthrough.mp4" },
+  },
+  {
+    role: "user",
+    media: [{ kind: "document", url: "/report.pdf", contentType: "application/pdf" }],
+  },
+])(
+  "keeps attachment cues alongside $role text for $attachment $media",
+  async ({ role, attachment, media }) => {
+    const render = async (withText: boolean) => {
+      const message = {
+        role,
+        timestamp: 1,
+        content: [
+          ...(withText ? [{ type: "text", text: "attachment-probe" }] : []),
+          ...(attachment ? [{ type: "attachment", attachment }] : []),
+        ],
+        ...(media ? { __openclaw: { media } } : {}),
+      };
+      const h = selectHistoryHarness([message]);
+      await h.loadHistory();
+      return renderChat(h.chatLog);
+    };
+    expect(await render(false)).toContain("Attached file");
+    const mixed = await render(true);
+    expect(mixed).toContain("attachment-probe");
+    expect(mixed).toContain("Attached file");
+  },
+);
+
+it("keeps one sent file cue when history refreshes", async () => {
+  const message = {
+    role: "user",
+    content: [
+      { type: "text", text: "sent-caption" },
+      { type: "attachment", attachment: { kind: "document", url: "/report.pdf" } },
+    ],
+    __openclaw: { id: "sent-file-message", seq: 1 },
+  };
+  const h = selectHistoryHarness([message], {}, { currentSessionId: "session-main" });
+  h.events().handleSessionMessageEvent({
+    sessionKey: mainSession.key,
+    sessionId: "session-main",
+    message,
+  });
+  for (const refresh of [false, true]) {
+    if (refresh) {
+      await h.loadHistory();
+    }
+    const text = renderChat(h.chatLog);
+    expect(text.match(/sent-caption/g)).toHaveLength(1);
+    expect(text.match(/Attached file/g)).toHaveLength(1);
+  }
 });

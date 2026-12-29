@@ -25,13 +25,43 @@ export type TemplateReviewData = Pick<
 };
 type Kind = TemplateDraftReviewItem["kind"] | "script";
 type ReviewEntry = TemplateDraftReviewItem & { fileIcon?: IconName; contentUnavailable?: boolean };
-const sections: Array<{ kind: Kind; key: string; icon: IconName }> = [
-  { kind: "file", key: "workspaceFiles", icon: "fileText" },
-  { kind: "script", key: "scripts", icon: "terminal" },
-  { kind: "skill", key: "skills", icon: "sparkles" },
-  { kind: "plugin", key: "plugins", icon: "plug" },
-  { kind: "mcp", key: "mcpServers", icon: "server" },
-  { kind: "automation", key: "automations", icon: "clock" },
+const sections: Array<{ kind: Kind; titleKey: string; hintKey: string; icon: IconName }> = [
+  {
+    kind: "file",
+    titleKey: "templatesDraft.workspaceFiles",
+    hintKey: "templatesDraft.workspaceFilesHint",
+    icon: "fileText",
+  },
+  {
+    kind: "script",
+    titleKey: "templatesDraft.scripts",
+    hintKey: "templatesDraft.scriptsHint",
+    icon: "terminal",
+  },
+  {
+    kind: "skill",
+    titleKey: "templatesDraft.skills",
+    hintKey: "templatesDraft.skillsHint",
+    icon: "sparkles",
+  },
+  {
+    kind: "plugin",
+    titleKey: "templatesDraft.plugins",
+    hintKey: "templatesDraft.pluginsHint",
+    icon: "plug",
+  },
+  {
+    kind: "mcp",
+    titleKey: "templatesDraft.mcpServers",
+    hintKey: "templatesDraft.mcpServersHint",
+    icon: "server",
+  },
+  {
+    kind: "automation",
+    titleKey: "templatesDraft.automations",
+    hintKey: "templatesDraft.automationsHint",
+    icon: "clock",
+  },
 ];
 
 export function TemplateReviewCard(props: {
@@ -73,10 +103,7 @@ export function TemplateReviewCard(props: {
     kind === "file" || kind === "script"
       ? fileEntries(kind)
       : review().items.filter((item) => item.kind === kind && item.included);
-  const label = () =>
-    t("templatesDraft." + sections.find((section) => section.kind === category())?.key);
   const currentSection = () => sections.find((entry) => entry.kind === category())!;
-  const hint = () => t("templatesDraft." + currentSection().key + "Hint");
   const summary = (item: TemplateDraftReviewItem) => {
     if (item.automation) {
       return (
@@ -118,7 +145,7 @@ export function TemplateReviewCard(props: {
     (category()
       ? allFiles()
         ? t("templatesDraft.fileNavigation")
-        : label()
+        : t(currentSection().titleKey)
       : review().displayName);
   let heading: HTMLHeadingElement | undefined;
   let body: HTMLDivElement | undefined;
@@ -204,7 +231,7 @@ export function TemplateReviewCard(props: {
                         <Icon name={section.icon} />
                       </span>
                       <span>
-                        <strong>{t("templatesDraft." + section.key)}</strong>
+                        <strong>{t(section.titleKey)}</strong>
                         <small>
                           {entries(section.kind)
                             .map((item) => item.label)
@@ -229,7 +256,7 @@ export function TemplateReviewCard(props: {
                 <span class="template-art template-creator__category-icon">
                   <Icon name={currentSection().icon} />
                 </span>
-                <p class="template-creator__hint">{hint()}</p>
+                <p class="template-creator__hint">{t(currentSection().hintKey)}</p>
                 <div class="template-creator__contents stack">
                   <For each={categoryEntries()} keyed={(item) => item.id}>
                     {(item) => (

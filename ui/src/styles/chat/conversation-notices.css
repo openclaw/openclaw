@@ -94,14 +94,14 @@
   display: grid;
   gap: 11px;
   padding: 4px 0 5px;
-}
 
-.chat-conversation-loading__lines span {
-  position: relative;
-  height: 13px;
-  overflow: hidden;
-  border-radius: 5px;
-  background: var(--conversation-loading-ink);
+  & span {
+    position: relative;
+    height: 13px;
+    overflow: hidden;
+    border-radius: 5px;
+    background: var(--conversation-loading-ink);
+  }
 }
 
 .chat-conversation-loading__list {

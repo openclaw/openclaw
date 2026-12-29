@@ -39,6 +39,7 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
           verifyCurrentSchemaShape: true,
           inspectOwnership: true,
           requireStartupMigrationReadiness: true,
+          allowClosedWal: true,
         });
         const refusals = admission.defer({
           env,

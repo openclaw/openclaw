@@ -263,7 +263,13 @@ export function coalesceAgentRunFrames(
     runId = undefined;
   };
   for (const item of items) {
-    if (item.kind === "notice" && item.handoffBoundary && runId && parts.length > 0) {
+    if (
+      item.kind === "notice" &&
+      item.handoffBoundary &&
+      !item.startsTurn &&
+      runId &&
+      parts.length > 0
+    ) {
       opened ??= { runId, boundaryId };
       resuming = true;
       afterHandoff = true;
@@ -357,6 +363,8 @@ export function coalesceAgentRunFrames(
       flush(true);
       boundaryId = undefined;
       segmentId = item.key;
+    } else if (item.kind === "group" && item.recipientSession) {
+      flush();
     }
   }
   flush();

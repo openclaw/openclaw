@@ -10,7 +10,11 @@ import {
 import { isFastTestRuntimeEnv } from "../../../infra/env.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
-import { retainGatewayRootWorkAdmissionContinuation } from "../../../process/gateway-work-admission.js";
+import {
+  getGatewayRestartDrainSignal,
+  retainGatewayRootWorkAdmissionContinuation,
+} from "../../../process/gateway-work-admission.js";
+import { findSessionControllerOperationByRunId } from "../../../sessions/session-controller.queries.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
@@ -123,11 +127,16 @@ export abstract class SubagentWaitManager {
     const assertCurrent = () => {
       currentEntry();
     };
+    const drainSignal = getGatewayRestartDrainSignal();
     const scheduleWaitRetry = (entry: SubagentRunRecord, reason: string, error?: string) => {
+      if (drainSignal.aborted) {
+        return;
+      }
       this.options.scheduleSweep({ delayMs: 1_000 });
       setTimeout(() => {
         const current = this.options.runs.get(runId);
         if (
+          drainSignal.aborted ||
           !isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) ||
           !current ||
           !isSameSubagentRunOwner(current, entry) ||
@@ -303,7 +312,11 @@ export abstract class SubagentWaitManager {
           );
           return;
         }
-        if (isTerminalWaitTimeout || hardRunTimeoutEndedAt !== undefined) {
+        if (
+          isTerminalWaitTimeout ||
+          (hardRunTimeoutEndedAt !== undefined &&
+            findSessionControllerOperationByRunId(runId)?.key !== entry.childSessionKey)
+        ) {
           const timeoutEndedAt =
             typeof wait.endedAt === "number" ? wait.endedAt : hardRunTimeoutEndedAt;
           await completeWithDeadline(observedStartedAt, timeoutEndedAt, now, () =>

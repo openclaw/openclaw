@@ -6,6 +6,7 @@
     <string name="controls" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Controlli"</string>
     <string name="talk" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Parla"</string>
     <string name="real_time_audio_failed" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Errore nell\'audio dell\'orologio"</string>
+    <string name="live_interrupted" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Un\'altra app ha preso il controllo. Tocca Live per riprovare."</string>
     <string name="microphone_permission_required" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Autorizzazione per il microfono necessaria"</string>
     <string name="open_settings" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Apri le impostazioni"</string>
     <string name="dictate" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Detta"</string>
@@ -135,6 +136,7 @@
     <string name="pulse_phase_counts" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"In coda %1$d, In esecuzione %2$d, Completati %3$d, Non riusciti %4$d, Nascosti %5$d"</string>
     <string name="pulse_more_phases" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Altre fasi non mostrate"</string>
     <string name="pulse_unknown" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Sconosciuto"</string>
+    <string name="spoken_reply_preview" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Ecco l’inizio della risposta. %1$s"</string>
     <string name="read_full_reply" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Leggi la risposta completa"</string>
     <string name="reply_stream_preview" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Anteprima in tempo reale. Leggi la risposta completa quando sarà terminata."</string>
     <string name="reply_previous_page" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Parte precedente"</string>

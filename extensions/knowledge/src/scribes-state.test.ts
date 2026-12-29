@@ -59,9 +59,9 @@ describe("scribes catalog", () => {
     const once = scribeSetup("conversations", "once", defaultOptions("conversations"), "UTC");
     expect(once.options).toEqual({ scope: "active", since: "30d" });
     const memory = setupPrompt(
-      scribeSetup("memory", "once", { sources: ["memory-md", "dreams"] }, "UTC"),
+      scribeSetup("memory", "once", { sources: ["memory-md", "lancedb"] }, "UTC"),
     );
-    expect(memory).toContain("- Memory sources: MEMORY.md and the Dreaming diary (DREAMS.md).");
+    expect(memory).toContain("- Memory sources: MEMORY.md and this agent’s saved memories.");
     expect(memory).toContain("`Scribe status: done — <one sentence with counts");
     expect(memory).toContain(
       '1. Start with knowledge_memory_import_progress using {"operation":"check"}',
@@ -264,7 +264,7 @@ describe("scribes catalog", () => {
       ),
     ];
     const digest = createHash("sha256").update(messages.join("\n\u0000\n")).digest("hex");
-    expect(digest).toBe("774ed26495a18bbe4017d7f382a96a20a7e2da909c3338469c22ba5f737fdcf6");
+    expect(digest).toBe("c628a138bfe30d8eede3e6871ba5772808df108b2e47ee3c74da5f94a6196b25");
   });
 
   it("recognizes run messages earlier versions generated and keeps edited ones", () => {
@@ -643,6 +643,9 @@ describe("scribes state", () => {
     const repaired = await load([repair, assistant("Scribe status: on — repaired")]);
     expect([repaired.status, repaired.result?.summary]).toEqual(["on", "store is read-only"]);
     expect((await load([repair, { ...result("on"), timestamp: 1_600 }])).status).toBe("on");
+    replies.push({ ...assistant("Scribe status: on — 8 learned, 9 remaining"), timestamp: 1_700 });
+    const partial = await load([setup]);
+    expect([partial.status, partial.result?.summary]).toEqual(["on", "8 learned, 9 remaining"]);
     replies.push({ ...assistant("Checked."), timestamp: 1_800 });
     expect((await load([setup])).result).toBeUndefined();
   });

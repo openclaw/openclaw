@@ -1,7 +1,9 @@
 import Observation
 import OpenClawKit
+import OpenClawProtocol
 import SwiftUI
 import UIKit
+import WebKit
 import XCTest
 @testable import OpenClaw
 @testable import OpenClawChatUI
@@ -11,7 +13,11 @@ private enum ChatTypingMainRunLoop {
     /// Checks readiness at the test's own stack base, without requiring the run loop to idle.
     /// An awaited continuation can instead resume inside UIKit's nested keyboard run loop, mid-SwiftUI
     /// update, where a retired composer is still attached and cleared but not yet replaced.
-    static func settle(until isSettled: @escaping @MainActor () -> Bool) {
+    static func settle(
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        until isSettled: @escaping @MainActor () -> Bool)
+    {
         let runLoop = CFRunLoopGetMain()
         let deadline = Date(timeIntervalSinceNow: 5)
         var depth = 0
@@ -35,7 +41,11 @@ private enum ChatTypingMainRunLoop {
             // A busy source can suppress beforeWaiting. Return after handling it, outside nested UIKit loops.
             CFRunLoopRunInMode(.defaultMode, max(0, deadline.timeIntervalSinceNow), true)
         } while !isSettled() && deadline.timeIntervalSinceNow > 0
-        XCTAssertTrue(isSettled(), "Main run loop did not reach the expected state at the test's stack base")
+        XCTAssertTrue(
+            isSettled(),
+            "Main run loop did not reach the expected state at the test's stack base",
+            file: file,
+            line: line)
     }
 }
 
@@ -79,11 +89,29 @@ private struct ChatTypingRenderBoundary: UIViewRepresentable {
     }
 }
 
+/// RootSidebarObscuredEnvironment publishes its cover in onChange. Observe the value
+/// ChatProTab actually receives before sending a command or toggling the cover again.
+private struct ChatTypingCoverBoundary: View {
+    @OpenClawChatObscured private var isObscured
+    let probe: ChatTypingRenderProbe
+
+    var body: some View {
+        ChatTypingRenderBoundary(phase: self.isObscured ? 1 : 0, probe: self.probe)
+    }
+}
+
 private struct ChatTypingRenderedOwner: View {
+    var rootCover = RootSidebarPresentation(isPresented: false)
+    let sidebar = RootSidebarPresentation(isPresented: false)
+    let coverProbe = ChatTypingRenderProbe()
+
     var body: some View {
         NavigationStack {
             ChatProTab(headerSidebarAction: nil, startFirstGatewaySetup: nil)
         }
+        .background(ChatTypingCoverBoundary(probe: self.coverProbe))
+        .modifier(RootSidebarObscuredEnvironment(
+            presentation: self.sidebar, isDrawerLayout: false, isRootCovered: self.rootCover.isPresented))
     }
 }
 
@@ -151,9 +179,9 @@ final class ChatTypingFocusTests: XCTestCase {
             (false, .empty, nil, .talk),
             (true, .empty, .stop, .stop),
             (false, .text, nil, .send),
-            (true, .text, .stop, .stop),
+            (true, .text, .stop, .send),
             (false, .attachment, nil, .send),
-            (true, .attachment, .stop, .stop),
+            (true, .attachment, .stop, .send),
         ]
         for scenario in cases {
             model.pendingRuns = scenario.run ? ["accepted-run"] : []
@@ -244,11 +272,14 @@ final class ChatTypingFocusTests: XCTestCase {
             return count
         }
 
-        // Stop and Send never show together. The fixture has no outbox, so this draft cannot be
-        // queued behind the reply and the one button stays Stop.
         XCTAssertEqual(try primaryControlCount(), 1)
+        // The fixture has no outbox, so this draft cannot go out during the reply. Send waits, disabled,
+        // instead of turning into a Stop that would end the reply.
+        XCTAssertEqual(composer.phonePrimaryRole, .send)
         XCTAssertFalse(model.canSend)
-        XCTAssertEqual(composer.phonePrimaryRole, .stop)
+        XCTAssertNil(model.send())
+        XCTAssertEqual(model.input, "Keep this follow-up draft")
+        XCTAssertTrue(model.pendingRuns.contains("active-response"))
         model.input = ""
         XCTAssertEqual(try primaryControlCount(), 1)
         XCTAssertEqual(composer.phonePrimaryRole, .stop)
@@ -398,6 +429,164 @@ final class ChatTypingFocusTests: XCTestCase {
             XCTAssertEqual(model.input, expectedDraft)
             XCTAssertEqual(editor.text, expectedDraft)
         }
+    }
+
+    func testSessionSwitchRetiresCommandDesktopBeforePresentingNewQuestion() async throws {
+        try await self.checkCommandDesktopReplacement(reconnect: false)
+    }
+
+    func testReconnectRetiresCommandDesktopBeforePresentingNewQuestion() async throws {
+        try await self.checkCommandDesktopReplacement(reconnect: true)
+    }
+
+    private func checkCommandDesktopReplacement(reconnect: Bool) async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let app = NodeAppModel()
+        if reconnect {
+            await app.prepareClientDatabases()
+            app.apply(.connected(GatewaySessionInfo(hasAdminScope: true)), to: .operator, route: nil)
+            app.focusChatSession("agent:main:desktop-b")
+        } else {
+            app.enterScreenshotFixtureMode()
+        }
+        app.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-desktop-session")
+        let owner = app.chatPresentation
+        owner.sync(appModel: app)
+        let model = try XCTUnwrap(owner.viewModel)
+        defer { model.detachTransport() }
+        await model.bootstrapTask?.value
+        let presentationID = owner.presentationID
+        let gatewayController = GatewayConnectionController(appModel: app, startDiscovery: false)
+        let rootCover = RootSidebarPresentation(isPresented: false)
+        let renderedOwner = ChatTypingRenderedOwner(rootCover: rootCover)
+        let controller = UIHostingController(rootView: renderedOwner
+            .environment(AppAppearanceModel())
+            .environment(app)
+            .environment(app.voiceWake)
+            .environment(gatewayController)
+            .environment(\.scenePhase, .active))
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.screen.bounds
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKeyAndVisible()
+        }
+        controller.view.layoutIfNeeded()
+        ChatTypingMainRunLoop.settle {
+            renderedOwner.coverProbe.renderedPhase == 0 && Self.composer(in: controller.view) != nil
+        }
+
+        app.pendingDesktopCommand = .init(
+            sourceID: "desktop-a",
+            open: true,
+            sessionKey: model.sessionKey,
+            agentID: "main",
+            authorityGeneration: app.operatorAuthorityGeneration)
+        ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view) != nil }
+        // The embedded Back action targets the Gateway root. Use the mounted delegate
+        // without racing WebKit's initial navigation to the synthetic fixture host.
+        func embeddedBack(_ desktop: WKWebView) throws {
+            let delegate = try XCTUnwrap(desktop.navigationDelegate as? AuthenticatedControlUIWebViewCoordinator)
+            let root = try XCTUnwrap(URL(string: "https://typing-focus.example.test/"))
+            delegate.decideNavigation(to: root, isMainFrame: true) { XCTAssertEqual($0, .cancel) }
+        }
+        let commandDesktop = try XCTUnwrap(Self.desktopWebView(in: controller.view))
+        if reconnect {
+            app.pendingDesktopCommand = .init(
+                sourceID: nil,
+                open: false,
+                sessionKey: model.sessionKey,
+                agentID: "main",
+                authorityGeneration: app.operatorAuthorityGeneration)
+        } else {
+            try embeddedBack(commandDesktop)
+        }
+        ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view) == nil }
+        app.pendingDesktopCommand = .init(
+            sourceID: "desktop-a",
+            open: true,
+            sessionKey: model.sessionKey,
+            agentID: "main",
+            authorityGeneration: app.operatorAuthorityGeneration)
+        ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view) != nil }
+        let originalDesktop = try XCTUnwrap(Self.desktopWebView(in: controller.view))
+        XCTAssertFalse(originalDesktop === commandDesktop)
+
+        let record = try JSONDecoder().decode(QuestionRecord.self, from: Data(#"""
+        {
+          "id":"desktop-b-request","sessionKey":"agent:main:desktop-b","runId":"desktop-b-run",
+          "createdAtMs":1000000,"expiresAtMs":4000000000000,"status":"pending",
+          "questions":[{"questionId":"required_action","header":"Manual step","question":"Confirm B.",
+            "desktop":{"source":{"kind":"environment","environmentId":"desktop-b"}},
+            "options":[{"label":"Ready to recheck"},{"label":"Stop this task"}],"isOther":false}]
+        }
+        """#.utf8))
+        if reconnect {
+            model.upsertQuestion(record)
+            XCTAssertEqual(model.pendingDesktopHandoffs.first?.sourceID, "desktop-b")
+            app.apply(.dropped, to: .operator, route: nil)
+            ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view) == nil }
+            app.apply(.connected(GatewaySessionInfo(hasAdminScope: true)), to: .operator, route: nil)
+            XCTAssertTrue(model.pendingDesktopHandoffs.isEmpty)
+        } else {
+            app.focusChatSession("agent:main:desktop-b")
+        }
+        owner.sync(appModel: app)
+        await model.bootstrapTask?.value
+        XCTAssertTrue(owner.viewModel === model)
+        XCTAssertEqual(owner.presentationID, presentationID)
+        rootCover.isPresented = true
+        ChatTypingMainRunLoop.settle { renderedOwner.coverProbe.renderedPhase == 1 }
+        model.upsertQuestion(record)
+        app.pendingDesktopCommand = .init(
+            sourceID: "covered",
+            open: true,
+            sessionKey: model.sessionKey,
+            agentID: "main",
+            authorityGeneration: app.operatorAuthorityGeneration)
+        ChatTypingMainRunLoop.settle { app.pendingDesktopCommand == nil }
+        XCTAssertNil(Self.desktopWebView(in: controller.view))
+        rootCover.isPresented = false
+        ChatTypingMainRunLoop.settle { renderedOwner.coverProbe.renderedPhase == 0 }
+        ChatTypingMainRunLoop.settle {
+            guard let desktop = Self.desktopWebView(in: controller.view) else { return false }
+            return desktop !== originalDesktop
+        }
+        func confirmAfterReconnect(file: StaticString = #filePath, line: UInt = #line) {
+            app.apply(.dropped, to: .operator, route: nil)
+            ChatTypingMainRunLoop.settle(file: file, line: line) { Self.desktopWebView(in: controller.view) == nil }
+            app.apply(.connected(GatewaySessionInfo(hasAdminScope: true)), to: .operator, route: nil)
+            XCTAssertTrue(model.pendingDesktopHandoffs.isEmpty)
+            model.upsertQuestion(record)
+        }
+        if reconnect {
+            confirmAfterReconnect()
+            ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view)?.isHidden == false }
+        }
+        let questionDesktop = try XCTUnwrap(Self.desktopWebView(in: controller.view))
+        try embeddedBack(questionDesktop)
+        ChatTypingMainRunLoop.settle { questionDesktop.isHidden }
+        XCTAssertTrue(Self.desktopWebView(in: controller.view) === questionDesktop)
+        if reconnect {
+            confirmAfterReconnect()
+            rootCover.isPresented = true
+            ChatTypingMainRunLoop.settle { renderedOwner.coverProbe.renderedPhase == 1 }
+            rootCover.isPresented = false
+            ChatTypingMainRunLoop.settle { renderedOwner.coverProbe.renderedPhase == 0 }
+            XCTAssertNil(Self.desktopWebView(in: controller.view))
+        }
+        XCTAssertEqual(model.pendingDesktopHandoffs.first?.sourceID, "desktop-b")
+        XCTAssertEqual(model.visibleQuestionCards.first?.status(), .pending)
+    }
+
+    private static func desktopWebView(in view: UIView) -> WKWebView? {
+        if let webView = view as? WKWebView { return webView }
+        return view.subviews.lazy.compactMap { Self.desktopWebView(in: $0) }.first
     }
 
     private static func checkTyping(changesAccount: Bool) throws {

@@ -118,6 +118,41 @@ describe("legacy MCP server config migrate", () => {
       paths: ["nodeHost.mcp.servers"],
       message: "use camelCase spellings and cwd",
     },
+    {
+      name: "server timeouts in both scopes",
+      raw: {
+        mcp: {
+          servers: {
+            alias: command({ connectTimeout: 2, connect_timeout: 3, timeout: 4 }),
+            canonical: command({ connectTimeout: 2, connectionTimeoutMs: 500 }),
+          },
+        },
+        nodeHost: {
+          mcp: {
+            servers: {
+              alias: command({ connect_timeout: 1.5, timeout: 4, requestTimeoutMs: 750 }),
+            },
+          },
+        },
+      },
+      expected: {
+        mcp: {
+          servers: {
+            alias: command({ connectionTimeoutMs: 2000, requestTimeoutMs: 4000 }),
+            canonical: command({ connectionTimeoutMs: 500 }),
+          },
+        },
+        nodeHost: {
+          mcp: {
+            servers: {
+              alias: command({ connectionTimeoutMs: 1500, requestTimeoutMs: 750 }),
+            },
+          },
+        },
+      },
+      paths: ["mcp.servers", "nodeHost.mcp.servers"],
+      message: "timeout aliases were retired",
+    },
     ...(["mcp", "nodeHost"] as const).map((owner) => ({
       name: `${owner} transports`,
       raw:

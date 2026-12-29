@@ -6,6 +6,7 @@
     <string name="controls" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"नियंत्रण"</string>
     <string name="talk" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"बात करें"</string>
     <string name="real_time_audio_failed" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"घड़ी का ऑडियो विफल रहा"</string>
+    <string name="live_interrupted" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"किसी दूसरे ऐप ने नियंत्रण ले लिया। दोबारा कोशिश करने के लिए लाइव पर टैप करें।"</string>
     <string name="microphone_permission_required" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"माइक्रोफ़ोन की अनुमति आवश्यक"</string>
     <string name="open_settings" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"सेटिंग्स खोलें"</string>
     <string name="dictate" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"बोलकर लिखें"</string>
@@ -135,6 +136,7 @@
     <string name="pulse_phase_counts" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"कतार में %1$d, चल रहे %2$d, पूरे हुए %3$d, विफल %4$d, छिपे हुए %5$d"</string>
     <string name="pulse_more_phases" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"अन्य चरण नहीं दिखाए गए"</string>
     <string name="pulse_unknown" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"अज्ञात"</string>
+    <string name="spoken_reply_preview" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"जवाब की शुरुआत यह है। %1$s"</string>
     <string name="read_full_reply" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"पूरा उत्तर पढ़ें"</string>
     <string name="reply_stream_preview" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"लाइव पूर्वावलोकन। जवाब पूरा होने पर उसे पूरा पढ़ें।"</string>
     <string name="reply_previous_page" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"पिछला भाग"</string>

@@ -4,6 +4,8 @@ import {
   resolveExtraParams,
   resolvePreparedExtraParams,
 } from "./embedded-agent-runner/extra-params.js";
+import { prepareModelProfilePrompt, resolveModelProfilePrompt } from "./model-profile-prompt.js";
+import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import type { ProviderModelProfilePolicy } from "./model-profile.types.js";
 import {
   hasBuiltInReasoningDefault,
@@ -80,6 +82,61 @@ describe("profile generation defaults", () => {
     });
   });
 
+  it("tracks Foundry backing models without changing deployment ids or OpenAI request defaults", async () => {
+    const foundry: ProviderModelProfilePolicy = await loadBundledPluginFacade({
+      pluginId: "microsoft-foundry",
+      artifactBasename: "provider-policy-api",
+    });
+    const selected = {
+      provider: "microsoft-foundry",
+      runtime: "openclaw",
+      modelId: "deployment",
+      wireModelId: "deployment",
+      policy: foundry,
+    };
+    const first = prepareCandidateModelProfile({
+      ...selected,
+      modelParams: { canonicalModelId: "gpt-5.4" },
+    });
+    const second = prepareCandidateModelProfile({
+      ...selected,
+      modelParams: { canonicalModelId: "gpt-4o" },
+      previous: first,
+    });
+    const restored = prepareCandidateModelProfile({
+      ...selected,
+      modelParams: { canonicalModelId: "gpt-5.4" },
+      previous: second,
+    });
+    const explicit = prepareCandidateModelProfile({
+      ...selected,
+      modelParams: { canonicalModelId: "gpt-5.4" },
+      config: { agents: { defaults: { modelProfile: "openclaw/base" } } },
+      previous: restored,
+    });
+    for (const [prepared, gpt] of [
+      [first, true],
+      [second, false],
+      [restored, true],
+      [explicit, false],
+    ] as const) {
+      const { resolved } = prepared.modelProfile;
+      expect(resolved.profileId).toBe(gpt ? "openclaw/gpt-5" : "openclaw/base");
+      expect(resolved.context).toMatchObject({
+        canonicalModelId: "deployment",
+        wireModelId: "deployment",
+      });
+      const projected = resolveModelProfilePrompt(
+        prepareModelProfilePrompt(resolved),
+        undefined,
+        selected.provider,
+      );
+      expect(Boolean(projected?.sectionOverrides?.interaction_style)).toBe(gpt);
+      expect(resolved.common?.behavior?.chat?.defaults?.generation?.verbosity).toBeUndefined();
+      expect(resolved.common?.behavior?.chat?.defaults?.tools?.parallelCalls).toBeUndefined();
+    }
+  });
+
   it("preserves the order of rejected bindings in selection diagnostics", () => {
     const { resolved } = resolveBuiltInModelProfile({ ...context, canonicalModelId: "unknown" });
     const ids = resolved.diagnostics.map(({ profileId }) => profileId);
@@ -103,7 +160,7 @@ describe("profile generation defaults", () => {
 
   it("finds native reasoning defaults without treating shared prompt profiles as defaults", () => {
     expect(hasBuiltInReasoningDefault("meta", "muse")).toBe(true);
-    expect(hasBuiltInReasoningDefault("meta", "embedded")).toBe(false);
+    expect(hasBuiltInReasoningDefault("meta", "embedded")).toBe(true);
     expect(hasBuiltInReasoningDefault("unknown", "muse")).toBe(false);
     expect(hasBuiltInReasoningDefault("google", "embedded")).toBe(true);
     expect(hasBuiltInReasoningDefault("google", "google-gemini-cli")).toBe(false);

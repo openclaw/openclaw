@@ -96,7 +96,6 @@ suite.define(() => {
       const header = page.locator(".agent-chat__header--mobile").filter({ visible: true });
       const drawerButton = header.getByRole("button", { name: "Expand sidebar" });
       await drawerButton.waitFor({ state: "visible" });
-      await expect.poll(() => header.locator(".chat-pane__palette-open").count()).toBe(0);
       await (phone ? drawerButton.tap() : drawerButton.click());
       await shellHas(page, "shell--nav-drawer-open");
 

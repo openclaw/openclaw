@@ -14,6 +14,8 @@ import {
   canReadDetailedUpdateMetadata,
   GATEWAY_EVENT_UPDATE_AVAILABLE,
   projectUpdateAvailable,
+  projectUpdateSchedule,
+  supportsHostUpdateInstall,
   type GatewayUpdateAvailableEventPayload,
 } from "./events.js";
 import type { GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
@@ -51,20 +53,34 @@ export function createDeferredGatewayUpdateCheck(params: {
     if (stopped || params.isClosing?.()) {
       return;
     }
-    const detailedConnIds = params.getClientConnIds((client) =>
-      canReadDetailedUpdateMetadata(client.connect.role ?? "operator", client.connect.scopes ?? []),
-    );
-    const legacyConnIds = new Set(params.getClientConnIds());
-    for (const connId of detailedConnIds) {
-      legacyConnIds.delete(connId);
-    }
+    const detailedConnIds = new Set<string>();
+    const legacyConnIds = new Set<string>();
+    const publicConnIds = params.getClientConnIds(({ connect, connId }) => {
+      if (!canReadDetailedUpdateMetadata(connect.role ?? "operator", connect.scopes ?? [])) {
+        return true;
+      }
+      if (connId) {
+        const legacy =
+          payload.schedule?.install?.kind === "host" && !supportsHostUpdateInstall(connect.caps);
+        (legacy ? legacyConnIds : detailedConnIds).add(connId);
+      }
+      return false;
+    });
     params.broadcastToConnIds(GATEWAY_EVENT_UPDATE_AVAILABLE, payload, detailedConnIds, {
       dropIfSlow: true,
     });
+    if (legacyConnIds.size && payload.schedule) {
+      params.broadcastToConnIds(
+        GATEWAY_EVENT_UPDATE_AVAILABLE,
+        { ...payload, schedule: projectUpdateSchedule(payload.schedule) },
+        legacyConnIds,
+        { dropIfSlow: true },
+      );
+    }
     params.broadcastToConnIds(
       GATEWAY_EVENT_UPDATE_AVAILABLE,
       { updateAvailable: projectUpdateAvailable(payload.updateAvailable, false) ?? null },
-      legacyConnIds,
+      publicConnIds,
       { dropIfSlow: true },
     );
   };
@@ -104,6 +120,7 @@ export function createDeferredGatewayUpdateCheck(params: {
     started = true;
     runWatcher = startUpdateRunWatcher({
       lifecycle,
+      isClosing: params.isClosing,
       broadcast: (event, payload) =>
         params.broadcastToConnIds(event, payload, params.getClientConnIds()),
       log: params.log,

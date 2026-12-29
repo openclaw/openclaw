@@ -191,7 +191,7 @@ async function packageFixture(
 it.each([
   [undefined, "global-install-failed"],
   ["EACCES", "global-install-permission-denied"],
-] as const)("classifies a package-update catch (%s) as %s", async (code, reason) => {
+] as const)("classifies a candidate validation exception (%s) as %s", async (code, reason) => {
   const { params, expectOriginal } = await packageFixture(base, "2.0.0");
   const result = await runPackageInstallUpdate({
     ...params,
@@ -203,7 +203,7 @@ it.each([
     status: "error",
     reason,
     failedStep: {
-      name: "package-update",
+      name: "package-verify",
       exitCode: 1,
       failureFacts: expect.arrayContaining([
         expect.objectContaining({

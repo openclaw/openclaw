@@ -1,20 +1,29 @@
-import type { webhook } from "@line/bot-sdk";
+import { json } from "node:stream/consumers";
+import { HTTPFetchError, type webhook } from "@line/bot-sdk";
+import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
+import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLineRuntime } from "./runtime.js";
 import type { LineAccountConfig } from "./types.js";
 import { createTestMessageEvent } from "./webhook-spool.test-support.js";
 
 type MessageEvent = webhook.MessageEvent;
+const noticePushResult = {
+  messageId: "notice",
+  chatId: "pairing-user",
+  receipt: createMessageReceiptFromOutboundResults({
+    results: [{ channel: "line", messageId: "notice", chatId: "pairing-user" }],
+  }),
+};
 
 const pairingDeliveryMocks = vi.hoisted(() => ({
   invokePairingReply: false,
-  pushMessageLine: vi.fn<
-    (...args: Parameters<typeof import("./send.js").pushMessageLine>) => Promise<void>
-  >(async () => {
-    throw new Error("pushMessageLine should not be called from bot-handlers tests");
+  challenge: "Pairing challenge",
+  pushMessagesLine: vi.fn<typeof import("./send.js").pushMessagesLine>(async () => {
+    throw new Error("pushMessagesLine should not be called from bot-handlers tests");
   }),
   replyMessageLine: vi.fn<
     (...args: Parameters<typeof import("./send.js").replyMessageLine>) => Promise<void>
@@ -24,10 +33,7 @@ const pairingDeliveryMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => ({
-  implicitMentionKindWhen: (await import("openclaw/plugin-sdk/channel-mention-gating"))
-    .implicitMentionKindWhen,
-  logInboundDrop: (await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>())
-    .logInboundDrop,
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>()),
   buildMentionRegexes: () => [],
   isChannelPartialDeliveryError: (error: unknown) =>
     Boolean(
@@ -37,10 +43,12 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => ({
     ),
   matchesMentionPatterns: () => false,
 }));
-const { buildChannelInboundEventContext } = await vi.importActual<
-  typeof import("openclaw/plugin-sdk/channel-inbound")
->("openclaw/plugin-sdk/channel-inbound");
-vi.mock("openclaw/plugin-sdk/channel-pairing", () => ({
+const { buildChannelInboundEventContext, createChannelPartialDeliveryError } =
+  await vi.importActual<typeof import("openclaw/plugin-sdk/channel-inbound")>(
+    "openclaw/plugin-sdk/channel-inbound",
+  );
+vi.mock("openclaw/plugin-sdk/channel-pairing", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/channel-pairing")>()),
   createChannelPairingChallengeIssuer:
     ({ upsertPairingRequest }: { upsertPairingRequest: (args: unknown) => Promise<unknown> }) =>
     async ({
@@ -55,7 +63,7 @@ vi.mock("openclaw/plugin-sdk/channel-pairing", () => ({
       await upsertPairingRequest({ id: senderId, meta: {} });
       onCreated?.();
       if (pairingDeliveryMocks.invokePairingReply) {
-        await sendPairingReply?.("Pairing challenge");
+        await sendPairingReply?.(pairingDeliveryMocks.challenge);
       }
     },
 }));
@@ -114,10 +122,11 @@ vi.mock("./download.js", async (importActual) => ({
   downloadLineMedia: downloadLineMediaMock,
 }));
 
-vi.mock("./send.js", () => ({
+vi.mock("./send.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./send.js")>()),
   getLineGroupName: vi.fn(),
   getUserDisplayName: getUserDisplayNameMock,
-  pushMessageLine: pairingDeliveryMocks.pushMessageLine,
+  pushMessagesLine: pairingDeliveryMocks.pushMessagesLine,
   replyMessageLine: pairingDeliveryMocks.replyMessageLine,
 }));
 
@@ -159,6 +168,15 @@ vi.mock("./bot-message-context.js", async (importOriginal) => ({
 
 const { handleLineWebhookEvents } = await import("./bot-handlers.js");
 type LineWebhookContext = Parameters<typeof import("./bot-handlers.js").handleLineWebhookEvents>[1];
+
+function rejectedReplyToken() {
+  return new HTTPFetchError("400 - invalid reply token", {
+    status: 400,
+    statusText: "Bad Request",
+    headers: new Headers(),
+    body: "invalid reply token",
+  });
+}
 
 function postbackEvent(
   webhookEventId: string,
@@ -377,8 +395,9 @@ describe("handleLineWebhookEvents", () => {
       }),
     );
     pairingDeliveryMocks.invokePairingReply = false;
-    pairingDeliveryMocks.pushMessageLine.mockReset().mockImplementation(async () => {
-      throw new Error("pushMessageLine should not be called from bot-handlers tests");
+    pairingDeliveryMocks.challenge = "Pairing challenge";
+    pairingDeliveryMocks.pushMessagesLine.mockReset().mockImplementation(async () => {
+      throw new Error("pushMessagesLine should not be called from bot-handlers tests");
     });
     pairingDeliveryMocks.replyMessageLine.mockReset().mockImplementation(async () => {
       throw new Error("replyMessageLine should not be called from bot-handlers tests");
@@ -427,18 +446,95 @@ describe("handleLineWebhookEvents", () => {
     expect(readAllowFromStoreMock).not.toHaveBeenCalled();
   });
 
-  it("falls back to push when the pairing reply was not delivered", async () => {
-    pairingDeliveryMocks.invokePairingReply = true;
-    pairingDeliveryMocks.replyMessageLine.mockRejectedValueOnce(
-      new Error("provider delivery rejected"),
-    );
-    await createHarness({ dmPolicy: "pairing" }).receive(
-      textEvent("pairing-final", "pairing-user", "pairing-final-event"),
-    );
+  it.each(["accepted", "rejected", "uncertain"] as const)(
+    "bounds the account pairing challenge on the wire when the token reply is %s",
+    async (outcome) => {
+      const { context, receive } = createHarness({ dmPolicy: "pairing" });
+      context.cfg.channels = {
+        line: { textChunkLimit: 100, accounts: { work: { textChunkLimit: 20 } } },
+      };
+      context.account.accountId = "work";
+      const challenge = "0123456789".repeat(25);
+      pairingDeliveryMocks.challenge = challenge;
+      pairingDeliveryMocks.invokePairingReply = true;
+      const send = await vi.importActual<typeof import("./send.js")>("./send.js");
+      pairingDeliveryMocks.replyMessageLine.mockImplementation(send.replyMessageLine);
+      pairingDeliveryMocks.pushMessagesLine.mockImplementation(send.pushMessagesLine);
+      const calls: Array<{ path: string; texts: string[] }> = [];
+      await withServer(
+        (req, res) => {
+          void json(req).then((value) => {
+            const { messages } = value as { messages: Array<{ text: string }> };
+            const path = req.url ?? "";
+            calls.push({ path, texts: messages.map(({ text }) => text) });
+            const status =
+              path.endsWith("/reply") && outcome !== "accepted"
+                ? outcome === "rejected"
+                  ? 400
+                  : 503
+                : 200;
+            res.writeHead(status, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify(
+                status === 200
+                  ? {
+                      sentMessages: messages.map((_, i) => ({ id: String(calls.length * 10 + i) })),
+                    }
+                  : { message: "Reply failed" },
+              ),
+            );
+          });
+        },
+        async (origin) => {
+          const originalFetch = globalThis.fetch;
+          vi.stubGlobal(
+            "fetch",
+            vi.fn<typeof fetch>((input, init) => {
+              const url = new URL(input instanceof Request ? input.url : input);
+              expect(url.origin).toBe("https://api.line.me");
+              expect(url.pathname).toMatch(/^\/v2\/bot\/message\/(push|reply)$/u);
+              return originalFetch(new URL(url.pathname, origin), init);
+            }),
+          );
+          try {
+            await receive(textEvent("bounded-overflow", "pairing-user", "bounded-overflow-event"));
+          } finally {
+            vi.unstubAllGlobals();
+          }
+        },
+      );
+      expect(calls[0]?.path).toBe("/v2/bot/message/reply");
+      expect(calls[0]?.texts).toHaveLength(5);
+      expect(calls.slice(1).every(({ path }) => path === "/v2/bot/message/push")).toBe(true);
+      expect(
+        calls.flatMap(({ texts }) => texts).every((part) => part.length > 0 && part.length <= 20),
+      ).toBe(true);
+      if (outcome === "uncertain") {
+        expect(calls).toHaveLength(1);
+      } else {
+        const accepted = outcome === "accepted" ? calls : calls.slice(1);
+        expect(accepted.map(({ texts }) => texts.length)).toEqual([5, 5, 3]);
+        expect(accepted.flatMap(({ texts }) => texts).join("")).toBe(challenge);
+      }
+    },
+  );
 
-    expect(pairingDeliveryMocks.replyMessageLine).toHaveBeenCalledOnce();
-    expect(pairingDeliveryMocks.pushMessageLine).toHaveBeenCalledTimes(1);
-  });
+  it.each([
+    { failure: rejectedReplyToken(), pushes: 1 },
+    { failure: new Error("reply transport failed"), pushes: 0 },
+  ])(
+    "pushes a pairing challenge only after confirmed non-delivery: $failure.message",
+    async ({ failure, pushes }) => {
+      pairingDeliveryMocks.invokePairingReply = true;
+      pairingDeliveryMocks.replyMessageLine.mockRejectedValueOnce(failure);
+      pairingDeliveryMocks.pushMessagesLine.mockResolvedValue(noticePushResult);
+      await createHarness({ dmPolicy: "pairing" }).receive(
+        textEvent("pairing-final", "pairing-user", "pairing-final-event"),
+      );
+      expect(pairingDeliveryMocks.replyMessageLine).toHaveBeenCalledOnce();
+      expect(pairingDeliveryMocks.pushMessagesLine).toHaveBeenCalledTimes(pushes);
+    },
+  );
 
   it("does not authorize DM senders from another account's pairing-store entries", async () => {
     const { receive, processMessage, context } = createHarness({ dmPolicy: "pairing" });
@@ -567,7 +663,7 @@ describe("handleLineWebhookEvents", () => {
     expect(admittedBeforeWrite).toBe(false);
     expect(upsertPairingRequestMock).not.toHaveBeenCalled();
     expect(pairingDeliveryMocks.replyMessageLine).not.toHaveBeenCalled();
-    expect(pairingDeliveryMocks.pushMessageLine).not.toHaveBeenCalled();
+    expect(pairingDeliveryMocks.pushMessagesLine).not.toHaveBeenCalled();
     expect(buildLinePostbackContextMock).not.toHaveBeenCalled();
     expect(processMessage).not.toHaveBeenCalled();
   });
@@ -584,10 +680,10 @@ describe("handleLineWebhookEvents", () => {
         return { status: "failed" };
       });
       pairingDeliveryMocks.replyMessageLine.mockResolvedValueOnce(undefined);
-      pairingDeliveryMocks.pushMessageLine.mockResolvedValueOnce(undefined);
+      pairingDeliveryMocks.pushMessagesLine.mockResolvedValueOnce(noticePushResult);
       await receive(noticeEvent(`notice-failed-${revoked}-reply`));
       expect(pairingDeliveryMocks.replyMessageLine).toHaveBeenCalledTimes(revoked ? 0 : 1);
-      expect(pairingDeliveryMocks.pushMessageLine).not.toHaveBeenCalled();
+      expect(pairingDeliveryMocks.pushMessagesLine).not.toHaveBeenCalled();
       expect(upsertPairingRequestMock).not.toHaveBeenCalled();
       expect(processMessage).not.toHaveBeenCalled();
     },
@@ -607,15 +703,17 @@ describe("handleLineWebhookEvents", () => {
         if (revoked) {
           readAllowFromStoreMock.mockResolvedValue([]);
         }
-        throw Object.assign(
-          new Error("reply failed"),
-          partial ? { code: "CHANNEL_PARTIAL_DELIVERY" } : {},
-        );
+        throw partial
+          ? createChannelPartialDeliveryError(new Error("activity store unavailable"), {
+              messageIds: ["accepted-notice"],
+              visibleReplySent: true,
+            })
+          : rejectedReplyToken();
       });
-      pairingDeliveryMocks.pushMessageLine.mockResolvedValueOnce(undefined);
+      pairingDeliveryMocks.pushMessagesLine.mockResolvedValueOnce(noticePushResult);
       await receive(noticeEvent(`notice-fallback-${revoked}-${partial}`));
       expect(pairingDeliveryMocks.replyMessageLine).toHaveBeenCalledOnce();
-      expect(pairingDeliveryMocks.pushMessageLine).toHaveBeenCalledTimes(pushed ? 1 : 0);
+      expect(pairingDeliveryMocks.pushMessagesLine).toHaveBeenCalledTimes(pushed ? 1 : 0);
       expect(upsertPairingRequestMock).not.toHaveBeenCalled();
       expect(processMessage).not.toHaveBeenCalled();
     },

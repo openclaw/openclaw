@@ -6,6 +6,7 @@ export type CommandContext =
   | "wrapper-payload";
 
 export type CommandShape =
+  | "top-level-special-assignment"
   | "pipeline"
   | "and"
   | "or"
@@ -25,6 +26,8 @@ export type SourceSpan = {
   endPosition: { row: number; column: number };
 };
 
+type AssignmentKind = "inert" | "effect" | "opaque";
+
 export type CommandStep = {
   id?: string;
   parentCommandId?: string;
@@ -35,6 +38,15 @@ export type CommandStep = {
   span: SourceSpan;
   executableSpan: SourceSpan;
   argvSpans?: SourceSpan[];
+  argvSource?: string[];
+  assignment?: AssignmentKind;
+  functionInvoked?: boolean;
+  pipeInput?: boolean;
+  zshEquals?: boolean;
+  changedAwkPath?: boolean;
+  dynamicShellPayload?: boolean;
+  unresolvedHandler?: boolean;
+  assignmentContext?: { kind: AssignmentKind; path?: boolean; home?: boolean };
 };
 
 export type CommandOperatorKind =
@@ -76,6 +88,7 @@ export type CommandRisk = { span: SourceSpan } & (
   | { kind: "alias" }
   | { kind: "function-definition"; name: string }
   | { kind: "line-continuation" }
+  | { kind: "ambiguous-token-separator" }
   | { kind: "heredoc" }
   | { kind: "here-string" }
   | { kind: "redirect" }

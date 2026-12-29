@@ -11,6 +11,7 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { deferTrajectoryLogRemoval } from "../../trajectory/runtime-log.js";
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
 import { conversationPublication } from "./session-accessor.sqlite-conversation-publication.js";
 import { commitSqliteSessionDeletion } from "./session-accessor.sqlite-deletion.js";
@@ -168,6 +169,9 @@ export function deleteSessionEntryRows(
           database.db,
           db.deleteFrom("session_nodes").where("session_key", "=", sessionKey),
         );
+        for (const id of ownedSessionIds) {
+          deferTrajectoryLogRemoval(database, id);
+        }
         conversationPublication.stageRows(database, {
           removedNodes: [sessionKey],
           removedWindows: ownedSessionIds,

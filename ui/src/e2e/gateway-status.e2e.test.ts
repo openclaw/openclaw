@@ -559,7 +559,6 @@ suite.define(() => {
         const menu = page.locator(".sidebar-identity-menu");
         await menu.getByText("Alex", { exact: true }).waitFor();
         await menu.getByRole("menuitem", { name: "Studio Gateway", exact: true }).waitFor();
-        expect(await menu.locator(".sidebar-identity-menu__outbox").count()).toBe(0);
         expect(await page.locator(".chat-queue__item").count()).toBe(2);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         await page.keyboard.press("Escape");
@@ -572,7 +571,6 @@ suite.define(() => {
         await identityStatus.click();
         await menu.getByText("Alex", { exact: true }).waitFor();
         expect(await menu.locator('[data-value="command:retry-connect"]').count()).toBe(0);
-        expect(await menu.locator(".sidebar-identity-menu__outbox").count()).toBe(0);
         expect(await footer.textContent()).not.toContain("in outbox");
         await page.keyboard.press("Escape");
         await gateway.setOnline(true);

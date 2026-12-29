@@ -8,13 +8,14 @@ import {
   createDeferred,
   withTestTimeout,
 } from "../../test/helpers/promise.js";
+import { resolveSessionArchiveReadPath } from "../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { maybeRepairLegacyRuntimeFiles } from "../commands/doctor-usage-cost-cache.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
-import { resolveSessionArchiveReadPath } from "../config/sessions/archive-compression.js";
 import { costRefreshLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { createWorkerPlacementSessionEvidenceResolver } from "../gateway/server-worker-placement-session-evidence.js";
 import { createWorkerSessionPlacementStore } from "../gateway/worker-environments/placement-store.js";
@@ -258,7 +259,6 @@ it("bounds prune writer batches and recovers partial cleanup after restart witho
     expect(readSessionCostUsageRollupRows(agentId)).toHaveLength(staleKeys.length + 1);
 
     let batches = 0;
-    let oversized = false;
     const committedKeys: string[] = [];
     const failure = new Error("Prune batch interrupted");
     const prepareLock = usageCacheSqlite.prepareSessionCostUsageRefreshLock;
@@ -275,7 +275,6 @@ it("bounds prune writer batches and recovers partial cleanup after restart witho
             );
             expect(rows.length).toBeLessThanOrEqual(1_024);
             expect(bytes <= 1024 * 1024 || rows.length === 1).toBe(true);
-            oversized ||= bytes > 1024 * 1024;
             if (++batches === 2) {
               throw failure;
             }
@@ -536,7 +535,7 @@ it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout", "doc
       sessionCostUsageNotifications.onUpdated = published;
       const slow = path.join(dir, "slow.jsonl");
       const releaseSlow = createDeferred();
-      const slowStarted = createDeferred();
+      const slowStarted = createTestCheckpoint();
       const details = mode === "details" || mode === "mixed" || mode === "timeout";
       const selected = mode === "mixed" ? [path.join(dir, "absent.jsonl"), a, b] : [a, b];
       if (mode === "timeout") {
@@ -563,7 +562,7 @@ it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout", "doc
       );
       const options = { config, agentId, startMs: 0, endMs: Date.now() };
       const scope = new AsyncWorkScope();
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const release = createDeferred();
       let lost = a;
       let chooseFromBatch = extra > 0;
@@ -653,17 +652,13 @@ it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout", "doc
               ).toBeGreaterThanOrEqual(aggregate ? 2 : 1),
             );
           } else {
-            await awaitGateBeforeSettlement(entered.promise, reading, "Refresh skipped the file");
+            await entered.waitBefore(reading, "Refresh skipped the file");
           }
         } finally {
           release.resolve();
         }
         if (mode === "timeout") {
-          await awaitGateBeforeSettlement(
-            slowStarted.promise,
-            reading,
-            "Read skipped the pending session",
-          );
+          await slowStarted.waitBefore(reading, "Read skipped the pending session");
         }
         await expect(reading).resolves.toMatchObject({
           ...(details

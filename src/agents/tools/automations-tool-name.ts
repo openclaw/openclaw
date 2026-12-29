@@ -4,6 +4,8 @@ export const isPersonalAutomationAction = (action: string, allowCreation: boolea
   action === "list" ||
   action === "get" ||
   action === "update" ||
+  action === "run" ||
+  action === "runs" ||
   (allowCreation && (action === "plan" || action === "add"));
 
 export const CRON_SCOPED_READ_ACTIONS: readonly string[] = ["list", "get", "runs"];

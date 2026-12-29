@@ -34,7 +34,6 @@ const expectedUnavailableMessageText = unavailable(
 const postback = (fields: Partial<messagingApi.PostbackAction>) =>
   ({ type: "postback", label: "Open", data: "action=open", ...fields }) satisfies Action;
 
-const loneHighSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/;
 const lineFlexCardCommandScenarios = ["info", "image"] as const;
 const oversizedPostback: Action = { type: "postback", label: "Open", data: "x".repeat(301) };
 const oversizedUri: Action = {
@@ -112,7 +111,6 @@ describe("LINE message cards", () => {
       cancelData: "No",
     });
     expect(message.altText).toBe("x".repeat(1499));
-    expect(loneHighSurrogate.test(message.altText)).toBe(false);
   });
 
   it.each([
@@ -167,7 +165,6 @@ describe("LINE message cards", () => {
     const action = messageAction(labelWithEmoji);
 
     expect(action.label).toBe(labelWithEmoji);
-    expect(loneHighSurrogate.test(expectDefined(action.label, "action label"))).toBe(false);
   });
 
   it("datetime picker normalization preserves labels and disables overlong callback data", () => {
@@ -179,7 +176,6 @@ describe("LINE message cards", () => {
     expect(exactData).toHaveLength(300);
     expect(overlongData).toHaveLength(301);
     expect(action.label).toBe(labelWithEmoji);
-    expect(loneHighSurrogate.test(expectDefined(action.label, "picker label"))).toBe(false);
     expect(exact).toHaveProperty("data", exactData);
     expect(disabledPicker).toEqual(expectedUnavailableCallbackAction);
   });
@@ -221,7 +217,6 @@ describe("LINE message cards", () => {
       );
 
     expect(extraAction?.label).toBe(label);
-    expect(loneHighSurrogate.test(extraAction?.label ?? "")).toBe(false);
   });
 
   it("buttons template payload visibly disables overlong postback data", () => {

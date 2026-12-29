@@ -15,13 +15,12 @@ import {
   WORKTREE_CREATE_LEASE_SCOPE,
   WORKTREE_MUTATION_LEASE_SCOPE,
   WORKTREE_CAPACITY_RESERVATION_SCOPE,
+  worktreeDiskReserve,
   type WorktreeCapacityRequest,
   type WorktreeCapacityResult,
   type WorktreeCapacityWorkerInput,
 } from "./capacity-contract.js";
 import { assertWorktreeRegistryPredicates } from "./registry-run-end.worker.js";
-
-const GiB = 1024 ** 3;
 
 type WorktreeVolumeReservation = { device: string; bytes: number; reserve: number };
 
@@ -84,7 +83,7 @@ function reserveWorktreeCapacityInDatabase(
   input: WorktreeCapacityRequest,
 ): WorktreeCapacityResult {
   const { key, owner, demands, purpose, snapshot } = input;
-  const reserve = snapshot ? 128 * 1024 ** 2 : 4 * GiB;
+  const reserve = worktreeDiskReserve(snapshot);
   const volumes = measureVolumes(demands);
   const k = getNodeSqliteKysely<Pick<DB, "state_leases">>(db);
   const rows = executeSqliteQuerySync(

@@ -851,7 +851,9 @@ it("preserves WebSocket connection error headers and body for native auth recove
 
 it("releases completed WebSocket request bodies while keeping the connection reusable", async () => {
   const final = JSON.stringify({ type: "response.completed", response: { id: "finished" } });
-  await upstreamFixture(final);
+  const received = await upstreamFixture(final);
+  const retentionProbe = "x".repeat(1024 * 1024);
+  const model = "synthetic-model";
   const bodies: WeakRef<object>[] = [];
   const executions: AbortController[] = [];
   let released = 0;
@@ -863,7 +865,7 @@ it("releases completed WebSocket request bodies while keeping the connection reu
       signal: execution.signal,
       assertCurrent: () => {},
       release: () => {
-        expect(preparedRequest.body.retentionProbe).toBe("x".repeat(1024 * 1024));
+        expect(preparedRequest.body.model).toBe(model);
         released++;
       },
     };
@@ -876,10 +878,12 @@ it("releases completed WebSocket request bodies while keeping the connection reu
       JSON.stringify({
         ...body,
         type: "response.create",
-        retentionProbe: "x".repeat(1024 * 1024),
+        model,
+        retentionProbe,
       }),
     );
     expect((await response)[0].toString()).toBe(final);
+    expect(received[index]).toMatchObject({ retentionProbe });
     await vi.waitFor(() => expect(released).toBe(index + 1));
     await expectCollected(...bodies);
     executions[index]!.abort();

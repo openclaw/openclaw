@@ -117,6 +117,7 @@ it.each(ownerChanges)(
     try {
       await waitForFast(() => expect(authButton(page, "selected-provider")).not.toBeNull());
       authButton(page, "selected-provider")!.click();
+      await import("../../components/wizard-step-controls.tsx");
       await waitForElement(page, "#model-setup-wizard-text-input");
       await answerWizard(page, "synthetic-provider-key");
       await answerStarted.promise;

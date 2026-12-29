@@ -4,7 +4,10 @@ import {
   readCapturedSessionActorEntry,
 } from "../config/sessions/session-actor-storage-binding.js";
 import { resolveSessionWorkStartBlock } from "../config/sessions/session-work-start.js";
-import { normalizeStoreSessionKey } from "../config/sessions/store-entry.js";
+import {
+  normalizeStoreSessionKey,
+  sessionStoreWriterIdentities,
+} from "../config/sessions/store-entry.js";
 import { readSessionDelegatedParticipation } from "../gateway/session-principal-run-authority.js";
 import { isSubagentCoordinationInputProvenance } from "../sessions/input-provenance.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
@@ -46,6 +49,7 @@ export async function beginAgentCommandSessionEffect(params: {
     scope: storePath ?? `agent:${sessionAgentId}`,
     isSettling: opts.isTerminalOutcomeObserved,
     identities: [sessionKey, sessionId],
+    storeWriterIdentities: sessionStoreWriterIdentities(sessionKey),
     run: {
       runId,
       sessionKey,
@@ -76,12 +80,12 @@ export async function beginAgentCommandSessionEffect(params: {
               })
           : sessionEntry;
       if (!currentEntry && preparedSessionId) {
-        throw createSessionWorkStartChangedError(sessionKey ?? sessionId);
+        throw createSessionWorkStartChangedError(sessionKey ?? sessionId, "session removed");
       }
       const matchesIntentionalRollover =
         isNewSession && currentEntry?.sessionId === preparedSessionId;
       if (currentEntry && currentEntry.sessionId !== sessionId && !matchesIntentionalRollover) {
-        throw createSessionWorkStartChangedError(sessionKey ?? sessionId);
+        throw createSessionWorkStartChangedError(sessionKey ?? sessionId, "session replaced");
       }
       const archivedSessionError = resolveSessionWorkStartBlock(
         sessionKey ?? sessionId,

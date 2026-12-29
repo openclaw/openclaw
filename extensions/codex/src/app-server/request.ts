@@ -167,6 +167,13 @@ export async function requestCodexAppServerJson<T = JsonValue | undefined>(
 export async function requestCodexAppServerJson<T = JsonValue | undefined>(
   params: CodexAppServerJsonClientOptions & { method: string; requestParams?: unknown },
 ): Promise<T> {
+  return withCodexAppServerJsonRequest<T>(params);
+}
+
+export async function withCodexAppServerJsonRequest<T>(
+  params: CodexAppServerJsonClientOptions & { method: string; requestParams?: unknown },
+  run?: (request: CodexAppServerScopedRequest) => Promise<T>,
+): Promise<T> {
   observeControl(params.controlObservation, "prepare");
   const { prepareCodexAppServerDirectSandboxBypassBlock } = await loadSandboxGuard();
   const sandboxGuard = await prepareCodexAppServerDirectSandboxBypassBlock(params);
@@ -179,8 +186,15 @@ export async function requestCodexAppServerJson<T = JsonValue | undefined>(
         ...params,
         timeoutMessage: `codex app-server ${params.method} timed out`,
       },
-      async (request) =>
-        await request<T>({ method: params.method, requestParams: params.requestParams }),
+      async (request, _client, scope) => {
+        if (!run) {
+          return request<T>({ method: params.method, requestParams: params.requestParams });
+        }
+        const result = await run(request);
+        // A multi-page read can finish decoding after the timer is due or the owner changes.
+        scope.assertCurrent();
+        return result;
+      },
     );
   } finally {
     sandboxGuard.release();

@@ -65,6 +65,7 @@ import {
   shouldDropAssistantHistoryMessage,
 } from "./chat-display-projection.sanitize.js";
 import { stripEnvelopeFromMessages } from "./chat-sanitize.js";
+import { markSilentTurnActivity } from "./chat-turn-visibility.js";
 import type {
   CurrentUserProfileDisplay,
   CurrentUserProfileDisplayResolver,
@@ -87,6 +88,7 @@ export type ChatDisplayProjectionOptions = {
   activity?: false;
   resolveCurrentUserProfileDisplay?: CurrentUserProfileDisplayResolver;
   stripEnvelope?: boolean;
+  keepActivityFor?: ReadonlySet<string>;
   turnBoundaryPending?: PendingTurnBoundary;
   assistantErrorPending?: boolean;
   subagentCoordination?: SubagentCoordinationDisplayResolver;
@@ -327,7 +329,7 @@ function isCompletedAssistantMessage(message: Record<string, unknown>): boolean 
   );
 }
 
-function hasAssistantHistoryMaterial(message: Record<string, unknown>): boolean {
+export function hasAssistantHistoryMaterial(message: Record<string, unknown>): boolean {
   return (
     hasVisibleAssistantReplyText(message) ||
     hasAssistantDisplayableNonTextContent(message) ||
@@ -645,7 +647,7 @@ export function projectChatDisplayMessagesWithState(
   options?.subagentCoordination?.assertCurrent?.();
   const recovery = createChatHistoryRecoveryProjection(options);
   const catalogDisplay = messages.flatMap(projectPreservedCatalogMessageForDisplay);
-  recovery.append(catalogDisplay);
+  recovery.append(markSilentTurnActivity(catalogDisplay, options?.keepActivityFor));
   const recoveredErrors = recovery.result();
   const activity =
     options?.activity === false

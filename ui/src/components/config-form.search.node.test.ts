@@ -17,7 +17,7 @@ const array = (items?: Schema["items"], ...allOf: Schema[]): Schema => ({
   allOf,
 });
 const defaults = { value: {}, path: [], hints: {} };
-function matches(query: string, schema: Schema, options: Partial<Search> = {}) {
+function matches(query: string, schema: Schema, options: Partial<Search>) {
   return matchesNodeSearch({ ...defaults, schema, ...options, criteria: parse(query) });
 }
 

@@ -9,6 +9,7 @@ import {
   createSessionProviderReview,
   issueProviderReviewAcknowledgment,
 } from "../../sessions/provider-review.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { hasRecordedModelFallbackStop } from "../failover-error.js";
@@ -193,21 +194,33 @@ describe("runEmbeddedAgent silent-error retry", () => {
     expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(1);
   });
 
-  it("records a private incomplete-turn failure after exhausting retries", async () => {
-    for (let i = 0; i < 4; i += 1) {
-      mockedRunEmbeddedAttempt.mockResolvedValueOnce(emptyErrorAttempt("ollama", "glm-5.1:cloud"));
-    }
+  it.each([
+    { retryTransientErrors: undefined, attempts: 4 },
+    { retryTransientErrors: false, attempts: 1 },
+  ])(
+    "records a private incomplete-turn failure with retryTransientErrors=$retryTransientErrors",
+    async ({ retryTransientErrors, attempts }) => {
+      for (let i = 0; i < attempts; i += 1) {
+        mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+          emptyErrorAttempt("ollama", "glm-5.1:cloud"),
+        );
+      }
 
-    const result = await run({ provider: "ollama", model: "glm-5.1:cloud" });
+      const result = await run({
+        provider: "ollama",
+        model: "glm-5.1:cloud",
+        retryTransientErrors,
+      });
 
-    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(4);
-    expect(result.payloads).toBeUndefined();
-    expect(result.meta.error).toMatchObject({
-      kind: "incomplete_turn",
-      message: "No answer was returned. Ask again if you still need one.",
-      fallbackSafe: true,
-    });
-  });
+      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(attempts);
+      expect(result.payloads).toBeUndefined();
+      expect(result.meta.error).toMatchObject({
+        kind: "incomplete_turn",
+        message: "No answer was returned. Ask again if you still need one.",
+        fallbackSafe: true,
+      });
+    },
+  );
 
   it("stops after one provider policy refusal without a format failure", async () => {
     useOpenAIPlatformAuthFixture();
@@ -436,13 +449,13 @@ describe("runEmbeddedAgent silent-error retry", () => {
         if (current) {
           expect(result.payloads?.[0]).toMatchObject({
             isError: true,
-            text: "The provider refused this request (category: cyber). Revise the request and try again.",
+            text: PROVIDER_REFUSAL_NOTICE,
           });
         } else {
           expect(result.meta.error).toBeUndefined();
-          expect(result.payloads?.some((payload) => payload.text?.includes("refused"))).not.toBe(
-            true,
-          );
+          expect(
+            result.payloads?.some((payload) => payload.text?.includes(PROVIDER_REFUSAL_NOTICE)),
+          ).not.toBe(true);
         }
       },
     );

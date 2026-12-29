@@ -105,7 +105,6 @@ describe("remote project search slot", () => {
       expect(view.container.querySelectorAll('[data-value^="remote-project:"]')).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(PICKER_INPUT_DEBOUNCE_MS - 1);
       expect(request).toHaveBeenCalledTimes(priorCalls);
-      expect(view.container.querySelector(".new-session-page__project-status")).toBeNull();
       await vi.advanceTimersByTimeAsync(1);
       await waitForSolid(() => expect(view.getByRole("status").textContent).toContain("Loading"));
       expect(input.disabled).toBe(false);

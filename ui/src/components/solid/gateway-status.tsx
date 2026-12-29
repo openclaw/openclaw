@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
-import { redactLoginFailureError } from "../../lib/connection-hints.ts";
+import { redactLoginFailureError } from "../../lib/format-error.ts";
 import type { GatewayStatus as GatewayStatusKind } from "../../lib/gateway-status.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { canRetryGatewayStatus, type GatewayStatusProps } from "../gateway-status.ts";

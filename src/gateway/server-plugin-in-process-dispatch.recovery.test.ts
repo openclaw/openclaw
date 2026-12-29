@@ -1,11 +1,8 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { runAnnounceAgentCall } from "../agents/subagents/announce/subagent-announce-completion-delivery.js";
 import { reserveSubagentControllerSource } from "../agents/subagents/announce/subagent-announce-controller-source.js";
@@ -63,7 +60,7 @@ it.for(["public handoff", "private observation"] as const)(
         target: wake.target,
         policy: { mode: "followup" },
       });
-      const parked = createDeferred<AbortSignal | undefined>();
+      const parked = createTestCheckpoint<AbortSignal | undefined>();
       const wait = startup.waitForAgentPreparation;
       vi.spyOn(startup, "waitForAgentPreparation").mockImplementation((id, options) => {
         const pending = wait(id, options);
@@ -99,10 +96,7 @@ it.for(["public handoff", "private observation"] as const)(
           await expect(delivery).rejects.toThrow("gateway request timeout for agent");
           await withinTest(parked.promise, signal);
         } else {
-          await withinTest(
-            awaitGateBeforeSettlement(parked.promise, delivery, "wake did not wait for recovery"),
-            signal,
-          );
+          await parked.waitBefore(delivery, "wake did not wait for recovery", signal);
         }
         expect(tryClaimSessionControllerTask(resume)).toBeUndefined();
         caller.abort(cancellation);

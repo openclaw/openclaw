@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.ts";
 import type { SessionsUsageResult } from "../../src/shared/usage-types.ts";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { evictLinuxFilePageCache } from "../lib/linux-page-cache.ts";
 
 const MIXED_MODELS = [
@@ -410,11 +410,7 @@ try {
       evictLinuxFilePageCache(path.join(root, "agents/main/agent/openclaw-agent.sqlite"));
     }
     if (values["sample-allocations"]) {
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 32768,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startConnectedHeapSampling(inspector, 32768);
     }
     ownerTimings = [];
     Reflect.set(globalThis, Symbol.for("usage-measure-timings"), ownerTimings);

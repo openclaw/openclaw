@@ -1,11 +1,42 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveGatewayStartupMaintenanceReason } from "../cli/gateway-cli/startup-maintenance.js";
 import { SqliteIntegrityError } from "../infra/sqlite-integrity.js";
+import { ExitError } from "../runtime.js";
+import { classifyAgentDatabaseFailure } from "../state/agent-database-admission.js";
 import { OpenClawStateDatabaseSchemaMigrationRequiredError } from "../state/openclaw-state-db-schema-migration-required.js";
-import { rethrowStartupConfigFailure } from "./doctor-startup-migration-refusal.js";
+import {
+  refuseStartupMigrationsForLiveGatewayOwner,
+  rethrowStartupConfigFailure,
+} from "./doctor-startup-migration-refusal.js";
 
 describe("startup refusal handoff", () => {
-  it("adds preservation steps only to the Gateway refusal for native corruption", () => {
+  it.each(["work", "default"])(
+    "names the supplied profile in the live gateway stop instruction for %s",
+    async (profile) => {
+      const gatewayLock = await import("../infra/gateway-lock.js");
+      using readActiveGatewayLockIdentity = vi
+        .spyOn(gatewayLock, "readActiveGatewayLockIdentity")
+        .mockResolvedValueOnce({ pid: 1234, createdAt: "2026-01-01T00:00:00.000Z", port: 18789 });
+      using output = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const env = { OPENCLAW_PROFILE: profile };
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      vi.stubEnv("OPENCLAW_PROFILE", "other");
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+
+      const refusal = refuseStartupMigrationsForLiveGatewayOwner(env);
+
+      await expect(refusal).rejects.toBeInstanceOf(ExitError);
+      await expect(refusal).rejects.toMatchObject({ code: 78 });
+      expect(readActiveGatewayLockIdentity).toHaveBeenCalledWith({ env });
+      expect(output).toHaveBeenCalledWith(
+        expect.stringContaining(`Stop it with "openclaw --profile ${profile} gateway stop"`),
+      );
+    },
+  );
+
+  it("names the shared store and its recovery when native corruption stops startup", () => {
     const message = "SQLite integrity_check failed for state/openclaw.sqlite: malformed";
     const damage = new SqliteIntegrityError(message, Object.assign(new Error(), { errcode: 779 }));
     const locked = new SqliteIntegrityError(
@@ -20,10 +51,33 @@ describe("startup refusal handoff", () => {
     );
     expect(output).toHaveBeenCalledWith(
       expect.stringMatching(
-        /state\/openclaw\.sqlite.*Stop the Gateway.*preserve.*-wal.*-shm.*restore a verified backup/,
+        /shared state database .*openclaw\.sqlite is corrupt: .*malformed.*-wal.*-shm.*openclaw doctor --fix.*openclaw backup restore/,
       ),
     );
     expect(damage.message).toBe(message);
+  });
+
+  it("does not blame the shared store for a corrupt agent auth source", () => {
+    const failure = new Error("shared auth detection failed", {
+      cause: classifyAgentDatabaseFailure(
+        "main",
+        "/synthetic/agents/main/agent/openclaw-agent.sqlite",
+        Object.assign(new Error("database disk image is malformed"), { errcode: 11 }),
+      ),
+    });
+    using output = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(() => rethrowStartupConfigFailure(failure)).toThrow();
+    expect(output.mock.calls.flat().join("\n")).not.toContain("shared state database");
+  });
+
+  it("does not blame the shared store for an unclassified agent store failure", () => {
+    const failure = new Error(
+      "SQLite integrity_check failed for /synthetic/agents/beta/agent/openclaw-agent.sqlite: malformed",
+      { cause: Object.assign(new Error("database disk image is malformed"), { errcode: 11 }) },
+    );
+    using output = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(() => rethrowStartupConfigFailure(failure)).toThrow();
+    expect(output.mock.calls.flat().join("\n")).not.toContain("shared state database");
   });
 
   it("preserves maintenance classification after the preflight exit", () => {
