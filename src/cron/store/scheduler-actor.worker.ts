@@ -6,6 +6,7 @@ import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contra
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { eligibleRetirementTime, retiredJobRetentionMs } from "../retired-jobs.js";
 import {
   computeJobPreviousRunAtOrBeforeMs,
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
@@ -235,7 +236,14 @@ function armActor(
   }
   let nextWakeAtMs: number | undefined;
   let enabled = false;
+  const retentionMs = retiredJobRetentionMs(snapshot.config.cronConfig?.retiredJobRetention);
   for (const job of jobs) {
+    const retiredAtMs = eligibleRetirementTime(job);
+    if (retiredAtMs !== undefined && retentionMs !== undefined) {
+      const deadline = retiredAtMs + retentionMs;
+      const wake = deadline > nowMs ? deadline : nowMs + MAX_CRON_TIMER_DELAY_MS;
+      nextWakeAtMs = Math.min(nextWakeAtMs ?? Infinity, wake);
+    }
     if (
       !isJobEnabled(job) ||
       !isTimeScheduledJob(job) ||
@@ -261,7 +269,7 @@ function armActor(
       nextWakeAtMs = Math.min(nextWakeAtMs ?? Infinity, cronTimerWakeAtMs(dueAtMs, nowMs));
     }
   }
-  if (!enabled) {
+  if (!enabled && nextWakeAtMs === undefined) {
     return undefined;
   }
   const wakeAtMs = nextWakeAtMs ?? nowMs + MAX_CRON_TIMER_DELAY_MS;

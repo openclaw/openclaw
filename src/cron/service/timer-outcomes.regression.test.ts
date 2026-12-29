@@ -396,22 +396,27 @@ it("retains the last meaningful result across quiet checks and execution failure
   }
 });
 
-it("turns a finished automation off after its run and tells its owner", () => {
-  const { job, apply, deferredNotifications } = outcomeFixture(startedAt);
-  const result = { outcome: "done", summary: "Release 4.2 shipped." } as const;
-  const nextCheck = { delayMs: Infinity };
-  apply({ status: "ok", result });
-  expect(job.enabled).toBe(true);
-  expect(deferredNotifications).toEqual([]);
-  apply({ status: "ok", result, nextCheck, delivered: true });
-  expect(job).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
-  expect(job.state.nextRunAtMs).toBeUndefined();
-  expect(job.state.autoDisabled).toBeUndefined();
-  expect(deferredNotifications).toMatchObject([
-    { kind: "auto-disabled", text: expect.stringContaining("is finished and now off") },
-  ]);
-  expect(JSON.stringify(deferredNotifications)).not.toContain(result.summary);
-});
+it.each([undefined, "temporary", "lasting"] as const)(
+  "turns a finished automation off after its run and tells its owner (%s)",
+  (lifetime) => {
+    const { job, apply, deferredNotifications } = outcomeFixture(startedAt, { lifetime });
+    const result = { outcome: "done", summary: "Release 4.2 shipped." } as const;
+    const nextCheck = { delayMs: Infinity };
+    apply({ status: "ok", result });
+    expect(job.enabled).toBe(true);
+    expect(deferredNotifications).toEqual([]);
+    expect(job.state.retiredAtMs).toBeUndefined();
+    apply({ status: "ok", result, nextCheck, delivered: true });
+    expect(job.state.retiredAtMs).toBe(lifetime === "temporary" ? startedAt + 10 : undefined);
+    expect(job).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
+    expect(job.state.nextRunAtMs).toBeUndefined();
+    expect(job.state.autoDisabled).toBeUndefined();
+    expect(deferredNotifications).toMatchObject([
+      { kind: "auto-disabled", text: expect.stringContaining("is finished and now off") },
+    ]);
+    expect(JSON.stringify(deferredNotifications)).not.toContain(result.summary);
+  },
+);
 
 it.each([{ min: "1m" }, { min: "1m", max: "1h" }])(
   "keeps the normal schedule when a stop has no recorded result: %o",
@@ -422,13 +427,31 @@ it.each([{ min: "1m" }, { min: "1m", max: "1h" }])(
   },
 );
 
+it("retires a paused temporary job only on explicit successful completion", () => {
+  const { job, apply } = outcomeFixture(startedAt, { lifetime: "temporary", enabled: false });
+  apply({ status: "ok" }, { scheduleMode: "preserve" });
+  expect(job.state.retiredAtMs).toBeUndefined();
+  apply(
+    {
+      status: "ok",
+      completionStatus: "succeeded",
+      result: { outcome: "done", summary: "Finished" },
+      nextCheck: { delayMs: Infinity },
+    },
+    { scheduleMode: "preserve" },
+  );
+  expect(job.state.retiredAtMs).toBe(startedAt + 10);
+});
+
 it("keeps an automation on when its final report could not be delivered", () => {
   const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    lifetime: "temporary",
     delivery: { mode: "webhook", to: "https://example.com/hook" },
   });
   const result = { outcome: "done", summary: "Release 4.2 shipped." } as const;
   apply({ status: "ok", result, nextCheck: { delayMs: Infinity }, completionStatus: "failed" });
   expect(job.enabled).toBe(true);
+  expect(job.state.retiredAtMs).toBeUndefined();
   expect(JSON.stringify(deferredNotifications)).not.toContain("now off");
 });
 

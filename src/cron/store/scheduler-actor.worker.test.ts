@@ -192,6 +192,58 @@ function storedScheduler(label: string, jobs: CronJob[]) {
 const singleJobScheduler = (id: string, dueAtMs: number, overrides: Partial<CronJob> = {}) =>
   storedScheduler(id, [job(id, dueAtMs, overrides)]);
 
+it("wakes for retired jobs without enabled schedules and rechecks recovery before removal", () => {
+  const retired = {
+    ...job("retired", now),
+    enabled: false,
+    lifetime: "temporary" as const,
+    state: { retiredAtMs: now },
+  };
+  const scheduler = storedScheduler("retirement", [retired]);
+  expect(scheduler.start().nextWakeAtMs).toBe(now + 30 * 24 * 60 * minute);
+  const config = { ...snapshot.config, cronConfig: { retiredJobRetention: "1m" } };
+  expect(scheduler.refresh({ snapshot: { config } }).nextWakeAtMs).toBe(now + minute);
+  scheduler.save([{ ...retired, state: {} }]);
+  const result = withinWorker(() =>
+    mutateCronJobsInWorker(database, {
+      storeKey: scheduler.storeKey,
+      jobMutation: { kind: "remove", ids: [retired.id], retiredThroughMs: now },
+      snapshot: { nowMs: now + minute },
+    }),
+  );
+  expect(result).toMatchObject({ outcome: { changed: false } });
+  expect(scheduler.read().map((entry) => entry.id)).toEqual([retired.id]);
+});
+
+it("keeps live receipts safe and preserves completed history when a retired job expires", () => {
+  const id = "retired-with-history";
+  const scheduler = singleJobScheduler(id, now);
+  const launch = scheduler.start().launches[0]!;
+  const retired = {
+    ...launch.job,
+    enabled: false,
+    lifetime: "temporary" as const,
+    state: { retiredAtMs: now },
+  };
+  const expire = () =>
+    withinWorker(() =>
+      mutateCronJobsInWorker(database, {
+        storeKey: scheduler.storeKey,
+        jobMutation: { kind: "remove", ids: [id], retiredThroughMs: now },
+        snapshot: { nowMs: now + minute },
+      }),
+    );
+  scheduler.save([retired]);
+  expect(expire()).toMatchObject({ outcome: { changed: false } });
+  finishRun(scheduler.storeKey, launch, now + 1);
+  scheduler.save([retired]);
+  const history = readCronRunRecordsInDatabase(database.db, id);
+  expect(history).toHaveLength(1);
+  expect(expire()).toMatchObject({ outcome: { changed: true } });
+  expect(scheduler.read()).toEqual([]);
+  expect(readCronRunRecordsInDatabase(database.db, id)).toEqual(history);
+});
+
 it("moves only the user-window retry into the newly active minute on timezone refresh", () => {
   const due = now - 2 * minute;
   const deferred = {

@@ -105,6 +105,42 @@ describe("CronService - session reaper runs in finally block (#31946)", () => {
     vi.clearAllMocks();
   });
 
+  it("expires only disabled, explicitly retired temporary jobs without deleting run sessions", async () => {
+    const retired = {
+      ...dueJob("failing-job"),
+      enabled: false,
+      lifetime: "temporary" as const,
+      state: { retiredAtMs: baseNow - 60_000 },
+    };
+    const jobs = [
+      retired,
+      { ...retired, id: "paused", state: {} },
+      { ...retired, id: "legacy", lifetime: undefined },
+      { ...retired, id: "lasting", lifetime: "lasting" as const },
+      {
+        ...retired,
+        id: "enabled",
+        enabled: true,
+        state: { ...retired.state, nextRunAtMs: baseNow + 60_000 },
+      },
+      { ...retired, id: "recent", state: { retiredAtMs: baseNow - 59_999 } },
+      { ...retired, id: "active", state: { ...retired.state, runningAtMs: baseNow } },
+    ];
+    await using context = await fixture(jobs, {
+      cronConfig: { retiredJobRetention: "1m", sessionRetention: false },
+    });
+    await seedExpired(context.sessionStorePath, "main");
+    await context.tick(0, 1);
+    expect((await loadCronStore(context.storePath)).jobs.map((entry) => entry.id)).toEqual([
+      "paused",
+      "legacy",
+      "lasting",
+      "enabled",
+      "recent",
+      "active",
+    ]);
+  });
+
   it("admits timer maintenance before checking availability, including re-enable", async () => {
     let now = baseNow;
     const isAgentAvailable = vi.fn(() => true);

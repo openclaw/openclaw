@@ -5,6 +5,7 @@ import { z } from "zod";
 import { UI_PREFERENCE_DEFAULTS } from "../../packages/gateway-protocol/src/schema/ui-appearance-preferences.js";
 import { parseDurationMs } from "../cli/parse-duration.js";
 import { isValidCronExpression } from "../cron/expression.js";
+import { retiredJobRetentionMs } from "../cron/retired-jobs.js";
 import { REPOSITORY_BRANCH_PREFIX_PATTERN } from "./repository-branch-prefix.js";
 import { SilentReplyPolicyConfigSchema } from "./zod-schema.agent-defaults.js";
 import { ToolsSchema } from "./zod-schema.agent-runtime.js";
@@ -452,6 +453,13 @@ export const OpenClawSchemaShape = {
       webhookToken: SecretInputSchema.optional().register(sensitive),
       webhookSsrfPolicy: SsrFPolicyConfigSchema.optional(),
       sessionRetention: z.union([z.string(), z.literal(false)]).optional(),
+      retiredJobRetention: z
+        .string()
+        .refine(
+          (value) => retiredJobRetentionMs(value) !== undefined,
+          "expected a positive duration (use ms, s, m, h, d)",
+        )
+        .optional(),
       delivery: CronDefaultDeliveryDestinationSchema.optional(),
       failureAlert: CronFailureAlertRouteSchema.extend({
         enabled: z.boolean().optional(),
