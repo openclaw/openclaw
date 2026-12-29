@@ -961,7 +961,7 @@ export function enqueueSessionEventForHost(
         ),
         ...resolveSessionEventReplyOptions(options),
         disableBlockStreaming: exec.marked ? true : undefined,
-        operatorAuthority: options.scheduledAutomation ? undefined : operatorAuthority,
+        operatorAuthority,
         admittedSessionSettings: settings,
         senderPermissionMode: permissionCeiling,
         ...projectToolGrant(toolsAllow),

@@ -193,9 +193,10 @@ it.for(Object.keys(ownedOutcomes) as Array<keyof typeof ownedOutcomes>)(
     const { context, read } = createCronFixture(undefined, config);
     const personId = ensureProfileForEmail("repair-operator@example.test").id;
     const profileId = scenario === "chat account" ? GATEWAY_OWNER_PROFILE_ID : personId;
-    const requester = { channel: "telegram", accountId: "default", senderId: "456" };
+    const sender = { accountId: "default", senderId: "456" };
+    const requester = { ...sender, channel: "telegram" };
     if (scenario === "linked chat account") {
-      linkUserChannelIdentity(personId, { ...requester, channelId: requester.channel });
+      linkUserChannelIdentity(personId, { ...sender, channelId: "telegram" });
     }
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     context.getRuntimeConfig = () => getRuntimeConfigSnapshot()!;
