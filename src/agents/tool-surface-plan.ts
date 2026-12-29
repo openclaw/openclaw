@@ -67,6 +67,7 @@ export function selectAlwaysLoadedPluginToolNames(
   tools: readonly CatalogTool[],
   alreadyDirect?: ReadonlySet<string>,
   publishedNames?: ReadonlyMap<string, readonly string[]>,
+  project?: (selected: readonly string[]) => ReadonlyMap<string, readonly string[]>,
 ): string[] {
   const requests = new Map<
     string,
@@ -97,6 +98,28 @@ export function selectAlwaysLoadedPluginToolNames(
     }
   }
   const loaded: string[] = [];
+  let adjustment = 0;
+  const charge = (request: { name: string; bytes: number }, available: number) => {
+    let next = 0;
+    if (project && publishedNames) {
+      const names = [...loaded, request.name];
+      const projected = project(names);
+      for (const name of [...(alreadyDirect ?? []), ...names]) {
+        const initial = publishedNames.get(name);
+        for (const [i, alias] of (projected.get(name) ?? []).entries()) {
+          const original = initial?.[i] ?? name;
+          next += Buffer.byteLength(alias) - Buffer.byteLength(original);
+        }
+      }
+    }
+    const bytes = request.bytes + next - adjustment;
+    if (bytes > available) {
+      return undefined;
+    }
+    adjustment = next;
+    loaded.push(request.name);
+    return bytes;
+  };
   const skipped: { name: string; bytes: number }[] = [];
   let remaining = PLUGIN_ALWAYS_LOADED_TOOL_BYTES;
   const reserved = new Set(
@@ -119,10 +142,10 @@ export function selectAlwaysLoadedPluginToolNames(
     reserved.delete(owner);
     remaining -= owner.used;
     for (const request of owner.queue.toSorted((a, b) => a.rank - b.rank)) {
-      if (request.bytes <= share) {
-        share -= request.bytes;
-        remaining -= request.bytes;
-        loaded.push(request.name);
+      const bytes = charge(request, share);
+      if (bytes !== undefined) {
+        share -= bytes;
+        remaining -= bytes;
       } else {
         skipped.push(request);
       }
@@ -130,9 +153,9 @@ export function selectAlwaysLoadedPluginToolNames(
   }
   const deferred: string[] = [];
   for (const request of skipped) {
-    if (request.bytes <= remaining) {
-      remaining -= request.bytes;
-      loaded.push(request.name);
+    const bytes = charge(request, remaining);
+    if (bytes !== undefined) {
+      remaining -= bytes;
     } else {
       deferred.push(request.name);
     }

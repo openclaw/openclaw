@@ -138,6 +138,9 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     if (definitions) {
       names = new Set();
       let mcpNames: Set<string> | undefined;
+      const clients =
+        catalogRef?.directClientToolNames &&
+        new Set(Array.from(catalogRef.directClientToolNames, normalizeToolPolicyName));
       const listed = new Map(definitions.map((tool) => [tool.name, tool.mcpIdentity]));
       const identities = new Map(listed);
       available = indexSessionTools(tools);
@@ -153,7 +156,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           );
           if (mcpNames.has(name)) {
             (aliases ??= new Set()).add(name);
-          } else {
+          } else if (
+            !clients?.has(normalizeToolPolicyName(name)) ||
+            !tools.some(
+              (t) => t.name === name && getPluginToolMeta(t)?.alwaysLoadedRank !== undefined,
+            )
+          ) {
             names.add(name);
           }
         } else {
@@ -171,7 +179,10 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       if (additive && catalogRef && aliases?.size) {
         const { bindings, requesterChanged } = snapshot;
         catalogRef.resolvePluginNames = (marked, occupied) => {
-          const namesFor = createSessionToolNameResolver(bindings, reserved, occupied);
+          const namesFor = createSessionToolNameResolver(bindings, reserved, () => [
+            ...occupied(),
+            ...(input.bundleTools.clientTools ?? []).map((t) => t.function.name),
+          ]);
           return new Map(marked.map((tool) => [tool.name, namesFor(tool, !requesterChanged)]));
         };
       }

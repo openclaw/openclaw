@@ -743,13 +743,12 @@ export function applyToolCatalogCompaction(
         new Set(Array.from(catalogRef.directClientToolNames, normalizeToolPolicyName));
       const required = (tool: AnyAgentTool) =>
         !catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name);
-      const project = (extra: readonly string[]) =>
-        catalogRef.resolvePluginNames?.(marked, () => [
-          ...tools.filter(required).map((t) => t.name),
-          ...(catalogRef.directClientToolNames ?? []),
-          ...extra,
-        ]);
-      const published = project([]);
+      const resolve = catalogRef.resolvePluginNames;
+      const project = resolve
+        ? (extra: readonly string[]) =>
+            resolve(marked, () => [...tools.filter(required).map((t) => t.name), ...extra])
+        : undefined;
+      const published = project?.([]);
       const eligible = marked.filter((tool) => {
         if (
           catalogRef.directClientToolNames?.has(tool.name) ||
@@ -768,11 +767,20 @@ export function applyToolCatalogCompaction(
           (!allowed || toolPolicyNames(tool).some(allowed))
         );
       });
-      const chosen = params.selectPluginTools(eligible, direct, published);
+      const chosen = params.selectPluginTools(eligible, direct, published, project);
       pluginDefaults = new Set(chosen);
-      if (published && chosen.length) {
-        const repriced = new Set(params.selectPluginTools(eligible, direct, project(chosen)));
-        pluginDefaults = new Set(chosen.filter((name) => repriced.has(name)));
+      if (project) {
+        const pinned = new Set(aliases);
+        for (const [name, live] of project(chosen)) {
+          if (direct.has(name) || pluginDefaults.has(name)) {
+            for (const alias of live) {
+              if (alias !== name) {
+                pinned.add(alias);
+              }
+            }
+          }
+        }
+        setToolSearchPinnedMcpAliases(catalogRef, pinned);
       }
     }
   }

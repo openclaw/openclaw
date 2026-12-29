@@ -127,6 +127,7 @@ export type ToolSearchCatalogCompactionParams = {
     tools: readonly CatalogTool[],
     alreadyDirect: ReadonlySet<string>,
     publishedNames?: ReadonlyMap<string, readonly string[]>,
+    project?: (selected: readonly string[]) => ReadonlyMap<string, readonly string[]>,
   ) => string[];
   config?: OpenClawConfig;
   tools: AnyAgentTool[];

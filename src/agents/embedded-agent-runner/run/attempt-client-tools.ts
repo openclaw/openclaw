@@ -195,6 +195,18 @@ export function prepareEmbeddedAttemptClientTools(params: {
           return true;
         }
         const name = normalizeToolPolicyName(tool.name);
+        if (
+          params.toolSearchCatalogRef?.directClientToolNames &&
+          directClientNames.has(name) &&
+          params.uncompactedEffectiveTools.some(
+            (t) =>
+              t.name === tool.name &&
+              getPluginToolMeta(t)?.alwaysLoadedRank !== undefined &&
+              !getPluginToolMeta(t)?.mcp,
+          )
+        ) {
+          return false;
+        }
         return !directClientNames.has(name) || hostNames.has(name);
       });
       const finalClientToolNameConflicts = findClientToolNameConflicts({
