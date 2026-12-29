@@ -783,7 +783,7 @@ export function keepForHiddenSession(cfg: OpenClawConfig, kept: string, sessionK
   if (refused && !reportedKept.has(`${kept}:${refused.agentId}`)) {
     reportedKept.add(`${kept}:${refused.agentId}`);
     log.warn(
-      `Kept ${kept} whose chats were not found: the database of agent ${refused.agentId} is unavailable. Run openclaw doctor.`,
+      `Kept ${kept} whose chats were not found: the database of agent ${refused.agentId} is unavailable (${refused.reason}). Run openclaw doctor.`,
     );
   }
   return refused !== undefined;

@@ -300,23 +300,39 @@ describe("worktrees cli", () => {
   });
 });
 
-it("looks for unavailable agent databases before cleanup without a Gateway", async () => {
-  const stateDir = await fs.realpath(tempDirs.make("openclaw-worktree-gc-refused-"));
-  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-  const database = path.join(stateDir, "agents", "former", "agent", "openclaw-agent.sqlite");
-  openOpenClawAgentDatabase({ agentId: "writer", path: database });
-  await closeOpenClawAgentDatabasesAsync(stateDir);
-  const cfg = { agents: { entries: { main: {}, former: {} } } };
-  setRuntimeConfigSnapshot(cfg, cfg);
-  let refused: ReturnType<typeof listAgentDatabaseAdmissionRefusals> = [];
-  vi.spyOn(owner, "gc").mockImplementation(async () => {
-    refused = listAgentDatabaseAdmissionRefusals();
-    throw new Error("stop after inspection");
-  });
-  await expect(run(["gc", "--json"])).rejects.toThrow("stop after inspection");
-  expect(refused).toMatchObject([{ agentId: "former", code: "agent-database-ownership-mismatch" }]);
-  await closeOpenClawStateDatabaseAsync();
-});
+it.each(["foreign", "unreadable"])(
+  "looks for %s agent databases before cleanup without a Gateway",
+  async (kind) => {
+    const stateDir = await fs.realpath(tempDirs.make("openclaw-worktree-gc-refused-"));
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    const database = path.join(stateDir, "agents", "former", "agent", "openclaw-agent.sqlite");
+    openOpenClawAgentDatabase({ agentId: "writer", path: database });
+    openOpenClawAgentDatabase({ agentId: "main" });
+    await closeOpenClawAgentDatabasesAsync(stateDir);
+    if (kind === "unreadable") {
+      await fs.rm(path.dirname(database), { recursive: true });
+      await fs.symlink("agent", path.dirname(database));
+    }
+    const cfg = { agents: { entries: { main: {}, former: {} } } };
+    setRuntimeConfigSnapshot(cfg, cfg);
+    let refused: ReturnType<typeof listAgentDatabaseAdmissionRefusals> = [];
+    vi.spyOn(owner, "gc").mockImplementation(async () => {
+      refused = listAgentDatabaseAdmissionRefusals();
+      throw new Error("stop after inspection");
+    });
+    await expect(run(["gc", "--json"])).rejects.toThrow("stop after inspection");
+    expect(refused).toMatchObject([
+      kind === "foreign"
+        ? { agentId: "former", code: "agent-database-ownership-mismatch" }
+        : {
+            agentId: "unknown",
+            code: "agent-database-inspection-failed",
+            reason: expect.stringContaining(database),
+          },
+    ]);
+    await closeOpenClawStateDatabaseAsync();
+  },
+);
 
 it("keeps an earlier failure reason out of ordinary lossless removal output", async () => {
   const record = makeWorktreeRecord("/repo", "worktree-id", {
