@@ -220,18 +220,18 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
               admissionError = sessionChangedError();
               return;
             }
-            const blocked = resolveSessionWorkStartBlock(target.canonicalKey, preparedEntry);
-            if (blocked) {
-              admissionError = errorShape(ErrorCodes.INVALID_REQUEST, blocked.message, {
-                details: { reason: blocked.reason },
-              });
-              return;
-            }
             preparedSession = prepared.preparedSession;
             compactionNoopReason = prepared.reason;
-            if (compactionNoopReason) {
-              return;
-            }
+          }
+          const blocked = resolveSessionWorkStartBlock(target.canonicalKey, preparedEntry ?? entry);
+          if (blocked && (maxLines === undefined || blocked.reason === "archived")) {
+            admissionError = errorShape(ErrorCodes.INVALID_REQUEST, blocked.message, {
+              details: { reason: blocked.reason },
+            });
+            return;
+          }
+          if (compactionNoopReason) {
+            return;
           }
           const blockedByActiveRun =
             !terminalSettled ||
