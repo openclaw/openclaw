@@ -1277,7 +1277,7 @@ async function processCandidate(
       series.interactive &&
       !series.copiedChat &&
       (await readSummarySource(source, summarize, series, signal));
-    if (!read || !read.refusal?.refusedOnSource) {
+    if (!read || !read.refusal || !("refusedOnSource" in read.refusal)) {
       const lastLookAt = dueAt + leadMs / 2 - 2_000;
       return Math.max(now + 1_000, Math.min(now + EARLY_SUMMARY_RECHECK_MS, lastLookAt));
     }

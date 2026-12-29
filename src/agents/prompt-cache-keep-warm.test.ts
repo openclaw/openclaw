@@ -2560,7 +2560,9 @@ describe("keep-warm eligibility", () => {
         vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
         const now = vi
           .spyOn(Date, "now")
-          .mockReturnValue(replyTs + 28 * 60_000 + ("afterDueMs" in row ? row.afterDueMs : 1_000));
+          .mockReturnValue(
+            replyTs + 28 * 60_000 + ("afterDueMs" in row ? (row.afterDueMs ?? 0) : 1_000),
+          );
         const lateAt = replyTs + 3 * 3_600_000;
         const modelResolver = await import("./embedded-agent-runner/model.js");
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
