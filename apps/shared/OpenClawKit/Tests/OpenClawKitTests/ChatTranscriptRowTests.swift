@@ -99,6 +99,26 @@ struct ChatTranscriptRowTests {
                 label: "System",
                 body: "Build **pending**")),
         Case(
+            name: "pre-upgrade hook completion renders its markdown summary",
+            input: .notice(
+                sourceTool: "hook",
+                text: "Hook Deploy: ### Result\n- **Commit:** `abc123`"),
+            expected: .notice(
+                label: "System · hook",
+                body: "Hook Deploy: ### Result\n- **Commit:** `abc123`",
+                markdown: true,
+                prefix: "Hook Deploy:")),
+        Case(
+            name: "pre-upgrade failed hook completion keeps its diagnostic prefix",
+            input: .notice(
+                sourceTool: "hook",
+                text: "Hook Gmail (error): model provider unavailable"),
+            expected: .notice(
+                label: "System · hook",
+                body: "Hook Gmail (error): model provider unavailable",
+                markdown: true,
+                prefix: "Hook Gmail (error):")),
+        Case(
             name: "background task notification folds its payload behind the label",
             input: .notice(
                 sourceTool: "claude_cli_task_notification",
