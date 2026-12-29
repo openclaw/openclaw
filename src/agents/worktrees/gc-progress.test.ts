@@ -77,6 +77,9 @@ it("keeps new failures visible when retained creations fill the report", () => {
     "snapshot",
   ]);
   expect(formatWorktreeGcResult(progress.result)).toContain("plus 7 more");
+  expect(formatWorktreeGcResult(progress.result, "health")).toContain(
+    "interrupted creations awaiting manual recovery: 67",
+  );
 });
 
 it("groups retained creations by cause while keeping each path in the cleanup report", () => {
@@ -106,6 +109,9 @@ it("groups retained creations by cause while keeping each path in the cleanup re
   expect(warning).toContain("based on 64 of 68 issues");
   expect(warning).toContain("sample: held-0");
   expect(warning).not.toContain("/w/");
+  expect(formatWorktreeGcResult(progress.result, "health")).toContain(
+    "interrupted creations awaiting manual recovery: 67",
+  );
   expect(JSON.stringify(progress.result)).toBe(before);
   expect(formatWorktreeGcResult(progress.result)).toContain("preserved checkout: /w/checkout-66");
   expect(progress.result.issues.at(-1)?.id).toBe("other");
