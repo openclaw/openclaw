@@ -159,13 +159,13 @@ if (result.status === "refused") {
 ```
 
 - `tools` accepts tools the plugin uniquely registered, plus `read`, `ls`, and `exec` (as `subagent.run({ toolsAlsoAllow })`). Pass `[]` for a tool-free fork. `contracts.tools` can claim a core id only when the catalog marks it plugin-built, such as `browser` or `skill_workshop`.
-- The session's tool policy still applies: a denied tool returns `{ status: "refused", reason: "tool_policy" }` before any model call. `read`, `ls`, and `exec` are never added to that policy; the session must already allow them.
-- `exec` also requires the `operator.admin` scope at fork start. Forks never ask for approval; commands that need approval are denied.
+- The session's tool policy still applies: a denied tool returns `{ status: "refused", reason: "tool_policy" }` before any model call. The session must already allow `read`, `ls`, and `exec`; forks never add them.
+- `exec` also requires the `operator.admin` scope at fork start. Forks never prompt; the [`auto` mode](/tools/exec#modes) reviewer can allow eligible commands once, and others needing approval are denied.
 - From a Gateway method that declares [`sessionAccess`](/plugins/sdk-runtime/gateway-and-nodes#session-resource-methods), `operator.sessions.write` is enough and `sessionKey` must name that session. Otherwise the caller needs permission to run the agent.
 - `through.sessionId` must be the current session id. `outcome.source` reports the `sessionId` and `lifecycleRevision` the fork read.
 - The fork uses the anchored turn's model; another `provider`/`model` follows the subagent override policy. Forks of one plugin run one at a time on the `plugin:<id>` lane.
 - When the chat's model runs only in a plugin agent runtime (for example an ACP agent's own models) and no `provider`/`model` was passed, `runForkedTurn` runs on the agent's default model instead. If there is no default model, or it also runs only in a plugin agent runtime, the call rejects before any model call with an error naming both models.
-- A model that is unusable or not allowed makes the call reject before any model call; `onSettled` does not run. Failures during the run, including provider errors, reach `onSettled`.
+- An unusable or disallowed model rejects the call before any model call; `onSettled` does not run. Failures during the run, including provider errors, reach `onSettled`.
 - `onSettled` receives `{ runId, source?, model, fallback?, ok: true, text? }` or `{ runId, source?, model, fallback?, ok: false, error, cancelled }`. `model` is the `{ provider, model }` the fork ran on; `fallback` is `"runtime-only-chat-model"` when it ran on the agent's default model for that reason; its return value becomes `value` in `{ status: "settled", runId, value }`. If the plugin unloads first, the call rejects and `onSettled` does not run. A plugin reload waits for in-flight forks.
 - Tools inside the fork see `toolContext.backgroundRun` (`{ sourceSessionKey, ownerPluginId }`).
 
