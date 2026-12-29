@@ -567,6 +567,7 @@ export async function materializeBundleMcpToolsForRun(params: {
             scribe ? scheduledScribe.run({ plugin: { ...scribe, reading: true } }, call) : call(),
           );
           if (scribe && !result.isError) {
+            scribe.readSucceeded = true;
             for (const part of result.content) {
               if (part.type === "text") {
                 scribe.readings.add(part.text);

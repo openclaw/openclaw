@@ -75,13 +75,16 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
   it.each([
     ["correction", "could not replace"],
     ["reader", "set up this Scribe again"],
+    ["no read", "Check the connection"],
   ])(
-    "reports a rejected Scribe %s even when the model says it succeeded",
+    "reports incomplete Scribe work even when the model says it succeeded (%s)",
     async (reason, message) => {
       harness.mockRunCronFallbackPassthrough();
       await useRealOutcome();
       harness.runEmbeddedAgentMock.mockImplementationOnce(async ({ toolBindings }) => {
-        toolBindings?.knowledge_plugin_corrections.pending.add(reason);
+        if (reason !== "no read") {
+          toolBindings?.knowledge_plugin_corrections.pending.add(reason);
+        }
         return { payloads: [{ text: "Scribe status: on" }], meta: {} };
       });
       const result = await runTurn({ job: { declarationKey: "knowledge:scribe:plugin-onenote" } });

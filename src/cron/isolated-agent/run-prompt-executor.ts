@@ -657,7 +657,6 @@ export function createCronPromptExecutor(
       },
     };
     const plugin = toolBindings?.knowledge_plugin_corrections;
-    const pending = plugin?.pending;
     const runEntry = () =>
       scheduledScribe.run(
         job.declarationKey?.startsWith("knowledge:scribe:") ? { plugin } : undefined,
@@ -685,15 +684,19 @@ export function createCronPromptExecutor(
       })
       .finally(() => cronRunExecSource.dispose());
     if (
-      pending?.size &&
+      plugin &&
+      (plugin.pending.size || !plugin.readSucceeded) &&
       !fallbackResult.result.meta.error &&
       fallbackResult.outcome !== "exhausted"
     ) {
+      const { pending } = plugin;
       const message = pending.has("store")
         ? "The Knowledge store changed. Set up this Scribe again for the new store."
         : pending.has("reader")
           ? "This app’s access changed. Check the connected account and set up this Scribe again."
-          : "The Scribe could not replace a saved fact. Review the original and try again.";
+          : !pending.size
+            ? "The Scribe couldn’t read the app. Check the connection and try again."
+            : "The Scribe could not replace a saved fact. Review the original and try again.";
       fallbackResult.result.payloads = [{ text: message, isError: true }];
       fallbackResult.result.meta.error = { kind: "incomplete_turn", message, fallbackSafe: false };
     }

@@ -119,6 +119,7 @@ type PluginScribe = {
   pluginId: string;
   connections: string[];
   reading?: boolean;
+  readSucceeded?: boolean;
   readings: Set<string>;
   pending: Set<string>;
 };
@@ -143,6 +144,7 @@ export function scheduledKnowledgeScribeBindings(
         pluginId,
         connections: connections.split(","),
         binding: store.join(":"),
+        readSucceeded: false,
         readings: new Set<string>(),
         pages: new Map<string, { sha256: string; attribution: string; source?: string }>(),
         refs: new Map<string, string>(),

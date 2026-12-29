@@ -1994,6 +1994,7 @@ it("offers a connected source and schedules only its readers after confirmation"
       { ...base, id: "boards__delete", description: "Delete cards" },
     ],
   });
+  const cancelStates: boolean[] = [];
   const assess = vi
     .fn()
     .mockRejectedValueOnce(new Error("timeout"))
@@ -2002,6 +2003,7 @@ it("offers a connected source and schedules only its readers after confirmation"
   Object.assign(ui.base, {
     invoke: (action: string, ...args: unknown[]) => {
       if (action === "scribe_destination") {
+        cancelStates.push(buttonNamed(page, "Cancel").disabled);
         return Promise.resolve("original-vault");
       }
       return action === "scribe_preflight" ? preflight() : assess(action, ...args);
@@ -2030,6 +2032,7 @@ it("offers a connected source and schedules only its readers after confirmation"
   expect(ui.announce).toHaveBeenCalledWith(
     expect.stringContaining("Open Automations and select an agent"),
   );
+  expect(cancelStates).toEqual([true]);
   const job = calls.find(([method]) => method === "cron.add")?.[1];
   expect(job).toMatchObject({
     declarationKey: "knowledge:scribe:plugin-boards:original:agent:main:original-vault",
@@ -2113,12 +2116,41 @@ it.each([
 });
 
 it("honors Cancel while checking a connected Scribe before setup", async () => {
-  const { start, page, create, calls } = await openBoardSetup({});
+  const { start, page, create, calls, ui } = await openBoardSetup({});
+  const invoke = vi.spyOn(ui.base, "invoke");
   start.click();
   buttonNamed(page, "Cancel").click();
   await flush();
+  expect(invoke.mock.calls.some(([name]) => name === "scribe_destination")).toBe(false);
   expect(create).not.toHaveBeenCalled();
   expect(calls.some(([method]) => method === "cron.add")).toBe(false);
+});
+
+it("keeps a shared store’s other agent from scheduling the same app twice", async () => {
+  const jobs: unknown[] = [];
+  const { start, page, render, create, calls } = await openBoardSetup({
+    members: ["main", "research"],
+    jobs,
+  });
+  const existing = {
+    id: "research-boards",
+    name: "Research Boards",
+    effectiveAgentId: "research",
+    declarationKey: "knowledge:scribe:plugin-boards:original:named:team:boards-vault",
+    enabled: true,
+    state: {},
+  };
+  jobs.push(existing);
+  start.click();
+  await flush();
+  expect(page.textContent).toContain("Another agent has a Boards Scribe");
+  expect(create).not.toHaveBeenCalled();
+  expect(calls.some(([method]) => method === "cron.add" || method === "cron.run")).toBe(false);
+  existing.enabled = false;
+  await render();
+  await flush();
+  expect(page.textContent).not.toContain("Learn from Boards?");
+  expect(page.textContent).not.toContain("Research Boards");
 });
 
 it.each(["store", "sign-in"])(

@@ -304,7 +304,7 @@ it("keeps a rejected Scribe correction from inserting a second active deadline",
       replacement: { ...change.replacement, body: "Alder delivery moved to October 22." },
     }),
   ).rejects.toThrow(/correctionRef/);
-  for (const id of [hit.correctionRef, "P-107"]) {
+  for (const id of [hit.correctionRef, "P-107", "PROJECT-107"]) {
     await expect(
       tool("knowledge_correct", { id, reason: change.reason, replacement: change.replacement }),
     ).rejects.toThrow(/correctionRef/);

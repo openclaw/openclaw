@@ -161,6 +161,7 @@ it("allows refresh but stops a scheduled reader after a replacement sign-in", as
     const read = () => scheduledScribe.run({ plugin: scope }, () => execute(source));
     await saveMcpOAuthAccessTokenForTest(identity, "refreshed");
     await read();
+    expect(scope.readSucceeded).toBe(true);
     await clearMcpOAuthServer(identity);
     await saveMcpOAuthAccessTokenForTest(identity, "replacement");
     await expect(read()).rejects.toThrow(/sign-in changed/);

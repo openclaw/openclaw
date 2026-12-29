@@ -43,6 +43,7 @@ export function fixture(world: {
   missingTools?: string[];
   sourceTools?: Record<string, unknown>[];
   sourceSession?: string;
+  members?: string[];
   canWrite?: boolean;
   canAdmin?: boolean;
   granola?: { installed: boolean; enabled: boolean; authorized?: boolean };
@@ -91,7 +92,18 @@ export function fixture(world: {
       case "sessions.create":
         return { key: await create() };
       case "cron.list":
-        return { jobs: world.jobs ?? [], hasMore: false, nextOffset: null };
+        return {
+          jobs: (world.jobs ?? []).filter(
+            (job) =>
+              !params?.agentId ||
+              !job ||
+              typeof job !== "object" ||
+              !("effectiveAgentId" in job) ||
+              job.effectiveAgentId === params.agentId,
+          ),
+          hasMore: false,
+          nextOffset: null,
+        };
       case "sessions.list": {
         if (typeof params?.search === "string") {
           const row = world.sessions?.[params.search];
@@ -185,6 +197,7 @@ export function fixture(world: {
   const scribesTab = document.createElement("button");
   const invoke = vi.fn();
   const preflight = vi.fn(async () => ({ missing: world.missingTools ?? [] }));
+  const binding = world.members ? "named:team" : "agent:main";
   const ui = {
     feature: { invoke },
     base: { invoke: preflight },
@@ -194,8 +207,16 @@ export function fixture(world: {
       stoppingImports: new Set(),
       tab: "scribes",
       storesSnapshot: {
-        agents: [{ id: "main", binding: "agent:main" }],
-        stores: [{ binding: "agent:main", kind: "isolated", owner: "main" }],
+        agents: [{ id: "main", binding }],
+        stores: [
+          {
+            binding,
+            kind: world.members ? "named" : "isolated",
+            label: "Team",
+            owner: "main",
+            members: world.members ?? ["main"],
+          },
+        ],
       },
     },
     live: () => true,

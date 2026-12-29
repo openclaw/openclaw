@@ -46,12 +46,7 @@ const connection = (tool: Tool) =>
   tool.tags?.find((tag) => tag.startsWith(readerTag))?.slice(readerTag.length) ?? "";
 const tile = () => scribeTile({ icon: "box", tone: "teal" });
 
-async function sources(
-  ui: Page,
-  agentId: string,
-  binding: string,
-  jobs: PluginScribe[],
-): Promise<Source[]> {
+async function sources(ui: Page, agentId: string, binding: string): Promise<Source[]> {
   const host = ui.s.context.host;
   const { plugins } = await host.request<{ plugins: Plugin[] }>("plugins.list", {});
   const candidates = plugins.filter(
@@ -111,8 +106,7 @@ async function sources(
   return apps.flatMap(({ plugin, readers, sessionKey }) => {
     const connections = [...new Set(readers.map(connection))].toSorted().join(",");
     const id = `plugin-${plugin.id}:${connections}:${binding}` as const;
-    const key = scribeDeclarationKey(`${id}:${ui.s.expectedVault}`);
-    if (!connections || jobs.some(({ job }) => job.declarationKey === key)) {
+    if (!connections) {
       return [];
     }
     return [{ plugin, readers, id, binding, sessionKey }];
@@ -142,7 +136,13 @@ async function assess(ui: Page, agentId: string, { plugin, readers, sessionKey }
   return null;
 }
 
-function setup(ui: Page, agentId: string, store: string, { plugin, readers, id, binding }: Source) {
+function setup(
+  ui: Page,
+  agentId: string,
+  store: string,
+  members: readonly string[],
+  { plugin, readers, id, binding }: Source,
+) {
   const host = ui.s.context.host;
   const title = t("knowledge.scribes.offer.title", { source: plugin.name });
   const frame = dialogFrame(title, tile());
@@ -173,23 +173,9 @@ function setup(ui: Page, agentId: string, store: string, { plugin, readers, id, 
       if (!current()) {
         return;
       }
-      vault = await ui.base
-        .invoke("scribe_destination", { agent: agentId, binding, vault: vault || undefined })
-        .catch(() => {
-          throw new ScribeActionError(t("knowledge.scribes.offer.checkStore"));
-        });
-      if (!current()) {
-        return;
-      }
-      ui.s.expectedVault = vault;
-      target.scribe.id = `${id}:${vault}`;
-      const key = scribeDeclarationKey(target.scribe.id);
-      if (key.length > 200) {
-        throw new ScribeActionError(t("knowledge.scribes.offer.tooLong", { source: plugin.name }));
-      }
       const [{ jobs, complete }, apps] = await Promise.all([
-        findJobs(host, agentId),
-        sources(ui, agentId, binding, []),
+        findJobs(host, agentId, members),
+        sources(ui, agentId, binding),
       ]);
       if (!current()) {
         return;
@@ -204,9 +190,26 @@ function setup(ui: Page, agentId: string, store: string, { plugin, readers, id, 
           t("knowledge.scribes.offer.checkSource", { source: plugin.name }),
         );
       }
-      const saved = jobs.get(key)?.[0];
       cancel.disabled = true;
       frame.closeButton.disabled = true;
+      vault = await ui.base
+        .invoke("scribe_destination", { agent: agentId, binding, vault: vault || undefined })
+        .catch(() => {
+          throw new ScribeActionError(t("knowledge.scribes.offer.checkStore"));
+        });
+      if (!current()) {
+        return;
+      }
+      ui.s.expectedVault = vault;
+      target.scribe.id = `${id}:${vault}`;
+      const key = scribeDeclarationKey(target.scribe.id);
+      if (key.length > 200) {
+        throw new ScribeActionError(t("knowledge.scribes.offer.tooLong", { source: plugin.name }));
+      }
+      const saved = jobs.get(key)?.[0];
+      if (saved?.effectiveAgentId && saved.effectiveAgentId !== agentId) {
+        throw new ScribeActionError(t("knowledge.scribes.offer.shared", { source: plugin.name }));
+      }
       const job =
         saved ??
         (await declareScribe(host, target, agentId, {
@@ -277,10 +280,17 @@ export async function offerPluginScribes(
   const store = storeLabel(entry, ui.displayName);
   const current = () =>
     ui.live(n) && ui.viewedAgent() === agentId && ui.s.tab === "scribes" && !ui.s.scribe;
-  const options = await sources(ui, agentId, entry.binding, jobs);
+  const options = await sources(ui, agentId, entry.binding);
   if (!current() || !options.length) {
     return;
   }
+  const { members } = entry;
+  const shared =
+    members.length > 1 ? await findJobs(ui.s.context.host, agentId, members) : undefined;
+  if (shared && !shared.complete) {
+    return;
+  }
+  const scheduled = shared?.jobs ?? new Set(jobs.map(({ job }) => job.declarationKey));
   const surface = el("div", undefined, "knowledge-surface");
   const heading = el("h3", undefined, "knowledge-eyebrow");
   const render = () => {
@@ -293,6 +303,9 @@ export async function offerPluginScribes(
   for (const source of options) {
     if (!current()) {
       return;
+    }
+    if (scheduled.has(scribeDeclarationKey(`${source.id}:${ui.s.expectedVault}`))) {
+      continue;
     }
     const { plugin } = source;
     const key = JSON.stringify([agentId, entry.binding, plugin.id, source.readers]);
@@ -330,7 +343,7 @@ export async function offerPluginScribes(
       ),
       button(
         t("knowledge.scribes.offer.setup"),
-        () => setup(ui, agentId, store, source),
+        () => setup(ui, agentId, store, members, source),
         "knowledge-button knowledge-primary knowledge-small",
       ),
     );
