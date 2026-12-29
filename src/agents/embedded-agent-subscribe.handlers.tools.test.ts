@@ -1394,7 +1394,7 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
   });
 
   it("keeps rejected dispatch read identity private to the completion observer", async () => {
-    const { failedHistoryReads } = await import("./knowledge-scribe-scope.js");
+    const { failedScribeCalls } = await import("./knowledge-scribe-scope.js");
     const { ctx } = createTestContext();
     const ref = { toolName: "dispatch_action", toolCallId: "bad-page" };
     const args = { sessionKey: "agent:main:example", offset: 75 };
@@ -1411,7 +1411,7 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
       isError: true,
       result: expect.anything(),
     });
-    expect(failedHistoryReads.get(seen.mock.calls[0]![0])).toEqual(args);
+    expect(failedScribeCalls.get(seen.mock.calls[0]![0])).toEqual(args);
   });
 
   it("emits a deterministic unavailable payload when the initiating surface cannot approve", async () => {

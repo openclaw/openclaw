@@ -17,10 +17,11 @@ export const learningProgress = new AsyncContext<LearningProgress>(
   Symbol.for("openclaw.learningProgress"),
 );
 
-export const failedHistoryReads = new WeakMap<
-  object,
-  { sessionKey: string; offset: number } | null
->();
+export type FailedScribeCall =
+  | { sessionKey: string; offset: number }
+  | { sessionKey: string; through: number }
+  | null;
+export const failedScribeCalls = new WeakMap<object, FailedScribeCall>();
 
 export const conversationReadActivity = new WeakMap<
   object,

@@ -1,5 +1,5 @@
 import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
-import { failedHistoryReads } from "../../knowledge-scribe-scope.js";
+import { failedScribeCalls } from "../../knowledge-scribe-scope.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { PrepareEmbeddedAttemptStreamInput } from "./attempt-stream-prepare.types.js";
@@ -65,7 +65,7 @@ export function prepareAttemptCompletionCheck(
     return undefined;
   }
   const onAgentToolResult: typeof attempt.onAgentToolResult = (event) => {
-    observer?.observe(event.toolName, event.result, event.isError, failedHistoryReads.get(event));
+    observer?.observe(event.toolName, event.result, event.isError, failedScribeCalls.get(event));
     attempt.onAgentToolResult?.(event);
   };
 

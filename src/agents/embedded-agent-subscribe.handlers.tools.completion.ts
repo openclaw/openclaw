@@ -85,7 +85,7 @@ import {
 } from "./embedded-agent-tool-results.js";
 import { parseExecApprovalResultText } from "./exec-approval-result.js";
 import { isCronAddAction } from "./harness/tool-result-facts.js";
-import { failedHistoryReads } from "./knowledge-scribe-scope.js";
+import { failedScribeCalls } from "./knowledge-scribe-scope.js";
 import { readMcpConnectAction } from "./mcp-connect-action.js";
 import { readMcpAppChannelView } from "./mcp-ui-resource.js";
 import type { AgentEvent } from "./runtime/index.js";
@@ -154,22 +154,28 @@ export async function prepareToolExecutionEnd(
         toolName === "dispatch_action"
           ? readDispatchCall(startArgs)
           : { id: toolName, input: startArgs };
-      if (
-        "id" in call &&
-        (call.id === "sessions_history" || call.id === "openclaw:core:sessions_history")
-      ) {
+      if ("id" in call) {
         const args = asOptionalObjectRecord(call.input);
-        if (
-          args?.view !== undefined ||
-          args?.messageId !== undefined ||
-          args?.cursor !== undefined
+        if (call.id === "sessions_history" || call.id === "openclaw:core:sessions_history") {
+          if (
+            args?.view !== undefined ||
+            args?.messageId !== undefined ||
+            args?.cursor !== undefined
+          ) {
+            failedScribeCalls.set(event, null);
+          } else if (typeof args?.sessionKey === "string") {
+            failedScribeCalls.set(event, {
+              sessionKey: args.sessionKey,
+              offset: typeof args.offset === "number" ? args.offset : 0,
+            });
+          }
+        } else if (
+          (call.id === "knowledge_finish_conversation" ||
+            call.id.endsWith(":knowledge_finish_conversation")) &&
+          typeof args?.sessionKey === "string" &&
+          typeof args.through === "number"
         ) {
-          failedHistoryReads.set(event, null);
-        } else if (typeof args?.sessionKey === "string") {
-          failedHistoryReads.set(event, {
-            sessionKey: args.sessionKey,
-            offset: typeof args.offset === "number" ? args.offset : 0,
-          });
+          failedScribeCalls.set(event, { sessionKey: args.sessionKey, through: args.through });
         }
       }
     }

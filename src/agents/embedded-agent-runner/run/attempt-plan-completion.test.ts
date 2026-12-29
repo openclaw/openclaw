@@ -765,10 +765,8 @@ it("rejects repeated Scribe success with an unread planned source", async () => 
   expect(work.failure).toMatch(/^Scribe status: failed/);
   expect(prepared.getBeforeAgentFinalizeRevisionReason()).toBe(work.failure);
 });
-it("bounds early exits per chat across pages and leaves unfinished work unpublished", () => {
-  const key = "agent:main:unfinished";
-  const other = "agent:main:other";
-  const missing = "agent:main:missing";
+
+function plannedChats(...keys: string[]) {
   const work = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
     "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
@@ -776,52 +774,41 @@ it("bounds early exits per chat across pages and leaves unfinished work unpublis
   const observe = (name: string, details: Record<string, unknown>) =>
     work.observe(name, { details }, false);
   observe("sessions_list", {
-    sessions: [key, other, missing].map((id) => ({ key: id, updatedAt: 2000 })),
+    sessions: keys.map((id) => ({ key: id, updatedAt: 2000 })),
     hasMore: false,
   });
-  observe("knowledge_plan_conversations", { pending: [key, other, missing], covered: [] });
-  const page = (sessionKey: string, offset: number) =>
+  observe("knowledge_plan_conversations", { pending: keys, covered: [] });
+  const page = (sessionKey: string, offset: number, hasMore = true) =>
     observe("sessions_history", {
       sessionKey,
       offset,
       messages: [{ timestamp: 1000 }],
-      hasMore: true,
+      hasMore,
       nextOffset: offset + 10,
     });
+  return { work, observe, page };
+}
+
+it("bounds early exits per chat across pages and leaves unfinished work unpublished", () => {
+  const key = "agent:main:unfinished";
+  const other = "agent:main:other";
+  const missing = "agent:main:missing";
+  const { work, observe, page } = plannedChats(key, other, missing);
   const failed = "Scribe status: failed — unable to finish";
-  work.observe(
-    "sessions_history",
-    { details: { status: "error", error: `No session found: ${missing}` } },
-    true,
-  );
+  const result = { details: { status: "error", error: `No session found: ${missing}` } };
+  work.observe("sessions_history", result, true);
   work.observe(
     "dispatch_action",
-    {
-      details: {
-        status: "error",
-        tool: { name: "sessions_history" },
-        result: { details: { status: "error", error: `No session found: ${missing}` } },
-      },
-    },
+    { details: { status: "error", tool: { name: "sessions_history" }, result } },
     true,
   );
-  work.observe("dispatch_action", {}, true);
-  observe("dispatch_action", {
-    tool: { name: "sessions_history" },
-    result: { details: { sessionKey: key, offset: 0 } },
-  });
   page(key, 0);
   expect(work.checkReply(failed)).toContain("offset 10");
   page(key, 10);
   expect(work.checkReply("Done")).toContain("offset 20");
   expect(work.checkReply(failed)).toContain(other);
   observe("sessions_history", { sessionKey: key, windowReset: true });
-  observe("sessions_history", {
-    sessionKey: key,
-    offset: 0,
-    messages: [{ timestamp: 1000 }],
-    hasMore: false,
-  });
+  page(key, 0, false);
   expect(() => work.publicationWindow(key, 1000)).toThrow("No complete read");
   page(other, 0);
   const reject = (offset: number) =>
@@ -841,4 +828,39 @@ it("bounds early exits per chat across pages and leaves unfinished work unpublis
   work.observe("knowledge_finish_conversation", {}, true);
   expect(work.checkReply("Scribe status: done")).toMatch(/Scribe status: failed/);
   expect(work.failure).toContain("tool error");
+});
+
+it("does not stream a superseded one-shot Scribe failure", async () => {
+  const key = "agent:main:source";
+  const { work, observe, page } = plannedChats(key);
+  page(key, 0);
+  const { session } = await createTestSession();
+  const emitted: string[] = [];
+  const prepared = prepare({
+    activeSession: session,
+    streamReplies: true,
+    attempt: {
+      completionCheck: { unfinishedPlan: false, conversationScribe: work },
+      onAgentEvent: (event) => {
+        if (event.stream === "assistant") {
+          emitted.push(String(event.data.text));
+        }
+      },
+    },
+  });
+  const requests = mockTurns("Scribe status: failed — premature", (model) => {
+    page(key, 10, false);
+    observe("knowledge_finish_conversation", {
+      sessionKey: key,
+      state: "published",
+      through: 1000,
+      items: [{ key: "checkpoint" }],
+    });
+    return respond(model, "Scribe status: done — published", "stop");
+  });
+  await session.prompt("Learn the planned history.");
+  await prepared.subscription.waitForPendingEvents();
+  expect(requests()).toBe(2);
+  expect(emitted.join(" ")).toContain("published");
+  expect(emitted.join(" ")).not.toContain("premature");
 });

@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 import {
+  type FailedScribeCall,
   conversationReadActivity,
   learningProgress,
   scribeStatusLine,
@@ -231,12 +232,11 @@ export class ConversationScribeWork {
     }
   }
 
-  observe(
-    name: string,
-    result: unknown,
-    error: boolean,
-    failedRead?: { sessionKey: string; offset: number } | null,
-  ) {
+  observe(name: string, result: unknown, error: boolean, failedRead?: FailedScribeCall) {
+    if (failedRead && "through" in failedRead) {
+      this.failedTools.add(JSON.stringify([failedRead.sessionKey, failedRead.through]));
+      return;
+    }
     if (failedRead === null) {
       return;
     }
@@ -276,6 +276,7 @@ export class ConversationScribeWork {
           : undefined;
       if (
         readWindow &&
+        !readWindow.complete &&
         outstanding(readWindow) &&
         (failedRead?.offset ?? outcome?.offset ?? 0) === (readWindow.nextOffset ?? 0)
       ) {
@@ -287,7 +288,10 @@ export class ConversationScribeWork {
       ) {
         this.failedTools.add(JSON.stringify([outcome.sessionKey, outcome.through]));
       } else if (
-        tool.startsWith("knowledge_") ||
+        tool === "knowledge_plan_conversations" ||
+        tool === "knowledge_finish_conversation" ||
+        tool === "knowledge_edit_body" ||
+        tool === "knowledge_correct" ||
         (tool === "sessions_history" && !failureSource) ||
         tool === "sessions_list"
       ) {
@@ -389,7 +393,12 @@ export class ConversationScribeWork {
       }
       const selected = data.pending.filter((key: string) => {
         const current = this.windows.get(key);
-        return !current || (!outstanding(current) && current.updatedAt !== this.listed.get(key));
+        return (
+          !current ||
+          (!current.pageDeferred &&
+            !outstanding(current) &&
+            current.updatedAt !== this.listed.get(key))
+        );
       });
       if (this.batch && this.snapshot && !this.more) {
         if (
@@ -492,6 +501,8 @@ export class ConversationScribeWork {
       if (data.offset !== (window.nextOffset ?? 0)) {
         return;
       }
+      delete window.readFailed;
+      this.failedTools.delete(name);
       let truncated = false;
       if (
         data.contentTruncated === true ||
@@ -537,8 +548,6 @@ export class ConversationScribeWork {
       } else {
         return;
       }
-      delete window.readFailed;
-      this.failedTools.delete(name);
       if (truncated) {
         window.truncatedCount = (window.truncatedCount ?? 0) + 1;
       }
@@ -584,7 +593,6 @@ export class ConversationScribeWork {
         data.through === window.through &&
         (isPartial ? !window.complete && window.nextOffset !== undefined : window.complete)
       ) {
-        this.failedTools.delete(name);
         this.failedTools.delete(JSON.stringify([data.sessionKey, data.through]));
         delete window.released;
         window.state = isPartial ? "partial" : "published";
@@ -720,7 +728,7 @@ export class ConversationScribeWork {
           continue;
         }
         if (window) {
-          if (window.released || window.updatedAt === updatedAt) {
+          if (window.pageDeferred || window.released || window.updatedAt === updatedAt) {
             continue;
           }
           if (outstanding(window) || window.visits >= 2) {
@@ -774,7 +782,7 @@ export class ConversationScribeWork {
         continue;
       }
       const window = this.windows.get(sessionKey);
-      if (window && window.updatedAt === updatedAt) {
+      if (window && (window.pageDeferred || window.updatedAt === updatedAt)) {
         continue;
       }
       sources.push({ sessionKey, updatedAt });
