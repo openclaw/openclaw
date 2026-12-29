@@ -20,12 +20,7 @@ import {
   type DeliveryQueueStateContext,
 } from "../infra/delivery-queue-sqlite.js";
 import type { DeliveryQueueCompletionRetention } from "../infra/delivery-queue-sqlite.types.js";
-import {
-  collectErrorGraphCandidates,
-  extractErrorCode,
-  formatErrorMessageWithCode,
-  readErrorCauses,
-} from "../infra/errors.js";
+import { collectErrorGraphCandidates, extractErrorCode, readErrorCauses } from "../infra/errors.js";
 import { outboundDeliveryQueueName } from "../infra/outbound/delivery-queue-namespaces.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
 import {
@@ -463,7 +458,6 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
             ["too-large", "max_bytes"].includes(extractErrorCode(error) ?? ""),
           )
         ) {
-          const reason = formatErrorMessageWithCode(result.error);
           const transcript = await acquireTranscriptLease(
             sessionGeneration,
             binding ?? expectDefined(sessionEntry, "queued media requester"),
@@ -492,7 +486,11 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
           } finally {
             transcript.release();
           }
-          return await deadLetterSessionDelivery(entry, reason, queueContext);
+          return await deadLetterSessionDelivery(
+            entry,
+            "generated media is too large to send to this chat",
+            queueContext,
+          );
         }
         if (receipt.status === "failed" || durableMessageBatchMayHaveReachedRecipient(result)) {
           return await deadLetterAmbiguous({ status: result.status, receipt: receipt.status });

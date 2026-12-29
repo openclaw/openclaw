@@ -26,6 +26,7 @@ import { loadUnfinishedDelivery } from "../infra/outbound/delivery-queue-storage
 import { drainPendingSessionDelivery } from "../infra/session-delivery-queue-recovery.js";
 import * as queue from "../infra/session-delivery-queue-storage.js";
 import { SessionDeliveryAcknowledgementFinalizeError } from "../infra/session-delivery-queue.records.js";
+import { MediaFetchError } from "../media/fetch.js";
 import { ensureGlobalHookRunner, resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { PluginHookHandlerMap } from "../plugins/hook-types.js";
 import { addTestHook } from "../plugins/hooks.test-helpers.js";
@@ -159,6 +160,33 @@ async function createMediaFixture(
 }
 
 describe("original requester media handoff", () => {
+  it("omits provider locations from size-rejection warnings", () =>
+    withMediaSession(
+      async ({ send, wake, pending, drain, log }) => {
+        const url =
+          "https://media.example.test/private-video/opaque-file.mp4?X-Amz-Signature=synthetic-signature";
+        send.mockResolvedValue({
+          status: "failed",
+          error: new MediaFetchError(
+            "max_bytes",
+            `Failed to fetch media from ${url}: payload exceeds maxBytes 4`,
+          ),
+        });
+        expect(await wake([{ type: "video", url }])).toEqual({ status: "queued" });
+        const [entry] = await pending();
+        assert(entry, "Expected queued video completion");
+        await drain(entry.id);
+        expect(await pending()).toEqual([]);
+        const warnings = log.warn.mock.calls.flat().join("\n");
+        for (const privateValue of ["media.example.test", "private-video", "synthetic-signature"]) {
+          expect(warnings).not.toContain(privateValue);
+        }
+        expect(warnings).toContain("too large");
+      },
+      "slack",
+      { kind: "video" },
+    ));
+
   it.each([
     { name: "default-sized video", sizeMb: 6, rejected: false },
     { name: "oversized video", sizeMb: 17, rejected: true },
