@@ -39,21 +39,33 @@ enum ChatTranscriptRow: Hashable, Identifiable {
             return false
         }
 
-        /// Hook summaries are authored Markdown; every other notice is plain system text.
         var rendersMarkdown: Bool {
             if case .hook = self.kind { return true }
             return false
         }
 
-        /// The hook producer prefixes its summary with `Hook <name>: `. Put the summary on its own
-        /// block so a leading Markdown heading or list renders instead of staying a literal line.
+        var markdownPrefix: String? {
+            self.hookBoundary()?.prefix
+        }
+
         var markdownBody: String {
-            guard self.rendersMarkdown, self.body.hasPrefix("Hook "),
-                  let separator = self.body.range(of: ": ")
-            else { return self.body }
+            self.hookBoundary()?.summary ?? self.body
+        }
+
+        private func hookBoundary() -> (prefix: String, summary: String)? {
+            guard self.rendersMarkdown, self.body.hasPrefix("Hook ") else { return nil }
+            if let separator = self.body.range(of: "\n\n") {
+                let prefix = String(self.body[..<separator.lowerBound])
+                if prefix.hasSuffix(":") {
+                    let summary = String(self.body[separator.upperBound...])
+                    guard !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                    return (prefix, summary)
+                }
+            }
+            guard let separator = self.body.range(of: ": ") else { return nil }
             let summary = self.body[separator.upperBound...]
-            guard let first = summary.first, !first.isWhitespace else { return self.body }
-            return "\(self.body[..<separator.lowerBound]):\n\n\(summary)"
+            guard let first = summary.first, !first.isWhitespace else { return nil }
+            return (String(self.body[..<separator.lowerBound]) + ":", String(summary))
         }
     }
 
@@ -231,8 +243,11 @@ enum ChatTranscriptRow: Hashable, Identifiable {
             case "restart-sentinel":
                 kind = .gatewayRestarted
                 body = Self.strippingSystemPrefix(from: ChatMessageVisibleText.visibleText(in: message))
-            case "hook":
+            case "hook_completion":
                 kind = .hook
+                body = Self.strippingSystemPrefix(from: ChatMessageVisibleText.visibleText(in: message))
+            case "hook":
+                kind = .generic
                 body = Self.strippingSystemPrefix(from: ChatMessageVisibleText.visibleText(in: message))
             case "cli_harness_context":
                 #if os(iOS)

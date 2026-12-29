@@ -112,6 +112,40 @@ it.each([false, true])(
   },
 );
 
+it("uses an explicit source tool override for hook completion provenance", () => {
+  const ctx = buildSessionEventContext({
+    cfg: {},
+    agentId: "main",
+    sessionKey: "agent:main:hook",
+    text: "Hook Deploy:\n\n### Result",
+    options: { source: "hook", sourceTool: "hook_completion" },
+    occurrenceId: "hook-completion-occurrence",
+    target: { sessionId: "existing", generation: "current" },
+    assertCurrent() {},
+  });
+  expect(ctx.InputProvenance).toEqual({
+    kind: "internal_system",
+    sourceTool: "hook_completion",
+  });
+});
+
+it("uses the event source as provenance when no source tool override is set", () => {
+  const ctx = buildSessionEventContext({
+    cfg: {},
+    agentId: "main",
+    sessionKey: "agent:main:hook",
+    text: "Build **pending**",
+    options: { source: "hook" },
+    occurrenceId: "hook-wake-occurrence",
+    target: { sessionId: "existing", generation: "current" },
+    assertCurrent() {},
+  });
+  expect(ctx.InputProvenance).toEqual({
+    kind: "internal_system",
+    sourceTool: "hook",
+  });
+});
+
 it("retains an existing in-session Scribe's binding and scheduled execution provenance", () => {
   const sessionKey = "agent:main:scheduled-review";
   const job = makeCronJob({

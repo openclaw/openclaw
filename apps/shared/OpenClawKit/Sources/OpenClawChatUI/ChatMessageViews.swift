@@ -47,14 +47,23 @@ struct ChatSystemNoticeRow: View {
             ChatToolRowLabel(symbol: self.notice.systemImage) {
                 Text(verbatim: self.notice.label)
             }
-            ChatMarkdownRenderer(
-                text: self.notice.markdownBody,
-                context: .assistant,
-                variant: .compact,
-                typography: .response,
-                textColor: OpenClawChatTheme.muted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, self.column.width + self.column.spacing)
+            VStack(alignment: .leading, spacing: 6) {
+                if let prefix = self.notice.markdownPrefix {
+                    Text(verbatim: prefix)
+                        .font(OpenClawChatTypography.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ChatMarkdownRenderer(
+                    text: self.notice.markdownBody,
+                    context: .assistant,
+                    variant: .compact,
+                    typography: .response,
+                    textColor: OpenClawChatTheme.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, self.column.width + self.column.spacing)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 4)
@@ -98,7 +107,15 @@ struct ChatSystemNoticeRow: View {
             ChatSystemLine(
                 systemImage: self.notice.systemImage,
                 label: self.notice.label,
-                metric: nil)
+                metric: nil).labelContent
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let prefix = self.notice.markdownPrefix {
+                Text(verbatim: prefix)
+                    .font(OpenClawChatTypography.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ChatMarkdownRenderer(
                 text: self.notice.markdownBody,
                 context: .assistant,

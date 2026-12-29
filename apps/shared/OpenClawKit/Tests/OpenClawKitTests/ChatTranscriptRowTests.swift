@@ -10,7 +10,12 @@ struct ChatTranscriptRowTests {
     }
 
     private enum Expected: Sendable {
-        case notice(label: String, body: String, collapsed: Bool = false, markdown: Bool = false)
+        case notice(
+            label: String,
+            body: String,
+            collapsed: Bool = false,
+            markdown: Bool = false,
+            prefix: String? = nil)
         case divider(label: String, metric: String?, description: String?)
         case hidden
     }
@@ -56,12 +61,43 @@ struct ChatTranscriptRowTests {
         Case(
             name: "hook completion keeps its markdown in a readable notice",
             input: .notice(
-                sourceTool: "hook",
-                text: "Hook Deploy: ### Result\n- **Reachable commit SHA:** `abc123`\n- [Log](https://example.com)"),
+                sourceTool: "hook_completion",
+                text: "Hook Deploy: East:\n\n### Result\n"
+                    + "- **Reachable commit SHA:** `abc123`\n- [Log](https://example.com)"),
             expected: .notice(
                 label: "System · hook",
-                body: "Hook Deploy: ### Result\n- **Reachable commit SHA:** `abc123`\n- [Log](https://example.com)",
-                markdown: true)),
+                body: "Hook Deploy: East:\n\n### Result\n"
+                    + "- **Reachable commit SHA:** `abc123`\n- [Log](https://example.com)",
+                markdown: true,
+                prefix: "Hook Deploy: East:")),
+        Case(
+            name: "legacy hook completion still separates its prefix",
+            input: .notice(
+                sourceTool: "hook_completion",
+                text: "Hook Deploy: ### Result\n- **Commit:** `abc123`"),
+            expected: .notice(
+                label: "System · hook",
+                body: "Hook Deploy: ### Result\n- **Commit:** `abc123`",
+                markdown: true,
+                prefix: "Hook Deploy:")),
+        Case(
+            name: "failed hook completion keeps its diagnostic prefix",
+            input: .notice(
+                sourceTool: "hook_completion",
+                text: "Hook Gmail (error):\n\nmodel provider unavailable"),
+            expected: .notice(
+                label: "System · hook",
+                body: "Hook Gmail (error):\n\nmodel provider unavailable",
+                markdown: true,
+                prefix: "Hook Gmail (error):")),
+        Case(
+            name: "immediate hook wake stays a generic plain notice",
+            input: .notice(
+                sourceTool: "hook",
+                text: "Build **pending**"),
+            expected: .notice(
+                label: "System",
+                body: "Build **pending**")),
         Case(
             name: "background task notification folds its payload behind the label",
             input: .notice(
@@ -129,11 +165,14 @@ struct ChatTranscriptRowTests {
         switch (testCase.expected, row) {
         case (.hidden, nil):
             break
-        case let (.notice(expectedLabel, expectedBody, expectedCollapsed, expectedMarkdown), .systemNotice(notice)):
+        case let (
+            .notice(expectedLabel, expectedBody, expectedCollapsed, expectedMarkdown, expectedPrefix),
+            .systemNotice(notice)):
             #expect(notice.label == expectedLabel)
             #expect(notice.body == expectedBody)
             #expect(notice.collapsesBody == expectedCollapsed)
             #expect(notice.rendersMarkdown == expectedMarkdown)
+            #expect(notice.markdownPrefix == expectedPrefix)
         case let (.divider(expectedLabel, expectedMetric, expectedDescription), .historyDivider(divider)):
             #expect(divider.label == expectedLabel)
             #expect(divider.metric == expectedMetric)
@@ -144,7 +183,76 @@ struct ChatTranscriptRowTests {
     }
 
     @Test @MainActor func `hook completion markdown parses through the transcript renderer`() throws {
-        let body = "Hook Deploy: ### Result\n- **Reachable commit SHA:** `abc123`\n- [Log](https://example.com)"
+        let body = "Hook Deploy: East:\n\n### Result\n"
+            + "- **Reachable commit SHA:** `abc123`\n- [Log](https://example.com)"
+        let message = OpenClawChatMessage(
+            role: "user",
+            content: [OpenClawChatMessageContent(
+                type: "text",
+                text: body,
+                mimeType: nil,
+                fileName: nil,
+                content: nil)],
+            timestamp: 1,
+            provenance: OpenClawChatInputProvenance(
+                kind: "internal_system",
+                sourceTool: "hook_completion"))
+
+        guard case let .systemNotice(notice) = try #require(ChatTranscriptRow(message)) else {
+            Issue.record("Expected a hook system notice")
+            return
+        }
+        #expect(notice.rendersMarkdown)
+        #expect(notice.body == body)
+        #expect(notice.markdownPrefix == "Hook Deploy: East:")
+        let expected = "### Result\n"
+            + "- **Reachable commit SHA:** `abc123`\n- [Log](https://example.com)"
+        #expect(notice.markdownBody == expected)
+        let snapshot = ChatMarkdownRenderSnapshot(
+            text: notice.markdownBody,
+            isComplete: true)
+        #expect(snapshot.blocks.contains { block in
+            if case .heading = block { return true }
+            return false
+        })
+        #expect(snapshot.blocks.contains { block in
+            if case .list = block { return true }
+            return false
+        })
+    }
+
+    @Test @MainActor func `legacy hook completion still parses its summary as markdown`() throws {
+        let body = "Hook Deploy: ### Result\n- **Commit:** `abc123`"
+        let message = OpenClawChatMessage(
+            role: "user",
+            content: [OpenClawChatMessageContent(
+                type: "text",
+                text: body,
+                mimeType: nil,
+                fileName: nil,
+                content: nil)],
+            timestamp: 1,
+            provenance: OpenClawChatInputProvenance(
+                kind: "internal_system",
+                sourceTool: "hook_completion"))
+
+        guard case let .systemNotice(notice) = try #require(ChatTranscriptRow(message)) else {
+            Issue.record("Expected a hook system notice")
+            return
+        }
+        #expect(notice.markdownPrefix == "Hook Deploy:")
+        #expect(notice.markdownBody == "### Result\n- **Commit:** `abc123`")
+        let snapshot = ChatMarkdownRenderSnapshot(
+            text: notice.markdownBody,
+            isComplete: true)
+        #expect(snapshot.blocks.contains { block in
+            if case .heading = block { return true }
+            return false
+        })
+    }
+
+    @Test func `hook wake stays plain text`() throws {
+        let body = "Build **pending**"
         let message = OpenClawChatMessage(
             role: "user",
             content: [OpenClawChatMessageContent(
@@ -159,25 +267,13 @@ struct ChatTranscriptRowTests {
                 sourceTool: "hook"))
 
         guard case let .systemNotice(notice) = try #require(ChatTranscriptRow(message)) else {
-            Issue.record("Expected a hook system notice")
+            Issue.record("Expected a hook wake system notice")
             return
         }
-        #expect(notice.rendersMarkdown)
-        #expect(notice.body == body)
-        let expected = "Hook Deploy:\n\n### Result\n"
-            + "- **Reachable commit SHA:** `abc123`\n- [Log](https://example.com)"
-        #expect(notice.markdownBody == expected)
-        let snapshot = ChatMarkdownRenderSnapshot(
-            text: notice.markdownBody,
-            isComplete: true)
-        #expect(snapshot.blocks.contains { block in
-            if case .heading = block { return true }
-            return false
-        })
-        #expect(snapshot.blocks.contains { block in
-            if case .list = block { return true }
-            return false
-        })
+        #expect(notice.label == "System")
+        #expect(!notice.rendersMarkdown)
+        #expect(notice.markdownPrefix == nil)
+        #expect(notice.markdownBody == body)
     }
 
     @Test(arguments: [

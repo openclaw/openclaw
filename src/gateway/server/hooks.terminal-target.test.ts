@@ -124,7 +124,7 @@ describe("global hook terminal target resolution", () => {
       await terminalObserved.promise;
       if (wakeMode === "now") {
         const call = enqueueSessionEventMock.mock.calls.find(
-          ([text]) => text === "Hook Email: done",
+          ([text]) => text === "Hook Email:\n\ndone",
         );
         expect(call?.[1]).toMatchObject({
           agentId: "main",
@@ -136,7 +136,7 @@ describe("global hook terminal target resolution", () => {
       } else {
         expect(deferHookWakeMock).toHaveBeenCalledExactlyOnceWith({
           hookAction: "agent",
-          text: "Hook Email: done",
+          text: "Hook Email:\n\ndone",
           agentId: "main",
           expectedTarget: {
             agentId: "main",

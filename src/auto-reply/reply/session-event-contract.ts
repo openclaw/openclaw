@@ -140,6 +140,7 @@ export type SessionEventOptions = {
     | "tool_handoff"
     | "cron"
     | "cron_failure_repair";
+  sourceTool?: string;
   contextKey?: string;
   sourceTurnId?: string;
   internalPluginId?: string;

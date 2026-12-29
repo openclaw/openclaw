@@ -473,5 +473,6 @@ describe("authenticated immediate hook wake admission", () => {
       text,
       expect.objectContaining({ source: "hook" }),
     );
+    expect(mocks.enqueue.mock.calls[0]?.[1]).not.toHaveProperty("sourceTool");
   });
 });

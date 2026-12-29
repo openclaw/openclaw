@@ -374,6 +374,7 @@ export function createGatewayHookDispatcher(params: {
           agentId: eventAgentId,
           sessionKey: eventSessionKey,
           source: "hook",
+          sourceTool: "hook_completion",
           expectedTarget,
           createIfMissing: true,
         });
@@ -401,7 +402,7 @@ export function createGatewayHookDispatcher(params: {
               cfg: getRuntimeConfig(),
               resolvedAgentId: value.effectiveAgentId,
             }),
-          `Hook ${safeName} (error): ${String(err)}`,
+          `Hook ${safeName} (error):\n\n${String(err)}`,
           "error",
         );
       } catch (reportError) {
@@ -580,7 +581,7 @@ export function createGatewayHookDispatcher(params: {
               (value.deliver && result.delivered !== true && result.deliveryAttempted !== true);
             completion.resolve(logHookRunTerminal(result));
             if (shouldAnnounce) {
-              await announceHookEvent(eventTarget, `${prefix}: ${summary}`.trim(), result.status);
+              await announceHookEvent(eventTarget, `${prefix}:\n\n${summary}`, result.status);
             }
           } catch (err) {
             await failAdmission(err);
