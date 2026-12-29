@@ -863,12 +863,7 @@ describe.each([
       const { scope, entry, readers, filePath, homeDir } = fixture;
       const question = local("question", null, "Which customer ordered most?", 1_000, "user");
       const steer = local("steer", "question", "Also check refunds.", 3_000, "user");
-      const stopped = local(
-        "stopped",
-        "steer",
-        "Checking orders.\n\nExample Noo",
-        5_000,
-      );
+      const stopped = local("stopped", "steer", "Checking orders.\n\nExample Noo", 5_000);
       await fixture.setEvents([
         {
           ...question,
@@ -892,9 +887,7 @@ describe.each([
               { type: "text", text: "Checking orders.\n\nExample Noo" },
               { type: "text", text: "[Response interrupted]" },
             ],
-            openclawDisplayContent: [
-              { type: "text", text: "Checking orders.\n\nExample Noo" },
-            ],
+            openclawDisplayContent: [{ type: "text", text: "Checking orders.\n\nExample Noo" }],
             openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
             idempotencyKey: "run-1:assistant",
             provider: "openclaw",
@@ -921,9 +914,9 @@ describe.each([
           .map((message) => asOptionalRecord(message))
           .filter((message) => message?.openclawAbort);
         expect(aborted).toHaveLength(1);
-        expect(
-          readAssistantDisplayContent(aborted[0]).map((block) => block.text),
-        ).toEqual(["Example Noo"]);
+        expect(readAssistantDisplayContent(aborted[0]).map((block) => block.text)).toEqual([
+          "Example Noo",
+        ]);
         let localPageReads = 0;
         const countingReaders = {
           ...readers,
@@ -939,11 +932,9 @@ describe.each([
           countingReaders,
         );
         expect(
-          readAssistantDisplayContent(asOptionalRecord(direct.message)).map(
-            (block) => block.text,
-          ),
+          readAssistantDisplayContent(asOptionalRecord(direct.message)).map((block) => block.text),
         ).toEqual(["Example Noo"]);
-        if (incognito.incognito) {
+        if ("incognito" in incognito) {
           // Expanding after the page load must not walk the local history again.
           expect(localPageReads).toBe(0);
         }
