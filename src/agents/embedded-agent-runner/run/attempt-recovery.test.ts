@@ -804,6 +804,16 @@ describe("recoverEmbeddedRunAttempt", () => {
       12000,
     ],
     [
+      "attempt rejection code takes precedence over its status-only error",
+      JSON.stringify({
+        attempts: [{ status: 503, code: "unknown_parameter", error: { status: "UNAVAILABLE" } }],
+      }),
+      false,
+      503,
+      2000,
+      "unknown_parameter",
+    ],
+    [
       "only body wait in the outer message",
       JSON.stringify({ message: "Retry after 12s", error: { code: "service_unavailable" } }),
       true,

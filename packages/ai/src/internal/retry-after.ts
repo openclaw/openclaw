@@ -582,10 +582,9 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
       hasPayloadLabels ? undefined : attemptError,
       selectedAttempt,
     ];
-    const active = labels.find(
-      (record) =>
-        hasHttpDiagnosticLabels(record) || normalizeOptionalString(record?.status) !== undefined,
-    );
+    const active =
+      labels.find(hasHttpDiagnosticLabels) ??
+      labels.find((record) => normalizeOptionalString(record?.status) !== undefined);
     const code = normalizeOptionalString(active?.code) ?? normalizeOptionalString(active?.status);
     const type = normalizeOptionalString(active?.type);
     const parameterRejected =
