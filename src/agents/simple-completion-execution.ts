@@ -224,7 +224,7 @@ async function executePreparedModel(
       trace: getActiveDiagnosticTraceContext() ?? createDiagnosticTraceContext(),
       nextCallId: () => requestId,
       suppressPluginHooks: true,
-      suppressRunStatusEvents: true,
+      suppressRunStatusEvents: suppressSessionActivity,
       suppressSessionActivity,
       priority,
     },

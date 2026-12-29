@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { diagnosticErrorFailureKind } from "../../infra/diagnostic-error-metadata.js";
 import type { Api, AssistantMessage, Message } from "../../llm/types.js";
 import { getChildLogger } from "../../logging.js";
+import { captureApiRejection } from "../../shared/assistant-error-format.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { modelKey } from "../../shared/model-key.js";
@@ -124,6 +125,12 @@ function summarizeCompletionFailure(result: AssistantMessage) {
   const { stopReason, errorCode, errorType, errorMessage } = result;
   if (stopReason !== "error" && stopReason !== "aborted") {
     return undefined;
+  }
+  if (stopReason === "error") {
+    const apiRejection = captureApiRejection(errorMessage, result);
+    if (apiRejection.status !== undefined || apiRejection.rejection !== undefined) {
+      return {};
+    }
   }
   const details = result.diagnostics?.findLast(
     (entry) => entry.type === "provider_transport_failure",

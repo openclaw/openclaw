@@ -1,3 +1,4 @@
+import { assignTransportErrorDetails } from "@openclaw/ai/transports";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
@@ -162,6 +163,12 @@ function primeCompletionMocks(usage = createRuntimeLlmUsageFixture()) {
     stopReason: "stop",
     usage,
   });
+}
+
+function projectTransportError(error: unknown, signal?: AbortSignal) {
+  const output = makeAssistantMessageFixture({ content: [] });
+  assignTransportErrorDetails(output, error, signal);
+  return output;
 }
 
 describe("runtime.llm.complete", () => {
@@ -845,6 +852,87 @@ describe("runtime.llm.complete", () => {
     });
     expect(payload).not.toHaveProperty("failureKind");
     expect(payload).not.toHaveProperty("transportFailure");
+  });
+
+  it("keeps HTTP validation failures out of transport classifications", async () => {
+    const output = projectTransportError({
+      status: 400,
+      message: "Unsupported timeout option for network error handling",
+      error: {
+        code: "unknown_parameter",
+        type: "invalid_request_error",
+        message: "Unsupported timeout option for network error handling",
+      },
+    });
+    expect(output.diagnostics?.map((entry) => entry.type)).toContain("provider_transport_failure");
+
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce(output);
+    const llm = createRuntimeLlm({ getConfig: () => cfg, authority: { allowComplete: true } });
+
+    const result = await llm.complete({ messages: [{ role: "user", content: "Ping" }] });
+    expect(result.stopReason).toBe("error");
+    expect(result).not.toHaveProperty("failureKind");
+    expect(result).not.toHaveProperty("transportFailure");
+    const payload = expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
+      runId: expect.any(String),
+      stopReason: "error",
+    });
+    expect(payload).not.toHaveProperty("failureKind");
+    expect(payload).not.toHaveProperty("transportFailure");
+  });
+
+  it("classifies real socket failures as connection_closed with transport details", async () => {
+    const output = projectTransportError(
+      Object.assign(new TypeError("fetch failed"), { code: "UND_ERR_SOCKET" }),
+    );
+    expect(output.diagnostics?.map((entry) => entry.type)).toContain("provider_transport_failure");
+
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce(output);
+    const llm = createRuntimeLlm({ getConfig: () => cfg, authority: { allowComplete: true } });
+
+    const result = await llm.complete({ messages: [{ role: "user", content: "Ping" }] });
+    expect(result.stopReason).toBe("error");
+    expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
+      runId: expect.any(String),
+      stopReason: "error",
+      failureKind: "connection_closed",
+      transportFailure: { phase: "before_message_stream_start", eventsEmitted: false },
+    });
+  });
+
+  it.each(["UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "ETIMEDOUT"])(
+    "keeps transport-projected %s classified as timeout",
+    async (code) => {
+      const output = projectTransportError(Object.assign(new Error("fetch failed"), { code }));
+
+      hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce(output);
+      const llm = createRuntimeLlm({ getConfig: () => cfg, authority: { allowComplete: true } });
+
+      const result = await llm.complete({ messages: [{ role: "user", content: "Ping" }] });
+      expect(result.stopReason).toBe("error");
+      expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
+        runId: expect.any(String),
+        stopReason: "error",
+        failureKind: "timeout",
+      });
+    },
+  );
+
+  it("keeps aborted completions classified as aborted", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("request aborted"));
+    const output = projectTransportError(new Error("request aborted"), controller.signal);
+
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce(output);
+    const llm = createRuntimeLlm({ getConfig: () => cfg, authority: { allowComplete: true } });
+
+    const result = await llm.complete({ messages: [{ role: "user", content: "Ping" }] });
+    expect(result.stopReason).toBe("aborted");
+    expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
+      runId: expect.any(String),
+      stopReason: "aborted",
+      failureKind: "aborted",
+    });
   });
 
   it("classifies openclaw.provider_headers_timeout as failureKind timeout without transport details", async () => {

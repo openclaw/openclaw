@@ -121,6 +121,20 @@ it.each(["success", "returned-error", "thrown"])(
       priority: "background" as const,
       onRateLimitWait: outerWait,
     };
+    const runStatusEvents: Array<{
+      runId: string;
+      sessionKey: string | undefined;
+      data: Record<string, unknown>;
+    }> = [];
+    const stopAgentEvents = onAgentEvent((event) => {
+      if (event.stream === "run_status") {
+        runStatusEvents.push({
+          runId: event.runId,
+          sessionKey: event.sessionKey,
+          data: event.data,
+        });
+      }
+    });
     let observed: ReturnType<typeof getModelTransportContext>;
     mocks.complete.mockImplementationOnce(async () => {
       observed = getModelTransportContext();
@@ -132,33 +146,52 @@ it.each(["success", "returned-error", "thrown"])(
       expect(observed?.runId).not.toBe(outerContext.runId);
       expect(observed?.requestId).not.toBe(outerContext.requestId);
       expect(observed?.sessionKey).toBeUndefined();
-      expect(observed?.onRateLimitWait).toBeUndefined();
+      expect(observed?.onRateLimitWait).toEqual(expect.any(Function));
+      expect(observed?.onRateLimitWait).not.toBe(outerWait);
       await Promise.resolve();
       expect(getModelTransportContext()).toBe(observed);
+      observed?.onRateLimitWait?.(Date.now() + 5_000)?.();
       if (outcome === "thrown") {
         throw new Error("before usage");
       }
       return message;
     });
-    await withEnvAsync(
-      {
-        OPENCLAW_DIAGNOSTICS: "timeline",
-        OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: file,
-      },
-      async () => {
-        await withModelTransportContext(outerContext, async () => {
-          const result = complete({ model: baseModel });
-          if (outcome === "thrown") {
-            await expect(result).rejects.toThrow("before usage");
-          } else {
-            await expect(result).resolves.toBe(message);
-          }
-          expect(getModelTransportContext()).toBe(outerContext);
-        });
-        expect(outerWait).not.toHaveBeenCalled();
-        flushDiagnosticsTimeline();
-      },
-    );
+    try {
+      await withEnvAsync(
+        {
+          OPENCLAW_DIAGNOSTICS: "timeline",
+          OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: file,
+        },
+        async () => {
+          await withModelTransportContext(outerContext, async () => {
+            const result = complete({ model: baseModel });
+            if (outcome === "thrown") {
+              await expect(result).rejects.toThrow("before usage");
+            } else {
+              await expect(result).resolves.toBe(message);
+            }
+            expect(getModelTransportContext()).toBe(outerContext);
+          });
+          expect(outerWait).not.toHaveBeenCalled();
+          flushDiagnosticsTimeline();
+        },
+      );
+      expect(runStatusEvents).toEqual([
+        {
+          runId: observed?.runId,
+          sessionKey: undefined,
+          data: expect.objectContaining({ phase: "retrying", reason: "rate_limit" }),
+        },
+        {
+          runId: observed?.runId,
+          sessionKey: undefined,
+          data: { phase: "starting_model" },
+        },
+      ]);
+      expect(outerWait).not.toHaveBeenCalled();
+    } finally {
+      stopAgentEvents();
+    }
     const events = readFileSync(file, "utf8")
       .trim()
       .split("\n")
