@@ -1252,7 +1252,8 @@ extension OpenClawChatView {
             isAnswering: self.visibleStreamingAssistantContent == .response &&
                 self.viewModel.streamingAssistantRunID == run,
             toolLabel: pending?.stepTitle(chatName: name),
-            openTools: run.flatMap { id in items.isEmpty ? nil : { self.selectedWork = .run(id, items) } })
+            openTools: run.flatMap { id in items.isEmpty ? nil : { self.selectedWork = .run(id, items) } },
+            reachesPastRow: self.showsWorkingAtEnd(transcript))
             .id(self.viewModel.workingIndicatorIdentity)
     }
 
@@ -1277,7 +1278,7 @@ extension OpenClawChatView {
                 }
             }
         }
-        .frame(maxWidth: .infinity, minHeight: ChatWorkingClawView.height, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 29, alignment: .leading)
     }
     #endif
 

@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 @MainActor
 struct ChatTypingIndicatorBubble: View {
@@ -15,6 +18,7 @@ struct ChatTypingIndicatorBubble: View {
     @State private var opacity = 1.0
     var toolLabel: String?
     var openTools: (() -> Void)?
+    var reachesPastRow = false
 
     private struct Change: Equatable {
         let label: String?
@@ -38,6 +42,9 @@ struct ChatTypingIndicatorBubble: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .background {
+                    if self.reachesPastRow { ChatWorkingTouchArea(open: openTools) }
+                }
                 .accessibilityLabel(Text(verbatim: self.accessibleStatus))
                 .accessibilityIdentifier("chat-working-status")
             } else {
@@ -166,6 +173,64 @@ struct ChatWorkingLabelHold: Equatable {
         }
         self.shown = label
         return true
+    }
+}
+#endif
+
+#if os(iOS)
+private struct ChatWorkingTouchArea: UIViewRepresentable {
+    let open: () -> Void
+
+    func makeUIView(context: Context) -> Area {
+        Area()
+    }
+
+    func updateUIView(_ area: Area, context: Context) {
+        area.open = self.open
+    }
+
+    static func dismantleUIView(_ area: Area, coordinator: ()) {
+        area.tap.view?.removeGestureRecognizer(area.tap)
+    }
+
+    final class Area: UIView, UIGestureRecognizerDelegate {
+        var open: () -> Void = {}
+        private weak var cell: UIView?
+        lazy var tap: UITapGestureRecognizer = {
+            let tap = UITapGestureRecognizer(target: self, action: #selector(self.didTap))
+            tap.cancelsTouchesInView = false
+            tap.delegate = self
+            return tap
+        }()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            self.isUserInteractionEnabled = false
+            self.tap.view?.removeGestureRecognizer(self.tap)
+            guard self.window != nil else { return }
+            var view = self.superview
+            while let current = view, !(current is UICollectionView) {
+                if current is UICollectionViewCell { self.cell = current }
+                view = current.superview
+            }
+            view?.addGestureRecognizer(self.tap)
+        }
+
+        @objc private func didTap() {
+            self.open()
+        }
+
+        func gestureRecognizer(_: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let cell else { return false }
+            let height = max(44, cell.bounds.height)
+            let area = CGRect(x: 0, y: cell.bounds.maxY - height, width: cell.bounds.width, height: height)
+            return area.contains(touch.location(in: cell))
+        }
+
+        func gestureRecognizer(_: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
+            guard let list = self.tap.view, let view = other.view else { return false }
+            return view !== list && view.isDescendant(of: list)
+        }
     }
 }
 #endif

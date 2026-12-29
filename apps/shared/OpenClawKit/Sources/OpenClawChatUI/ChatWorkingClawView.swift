@@ -41,8 +41,6 @@ struct ChatWorkingClawView: View {
     @State private var animationStartedAt = Date()
     #endif
 
-    static let height: CGFloat = 24
-
     var parked = false
     var tint: Color?
 
@@ -81,7 +79,7 @@ struct ChatWorkingClawView: View {
                 #endif
             }
         }
-        .frame(width: 28, height: Self.height)
+        .frame(width: 28, height: 24)
         .accessibilityHidden(true)
         #if !os(iOS)
         .onChange(of: self.scenePhase) { _, phase in
