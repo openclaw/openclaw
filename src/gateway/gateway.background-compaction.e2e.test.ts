@@ -55,6 +55,7 @@ const held: Array<() => void> = [];
 const helperReplies = new Map<number, () => void>();
 let helpers = 0;
 let measured = 1_000;
+let answerText = "Short answer.";
 let contextWindow = WINDOW;
 let timeoutSeconds: number | undefined;
 let plugins: "memory" | undefined;
@@ -320,7 +321,7 @@ const chat = createChatFixture("background-compaction", {
       );
       return undefined;
     }
-    write(response, "Short answer.", measured);
+    write(response, answerText, measured);
     return undefined;
   },
 });
@@ -377,6 +378,7 @@ beforeEach(async () => {
   compactionPhases.length = 0;
   held.length = 0;
   helpers = 0;
+  answerText = "Short answer.";
   helperReplies.clear();
 }, 120_000);
 let running: string | undefined;
@@ -401,7 +403,6 @@ afterEach(async () => {
   chats.clear();
   const shiftedClock = vi.isFakeTimers();
   vi.useRealTimers();
-  // The shared test setup clears the runtime that helpers start from after every case.
   if (plugins || shiftedClock || helpers > 0) {
     await stop();
   }
@@ -516,6 +517,42 @@ it.each([
   },
   180_000,
 );
+
+it("summarizes behind a turn that ends without a visible reply", async () => {
+  await start();
+  const key = "agent:main:ends-silently";
+  answerText = "NO_REPLY";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(requests).toEqual(["answer", "summary"]));
+
+  answerText = "Short answer.";
+  await send(key, "Asked during the summary", ABOVE_TRIGGER);
+  expect(compactions(key)).toBe(0);
+  held.shift()?.();
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+
+  await send(key, "Asked at the trigger", 5_000);
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(answers.at(-1)).toContain("Asked during the summary");
+  expect(requests.filter((kind) => kind === "summary")).toHaveLength(1);
+  expect(compactions(key)).toBe(1);
+  expect(chat.errors).toEqual([]);
+}, 180_000);
+
+it("saves no notes after a silent turn without an early summary", async () => {
+  background = false;
+  await start("memory");
+  answerText = "NO_REPLY";
+  await fill("agent:main:silent-notes", ABOVE_TRIGGER);
+
+  answerText = "Short answer.";
+  for (const text of ["First question", "Second question"]) {
+    await send("agent:main:visible-notes", text, 1_000);
+  }
+  await send("agent:main:visible-notes", "Third question", ABOVE_TRIGGER);
+  await until(() => expect(requests.at(-1)).toBe("notes"));
+  expect(requests).toEqual(["answer", "answer", "answer", "answer", "notes"]);
+}, 180_000);
 
 it("summarizes behind a turn once when that summary fails, and the helper still reports back", async () => {
   helpers = 1;
