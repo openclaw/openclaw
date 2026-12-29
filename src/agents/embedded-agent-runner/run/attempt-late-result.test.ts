@@ -5,6 +5,8 @@ import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
+import { readActiveTranscriptEntryAnchor } from "../../../config/sessions/session-accessor.sqlite-transcript-admitted-read.js";
+import { rewritePreparedTranscriptMessageAtAnchor } from "../../../config/sessions/session-message-rewrite.js";
 import { commitBackgroundResultToSession } from "../../../sessions/background-session-result.js";
 import { beginSessionEffect } from "../../../sessions/session-controller.lifecycle.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
@@ -17,8 +19,8 @@ import { normalizeCompactionRecoveryTranscriptTail } from "./attempt-transcript-
 import { canContinueFromMessage } from "./compaction-timeout.js";
 
 const cases = (["recovery", "yield"] as const).flatMap((caller) =>
-  (["none", "before", "after", "after metadata following"] as const).flatMap((arrival) =>
-    [false, true].map((bounded) => ({ caller, arrival, bounded })),
+  (["none", "before", "after", "after metadata following", "right after"] as const).flatMap(
+    (arrival) => [false, true].map((bounded) => ({ caller, arrival, bounded })),
   ),
 );
 
@@ -85,6 +87,9 @@ it.each(cases)(
           await resultArrives();
           await sessionManager.appendCustomEntryAsync("test-metadata", { value: 1 });
         }
+        if (arrival === "right after") {
+          await resultArrives();
+        }
         const messages = [user, failed];
         const activeSession = {
           messages,
@@ -136,6 +141,95 @@ it.each(cases)(
             .messages,
         );
         expect(context.split("Sub-agent finding")).toHaveLength(expectedResults + 1);
+      } finally {
+        work.release();
+      }
+    });
+  },
+);
+
+it.each(
+  (["recovery", "yield"] as const).flatMap((caller) =>
+    (["user message", "metadata edit", "command notice", "reset"] as const).flatMap((change) =>
+      [false, true].map((bounded) => ({ caller, change, bounded })),
+    ),
+  ),
+)(
+  "refuses the $caller trim when a $change comes with the late result (bounded=$bounded)",
+  async ({ caller, change, bounded }) => {
+    await withOpenClawTestState({ label: "late-change" }, async (state) => {
+      const target = {
+        agentId: "main",
+        sessionId: "late-change",
+        sessionKey: "agent:main:late-change",
+        storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
+      };
+      await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+      const work = await beginSessionEffect({
+        scope: target.storePath,
+        identities: [target.sessionKey, target.sessionId],
+        agentId: target.agentId,
+        assertAllowed: () => {},
+      });
+      try {
+        const sessionManager = guardSessionManager(
+          await SessionManager.openAsync(
+            target,
+            state.workspaceDir,
+            bounded ? { maxBytes: 64_000, maxEvents: 20 } : undefined,
+          ),
+          { agentId: target.agentId, sessionKey: target.sessionKey },
+        );
+        const user = { role: "user" as const, content: "Continue the task", timestamp: 1 };
+        const failed = makeAgentAssistantMessage({
+          content: [],
+          stopReason: caller === "yield" ? "aborted" : "error",
+          errorMessage: "stopped",
+          timestamp: 2,
+        });
+        const userId = await sessionManager.appendMessageAsync(user);
+        await sessionManager.appendMessageAsync(failed);
+        const committed = await commitBackgroundResultToSession({
+          agentId: target.agentId,
+          sessionKey: target.sessionKey,
+          text: "Sub-agent finding",
+          idempotencyKey: "sub-agent-result",
+          provenance: { kind: "subagent-completion" },
+          config: { session: { store: target.storePath } },
+        });
+        expect(committed).toEqual({ ok: true });
+        if (change === "metadata edit") {
+          const anchor = readActiveTranscriptEntryAnchor({ ...target, entryId: userId! });
+          const edited =
+            anchor &&
+            (await rewritePreparedTranscriptMessageAtAnchor(anchor, () => ({
+              ...user,
+              __openclaw: { steerTargetRunId: "steered-run" },
+            })));
+          expect(edited?.generation).toBe(anchor?.generation);
+        } else {
+          const other = await SessionManager.openAsync(target, state.workspaceDir);
+          if (change === "user message") {
+            await other.appendMessageAsync({ role: "user", content: "New request", timestamp: 3 });
+          } else if (change === "command notice") {
+            await other.appendCustomMessageEntryAsync("command-exit", "exit 0", false);
+          } else {
+            await other.appendResetBoundaryAsync("reset");
+          }
+        }
+        const before = await loadTranscriptEvents(target);
+        const messages = [user, failed];
+        const activeSession = {
+          messages,
+          agent: { state: { messages: [...messages] } },
+          sessionManager,
+        };
+        await expect(
+          caller === "recovery"
+            ? normalizeCompactionRecoveryTranscriptTail({ activeSession, sessionManager })
+            : stripSessionsYieldArtifacts(activeSession),
+        ).rejects.toThrow("transcript changed while preparing suffix removal");
+        expect(await loadTranscriptEvents(target)).toEqual(before);
       } finally {
         work.release();
       }
