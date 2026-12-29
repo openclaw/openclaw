@@ -178,6 +178,125 @@ private func withRenewalIdentity(
 
 @Suite(.gatewayTLSStoreIsolated, .testWaitLimit)
 struct GatewayCertificateRenewalTests {
+    @Test(arguments: ["tailnet", "ssh"], ["current", "credentials", "endpoint", "retired-credentials"])
+    func `lease captures the successful authorized replacement transport`(
+        recovery: String, selection: String) async throws
+    {
+        try await withRenewalIdentity {
+            let initialURL = try #require(URL(string: "ws://127.0.0.1:18789"))
+            let recoveredURL = try #require(URL(string:
+                recovery == "tailnet" ? "ws://100.64.0.9:18789" : initialURL.absoluteString))
+            let endpoint = LockIsolated(GatewayConnection.EndpointSnapshot(
+                config: (initialURL, "synthetic-token", nil), routeAuthority: 1, revision: 1))
+            let recovered = LockIsolated(false)
+            let actions = LockIsolated<[String]>([])
+            let methods = LockIsolated<[String]>([])
+            let replaceTransport: @Sendable () -> Void = {
+                recovered.setValue(true)
+                endpoint.setValue(.init(
+                    config: (
+                        recoveredURL,
+                        selection == "retired-credentials" ? "retired-token" : "synthetic-token",
+                        nil),
+                    routeAuthority: 2,
+                    revision: 2))
+            }
+            let session = GatewayTestWebSocketSession(taskFactory: {
+                GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+                    guard let method = GatewayWebSocketTestSupport.requestMethod(from: message),
+                          method != "connect",
+                          let id = GatewayWebSocketTestSupport.requestID(from: message) else { return }
+                    methods.withValue { $0.append(method) }
+                    if selection == "credentials" || selection == "endpoint" {
+                        endpoint.setValue(.init(
+                            config: (
+                                selection == "endpoint" ? initialURL : recoveredURL,
+                                selection == "credentials" ? "superseding-token" : "synthetic-token",
+                                nil),
+                            routeAuthority: 3,
+                            revision: 3))
+                    }
+                    socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id)))
+                }, receiveHook: { socket, index in
+                    guard recovered.value else { throw URLError(.cannotConnectToHost) }
+                    if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                    return .data(GatewayWebSocketTestSupport.connectOkData(
+                        id: socket.snapshotConnectRequestID() ?? "connect"))
+                })
+            })
+            let connection = GatewayConnection(
+                endpointProvider: { endpoint.value },
+                sharedEndpointRecovery: .init(
+                    mode: { recovery == "tailnet" ? .local : .remote },
+                    activateLocal: { actions.withValue { $0.append("activate-local") } },
+                    fallbackToTailnet: { from in
+                        #expect(from == initialURL)
+                        actions.withValue { $0.append("tailnet") }
+                        replaceTransport()
+                        return endpoint.value
+                    },
+                    stopRemoteTunnels: { actions.withValue { $0.append("stop-ssh") } },
+                    ensureRemoteTunnel: {
+                        actions.withValue { $0.append("ensure-ssh") }
+                        replaceTransport()
+                    }),
+                activationBindingKeyProvider: { nil },
+                sessionBox: WebSocketSessionBox(session: session))
+            do {
+                if selection == "current" {
+                    let lease = try await connection.acquireServerLease()
+                    #expect(lease.route.url == recoveredURL)
+                    #expect(lease.route.authority == 2)
+                    #expect(await connection.isCurrentServerLease(lease))
+                } else {
+                    await #expect(throws: (any Error).self) { try await connection.acquireServerLease() }
+                    #expect(await connection.captureServerLease() == nil)
+                }
+                #expect(methods.value == (selection == "retired-credentials" ? [] : ["health"]))
+                #expect(actions.value == (recovery == "tailnet"
+                        ? ["activate-local", "tailnet"] : ["stop-ssh", "ensure-ssh"]))
+                await connection.shutdown()
+            } catch {
+                await connection.shutdown()
+                throw error
+            }
+        }
+    }
+
+    @Test func `cold dashboard accepts a learned pin renewed before its health request`() async throws {
+        try await withRenewalIdentity {
+            let fixture = try RenewalConnectionFixture(url: #require(URL(string: "wss://gateway.example.com")))
+            try fixture.learnOriginalCertificate()
+            let reads = LockIsolated(0)
+            let connection = fixture.connection(beforeEndpoint: {
+                if reads.withValue({ $0 += 1
+                    return $0 }) == 3
+                {
+                    let renewingConnection = fixture.connection()
+                    do {
+                        _ = try await renewingConnection.request(method: "health", params: nil)
+                        await renewingConnection.shutdown()
+                    } catch {
+                        Issue.record(error)
+                        await renewingConnection.shutdown()
+                    }
+                }
+            })
+            do {
+                #expect(try await connection.controlUiBrowserIdentityURL(config: fixture.endpoint().config) == nil)
+                let lease = try #require(await connection.captureServerLease())
+                #expect(lease.route.tls?.params.expectedFingerprint == RenewalCertificates
+                    .fingerprint(fixture.certificate))
+                #expect(await connection.isCurrentServerLease(lease))
+                #expect(fixture.requests.value == ["health", "health"])
+                await connection.shutdown()
+            } catch {
+                await connection.shutdown()
+                throw error
+            }
+        }
+    }
+
     @Test(arguments: ["gateway.example.com", "gateway.example.ts.net"], [false, true])
     func `cold dashboard repairs a trusted renewal including legacy learned pins`(
         host: String, legacy: Bool) async throws
