@@ -36,6 +36,8 @@ const CHECKPOINT = CHECKPOINT_SECTIONS.map((title) => `## ${title}\n- carried-by
   "\n\n",
 );
 
+const OTHER_MODEL = "other-background-model";
+
 type RequestKind = "answer" | "notes" | "ping" | "summary";
 const requests: RequestKind[] = [];
 const answers: string[] = [];
@@ -103,7 +105,12 @@ const chat = createChatFixture("background-compaction", {
         ...config.agents?.defaults,
         ...(timeoutSeconds ? { compaction: { timeoutSeconds } } : {}),
         ...(background ? {} : { compaction: { idle: false } }),
-        models: { [model.modelRef]: { params: { cacheRetention: retention, transport: "sse" } } },
+        models: Object.fromEntries(
+          [model.modelRef, `${model.providerId}/${OTHER_MODEL}`].map((ref) => [
+            ref,
+            { params: { cacheRetention: retention, transport: "sse" } },
+          ]),
+        ),
       },
     },
     ...(plugins === "memory"
@@ -123,18 +130,16 @@ const chat = createChatFixture("background-compaction", {
           ...model.config,
           api: "anthropic-messages",
           baseUrl: model.config.baseUrl.replace(/\/v1\/?$/u, ""),
-          models: [
-            {
-              id: model.modelId,
-              name: model.modelId,
-              api: "anthropic-messages",
-              reasoning: false,
-              input: ["text"],
-              contextWindow,
-              maxTokens,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            },
-          ],
+          models: [model.modelId, OTHER_MODEL].map((id) => ({
+            id,
+            name: id,
+            api: "anthropic-messages" as const,
+            reasoning: false,
+            input: ["text" as const],
+            contextWindow,
+            maxTokens,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          })),
         },
       },
     },
@@ -1634,3 +1639,30 @@ it("still stops an idle summary on a reset after a compaction stopped waiting fo
   await until(() => expect(ended).toBe(true));
   expect(promptCacheKeepWarmState.summaries.size).toBe(0);
 }, 180_000);
+
+it.each(["right after the switch", "after a reply from the new model"])(
+  "stops the previous model's idle summary when it compacts on request, %s",
+  async (moment) => {
+    const key = `agent:main:idle-other-model-${moment.replaceAll(" ", "-")}`;
+    const { idle } = await inFlightIdleSummary(key);
+    let ended = false;
+    void idle.finally(() => (ended = true));
+    summaries = "write";
+    const { provider } = promptCacheKeepWarmState.summaries.get(`main\0${key}`)!.route;
+    await chat.client.request("sessions.patch", { key, model: `${provider}/${OTHER_MODEL}` });
+    if (moment !== "right after the switch") {
+      await send(key, "Asked on the new model", 250_000);
+    }
+    requests.length = 0;
+    const work = compact(key);
+    await until(() => expect(requests).toEqual(["summary"]));
+    expect(JSON.parse(summaryBodies.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
+    expect(await work).toMatchObject({ ok: true, compacted: true });
+    await until(() => expect(ended).toBe(true));
+    expect(held).toHaveLength(1);
+    expect(requests).toEqual(["summary"]);
+    expect(compactions(key)).toBe(1);
+    expect(stored(key)?.idleSummary).toBeUndefined();
+  },
+  180_000,
+);
