@@ -511,3 +511,85 @@ portableIt.skipIf(process.platform === "win32").for([
     );
   },
 );
+
+const extglobPrefix = 'shopt -s extglob\nis_ab() { case "$1" in @(a|b)) return 0 ;; esac; }\n';
+const guardedBash = (body: string, after = "", before = "") =>
+  `${before}if command -v openclaw >/dev/null 2>&1; then\n${body}\nfi\nexport AFTER_GUARD=kept\n${after}`;
+const cachedBashHook = (cachePath: string): string =>
+  `# OpenClaw Completion\n[ -f '${cachePath}' ] && source '${cachePath}'`;
+const loadBashProfile = (profilePath: string) =>
+  spawnSync(
+    "bash",
+    [
+      "-c",
+      `openclaw() { :; }; source "${profilePath}" && echo "$AFTER_GUARD"; complete -p openclaw 2>/dev/null`,
+    ],
+    { encoding: "utf8" },
+  );
+
+it.skipIf(process.platform === "win32").for([
+  ["an indented hook", "  source <(openclaw completion --shell bash)", "  true", false, ""],
+  ["a flush-left hook", "source <(openclaw completion --shell bash)", "true", false, ""],
+  [
+    "a marked hook",
+    "  # OpenClaw Completion\n  source <(openclaw completion --shell bash)",
+    "  true",
+    false,
+    "",
+  ],
+  [
+    "a hook beside a top-level hook",
+    '  eval "$(openclaw completion)"\n  alias oc=openclaw',
+    "  alias oc=openclaw",
+    true,
+    "",
+  ],
+  [
+    "a hook in a profile that enables extglob",
+    "  source <(openclaw completion --shell bash)",
+    "  true",
+    false,
+    extglobPrefix,
+  ],
+] as const)(
+  "keeps a guarded Bash block valid when upgrading %s",
+  async ([, body, upgradedBody, topLevel, before], { homeDir }) => {
+    const profilePath = path.join(homeDir, ".bashrc");
+    const cachePath = await writeCompletionCache("bash", "complete -W 'doctor' openclaw\n");
+    const topLevelHook = `\n${cachedBashHook(cachePath)}\n`;
+    await writeText(profilePath, guardedBash(body, topLevel ? topLevelHook : "", before));
+
+    await installCompletion("bash", true, "openclaw");
+
+    const upgraded = guardedBash(upgradedBody, topLevelHook, before);
+    await expect(readProfile(profilePath)).resolves.toBe(upgraded);
+    await expect(usesSlowDynamicCompletion("bash", "openclaw")).resolves.toBe(false);
+    expect(loadBashProfile(profilePath)).toMatchObject({
+      stderr: "",
+      stdout: "kept\ncomplete -W 'doctor' openclaw\n",
+    });
+    await installCompletion("bash", true, "openclaw");
+    await expect(readProfile(profilePath)).resolves.toBe(upgraded);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "retires a guarded Bash hook in a profile shared with Zsh during state removal",
+  async ({ homeDir, stateDir }) => {
+    const profilePath = path.join(homeDir, ".bashrc");
+    const cachePath = await writeCompletionCache("bash", "complete -W 'doctor' openclaw\n");
+    await writeText(
+      profilePath,
+      guardedBash(`source "${cachePath}"`, `\n${cachedBashHook(cachePath)}\n`),
+    );
+    await fs.symlink(profilePath, path.join(homeDir, ".zshrc"));
+
+    await expect(removeSelectedCompletion(stateDir)).resolves.toEqual([
+      path.join(homeDir, ".zshrc"),
+    ]);
+    await fs.rm(cachePath);
+
+    await expect(readProfile(profilePath)).resolves.toBe(guardedBash("true", "\n"));
+    expect(loadBashProfile(profilePath)).toMatchObject({ stderr: "", stdout: "kept\n" });
+  },
+);
