@@ -436,7 +436,12 @@ export function createKnowledgeService(
               "sessionKey" in row &&
               "updatedAt" in row &&
               typeof row.sessionKey === "string" &&
+              row.sessionKey.length > 0 &&
+              row.sessionKey.length <= 512 &&
+              /^\S+$/.test(row.sessionKey) &&
               typeof row.updatedAt === "number" &&
+              Number.isSafeInteger(row.updatedAt) &&
+              row.updatedAt >= 0 &&
               !seen.has(row.sessionKey)
             ) {
               seen.add(row.sessionKey);
@@ -444,7 +449,16 @@ export function createKnowledgeService(
             }
           }
         }
-        const sources = extra.length ? [...submitted, ...extra] : submitted;
+        const remainingSlots = Math.max(0, 200 - submitted.length);
+        const cappedExtra =
+          remainingSlots > 0 && extra.length > 0
+            ? extra
+                .toSorted(
+                  (a, b) => b.updatedAt - a.updatedAt || a.sessionKey.localeCompare(b.sessionKey),
+                )
+                .slice(0, remainingSlots)
+            : [];
+        const sources = cappedExtra.length ? [...submitted, ...cappedExtra] : submitted;
         return call("planConversations")({ sources }, context);
       },
       finish_conversation: async (input, context) => {

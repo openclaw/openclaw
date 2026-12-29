@@ -977,3 +977,47 @@ it("merges host carryover sources into non-batch plan_conversations for unfinish
     ],
   });
 });
+
+it("caps merged carryover sources to 200 newest first and rejects bad carryover sessionKeys", async () => {
+  const f = await fixture();
+  const baseAt = Date.parse("2026-12-28T20:00:00-05:00");
+  const carry201 = Array.from({ length: 201 }, (_, index) => ({
+    sessionKey: `agent:main:carry-${String(index).padStart(3, "0")}`,
+    updatedAt: baseAt + index * 1000,
+  }));
+
+  f.owner.tool.toolBindings = {
+    knowledge_plan_conversations: () => true,
+    knowledge_conversation_carryover: () => carry201,
+  };
+  const capped = await f.service.plan_conversations({ sources: [] }, f.owner);
+  expect(capped.pending).toHaveLength(200);
+  expect(capped.pending[0]).toBe("agent:main:carry-200");
+  expect(capped.pending.at(-1)).toBe("agent:main:carry-001");
+  expect(capped.pending).not.toContain("agent:main:carry-000");
+
+  const submitted200 = Array.from({ length: 200 }, (_, index) => ({
+    sessionKey: `agent:main:today-${String(index).padStart(3, "0")}`,
+    updatedAt: baseAt + 500_000 + index * 1000,
+  }));
+  const fullSubmitted = await f.service.plan_conversations({ sources: submitted200 }, f.owner);
+  expect(fullSubmitted.pending).toHaveLength(200);
+  expect(fullSubmitted.pending[0]).toBe("agent:main:today-000");
+  expect(fullSubmitted.pending).not.toContain("agent:main:carry-200");
+
+  const todayAt = Date.parse("2026-12-29T00:05:00-05:00");
+  f.owner.tool.toolBindings = {
+    knowledge_plan_conversations: () => true,
+    knowledge_conversation_carryover: () => [
+      { sessionKey: "agent:main:bad key", updatedAt: baseAt + 1000 },
+      { sessionKey: `agent:main:${"x".repeat(512)}`, updatedAt: baseAt + 2000 },
+      { sessionKey: "", updatedAt: baseAt + 3000 },
+      { sessionKey: "agent:main:good-carry", updatedAt: baseAt + 4000 },
+    ],
+  };
+  const filtered = await f.service.plan_conversations(
+    { sources: [{ sessionKey: "agent:main:today-valid", updatedAt: todayAt }] },
+    f.owner,
+  );
+  expect(filtered.pending).toEqual(["agent:main:today-valid", "agent:main:good-carry"]);
+});

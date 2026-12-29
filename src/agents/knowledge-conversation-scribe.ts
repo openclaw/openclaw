@@ -564,6 +564,9 @@ export class ConversationScribeWork {
   carryoverSources(): { sessionKey: string; updatedAt: number }[] {
     const sources: { sessionKey: string; updatedAt: number }[] = [];
     for (const sessionKey of this.carryover) {
+      if (sessionKey.length === 0 || sessionKey.length > 512 || !/^\S+$/.test(sessionKey)) {
+        continue;
+      }
       const updatedAt = this.listed.get(sessionKey);
       if (!validActivity(updatedAt)) {
         continue;

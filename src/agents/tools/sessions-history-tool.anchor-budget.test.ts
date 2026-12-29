@@ -799,3 +799,37 @@ it("keeps yesterday's unfinished conversations eligible after midnight for sched
   );
   expect(newYearScheduled.isListedAt("agent:main:nye", newYearsEve)).toBe(true);
 });
+
+it("filters invalid carryover sessionKeys without failing carryoverSources", () => {
+  const tz = "America/New_York";
+  const now = Date.parse("2026-12-29T00:05:00-05:00");
+  const yesterdayLate = Date.parse("2026-12-28T23:50:00-05:00");
+  const scheduled = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    [
+      'Scheduled run of the Knowledge scribe "Learn from conversations".',
+      "- Conversations: active only, from today on (new conversations only).",
+      "Use knowledge_plan_conversations.",
+    ].join("\n"),
+    tz,
+    now,
+  )!;
+  scheduled.observe(
+    "sessions_list",
+    {
+      details: {
+        sessions: [
+          { key: "agent:main:has space", updatedAt: yesterdayLate },
+          { key: `agent:main:${"x".repeat(512)}`, updatedAt: yesterdayLate },
+          { key: "", updatedAt: yesterdayLate },
+          { key: "agent:main:yesterday-ok", updatedAt: yesterdayLate },
+        ],
+        hasMore: false,
+      },
+    },
+    false,
+  );
+  expect(scheduled.carryoverSources()).toEqual([
+    { sessionKey: "agent:main:yesterday-ok", updatedAt: yesterdayLate },
+  ]);
+});
