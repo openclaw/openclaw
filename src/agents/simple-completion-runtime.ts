@@ -1,5 +1,6 @@
 import { prepareModelForSimpleCompletion } from "@openclaw/ai/transports";
-import { formatCliCommand } from "../cli/command-format.js";
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { requiredWorkerHelperError } from "../config/required-worker-profile.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { bindModelCompletionOwner, bindModelLlmRuntime } from "../llm/model-runtime-binding.js";
@@ -23,7 +24,12 @@ import {
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { captureAgentDatabaseAdmission } from "../state/agent-database-admission.js";
-import { resolveAgentDir, resolveAgentWorkspaceDir, resolveDefaultAgentId } from "./agent-scope.js";
+import {
+  resolveAgentDir,
+  resolveAgentNativeModelPrimary,
+  resolveAgentWorkspaceDir,
+  resolveDefaultAgentId,
+} from "./agent-scope.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { reconcileAuthProfileQuotaBlocks } from "./auth-profiles/usage.js";
 import {
@@ -567,10 +573,21 @@ async function acquireCommittedSimpleCompletionModel(
   }
   const agentId = params.agentId ?? resolveDefaultAgentId(params.cfg);
   const agentDir = params.agentDir?.trim() || resolveAgentDir(params.cfg, agentId);
-  const noModelConfiguredError = () =>
-    params.useUtilityModel === "required"
-      ? `No model configured for agent ${agentId}.`
-      : formatNoModelConfiguredMessage(formatCliCommand("openclaw models set <provider/model>"));
+  const noModelConfiguredError = () => {
+    if (params.useUtilityModel === "required") {
+      return `No model configured for agent ${agentId}.`;
+    }
+    const agentModelPrimary = resolveAgentNativeModelPrimary(params.cfg, agentId);
+    if (agentModelPrimary) {
+      const setAgentModel = formatRecoveryCommand(
+        `openclaw config set agents.entries.${agentId}.model.primary <provider/model>`,
+      );
+      return `Model "${sanitizeForLog(agentModelPrimary)}" configured for agent ${agentId} could not be resolved. Run \`${setAgentModel}\` to set that agent's model, or remove \`agents.entries.${agentId}.model\` to use the default.`;
+    }
+    return formatNoModelConfiguredMessage(
+      formatRecoveryCommand("openclaw models set <provider/model>"),
+    );
+  };
   const tentativeRequest = resolveRequest();
   if (!tentativeRequest) {
     return { error: noModelConfiguredError() };

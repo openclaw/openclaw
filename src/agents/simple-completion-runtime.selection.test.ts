@@ -184,12 +184,28 @@ it.each([
 it.each([
   [undefined, "openclaw models set <provider/model>"],
   ["work", "openclaw --profile work models set <provider/model>"],
+  ["default", "openclaw --profile default models set <provider/model>"],
 ])("returns the shared setup guidance for profile %s", async (profile, command) => {
   await withEnvAsync({ OPENCLAW_PROFILE: profile }, async () => {
     await expect(
       acquireSimpleCompletionModelForAgent({ cfg: {}, agentId: "main" }),
     ).resolves.toEqual({
       error: `No model is configured. Choose one in Settings → Models, send \`/model <provider/model>\` in chat, or run \`${command}\`.`,
+    });
+  });
+});
+
+it.each([
+  [undefined, "openclaw config set agents.entries.ops.model.primary <provider/model>"],
+  [
+    "default",
+    "openclaw --profile default config set agents.entries.ops.model.primary <provider/model>",
+  ],
+])("points an unresolved agent model override at that agent (%s)", async (profile, command) => {
+  const cfg = withAgents({ model: "fixture/primary" }, { ops: { model: "/" } });
+  await withEnvAsync({ OPENCLAW_PROFILE: profile }, async () => {
+    await expect(acquireSimpleCompletionModelForAgent({ cfg, agentId: "ops" })).resolves.toEqual({
+      error: `Model "/" configured for agent ops could not be resolved. Run \`${command}\` to set that agent's model, or remove \`agents.entries.ops.model\` to use the default.`,
     });
   });
 });
