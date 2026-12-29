@@ -211,6 +211,17 @@ describe("CronService restart catch-up with dynamic cadence", () => {
         return { ...throttle(), hadPotentialSideEffects: true };
       },
     ],
+    [
+      "auth after throttle",
+      () => ({
+        ...throttle(),
+        errorClassification: {
+          kind: "reason" as const,
+          reason: "auth" as const,
+          learningPause: "rate_limit" as const,
+        },
+      }),
+    ],
     ["quota", () => throttle(`Quota exceeded. ${tpm}`)],
     ["billing", () => throttle("Billing disabled", "billing")],
     ["unknown 429", () => throttle("429 Too Many Requests. Please try again in 60s.")],
@@ -228,109 +239,138 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       expect(saved?.state.nextRunAtMs).toBeUndefined();
       if (kind === "billing") {
         expect(saved?.state.lastError).toContain("check billing");
+      } else if (kind === "auth after throttle") {
+        expect(saved?.state.lastErrorReason).toBe("auth");
+        expect(saved?.state.lastError).toContain("sign in");
       }
     } finally {
       cron.stop();
     }
   });
-  it.each([
-    "skip",
-    "edit",
-    "skip then edit",
-    "busy",
-    "force",
-    "503",
-    "503 across slot",
-    "model",
-    "fallbacks",
-  ])("respects a pending provider deadline across %s", async (action) => {
-    const { storePath } = await makeStorePath();
-    const deadline = FIRST_RUN_AT + (21 * 60 + 5) * MINUTE;
-    const run = vi
-      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
-      .mockResolvedValueOnce({ ...throttle(), rateLimitResetAt: deadline })
-      .mockImplementation(async () =>
-        action.startsWith("503")
-          ? { status: "error", error: "HTTP 503", hadPotentialSideEffects: false }
-          : throttle(),
-      );
-    let idle = true;
-    const cron = restartService(storePath, {
-      runIsolatedAgentJob: run,
-      isExecutionIdle: () => idle,
-    });
-    try {
-      await cron.start();
-      const job = await cron.add({
-        ...learning,
-        idleOnly: action === "busy",
-        activeHours: {
-          start: action === "503 across slot" ? "08:00" : "09:00",
-          end: "17:00",
-          timezone: "UTC",
-        },
-      });
-      vi.setSystemTime(FIRST_RUN_AT);
-      await cron.run(job.id, "due");
-      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(deadline);
-      if (action === "503 across slot" || action === "model" || action === "fallbacks") {
-        await cron.update(job.id, {
-          schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC", staggerMs: 0 },
-          ...(action === "503 across slot"
-            ? {}
-            : {
-                payload: {
-                  kind: "agentTurn",
-                  ...(action === "model"
-                    ? { model: "other/replacement" }
-                    : { fallbacks: ["other/replacement"] }),
-                },
-              }),
-        });
-        if (action !== "503 across slot") {
-          expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(deadline - 5 * MINUTE);
-          return;
-        }
-      }
-      if (action === "force" || action.startsWith("503")) {
-        vi.setSystemTime(deadline - (action === "503 across slot" ? 6 : 5) * MINUTE);
-        await cron.run(job.id, "force");
-        expect(run).toHaveBeenCalledTimes(2);
-        expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(deadline);
-        return;
-      }
-      idle = false;
-      vi.setSystemTime(FIRST_RUN_AT + (action === "busy" ? 1 : 301) * MINUTE);
-      if (action !== "edit") {
-        await cron.run(job.id, "if-enabled");
-      }
-      if (action.includes("edit")) {
-        await cron.update(job.id, {
-          schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC", staggerMs: 0 },
-        });
-      }
-      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(deadline);
-      expect(run).toHaveBeenCalledOnce();
-      expect((await cron.readJob(job.id))?.state.consecutiveErrors).toBe(1);
-    } finally {
-      cron.stop();
-    }
-  });
-  it.each([false, true])(
-    "leaves a replacement model's schedule intact after an old uncertain throttle (schedule edit: %s)",
-    async (editTime) => {
+  it.each(["skip", "busy", "preflight", "abort", "throttle", "503", "checkpoint then 503"])(
+    "preserves the learning retry across a manual %s before a regular slot",
+    async (action) => {
       const { storePath } = await makeStorePath();
+      const opening = FIRST_RUN_AT + 21 * 60 * MINUTE;
+      const deadline = opening + 5 * MINUTE;
+      const run = vi
+        .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+        .mockResolvedValueOnce({ ...throttle(), rateLimitResetAt: deadline })
+        .mockImplementation(async () => {
+          if (action === "abort") {
+            return {
+              status: "error",
+              error: "Cancelled",
+              errorClassification: { kind: "aborted" },
+              hadPotentialSideEffects: false,
+            };
+          }
+          if (action === "preflight") {
+            return { status: "skipped", executionStarted: false };
+          }
+          if (action === "throttle") {
+            return throttle();
+          }
+          const saved = action === "checkpoint then 503";
+          if (saved) {
+            Object.assign(learningProgress.getStore()!, { checkedEffect: true });
+          }
+          return { status: "error", error: "HTTP 503", hadPotentialSideEffects: saved };
+        });
+      let idle = true;
       const cron = restartService(storePath, {
-        runIsolatedAgentJob: async (params) => {
-          await cron.update(params.job.id, {
-            ...(editTime
+        runIsolatedAgentJob: run,
+        isExecutionIdle: () => idle,
+      });
+      try {
+        await cron.start();
+        const job = await cron.add({
+          ...learning,
+          idleOnly: action === "busy",
+          activeHours: {
+            start: action === "skip" ? "09:00" : "08:00",
+            end: "17:00",
+            timezone: "UTC",
+          },
+        });
+        vi.setSystemTime(FIRST_RUN_AT);
+        await cron.run(job.id, "due");
+        const check = { kind: "cron" as const, expr: "0 9 * * *", tz: "UTC", staggerMs: 0 };
+        await cron.update(job.id, { schedule: check });
+        expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(deadline);
+        vi.setSystemTime(opening - MINUTE);
+        idle = false;
+        const deferred = action === "skip" || action === "busy";
+        await cron.run(job.id, deferred ? "if-enabled" : "force");
+        expect(run).toHaveBeenCalledTimes(deferred ? 1 : 2);
+        const saved = await cron.readJob(job.id);
+        expect(saved?.state.nextRunAtMs).toBe(deadline);
+        expect(saved?.state.consecutiveErrors).toBe(
+          deferred || action === "preflight" || action === "abort" ? 1 : 2,
+        );
+        await cron.update(job.id, { schedule: { ...check, expr: "2 9 * * *" } });
+        expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(deadline);
+      } finally {
+        cron.stop();
+      }
+    },
+  );
+  it.each([{ model: "other/replacement" }, { fallbacks: ["other/replacement"] }])(
+    "retires the learning failure streak with the old route %j",
+    async (route) => {
+      const { storePath } = await makeStorePath();
+      const sendCronFailureAlert = vi.fn().mockResolvedValue(undefined);
+      const cron = restartService(storePath, {
+        sendCronFailureAlert,
+        runIsolatedAgentJob: async () => throttle(),
+      });
+      try {
+        await cron.start();
+        const job = await cron.add({
+          ...learning,
+          failureAlert: { mode: "webhook", to: "https://example.com/test", after: 1 },
+        });
+        vi.setSystemTime(FIRST_RUN_AT);
+        await cron.run(job.id, "due");
+        vi.setSystemTime(FIRST_RUN_AT + 30000);
+        await cron.run(job.id, "due");
+        expect((await cron.readJob(job.id))?.state.consecutiveErrors).toBe(2);
+        expect(sendCronFailureAlert).not.toHaveBeenCalled();
+        await cron.update(job.id, {
+          schedule: { kind: "cron", expr: "1 12 * * *", tz: "UTC", staggerMs: 0 },
+          payload: { kind: "agentTurn", ...route },
+        });
+        expect((await cron.readJob(job.id))?.state).toMatchObject({
+          nextRunAtMs: FIRST_RUN_AT + MINUTE,
+          consecutiveErrors: 0,
+        });
+      } finally {
+        cron.stop();
+      }
+    },
+  );
+  it.each(["model", "model and schedule", "description and schedule"])(
+    "settles the original provider against an edited %s",
+    async (edit) => {
+      const { storePath } = await makeStorePath();
+      const deadline = FIRST_RUN_AT + 65 * MINUTE;
+      const same = edit === "description and schedule";
+      const cron = restartService(storePath, {
+        runIsolatedAgentJob: async ({ job }) => {
+          await cron.update(job.id, {
+            ...(edit !== "model"
               ? { schedule: { kind: "cron" as const, expr: "0 13 * * *", tz: "UTC", staggerMs: 0 } }
               : {}),
-            payload: { kind: "agentTurn", model: "test/replacement" },
+            ...(same
+              ? { description: "Revised summary" }
+              : { payload: { kind: "agentTurn" as const, model: "test/replacement" } }),
           });
-          return editTime
-            ? { ...throttle(), hadPotentialSideEffects: true }
-            : throttle("Billing disabled", "billing");
+          if (same) {
+            return { ...throttle(), rateLimitResetAt: deadline };
+          }
+          return edit === "model"
+            ? throttle("Billing disabled", "billing")
+            : { ...throttle(), hadPotentialSideEffects: true };
         },
       });
       try {
@@ -340,8 +380,10 @@ describe("CronService restart catch-up with dynamic cadence", () => {
         await cron.run(job.id, "due");
         expect(await cron.readJob(job.id)).toMatchObject({
           enabled: true,
-          payload: { model: "test/replacement" },
-          state: { nextRunAtMs: FIRST_RUN_AT + (editTime ? 1 : 24) * 60 * MINUTE },
+          state: {
+            nextRunAtMs: same ? deadline : FIRST_RUN_AT + (edit === "model" ? 24 : 1) * 60 * MINUTE,
+            consecutiveErrors: same ? 1 : 0,
+          },
         });
       } finally {
         cron.stop();

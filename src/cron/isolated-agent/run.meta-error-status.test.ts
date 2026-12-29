@@ -556,7 +556,8 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         expect(result.status).toBe("error");
         expect(result.errorClassification).toStrictEqual({
           kind: "reason",
-          reason: first.reason === "unknown" ? unavailable.reason : first.reason,
+          reason: unavailable.reason,
+          ...(first.reason === "unknown" ? {} : { learningPause: first.reason }),
         });
       },
     );
@@ -675,7 +676,8 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         const classification = res.errorClassification;
         expect(classification).toMatchObject({
           kind: "reason",
-          reason: kind === "billing-tpm" ? "billing" : "rate_limit",
+          reason: "rate_limit",
+          ...(kind === "billing-tpm" ? { learningPause: "billing" } : {}),
         });
         const retry = classification?.kind === "reason" && classification.learningRetryAtMs;
         if (wait) {
@@ -690,7 +692,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         expect(res.rateLimitResetAt !== undefined).toBe(!codexErr);
       }
       expect(resolveCronRunErrorReason(res.error, "openai", res.errorClassification)).toBe(
-        kind === "billing-tpm" ? "billing" : "rate_limit",
+        "rate_limit",
       );
     },
   );

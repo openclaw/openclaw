@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import { isCronJobActive } from "../active-jobs.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronSchedulingInputsEqual, sameLearningTarget } from "../schedule-identity.js";
@@ -177,7 +178,7 @@ export function finalizeUpdatedJob(params: {
     ) {
       nextJob.state.pacedNextRunAtMs = job.state.pacedNextRunAtMs;
     }
-    if (movesOneShot(job, nextJob)) {
+    if (movesOneShot(job, nextJob) || (keepsLearning(job) && !sameLearningTarget(job, nextJob))) {
       nextJob.state.consecutiveErrors = 0;
     }
     nextJob.state.forcePreservedNextRunAtMs = enablementOnly

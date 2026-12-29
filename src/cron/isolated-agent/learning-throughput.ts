@@ -85,11 +85,16 @@ export function classifyLearningThroughput(
     attempts?.some(
       (attempt) => attempt.code !== MODEL_FALLBACK_SKIPPED_CODE && attempt.reason === reason,
     ) || refusals.some((refusal) => refusal.reason === reason);
-  if (classification.reason === "billing" || hasRefusal("billing")) {
-    return { kind: "reason", reason: "billing" };
+  if (classification.reason === "billing") {
+    return classification;
+  }
+  if (hasRefusal("billing")) {
+    return { ...classification, learningPause: "billing" };
   }
   if (classification.reason !== "rate_limit") {
-    return hasRefusal("rate_limit") ? { kind: "reason", reason: "rate_limit" } : classification;
+    return hasRefusal("rate_limit")
+      ? { ...classification, learningPause: "rate_limit" }
+      : classification;
   }
   const now = Date.now();
   const deadlines = [];
