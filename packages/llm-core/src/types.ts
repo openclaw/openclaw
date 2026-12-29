@@ -389,6 +389,7 @@ export interface AssistantMessage {
   role: "assistant";
   content: (TextContent | ThinkingContent | ToolCall)[];
   openclawSplitAnswer?: true;
+  openclawToolTurnEnded?: true;
   openclawDelivery?: {
     audioAsVoice?: true;
     mediaUrls?: string[];
@@ -429,6 +430,7 @@ export function isPendingSplitAnswer(message: {
   return (
     message.openclawSplitAnswer === true &&
     (message.stopReason === "toolUse" ||
+      message.stopReason === "length" ||
       (message.stopReason === "stop" && message.endTurn === false))
   );
 }

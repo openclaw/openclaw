@@ -1308,6 +1308,56 @@ it("keeps a signed chunk released before Stop interrupts text_delta", async () =
   expect(last?.content[0]).toMatchObject({ type: "text", text: expect.stringContaining(answer) });
 });
 
+it("keeps a length-limited async draft out of channel replies", async () => {
+  const sent: string[] = [];
+  const { emit, subscription } = createSubscribedSessionHarness({
+    runId: "limited-lookup",
+    blockReplyBreak: "message_end",
+    onBlockReply: async ({ text }) => {
+      if (text) {
+        sent.push(text);
+      }
+    },
+  });
+  onTestFinished(() => subscription.unsubscribe());
+  const call = {
+    type: "toolCall" as const,
+    id: "lookup",
+    name: "lookup",
+    arguments: {},
+    async: true as const,
+  };
+  const partial = makeAssistantMessage([call]);
+  const draft = { type: "text" as const, text: "Unconfirmed." };
+  const limited = {
+    ...partial,
+    stopReason: "length" as const,
+    content: [call, draft],
+    usage: { ...partial.usage, totalTokens: 12 },
+  };
+  const { agent, requests } = captureAgent([makeTool("lookup")], {
+    streamFn: () =>
+      requests.length === 1
+        ? completedResponse(limited, [
+            { type: "start", partial },
+            { type: "toolcall_end", contentIndex: 0, toolCall: call, partial },
+            { type: "text_delta", contentIndex: 1, delta: draft.text, partial: limited },
+          ])
+        : completedResponse(makeAssistantMessage([{ type: "text", text: answer }])),
+  });
+  setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+  agent.subscribe(async (event) => {
+    emit(event);
+    await subscription.waitForPendingEvents();
+  });
+  await agent.prompt("Read.");
+  expect(requests).toHaveLength(2);
+  expect(sent).toEqual([answer]);
+  expect(
+    agent.state.messages.find((row) => row.role === "assistant" && row.stopReason === "length"),
+  ).toMatchObject({ content: [draft], usage: { totalTokens: 12 } });
+});
+
 it.each(["error", "aborted"] as const)(
   "keeps held text after an unfinished async call out of a provider $0 reply",
   async (stopReason) => {

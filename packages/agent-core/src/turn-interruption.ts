@@ -5,9 +5,17 @@ import { temporaryAuthorizationFailureKind } from "./errors.js";
 import type { AgentEvent, AgentMessage } from "./types.js";
 
 export function canResumeSplitAnswer(
-  message: Pick<AssistantMessage, "stopReason" | "endTurn" | "openclawSplitAnswer">,
+  message: Pick<
+    AssistantMessage,
+    "stopReason" | "endTurn" | "openclawSplitAnswer" | "openclawToolTurnEnded" | "content"
+  >,
 ): boolean {
-  return message.stopReason === "stop" && isPendingSplitAnswer(message);
+  return (
+    isPendingSplitAnswer(message) &&
+    !message.openclawToolTurnEnded &&
+    message.endTurn === false &&
+    !message.content.some((item) => item.type === "toolCall")
+  );
 }
 
 export function createFailureMessage(

@@ -24,8 +24,12 @@ export function restoreSplitResponses(messages: Context["messages"]): Context["m
   for (const tail of messages) {
     if (
       tail.role !== "assistant" ||
-      tail.stopReason !== "stop" ||
-      tail.openclawSplitAnswer !== true
+      tail.openclawSplitAnswer !== true ||
+      (tail.stopReason !== "stop" &&
+        tail.stopReason !== "length" &&
+        tail.stopReason !== "toolUse") ||
+      !Array.isArray(tail.content) ||
+      tail.content.some((block) => block.type === "toolCall")
     ) {
       restored.push(tail);
       continue;

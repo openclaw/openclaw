@@ -742,7 +742,7 @@ function connectionIdentity(params: HttpContinuationIdentity): string {
 
 function compactedToolRound(recorded: readonly Message[]) {
   const last = recorded.findLast((message) => message.role === "assistant");
-  const split = last?.stopReason === "stop" && last.openclawSplitAnswer && last.endTurn === false;
+  const split = last?.openclawSplitAnswer && last.endTurn === false && !last.openclawToolTurnEnded;
   if (!split && last?.stopReason !== "toolUse") {
     return undefined;
   }

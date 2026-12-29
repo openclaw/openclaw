@@ -27,7 +27,7 @@ import {
 } from "../../ai/src/providers/openai-chatgpt-responses.test-helpers.js";
 import { transformMessages } from "../../ai/src/transcript-transform.js";
 import { wireCall, wireMessage } from "../../ai/src/transports/openai-stream-cases.test-support.js";
-import { runAgentLoop } from "./agent-loop.js";
+import { runAgentLoop, runAgentLoopContinue } from "./agent-loop.js";
 import * as fixtures from "./agent-loop.test-support.js";
 import { streamAgentResponse } from "./agent-stream-response.js";
 import { Agent } from "./agent.js";
@@ -565,6 +565,40 @@ it("replays both async calls before the first result when the response ends with
   ]);
 });
 
+it("does not resume an unfinished provider draft after a terminal lookup", async () => {
+  const lookup = call("lookup");
+  const draft = { type: "text" as const, text: "Still checking." };
+  const { agent, requests, events } = fixtures.captureAgent(
+    [tool("lookup", async () => ({ content: [], details: {}, terminate: true }))],
+    {
+      streamFn: () =>
+        requests.length === 1
+          ? fixtures.reply({ ...assistant([lookup, draft]), endTurn: false })
+          : completedResponse(),
+    },
+  );
+  setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+  await agent.prompt("Read.");
+  const tail = agent.state.messages.at(-1);
+  expect(tail).toMatchObject({ role: "assistant", content: [draft], endTurn: false });
+  expect(events).toContainEqual(
+    expect.objectContaining({ type: "message_end", message: tail, holdForToolSettlement: true }),
+  );
+  await expect(agent.continue()).rejects.toMatchObject({ role: "assistant" });
+  const resume = vi.fn(completedResponse);
+  await expect(
+    runAgentLoopContinue(
+      { systemPrompt: "", messages: structuredClone(agent.state.messages) },
+      fixtures.config,
+      () => {},
+      undefined,
+      resume,
+    ),
+  ).rejects.toMatchObject({ role: "assistant" });
+  expect(resume).not.toHaveBeenCalled();
+  expect(requests).toHaveLength(1);
+});
+
 it("resumes a paused recovery after a blocked async call with provider commentary", async () => {
   const blocked = { ...call("blocked"), name: "read" };
   const progress = {
@@ -573,9 +607,15 @@ it("resumes a paused recovery after a blocked async call with provider commentar
     textSignature: JSON.stringify({ v: 1, id: "progress", phase: "commentary" }),
   };
   const reads: string[] = [];
+  let prepared: AssistantMessage | undefined;
   const { agent, requests } = fixtures.captureAgent([fixtures.makeTool("read", reads)], {
-    prepareNextTurnWithContext: ({ toolResults }) =>
-      toolResults.some((r) => r.toolCallId === blocked.id) ? { stop: true } : undefined,
+    prepareNextTurnWithContext: ({ toolResults, message }) => {
+      if (toolResults.some((r) => r.toolCallId === blocked.id)) {
+        prepared = structuredClone(message);
+        return { stop: true };
+      }
+      return undefined;
+    },
     streamFn: () => {
       if (requests.length === 1) {
         return fixtures.reply(
@@ -597,6 +637,7 @@ it("resumes a paused recovery after a blocked async call with provider commentar
   });
   setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
   await agent.prompt("Read.");
+  expect(prepared).toEqual(agent.state.messages.at(-1));
   expect(agent.state.messages.at(-1)).toMatchObject({
     role: "assistant",
     content: [progress],
@@ -606,7 +647,16 @@ it("resumes a paused recovery after a blocked async call with provider commentar
   await agent.continue();
   expect(reads).toHaveLength(19);
   expect(requests).toHaveLength(3);
-  expect(requests.at(-1)?.filter((m) => m.role === "user" && m.operatorMessage)).toHaveLength(1);
+  expect(requests.at(-1)?.filter((m) => m.role === "user" && m.operatorMessage)).toMatchObject([
+    { operatorMessage: { turnScoped: true } },
+  ]);
+  expect(
+    transformMessages(requests.at(-1) ?? [], { ...model, id: "other" }).slice(-3),
+  ).toMatchObject([
+    { role: "assistant", content: [{ type: "toolCall", id: blocked.id }, { text: progress.text }] },
+    { role: "toolResult", toolCallId: blocked.id },
+    { role: "user", content: expect.stringContaining("different approach") },
+  ]);
   expect(agent.state.messages.at(-1)).toMatchObject({ content: [{ text: "done" }] });
 });
 

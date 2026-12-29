@@ -841,10 +841,10 @@ export async function streamAgentResponse(
             finalMessage.stopReason === "stop" || finalMessage.stopReason === "toolUse";
           const split =
             recoveryEnabled &&
-            successful &&
+            (successful || finalMessage.stopReason === "length") &&
             (committedContentCount > 0 ||
               (pendingTools &&
-                (finalMessage.stopReason === "stop" ||
+                (finalMessage.stopReason !== "toolUse" ||
                   hasFinalAnswerAfterToolCalls(finalMessage) ||
                   signal?.aborted)));
           if (split) {
@@ -861,7 +861,7 @@ export async function streamAgentResponse(
             finalMessage = {
               ...finalMessage,
               content: finalMessage.content.slice(boundary),
-              stopReason: "stop",
+              stopReason: finalMessage.stopReason === "length" ? "length" : "stop",
               openclawSplitAnswer: true,
             };
             commitAnswer = commitFragment;

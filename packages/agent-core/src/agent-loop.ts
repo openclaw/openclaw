@@ -378,11 +378,21 @@ async function runLoop(
         throw error;
       }
       if (streamed.commitAnswer) {
-        message = await streamed.commitAnswer(
-          executedToolBatch?.terminate && !streamed.continuationRequired
-            ? message
-            : { ...message, endTurn: false },
-        );
+        const terminal = executedToolBatch?.terminate && !streamed.continuationRequired;
+        if (!terminal) {
+          const recovering =
+            toolRepeatState.recovery?.pendingGuidance &&
+            message.endTurn !== false &&
+            message.stopReason === "stop";
+          message = {
+            ...message,
+            stopReason: recovering ? "toolUse" : message.stopReason,
+            endTurn: false,
+          };
+        } else if (message.endTurn === false) {
+          message = { ...message, openclawToolTurnEnded: true };
+        }
+        message = await streamed.commitAnswer(message);
       }
       const toolResults = executedToolBatch?.messages ?? [];
       turnTaint.observeTools(toolResults);
@@ -448,7 +458,7 @@ async function runLoop(
       }
 
       const nextTurnSnapshot = await config.prepareNextTurn?.({
-        message: toolRepeatState.recovery?.pendingGuidance ? streamed.message : message,
+        message,
         toolResults,
         context: state.context,
         newMessages,
