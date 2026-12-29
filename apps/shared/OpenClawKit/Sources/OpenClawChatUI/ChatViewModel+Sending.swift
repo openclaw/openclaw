@@ -753,7 +753,7 @@ extension OpenClawChatViewModel {
         // session-scoped: other sessions are separate conversations with no
         // ordering contract.
         if outbox != nil,
-           draft.queueMode != nil || self.hasBlockingRunActivity ||
+           draft.queueMode != nil || self.hasBlockingRunActivity || self.awaitsPromisedResult ||
            self.unappliedNewChatDraft(for: draft.session)?.settings ?? .init() != .init() ||
            shouldPersistAttachmentDraft || mustPreserveOutboxOrder
         {

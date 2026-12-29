@@ -645,7 +645,10 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messages.filter { $0.role == "user" }.map(\.idempotencyKey) == ["first:user"])
     }
 
-    @Test func `a send behind a running reply waits above the composer until that reply ends`() async throws {
+    @Test(arguments: [false, true])
+    func `a send behind a running reply or a promised result waits above the composer`(
+        awaitsResult: Bool) async throws
+    {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
             try? databases.close()
@@ -653,13 +656,14 @@ struct ChatMessageQueueViewModelTests {
         }
         var session = outboxSessionEntry(key: "agent:main:main", thinkingLevels: [])
         session.effectiveQueueMode = "followup"
+        session.yieldWaitReasons = awaitsResult ? ["background-command"] : nil
         let transport = OutboxTestTransport(healthy: true, sessions: [session])
         let model = await makeOutboxViewModel(transport: transport, outbox: store)
         defer { model.detachTransport() }
         model.load()
         await model.bootstrapTask?.value
         await waitForObservedState { model.hasRestoredOutboxMessages }
-        model.updateActiveSessionRunWithoutChatSnapshot(true)
+        if !awaitsResult { model.updateActiveSessionRunWithoutChatSnapshot(true) }
         let gate = OutboxTestGate()
         await transport.state.update {
             $0.sendGate = gate
@@ -669,8 +673,9 @@ struct ChatMessageQueueViewModelTests {
         let send = try #require(model.send(queueMode: nil))
         let shown = try #require(model.messages.last { $0.role == "user" })
         #expect(model.messageQueue.holds(shown.id))
-        await send.value
         await gate.waitUntilStarted()
+        try #require(!model.outboxStatesByMessageID.isEmpty)
+        await send.value
         let message = try #require(model.messages.last { $0.role == "user" })
         #expect(model.messageQueue.held.map(\.id) == [message.id])
         #expect(model.messageQueue.transcript(model.messages).allSatisfy { $0.id != message.id })
@@ -681,6 +686,9 @@ struct ChatMessageQueueViewModelTests {
         try await finishOutboxFlush(model, at: gate)
         #expect(model.messageQueue.holds(message.id))
         model.updateActiveSessionRunWithoutChatSnapshot(false)
+        for index in model.sessions.indices {
+            model.sessions[index].yieldWaitReasons = nil
+        }
         #expect(model.messageQueue.held.isEmpty)
         #expect(model.messageQueue.transcript(model.messages).contains { $0.id == message.id })
         #if os(iOS)
