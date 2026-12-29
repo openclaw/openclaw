@@ -69,6 +69,7 @@ export type PluginApprovalResponse = {
   id?: string;
   decision?: unknown;
   deliveryRoute?: string;
+  terminalReason?: string;
   expiresAtMs?: number;
 };
 
