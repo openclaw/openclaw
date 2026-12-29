@@ -646,6 +646,7 @@ function alignTextSnapshots(
       source.text === fragment &&
       indexed &&
       match !== undefined &&
+      match > 0 &&
       match >= indexed.text.length
     ) {
       return undefined;
@@ -1102,7 +1103,10 @@ export function createResponsesOutputTracker(
       }
       if (fromSlot && history.slotEntries?.length) {
         candidates = new Set(
-          [...(candidates ?? []), ...history.slotEntries].toSorted((a, b) => a.ordinal - b.ordinal),
+          [
+            ...(candidates ?? (snapshot?.confirmed ? [snapshot] : [])),
+            ...history.slotEntries,
+          ].toSorted((a, b) => a.ordinal - b.ordinal),
         );
       }
       if (!candidates) {

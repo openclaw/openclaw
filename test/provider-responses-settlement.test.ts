@@ -1370,6 +1370,7 @@ it.each(
     "null",
     "omitted cleared",
     "null cleared",
+    "reasoning cleared",
     "repeated",
     "suffix",
     "suffix compacted",
@@ -1377,14 +1378,22 @@ it.each(
     "suffix compacted punctuation",
     "split",
     "split empty",
+    "split leading empty",
   ].flatMap((mode) =>
     (mode === "repeated" ? [false] : [false, true]).map((projected) => ({ mode, projected })),
   ),
 )("Responses rendered source: $mode projected=$projected", async ({ mode, projected }) => {
   const start = 1_800_000_000_000;
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const reasoning = mode === "reasoning cleared";
+  const hideDraft = reasoning && projected;
+  const thought = {
+    type: "reasoning",
+    id: "r",
+    summary: [{ type: "summary_text", text: "considering" }],
+  };
   const { model, source, stream, requestObservation, projectSnapshotText } =
-    await observeInterruptedResponses(projected ? "unused" : undefined);
+    await observeInterruptedResponses(hideDraft ? "Draft" : projected ? "unused" : undefined);
   const block = (text: string) => ({ type: "output_text", text, annotations: [] });
   const item = { id: "msg", type: "message", role: "assistant" };
   const suffix = mode.startsWith("suffix");
@@ -1396,7 +1405,7 @@ it.each(
   const final = {
     ...item,
     content: split
-      ? [block("Hello "), block("world")]
+      ? [...(mode === "split leading empty" ? [block("")] : []), block("Hello "), block("world")]
       : suffix
         ? [block(live + ending), ...(compacted ? [block("footer")] : [])]
         : [block(repeated ? "result: ready / ready." : "Draft")],
@@ -1443,6 +1452,12 @@ it.each(
         text: mode.endsWith("cleared") ? "" : "Edited",
       };
     }
+    if (reasoning) {
+      clock.mockReturnValue(start + 60);
+      yield { type: "response.output_item.added", output_index: 1, item: thought };
+      clock.mockReturnValue(start + 70);
+      yield { type: "response.output_item.done", output_index: 1, item: thought };
+    }
     clock.mockReturnValue(start + 100);
     yield {
       type: "response.output_item.done",
@@ -1456,7 +1471,7 @@ it.each(
     };
     yield {
       type: "response.completed",
-      response: { id: "resp", status: "completed", output: [final] },
+      response: { id: "resp", status: "completed", output: reasoning ? [final, thought] : [final] },
     };
   }
   const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
@@ -1478,11 +1493,19 @@ it.each(
       ? live + ending + (compacted ? "footer" : "")
       : repeated
         ? "result: ready / ready."
-        : "Draft";
+        : hideDraft
+          ? ""
+          : "Draft";
   expect(seen).toEqual([expected]);
-  expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+  expect((await stream.result()).content).toMatchObject([
+    { type: "text", text: expected },
+    ...(reasoning ? [{ type: "thinking", thinking: "considering" }] : []),
+  ]);
+  if (hideDraft) {
+    expect(requestObservation?.snapshot?.timestamp).toBe(start + 60);
+  }
   expect(await exportedTiming()).toEqual({
-    bound: suffix ? undefined : 20,
+    bound: suffix ? undefined : hideDraft ? 60 : 20,
     first: suffix ? 40 : undefined,
     generation: suffix ? 60 : undefined,
   });
