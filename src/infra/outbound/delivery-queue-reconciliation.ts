@@ -112,21 +112,19 @@ export async function reconcileUnknownQueuedDelivery(params: {
   } catch (error) {
     const message = formatErrorMessage(error);
     params.warn(`Delivery entry ${entry.id} unknown-send reconciliation failed: ${message}`);
-    if (error === "chat not found" || error === "user not found") {
-      return { status: "unresolved", error: message, retryable: false };
+    const typedRetryability = resolveDeliveryNotSentRetryability(error);
+    if (typedRetryability === false) {
+      return { status: "refused", error: message };
     }
     const retryable =
-      resolveDeliveryNotSentRetryability(error) ??
+      typedRetryability ??
       (isRetryableDeliveryNotSentError(error) ||
         !collectErrorGraphCandidates(error, (current) =>
           current instanceof Error ? [current.cause] : [],
-        ).some(
-          (candidate) =>
-            candidate instanceof Error &&
-            (candidate.message === "chat not found" || candidate.message === "user not found"),
-        ));
-    return retryable
-      ? { status: "unresolved", error: message, retryable: true }
-      : { status: "refused", error: message };
+        ).some((candidate) => {
+          const reason = candidate instanceof Error ? candidate.message : candidate;
+          return reason === "chat not found" || reason === "user not found";
+        }));
+    return { status: "unresolved", error: message, retryable };
   }
 }

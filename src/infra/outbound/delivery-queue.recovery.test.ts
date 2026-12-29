@@ -1014,7 +1014,15 @@ describe("delivery-queue recovery", () => {
     });
   });
 
-  it.each(["returned", "legacy string", "legacy user string", "thrown"] as const)(
+  it.each([
+    "returned",
+    "legacy string",
+    "legacy user string",
+    "legacy error",
+    "legacy user error",
+    "wrapped legacy error",
+    "thrown",
+  ] as const)(
     "preserves eligible fallback for inconclusive results but not definitive thrown refusals: %s",
     async (mode) => {
       const id = await enqueueUnknown({
@@ -1033,6 +1041,15 @@ describe("delivery-queue recovery", () => {
         );
       } else if (mode === "legacy string" || mode === "legacy user string") {
         reconcile.mockRejectedValue(mode === "legacy string" ? "chat not found" : "user not found");
+      } else if (
+        mode === "legacy error" ||
+        mode === "legacy user error" ||
+        mode === "wrapped legacy error"
+      ) {
+        const error = new Error(mode === "legacy user error" ? "user not found" : "chat not found");
+        reconcile.mockRejectedValue(
+          mode === "wrapped legacy error" ? new Error("lookup failed", { cause: error }) : error,
+        );
       } else {
         reconcile.mockResolvedValue({
           status: "unresolved",

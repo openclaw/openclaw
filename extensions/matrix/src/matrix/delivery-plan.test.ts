@@ -392,7 +392,7 @@ it.each([
   } else {
     client.sendMessage.mockRejectedValueOnce(refusal);
   }
-  if (status === 403) {
+  if (status === 403 && phase === "room") {
     await expect(reconcileMatrixUnknownSend(reconciliationContext())).rejects.toMatchObject({
       code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
       retryable: false,
