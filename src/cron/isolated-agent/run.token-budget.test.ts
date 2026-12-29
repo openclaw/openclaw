@@ -247,8 +247,18 @@ describe("runCronIsolatedAgentTurn token budget", () => {
   });
 
   it.each([
-    { name: "a failed live candidate and a CLI fallback", live: 700, measured: 500, complete: true },
-    { name: "a CLI turn with incomplete child accounting", live: 0, measured: 1_200, complete: false },
+    {
+      name: "a failed live candidate and a CLI fallback",
+      live: 700,
+      measured: 500,
+      complete: true,
+    },
+    {
+      name: "a CLI turn with incomplete child accounting",
+      live: 0,
+      measured: 1_200,
+      complete: false,
+    },
   ])("counts every candidate's tokens for $name", ({ live, measured, complete }) => {
     const stops: number[] = [];
     const budget = createCronRunTokenBudget({

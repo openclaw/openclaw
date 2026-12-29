@@ -94,6 +94,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private ungranted: PluginControlUiModule[] = [];
 
   pendingLanding?: PluginLanding;
+  declare openPanelReference?: ControlUiPluginCapability["openPanelReference"];
   capabilityWarnings?: (owner: Omit<ControlUiPluginOwner, "host">) => PluginControlUiDiagnostic[];
   landing?: { page: AbortSignal; failure: AbortController };
   private pendingBuiltIn?: { account: string; surfaces: ControlUiSurface[] };
