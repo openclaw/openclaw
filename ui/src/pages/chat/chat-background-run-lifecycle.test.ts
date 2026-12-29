@@ -5,6 +5,7 @@ import {
   type SubagentCompletion,
 } from "../../../../src/shared/subagent-completion.ts";
 import { chatItemGroups } from "./chat-agent-run-grouping.ts";
+import { agentRunFrameResumes } from "./chat-agent-run-resumes.ts";
 import { resetWorkingProgress, resolveWorkingProgress } from "./chat-progress.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps, makeMessage } from "./chat-thread.test-support.ts";
@@ -336,6 +337,49 @@ describe("self-woken continuation projection", () => {
         readProjectedContinuation(chatItemGroups(part)[0]?.messages[0]?.message),
       ),
     ).toEqual([undefined, "exec", undefined]);
+  });
+
+  it("keeps the Resumed rule on the opening row of an answer split into rows", () => {
+    const sessionKey = "agent:main:dashboard:continuation-split";
+    const messages = [
+      row("ask", 1, "ask", { role: "user", content: "Review the change" }),
+      ...Array.from({ length: 40 }, (_reply, index) =>
+        row(`step-${index}`, index + 2, "ask", index === 39 ? { stopReason: "stop" } : {}),
+      ),
+      row("woken", 42, "late", {
+        __openclaw: {
+          id: "woken",
+          seq: 42,
+          runId: "late",
+          turnBoundary: true,
+          continuation: { source: "exec" },
+        },
+      }),
+      row("late-1", 43, "late"),
+      row("late-2", 44, "late"),
+      row("late-answer", 45, "late", { stopReason: "stop" }),
+    ];
+    const items = buildChatItems(createProps({ sessionKey, messages, showToolCalls: true }));
+    const chain = projectTranscriptChain(items, {
+      sessionKey,
+      messages,
+      runWorking: false,
+      searchActive: false,
+    });
+    const props = { assistantName: "Assistant", currentAgentId: "main" };
+    const { rows } = projectTranscriptIndex(chain, new Map(), props, undefined, 300);
+    const resumed = rows.flatMap((entry) => {
+      if (entry.kind !== "item" || entry.item.kind !== "agent-run-frame" || !entry.item.fragment) {
+        return [];
+      }
+      const resumes = agentRunFrameResumes(entry.item.fragment.source);
+      return entry.item.parts.flatMap((part) => {
+        const source = resumes.get(`${part.kind}:${part.key}`)?.source;
+        const opening = readProjectedContinuation(chatItemGroups(part)[0]?.messages[0]?.message);
+        return source ? [[source, opening]] : [];
+      });
+    });
+    expect(resumed).toEqual([["exec", "exec"]]);
   });
 
   it.each(["worker", "steer", "child chat"])("keeps a %s settle in the answered block", (kind) => {

@@ -21,7 +21,7 @@ import { isHandoffBoundaryItem } from "../chat-sessions-yield.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { coalesceSystemEvents } from "../chat-system-event-grouping.ts";
 import type { TranscriptPart } from "../chat-thread-incremental.ts";
-import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { persistedMessageEntryId, rawMessageTimestamp } from "../chat-thread-items.ts";
 import {
   type buildCachedChatItems,
   findLiveStreamIndex,
@@ -712,12 +712,14 @@ function completedFrameRows(
   };
   const append = (part: AgentRunFrameRenderItem["parts"][number]): void => {
     if (part.kind === "group" && part.role === "assistant" && part.messages.length > messageLimit) {
-      for (let offset = 0; offset < part.messages.length; offset += messageLimit) {
-        const messages = part.messages.slice(offset, offset + messageLimit);
+      let end = part.messages.length % messageLimit || messageLimit;
+      for (let offset = 0; offset < part.messages.length; offset = end, end += messageLimit) {
+        const messages = part.messages.slice(offset, end);
         append(
           Object.assign({}, part, {
-            key: offset === 0 ? part.key : `group:${part.role}:${messages[0]!.key}`,
+            key: offset === 0 ? part.key : `slice:${messages[0]!.key}`,
             messages,
+            timestamp: rawMessageTimestamp(messages[0]!.message) ?? part.timestamp,
           }),
         );
       }
@@ -774,7 +776,11 @@ function completedFrameRows(
         last: index === chunks.length - 1,
         firstAssistant,
         representative: firstAssistant ?? groups[0],
-        firstBubbleKey,
+        firstBubbleKey: parts
+          .flatMap(chatItemGroups)
+          .some((group) => group.messages.some((message) => message.key === firstBubbleKey))
+          ? firstBubbleKey
+          : null,
         work: work?.kind === "work-group" ? work : undefined,
       },
     }),
