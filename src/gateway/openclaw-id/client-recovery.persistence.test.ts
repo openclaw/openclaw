@@ -4127,3 +4127,27 @@ it("refuses a new browser whose connection key another account took first", asyn
   expect(await recovery.complete(connection, late.pending.operationId, late.proof)).toBe(false);
   expect(authority.current()!.client_trust).toEqual(settled);
 });
+
+it("publishes membership changes after a clock that ran ahead is set back", async ({ state }) => {
+  state.applyEnv();
+  const { discovery, publication, publish } = discoveryStub();
+  const { authority } = await setup(undefined, publication);
+  await publish(authority);
+  const signal = new AbortController().signal;
+  const ahead = Date.now() + 2 * 24 * 60 * 60 * 1000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(ahead);
+  try {
+    discovery.revision++;
+    await authority.clientRecovery.publish(signal);
+  } finally {
+    clock.mockRestore();
+  }
+  discovery.revision++;
+  await expect(authority.clientRecovery.publish(signal)).resolves.toMatchObject({
+    state: "published",
+    snapshotSeq: discovery.revision,
+  });
+  expect(authority.current()!.client_trust!.delivery!.accepted!.checkpoint.issuedAtMs).toBe(
+    ahead + 1,
+  );
+});
