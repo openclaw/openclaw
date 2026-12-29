@@ -2,6 +2,54 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use tauri::Url;
 
+#[cfg(target_os = "linux")]
+pub(crate) fn register_linux(
+    app: &tauri::AppHandle,
+    scheme: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use gtk::gio::{prelude::AppInfoExt, AppInfo};
+    use tauri_plugin_deep_link::DeepLinkExt;
+
+    // Tauri sets the default unconditionally. Its is_registered() cannot
+    // distinguish an unassigned scheme from another app's selection.
+    let output = std::process::Command::new("xdg-mime")
+        .args(["query", "default", &format!("x-scheme-handler/{scheme}")])
+        .output()?;
+    let default = std::str::from_utf8(&output.stdout)?.trim();
+    // Some xdg-utils versions exit with 4 when no handler exists.
+    let unassigned =
+        output.status.code() == Some(4) && default.is_empty() && output.stderr.is_empty();
+    if !output.status.success() && !unassigned {
+        return Err(format!("xdg-mime query failed: {}", output.status).into());
+    }
+    // Older xdg-utils can skip a valid quoted Exec and report a fallback.
+    // Don't rewrite the preference if the desktop resolves it differently.
+    let current = AppInfo::default_for_uri_scheme(scheme);
+    if current
+        .as_ref()
+        .is_some_and(|info| info.id().as_deref() != Some(default))
+    {
+        return Ok(());
+    }
+    if !default.is_empty() {
+        let exe = tauri::utils::platform::current_exe()?;
+        let Some(name) = exe.file_name() else {
+            return Ok(());
+        };
+        // Refresh Tauri's handler after a move. Its bundled launcher also
+        // advertises the scheme, but a bare Exec without %u drops the URL.
+        let generated = format!("{}-handler.desktop", name.to_string_lossy());
+        let launcher = default == format!("{}.desktop", app.package_info().name)
+            && current.and_then(|info| info.commandline()).as_deref()
+                == Some(std::path::Path::new(name));
+        if default != generated && !launcher {
+            return Ok(());
+        }
+    }
+    app.deep_link().register(scheme)?;
+    Ok(())
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum DeepLinkRoute {
     Dashboard,

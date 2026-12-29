@@ -162,7 +162,7 @@ class GatewaySwitchFixture(GatewayFixture):
             time.sleep(1)
             self.chrome.command("import", "-window", "root", str(self.artifacts_dir / f"gateway-switch-{name}.png"))
 
-    def exercise(self, app, _binary, wait, Atspi, restart):
+    def exercise(self, app, binary, wait, Atspi, restart):
         def in_active_window(node):
             while node is not None and node.get_localized_role_name() != "application":
                 if node.get_state_set().contains(Atspi.StateType.ACTIVE):
@@ -295,10 +295,28 @@ class GatewaySwitchFixture(GatewayFixture):
         studio = [report for report in self.reports.values() if report["page"] == "secondary"]
         if not studio or not studio[-1]["device"]:
             raise RuntimeError("Saved Gateway dashboard could not use origin storage")
+        mime = "x-scheme-handler/openclaw"
+
+        def expect_handler(expected):
+            # Use a fresh GIO process so the driver's app-info cache cannot hide a change.
+            result = self.chrome.command("gio", "mime", mime).splitlines()[0]
+            if not result.endswith(" " + expected):
+                raise RuntimeError(f"Expected {expected} for openclaw://, got {result!r}")
+
+        expect_handler(f"{binary.name}-handler.desktop")
+        handler = Path(os.environ["XDG_DATA_HOME"]) / "applications" / "test-handler.desktop"
+        handler.write_text(
+            "[Desktop Entry]\nType=Application\nName=Test handler\nNoDisplay=true\n"
+            f'Exec="/usr/bin/true" %u\nMimeType={mime};\n'
+        )
+        self.chrome.command("xdg-mime", "default", handler.name, mime)
+        expect_handler(handler.name)
         before_restart = set(self.reports)
         app = restart("openclaw://dashboard")
         wait("Studio Gateway", "heading")
         wait("Selected: Studio Gateway")
+        expect_handler(handler.name)
+        record("restart preserves the user's openclaw:// handler")
         main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "restored main window")
         self.capture("after-restart")
         record("first-launch dashboard deep link restores saved selection from system credential vault")

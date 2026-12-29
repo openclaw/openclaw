@@ -188,13 +188,17 @@ fn is_release_version(version: &str) -> bool {
     version != "0.1.0"
 }
 
-// The renderer never receives external URLs, only a validated review destination.
-fn handle_deep_links(app: &AppHandle, urls: Vec<Url>) {
-    let scheme = if test_profile::enabled() {
+fn deep_link_scheme() -> &'static str {
+    if test_profile::enabled() {
         "openclaw-aot"
     } else {
         "openclaw"
-    };
+    }
+}
+
+// The renderer never receives external URLs, only a validated review destination.
+fn handle_deep_links(app: &AppHandle, urls: Vec<Url>) {
+    let scheme = deep_link_scheme();
     for url in urls {
         match deep_links::route(&url, scheme) {
             deep_links::DeepLinkRoute::Dashboard => tray::open_dashboard(app),
@@ -4067,8 +4071,12 @@ fn main() {
         if let Some(urls) = app.deep_link().get_current()? {
             handle_deep_links(app.handle(), urls);
         }
+        #[cfg(target_os = "linux")]
+        let registration = deep_links::register_linux(app.handle(), deep_link_scheme());
+        #[cfg(all(debug_assertions, target_os = "windows"))]
+        let registration = app.deep_link().register_all();
         #[cfg(any(target_os = "linux", all(debug_assertions, target_os = "windows")))]
-        if let Err(error) = app.deep_link().register_all() {
+        if let Err(error) = registration {
             eprintln!("Deep-link registration unavailable: {error}");
         }
 
