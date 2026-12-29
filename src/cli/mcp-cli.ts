@@ -12,7 +12,7 @@ import {
   readMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
 } from "../agents/mcp-oauth.js";
-import { stdioCommandExists } from "../agents/mcp-stdio-command-check.js";
+import { resolveMcpDoctorPath, stdioCommandExists } from "../agents/mcp-stdio-command-check.js";
 import { resolveStdioTraceTarget } from "../agents/mcp-trace-target.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import { parseConfigValue } from "../auto-reply/reply/config-value.js";
@@ -261,7 +261,7 @@ async function collectMcpDoctorIssues(params: {
         [resolved.clientCert, "client certificate"],
         [resolved.clientKey, "client key"],
       ]) {
-        if (filePath && !(await safeStat(filePath))?.isFile()) {
+        if (filePath && !(await safeStat(resolveMcpDoctorPath(filePath)))?.isFile()) {
           issues.push(issue("error", `${label} file does not exist: ${filePath}`));
         }
       }

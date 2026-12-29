@@ -220,7 +220,7 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
 
   launchFailureHint(error: unknown): string | undefined {
     if (this.docker) {
-      return;
+      return undefined;
     }
     const { command } = this.serverParams;
     let reason: string;
@@ -242,7 +242,7 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
     ) {
       reason = `exited with code ${this.startupExit} during startup`;
     } else {
-      return;
+      return undefined;
     }
     const name = path.basename(command);
     const label = /^[a-zA-Z0-9_.+-]{1,80}$/.test(name) ? ` "${name}"` : "";
