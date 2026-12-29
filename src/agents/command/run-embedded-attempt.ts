@@ -4,6 +4,7 @@ import { buildTerminalAgentRunFailureReplyPayload } from "../../auto-reply/reply
 import { applyModelRuntimeDirective } from "../../auto-reply/reply/directive-handling.model-runtime.js";
 import type { ThinkingCatalogEntry } from "../../auto-reply/thinking.shared.js";
 import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
@@ -266,14 +267,13 @@ async function runCommandAttempts(
     abortSignal: params.opts.abortSignal,
   });
   const logicalTurnOpts = { ...params.opts, abortSignal: deferredLifecycle.signal };
-  let boundaryMemoryFlushAttempted = false;
+  let boundaryMemoryFlushFailed = false;
   const beforeRecoveryCompaction: AgentAttemptParams["beforeRecoveryCompaction"] = async (
     recovery,
   ) => {
-    if (boundaryMemoryFlushAttempted) {
-      return "skipped: already attempted this turn";
+    if (boundaryMemoryFlushFailed) {
+      return "skipped: already failed this turn";
     }
-    boundaryMemoryFlushAttempted = true;
     assertTrajectoryCurrent();
     const [{ createCommandMaintenanceFollowup, readCommandMemoryCheckpointSessionEntry }, memory] =
       await Promise.all([import("./maintenance.js"), loadAgentRunnerMemoryRuntime()]);
@@ -290,6 +290,7 @@ async function runCommandAttempts(
       return "skipped: source session changed";
     }
     assertTrajectoryCurrent();
+    boundaryMemoryFlushFailed = true;
     const flushed = await memory.runMemoryFlushIfNeeded({
       cfg,
       followupRun: createCommandMaintenanceFollowup({
@@ -320,6 +321,7 @@ async function runCommandAttempts(
       attemptSignal: recovery.signal,
       opts: { runId },
     });
+    boundaryMemoryFlushFailed = ["failed", "exhausted"].includes(flushed.outcome);
     return flushed.outcome;
   };
   let liveSwitchMediaTaskIds: ReadonlySet<string> = new Set();
@@ -372,7 +374,8 @@ async function runCommandAttempts(
   for (;;) {
     try {
       liveSwitchMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(sessionKey, sessionAgentId);
-      const spawnedBy = normalizedSpawned.spawnedBy ?? sessionEntry?.spawnedBy;
+      const spawnedBy =
+        normalizedSpawned.spawnedBy ?? resolveSessionLimitSource(sessionEntry).sessionKey;
       const speedModel = resolveSessionSpeedModelRef(cfg, sessionEntry, sessionAgentId) ?? {
         provider,
         model,

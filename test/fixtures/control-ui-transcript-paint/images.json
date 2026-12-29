@@ -1,0 +1,71 @@
+{
+  "invalid-calibration": [
+    "blank.jpg"
+  ],
+  "invalid-marker": [
+    "invalid-marker.jpg"
+  ],
+  "marked-a": [
+    "blank.jpg"
+  ],
+  "marked-b": [
+    "blank.jpg"
+  ],
+  "marked-c": [
+    "blank.jpg"
+  ],
+  "mean-0": [
+    "blank.jpg",
+    "populated.jpg"
+  ],
+  "mean-1": [
+    "blank.jpg",
+    "populated.jpg"
+  ],
+  "mean-2": [
+    "blank.jpg",
+    "populated.jpg",
+    "populated.jpg",
+    "populated.jpg",
+    "populated.jpg"
+  ],
+  "missing-previous": [
+    "blank.jpg"
+  ],
+  "pair-0": [
+    "blank.jpg",
+    "sparse.jpg",
+    "populated.jpg"
+  ],
+  "pair-1": [
+    "blank.jpg",
+    "blank.jpg",
+    "populated.jpg"
+  ],
+  "pair-2": [
+    "populated.jpg"
+  ],
+  "partial-text": [
+    "blank.jpg"
+  ],
+  "pixels-scroll": [
+    "blank.jpg",
+    "sparse.jpg",
+    "populated.jpg",
+    "masked.jpg",
+    "tiny.jpg",
+    "invalid-marker.jpg"
+  ],
+  "shifted-model": [
+    "blank.jpg"
+  ],
+  "sticky-c": [
+    "blank.jpg"
+  ],
+  "sticky-clipped": [
+    "blank.jpg"
+  ],
+  "sticky-missing-clip": [
+    "blank.jpg"
+  ]
+}
