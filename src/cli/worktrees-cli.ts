@@ -508,6 +508,8 @@ export function registerWorktreesCli(program: Command): void {
           }
           const { createManagedWorktreeOwnerPolicy } =
             await import("../agents/worktrees/owner-protection.js");
+          const state = await import("../state/agent-database-admission.js");
+          state.recordAgentDatabaseAdmissions(await state.evaluateAgentDatabaseAdmissions(config));
           return service.gc({
             ...guard,
             retryDeferred: opts.retryDeferred,
