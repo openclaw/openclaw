@@ -494,10 +494,7 @@ extension OpenClawChatViewModel {
             existing: existing,
             snapshot: snapshot,
             phase: phase,
-            activeRunIDs: change.activeRunIds,
-            activeRunIDsPresent: change.activeRunIdsPresent,
-            color: change.color,
-            colorPresent: change.colorPresent)
+            change: change)
         guard let index else {
             self.retainedActiveSession = merged
             return false
@@ -577,14 +574,14 @@ extension OpenClawChatViewModel {
         existing: OpenClawChatSessionEntry,
         snapshot: OpenClawChatSessionEntry,
         phase: String,
-        activeRunIDs: [String]?,
-        activeRunIDsPresent: Bool,
-        color: String?,
-        colorPresent: Bool) -> OpenClawChatSessionEntry
+        change: OpenClawChatSessionsChangedEvent) -> OpenClawChatSessionEntry
     {
         var merged = existing
-        if colorPresent {
-            merged.color = color
+        if change.sessionFields?.contains("yieldWaitReasons") == true {
+            merged.yieldWaitReasons = snapshot.yieldWaitReasons
+        }
+        if change.colorPresent {
+            merged.color = change.color
         }
         merged.updatedAt = snapshot.updatedAt ?? existing.updatedAt
         merged.status = snapshot.status ?? existing.status
@@ -598,8 +595,8 @@ extension OpenClawChatViewModel {
             merged.lastRunError = snapshot.lastRunError ?? existing.lastRunError
         }
 
-        if activeRunIDsPresent {
-            merged.activeRunIds = activeRunIDs
+        if change.activeRunIdsPresent {
+            merged.activeRunIds = change.activeRunIds
         }
 
         merged.startedAt = snapshot.startedAt ?? existing.startedAt

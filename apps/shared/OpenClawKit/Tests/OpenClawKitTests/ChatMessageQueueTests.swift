@@ -136,6 +136,24 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.held.isEmpty)
     }
 
+    @Test func `run events start and end the wait of an open chat that the list leaves out`() throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        model.retainedActiveSession = OpenClawChatSessionEntry(key: "main")
+        for (index, (field, waits)) in [
+            (#","yieldWaitReasons":["background-command"]"#, true),
+            ("", true),
+            (#","yieldWaitReasons":null"#, false),
+        ].enumerated() {
+            let event = try JSONDecoder().decode(OpenClawChatSessionsChangedEvent.self, from: Data("""
+            {"sessionKey":"main","reason":"run-progress","phase":"end","runId":"run-\(index)",
+             "session":{"key":"main","updatedAt":\(index + 1),"hasActiveRun":false\(field)}}
+            """.utf8))
+            model.handleTransportEvent(.sessionsChanged(event))
+            #expect(model.activeSessionEntry()?.awaitsPromisedResult == waits)
+        }
+    }
+
     @Test func `a message delivered behind another one waits for that one's turn unless it steers`() {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.detachTransport() }
