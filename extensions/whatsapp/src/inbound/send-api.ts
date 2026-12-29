@@ -1,9 +1,8 @@
 import type { AnyMessageContent, WAMessage } from "baileys";
-import { normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-core";
 import { resolveWhatsAppDocumentFileName } from "../document-filename.js";
 import { addWhatsAppImagePreviewFields } from "../image-preview.js";
 import { isWhatsAppNewsletterJid } from "../normalize-target.js";
-import { buildQuotedMessageOptions, lookupInboundMessageMetaForTarget } from "../quoted-message.js";
+import { buildQuotedMessageOptions } from "../quoted-message.js";
 import type { WhatsAppSocketOperationAdapter } from "../socket-timing.js";
 import { toWhatsappJid, toWhatsappJidWithLid } from "../targets-runtime.js";
 import {
@@ -143,35 +142,19 @@ export function createWebSendApi(params: {
       }
       payload = addWhatsAppOutboundMentionsToContent(payload, resolvedPayloadText.mentionedJids);
       const kind = mediaBuffer ? "media" : "text";
-      const accountId =
-        normalizeOptionalAccountId(sendOptions?.accountId) ?? params.defaultAccountId;
+      const accountId = sendOptions?.accountId ?? params.defaultAccountId;
       return await runAcceptedSend(kind, accountId, async (capture) => {
         const sendPayload = async (content: AnyMessageContent) => {
           const key = sendOptions?.quotedMessageKey;
-          const cached =
-            key && key.messageText === undefined && key.media === undefined
-              ? lookupInboundMessageMetaForTarget(
-                  accountId,
-                  key.lookupTargetJid ?? key.remoteJid,
-                  key.id,
-                )
-              : undefined;
-          const quotedOpts = buildQuotedMessageOptions({
-            ...key,
-            ...(cached
-              ? {
-                  remoteJid: cached.remoteJid,
-                  fromMe: cached.fromMe ?? false,
-                  participant: cached.participant,
-                  lookupTargetJid: key?.lookupTargetJid ?? key?.remoteJid,
-                  messageText: cached.body,
-                  media: cached.media,
-                }
-              : {}),
-            messageId: key?.id,
-            destinationJid: jid,
-            requestedJid: toWhatsappJid(to),
-          });
+          const quotedOpts = buildQuotedMessageOptions(
+            {
+              ...key,
+              messageId: key?.id,
+              destinationJid: jid,
+              requestedJid: toWhatsappJid(to),
+            },
+            key,
+          );
           return quotedOpts
             ? await params.sock.sendMessage(jid, content, quotedOpts)
             : await params.sock.sendMessage(jid, content);

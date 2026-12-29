@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { whatsappOutboundBase } from "./outbound-base.js";
+import * as mediaContract from "./outbound-media-contract.js";
 import { createWhatsAppPollFixture } from "./outbound-test-support.js";
+import { cacheInboundMessageMeta } from "./quoted-message.js";
 import { sendMessageWhatsApp as sendMessage, sendPollWhatsApp as sendPoll } from "./send.js";
 
 type MockWithCalls = {
@@ -133,6 +135,50 @@ describe("whatsappOutboundBase", () => {
       messageId: "msg-voice",
       toJid: "15551234567@s.whatsapp.net",
     });
+  });
+
+  it("resolves media quotes before caption normalization can expire the cache", async () => {
+    let now = 1_000_000;
+    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      cacheInboundMessageMeta("default", "15551234567@s.whatsapp.net", "reply-near-expiry", {
+        participant: "111@s.whatsapp.net",
+        body: "cached quote body",
+      });
+      now += 10 * 60 * 1000 - 1;
+      const liveSender = createSendMessageMock("live-message");
+      const dependencySender = createSendMessageMock("dependency-message");
+      const normalizeText = mediaContract.normalizeWhatsAppPayloadTextPreservingIndentation;
+      vi.spyOn(
+        mediaContract,
+        "normalizeWhatsAppPayloadTextPreservingIndentation",
+      ).mockImplementation((text) => {
+        now += 2;
+        return normalizeText(text);
+      });
+      const outbound = createOutbound(liveSender);
+
+      await outbound.sendMedia!({
+        text: "caption",
+        mediaUrl: "fixture://photo.png",
+        accountId: "default",
+        deps: { sendWhatsApp: dependencySender },
+        replyToId: "reply-near-expiry",
+      });
+
+      expect(dependencySender).not.toHaveBeenCalled();
+      const options = sendMessageOptionsAt(liveSender, 0, "whatsapp:+15551234567", "caption");
+      expect(options.quotedMessageKey).toEqual({
+        id: "reply-near-expiry",
+        remoteJid: "15551234567@s.whatsapp.net",
+        fromMe: false,
+        participant: "111@s.whatsapp.net",
+        messageText: "cached quote body",
+      });
+    } finally {
+      vi.mocked(mediaContract.normalizeWhatsAppPayloadTextPreservingIndentation).mockRestore();
+      dateNow.mockRestore();
+    }
   });
 
   it("returns a real platform identity for routed error payloads", async () => {

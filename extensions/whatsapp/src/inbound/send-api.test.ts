@@ -10,7 +10,6 @@ import { listMessageReceiptPlatformIds } from "openclaw/plugin-sdk/channel-outbo
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareWhatsAppOutboundMedia } from "../outbound-media-contract.js";
-import { cacheInboundMessageEdit, cacheInboundMessageMeta } from "../quoted-message.js";
 import { markdownToWhatsApp } from "../targets-runtime.js";
 import {
   resolveWhatsAppOutboundMentions,
@@ -245,36 +244,6 @@ describe("createWebSendApi", () => {
     ]);
     expectOutboundActivityOnce();
   });
-
-  it.each([false, true])(
-    "resolves the voice follow-up quote again (revoked: %s)",
-    async (revoked) => {
-      const id = `voice-quote-${revoked}`;
-      cacheInboundMessageMeta("main", DM_JID, id, {
-        body: "original voice question",
-        fromMe: true,
-      });
-      sendMessage.mockImplementationOnce(async () => {
-        if (revoked) {
-          cacheInboundMessageEdit("main", DM_JID, id, null);
-        }
-        return { key: { id: "voice" } } as WAMessage;
-      });
-      await api.sendMessage("+1555", "voice text", MEDIA, "audio/ogg", {
-        quotedMessageKey: { id, remoteJid: DM_JID, fromMe: false },
-      });
-      const quote = {
-        quoted: {
-          key: { id, remoteJid: DM_JID, fromMe: true, participant: undefined },
-          message: { conversation: "original voice question" },
-        },
-      };
-      expect(sendMessage.mock.calls).toEqual([
-        [DM_JID, { audio: MEDIA, ptt: true, mimetype: "audio/ogg" }, quote],
-        revoked ? [DM_JID, { text: "voice text" }] : [DM_JID, { text: "voice text" }, quote],
-      ]);
-    },
-  );
 
   it("combines voice and nested partial-caption receipts", async () => {
     const bookkeepingError = new Error("caption bookkeeping failed");
