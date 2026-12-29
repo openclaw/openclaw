@@ -406,7 +406,14 @@ export async function streamAgentResponse(
             ? message
             : { ...message, content: message.content.slice(committedContentCount) };
         const settleAnswer = (message: AssistantMessage): AssistantMessage => {
-          if (!message.openclawSplitAnswer || !signal?.aborted) {
+          if (!signal?.aborted) {
+            return message;
+          }
+          const pendingText =
+            (heldNarration || canRecoverToolCalls) &&
+            message.stopReason === "stop" &&
+            !message.content.some((block) => block.type === "toolCall");
+          if (!message.openclawSplitAnswer && !pendingText) {
             return message;
           }
           return prepareAssistantMessage({
@@ -428,7 +435,7 @@ export async function streamAgentResponse(
           if (partialIndex === undefined) {
             const index = context.messages.push(message) - 1;
             await emit({ type: "message_start", message: { ...message } });
-            if (message.openclawSplitAnswer && signal?.aborted) {
+            if (signal?.aborted) {
               message = settleAnswer(message);
               context.messages[index] = message;
             }
@@ -724,7 +731,10 @@ export async function streamAgentResponse(
               if (canRecoverToolCalls && hasUnphasedAnswerBesideCommentary(finalMessage)) {
                 finalMessage = { ...finalMessage, openclawSplitAnswer: true };
               }
-              await commitFragment(finalMessage, hold && !canFinish ? "progress" : undefined);
+              finalMessage = await commitFragment(
+                finalMessage,
+                hold && !canFinish ? "progress" : undefined,
+              );
               if (executedIds.size > 0) {
                 enqueueTools(finalMessage);
               }

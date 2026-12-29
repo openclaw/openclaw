@@ -556,19 +556,25 @@ it.each([
   { prior: 18, attempts: 1, kind: "commentary-first", live: false },
   { prior: 18, attempts: 1, kind: "commentary-last", live: false },
   { prior: 18, attempts: 1, kind: "done-only", live: false },
+  { prior: 18, attempts: 1, kind: "stop-unmarked", live: false },
+  { prior: 19, attempts: 1, kind: "stop-marked", live: false },
+  { prior: 18, attempts: 1, kind: "stop-completion", live: false },
   { prior: 18, attempts: 1, kind: "silent", live: false },
 ] as const)(
-  "releases a $kind answer once after $prior reads (attempts=$attempts)",
+  "settles a $kind answer after $prior reads (attempts=$attempts)",
   async ({ prior, attempts, kind, live }) => {
     const note = finalAnswer("msg_note", "Checking.", "commentary");
     const result = finalAnswer("msg_text", answer, null);
     const response = {
-      marked: answer,
+      marked: [finalAnswer("msg_text", answer)],
       unmarked: [result],
       multipart: [finalAnswer("msg_first", "First part.", null), result],
       "commentary-first": [note, result],
       "commentary-last": [result, note],
       "done-only": [note, result],
+      "stop-unmarked": [result],
+      "stop-marked": [finalAnswer("msg_text", answer)],
+      "stop-completion": [result],
       silent: [note, finalAnswer("msg_silent", "NO_REPLY", null)],
     }[kind];
     const sent: string[] = [];
@@ -583,34 +589,32 @@ it.each([
     });
     onTestFinished(() => subscription.unsubscribe());
     const reads: string[] = [];
-    const { agent, requests } = captureAgent(
+    const { agent, requests, events } = captureAgent(
       [{ ...makeTool("read", reads), parameters: Type.Object({ path: Type.String() }) }],
       {
         initialState: { model },
-        streamFn: () =>
-          requests.length === 1
-            ? responsesStream(
-                "resp_prior",
-                Array.from({ length: prior }, (_, i) => syncLookup(i)),
-              )
-            : kind === "done-only"
-              ? completedResponse({
-                  ...createResponsesAssistantOutput(model),
-                  stopReason: "stop",
-                  content: [
-                    {
-                      type: "text",
-                      text: "Checking.",
-                      textSignature: JSON.stringify({ v: 1, id: "msg_note", phase: "commentary" }),
-                    },
-                    {
-                      type: "text",
-                      text: answer,
-                      textSignature: JSON.stringify({ v: 1, id: "msg_text" }),
-                    },
-                  ],
-                })
-              : responsesStream("resp_text", response),
+        streamFn: () => {
+          if (requests.length === 1) {
+            return responsesStream(
+              "resp_prior",
+              Array.from({ length: prior }, (_, i) => syncLookup(i)),
+            );
+          }
+          if (kind !== "done-only" && kind !== "stop-completion") {
+            return responsesStream("resp_text", response);
+          }
+          const output = createResponsesAssistantOutput(model);
+          return completedResponse({
+            ...output,
+            stopReason: "stop",
+            usage: { ...output.usage, input: 10, output: 2, totalTokens: 12 },
+            content: response.map(({ id, phase, content }) => ({
+              type: "text",
+              text: content[0]!.text,
+              textSignature: JSON.stringify({ v: 1, id, phase }),
+            })),
+          });
+        },
       },
     );
     setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: attempts });
@@ -620,12 +624,37 @@ it.each([
       await subscription.waitForPendingEvents();
       if (event.type === "message_update" && event.assistantMessageEvent.type === "text_end") {
         atTextEnd = [...sent];
+        if (kind === "stop-unmarked" || kind === "stop-marked") {
+          agent.abort();
+        }
+      }
+      if (
+        kind === "stop-completion" &&
+        event.type === "message_start" &&
+        event.message.role === "assistant" &&
+        requests.length === 2
+      ) {
+        agent.abort();
       }
     });
     await agent.prompt("Check the counter.");
     expect(requests).toHaveLength(2);
     expect(reads).toHaveLength(prior);
     expect(atTextEnd).toEqual(live ? [answer] : []);
+    if (kind.startsWith("stop-")) {
+      expect(sent).toEqual([]);
+      const assistants = agent.state.messages.filter((m) => m.role === "assistant");
+      expect(assistants).toHaveLength(2);
+      expect(events.findLast((event) => event.type === "turn_end")?.message).toEqual(
+        assistants.at(-1),
+      );
+      expect(assistants.at(-1)).toMatchObject({
+        stopReason: "aborted",
+        content: [{ type: "text", text: "" }],
+        usage: { input: 10, output: 2, totalTokens: 12 },
+      });
+      return;
+    }
     if (kind === "commentary-first" || kind === "commentary-last" || kind === "done-only") {
       const last = agent.state.messages.findLast((message) => message.role === "assistant");
       expect(extractStoredAssistantText(last)).toBe(answer);
