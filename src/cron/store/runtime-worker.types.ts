@@ -14,6 +14,7 @@ import type { CronJobScratchWriteInput, CronJobScratchWriteOutcome } from "../sc
 import type {
   CronNotificationIntent,
   CronNotificationRouting,
+  FailureAlertTargetMatches,
 } from "../service/notification-intents.js";
 import type { CronStreamExecMutation } from "../stream-exec-authority.js";
 import type {
@@ -151,7 +152,11 @@ export type CronRuntimeMutationInputs = {
     runAtMs: number | undefined;
     alertAtMs: number | undefined;
     notificationId: string | undefined;
-    outcome: CronFailureNotificationDelivery | { rejectedRepairId: string };
+    reserveRenewalAtMs?: number;
+    outcome:
+      | CronFailureNotificationDelivery
+      | { rejectedRepairId: string }
+      | { missedRenewalId: string };
   };
 };
 
@@ -159,6 +164,7 @@ export type CronRunEventPlan = {
   outcomeIndex: number;
   job: CronJob;
   nextOccurrenceAtMs?: number;
+  renewalOutcomeId?: string;
 };
 
 export type CronRunFinalizationOutcome = CronJobExecutionResult & {
@@ -186,6 +192,7 @@ export type CronRunFinalizationOutcome = CronJobExecutionResult & {
     runId?: string;
     preserveCadence: boolean;
     scheduleOwnershipAtMs: number;
+    releasedRetryAtMs?: number;
     onExitWatcherCompletion?: boolean;
   };
 };
@@ -273,6 +280,7 @@ export type CronRuntimeMutationContracts = {
       nowMs: number;
       defaultAgentId?: string;
       cronConfig?: CronConfig;
+      failureAlertTargetMatches?: FailureAlertTargetMatches;
       outcomes: CronRunFinalizationOutcome[];
     };
     outcome: {
@@ -302,7 +310,7 @@ export type CronRuntimeMutationContracts = {
   "cron.recordFailureAlertOutcome": {
     input: CronRuntimeMutationInputs["cron.recordFailureAlertOutcome"];
     snapshot: Record<string, never>;
-    outcome: { job?: CronJob };
+    outcome: { job?: CronJob; ownerPostSuppressed?: true };
   };
 };
 

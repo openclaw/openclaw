@@ -33,6 +33,7 @@ import {
   localStateOwnerChangedError,
 } from "./local-state-owner.js";
 import { buildModelsListResult } from "./models-list-result.js";
+import { askForSavedFreeStart } from "./saved-free-start.js";
 import { startGatewayWizard } from "./setup-admission.js";
 import { resolveSystemAgentSessionOwnerKey } from "./system-agent-session-owner.js";
 import {
@@ -166,7 +167,7 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
           : undefined;
       };
       const ownerKey = resolveSystemAgentSessionOwnerKey({ client });
-      if (choice.appGuidedAuth && choice.credentialOnly !== true) {
+      if (choice.appGuidedAuth && choice.credentialOnly !== true && !choice.onboardingFree) {
         await startSetupActivationWizard({
           request: options,
           sessionId: params.sessionId,
@@ -248,6 +249,37 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                 assertCurrent();
                 browser?.assertCurrent();
               };
+              if (choice.onboardingFree) {
+                // Setup keeps this account apart from existing ones and remembers its free model.
+                try {
+                  const savedKind = await askForSavedFreeStart({
+                    choice,
+                    config: context.getRuntimeConfig(),
+                    agentId: params.agentId,
+                    prompter,
+                  });
+                  await runSetupActivation({
+                    activation: {
+                      ...(savedKind
+                        ? { kind: savedKind }
+                        : { kind: "provider-auth", authChoice: choice.choiceId }),
+                      agentId: params.agentId,
+                      // Only the free model makes this start free, so it is always selected.
+                      selectModel: true,
+                      requireUnconfiguredPrimary: true,
+                    },
+                    isLocalClient: client.internal?.isLocalClient === true,
+                    browser,
+                    prompter,
+                    signal,
+                    runnerSession: runner,
+                    assertCurrent,
+                  });
+                } finally {
+                  browser?.close();
+                }
+                return;
+              }
               let result: Awaited<ReturnType<typeof runModelsAuthLoginFlowForGateway>>;
               try {
                 result = await runModelsAuthLoginFlowForGateway(

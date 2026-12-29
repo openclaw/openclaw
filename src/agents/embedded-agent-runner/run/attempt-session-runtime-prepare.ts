@@ -570,6 +570,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             transcriptPolicy.preserveSignedThinkingBeforeCompaction,
           abortSignal: runAbortSignal,
           activeSession,
+          historyGuard: preparedAgentSession.historyGuard,
           attempt,
           ...preparedSessionManager.userMessageBoundary,
           isRawModelRun: input.isRawModelRun,

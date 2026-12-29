@@ -16,6 +16,7 @@ import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { ProviderAuthChoiceMetadata } from "../plugins/provider-auth-choices.js";
+import type { ProviderAuthContext } from "../plugins/provider-authentication.types.js";
 import type { SetupRecommendedInstall } from "../plugins/recommended-tool-installs.js";
 import type { ProviderAuthResult } from "../plugins/types.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -70,6 +71,8 @@ export type SetupInferenceCandidate = {
   modelRef: string;
   recommended: boolean;
   credentials?: boolean;
+  /** A saved free sign-in: setup checks it only with its own free model. */
+  free?: true;
   icon?: string;
   website?: string;
 };
@@ -167,6 +170,7 @@ export type ActivateSetupInferenceParams = {
   workspace?: string;
   surface: "cli" | "gateway";
   isRemoteProviderAuth?: boolean;
+  browserAuthorization?: ProviderAuthContext["oauth"]["authorize"];
   nativeSessionCatalogsEnabled?: boolean;
   recordSetupAudit?: boolean;
   runtime: RuntimeEnv;
@@ -178,6 +182,8 @@ export type ActivateSetupInferenceParams = {
   beforePersistentEffect?: () => void | Promise<void>;
   onPreparationComplete?: () => void;
   onActivationStarted?: () => void;
+  /** Names the account a new sign-in saved, so another try can check it without signing in again. */
+  onCredentialSaved?: (saved: { kind: SavedAuthSetupInferenceKind; modelRef: string }) => void;
   onCommitStarted?: (sourceConfig: OpenClawConfig) => void;
   onActivationCompletion?: (complete: () => Promise<boolean>) => void;
 };
@@ -320,7 +326,12 @@ export function describeSetupInferenceError(
   return connectionError
     ? { status: "unavailable", error: `${connectionError} No default model was changed.` }
     : {
-        status: described.reason ? SETUP_STATUS_BY_FAILOVER_REASON[described.reason] : "unknown",
+        status:
+          described.reason === "route_unavailable"
+            ? "unavailable"
+            : described.reason
+              ? SETUP_STATUS_BY_FAILOVER_REASON[described.reason]
+              : "unknown",
         error: described.message,
       };
 }

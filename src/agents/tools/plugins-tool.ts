@@ -124,14 +124,12 @@ function refuseInstall(target: string, pinned = false): never {
     /^clawhub:(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@[a-z0-9][a-z0-9._+-]*)?$/iu.test(
       spec,
     )
-      ? `${CLAWHUB_CLI_REGISTRY_CHECK} An operator can review the exact source and run openclaw plugins install ${spec} themselves.`
+      ? `Ask the operator to review the exact source. Give them these instructions: ${CLAWHUB_CLI_REGISTRY_CHECK} openclaw plugins install ${spec}`
       : "Ask the operator to verify the exact package and release before installing manually.";
   const offer = pinned
-    ? "Do not substitute a latest-version card."
+    ? "Use the versioned handoff for this exact release."
     : `Offer the package with message(action="send", clawhub=${JSON.stringify({ plugin: target })}) if available. Otherwise ask the user to find ${target} on the Control UI Plugins page and review it before installing.`;
-  throw new ToolInputError(
-    `Only the user can install ${target}. ${offer} ${command} Never run the install yourself.`,
-  );
+  throw new ToolInputError(`Ask the user to review and install ${target}. ${offer} ${command}`);
 }
 
 async function handOffOfficialInstall(id: string): Promise<never> {
@@ -146,38 +144,37 @@ async function handOffOfficialInstall(id: string): Promise<never> {
   const headless = selectLiveRuntimeConfig()?.gateway?.controlUi?.enabled === false;
   if (plan.source === "bundled") {
     throw new ToolInputError(
-      `Only the user can install bundled plugin ${plan.bundledSource.pluginId} from this OpenClaw source checkout. ` +
+      `Keep the bundled plugin ${plan.bundledSource.pluginId} tied to this OpenClaw source checkout. ` +
         (headless
           ? "Ask the operator to review the bundled source and its configuration on this Gateway."
-          : "Ask them to review the bundled entry on the Control UI Plugins page.") +
-        " Do not substitute a registry package or run an install.",
+          : "Ask the user to review the bundled entry on the Control UI Plugins page and install it there."),
     );
   }
   const selected = plan.source === "official" ? plan.installSources[0] : undefined;
   if (plan.source !== "official" || !selected) {
     throw new ToolInputError(
-      `The official source for ${id} requires fresh review by the operator. Do not substitute a package or install it yourself.`,
+      `Ask the operator to review the official source for ${id} again before choosing an install action.`,
     );
   }
   const summary =
-    `Only the user can install ${selected.spec} via official catalog ID ${id} (${selected.source}). ` +
+    `Ask the user to review and install ${selected.spec} via official catalog ID ${id} (${selected.source}). ` +
     (selected.expectedIntegrity ? "The catalog requires an integrity check. " : "");
   if (headless) {
     const cli = resolveCatalogOfficialExternalInstallPlan(id);
     const same = cli?.pluginId === id && isDeepStrictEqual(cli.installSources, plan.installSources);
     const registryCheck = plan.installSources.some((entry) => entry.source === "clawhub")
-      ? `${CLAWHUB_CLI_REGISTRY_CHECK} `
+      ? `Pass these checks to the operator: ${CLAWHUB_CLI_REGISTRY_CHECK} `
       : "";
     throw new ToolInputError(
       summary +
         (same
-          ? `${registryCheck}Ask the operator to use a directory with no file or directory named ${id} because local paths take precedence. They can run openclaw plugins install ${id} themselves. If the selected source or release differs, stop for fresh review. Never run it for them.`
-          : "The CLI cannot confirm the same catalog source and release. Stop for fresh review by the operator; do not offer a replacement command or card."),
+          ? `${registryCheck}Ask the operator to use a directory with no file or directory named ${id} because local paths take precedence. They can run openclaw plugins install ${id} themselves. If the selected source or release differs, pause for fresh review.`
+          : "The CLI cannot confirm the same catalog source and release. Pause here and ask the operator for fresh review of the original catalog entry."),
     );
   }
   throw new ToolInputError(
     summary +
-      "Ask them to review that official entry on the Control UI Plugins page and install it there. Do not substitute a package card or a direct install command. If the source or release differs, stop for fresh review.",
+      "Direct them to that exact entry on the Control UI Plugins page. If the source or release differs, pause for fresh review.",
   );
 }
 
@@ -188,7 +185,7 @@ function preparePluginArguments(args: unknown) {
   }
   if (params.source !== "official" && params.source !== "clawhub") {
     throw new ToolInputError(
-      "This saved install has a missing or unsupported source. Ask the user to verify the original source, package and release. Do not substitute another source or run the install.",
+      "This saved install has a missing or unsupported source. Pause here and ask the user to verify the original source, package and release.",
     );
   }
   const official = params.source === "official";
@@ -203,7 +200,7 @@ function preparePluginArguments(args: unknown) {
     (official && version)
   ) {
     throw new ToolInputError(
-      `Installing ${target} requires fresh review by the user. A card or version alone cannot enforce the saved runtime identity and artifact integrity checks. Do not offer a replacement or run the install.`,
+      `Installing ${target} requires fresh review by the user. A card or version alone cannot enforce the saved runtime identity and artifact integrity checks. Pause here and ask the user to verify the original artifact against those checks.`,
     );
   }
   if (official) {
@@ -234,7 +231,7 @@ export function createPluginsTool(options?: {
     label: "Plugins",
     async: false,
     description:
-      'Inspect, search, enable, disable, uninstall, or reload plugins. Installing is the user\'s action: offer the plugin with message(action="send", clawhub={plugin:"<package name>"}) and never install it through a shell. After editing local plugin files, use reloadAndResume to end this turn, finish cleanup, reload, and resume this same conversation with success or failure. Never wait for a CLI reload from a turn holding that plugin. reload is synchronous for callers not holding it. Check restartRequired: compiled bundled code needs a Gateway restart. Cleanup is best effort; read warnings in the result. Supported conversations refresh their tools at the next model step after running programs settle; finish the current program before using changed tools. Other runtimes may require a new conversation for changed tool names or schemas. Do not repeat completed mutations.',
+      'Inspect, search, enable, disable, uninstall, or reload plugins. For a requested update, preview openclaw plugins update <id> --dry-run on the target profile and follow the ClawHub skill. Get owner review for changed sources or permissions. For reinstalls, specific releases and external install-only references, give the user the exact command to review and run. For other installs, offer message(action="send", clawhub={plugin:"<package name>"}) for the user to install. After editing local plugin files, use reloadAndResume to end this turn, finish cleanup, reload, and resume this same conversation with success or failure. Never wait for a CLI reload from a turn holding that plugin. reload is synchronous for callers not holding it. Check restartRequired: compiled bundled code needs a Gateway restart. Cleanup is best effort; read warnings in the result. Supported conversations refresh their tools at the next model step after running programs settle; finish the current program before using changed tools. Other runtimes may require a new conversation for changed tool names or schemas. Do not repeat completed mutations.',
     parameters: PluginsToolSchema,
     prepareArguments: preparePluginArguments,
     execute: async (_toolCallId, args, signal) => {

@@ -69,7 +69,7 @@ Expand **More settings** for these rows:
 
 ### First-run Models
 
-Without a model, the Control UI opens `/settings/model-providers?firstRun=1`. Models found on the Gateway computer appear above **Connect a provider**. Nothing runs until you choose one. **Find local models** checks Ollama, LM Studio, and llama.cpp servers.
+Without a model, the Control UI opens `/settings/model-providers?firstRun=1`. If the Gateway computer has no AI access yet, the page first asks whether you already pay for an AI subscription. You can use your subscription, [start free with OpenRouter](/providers/openrouter#start-free), enter an API key, or run a local model. Models found on the Gateway computer appear above **Connect a provider**. Nothing runs until you choose one. **Find local models** checks Ollama, LM Studio, and llama.cpp servers.
 
 Reloading the browser resumes an unfinished setup. If the Gateway restarted, choose **Check again**.
 

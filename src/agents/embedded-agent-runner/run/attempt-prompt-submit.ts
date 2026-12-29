@@ -235,9 +235,10 @@ export async function submitEmbeddedAttemptPrompt(input: {
             : undefined;
           assertRequestCurrent();
           const { compactBeforeRequest, measureRequestBoundaryCompaction } = input;
+          let requestContext = context;
           if (foregroundRequest && compactBeforeRequest) {
             const compact = async () => {
-              await compactBeforeRequest(
+              const fitted = await compactBeforeRequest(
                 async (compactionModel, compactionContext, compactionOptions, extendsRequest) => {
                   await input.onModelRequest?.(
                     compactionModel,
@@ -260,6 +261,20 @@ export async function submitEmbeddedAttemptPrompt(input: {
                 assembledView,
               );
               assertRequestCurrent();
+              if (fitted) {
+                requestContext = fitted;
+                declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
+                await input.onModelRequest?.(
+                  model,
+                  fitted,
+                  options?.signal,
+                  input.prepareRequestTokenPressure?.(fitted, model),
+                  undefined,
+                  input.getTurnDeadlineAtMs?.(),
+                );
+                declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
+                assertRequestCurrent();
+              }
             };
             await (measureRequestBoundaryCompaction
               ? measureRequestBoundaryCompaction(compact)
@@ -304,7 +319,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
               const key = persistedUserTurnKey(recorder);
               return (
                 key &&
-                context.messages.some(
+                requestContext.messages.some(
                   (message) =>
                     message.role === "user" &&
                     "idempotencyKey" in message &&
@@ -333,7 +348,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
             }
           }
           input.startProviderRequestPreparation?.();
-          const stream = await baseStreamFn(model, context, requestOptions);
+          const stream = await baseStreamFn(model, requestContext, requestOptions);
           const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
           if (handoff) {
             // Later turns of this model's run keep the view only when its replies record it.
