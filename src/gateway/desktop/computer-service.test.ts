@@ -803,6 +803,54 @@ describe("Gateway computer service", () => {
     expect(f.children[0]!.close).toHaveBeenCalledOnce();
   });
 
+  it.each(["initial", "recheck"])(
+    "releases Mac provisioning during a blocked %s consent read",
+    async (phase) => {
+      selectInteractive();
+      const platform = mockProcessPlatform("darwin");
+      const entered = createDeferredCore<AbortSignal | undefined>();
+      const gate = createDeferredCore<boolean>();
+      const read = vi.fn(async (_signal?: AbortSignal) => true);
+      if (phase === "recheck") {
+        read.mockResolvedValueOnce(true);
+      }
+      read.mockImplementationOnce((signal) => {
+        entered.resolve(signal);
+        return gate.promise;
+      });
+      using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
+      const completed = vi.fn();
+      using install = vi
+        .spyOn(mac, "provisionMacGatewayDesktop")
+        .mockImplementation(async ({ requireConsent }) => {
+          await requireConsent();
+          completed();
+        });
+      const controller = new AbortController();
+      const first = f.service.provisionDesktop(controller.signal);
+      const observed = observeSettlement(first);
+      try {
+        const signal = await entered.promise;
+        controller.abort(new Error("maintenance cancelled"));
+        await nextTurn();
+        expect(observed.settled).toHaveBeenCalledOnce();
+        expect(signal?.aborted).toBe(true);
+        await expect(first).rejects.toThrow("maintenance cancelled");
+        expect(completed).not.toHaveBeenCalled();
+        await f.service.provisionDesktop(new AbortController().signal);
+        expect(capture).toHaveBeenCalledTimes(2);
+        expect(install).toHaveBeenCalledTimes(phase === "initial" ? 1 : 2);
+      } finally {
+        gate.resolve(true);
+        await observed.done;
+        platform.mockRestore();
+      }
+      await nextTurn();
+      expect(completed).toHaveBeenCalledOnce();
+      expect(startHost).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["interrupted", "paused", "unrelated", "off", "revoked", "disabled"])(
     "finishes scheduled Mac provisioning after plugin reload: %s",
     async (mode) => {
