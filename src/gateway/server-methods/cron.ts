@@ -74,7 +74,6 @@ import {
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
 import {
-  assertNotCronGuest,
   assertValidCronUpdatePatch,
   captureCronCreatorSession,
   resolveLinkedCronPerson,
@@ -182,7 +181,6 @@ export const cronHandlers: GatewayRequestHandlers = {
     let candidate: unknown;
     let normalizedPatch: CronJobPatch | null;
     try {
-      assertNotCronGuest(client);
       ({ candidate, normalizedPatch } = normalizeCronUpdateRequest(params));
     } catch (err) {
       respondUpdateError(err);

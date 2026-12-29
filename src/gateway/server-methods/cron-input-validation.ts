@@ -292,12 +292,6 @@ export async function assertValidCronSessionTarget(
   throw new Error(AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE);
 }
 
-export function assertNotCronGuest(client: GatewayRequestHandlerOptions["client"]): void {
-  if (client?.internal?.operatorRunAuthority?.participationCeiling) {
-    throw new TypeError("Guests cannot create or change automations. Ask the session's owner.");
-  }
-}
-
 export async function resolveLinkedCronPerson(
   profileId: string | undefined,
   callerScope: CronCallerScope | undefined,
@@ -337,8 +331,10 @@ function resolveCronSaver(
         ? currentJob.scopeLimit
         : ["operator.cron"]);
   const principal = (authority ?? client?.internal)?.openclawIdPrincipal;
+  const guestLimit = (authority ?? client?.internal?.operatorRunAuthority)?.participationCeiling;
   return {
     profileId,
+    ...(guestLimit ? { guestLimit } : {}),
     ...(principal
       ? {
           accessSource: {
@@ -417,8 +413,14 @@ export async function captureCronCreatorSession(
       : undefined;
   try {
     const operatorAuthority = captured?.authority ?? inherited;
-    if (operatorAuthority?.participationCeiling) {
-      throw new TypeError("Guests cannot create or change automations. Ask the session's owner.");
+    if (
+      operatorAuthority?.participationCeiling &&
+      !caller.unchanged &&
+      (job.payload.kind !== "agentTurn" || job.trigger !== undefined)
+    ) {
+      throw new TypeError(
+        "Guests can only schedule a message to the agent. Ask the session's owner to set up anything else.",
+      );
     }
     const admitted = operatorAuthority ?? client?.internal?.scheduledRequesterCeiling;
     if (admitted && !caller.unchanged) {

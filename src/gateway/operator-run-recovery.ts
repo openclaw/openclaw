@@ -2,6 +2,7 @@ import {
   createAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
+import type { BoundParticipationCeiling } from "../agents/participation-ceiling.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import {
@@ -30,7 +31,7 @@ import {
 } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
-import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
+import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import type { GatewayAuthenticatedUserProfile } from "./server/client-identity-types.js";
 import { prepareRecoveredParticipation } from "./session-participation-recovery.js";
 
@@ -189,11 +190,35 @@ async function admitQueuedSource(
       : facts.kind === "live"
         ? facts.authority.participationCeiling
         : undefined;
-  if (!ceiling) {
-    return admitted;
+  return ceiling
+    ? admitParticipation(admitted, ceiling, params.context.resolveGatewayContext?.(), params.held)
+    : admitted;
+}
+
+export async function admitCronGuest(
+  profileId: string,
+  agentId: string,
+  ceiling: BoundParticipationCeiling,
+  context: GatewayRequestContext | undefined,
+) {
+  if (!context) {
+    throw new GatewayOperatorAccessUnavailableError();
   }
+  const facts = { kind: "person", snapshot: { profileId }, agentId } as const;
+  return admitParticipation(
+    decideOperatorAdmission(facts, await prepareOperatorAdmission(facts, context)),
+    ceiling,
+    context,
+  );
+}
+
+async function admitParticipation<T extends RestoredGatewayOperatorAuthority>(
+  admitted: T,
+  ceiling: BoundParticipationCeiling,
+  context: GatewayRequestContext | undefined,
+  held?: boolean,
+) {
   try {
-    const context = params.context.resolveGatewayContext?.();
     if (!context) {
       throw new OperatorRefusalError("sign-in-ended");
     }
@@ -212,7 +237,7 @@ async function admitQueuedSource(
           assertFenceCurrent: participation.assertCurrent,
           release: participation.release,
         },
-        params.held,
+        held,
       ),
     };
   } catch (error) {

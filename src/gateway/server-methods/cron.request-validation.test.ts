@@ -89,7 +89,7 @@ describe("cron request validation", () => {
   );
 });
 
-it.each(["cron.add", "cron.update"] as const)("refuses a guest through %s", async (method) => {
+it.each(["cron.add", "cron.update"] as const)("refuses a guest's script through %s", async (method) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const sessionKey = "agent:main:invited";
     const cron = new CronService(cronTestDeps({ storePath: state.path("cron", "jobs.json") }));
@@ -106,7 +106,9 @@ it.each(["cron.add", "cron.update"] as const)("refuses a guest through %s", asyn
         ["operator.cron"],
       );
       const params =
-        method === "cron.add" ? definition : { id: job.id, patch: { description: "guest edit" } };
+        method === "cron.add"
+          ? { ...definition, payload: { kind: "script", script: "return 1" } }
+          : { id: job.id, patch: { payload: { kind: "script", script: "return 1" } } };
       const respond = vi.fn<RespondFn>();
       await expectDefined(
         cronHandlers[method],
@@ -120,7 +122,7 @@ it.each(["cron.add", "cron.update"] as const)("refuses a guest through %s", asyn
         isWebchatConnect: () => false,
       });
       expect(respond.mock.calls[0]?.[0]).toBe(false);
-      expect(respond.mock.calls[0]?.[2]?.message).toMatch(/Guests cannot create or change/);
+      expect(respond.mock.calls[0]?.[2]?.message).toMatch(/Guests can only schedule a message/);
       expect(await cron.readJob(job.id)).toEqual(before);
       expect(await cron.list({ includeDisabled: true })).toHaveLength(1);
     } finally {

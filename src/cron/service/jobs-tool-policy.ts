@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { intersectParticipationCeilings } from "../../agents/participation-ceiling.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
@@ -86,6 +87,7 @@ export function resolveCronRequesterExecutionRevision(job: CronStoredJob): strin
     toolsAllowProvenance: _toolsAllowProvenance,
     scopeLimit: _scopeLimit,
     accessSource: _accessSource,
+    guestLimit: _guestLimit,
     ...executableJob
   } = job;
   return resolveCronJobRunRevision(executableJob);
@@ -127,6 +129,7 @@ export function applyCronSaver(params: {
   }
   if (!previousJob || transferred) {
     job.accessSource = { kind: "gateway" };
+    delete job.guestLimit;
   }
   if (!saver) {
     return;
@@ -161,6 +164,13 @@ export function applyCronSaver(params: {
     job.scopeLimit = saver.scopeLimit;
   } else {
     delete job.scopeLimit;
+  }
+  if (!saver.guestLimit) {
+    delete job.guestLimit;
+  } else if (!job.guestLimit) {
+    job.guestLimit = saver.guestLimit;
+  } else if (job.guestLimit.sessionKey === saver.guestLimit.sessionKey) {
+    job.guestLimit = intersectParticipationCeilings(job.guestLimit, saver.guestLimit);
   }
 }
 

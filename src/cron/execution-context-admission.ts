@@ -21,6 +21,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
 import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
+import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
@@ -229,6 +230,18 @@ export async function admitScheduledOccurrence(
     generation?.release();
     return unadmittedScheduledOccurrence(error instanceof Error ? error.message : String(error));
   }
+  const admitGuest = async (agentId: string) => {
+    if (!job.guestLimit) {
+      return undefined;
+    }
+    const { admitCronGuest } = await import("../gateway/operator-run-recovery.js");
+    return admitCronGuest(
+      job.guestLimit.profileId,
+      agentId,
+      job.guestLimit,
+      getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext?.(),
+    );
+  };
   const admitRequester = async (run: Parameters<ScheduledOccurrence["admitRequester"]>[0]) => {
     if (run.operatorAuthority || (requester?.kind !== "channel" && requester?.kind !== "profile")) {
       return undefined;
@@ -257,9 +270,15 @@ export async function admitScheduledOccurrence(
     ...(childParent ? { childParent } : {}),
     ownerSender: () => ownerSender,
     async admitRequester(run) {
-      await admitRequester(run);
+      if (job.guestLimit) {
+        (await admitGuest(run.agentId))?.release();
+      } else {
+        await admitRequester(run);
+      }
     },
-    async mint(run) {
+    async mint(input) {
+      let run = input;
+      let guest: Awaited<ReturnType<typeof admitGuest>>;
       let result: ScheduledExecutionContextResult;
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
       let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
@@ -268,6 +287,8 @@ export async function admitScheduledOccurrence(
       let verifiedJobOwner = false;
       let ownerChecked = false;
       try {
+        guest = await admitGuest(run.agentId);
+        run = guest ? { ...run, operatorAuthority: guest.authority } : run;
         const requesterAdmission = await admitRequester(run);
         if (
           requesterAdmission?.ceiling &&
@@ -336,6 +357,7 @@ export async function admitScheduledOccurrence(
           );
         }
       } catch (error) {
+        guest?.release();
         return failedScheduledExecution(error instanceof Error ? error.message : String(error));
       }
       const lease = generation;
@@ -347,6 +369,7 @@ export async function admitScheduledOccurrence(
       let unbind = () => {};
       return {
         result,
+        operatorAuthority: guest?.authority,
         bind(admittedRun, assertAdmitted) {
           if (result.status !== "ready") {
             return;
@@ -381,6 +404,8 @@ export async function admitScheduledOccurrence(
           unbind();
           unbind = () => {};
           context = undefined;
+          guest?.release();
+          guest = undefined;
         },
       };
     },

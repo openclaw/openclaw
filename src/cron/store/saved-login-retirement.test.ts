@@ -42,7 +42,31 @@ it("keeps a script copy and a stream with their person", () => {
   ).toEqual({ ...job, ownerProfileId: "alice", accessSource: { kind: "gateway" } });
 });
 
-it("switches off a guest's job instead of running it with owner rights", () => {
+it("keeps a guest's job running within the invitation it was saved under", () => {
+  const guestLimit = {
+    kind: "send",
+    profileId: "guest",
+    sessionKey: "agent:main:invited",
+    tools: ["read"],
+    permission: "read-only",
+    source: {
+      agentId: "main",
+      sessionId: "session",
+      lifecycleRevision: null,
+      creatorProfileId: "alice",
+      root: "/workspace",
+    },
+  };
+  const retired = retireSavedCronLogin({
+    ...job,
+    payload: { kind: "agentTurn", message: "Review" },
+    operatorSource: login({ profileId: "guest", participationCeiling: guestLimit }),
+  });
+  expect(retired.disabledError).toBeUndefined();
+  expect(retired.config).toMatchObject({ guestLimit, ownerProfileId: "guest" });
+});
+
+it("switches off a guest's job whose limits cannot be read", () => {
   const retired = retireSavedCronLogin({
     ...job,
     operatorSource: login({ profileId: "guest", participationCeiling: { profileId: "guest" } }),

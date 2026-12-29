@@ -41,6 +41,7 @@ type ScheduledOccurrenceRun = {
 
 export type MintedScheduledExecution = Readonly<{
   result: ScheduledExecutionContextResult;
+  operatorAuthority?: AdmittedRunOperatorAuthority;
   bind: (run: OperationalRunInstanceRef, assertAdmitted: () => void) => void;
   current: () => ScheduledExecutionContext | undefined;
   release: () => void;

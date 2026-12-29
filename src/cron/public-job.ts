@@ -10,6 +10,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     ownerTransferPending: _ownerTransferPending,
     scopeLimit: _scopeLimit,
     accessSource: _accessSource,
+    guestLimit: _guestLimit,
     sourceConversation: _sourceConversation,
     streamSandbox: _streamSandbox,
     skillLibrarySelections: _skillLibrarySelections,

@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
+import { boundSessionParticipationSchema } from "../../config/sessions/session-participation-source.js";
 import {
   pickScheduleLineage,
   type ScheduleLineage,
@@ -123,7 +124,14 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
     operatorSource !== undefined &&
     !scopeLimit &&
     isRuntimeToolAllowed("message", toolsAllow);
-  const disabledError = snapshots.some((snapshot) => snapshot.participationCeiling !== undefined)
+  const savedGuestLimit = snapshots.find(
+    (snapshot) => snapshot.participationCeiling !== undefined,
+  )?.participationCeiling;
+  const guestLimit =
+    payload?.kind === "agentTurn" || payload?.kind === "accessAgentTurn"
+      ? boundSessionParticipationSchema.safeParse(savedGuestLimit).data
+      : undefined;
+  const disabledError = savedGuestLimit !== undefined && !guestLimit
     ? GUEST_JOB_ERROR
     : !ownerProfileId &&
         provenance?.channelRequester === undefined &&
@@ -138,6 +146,7 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
       ...(ownerProfileId ? { ownerProfileId } : {}),
       ...(scopeLimit ? { scopeLimit } : {}),
       ...(accessSource ? { accessSource } : {}),
+      ...(guestLimit ? { guestLimit } : {}),
       ...(ownerTransferPending && !useTransferredOwnerAccount
         ? { ownerTransferPending: true }
         : {}),

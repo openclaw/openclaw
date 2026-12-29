@@ -39,7 +39,6 @@ import {
 import { prepareCronCreatorSession } from "./cron-creator-session.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
 import {
-  assertNotCronGuest,
   captureCronCreatorSession,
   requiresExplicitAgentRuntimeToolsAllow,
   normalizeCronAddRequest,
@@ -88,7 +87,6 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
   let candidate: unknown;
   let enabledExplicit: boolean;
   try {
-    assertNotCronGuest(client);
     ({ candidate, enabledExplicit } = normalizeCronAddRequest(params));
   } catch (err) {
     respondInvalidCronParams(respond, "cron.add", formatErrorMessage(err));

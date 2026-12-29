@@ -3,6 +3,7 @@ import {
   MAX_DATE_TIMESTAMP_MS,
 } from "@openclaw/normalization-core/number-coercion";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
+import { boundSessionParticipationSchema } from "../config/sessions/session-participation-source.js";
 import { compileSafeRegex } from "../security/safe-regex.js";
 import { assertCronActiveHours } from "./active-hours.js";
 import { parseAbsoluteTimeMs } from "./parse.js";
@@ -109,7 +110,8 @@ export function getInvalidPersistedCronJobReason(
     candidate.cyberAccessProgram !== undefined &&
     (!isCronCyberAccessProgram(candidate.cyberAccessProgram) ||
       (asRecord(candidate.payload).kind !== "agentTurn" &&
-        asRecord(candidate.payload).kind !== "accessAgentTurn"))
+        asRecord(candidate.payload).kind !== "accessAgentTurn" &&
+        asRecord(candidate.payload).kind !== "guestAgentTurn"))
   ) {
     return "invalid-execution-policy";
   }
@@ -245,8 +247,16 @@ export function getInvalidPersistedCronJobReason(
   if (payloadRecord.kind === "accessAgentTurn" && candidate.cyberAccessProgram === undefined) {
     return "invalid-execution-policy";
   }
+  if (
+    payloadRecord.kind === "guestAgentTurn" || candidate.guestLimit !== undefined
+      ? !boundSessionParticipationSchema.safeParse(candidate.guestLimit).success ||
+        (payloadRecord.kind !== "guestAgentTurn" && payloadRecord.kind !== "agentTurn")
+      : false
+  ) {
+    return "invalid-execution-policy";
+  }
   const payloadKind =
-    payloadRecord.kind === "accessAgentTurn"
+    payloadRecord.kind === "accessAgentTurn" || payloadRecord.kind === "guestAgentTurn"
       ? "agentTurn"
       : payloadRecord.kind === "operatorScript"
         ? "script"

@@ -49,14 +49,14 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
     ...(payload && storedToolsAllow
       ? { payload: { ...payload, toolsAllow: storedToolsAllow } }
       : {}),
-    ...(rest.cyberAccessProgram !== undefined &&
+    ...((rest.cyberAccessProgram !== undefined || rest.guestLimit !== undefined) &&
     payload?.kind === "agentTurn" &&
     rest.pluginCommand === undefined
       ? {
           payload: {
             ...payload,
             ...(storedToolsAllow ? { toolsAllow: storedToolsAllow } : {}),
-            kind: "accessAgentTurn",
+            kind: rest.guestLimit ? "guestAgentTurn" : "accessAgentTurn",
           },
         }
       : {}),
@@ -85,6 +85,7 @@ export function resolveCronJobGrantDefinitionRevision(
     pendingOwnerProfileId: _offer,
     ownerTransferPending: _ownerTransferPending,
     accessSource: _accessSource,
+    guestLimit: _guestLimit,
     ...definition
   } = storedDefinition;
   return hashCronJobDefinition(definition);
@@ -103,7 +104,8 @@ export function decodeStoredCronJobConfig(
     ...(schedule?.kind === "sandbox-stream" && streamSandbox
       ? { schedule: { ...schedule, kind: "stream" }, streamSandbox }
       : {}),
-    ...(payload?.kind === "accessAgentTurn" && jobJson.cyberAccessProgram !== undefined
+    ...((payload?.kind === "accessAgentTurn" && jobJson.cyberAccessProgram !== undefined) ||
+    (payload?.kind === "guestAgentTurn" && jobJson.guestLimit !== undefined)
       ? { payload: { ...payload, kind: "agentTurn" } }
       : {}),
     ...(payload?.kind === "pluginCommand" && isRecord(jobJson.pluginCommand)

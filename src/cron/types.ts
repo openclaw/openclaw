@@ -443,6 +443,7 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
   };
   scopeLimit?: string[];
   accessSource?: CronAccessSource;
+  guestLimit?: import("../agents/participation-ceiling.js").BoundParticipationCeiling;
   ownerTransferPending?: true;
   pluginCommand?: PluginCommandSchedule;
   inferenceBinding?: import("./inference-binding.js").CronInferenceBinding;

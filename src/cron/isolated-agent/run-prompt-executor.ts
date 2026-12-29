@@ -236,6 +236,7 @@ export function createCronPromptExecutor(
     const cronAdmission = prepareCronRunAdmission({
       storeAdmission: params.preRunSessionPersisted ? params.cronSession : undefined,
       scheduledExecution,
+      operatorAuthority: scheduledExecution.operatorAuthority,
       // A read-only ceiling inherited from the scheduling conversation applies to this run.
       executionGrant:
         params.cronSession.sessionEntry.permissionMode === "read-only"
