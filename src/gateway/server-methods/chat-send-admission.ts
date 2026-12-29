@@ -15,6 +15,7 @@ import {
 } from "../../config/sessions/goals-operation-policy.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
 import { captureSessionActiveSteerTarget } from "../../config/sessions/session-active-steer.js";
+import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
@@ -364,7 +365,10 @@ export async function admitChatSend(
           request.targetPrecondition?.matches(latestEntry) === false ||
           (p.steerIfRunId &&
             (p.steerRevision
-              ? p.steerRevision !== latestEntry?.lifecycleRevision
+              ? !matchesSessionGeneration(
+                  { exact: "lifecycle", lifecycleRevision: p.steerRevision },
+                  latestEntry,
+                )
               : !originalActive()))
         ) {
           throw new Error(SESSION_INCARNATION_CHANGED);
