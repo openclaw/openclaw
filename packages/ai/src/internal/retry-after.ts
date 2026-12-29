@@ -478,14 +478,16 @@ function normalizeHttpRetryRecord(
     }
   }
   if (Array.isArray(record.attempts)) {
-    const attempt = asOptionalRecord(lastProviderAttempt(record.attempts));
+    const attempt = normalizeHttpRetryRecord(lastProviderAttempt(record.attempts), remaining - 1);
     const details = attempt && timingDetails(attempt.details);
     normalized.attempts = attempt
       ? [
           {
             ...attempt,
             details: Array.isArray(details)
-              ? undefined
+              ? details.every((value) => typeof ownDataValue(value, "@type") === "string")
+                ? details
+                : undefined
               : (normalizeHttpRetryRecord(details, remaining - 1) ?? details),
           },
         ]
@@ -527,7 +529,12 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     if (selectedNested) {
       return selectedNested;
     }
-    const labels = [activeError, payload, selectedAttempt];
+    const labels = [
+      activeError,
+      payload,
+      hasActiveLabels ? undefined : asOptionalRecord(selectedAttempt?.error),
+      selectedAttempt,
+    ];
     const parameterRejected =
       labels.some(
         (entry) => normalizeLowercaseStringOrEmpty(entry?.code) === "unknown_parameter",
@@ -567,10 +574,11 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
       const delays = HTTP_DIAGNOSTIC_FIELDS.map((key) => messageDelay(record, record[key]));
       if (Array.isArray(record.details)) {
         for (const value of record.details.slice(0, MAX_GOOGLE_ERROR_DETAILS)) {
-          const detail = normalizeHttpRetryRecord(value, 1);
-          if (detail) {
-            delays.push(messageDelay(detail, detail.message));
-          }
+          const decoded = timingDetails(value);
+          const detail = normalizeHttpRetryRecord(decoded, 1);
+          delays.push(
+            detail ? messageDelay(detail, detail.message) : messageDelay(record, decoded),
+          );
         }
       }
       return maxDefined(...delays);

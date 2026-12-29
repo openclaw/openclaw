@@ -726,6 +726,48 @@ describe("recoverEmbeddedRunAttempt", () => {
   it.each([
     ["direct rejection", JSON.stringify({ error: rejectedParameter }), false],
     [
+      "competing message attached to final attempt",
+      JSON.stringify({
+        attempts: [
+          {
+            status: 503,
+            message: '503: [{"message":"Try again in 75s"},{"message":"Resource exhausted"}]',
+            details: busy,
+          },
+        ],
+      }),
+      true,
+    ],
+    [
+      "final attempt error",
+      JSON.stringify({ attempts: [{ status: 503, error: { code: "unknown_parameter" } }] }),
+      false,
+    ],
+    [
+      "genuine detail-list string",
+      JSON.stringify({ error: { details: ["Try again in 12s"] } }),
+      true,
+      503,
+      12000,
+    ],
+    [
+      "typed detail list on the final attempt",
+      JSON.stringify({
+        attempts: [
+          {
+            status: 503,
+            details: [
+              { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" },
+              { "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "RESOURCE_EXHAUSTED" },
+            ],
+          },
+        ],
+      }),
+      true,
+      503,
+      12000,
+    ],
+    [
       "active error beside stale typed wait",
       JSON.stringify({
         error: { code: "service_unavailable", message: busy.message },
