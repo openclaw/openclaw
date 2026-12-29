@@ -71,16 +71,14 @@ export function watchCodexNativeCompactionCompletion(params: {
     // Timers started under the short-lived binding lease inherit its async
     // owner. Remote retirement must not reuse that already-released token.
     void runOutsideBindingLease(() => params.retireUnconfirmed())
-      .then(() => fail(reason))
       .catch((error: unknown) => {
         embeddedAgentLog.error("failed to retire unconfirmed codex app-server compaction", {
           threadId: params.threadId,
           turnId: compactionTurnId,
           reason: coerceErrorMessage(error),
         });
-        // Keep the lifecycle fence held when neither terminal state nor thread
-        // retirement can be proven. Releasing would permit same-thread overlap.
-      });
+      })
+      .then(() => fail(reason));
   };
   const requestInterrupt = () => {
     if (settled || !requestStarted || !abortRequested || !compactionTurnId || interruptRequested) {

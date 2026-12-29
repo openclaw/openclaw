@@ -350,6 +350,9 @@ export function createFakeCodexCompactionClient(
     { requestIndex: number; turnId: string; completed: boolean }
   >();
   const emit = (notification: CodexServerNotification): void => {
+    if (closeAndWait.mock.calls.length > 0) {
+      return;
+    }
     const params = isJsonObject(notification.params) ? notification.params : undefined;
     const threadId = typeof params?.threadId === "string" ? params.threadId : undefined;
     if (threadId && !subscribedThreadIds.has(threadId)) {
