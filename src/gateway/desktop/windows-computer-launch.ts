@@ -236,7 +236,13 @@ $source = $sink = $pipe
   try {
     $pending = $pipe.BeginWaitForConnection($null, $null)
     $requested = $true
-    $null = $registered.RunEx($null, 4, $console, $null)
+    try {
+      $null = $registered.RunEx($null, 4, $console, $null)
+    } catch {
+      $cause = $_.Exception.GetBaseException()
+      if ($cause.HResult -in @(0x80041320, 0x80041326, 0x80041328)) { $requested = $false }
+      throw
+    }
     if (!$pending.AsyncWaitHandle.WaitOne(20000)) { throw 'Login unavailable' }
     $pipe.EndWaitForConnection($pending)
     [uint32]$clientSession = 0

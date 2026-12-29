@@ -491,6 +491,33 @@ foreach ($tail in @('', 'AA==', 'AAE=')) {
   15000,
 );
 
+it.runIf(process.platform === "win32")(
+  "distinguishes a refused Windows task launch from a lost RunEx reply",
+  async () => {
+    const { argv, env } = await windowsRelayPlan({ argv: launch.argv, env: process.env });
+    const script = Buffer.from(argv.at(-1) ?? "", "base64").toString("utf16le");
+    const request = script.slice(
+      script.indexOf("$requested = $true"),
+      script.indexOf("if (!$pending.AsyncWaitHandle"),
+    );
+    const fixture = `
+$ErrorActionPreference = 'Stop'
+$registered = [pscustomobject]@{}
+$registered | Add-Member ScriptMethod RunEx { throw [Runtime.InteropServices.COMException]::new('fixture', $code) }
+foreach ($code in @(0x80041320, 0x80041326, 0x80041328, 0x800706BE)) {
+  try { ${request} } catch { [Console]::WriteLine($requested) }
+}
+`;
+    const result = await commands.runExec(argv[0]!, buildEncodedPowerShellArgs(fixture), {
+      baseEnv: env,
+      timeoutMs: 10000,
+      logOutput: false,
+    });
+    expect(result.stdout.trim().split(/\s+/u)).toEqual(["False", "False", "False", "True"]);
+  },
+  15000,
+);
+
 it("does not release a lost relay on missing registration without worker exit proof", async () => {
   vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
   const plan = await windowsRelayPlan(launch);
