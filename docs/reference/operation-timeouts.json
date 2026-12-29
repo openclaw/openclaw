@@ -200,7 +200,7 @@
     {"surface":"flag","key":"--timeout","unit":"ms","fallback":30000,"locations":["src/cli/models-cli.ts:27"]},
     {"surface":"flag","key":"--timeout","unit":"ms","fallback":60000,"locations":["src/cli/id-cli.ts:38"]},
     {"surface":"flag","key":"--timeout","unit":"s","fallback":"set by caller or enclosing policy","locations":["src/cli/update-cli.ts:109","src/cli/update-cli.ts:139","src/cli/update-cli.ts:453"]},
-    {"surface":"flag","key":"--timeout-ms","unit":"ms","fallback":"set by caller or enclosing policy","locations":["src/cli/capability-cli/image.ts:215","src/cli/capability-cli/image.ts:40","src/cli/tui-cli.ts:105","src/meeting-bot/plugin-cli.ts:156"]},
+    {"surface":"flag","key":"--timeout-ms","unit":"ms","fallback":"set by caller or enclosing policy","locations":["src/cli/capability-cli/image.ts:215","src/cli/capability-cli/image.ts:40","src/cli/tui-cli.ts:109","src/meeting-bot/plugin-cli.ts:156"]},
     {"surface":"flag","key":"--timeout-seconds","unit":"s","fallback":"set by caller or enclosing policy","locations":["src/cli/cron-cli/register.cron-options.ts:11"]},
     {"surface":"flag","key":"--wait-timeout","unit":"duration","fallback":"10m","locations":["src/cli/cron-cli/register.cron-simple.ts:243"]},
     {"surface":"flag","key":"add --connect-timeout","unit":"s","fallback":"set by caller or enclosing policy","locations":["src/cli/mcp-cli.ts:746"]},

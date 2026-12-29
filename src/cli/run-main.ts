@@ -588,6 +588,7 @@ export async function runCli(
     additionalStartupTrace?: ReturnType<typeof createGatewayDispatchStartupTrace>;
     retainConsoleRoutingUntilProcessExit?: boolean;
     runtimeRecoveryEnv?: NodeJS.ProcessEnv;
+    explicitProfile?: string;
   } = {},
 ) {
   delete process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED;
@@ -674,6 +675,7 @@ async function runCliWithPreparedOutputMode(
     resumeCapture?: () => void;
     onGatewayResourcesSettled: (outcome: "drained" | "retained") => void;
     runtimeRecoveryEnv: NodeJS.ProcessEnv;
+    explicitProfile?: string;
     serviceInstallation: GatewayServiceInstallationContext;
   },
 ) {
@@ -725,6 +727,7 @@ async function runCliWithPreparedOutputMode(
   if (parsedProfile.profile) {
     applyCliProfileEnv({ profile: parsedProfile.profile });
   }
+  const explicitProfile = parsedProfile.profile ?? options.explicitProfile;
   if (containerTargetName && parsedProfile.profile) {
     await configureStartupTraces();
     reportLauncherUsageError(1);
@@ -1061,7 +1064,12 @@ async function runCliWithPreparedOutputMode(
         return;
       }
       const { runTuiCliAction } = await import("./tui-cli.js");
-      await runTuiCliAction(bareSessionInvocation.target, bareSessionInvocation.options);
+      await runTuiCliAction(
+        bareSessionInvocation.target,
+        bareSessionInvocation.options,
+        "tui",
+        explicitProfile,
+      );
       return;
     }
 
@@ -1157,8 +1165,11 @@ async function runCliWithPreparedOutputMode(
       const routed = await startupTrace.measure(
         "route",
         () =>
-          options.builtInMachineOutput
-            ? route.tryRouteCli(normalizedArgv, { machineOutput: true })
+          options.builtInMachineOutput || explicitProfile
+            ? route.tryRouteCli(normalizedArgv, {
+                machineOutput: options.builtInMachineOutput,
+                explicitProfile,
+              })
             : route.tryRouteCli(normalizedArgv),
         { timeline: false },
       );
@@ -1186,7 +1197,11 @@ async function runCliWithPreparedOutputMode(
         ]),
       );
       const program = await startupTrace.measure("build-program", () =>
-        buildProgram({ doctorDatabasePreflight, runtimeRecoveryEnv: options.runtimeRecoveryEnv }),
+        buildProgram({
+          doctorDatabasePreflight,
+          runtimeRecoveryEnv: options.runtimeRecoveryEnv,
+          ...(explicitProfile ? { explicitProfile } : {}),
+        }),
       );
       await options.harnessCleanup?.pluginResources?.waitForRegistrations();
 

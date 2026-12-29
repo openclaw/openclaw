@@ -325,22 +325,25 @@ describe("tryRouteCli", () => {
 
   it("routes tui, chat, and terminal directly without banner or full config preflight", async () => {
     await expect(
-      tryRouteCli([
-        "node",
-        "openclaw",
-        "tui",
-        "--url",
-        "ws://127.0.0.1:18789",
-        "--session",
-        "agent:main:work",
-        "--thinking",
-        "high",
-        "--deliver",
-        "--timeout-ms",
-        "45000",
-        "--history-limit",
-        "100",
-      ]),
+      tryRouteCli(
+        [
+          "node",
+          "openclaw",
+          "tui",
+          "--url",
+          "ws://127.0.0.1:18789",
+          "--session",
+          "agent:main:work",
+          "--thinking",
+          "high",
+          "--deliver",
+          "--timeout-ms",
+          "45000",
+          "--history-limit",
+          "100",
+        ],
+        { explicitProfile: "work" },
+      ),
     ).resolves.toBe(true);
 
     expect(emitCliBannerMock).not.toHaveBeenCalled();
@@ -362,6 +365,7 @@ describe("tryRouteCli", () => {
         historyLimit: "100",
       }),
       "tui",
+      "work",
     );
 
     vi.clearAllMocks();
@@ -370,6 +374,7 @@ describe("tryRouteCli", () => {
       undefined,
       expect.objectContaining({ local: false }),
       "chat",
+      undefined,
     );
 
     vi.clearAllMocks();

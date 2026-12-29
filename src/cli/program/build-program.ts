@@ -8,7 +8,10 @@ import { setProgramContext } from "./program-context.js";
 import { registerSubCliCommands } from "./register.subclis.js";
 
 export function buildProgram(
-  prepared?: Pick<ProgramContext, "doctorDatabasePreflight" | "runtimeRecoveryEnv">,
+  prepared?: Pick<
+    ProgramContext,
+    "doctorDatabasePreflight" | "runtimeRecoveryEnv" | "explicitProfile"
+  >,
 ) {
   const program = new OpenClawCommand();
   program.enablePositionalOptions();

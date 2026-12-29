@@ -466,11 +466,11 @@ function parseTuiRouteArgs(argv: string[]) {
 
 function defineRoutedCommand<TArgs>(
   parseArgs: (argv: string[]) => TArgs | null,
-  runParsedArgs: (args: TArgs) => Promise<void>,
+  runParsedArgs: (args: TArgs, explicitProfile?: string) => Promise<void>,
 ) {
-  return (argv: string[]) => {
+  return (argv: string[], explicitProfile?: string) => {
     const args = parseArgs(argv);
-    return args === null ? null : () => runParsedArgs(args);
+    return args === null ? null : () => runParsedArgs(args, explicitProfile);
   };
 }
 
@@ -544,18 +544,22 @@ const routedCommandDefinitions = {
     const { runPluginsListCommand } = await import("./plugins-list-command.js");
     await runPluginsListCommand(args, defaultRuntime);
   }),
-  tui: defineRoutedCommand(parseTuiRouteArgs, async (args) => {
+  tui: defineRoutedCommand(parseTuiRouteArgs, async (args, explicitProfile) => {
     const { runTuiCliCommand } = await import("./tui-cli.js");
-    await runTuiCliCommand(args.target, args.opts, args.invokedSubcommand);
+    await runTuiCliCommand(args.target, args.opts, args.invokedSubcommand, explicitProfile);
   }),
 };
 
-function findRoutedCommand(path: string[], argv: string[]): (() => Promise<void>) | null {
+function findRoutedCommand(
+  path: string[],
+  argv: string[],
+  explicitProfile?: string,
+): (() => Promise<void>) | null {
   for (const entry of cliCommandCatalog) {
     if (!entry.route || !matchesCommandPath(path, entry.commandPath, { exact: entry.exact })) {
       continue;
     }
-    const run = routedCommandDefinitions[entry.route.id](argv);
+    const run = routedCommandDefinitions[entry.route.id](argv, explicitProfile);
     if (run) {
       return run;
     }
@@ -598,7 +602,7 @@ function resolveRoutedCliLogLevel(argv: string[]): LogLevel | null | undefined {
 
 export async function tryRouteCli(
   argv: string[],
-  options: { machineOutput?: boolean } = {},
+  options: { machineOutput?: boolean; explicitProfile?: string } = {},
 ): Promise<boolean> {
   if (isTruthyEnvValue(process.env.OPENCLAW_DISABLE_ROUTE_FIRST)) {
     return false;
@@ -610,7 +614,7 @@ export async function tryRouteCli(
   if (!invocation.commandPath[0]) {
     return false;
   }
-  const run = findRoutedCommand(invocation.commandPath, argv);
+  const run = findRoutedCommand(invocation.commandPath, argv, options.explicitProfile);
   if (!run) {
     return false;
   }

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayStoredDeviceAuthUnavailableError, GatewayTransportError } from "../gateway/call.js";
 import { GatewayClientRequestError } from "../gateway/client.js";
 
@@ -47,6 +47,10 @@ function expectRedacted(run: () => unknown, expected: string) {
 beforeEach(() => {
   callGatewayMock.mockReset();
   delete process.env.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS;
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe("session target parsing", () => {
@@ -254,6 +258,105 @@ describe("session target resolution", () => {
     expect(callGatewayMock).toHaveBeenCalledTimes(1);
     callGatewayMock.mockResolvedValue({ ok: false });
     await expect(resolveSessionTarget({ raw: "12345678" })).rejects.toThrow(ExpectedCliError);
+  });
+
+  it("recommends profiled JSON listing across agents on local lookup misses", async () => {
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    const localMissCases: Array<() => void> = [
+      () => callGatewayMock.mockResolvedValueOnce({ ok: false }),
+      () =>
+        callGatewayMock.mockResolvedValueOnce({
+          ok: false,
+          candidates: [
+            {
+              key: "agent:main:thread:12345678-0aaa-4000-8000-000000000001",
+              agentId: "main",
+              displayName: "Alpha",
+            },
+          ],
+        }),
+      () => callGatewayMock.mockRejectedValueOnce(requestError("No session found: a1166b81")),
+      () =>
+        callGatewayMock.mockRejectedValueOnce(
+          requestError("invalid sessions.resolve params: at root: unexpected property 'shortId'"),
+        ),
+    ];
+
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    for (const setup of localMissCases) {
+      setup();
+      await expect(
+        resolveSessionTarget({ raw: "12345678", explicitProfile: "work" }),
+      ).rejects.toThrow(
+        "Run `openclaw --profile work sessions list --all-agents --json --status-only` to choose a full session key.",
+      );
+    }
+
+    callGatewayMock.mockRejectedValueOnce(requestError("No session found: a1166b81"));
+    const remoteError = await resolveRemote().catch(String);
+    expect(remoteError).toContain("that gateway's Control UI (https://gateway.example)");
+    expect(remoteError).not.toContain("sessions list");
+
+    for (const { inheritedProfile, explicitProfile, containerHint, expectedCommand } of [
+      {
+        inheritedProfile: undefined,
+        explicitProfile: "work",
+        containerHint: undefined,
+        expectedCommand: "openclaw --profile work sessions list --all-agents --json --status-only",
+      },
+      {
+        inheritedProfile: "work",
+        explicitProfile: undefined,
+        containerHint: undefined,
+        expectedCommand: "openclaw sessions list --all-agents --json --status-only",
+      },
+      {
+        inheritedProfile: undefined,
+        explicitProfile: undefined,
+        containerHint: undefined,
+        expectedCommand: "openclaw sessions list --all-agents --json --status-only",
+      },
+      {
+        inheritedProfile: "work",
+        explicitProfile: "default",
+        containerHint: undefined,
+        expectedCommand:
+          "openclaw --profile default sessions list --all-agents --json --status-only",
+      },
+      {
+        inheritedProfile: undefined,
+        explicitProfile: "dev",
+        containerHint: undefined,
+        expectedCommand: "openclaw --profile dev sessions list --all-agents --json --status-only",
+      },
+      {
+        inheritedProfile: "dev",
+        explicitProfile: undefined,
+        containerHint: undefined,
+        expectedCommand: "openclaw sessions list --all-agents --json --status-only",
+      },
+      {
+        inheritedProfile: "work",
+        explicitProfile: "work",
+        containerHint: "demo-box",
+        expectedCommand:
+          "openclaw --container demo-box sessions list --all-agents --json --status-only",
+      },
+      {
+        inheritedProfile: "work",
+        explicitProfile: undefined,
+        containerHint: "demo-box",
+        expectedCommand:
+          "openclaw --container demo-box sessions list --all-agents --json --status-only",
+      },
+    ]) {
+      vi.stubEnv("OPENCLAW_PROFILE", inheritedProfile);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", containerHint);
+      callGatewayMock.mockResolvedValueOnce({ ok: false });
+      await expect(resolveSessionTarget({ raw: "12345678", explicitProfile })).rejects.toThrow(
+        `Run \`${expectedCommand}\` to choose a full session key.`,
+      );
+    }
   });
 
   it("provides full-key guidance when the Gateway cannot look up literal link references", async () => {

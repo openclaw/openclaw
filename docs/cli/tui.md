@@ -100,7 +100,7 @@ directory. Omit `--local`, or run `openclaw gateway stop` first.
 | Failure                                    | Recovery                                                                                                                                         |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | The Gateway predates short-link resolution | Copy the full session key from that Gateway's Control UI.                                                                                        |
-| Session missing or short ref ambiguous     | For the configured/local Gateway, run `openclaw sessions list`; for a URL/host target, choose a longer or full key in that Gateway's Control UI. |
+| Session missing or short ref ambiguous     | Run `openclaw sessions list --all-agents --json --status-only`, with `--profile` if you use one. For a URL/host, open that Gateway's Control UI. |
 | Gateway unreachable                        | The error names the address. For a `*.ts.net` host, connect Tailscale and confirm the Gateway is reachable on the tailnet.                       |
 | Identity-aware proxy rejected the upgrade  | Configure `gateway.remote.edgeAuth` for the configured remote Gateway.                                                                           |
 | Stored device token revoked or rotated     | Rotate it with `openclaw devices rotate --device <deviceId> --role operator`, then reconnect.                                                    |
