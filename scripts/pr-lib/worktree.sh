@@ -568,7 +568,7 @@ enter_worktree() {
   if [ -n "$expected_review_state" ]; then
     if [ "$state" != "$expected_review_state" ] || [ "$registration" != registered ] ||
       ! printf '%s\n' "$state" | jq -e '.present' >/dev/null; then
-      echo "Existing-only review setup refused: PR #$pr worktree changed after qualification. Inspect the checkout and operation state." >&2
+      echo "Existing-only review setup refused: could not verify that the PR #$pr checkout remained unchanged after qualification. Inspect the checkout and operation state." >&2
       return 1
     fi
   elif [ "$registration" != registered ] ||

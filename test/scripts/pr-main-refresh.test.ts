@@ -1223,7 +1223,7 @@ ${readFileSync(gitShim, "utf8")}
     const setup = f.run(["review-setup", "42", "--existing-only"]);
 
     expect(setup.status).toBe(1);
-    expect(setup.stderr).toContain("worktree changed after qualification");
+    expect(setup.stderr).toContain("could not verify that the PR #42 checkout remained unchanged");
     expect(existsSync(f.worktree)).toBe(false);
     expect(readFileSync(join(f.root, "moved-review", ".local", "review.json"), "utf8")).toBe(
       before,
@@ -1258,7 +1258,7 @@ exec "$FIXTURE_JQ" "$@"
 
     expect(readFileSync(probe, "utf8")).toBe("checked\nrefused\n");
     expect(setup.status).toBe(1);
-    expect(setup.stderr).toContain("worktree changed after qualification");
+    expect(setup.stderr).toContain("could not verify that the PR #42 checkout remained unchanged");
     expect(setup.stdout).not.toContain("Removing exact stale PR worktree");
     expect(f.events().filter((event) => event.kind === "main-fetch")).toEqual([]);
     expect(f.git(f.canonical, "for-each-ref", "refs/heads/temp/pr-42")).toBe("");
