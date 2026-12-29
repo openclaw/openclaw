@@ -405,7 +405,7 @@ function isBashSyntaxValid(script: string): Promise<boolean | undefined> {
     return Promise.resolve(undefined);
   }
   return new Promise((resolve) => {
-    const child = execFile("bash", ["-n"], { timeout: 10_000 }, (error) => {
+    const child = execFile("bash", ["-O", "extglob", "-n"], { timeout: 10_000 }, (error) => {
       if (!error) {
         resolve(true);
         return;
