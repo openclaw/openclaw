@@ -130,9 +130,15 @@ for (const [name, version] of Object.entries({...manifest.devDependencies, ...ma
 fs.mkdirSync(path.join(root, 'node_modules/.pnpm'), {recursive:true});
 fs.copyFileSync(path.join(root, 'pnpm-lock.yaml'), path.join(root, 'node_modules/.pnpm/lock.yaml'));
 fs.appendFileSync(${JSON.stringify(join(root, "installed"))}, 'install\\n');
-if (process.env.PR_TEST_RUNTIME_PROBE === 'shadow') {
+if (['shadow', 'symlink'].includes(process.env.PR_TEST_RUNTIME_PROBE)) {
   fs.mkdirSync(path.join(root, 'node_modules/.bin'), {recursive:true});
-  fs.writeFileSync(path.join(root, 'node_modules/.bin/node'), '#!/bin/sh\\nexit 99\\n', {mode:0o700});
+  if (process.env.PR_TEST_RUNTIME_PROBE === 'symlink') {
+    fs.symlinkSync(process.execPath, path.join(root, 'node_modules/.bin/node'));
+  } else {
+    fs.writeFileSync(path.join(root, 'node_modules/.bin/node'), '#!' + process.execPath +
+      '\\nrequire("node:fs").writeFileSync(' + JSON.stringify(${JSON.stringify(join(root, "opaque-node-ran"))}) + ', "executed");' +
+      '\\nrequire("node:child_process").spawnSync(' + JSON.stringify(process.execPath) + ', process.argv.slice(2), {stdio:"inherit"});\\n', {mode:0o700});
+  }
 }
 `,
     { mode: 0o700 },
@@ -243,7 +249,8 @@ const git = (args) => {
 };
 const spawn = cp.spawnSync;
 cp.spawnSync = (command, args, options) => {
-  if (command === 'pnpm' || command === process.execPath && args[0] === ${JSON.stringify(owner)}) {
+  const materializer = process.env.PR_TEST_SELECTED_MATERIALIZER || ${JSON.stringify(owner)};
+  if (command === 'pnpm' || command === process.execPath && args[0] === materializer) {
     assert.ok(!fs.existsSync(mutex));
   }
   if (command === 'python3' && args[4] === 'retire') {
@@ -258,16 +265,31 @@ cp.spawnSync = (command, args, options) => {
     }
   }
   if (command === 'git' || command === '/usr/bin/git') {
+    if (args[0] === '--no-lazy-fetch' && args[1] === '--version') {
+      assert.equal(args.length, 2);
+      return {status:process.env.PR_TEST_OLD_GIT ? 129 : 0, stdout:'git version 2.56.0\\n', stderr:''};
+    }
+    assert.ok(!process.env.PR_TEST_OLD_GIT || !args.includes('--no-lazy-fetch'), 'unsupported guarded discovery');
     if (${JSON.stringify(refuseRemoval)} && args[2] === 'worktree' && args[3] === 'remove') {
       return {status:1, stdout:'', stderr:'fixture removal refused'};
     }
     const stdout = git(args);
     return {status:args[2] === 'config' && !(args.includes('openclaw.pr.toolingRoot') && process.env.PR_TEST_CONFIGURED_EMPTY === '1') ? 1 : 0, stdout, stderr:''};
   }
-  if (command === process.execPath && args[0] === ${JSON.stringify(owner)}) {
+  if (command === process.execPath && args[0] === materializer) {
+    if (process.env.PR_TEST_SELECTED_MATERIALIZER) assert.equal(args.length, 3);
     const [, modules, target] = args;
     assert.ok(modules.startsWith(${JSON.stringify(root + "/")}));
     assert.ok(target.startsWith(${JSON.stringify(root + "/")}));
+    if (args[3] === '--published-tooling') {
+      fs.appendFileSync(${JSON.stringify(join(root, "automatic-attempts"))}, modules + '\\n');
+      if (process.env.PR_TEST_DONOR_REFUSAL === 'hard') return {status:1, stderr:'fixture lifetime failure'};
+      if (process.env.PR_TEST_DONOR_REFUSAL === 'historical') return {status:1, stderr:"Installed scripts/pr dependency 'tsx' has version 0; the trust anchor requires 1."};
+      if (process.env.PR_TEST_DONOR_REFUSAL === 'destination') {
+        fs.mkdirSync(target);
+        return {status:78, stderr:''};
+      }
+    }
     if (!fs.existsSync(modules)) return {status:78, stderr:''};
     const expected = JSON.parse(fs.readFileSync(join(repo, 'package.json'))).dependencies;
     if (Object.entries(expected).some(([name, version]) =>
@@ -313,7 +335,7 @@ process.on('exit', () => console.error('capacity-probes=' + calls));
         ...(publisher ? ["--import", publisher] : []),
         "--input-type=module",
         "-",
-        owner,
+        env.PR_TEST_SELECTED_MATERIALIZER || owner,
         repo,
         join(anchor, "node_modules"),
         revision,
@@ -420,6 +442,79 @@ test(
       );
     } finally {
       closeSync(fd);
+    }
+  },
+);
+
+test(
+  "published wrapper lookup preserves older Git and selected helpers",
+  { skip: process.platform === "win32" },
+  (t) => {
+    for (const older of ["git", "helper"]) {
+      const { f, published, anchor } = publishedWrapperFixture(t);
+      if (older === "git") {
+        f.env.PR_TEST_OLD_GIT = "1";
+      } else {
+        const selected = join(f.root, "older-materializer.mjs");
+        writeFileSync(selected, readFileSync(owner, "utf8") + "\n");
+        f.env.PR_TEST_SELECTED_MATERIALIZER = selected;
+      }
+      const fd = openSync(anchor, "r");
+      try {
+        succeeded(f.runFrozen(anchor, fd, [floor, floor], lifetime), older);
+        assert.notEqual(
+          realpathSync(join(anchor, "node_modules/tsx")),
+          realpathSync(join(published, "node_modules/tsx")),
+        );
+        assert.equal(existsSync(join(f.root, "automatic-attempts")), false);
+        assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
+      } finally {
+        closeSync(fd);
+      }
+    }
+  },
+);
+
+test(
+  "published wrapper tries later slots only after write-free dependency drift",
+  { skip: process.platform === "win32" },
+  (t) => {
+    for (const refusal of ["drift", "hard", "historical", "destination"]) {
+      const { f, published, anchor } = publishedWrapperFixture(t);
+      const next = published + "-1";
+      fs.cpSync(published, next, { recursive: true });
+      rmSync(join(next, "node_modules/tsx"));
+      symlinkSync(join(next, "node_modules/.pnpm/tsx"), join(next, "node_modules/tsx"), "dir");
+      const admin = join(f.repo, ".git/worktrees", next.split("/").at(-1));
+      mkdirSync(admin);
+      writeFileSync(join(admin, "gitdir"), join(next, ".git") + "\n");
+      writeFileSync(join(next, ".git"), "gitdir: " + admin + "\n");
+      writeFileSync(join(published, "node_modules/tsx/package.json"), '{"version":"0.0.0"}');
+      f.env.PR_TEST_DONOR_REFUSAL = refusal;
+      const fd = openSync(anchor, "r");
+      try {
+        const result = f.runFrozen(anchor, fd, [], lifetime);
+        if (refusal === "drift") {
+          succeeded(result);
+          assert.equal(
+            realpathSync(join(anchor, "node_modules/tsx")),
+            realpathSync(join(next, "node_modules/tsx")),
+          );
+        } else {
+          assert.equal(result.status, 1);
+          assert.match(result.stderr, /Dependency (?:materialization failed|destination changed)/);
+        }
+        assert.deepEqual(
+          readFileSync(join(f.root, "automatic-attempts"), "utf8").trim().split("\n"),
+          (refusal === "drift" ? [published, next] : [published]).map((path) =>
+            join(path, "node_modules"),
+          ),
+        );
+        assert.equal(existsSync(join(f.root, "exported")), false);
+        assert.equal(existsSync(join(f.root, "installed")), false);
+      } finally {
+        closeSync(fd);
+      }
     }
   },
 );
@@ -543,6 +638,18 @@ test(
     const lookup = (sourceLock = lock, workspaces = []) =>
       findPublishedTooling({ canonical: f.repo, sourceLock, workspaces, git });
     assert.equal(lookup(), published);
+    assert.throws(
+      () =>
+        findPublishedTooling({
+          canonical: f.repo,
+          sourceLock: lock,
+          git,
+          matches: () => {
+            throw new Error("fixture preflight hold refusal");
+          },
+        }),
+      /fixture preflight hold refusal/,
+    );
     const unrelated = join(f.root, "shared-pr-tooling-0000000000000000");
     const originalStat = fs.lstatSync;
     let unrelatedReads = 0;
@@ -715,6 +822,256 @@ test(
     assert.deepEqual(identity(published), before);
     assert.equal(existsSync(join(f.root, "installed")), false);
     assert.equal(existsSync(join(f.root, "exported")), false);
+  },
+);
+
+test(
+  "selected materializer bounds automatic package closure before writing pins",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const f = fixture(t);
+    const modules = join(f.root, "published/node_modules");
+    const store = join(modules, ".pnpm");
+    const targets = new Map();
+    const moduleRoots = new Map();
+    const pins = ["tsx", "zod", "minimatch", "yaml"];
+    for (const name of [...pins, "@fixture/shared"]) {
+      const packageModules = join(store, name.replace("/", "+") + "@1.0.0/node_modules");
+      const target = join(packageModules, name);
+      mkdirSync(join(target, "lib"), { recursive: true });
+      writeFileSync(join(target, "package.json"), JSON.stringify({ name, version: "1.0.0" }));
+      writeFileSync(join(target, "lib/index.js"), "export default 1;\n");
+      targets.set(name, target);
+      moduleRoots.set(name, packageModules);
+      if (pins.includes(name)) {
+        symlinkSync(target, join(modules, name), "dir");
+      }
+    }
+    const tsx = targets.get("tsx");
+    const tsxModules = moduleRoots.get("tsx");
+    const manifest = join(tsx, "package.json");
+    const packageData = {
+      name: "tsx",
+      version: "1.0.0",
+      dependencies: { "@fixture/shared": "1.0.0", zod: "1.0.0", "node:fs": "*" },
+      peerDependencies: { "absent-peer": "*" },
+      optionalDependencies: { "absent-optional": "*" },
+    };
+    writeFileSync(manifest, JSON.stringify(packageData));
+    writeFileSync(
+      join(targets.get("@fixture/shared"), "package.json"),
+      JSON.stringify({
+        name: "@fixture/shared",
+        version: "1.0.0",
+        dependencies: { tsx: "1.0.0" },
+      }),
+    );
+    mkdirSync(join(tsxModules, "@fixture"));
+    symlinkSync(targets.get("@fixture/shared"), join(tsxModules, "@fixture/shared"), "dir");
+    symlinkSync(tsx, join(moduleRoots.get("@fixture/shared"), "tsx"), "dir");
+    mkdirSync(join(tsxModules, ".bin"));
+    symlinkSync(join(tsx, "lib/index.js"), join(tsxModules, ".bin/tsx"));
+    mkdirSync(join(tsx, "node_modules"));
+    symlinkSync(targets.get("zod"), join(tsx, "node_modules/zod"), "dir");
+    symlinkSync(".", join(tsx, "self"), "dir");
+    symlinkSync("lib/index.js", join(tsx, "entry.js"));
+    const external = join(f.root, "external");
+    mkdirSync(external);
+    writeFileSync(join(external, "package.json"), '{"version":"1.0.0"}');
+    writeFileSync(join(external, "index.js"), "export default 2;\n");
+    const hidden = join(store, "node_modules");
+    mkdirSync(join(hidden, "@fixture"), { recursive: true });
+    mkdirSync(join(hidden, ".bin"));
+    symlinkSync(tsx, join(hidden, "tsx"), "dir");
+    symlinkSync(join(tsx, "lib/index.js"), join(hidden, ".bin/tsx"));
+    const unrelated = join(store, "unrelated@1.0.0/node_modules/unrelated");
+    mkdirSync(unrelated, { recursive: true });
+    // Hidden aliases are checked without walking unrelated package contents.
+    symlinkSync(external, join(unrelated, "unvisited"), "dir");
+    symlinkSync(unrelated, join(hidden, "unrelated"), "dir");
+    const workspace = join(f.root, "published/extensions/fixture");
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(join(workspace, "package.json"), '{"name":"@fixture/workspace"}');
+    symlinkSync(workspace, join(hidden, "@fixture/workspace"), "dir");
+    const importerLock =
+      "lockfileVersion: '9.0'\nimporters:\n  .: {}\n  extensions/fixture: {}\n  ui:\n    dependencies: {}\npackages:\n";
+    writeFileSync(join(store, "lock.yaml"), importerLock);
+    let sequence = 0;
+    const run = (strict = true, preload = "") => {
+      const anchor = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.closure-${sequence++}`);
+      mkdirSync(anchor, { mode: 0o700 });
+      const destination = join(anchor, "node_modules");
+      const result = f.run(process.execPath, [
+        ...(preload ? ["--import", preload] : []),
+        owner,
+        modules,
+        destination,
+        ...(strict ? ["--published-tooling"] : []),
+      ]);
+      return { result, destination };
+    };
+    const good = run();
+    succeeded(good.result);
+    assert.deepEqual(readdirSync(good.destination).toSorted(), pins.toSorted());
+    for (const name of pins) {
+      assert.equal(realpathSync(join(good.destination, name)), targets.get(name));
+    }
+    const mutations = [
+      [join(tsx, "package.json"), join(external, "package.json")],
+      [join(tsx, "lib/index.js"), join(external, "index.js")],
+      [join(tsx, "escaped-directory"), external],
+      [join(tsx, "node_modules/zod"), external],
+      [join(tsxModules, "@fixture/shared"), external],
+      [join(tsxModules, ".bin/tsx"), join(external, "index.js")],
+      [join(targets.get("@fixture/shared"), "nested-escape"), external],
+      [join(tsx, "broken"), join(external, "missing")],
+      [join(tsx, "whole-store"), store],
+      [join(hidden, "unrelated"), external],
+      [join(hidden, "broken"), join(external, "missing")],
+      [join(hidden, "@fixture/workspace"), external],
+      [join(hidden, "@fixture/broken"), join(external, "missing")],
+      [join(hidden, ".bin/tsx"), join(external, "index.js")],
+      [join(hidden, ".bin/broken"), join(external, "missing")],
+      [join(workspace, "package.json"), join(external, "package.json")],
+    ];
+    for (const [path, target] of mutations) {
+      const backup = path + ".fixture-original";
+      const existed = Boolean(lstatSync(path, { throwIfNoEntry: false }));
+      if (existed) {
+        renameSync(path, backup);
+      }
+      symlinkSync(target, path);
+      try {
+        const { result, destination } = run();
+        assert.equal(result.status, 78, result.stderr);
+        assert.equal(existsSync(destination), false);
+      } finally {
+        rmSync(path);
+        if (existed) {
+          renameSync(backup, path);
+        }
+      }
+    }
+    for (const name of ["@fixture/workspace", "unrelated", "yaml", "missing-required"]) {
+      writeFileSync(
+        manifest,
+        JSON.stringify({
+          ...packageData,
+          dependencies: { ...packageData.dependencies, [name]: "*" },
+        }),
+      );
+      const rejected = run();
+      assert.equal(rejected.result.status, 78, rejected.result.stderr);
+      assert.equal(existsSync(rejected.destination), false);
+    }
+    for (const field of ["peerDependencies", "optionalDependencies"]) {
+      writeFileSync(
+        manifest,
+        JSON.stringify({ ...packageData, [field]: { "@fixture/workspace": "*" } }),
+      );
+      const rejected = run();
+      assert.equal(rejected.result.status, 78, rejected.result.stderr);
+      assert.equal(existsSync(rejected.destination), false);
+    }
+    writeFileSync(manifest, JSON.stringify(packageData));
+    for (const content of [
+      importerLock.replace("  extensions/fixture: {}\n", ""),
+      importerLock.replace("extensions/fixture", "'extensions/fixture'"),
+    ]) {
+      writeFileSync(join(store, "lock.yaml"), content);
+      const rejected = run();
+      assert.equal(rejected.result.status, 78, rejected.result.stderr);
+      assert.equal(existsSync(rejected.destination), false);
+    }
+    writeFileSync(join(store, "lock.yaml"), importerLock);
+    writeFileSync(join(workspace, "package.json"), '{"name":"different-workspace"}');
+    const wrongName = run();
+    assert.equal(wrongName.result.status, 78, wrongName.result.stderr);
+    assert.equal(existsSync(wrongName.destination), false);
+    writeFileSync(join(workspace, "package.json"), '{"name":"@fixture/workspace"}');
+    // Global search paths are neither inspected nor accepted as local dependencies.
+    f.env.NODE_PATH = external;
+    const noGlobal = run(
+      true,
+      "data:text/javascript," +
+        encodeURIComponent(`
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const lstat = fs.lstatSync;
+fs.lstatSync = (path, ...args) => {
+  if (String(path).startsWith(${JSON.stringify(external + "/")})) throw new Error('global lookup inspected');
+  return lstat(path, ...args);
+};
+syncBuiltinESMExports();
+`),
+    );
+    succeeded(noGlobal.result);
+    delete f.env.NODE_PATH;
+    const privateTarget = join(f.root, ".cache/openclaw/pr-dependencies/legacy");
+    mkdirSync(privateTarget, { recursive: true });
+    symlinkSync(privateTarget, join(tsx, "private"), "dir");
+    const privateResult = run();
+    assert.equal(privateResult.result.status, 1, privateResult.result.stderr);
+    assert.match(privateResult.result.stderr, /Legacy private PR dependency caches/);
+    assert.equal(existsSync(privateResult.destination), false);
+    rmSync(join(tsx, "private"));
+    symlinkSync(privateTarget, join(hidden, "private"), "dir");
+    const privateHidden = run();
+    assert.equal(privateHidden.result.status, 1, privateHidden.result.stderr);
+    assert.match(privateHidden.result.stderr, /Legacy private PR dependency caches/);
+    assert.equal(existsSync(privateHidden.destination), false);
+    rmSync(join(hidden, "private"));
+    const preload =
+      "data:text/javascript," +
+      encodeURIComponent(`
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+let clock = 0, entries = 0;
+Object.defineProperty(globalThis, 'performance', {value:{now:() => clock += 5000}});
+fs.opendirSync = () => ({readSync:() => { entries++; return {name:'tsx', isSymbolicLink:() => false}; }, closeSync() {}});
+syncBuiltinESMExports();
+process.on('exit', () => console.error('bounded-entries=' + entries));
+`);
+    const bounded = run(true, preload);
+    assert.equal(bounded.result.status, 78);
+    assert.match(bounded.result.stderr, /bounded-entries=1/);
+    assert.equal(existsSync(bounded.destination), false);
+    const race = run(
+      true,
+      "data:text/javascript," +
+        encodeURIComponent(`
+import fs from 'node:fs';
+import { join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+const mkdir = fs.mkdirSync;
+fs.mkdirSync = (path, options) => {
+  if (path === process.argv[3]) {
+    mkdir(path);
+    fs.writeFileSync(join(path, 'sentinel'), 'competing destination');
+  }
+  return mkdir(path, options);
+};
+syncBuiltinESMExports();
+`),
+    );
+    assert.equal(race.result.status, 1);
+    assert.deepEqual(readdirSync(race.destination), ["sentinel"]);
+    const before = identity(good.destination);
+    const existing = f.run(process.execPath, [
+      owner,
+      modules,
+      good.destination,
+      "--published-tooling",
+    ]);
+    assert.equal(existing.status, 1);
+    assert.deepEqual(identity(good.destination), before);
+    rmSync(join(modules, "tsx"));
+    symlinkSync(external, join(modules, "tsx"), "dir");
+    const legacy = run(false);
+    succeeded(legacy.result);
+    assert.equal(realpathSync(join(legacy.destination, "tsx")), external);
+    succeeded(f.run(process.execPath, [owner, modules, good.destination]));
+    assert.equal(realpathSync(join(good.destination, "tsx")), tsx);
   },
 );
 
@@ -2167,6 +2524,7 @@ catch (error) { console.error(error.message); process.exitCode = 1; }`,
     let previous = numbered;
     for (const [index, probe] of [
       "warning",
+      "symlink",
       "wrong-output",
       "extra-output",
       "nonzero",
@@ -2179,13 +2537,16 @@ catch (error) { console.error(error.message); process.exitCode = 1; }`,
       succeeded(result, "publication with runtime probe " + probe);
       previous = published + "-" + (index + 2);
       const marker = readFileSync(join(previous, ".openclaw-shared-tooling"), "utf8");
-      if (probe === "warning") {
-        assert.match(result.stderr, /fixture pnpm diagnostic/);
+      if (probe === "warning" || probe === "symlink") {
+        if (probe === "warning") {
+          assert.match(result.stderr, /fixture pnpm diagnostic/);
+        }
         assert.deepEqual(JSON.parse(marker), receipt);
       } else {
         assert.equal(marker, "");
       }
       succeeded(run([], ""), "existing publication remains reusable");
+      assert.equal(existsSync(join(f.root, "opaque-node-ran")), false);
     }
   },
 );

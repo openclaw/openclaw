@@ -12,6 +12,8 @@ export type DependencyInputAudit = {
 
 export function assertDependencyInstallSpace(directory: string): void;
 
+export const publishedToolingOption: "--published-tooling";
+
 export function findPublishedTooling(options: {
   canonical: string;
   git: (
