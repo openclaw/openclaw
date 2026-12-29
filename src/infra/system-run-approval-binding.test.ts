@@ -1215,15 +1215,26 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
-    "uses the script after a zsh clobber redirect",
+    "rechecks literal scripts next to redirects in login shell argv",
     async () => {
-      await withTempDir("exec-zsh-redirect-", async (root) => {
+      await withTempDir("exec-argv-redirect-", async (root) => {
         const cwd = fs.realpathSync(root);
-        const script = path.join(cwd, "report.sh");
-        fs.writeFileSync(script, "true");
-        for (const op of [">!", ">>!"]) {
-          const argv = ["zsh", "-lc", `sh ${op} report.log report.sh`];
-          expect(scriptPaths(await bind({ kind: "argv", argv }, cwd))).toEqual([script]);
+        for (const [shell, payload, file] of [
+          ["zsh", "sh >! report.log report.sh", "report.sh"],
+          ["zsh", "sh >>! report.log report.sh", "report.sh"],
+          ["bash", "sh $>report.log", "$"],
+          ["bash", "sh report.sh $>>report.log", "report.sh"],
+          ["bash", "sh $<input", "$"],
+          ["bash", "sh $&>report.log", "$"],
+          ["bash", "sh >report.log $;", "$"],
+        ] as const) {
+          const script = path.join(cwd, file);
+          fs.writeFileSync(script, "true");
+          const binding = await bind({ kind: "argv", argv: [shell, "-lc", payload] }, cwd);
+          expect(scriptPaths(binding), payload).toEqual([script]);
+          await expectRevalidation(binding, cwd);
+          fs.writeFileSync(script, "false");
+          await expectRevalidation(binding, cwd, false);
         }
       });
     },

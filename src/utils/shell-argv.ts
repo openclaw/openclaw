@@ -91,6 +91,7 @@ function splitQuotedArgs(
     (redirects.zsh
       ? /&>>?[!|]?|\d?(?:>>?&?[!|]?|<(?!<)[>&]?)/uy
       : /&>>?|\d*(?:>[>&|]?|<(?!<)[>&]?)/uy);
+  let dollarBoundary = redirects ? /[ \t<>&]/u : /[ \t]/u;
   let redirectTarget = false;
   const backslashEscapes = syntax !== "command";
   const tokens: string[] = [];
@@ -159,6 +160,7 @@ function splitQuotedArgs(
           return null;
         }
         redirectTarget = true;
+        dollarBoundary = /[ \t<>&;\n]/u;
         redirects.onRedirect();
         i = redirect.lastIndex - 1;
         continue;
@@ -219,7 +221,7 @@ function splitQuotedArgs(
     } else if (
       rejectShellSyntax &&
       (/[;&|<>`\r\n(){}]/u.test(ch) ||
-        (ch === "$" && i + 1 < raw.length && !/[ \t]/u.test(raw.charAt(i + 1))))
+        (ch === "$" && i + 1 < raw.length && !dollarBoundary.test(raw.charAt(i + 1))))
     ) {
       return null;
     }
