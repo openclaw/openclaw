@@ -351,6 +351,39 @@ describe("statusAllCommand report data", () => {
     expect(mocks.buildWorkspaceSkillReadiness).not.toHaveBeenCalled();
   });
 
+  it("reports an offline channel schema issue once", async () => {
+    const stateDir = tempDirs.make("openclaw-status-all-config-");
+    const configPath = path.join(stateDir, "openclaw.json");
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({ gateway: { mode: "local" }, channels: { telegrm: { enabled: true } } }),
+    );
+    const { collectStatusScanOverview } = await vi.importActual<
+      typeof import("../status.scan-overview.js")
+    >("../status.scan-overview.js");
+    const { readConfigFileSnapshot } =
+      await vi.importActual<typeof import("../../config/config.js")>("../../config/config.js");
+    mocks.readConfigFileSnapshot.mockImplementationOnce(readConfigFileSnapshot);
+    mocks.collectStatusScanOverview.mockImplementationOnce(
+      (params: Parameters<typeof collectStatusScanOverview>[0]) =>
+        collectStatusScanOverview({
+          ...params,
+          gatewaySnapshot: {
+            ...baseStatusGatewaySnapshot,
+            ...localGatewaySnapshot,
+            gatewayMode: "local",
+          },
+        }),
+    );
+
+    const output = await withEnvAsync(
+      { OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_STATE_DIR: stateDir },
+      () => reportText(),
+    );
+
+    expect(output.split("channels.telegrm: unknown channel id: telegrm")).toHaveLength(2);
+  });
+
   it("prepares detail and agent rows before rendering and prefixes config diagnostics", async () => {
     const renderingEvents: string[] = [];
     const actual = await vi.importActual<

@@ -143,6 +143,7 @@ export async function collectStatusScanOverview(params: {
   includeChannelSetupRuntimeFallback?: boolean;
   useGatewayCallOverridesForChannelsStatus?: boolean;
   textOverview?: boolean;
+  validateOfflineConfig?: boolean;
   progress?: {
     setLabel(label: string): void;
     tick(): void;
@@ -271,12 +272,12 @@ export async function collectStatusScanOverview(params: {
   const gatewaySnapshot = await bootstrap.gatewayProbePromise;
   params.progress?.tick();
   if (
+    params.validateOfflineConfig !== false &&
     !configDiagnostics &&
     snapshot.exists &&
     gatewaySnapshot.gatewayMode === "local" &&
     !gatewaySnapshot.gatewayReachable
   ) {
-    // The first read skips channel and plugin schemas, and those can be what keeps the Gateway down.
     configDiagnostics = await measureCliCommandStartup(
       "status.config-validation",
       async () => {
