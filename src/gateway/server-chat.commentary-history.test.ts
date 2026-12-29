@@ -77,6 +77,26 @@ it.each(["marked", "unmarked", "unsigned"])(
   },
 );
 
+it("keeps a pending lookup in history when extracting its progress text", () => {
+  const lookup = { type: "toolCall", id: "lookup-1", name: "lookup", arguments: {}, async: true };
+  const pending = {
+    role: "assistant",
+    stopReason: "stop",
+    openclawSplitAnswer: true,
+    endTurn: false,
+    content: [lookup, { type: "text", text: "Still checking." }],
+    __openclaw: { id: "pending", runId: "current" },
+  };
+  for (const includeCommentaryFallbacks of [true, false]) {
+    const rows = projectChatDisplayMessages([pending], { includeCommentaryFallbacks });
+    expect(rows.flatMap((row) => row.content)).toEqual([
+      ...(includeCommentaryFallbacks ? [{ type: "text", text: "Still checking." }] : []),
+      expect.objectContaining({ type: "toolCall", id: "lookup-1" }),
+    ]);
+    expect(rows.filter((row) => isCompletedAssistantReply(row, "current"))).toEqual([]);
+  }
+});
+
 function renderedItems(state: TestState, showActivity = true) {
   return buildChatItems({
     paneId: "commentary-history",

@@ -799,8 +799,9 @@ export async function streamAgentResponse(
               commitAnswer = commitFragment;
             } else {
               if (
-                (hold && finalMessage.stopReason === "stop" && finalMessage.endTurn === false) ||
-                (canRecoverToolCalls && hasUnphasedAnswerBesideCommentary(finalMessage))
+                canRecoverToolCalls &&
+                ((finalMessage.stopReason === "stop" && finalMessage.endTurn === false) ||
+                  hasUnphasedAnswerBesideCommentary(finalMessage))
               ) {
                 finalMessage = { ...finalMessage, openclawSplitAnswer: true };
               }

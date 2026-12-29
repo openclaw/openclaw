@@ -366,6 +366,64 @@ it.each(
   },
 );
 
+it.each(["text_end", "message_end"] as const)(
+  "withholds a text-only recovery response when the provider keeps the turn open (%s)",
+  async (blockReplyBreak) => {
+    const sent: string[] = [];
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: "open-recovery-" + blockReplyBreak,
+      blockReplyBreak,
+      onBlockReply: async ({ text }) => {
+        if (text) {
+          sent.push(text);
+        }
+      },
+    });
+    onTestFinished(() => subscription.unsubscribe());
+    const reads: string[] = [];
+    const { agent, requests } = captureAgent(
+      [{ ...makeTool("read", reads), parameters: Type.Object({ path: Type.String() }) }],
+      {
+        initialState: { model },
+        streamFn: () => {
+          if (requests.length === 1) {
+            return responsesStream(
+              "resp_prior",
+              Array.from({ length: 19 }, (_, i) => syncLookup(i)),
+            );
+          }
+          if (requests.length === 2) {
+            return responsesStream("resp_denied", [syncLookup(19)]);
+          }
+          if (requests.length === 3) {
+            return responsesStream("resp_progress", {
+              items: [finalAnswer("msg_progress", "Still checking.", null)],
+              endTurn: false,
+            });
+          }
+          return responsesStream("resp_answer", answer);
+        },
+      },
+    );
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    agent.subscribe(async (event) => {
+      emit(event);
+      await subscription.waitForPendingEvents();
+    });
+    await agent.prompt("Check the counter.");
+    expect(sent).toEqual([answer]);
+    expect(requests).toHaveLength(4);
+    expect(reads).toHaveLength(19);
+    expect(requests[3]).toContainEqual(
+      expect.objectContaining({
+        role: "assistant",
+        endTurn: false,
+        content: [expect.objectContaining({ text: "Still checking." })],
+      }),
+    );
+  },
+);
+
 const deliveryPaths = [
   { mode: "sync", asyncCall: false, deferred: false },
   { mode: "async", asyncCall: true, deferred: false },

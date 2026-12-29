@@ -1,3 +1,4 @@
+import { isPendingSplitAnswer } from "@openclaw/llm-core/types";
 import { estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
 import {
   asFiniteNumber,
@@ -259,7 +260,11 @@ export function sanitizeChatHistoryContentBlock(
   return { block: changed ? entry : block, changed, truncated };
 }
 
-function projectAssistantMixedToolContent(content: unknown[], maxChars: number): unknown[] | null {
+function projectAssistantMixedToolContent(
+  content: unknown[],
+  maxChars: number,
+  pending: boolean,
+): unknown[] | null {
   const hasToolHistoryBlock = content.some((block) =>
     isToolHistoryBlockType(readObjectRecord(block)?.type),
   );
@@ -278,7 +283,7 @@ function projectAssistantMixedToolContent(content: unknown[], maxChars: number):
       projectedContent.push(block);
       continue;
     }
-    if (parseAssistantTextSignature(entry)?.phase === "commentary") {
+    if (pending || parseAssistantTextSignature(entry)?.phase === "commentary") {
       continue;
     }
     if (typeof entry.text !== "string" || !entry.text.trim()) {
@@ -291,7 +296,7 @@ function projectAssistantMixedToolContent(content: unknown[], maxChars: number):
     }
   }
 
-  return hasVisibleText ? projectedContent : null;
+  return hasVisibleText || pending ? projectedContent : null;
 }
 
 const COST_FIELDS = ["input", "output", "cacheRead", "cacheWrite", "total"] as const;
@@ -636,7 +641,11 @@ export function sanitizeChatHistoryMessage(
       changed = true;
     }
     if (entry.role === "assistant" && Array.isArray(entry.content)) {
-      const mixedToolContent = projectAssistantMixedToolContent(entry.content, maxChars);
+      const mixedToolContent = projectAssistantMixedToolContent(
+        entry.content,
+        maxChars,
+        isPendingSplitAnswer(entry),
+      );
       if (mixedToolContent) {
         entry.content = mixedToolContent;
         if (entry.phase === "commentary") {
@@ -669,8 +678,7 @@ export function sanitizeChatHistoryMessage(
   return { message: changed ? entry : message, changed };
 }
 
-function hasAssistantMixedToolVisibleText(message: unknown): boolean {
-  const content = readObjectRecord(message)?.content;
+function hasVisibleAssistantToolActivity(content: unknown, pending: boolean): boolean {
   if (!Array.isArray(content)) {
     return false;
   }
@@ -690,7 +698,7 @@ function hasAssistantMixedToolVisibleText(message: unknown): boolean {
       hasText = true;
     }
   }
-  return hasToolHistoryBlock && hasText;
+  return hasToolHistoryBlock && (hasText || pending);
 }
 
 export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
@@ -708,7 +716,7 @@ export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
     return false;
   }
   return resolveAssistantMessagePhase(message) === "commentary"
-    ? !hasAssistantMixedToolVisibleText(message)
+    ? !hasVisibleAssistantToolActivity(entry.content, isPendingSplitAnswer(entry))
     : isSilentAssistantTranscriptMessage(message);
 }
 
