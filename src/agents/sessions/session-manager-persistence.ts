@@ -35,11 +35,11 @@ import {
   withSessionManagerAppend,
   type SessionManagerAppendAdmission,
 } from "./session-manager-append-admission.js";
+import { transcriptAppendNeedsReload } from "./session-manager-append-codec.js";
 import { SessionManagerNativePersistence } from "./session-manager-native-persistence.js";
 import {
   adoptCommittedMessagePayload,
   canonicalizeSessionEntry,
-  transcriptAppendNeedsReload,
   type PersistRecordOptions,
   type PersistRecordResult,
   type PersistWorkerRecordResult,

@@ -6,6 +6,7 @@ import type {
 } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import type { SessionActorAppendCommitted } from "../../config/sessions/session-actor-contract.js";
 import { normalizeTranscriptJsonValue } from "../../config/sessions/transcript-json-normalize.js";
+import { transcriptAppendNeedsReload } from "./session-manager-append-codec.js";
 import { isIndexedSessionEntry } from "./session-manager-codec.js";
 import type {
   AppendPersistenceOptions,
@@ -39,19 +40,6 @@ export type PersistWorkerRecordResult = {
 export type PersistRecordOptions = AppendPersistenceOptions & {
   expectedMutationAt?: number | null;
 };
-
-export function transcriptAppendNeedsReload(
-  before: SessionTranscriptContextVersion,
-  loaded: SessionTranscriptContextVersion | undefined,
-  adoptedMessage = false,
-): boolean {
-  return (
-    loaded !== undefined &&
-    (before.generation !== loaded.generation ||
-      before.rawSeq !== loaded.rawSeq ||
-      (adoptedMessage && before.updatedAt !== loaded.updatedAt))
-  );
-}
 
 export function adoptCommittedMessagePayload(
   entry: SessionMessageEntry,
