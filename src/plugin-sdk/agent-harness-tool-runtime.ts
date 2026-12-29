@@ -53,6 +53,10 @@ export {
 } from "../agents/gateway-tool-policy.js";
 export { runAgentHarnessToolInvocation } from "../agents/harness/tool-invocation.js";
 export { boundToolResult as boundAgentHarnessToolResult } from "../agents/embedded-agent-runner/tool-result-bound.js";
+export {
+  presentToolError as presentAgentHarnessToolError,
+  presentToolErrorResult as presentAgentHarnessToolErrorResult,
+} from "../agents/tool-error-text.js";
 export { runWithToolExecutionValidation } from "../agents/agent-tools.execution-validation.js";
 export {
   createAgentHarnessToolExecutionRegistry,

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { operatorRefusalGuidance } from "../../../../src/gateway/operator-refusal.ts";
 import { t } from "../../i18n/index.ts";
 import { coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
 import {
@@ -311,6 +312,13 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
       ),
     },
   ]);
+  const stopped = operatorRefusalGuidance("automation-gateway-secret-changed");
+  expect(
+    render(
+      [{ ...alert, content: `Automation "Daily digest" failed\nCause: refused\n${stopped}` }],
+      [],
+    ),
+  ).toMatchObject([{ description: stopped }]);
   const incomplete = {
     ...alert,
     content: 'Automation "Daily digest" couldn’t complete these checks: replies_internal.',
@@ -452,6 +460,30 @@ it("routes helper progress through activity while failures stay visible with too
   expect(JSON.stringify(items)).not.toContain("raw error");
   expect(render([], pending(task("codex run failed: raw error"), "cancelled"))).toMatchObject([
     { kind: "notice", failure: true, text: "A helper couldn’t finish its task" },
+  ]);
+});
+
+it("collapses command output recovered after a restart and keeps it literal", () => {
+  const output = "Exec completed (amber-at, code 0, 4m):\n# step 1\n* __init__ ok\n```done```";
+  const items = render(
+    [
+      {
+        role: "custom",
+        customType: "legacy-owed-exec-result:input-1",
+        content: `Command output recovered after restart. The agent didn't see this output, and no reply was started.\n\n${output}`,
+        display: true,
+        timestamp: 3000,
+      },
+    ],
+    [],
+  );
+  expect(items).toMatchObject([
+    {
+      kind: "notice",
+      label: "Command output recovered after restart",
+      collapsedBody: true,
+      text: `Command output recovered after restart. The agent didn't see this output, and no reply was started.\n\n\`\`\`\`text\n${output}\n\`\`\`\``,
+    },
   ]);
 });
 

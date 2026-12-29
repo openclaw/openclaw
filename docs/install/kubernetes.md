@@ -6,15 +6,15 @@ read_when:
 title: "Kubernetes"
 ---
 
-Run OpenClaw on Kubernetes with Kustomize. These manifests are a minimal starting point, not a production deployment. Adapt them to your cluster. There is no Helm chart.
+These starter manifests use Kustomize, not Helm. Adapt them for production.
 
 <a id="why-not-helm" />
 
 ## What you need
 
-- A running Kubernetes cluster (AKS, EKS, GKE, k3s, kind, OpenShift, etc.)
-- `kubectl` connected to your cluster
-- An API key for at least one model provider
+- Git
+- `kubectl` connected to a running Kubernetes cluster
+- A model provider API key
 
 <a id="step-by-step" />
 <a id="1-deploy" />
@@ -23,8 +23,10 @@ Run OpenClaw on Kubernetes with Kustomize. These manifests are a minimal startin
 ## Quick start
 
 ```bash
-# Export the key for the provider you configured. Use ANTHROPIC_API_KEY,
-# GEMINI_API_KEY, OPENAI_API_KEY, or OPENROUTER_API_KEY.
+git clone --depth 1 --branch main https://github.com/openclaw/openclaw.git
+cd openclaw
+
+# Or export GEMINI_API_KEY, OPENAI_API_KEY, or OPENROUTER_API_KEY.
 export ANTHROPIC_API_KEY="..."
 ./scripts/k8s/deploy.sh
 
@@ -32,13 +34,13 @@ kubectl port-forward svc/openclaw 18789:18789 -n openclaw
 open http://127.0.0.1:18789
 ```
 
-The Control UI asks for the Gateway token that `deploy.sh` generated:
+Get the Gateway token for the Control UI:
 
 ```bash
 kubectl get secret openclaw-secrets -n openclaw -o jsonpath='{.data.OPENCLAW_GATEWAY_TOKEN}' | base64 -d
 ```
 
-The script stores the API key and token in a Kubernetes Secret. If the Secret exists, it keeps the token and any other provider keys.
+`deploy.sh` stores credentials in a Secret, preserving the token and other provider keys.
 
 | Flag              | Does                                                                  |
 | ----------------- | --------------------------------------------------------------------- |
@@ -69,8 +71,7 @@ Namespace: openclaw (configurable via OPENCLAW_NAMESPACE)
 └── Secret/openclaw-secrets    # Gateway token + API keys
 ```
 
-Everything lives in one namespace. The container runs as UID 1000 with a read-only root
-filesystem and no capabilities.
+The Gateway runs as UID 1000 without capabilities on a read-only root filesystem.
 
 <Warning>
 Keep `replicas: 1` and the `Recreate` strategy. Two Gateways must never use the same state.
@@ -88,7 +89,7 @@ The Deployment uses `/readyz` for startup and readiness, and `/healthz` for live
 
 ### Agent instructions
 
-Edit the `AGENTS.md` in `scripts/k8s/manifests/configmap.yaml` and redeploy. If the Gateway has already started once, also delete the saved copy; see [Gateway config](#gateway-config).
+Edit `AGENTS.md` in `scripts/k8s/manifests/configmap.yaml`, redeploy, then [reset any saved copy](#gateway-config).
 
 ```bash
 ./scripts/k8s/deploy.sh
@@ -96,20 +97,25 @@ Edit the `AGENTS.md` in `scripts/k8s/manifests/configmap.yaml` and redeploy. If 
 
 ### Gateway config
 
-Edit `openclaw.json` in `scripts/k8s/manifests/configmap.yaml`. See [Gateway configuration](/gateway/configuration) for the full reference.
+Edit [`openclaw.json`](/gateway/configuration) in `scripts/k8s/manifests/configmap.yaml`. Redeploying preserves PVC files.
 
-The ConfigMap is used only on the first start. After that, `openclaw.json` and `AGENTS.md` on the PVC are the ones in use, and redeploying does not change them. To replace one with the ConfigMap version, delete it and restart:
+**First boot fails with `agents: Invalid input`**
+
+1. Scale `deployment/openclaw` to zero. Wait for its pod to exit.
+2. In the same namespace, run a temporary interactive `busybox:1.38` pod mounting `openclaw-home-pvc` at `/data`. Match the Deployment's UID, GID, and `fsGroup` (all 1000 by default).
+3. Back up the PVC. Use `vi` to remove only `agents.entries` from `/data/openclaw.json`.
+4. Delete the temporary pod before redeploying.
+
+A **reset** discards customizations, including channels. Replacing an older starter switches `default` to `main`, which does not use sessions or state in `/home/node/.openclaw/agents/default`.
+
+To reset `openclaw.json` or `/home/node/.openclaw/workspace/AGENTS.md`, delete that file and restart:
 
 ```bash
 kubectl exec -n openclaw deploy/openclaw -- rm /home/node/.openclaw/openclaw.json
 kubectl rollout restart -n openclaw deploy/openclaw
 ```
 
-This discards changes you made through OpenClaw, such as added channels. Keep
-`openclaw.json.last-good` and the `openclaw.json.bak*` files. If the new file is not valid,
-OpenClaw restores a backup and the log says where it saved yours.
-
-The same applies to `/home/node/.openclaw/workspace/AGENTS.md`.
+Keep `openclaw.json.last-good` and `openclaw.json.bak*`. For invalid config, OpenClaw restores a backup and logs where it saved yours.
 
 ### Temporary storage
 
@@ -122,8 +128,7 @@ OpenClaw use the home directory for its cache and logs. Without it, SQLite snaps
 can use private space under `/tmp` when you haven't set `XDG_CACHE_HOME`, but file
 logging can still fail.
 
-If your platform assigns its own UIDs, change the UID, GID, and `fsGroup` of the init
-container and the Gateway together. If the init container fails, read its log:
+For platform-assigned IDs, keep the init container and Gateway UID, GID, and `fsGroup` in sync. Check init failures with:
 
 ```bash
 kubectl logs -n openclaw deploy/openclaw -c init-config

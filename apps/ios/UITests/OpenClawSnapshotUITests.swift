@@ -231,9 +231,9 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertEqual(copies.count, 1, "The saved reply must remain after stopping the run")
     }
 
-    func testReleaseChatScreenshot() {
+    func testReleaseChatScreenshot() throws {
         if UIDevice.current.userInterfaceIdiom == .phone {
-            self.assertProtectedQuestionKeepsFocus()
+            try self.assertProtectedQuestionKeepsFocus()
         }
         self.captureReleaseScreenshot(Self.chatScreenshotTarget) { app in
             let diagram = app.buttons["Mermaid diagram"]
@@ -375,28 +375,37 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertEqual(named.label, avatar.exists ? "" : "Molty")
     }
 
-    private func assertProtectedQuestionKeepsFocus() {
+    private func assertProtectedQuestionKeepsFocus() throws {
         self.launchApp(
             for: Self.chatScreenshotTarget,
             additionalArguments: [
                 "--openclaw-empty-chat-fixture",
                 "--openclaw-protected-question-fixture",
             ])
-        guard let app = self.app else {
-            XCTFail("Protected-question fixture app is unavailable")
-            return
-        }
-
+        self.waitForReleaseScreenshotTarget(Self.chatScreenshotTarget)
+        let app = try XCTUnwrap(self.app)
         let protectedInput = app.secureTextFields["Secret value"]
         XCTAssertTrue(protectedInput.waitForExistence(timeout: 8))
-        self.waitForHittable(true, of: protectedInput)
+        self.waitForEnabled(protectedInput)
         let submit = app.buttons["Submit"]
         XCTAssertTrue(submit.waitForExistence(timeout: 3))
         XCTAssertFalse(submit.isEnabled)
 
+        // Let tap resolve the field's hit point when it sends the event. A separate
+        // hittability probe can time out even with the field visible and enabled.
         protectedInput.tap()
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
+        let introduction = keyboard.buttons["Continue"]
+        let letter = keyboard.keys.matching(NSPredicate(format: "label ==[c] %@", "h")).firstMatch
+        // The keyboard can appear before either QuickPath or its keys. Query existence
+        // first because checking a missing button's hit point retries until the wait expires.
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated { introduction.exists || letter.exists }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 3), .completed)
+        if introduction.exists { introduction.tap() }
+        XCTAssertTrue(letter.wait(for: \.isHittable, toEqual: true, timeout: 3))
 
         // Repositioning within an already-focused protected field must not let the
         // message-list background gesture resign its first responder.
@@ -404,15 +413,23 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertFalse(keyboard.waitForNonExistence(timeout: 1.2))
         self.attachScreenshot(named: "protected-question-focused")
 
-        protectedInput.typeText("synthetic-focus-probe")
+        // Exercise the software keyboard. typeText can switch to hardware input.
+        letter.tap()
         XCTAssertTrue(keyboard.exists)
         self.waitForEnabled(submit)
         self.attachScreenshot(named: "protected-question-typed")
 
-        let passiveText = app.staticTexts["Verifies protected entry focus."]
-        self.waitForHittable(true, of: passiveText)
+        // The passive label has no action. XCUI can report an invalid activation
+        // point even when its entire frame is visible between the floating controls.
+        let transcript = try self.chatTranscript(in: app)
+        let passiveText = transcript.staticTexts["Verifies protected entry focus."]
+        XCTAssertTrue(passiveText.exists)
+        let frame = passiveText.frame
+        XCTAssertFalse(frame.isEmpty)
+        XCTAssertTrue(self.visibleChatTranscriptFrame(transcript, in: app).contains(frame))
+        XCTAssertLessThanOrEqual(frame.maxY, keyboard.frame.minY)
         XCTAssertTrue(keyboard.exists)
-        passiveText.tap()
+        passiveText.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
     }
 
@@ -1093,6 +1110,10 @@ extension OpenClawSnapshotUITests {
         ].waitForExistence(timeout: 3))
         // The status strip says it once, with its own Sign in; no banner over the transcript.
         XCTAssertTrue(app.buttons["Sign in again"].exists)
+        let strip = app.descendants(matching: .any).matching(identifier: "chat-status-strip").firstMatch
+        let composer = app.otherElements["chat-composer-surface"].firstMatch
+        XCTAssertEqual(strip.frame.minX, composer.frame.minX, accuracy: 1)
+        XCTAssertEqual(strip.frame.maxX, composer.frame.maxX, accuracy: 1)
         XCTAssertFalse(app.staticTexts["Something went wrong"].exists)
         // No row under the composer: the model chip is the recovery.
         XCTAssertFalse(app.buttons["chat-model-sign-in"].exists)

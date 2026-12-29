@@ -1,5 +1,11 @@
+import os from "node:os";
 import path from "node:path";
-import { assert, expect, it, vi } from "vitest";
+import { assert, expect, it, onTestFinished, vi } from "vitest";
+import { prepareSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.async.js";
+import {
+  clearRuntimeAuthProfileStoreSnapshotCore,
+  setRuntimeAuthProfileStoreSnapshot,
+} from "../../agents/auth-profiles/runtime-snapshots.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
 import {
@@ -16,6 +22,8 @@ import { buildEmbeddedRunnerAssistant } from "../../agents/test-helpers/embedded
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createProviderRateLimitRequest } from "../../llm/provider-rate-limit.js";
+import { createTestPluginApi } from "../../plugin-sdk/plugin-test-api.js";
+import { createPluginRuntimeMock } from "../../plugin-sdk/plugin-test-runtime.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -24,6 +32,7 @@ import {
   connectUserModelAccount,
 } from "../../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { buildModelsListResult, prepareModelsListResult } from "./models-list-result.js";
 import {
@@ -49,11 +58,14 @@ const openaiModel = {
   api: "openai-responses" as const,
   baseUrl: "https://api.openai.com/v1",
 };
-function oauth(label: string): AuthProfileStore["profiles"][string] {
+function oauth(
+  label: string,
+  access = `${label}-access-token`,
+): AuthProfileStore["profiles"][string] {
   return {
     type: "oauth",
     provider: "openai",
-    access: `${label}-access-token`,
+    access,
     refresh: `${label}-refresh-token`,
     expires: Date.now() + 30 * 60_000,
   };
@@ -275,9 +287,123 @@ it.each([false, true])(
   },
 );
 
-it.each([true, false])(
-  "requires Codex audio input even on an audio-capable subscription (%s)",
-  async (advertised) => {
+it.each([
+  { keyFirst: true, user: "user", workspace: "account", supported: false },
+  { keyFirst: false, user: "user", workspace: "account", supported: true },
+  { keyFirst: false, user: undefined, workspace: "account", supported: false },
+  { keyFirst: false, user: "user", workspace: undefined, supported: false },
+  { keyFirst: true, user: "user", workspace: "account", supported: true, owned: true },
+  { keyFirst: false, user: "user", workspace: "account", supported: true, published: true },
+  { keyFirst: false, user: "user", workspace: "account", supported: false, published: false },
+])(
+  "checks recording against the selected credential (key first: $keyFirst, user: $user, workspace: $workspace)",
+  async ({ keyFirst, user, workspace, supported, owned, published }) => {
+    const claims = Buffer.from(
+      JSON.stringify({
+        "https://api.openai.com/auth": { chatgpt_user_id: user, chatgpt_account_id: workspace },
+      }),
+    ).toString("base64url");
+    const { createEmptyPluginRegistry } = await import("../../plugins/registry-empty.js");
+    const registry = createEmptyPluginRegistry();
+    const { default: codex } = await loadBundledPluginFacade<{
+      default: { register(api: ReturnType<typeof createTestPluginApi>): void };
+    }>({ pluginId: "codex", artifactBasename: "index.js" });
+    const stdio = { transport: "stdio", command: "fixture" };
+    const shared = { transport: "websocket", url: "ws://localhost:7100" };
+    codex.register(
+      createTestPluginApi({
+        id: "codex",
+        runtime: createPluginRuntimeMock(),
+        pluginConfig: { appServer: owned ? shared : stdio },
+        registerAgentHarness(harness) {
+          registry.agentHarnesses.push({ pluginId: "codex", source: "test", harness });
+        },
+      }),
+    );
+    const agentDir = path.join(os.tmpdir(), "models-list-synthetic-recording");
+    const tokenRef = { source: "env", provider: "default", id: "SYNTHETIC_CODEX_TOKEN" } as const;
+    const token = `fixture.${claims}.fixture`;
+    const referenced = { type: "token", provider: "openai", tokenRef } as const;
+    const model = { ...openaiModel, input: ["text" as const, "audio" as const] };
+    const ctx = createModelsListTestContext({
+      agentDir,
+      cfg: {
+        plugins: { entries: { codex: { config: { appServer: owned ? stdio : shared } } } },
+        gateway: { controlUi: { experimental: { audioRecordings: true } } },
+        auth: {
+          order: {
+            openai: keyFirst ? ["openai:key", "openai:chat"] : ["openai:chat", "openai:key"],
+          },
+        },
+        agents: {
+          defaults: {
+            model: `openai/${model.id}`,
+            models: { [`openai/${model.id}`]: { agentRuntime: { id: "codex" } } },
+          },
+        },
+      },
+      catalog: [
+        model,
+        {
+          ...model,
+          api: "openai-chatgpt-responses",
+          baseUrl: "https://chatgpt.com/backend-api/codex",
+        },
+      ],
+      catalogComplete: true,
+      pluginRegistry: registry,
+      preparedAuthStore: modelAuthStore({
+        "openai:key": { type: "api_key", provider: "openai", key: "fixture" },
+        "openai:chat": published === undefined ? oauth("chat", token) : referenced,
+      }),
+    });
+    if (published !== undefined) {
+      vi.stubEnv(tokenRef.id, "synthetic-presence-only");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      if (published) {
+        await prepareSharedAuthStoreOwnership();
+        setRuntimeAuthProfileStoreSnapshot(
+          modelAuthStore({ "openai:chat": { ...referenced, token } }),
+          agentDir,
+        );
+        onTestFinished(() => {
+          clearRuntimeAuthProfileStoreSnapshotCore(agentDir);
+        });
+      }
+    }
+    const response = await requestModelsList(ctx, {
+      agentId: "main",
+      view: "configured",
+      includeDetails: true,
+      recordingTarget: { provider: "openai", model: model.id, agentRuntime: "codex" },
+    });
+    const result = response.mock.calls[0]?.[1];
+    expect(result).toMatchObject({
+      models: expect.arrayContaining([
+        expect.objectContaining({
+          id: model.id,
+          available: true,
+          agentRuntime: expect.objectContaining({ id: "codex" }),
+          input: !supported
+            ? expect.not.arrayContaining(["audio"])
+            : expect.arrayContaining(["audio"]),
+        }),
+      ]),
+      recording: { supported },
+    });
+  },
+);
+
+it.each([
+  { discovery: undefined, advertised: true, supported: true },
+  { discovery: undefined, advertised: false, supported: false },
+  { discovery: "openai:chat", advertised: false, supported: false },
+  { discovery: "openai:other", advertised: false, supported: true },
+])(
+  "checks Codex recording input for the selected subscription (discovery=$discovery, advertised=$advertised)",
+  async ({ discovery, advertised, supported }) => {
     const { createEmptyPluginRegistry } = await import("../../plugins/registry-empty.js");
     const registry = createEmptyPluginRegistry();
     registry.agentHarnesses.push({
@@ -300,6 +426,7 @@ it.each([true, false])(
       name: model.name,
       provider: model.provider,
       nativeRuntime: "codex",
+      [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: discovery,
       input: advertised ? model.input : ["text" as const, "image" as const],
     };
     const providerOutcomes = [
@@ -340,13 +467,14 @@ it.each([true, false])(
           id: model.id,
           available: true,
           agentRuntime: expect.objectContaining({ id: "codex" }),
-          input: advertised
+          input: supported
             ? expect.arrayContaining(["audio"])
             : expect.not.arrayContaining(["audio"]),
         }),
       ]),
     });
-    expect(result).toMatchObject({ recording: { supported: advertised } });
+    expect(result).toMatchObject({ recording: { supported } });
+    expect(JSON.stringify(result)).not.toContain("openai:other");
     const { resolveAttemptProviderInput } = await import("../../agents/model-input.js");
     const attemptInput = (runtime: string) =>
       resolveAttemptProviderInput(
@@ -358,7 +486,7 @@ it.each([true, false])(
         undefined,
         runtime,
       );
-    expect(attemptInput("codex")?.includes("audio") ?? false).toBe(advertised);
+    expect(attemptInput("codex")?.includes("audio") ?? false).toBe(supported);
     expect(attemptInput("openclaw")).toContain("audio");
   },
 );

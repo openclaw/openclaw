@@ -25,6 +25,8 @@ export { CODEX_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
 export { isFailedOAuthRefreshFence } from "../agents/auth-profiles/oauth-refresh-marker.js";
 export {
   decodeOpenAICodexJwtPayload,
+  resolveCodexChatgptUserId,
+  resolveCodexChatgptWorkspace,
   resolveOpenAICodexAuthIdentity,
 } from "./provider-openai-chatgpt-auth.js";
 

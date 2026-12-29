@@ -480,6 +480,12 @@ describe("refreshQueuedFollowupSession", () => {
     { requested: "high", stored: "low", expected: ["high", "high", "high"] },
     { requested: "off", stored: "high", expected: ["off", "off", "off"] },
     { requested: "ultra", stored: "off", expected: ["ultra", "ultra", "ultra"] },
+    {
+      requested: "persistent",
+      stored: "off",
+      expected: ["persistent", "persistent", "persistent"],
+    },
+    { requested: undefined, stored: "extra-high", expected: ["xhigh", "xhigh", "xhigh"] },
     { requested: "default", stored: "off", expected: ["high", undefined, "low"] },
     { requested: undefined, stored: "low", expected: ["low", "low", "low"] },
   ] as const)(

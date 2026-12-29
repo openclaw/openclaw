@@ -60,7 +60,9 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
       ? { text: "", terminalReply: { disposition: "silent" as const } }
       : prepareAgentRunTerminalReply({ rawText });
   const earlierParts =
-    prepared.terminalReply.disposition === "silent" && output.answerTextParts
+    prepared.terminalReply.disposition === "silent" &&
+    output.answerTextParts &&
+    !context.params.finalAnswerOnly
       ? (output.textParts ?? []).map((part, index) => {
           const earlier = prepareAgentRunTerminalReply({ rawText: part });
           return output.answerTextParts?.includes(index) &&

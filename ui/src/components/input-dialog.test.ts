@@ -79,6 +79,25 @@ describe("showInputDialog", () => {
     expect(submit).toHaveBeenCalledExactlyOnceWith("Notes");
   });
 
+  it("keeps a restored draft open when Enter repeats from the opener", async () => {
+    const { closed } = await open({
+      title: "Rename project",
+      defaultValue: "Project North",
+      draftValue: "Spring plans",
+      requireChange: true,
+    });
+    const press = (repeat: boolean) =>
+      dialogInput().dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", repeat, cancelable: true, bubbles: true }),
+      );
+    const repeatAllowed = press(true);
+    expect(dialogInput().value).toBe("Spring plans");
+    expect(press(false)).toBe(true);
+    submitForm();
+    await expect(closed).resolves.toBe("Spring plans");
+    expect(repeatAllowed).toBe(false);
+  });
+
   it("rejects a reentrant input request instead of stacking or replaying it", async () => {
     const first = showInputDialog({ title: "First" });
     const second = showInputDialog({ title: "Second" });

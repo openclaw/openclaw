@@ -75,7 +75,7 @@ export async function fetchAnthropicUsage(
           "Claude web usage unavailable. Renew the claude.ai session in CLAUDE_AI_SESSION_KEY, CLAUDE_WEB_SESSION_KEY or CLAUDE_WEB_COOKIE, then retry.",
         ))
       : await fetchClaudeUsage(ctx.token, ctx.timeoutMs, ctx.fetchFn, !ctx.requiredAuthProfileId);
-    if (snapshot.error) {
+    if (snapshot.error || snapshot.usageSource === "provider") {
       return snapshot;
     }
     const accountEmail = ctx.email;
@@ -83,6 +83,7 @@ export async function fetchAnthropicUsage(
       snapshot.plan ?? (snapshot.windows.length > 0 ? resolveClaudePlanLabel(ctx) : undefined);
     return {
       ...snapshot,
+      ...(!ctx.authProfileId ? { usageSource: "provider" as const } : {}),
       ...(plan ? { plan } : {}),
       ...(accountEmail ? { accountEmail } : {}),
     };
@@ -260,7 +261,6 @@ export async function resolveAnthropicUsageAuth(
     const sessionKey = resolveClaudeWebSessionKey(ctx.env);
     return sessionKey
       ? {
-          ...oauthToken,
           token: encodeProviderUsageAdminToken(CLAUDE_WEB_SESSION_TOKEN_PREFIX, sessionKey),
         }
       : await resolveClaudeNativeLoginUsageAuth(ctx);

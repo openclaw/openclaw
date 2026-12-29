@@ -77,6 +77,11 @@ jobs:
           OPENCLAW_BUILD_PRIVATE_QA: ${{ matrix.pretest_build_mode == 'private-qa' && '1' || '0' }}
           VITEST: "1"
         run: pnpm build qaRuntime
+      - name: Setup Playwright Chromium
+        if: matrix.needs_chromium
+        uses: ./.github/actions/setup-playwright-chromium
+        with:
+          cache-mode: "off"
       - name: Run scheduled every-file tests
         env:
           NODE_OPTIONS: --max-old-space-size=8192

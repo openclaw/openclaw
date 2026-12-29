@@ -15,9 +15,7 @@ import type {
   SystemRunApprovalPlan,
 } from "../infra/exec-approvals.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
-import { normalizeToolApprovalNote } from "../shared/tool-approval-reviews.js";
 import { markToolDecisionRecorded } from "./agent-tools.before-tool-call.decision.js";
-import type { ExecHostCommandParams } from "./bash-tools.exec-types.js";
 import type { ExecApprovalRegistration, ExecApprovalTransport } from "./exec-approval-transport.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
@@ -40,7 +38,6 @@ type RequestExecApprovalDecisionParams = {
   host: "gateway" | "node";
   security: ExecSecurity;
   ask: ExecAsk;
-  acceptsNote?: boolean;
   warningText?: string;
   commandSpans?: ExecApprovalCommandSpan[];
   unavailableDecisions?: readonly ExecApprovalUnavailableDecision[];
@@ -67,17 +64,11 @@ type ExecApprovalRequestToolParams = RequestExecApprovalDecisionParams & {
 
 type ParsedDecision = { present: boolean; value: string | null };
 
-function parseDecision(
-  value: unknown,
-  approvalDetails?: ExecHostCommandParams["approvalDetails"],
-): ParsedDecision {
+function parseDecision(value: unknown): ParsedDecision {
   if (!isRecord(value) || !Object.hasOwn(value, "decision")) {
     return { present: false, value: null };
   }
-  const { decision, note } = value;
-  if (approvalDetails && note) {
-    approvalDetails.approvalNote = normalizeToolApprovalNote({ decision, text: note });
-  }
+  const { decision } = value;
   return { present: true, value: typeof decision === "string" ? decision : null };
 }
 
@@ -99,7 +90,6 @@ export function isExecApprovalRunAbortedError(error: unknown): boolean {
 async function registerExecApprovalRequest(
   params: ExecApprovalRequestToolParams,
   transport?: ExecApprovalTransport,
-  approvalDetails?: ExecHostCommandParams["approvalDetails"],
 ): Promise<ExecApprovalRegistration> {
   if (transport) {
     const registration = await transport.request(params);
@@ -113,7 +103,7 @@ async function registerExecApprovalRequest(
     { expectFinal: false },
   );
   markToolDecisionRecorded();
-  const decision = parseDecision(registrationResult, approvalDetails);
+  const decision = parseDecision(registrationResult);
   const id = parseString(registrationResult?.id) ?? params.id;
   const expiresAtMs =
     asDateTimestampMs(registrationResult?.expiresAtMs) ?? resolveDefaultExecApprovalExpiresAtMs();
@@ -128,7 +118,6 @@ async function registerExecApprovalRequest(
 }
 
 export async function resolveRegisteredExecApprovalDecision(params: {
-  approvalDetails?: ExecHostCommandParams["approvalDetails"];
   approvalTransport?: ExecApprovalTransport;
   approvalId: string;
   expiresAtMs?: number;
@@ -160,7 +149,7 @@ export async function resolveRegisteredExecApprovalDecision(params: {
     ) {
       throw new ExecApprovalRunAbortedError();
     }
-    return parseDecision(decisionResult, params.approvalDetails).value;
+    return parseDecision(decisionResult).value;
   } catch (err) {
     if (isApprovalNotFoundError(err)) {
       return null;
@@ -175,7 +164,6 @@ type HostExecApprovalParams = Omit<
   RequestExecApprovalDecisionParams,
   "id" | "cwd" | "deliverToApprovalClientsOnly"
 > & {
-  approvalDetails?: ExecHostCommandParams["approvalDetails"];
   approvalTransport?: ExecApprovalTransport;
   approvalId: string;
   workdir: string | undefined;
@@ -244,7 +232,6 @@ async function buildHostApprovalDecisionParams(
     host: params.host,
     security: params.security,
     ask: params.ask,
-    ...(params.approvalDetails ? { acceptsNote: true } : {}),
     warningText: params.warningText,
     commandSpans,
     ...(params.unavailableDecisions?.length
@@ -277,7 +264,6 @@ export async function registerExecApprovalRequestForHostOrThrow(
     return await registerExecApprovalRequest(
       await buildHostApprovalDecisionParams(params),
       params.approvalTransport,
-      params.approvalDetails,
     );
   } catch (err) {
     throw new Error(`Exec approval registration failed: ${String(err)}`, { cause: err });

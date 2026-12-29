@@ -51,7 +51,10 @@ export function hasTopLevelShellControlOperator(raw: string): boolean {
 
 type ShellSyntaxOptions = {
   rejectShellSyntax?: boolean;
+  allowLiteralTilde?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
+  onUnquotedTilde?: (argvIndex: number) => void;
+  onUnquotedZshExpansion?: (argvIndex: number) => void;
 };
 
 export function splitShellArgs(raw: string, options?: ShellSyntaxOptions): string[] | null {
@@ -125,7 +128,7 @@ function splitQuotedArgs(
       if (ch === quote) {
         quote = undefined;
       } else {
-        if (rejectShellSyntax && quote === '"' && (ch === "$" || ch === "`")) {
+        if (rejectShellSyntax && quote === '"' && ((ch === "$" && next !== '"') || ch === "`")) {
           return null;
         }
         buf += ch;
@@ -149,7 +152,29 @@ function splitQuotedArgs(
       }
       options.onUnquotedGlob(tokens.length);
     }
-    if (rejectShellSyntax && /[;&|<>$`\r\n(){}~]/u.test(ch)) {
+    if (
+      rejectShellSyntax &&
+      (ch === "#" ||
+        ch === "^" ||
+        (ch === "=" &&
+          (!wordStarted || raw[i - 1] === "=" || (buf.endsWith(":") && buf.includes("=")))))
+    ) {
+      options?.onUnquotedZshExpansion?.(tokens.length);
+    }
+    if (
+      rejectShellSyntax &&
+      ch === "~" &&
+      (!options?.allowLiteralTilde || !wordStarted || /[=:]$/u.test(buf))
+    ) {
+      if (!options?.onUnquotedTilde) {
+        return null;
+      }
+      options.onUnquotedTilde(tokens.length);
+    } else if (
+      rejectShellSyntax &&
+      (/[;&|<>`\r\n(){}]/u.test(ch) ||
+        (ch === "$" && i + 1 < raw.length && !/[ \t]/u.test(raw.charAt(i + 1))))
+    ) {
       return null;
     }
     if (/\s/.test(ch)) {

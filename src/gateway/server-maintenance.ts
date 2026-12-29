@@ -1,9 +1,12 @@
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { isActiveEmbeddedRunId } from "../agents/embedded-agent-runner/runs.js";
+import { notifyPreparedModelRuntimeHostThaw } from "../agents/prepared-model-runtime.lifecycle.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { SqliteSessionMutationConflictError } from "../config/sessions/session-mutation-conflict-error.js";
-import { reconcileSubagentArchivePage } from "../config/sessions/session-subagent-archive.js";
+import {
+  isSubagentArchiveProtectionConflict,
+  reconcileSubagentArchivePage,
+} from "../config/sessions/session-subagent-archive.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import { pruneRegisteredAgentToolUsage } from "../config/sessions/tool-usage.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -217,6 +220,7 @@ export function startGatewayMaintenanceTimers(params: {
   let lastTickAtMs = scheduler.now();
   let lastCpuUsage = process.cpuUsage();
   let pendingFrozenMs: number | undefined;
+  let pendingRuntimeThawNotification = false;
   let pendingChannelRestart: PendingHostThawRestart | undefined;
   const isThawAdmissionClosed = () => scheduler.signal.aborted || isGatewayWorkAdmissionClosed();
   const runThawStep = async (label: string, step: () => void | Promise<unknown>) => {
@@ -277,6 +281,10 @@ export function startGatewayMaintenanceTimers(params: {
     if (deferForAdmission()) {
       return;
     }
+    if (pendingRuntimeThawNotification) {
+      pendingRuntimeThawNotification = false;
+      notifyPreparedModelRuntimeHostThaw();
+    }
     await runThawStep("event-loop reset", params.resetEventLoopHealth);
     if (deferForAdmission()) {
       return;
@@ -307,6 +315,7 @@ export function startGatewayMaintenanceTimers(params: {
         );
       } else {
         pendingFrozenMs = Math.max(pendingFrozenMs ?? 0, gapMs - TICK_INTERVAL_MS);
+        pendingRuntimeThawNotification = true;
         const targets = captureThawRestartTargets(
           params.channelManager,
           pendingChannelRestart?.targets,
@@ -424,12 +433,7 @@ export function startGatewayMaintenanceTimers(params: {
               return;
             }
             // Both cases share one retry on the next admitted tick, with fresh protection checks.
-            if (
-              !sweep.pageRetry &&
-              error instanceof SqliteSessionMutationConflictError &&
-              (error.operationLabel === "personal session pins changed" ||
-                error.operationLabel === "unfinished GitHub publications changed")
-            ) {
+            if (!sweep.pageRetry && isSubagentArchiveProtectionConflict(error)) {
               sweep.pageRetry = "preservation";
               return;
             }

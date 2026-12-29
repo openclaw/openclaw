@@ -1,6 +1,6 @@
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../../cli/command-format.js";
-import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
+import { captureRuntimeConfigAsyncReader, readConfigFileSnapshot } from "../../config/config.js";
 import { DEFAULT_MODEL_ALIASES } from "../../config/defaults.js";
 import { logConfigUpdated } from "../../config/logging.js";
 import { normalizeAgentModelMapForConfig } from "../../config/model-input.js";
@@ -56,6 +56,7 @@ export async function modelsAliasesAddCommand(
   aliasRaw: string,
   modelRaw: string,
   runtime: RuntimeEnv,
+  opts: { json?: boolean } = {},
 ) {
   const alias = normalizeAlias(aliasRaw);
   const normalizedAlias = alias.toLowerCase();
@@ -90,13 +91,31 @@ export async function modelsAliasesAddCommand(
   if (warning) {
     runtime.error?.(terminalText`${warning}`);
   }
+  if (opts.json) {
+    writeRuntimeJson(runtime, { ok: true, alias, model: target });
+    return;
+  }
   logConfigUpdated(runtime);
   runtime.log(terminalText`Alias ${alias} -> ${target}`);
 }
 
-export async function modelsAliasesRemoveCommand(aliasRaw: string, runtime: RuntimeEnv) {
-  const alias = normalizeAlias(aliasRaw);
-  const normalizedAlias = alias.toLowerCase();
+export async function modelsAliasesRemoveCommand(
+  aliasRaw: string,
+  runtime: RuntimeEnv,
+  opts: { json?: boolean } = {},
+) {
+  const normalizedAlias = aliasRaw.trim().toLowerCase();
+  try {
+    normalizeAlias(aliasRaw);
+  } catch (err) {
+    const snap = normalizedAlias ? await readConfigFileSnapshot() : undefined;
+    const models = snap?.valid ? (snap.sourceConfig ?? snap.config).agents?.defaults?.models : {};
+    if (
+      !Object.values(models ?? {}).some((e) => e?.alias?.trim().toLowerCase() === normalizedAlias)
+    ) {
+      throw err;
+    }
+  }
   const updated = await updateConfig((cfg) => {
     const nextModels = { ...cfg.agents?.defaults?.models };
     let found = false;
@@ -107,6 +126,7 @@ export async function modelsAliasesRemoveCommand(aliasRaw: string, runtime: Runt
       }
     }
     if (!found) {
+      const alias = normalizeAlias(aliasRaw);
       const builtinTarget = DEFAULT_MODEL_ALIASES[normalizedAlias];
       const normalizedModels = normalizeAgentModelMapForConfig(nextModels);
       if (
@@ -128,6 +148,10 @@ export async function modelsAliasesRemoveCommand(aliasRaw: string, runtime: Runt
     return cfg;
   });
 
+  if (opts.json) {
+    writeRuntimeJson(runtime, { ok: true, alias: normalizedAlias, removed: true });
+    return;
+  }
   logConfigUpdated(runtime);
   if (
     Object.values(updated.agents?.defaults?.models ?? {}).every((entry) => !entry?.alias?.trim())

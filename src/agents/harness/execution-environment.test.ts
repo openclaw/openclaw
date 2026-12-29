@@ -5,6 +5,10 @@ import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
+  createOperationalRunInstanceRef,
+  prepareAgentRunAdmission,
+} from "../admitted-run-context.js";
+import {
   assertAgentHarnessExecutionEnvironment,
   resolveAgentHarnessSessionExecutionRestriction,
   resolvePluginHarnessPolicyToolsAllow,
@@ -275,3 +279,43 @@ it.each([
     expect(restriction).toBeUndefined();
   });
 });
+
+it.each([true, false])(
+  "explains a Full access refusal for a scheduling owner restriction: %s",
+  async (ownerRestricted) => {
+    const runId = "scheduled-runtime-guidance";
+    const admission = prepareAgentRunAdmission({
+      cfg: {},
+      operationalRunInstance: createOperationalRunInstanceRef(runId),
+      executionGrant: {
+        permissionMode: "read-only",
+        scheduledOwnerReadOnly: ownerRestricted ? true : undefined,
+      },
+      facts: {
+        runId,
+        agentId: "main",
+        ingress: { kind: "system", boundary: "test", state: "present" },
+      },
+    });
+    await using resources = new AsyncDisposableStack();
+    resources.defer(() => admission.close());
+    const harness = {
+      id: "fixture",
+      label: "Fixture",
+      executionEnvironment: "host-only",
+      conversationToolPolicySupport: "exact",
+    } as const;
+    const check = assertAgentHarnessExecutionEnvironment(harness, {
+      sessionId: "fixture",
+      agentId: "main",
+      config: {},
+      permissionMode: "read-only",
+      preparedRunAdmission: admission,
+    });
+    await expect(check).rejects.toThrow(
+      ownerRestricted
+        ? /Fixture requires Full access, but the scheduling conversation is Read only.*openclaw automations edit <jobId> --model <provider\/model>/
+        : /requires Full access. Change this chat's permissions explicitly/,
+    );
+  },
+);

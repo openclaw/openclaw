@@ -6,19 +6,20 @@ import {
   disposeSessionViews,
   renderSessionsView,
 } from "./view.test-support.tsx";
+import iconButtonStyles from "../../components/solid/icon-button.css?inline";
 import baseStyles from "../../styles/base.css?inline";
 import sessionStyles from "../../styles/sessions.css?inline";
 
 const hasBrowserLayout = !navigator.userAgent.toLowerCase().includes("jsdom");
 
-async function renderToolbar(width: number) {
+async function renderToolbar(width: number, viewport = 1280) {
   const { page } = await import("vitest/browser");
-  await page.viewport(1280, 800);
+  await page.viewport(viewport, 800);
   const container = document.createElement("openclaw-sessions-page");
   container.style.display = "block";
   container.style.width = `${width}px`;
   const styles = document.createElement("style");
-  styles.textContent = baseStyles + sessionStyles;
+  styles.textContent = baseStyles + iconButtonStyles + sessionStyles;
   document.head.append(styles);
   document.body.append(container);
   onTestFinished(() => {
@@ -43,6 +44,18 @@ async function renderToolbar(width: number) {
 }
 
 describe.skipIf(!hasBrowserLayout)("sessions toolbar layout", () => {
+  it("keeps the active filter count beside the icon inside the phone search bar", async () => {
+    const { element, middle } = await renderToolbar(376, 400);
+    const trigger = ".sessions-filter-popover__trigger";
+    const count = ".sessions-filter-popover__count";
+    const icon = `${trigger} svg`;
+    expect(middle(count)).toBe(middle(icon));
+    expect(middle(icon)).toBe(middle(".sessions-search__input"));
+    expect(element(count).getBoundingClientRect().right).toBeLessThanOrEqual(
+      element(trigger).getBoundingClientRect().right,
+    );
+  });
+
   it("keeps every control on one row at full width", async () => {
     const { middle } = await renderToolbar(888);
     const row = middle(".sessions-search");

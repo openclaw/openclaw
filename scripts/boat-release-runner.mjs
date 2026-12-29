@@ -35,7 +35,7 @@ for (const name of [
     throw new Error(`Missing ${name}`);
   }
 }
-const org = env.GITHUB_REPOSITORY.split("/")[0];
+const [org, repo] = env.GITHUB_REPOSITORY.split("/");
 const attempt =
   command === "cleanup" && env.BOAT_RUNNER_ATTEMPT
     ? env.BOAT_RUNNER_ATTEMPT
@@ -73,6 +73,7 @@ const providerArgs = [
 const childEnv = {
   ...env,
   BOAT_WORKFLOW_TOKEN: undefined,
+  JOB_CONTEXT: undefined,
   GITHUB_TOKEN: undefined,
   BOX_ORG: env.BOAT_ORG,
   CRABBOX_ASCII_BOX_API_KEY: env.BOAT_API_KEY,
@@ -175,14 +176,14 @@ function authenticateReceipt(text, kind, previous) {
   return JSON.stringify(envelope.receipt);
 }
 
-function githubCollection(endpoint, field, token) {
+function githubCollection(endpoint, field, token, subject = `prior Boat ${field}`) {
   const result = run("gh", ["api", "--paginate", "--slurp", endpoint], 60_000, undefined, {
     ...githubEnv,
     GH_TOKEN: token,
   });
   if (result.error || result.status !== 0) {
     throw new Error(
-      `Could not read prior Boat ${field} (${result.error?.code || result.signal || result.status}); check token access before retrying.`,
+      `Could not read ${subject} (${result.error?.code || result.signal || result.status}); check token access before retrying.`,
     );
   }
   let pages;
@@ -194,11 +195,11 @@ function githubCollection(endpoint, field, token) {
     pages.length === 0 ||
     pages.some((page) => !Array.isArray(page?.[field]))
   ) {
-    throw new Error(`Invalid prior Boat ${field} response; recovery is unconfirmed.`);
+    throw new Error(`Invalid ${subject} response. Check GitHub access before retrying.`);
   }
   const entries = pages.flatMap((page) => page[field]);
   if (entries.some((entry) => typeof entry?.name !== "string")) {
-    throw new Error(`Invalid prior Boat ${field} identity; recovery is unconfirmed.`);
+    throw new Error(`Invalid ${subject} identity. Check the GitHub response before retrying.`);
   }
   return entries;
 }
@@ -412,6 +413,40 @@ function recover() {
   }
 }
 
+function checkRunnerGroup() {
+  if (!env.GH_TOKEN) {
+    throw new Error("Checking Boat runner group access requires the runner App token.");
+  }
+  const groups = githubCollection(
+    `orgs/${org}/actions/runner-groups?visible_to_repository=${encodeURIComponent(repo)}&per_page=100`,
+    "runner_groups",
+    env.GH_TOKEN,
+    "Boat runner groups",
+  ).filter((group) => group.name === env.BOAT_RUNNER_GROUP);
+  const [group] = groups;
+  if (groups.length !== 1 || group?.allows_public_repositories !== true) {
+    throw new Error("Select one Boat runner group that allows this public repository.");
+  }
+  if (group.restricted_to_workflows === false) {
+    return;
+  }
+  let workflowRef;
+  try {
+    workflowRef = JSON.parse(env.JOB_CONTEXT).workflow_ref;
+  } catch {}
+  if (
+    group.restricted_to_workflows !== true ||
+    typeof workflowRef !== "string" ||
+    !workflowRef.startsWith(`${env.GITHUB_REPOSITORY}/.github/workflows/`) ||
+    !Array.isArray(group.selected_workflows) ||
+    !group.selected_workflows.includes(workflowRef)
+  ) {
+    throw new Error(
+      "Boat runner group access is unconfirmed. Check the exact job workflow ref against the group's allowed workflows before retrying.",
+    );
+  }
+}
+
 function preflight() {
   if (!env.BOAT_API_KEY || !env.BOAT_ORG) {
     throw new Error("Set BOAT_API_KEY and BOAT_ORG before provisioning.");
@@ -447,6 +482,7 @@ if (command === "seal-vm" || command === "seal-runner") {
 } else if (command === "recover") {
   preflight();
   recover();
+  checkRunnerGroup();
 } else if (command === "provision") {
   const smallNightly = role === "nightly";
   preflight();
@@ -497,7 +533,9 @@ if (command === "seal-vm" || command === "seal-runner") {
       throw new Error("Boat granted less than thirteen hours; runner was not registered.");
     }
   } else {
-    throw new Error("Boat VM identity is unconfirmed; inspect the task lease before retrying.");
+    throw new Error(
+      `Boat VM identity is unconfirmed (warmup=${acquired.error?.code || acquired.signal || acquired.status}, inspect=${inspected.error?.code || inspected.signal || inspected.status}); inspect the task lease before retrying.`,
+    );
   }
   if (acquired.error || acquired.status !== 0) {
     throw new Error("Boat warmup failed after acquiring its VM; cleanup is required.");

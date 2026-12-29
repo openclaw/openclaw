@@ -65,6 +65,8 @@ export type ProviderUsageSnapshot = {
   plan?: string;
   accountEmail?: string;
   authProfileId?: string;
+  usageSource?: "profile" | "provider";
+  accountUsage?: boolean;
   error?: string;
 };
 

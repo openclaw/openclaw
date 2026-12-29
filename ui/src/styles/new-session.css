@@ -240,7 +240,6 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
 .agent-chat__recents {
   display: flex;
   flex-direction: column;
-  gap: 2px;
   width: min(100%, 520px);
   margin-top: 12px;
   text-align: left;
@@ -256,18 +255,42 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
 }
 
 .agent-chat__recent {
+  position: relative;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
-  min-height: 40px;
-  padding: 8px 12px;
+  min-height: 61px;
+  padding: 11px 12px;
   border-radius: var(--radius-md);
   border: none;
   background: transparent;
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 20px;
   text-align: left;
+  white-space: nowrap;
   transition: background 0.15s;
+}
+
+.agent-chat__recent.is-unread {
+  color: var(--text-strong);
+}
+
+.agent-chat__recent-unread {
+  position: absolute;
+  top: 18px;
+  inset-inline-start: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+}
+
+.agent-chat__recent-copy {
+  display: grid;
+  flex: 1;
+  gap: 3px;
+  min-width: 0;
 }
 
 .agent-chat__recent:hover,
@@ -277,8 +300,6 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
 
 .agent-chat__recent-name,
 .agent-chat__recent-sub {
-  min-width: 0;
-  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -293,12 +314,13 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
   font-size: 12px;
 }
 
+.agent-chat__recent-sub {
+  line-height: 16px;
+}
+
 .agent-chat__recent-time {
   flex: none;
-  margin-left: auto;
   font-variant-numeric: tabular-nums;
-  text-align: end;
-  white-space: nowrap;
 }
 
 .agent-chat__hint {
@@ -506,16 +528,6 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .agent-arc__tip {
-    transition: none;
-  }
-
-  .agent-chat__welcome-name[data-agent-arc-turn] .agent-select__label {
-    animation: none;
-  }
-}
-
 .new-session-page__draft {
   display: flex;
   flex-direction: column;
@@ -577,16 +589,6 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
 .new-session-page--incognito .agent-chat__input {
   border-color: color-mix(in srgb, var(--text-strong) 22%, transparent);
   border-style: dashed;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .agent-chat__welcome-secondary {
-    transition: none;
-  }
-
-  .new-session-page__incognito-notice {
-    transition-duration: 0ms;
-  }
 }
 
 .new-session-page__triggers {
@@ -931,10 +933,6 @@ span.new-session-page__select {
   color: var(--muted);
 }
 
-.new-session-page__menu-field span {
-  flex: 0 0 auto;
-}
-
 .new-session-page__menu-field input {
   flex: 1 1 auto;
   min-width: 0;
@@ -1152,12 +1150,6 @@ span.new-session-page__select {
 
 .new-session-page__composer[data-attachment-drop-active] > .agent-chat__input::before {
   opacity: 0.1;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .new-session-page__start-submit.new-session-page__start-submit--busy svg {
-    animation: none;
-  }
 }
 
 .new-session-page__browser-nav {
@@ -1625,6 +1617,7 @@ span.new-session-page__select {
 
 .new-session-page__environment-card {
   display: grid;
+  align-content: start;
   gap: 6px;
   min-width: 180px;
   font-size: var(--control-ui-text-sm);
@@ -1635,6 +1628,14 @@ span.new-session-page__select {
 .new-session-page__hosted-reason {
   display: block;
   block-size: 2lh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+
+.new-session-page__update-status {
+  max-block-size: 4lh;
   overflow-y: auto;
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
@@ -2480,6 +2481,17 @@ span.new-session-page__select {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .agent-arc__tip,
+  .agent-chat__welcome-secondary {
+    transition: none;
+  }
+
+  .new-session-page__incognito-notice {
+    transition-duration: 0ms;
+  }
+
+  .agent-chat__welcome-name[data-agent-arc-turn] .agent-select__label,
+  .new-session-page__start-submit.new-session-page__start-submit--busy svg,
   .new-session-page__checkout-skeleton > .new-session-page__skeleton-bar,
   .new-session-page__skeleton-row {
     animation: none;

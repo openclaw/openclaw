@@ -6,6 +6,7 @@ import {
 } from "./session-resources.js";
 export type * from "./types.js";
 
+export const providerAudioOmissions = new WeakMap<object, () => void>();
 export const PROVIDER_CONTEXT_HANDOFF: unique symbol = Symbol("providerContextHandoff");
 export const PROVIDER_MODEL_INPUT: unique symbol = Symbol("providerModelInput");
 export const PROVIDER_DEFERRED_TOOL_NAMES: unique symbol = Symbol("providerDeferredToolNames");
@@ -59,6 +60,7 @@ export type VideoContent = Omit<Llm.ImageContent, "type"> & { type: "video" };
 export type MediaContent = Llm.ImageContent | AudioContent | VideoContent;
 export type ModelInputContent = Llm.TextContent | MediaContent;
 export type ProviderUserMessage = Omit<Llm.UserMessage, "content"> & {
+  readAudio?: true;
   content: string | ModelInputContent[];
 };
 export type ProviderMessage =

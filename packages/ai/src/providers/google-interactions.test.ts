@@ -1342,15 +1342,49 @@ describe("google-interactions provider", () => {
     expect(result.content).toEqual([{ type: "text", text: "Hello" }]);
   });
 
+  const textFrame = (index: number, value: string) =>
+    `data: ${JSON.stringify({ event_type: "step.delta", index, delta: { type: "text", text: value } })}\n\n`;
+
+  it("releases an open Interactions response without consuming buffered steps after abort", async () => {
+    const controller = new AbortController();
+    const cancel = vi.fn();
+    const frames =
+      `data: ${JSON.stringify({ event_type: "step.start", step: { type: "model_output", content: [] } })}\n\n` +
+      textFrame(0, "first") +
+      textFrame(1, "late") +
+      completedSse() +
+      "data: [DONE]\n\n";
+    const body = makeStallingStream([new TextEncoder().encode(frames)], cancel);
+    mockSse(body);
+    const stream = streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "test-api-key",
+      signal: controller.signal,
+    });
+    const events: string[] = [];
+    for await (const event of stream) {
+      events.push(event.type);
+      if (event.type === "text_delta") {
+        controller.abort();
+      }
+    }
+    expect(events).toEqual(["start", "text_start", "text_delta", "error"]);
+    expect(await stream.result()).toMatchObject({
+      stopReason: "aborted",
+      content: [{ type: "text", text: "first" }],
+    });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
+  });
+
   it("coalesces adjacent Google Interactions text for one step and body read", async () => {
-    const text = (index: number, value: string) =>
-      `data: ${JSON.stringify({ event_type: "step.delta", index, delta: { type: "text", text: value } })}\n\n`;
     mockSse(
       new ReadableStream<Uint8Array>({
         start(controller) {
           const encoder = new TextEncoder();
-          controller.enqueue(encoder.encode(text(0, "a") + text(0, "b") + text(1, "c")));
-          controller.enqueue(encoder.encode(text(1, "d") + completedSse()));
+          controller.enqueue(
+            encoder.encode(textFrame(0, "a") + textFrame(0, "b") + textFrame(1, "c")),
+          );
+          controller.enqueue(encoder.encode(textFrame(1, "d") + completedSse()));
           controller.close();
         },
       }),
@@ -1651,4 +1685,31 @@ describe("google-interactions provider", () => {
       expect(request).toHaveProperty("generation_config.thinking_level", expected);
     },
   );
+
+  it("stops processing buffered SSE events and omits text_end when aborted on start", async () => {
+    const controller = new AbortController();
+    const sse = [
+      `data: ${JSON.stringify({ event_type: "step.delta", delta: { type: "text", text: "hello" } })}\n\n`,
+      `data: ${JSON.stringify({ event_type: "step.delta", delta: { type: "text", text: " world" } })}\n\n`,
+      completedSse(),
+    ].join("");
+    mockSse(sse);
+
+    const stream = streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "test-api-key",
+      signal: controller.signal,
+    });
+    const events: AssistantMessageEvent[] = [];
+    for await (const event of stream) {
+      events.push(event);
+      if (event.type === "start") {
+        controller.abort();
+      }
+    }
+    const result = await stream.result();
+
+    expect(result.stopReason).toBe("aborted");
+    expect(result.content).toEqual([]);
+    expect(events.map((event) => event.type)).toEqual(["start", "error"]);
+  });
 });

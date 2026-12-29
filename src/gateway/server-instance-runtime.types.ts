@@ -95,7 +95,7 @@ export type GatewayLifecycleRuntime = {
     threadId?: string | number;
     replyToId?: string;
     text: string;
-    idempotencyKey: string;
+    idempotencyKey: `main-session-restart-recovery:${string}`;
     isCurrent?: (cfg: OpenClawConfig) => boolean;
   }) => Promise<{
     suppressed: boolean;

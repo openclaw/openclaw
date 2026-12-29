@@ -83,6 +83,7 @@ jobs:
             gstreamer1.0-plugins-good \
             gstreamer1.0-tools \
             imagemagick \
+            inotify-tools \
             libatk-adaptor \
             libayatana-appindicator3-dev \
             libegl1 \
@@ -99,6 +100,7 @@ jobs:
             procps \
             psmisc \
             python3-gi \
+            qt6-base-dev \
             wget \
             wmctrl \
             x11-utils \
@@ -158,6 +160,7 @@ jobs:
         run: |
           PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m unittest discover \
             -s apps/linux/omarchy -p 'test_*.py'
+          bash apps/linux/omarchy/test-install.sh
 
       - name: Run Rust tests
         working-directory: apps/linux/src-tauri

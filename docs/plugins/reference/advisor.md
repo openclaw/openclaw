@@ -100,8 +100,13 @@ Behavior and limits:
   before acting.
 - Advisor needs conversation access and prompt injection permission through
   `plugins.entries.advisor.hooks`, which trusted plugins have by default.
+- Tool-free Codex reviews use a tool-disabled child runtime, including under
+  restricted tool policies. Native execution environments, hooks and MCP servers
+  are disabled in the child before inference, without changing the parent’s tools
+  or permissions. Managed settings that prevent tool isolation still refuse
+  the review. Tool-capable side questions keep their existing policy checks.
 - When Codex refuses the tool-free fork, Gateway warning logs record
-  `advisor: review skipped` with `tool_policy` (native tools restricted),
+  `advisor: review skipped` with `tool_policy` (tool isolation unavailable),
   `sandbox` (OpenClaw sandboxing active), or `exec_host_node` (execution assigned
   to a paired node). No review ran. Inspect the session's effective policy;
   Advisor does not change it or switch runtimes or credentials. These skips are

@@ -11,6 +11,7 @@ import type {
   ActivateSetupInferenceResult,
   VerifySetupInferenceResult,
 } from "../../system-agent/setup-inference.js";
+import { sleep } from "../../utils/sleep.js";
 import type { WizardProgress } from "../../wizard/prompts.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -30,24 +31,19 @@ export async function runSystemAgentGatewayTask<T>(task: () => Promise<T>): Prom
   return await enqueueCommandInLane(CommandLane.SystemAgent, () => withSystemAgentExecution(task));
 }
 
-export async function verifyGatewaySetupInference(params: {
-  agentId?: string;
-  modelTarget?: "primary" | "utility";
-  runtime: RuntimeEnv;
-  context: Pick<GatewayRequestContext, "getRuntimeConfig" | "isConfigReloadSettled">;
-}): Promise<VerifySetupInferenceResult> {
-  const [{ readConfigFileSnapshot }, { verifySetupInference }] = await Promise.all([
-    import("../../config/config.js"),
-    import("../../system-agent/setup-inference.js"),
-  ]);
-  const runtimeConfig = params.context.getRuntimeConfig();
+const SAVED_SETTINGS_WAIT_TIMEOUT_MS = 30_000;
+type SettingsContext = Pick<GatewayRequestContext, "getRuntimeConfig" | "isConfigReloadSettled">;
+
+async function createSavedSettingsCheck(context: SettingsContext) {
+  const { readConfigFileSnapshot } = await import("../../config/config.js");
+  const runtimeConfig = context.getRuntimeConfig();
   const appliedHash = getRuntimeConfigAppliedHash();
   const isCurrent = () =>
     appliedHash !== null &&
-    params.context.isConfigReloadSettled() &&
-    params.context.getRuntimeConfig() === runtimeConfig &&
+    context.isConfigReloadSettled() &&
+    context.getRuntimeConfig() === runtimeConfig &&
     getRuntimeConfigAppliedHash() === appliedHash;
-  const isApplied = async () => {
+  return async () => {
     if (!isCurrent()) {
       return false;
     }
@@ -59,6 +55,30 @@ export async function verifyGatewaySetupInference(params: {
       isCurrent()
     );
   };
+}
+
+export async function waitForSavedSettings(context: SettingsContext, signal: AbortSignal) {
+  const deadline = performance.now() + SAVED_SETTINGS_WAIT_TIMEOUT_MS;
+  while (
+    getRuntimeConfigAppliedHash() !== null &&
+    !signal.aborted &&
+    performance.now() < deadline &&
+    !(await (
+      await createSavedSettingsCheck(context)
+    )())
+  ) {
+    await sleep(250);
+  }
+}
+
+export async function verifyGatewaySetupInference(params: {
+  agentId?: string;
+  modelTarget?: "primary" | "utility";
+  runtime: RuntimeEnv;
+  context: SettingsContext;
+}): Promise<VerifySetupInferenceResult> {
+  const { verifySetupInference } = await import("../../system-agent/setup-inference.js");
+  const isApplied = await createSavedSettingsCheck(params.context);
   const unavailable: VerifySetupInferenceResult = {
     ok: false,
     status: "unavailable",

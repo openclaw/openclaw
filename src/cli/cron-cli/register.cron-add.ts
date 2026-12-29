@@ -82,7 +82,8 @@ export function registerCronListCommand(cron: Command) {
             return;
           }
           const deliveryPreviews = coerceCronDeliveryPreviews(res);
-          printCronList(res.jobs, defaultRuntime, { deliveryPreviews });
+          const schedulerDisabled = await warnIfCronSchedulerDisabled(opts);
+          printCronList(res.jobs, defaultRuntime, { deliveryPreviews, schedulerDisabled });
         } catch (err) {
           handleCronCliError(err);
         }
@@ -129,7 +130,7 @@ export function registerCronAddCommand(cron: Command) {
             const positionalSchedule = hasScheduleFlag ? undefined : nameArg;
             const schedule = resolveCronCreateScheduleFromArgs({ ...opts, positionalSchedule });
 
-            const wakeMode = normalizeOptionalString(opts.wake) ?? "now";
+            const wakeMode = normalizeOptionalString(opts.wake);
             if (wakeMode !== "now" && wakeMode !== "next-heartbeat") {
               throw new CronCliError("--wake must be now or next-heartbeat");
             }
@@ -185,6 +186,11 @@ export function registerCronAddCommand(cron: Command) {
               if (chosen !== 1) {
                 throw new CronCliError(
                   "Choose exactly one payload: --system-event, --message, --command, or --script",
+                );
+              }
+              if (opts.lightContext && !message) {
+                throw new CronCliError(
+                  "--light-context requires --message or a positional message",
                 );
               }
               if (typeof opts.skipIfScratchEmpty === "boolean" && !message) {

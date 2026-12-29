@@ -68,6 +68,7 @@ export { resolveCatalogDecisionRuntime } from "./model-catalog-decision-runtime.
 export async function prepareModelCatalogDecisions(
   params: ModelCatalogDecisionParams,
   authority?: CurrentReadAuthority,
+  bindAccountLinks?: (isCurrent: () => boolean) => void,
 ) {
   const selection: PersonalCatalogSelection | undefined =
     params.preferredProfileId && isUserModelAuthProfileId(params.preferredProfileId)
@@ -79,21 +80,27 @@ export async function prepareModelCatalogDecisions(
     return withCurrentReadAuthority(authority, () => createModelCatalogDecisions(params));
   }
   const context = captureOpenClawStateReadWorkerContext();
-  const linksAreCurrent =
+  const linkAuthority =
     "requesterProfileId" in selection
       ? captureUserProfileModelAccountLinksAuthority(
           context.admission,
           selection.requesterProfileId,
         )
       : undefined;
-  const isCurrent = () => {
-    try {
-      context.admission.assertCurrent();
-      return linksAreCurrent?.() !== false;
-    } catch {
-      return false;
-    }
-  };
+  const linksAreCurrent = bindAccountLinks ? linkAuthority?.selectionCurrent : linkAuthority;
+  if (linksAreCurrent) {
+    bindAccountLinks?.(linksAreCurrent);
+  }
+  const isCurrent =
+    linksAreCurrent ??
+    (() => {
+      try {
+        context.admission.assertCurrent();
+        return true;
+      } catch {
+        return false;
+      }
+    });
   const assertPreparedCurrent = () => {
     if (!isCurrent() || params.isCurrent?.() === false) {
       throw new PreparedModelRuntimePublicationSupersededError(
@@ -567,6 +574,8 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
   };
   let projectedCatalog: ModelCatalogEntry[] | undefined;
   return {
+    cfg: params.cfg,
+    agentDir: params.agentDir ?? agentDir,
     preparedPersonalCatalog: personalCatalog,
     projectCatalog: (authority?: CurrentReadAuthority) =>
       withCurrentReadAuthority(authority, () => {
