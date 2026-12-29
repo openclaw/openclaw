@@ -582,16 +582,24 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
       hasPayloadLabels ? undefined : attemptError,
       selectedAttempt,
     ];
+    const coded = labels.find((record) => normalizeOptionalString(record?.code) !== undefined);
+    const labeled = coded ?? labels.find(hasHttpDiagnosticLabels);
+    const explicitRejection =
+      normalizeLowercaseStringOrEmpty(labeled?.code) === "unknown_parameter" ||
+      (normalizeLowercaseStringOrEmpty(labeled?.type) === "invalid_request_error" &&
+        labels.some((entry) => normalizeOptionalString(entry?.param)));
     const active =
-      labels.find(hasHttpDiagnosticLabels) ??
-      labels.find((record) => normalizeOptionalString(record?.status) !== undefined);
+      coded ??
+      (explicitRejection
+        ? labeled
+        : labels.find(
+            (record) =>
+              record &&
+              (record === labeled || normalizeOptionalString(record.status) !== undefined),
+          ));
     const code = normalizeOptionalString(active?.code) ?? normalizeOptionalString(active?.status);
     const type = normalizeOptionalString(active?.type);
-    const parameterRejected =
-      normalizeLowercaseStringOrEmpty(code) === "unknown_parameter" ||
-      (normalizeLowercaseStringOrEmpty(type) === "invalid_request_error" &&
-        labels.some((entry) => normalizeOptionalString(entry?.param))) ||
-      nested.some((entry) => entry?.parameterRejected);
+    const parameterRejected = explicitRejection || nested.some((entry) => entry?.parameterRejected);
     return {
       parameterRejected,
       ...(selectedAttempt && { attemptLabels: { code, type } }),
@@ -608,25 +616,34 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     });
     return maxDefined(parseRetryTextFloorSeconds(text, nowMs), googleRetryDelayTextSeconds(text));
   };
+  const recordDelay = (record: Record<string, unknown>, descend = false): number | undefined => {
+    const delays = HTTP_DIAGNOSTIC_FIELDS.map((key) => {
+      const field = record[key];
+      const child = descend ? asOptionalRecord(field) : undefined;
+      return child ? recordDelay(child, true) : messageDelay(record, field);
+    });
+    if (record.details !== undefined) {
+      const details = Array.isArray(record.details) ? record.details : [record.details];
+      for (const value of details.slice(0, MAX_GOOGLE_ERROR_DETAILS)) {
+        const decodedDetail = timingDetails(value);
+        const detail = asOptionalRecord(decodedDetail);
+        delays.push(detail ? recordDelay(detail, true) : messageDelay(record, decodedDetail));
+      }
+    }
+    if (descend) {
+      const attempt = asOptionalRecord(lastProviderAttempt(record.attempts));
+      if (attempt) {
+        delays.push(recordDelay(attempt, true));
+      }
+    }
+    return maxDefined(...delays);
+  };
   const filter = (text: string) => withoutRejectedInput(text, { timing: true });
   const fallback = !body && !Array.isArray(decoded);
   const floorSeconds = maxDefined(
     headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
     nestedRetryInfoSeconds(records),
-    ...records.map((record) => {
-      const delays = HTTP_DIAGNOSTIC_FIELDS.map((key) => messageDelay(record, record[key]));
-      if (record.details !== undefined) {
-        const details = Array.isArray(record.details) ? record.details : [record.details];
-        for (const value of details.slice(0, MAX_GOOGLE_ERROR_DETAILS)) {
-          const decodedDetail = timingDetails(value);
-          const detail = normalizeHttpRetryRecord(decodedDetail, 1);
-          delays.push(
-            detail ? messageDelay(detail, detail.message) : messageDelay(record, decodedDetail),
-          );
-        }
-      }
-      return maxDefined(...delays);
-    }),
+    ...records.map((record) => recordDelay(record)),
     fallback ? parseRetryTextFloorSeconds(filter(params.bodyText ?? ""), nowMs) : undefined,
     fallback ? parseGoogleRetryDelaySeconds(body ?? params.bodyText, filter) : undefined,
   );

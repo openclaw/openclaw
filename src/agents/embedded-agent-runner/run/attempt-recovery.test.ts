@@ -797,6 +797,13 @@ describe("recoverEmbeddedRunAttempt", () => {
       true,
     ],
     [
+      "retry prose in a retained detail's nested error",
+      JSON.stringify({ error: { details: { error: { message: "Retry after 12 seconds" } } } }),
+      true,
+      503,
+      12000,
+    ],
+    [
       "retry prose in a single detail object",
       JSON.stringify({ error: { details: { message: "Retry after 12 seconds" } } }),
       true,

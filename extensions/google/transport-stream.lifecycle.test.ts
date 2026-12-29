@@ -373,7 +373,12 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
     const error = { status: "UNAVAILABLE", message: "Request failed" };
     guardedFetch.mockResolvedValueOnce(
       Response.json(
-        { error: { ...error, attempts: [{ status: 503, details: { error } }] } },
+        {
+          error: {
+            ...error,
+            attempts: [{ status: 503, type: "upstream_error", details: { error } }],
+          },
+        },
         { status: 503, headers: { "retry-after": "2" } },
       ),
     );
@@ -568,6 +573,12 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         header: "2",
         expected: 2000,
         rejected: true,
+      },
+      {
+        body: { error: { details: { error: { message: "Retry after 75 seconds" } } } },
+        status: 503,
+        header: "2",
+        expected: 75000,
       },
       {
         body: rawRejection,
