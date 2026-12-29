@@ -336,6 +336,22 @@ transient: `listSystemPresence()` creates fresh arrays, and the delivery cache's
 weak keys do not keep those arrays alive between publications. Artificially
 retaining every roster would manufacture a lifetime absent from this flow.
 
+## macOS Welcome heap
+
+Leave the animated Welcome window open for one hour. Set `pid` to the app's
+process ID and capture the same process at the start and end of that hour:
+
+```sh
+leaks --noContent --outputGraph=start.memgraph "$pid"
+# One hour later, with the window still open:
+leaks --noContent --outputGraph=end.memgraph "$pid"
+node scripts/perf/check-macos-welcome-heap.mts start.memgraph end.memgraph
+```
+
+The checker reads both graphs with Apple's `heap` tool and prints allocated
+heap in MiB. It exits with status 1 if the final byte count is at least twice
+the initial count, or if either graph cannot be read.
+
 ## Retained heap
 
 Use the [heap retention runbook](heap-retention-runbook.md) to capture a main-isolate
@@ -4893,11 +4909,16 @@ and 64 MiB of logical transcript text. Use the same explicit seed and reference
 time for both sides. The fixture is mutated during setup and cannot be reused
 for another timing sample.
 
-Before building each disposable baseline or candidate source tree, run:
+Run the instrumenter from inside each disposable baseline or candidate checkout.
+Use the helper from the tooling checkout when the target predates the Node port.
+Its anchors cover the original campaign revisions (`d242852b526f` and
+`274a86d02feb`). A missing or ambiguous anchor stops preparation before any
+source file is written.
 
 ```sh
-python3 scripts/perf/session-row-churn-instrument.py --check
-python3 scripts/perf/session-row-churn-instrument.py
+instrumenter=/path/to/tooling-checkout/scripts/perf/session-row-churn-instrument.mjs
+node "$instrumenter" --check
+node "$instrumenter"
 OUTPUT_SOURCE_MAPS=1 node --import ./scripts/tsx.mjs scripts/build-all.mts sourcePerformance
 ```
 
@@ -4960,7 +4981,7 @@ Choose distinct ports outside the host's ephemeral range, such as 62669 and 6267
 on the campaign host.
 Use `--retention` with a fresh `retention-1` root for five-wave diagnostics.
 The coordinator preserves guard/start/load metadata and rejects failed pairs.
-`python3 scripts/perf/session-row-churn-summary.py /path/to/results` reports the
+`node scripts/perf/session-row-churn-summary.mjs /path/to/results` reports the
 paired means, signed absolute/relative deltas, raw sample counts and settled
 retention families. It does not decide the campaign's acceptance gates.
 
@@ -5828,6 +5849,16 @@ controls before interpreting adverse GC. Acceptance is unchanged immutable
 contents and reduced copying/allocation without a material CPU or tail regression.
 This measures prepared native-style notification installation, excluding producer
 decoding, worker cold-freezing, Gateway traffic, and RPC latency.
+
+## App replacement CPU on macOS
+
+To observe a running app while troubleshooting a replacement, supply its PID, the installed bundle path and a duration in seconds. Run this on macOS with the Swift command-line tools.
+
+```sh
+swift scripts/perf/macos-app-replacement-cpu.swift "$pid" /Applications/OpenClaw.app 45
+```
+
+The first line reports how much CPU the process consumed during the interval. The second counts kernel notifications from the directory containing the bundle. Several filesystem changes can produce a single notification.
 
 ## Native worker CPU sampling
 

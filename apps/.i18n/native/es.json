@@ -3745,6 +3745,7 @@
     "native.apple.796ef2a7f92bf945": "Mantener conectado",
     "native.apple.7974f6ffeb50c566": "Opciones para %@",
     "native.apple.797ee6028dff2201": "La posición del elemento fijado ha cambiado. Actualiza la lista y vuelve a intentarlo.",
+    "native.apple.7989288b2ee5d560": "No se pudieron cargar los mensajes más recientes.",
     "native.apple.798da1ce5a3baade": "Cerrar la paleta de comandos",
     "native.apple.799091cc9e23b4b2": "Volver a comprobar",
     "native.apple.79adcac3fa11acb7": "Mientras está conectado y aloja sesiones, OpenClaw mantiene activo el escritorio desbloqueado entre tareas. El bloqueo manual y el cierre de sesión siguen deteniendo el trabajo en el ordenador. Al desactivar este ajuste, se restablece el comportamiento normal de inactividad.",

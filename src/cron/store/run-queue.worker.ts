@@ -25,7 +25,10 @@ import {
 } from "../proactive-job-receipt.kernel.js";
 import { CRON_ADMISSION_DEFERRED_RECEIPT_ERROR } from "../service/admission-deferred.js";
 import { isJobEnabled, recomputeJobNextRunAtMs } from "../service/jobs-scheduling.js";
-import { retainManualOneShotOccurrence } from "../service/one-shot-schedule.js";
+import {
+  resolveForcePreservedOneShotAtMs,
+  retainManualOneShotOccurrence,
+} from "../service/one-shot-schedule.js";
 import type { CronJob, CronStoredJob } from "../types.js";
 import { hasCanonicalCronDeliveryMode } from "./delivery-codec.js";
 import { readCronEventClaimInDatabase, transferCronEventInDatabase } from "./event-ingress.js";
@@ -289,6 +292,7 @@ function requestCronRunsInDatabase(
       continue;
     }
     const previousEnabled = job.enabled ?? true;
+    let releasedRetryAtMs: number | undefined;
     if (request.mode === "on-exit") {
       job.enabled = false;
       job.updatedAtMs = input.nowMs;
@@ -324,7 +328,11 @@ function requestCronRunsInDatabase(
         delete job.state.forcePreservedNextRunAtMs;
       }
     } else if (request.preserveSchedule) {
+      const retained = isJobEnabled(job) ? undefined : resolveForcePreservedOneShotAtMs(job);
       retainManualOneShotOccurrence(job, request.scheduleOwnershipAtMs ?? input.nowMs);
+      if (job.state.forcePreservedNextRunAtMs === undefined) {
+        releasedRetryAtMs = retained;
+      }
     } else {
       delete job.state.forcePreservedNextRunAtMs;
     }
@@ -332,7 +340,11 @@ function requestCronRunsInDatabase(
     if (persistQueuedState) {
       updateCronRuntimeRow(db, input.storeKey, job, previousEnabled);
     }
-    result.accepted.push({ job, runReceipt });
+    result.accepted.push({
+      job,
+      runReceipt,
+      ...(releasedRetryAtMs === undefined ? {} : { releasedRetryAtMs }),
+    });
   }
   return result;
 }

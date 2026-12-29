@@ -302,7 +302,7 @@ export function createChatAttachmentDropHandlers(props: ChatAttachmentDropProps)
     onDragleave: (event: DragEvent) => setActive(event, false),
     onDragover: (event: DragEvent) => {
       if (!isFileDrag(event.dataTransfer)) {
-        if (!isEditableDropTarget(event)) {
+        if (!event.defaultPrevented && !isEditableDropTarget(event)) {
           event.preventDefault();
           if (event.dataTransfer) {
             event.dataTransfer.dropEffect = "none";

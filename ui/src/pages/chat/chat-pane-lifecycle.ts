@@ -395,7 +395,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     pageState.chatScrollToEnd = (options) => this.transcript.scrollToEnd(options);
     pageState.chatCancelScroll = () => this.transcript.cancelScroll();
     pageState.reviewQueuedMessageEdit = () => this.reviewQueuedMessageEdit(pageState);
-    pageState.createChatSession = (newCommandText) => this.createSession(undefined, newCommandText);
+    pageState.createChatSession = (newCommandText, newCommandAttachments) =>
+      this.createSession(undefined, newCommandText, newCommandAttachments);
     pageState.forkChatSession = (title) => this.forkConversation(title);
     pageState.confirmConversationReset = () => this.confirmConversationReset();
     pageState.exportCurrentChat = () =>
@@ -404,7 +405,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         () => this.state === pageState && this.presented && this.isConnected,
       );
     pageState.refreshSessionPullRequests = (options) => this.refreshSessionPullRequests(options);
-    pageState.openSessionCompanion = (question) => this.openSessionCompanion(pageState, question);
+    pageState.openSessionCompanion = (question, images) =>
+      this.openSessionCompanion(pageState, question, "", images);
     this.state = pageState;
     if (this.sessionKey) {
       const initialSessionKey = this.setPaneSessionKey(this.sessionKey);

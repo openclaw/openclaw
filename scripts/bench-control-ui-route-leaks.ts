@@ -56,6 +56,7 @@ import {
   type DockAssetRequest,
   type DockScenarioId,
 } from "./lib/control-ui-route-dock-scenarios.ts";
+import { createMemoryImportPlan } from "./lib/control-ui-route-memory-import.ts";
 import { qualifyRouteNetworkClock, routeNetworkPhase } from "./lib/control-ui-route-network.ts";
 import {
   type ActivityMediaMode,
@@ -460,43 +461,7 @@ function censusFixture(
     });
   }
   if (id === "memory-import") {
-    add("migrations.memory.plan", {
-      agentId: "main",
-      workspace: "/synthetic/workspace",
-      providers: [
-        {
-          providerId: "codex",
-          label: "Codex",
-          description: "Synthetic memory import.",
-          planFingerprint: "a".repeat(64),
-          found: true,
-          source: "/synthetic/codex",
-          target: "/synthetic/workspace",
-          summary: {
-            total: 1,
-            planned: 1,
-            migrated: 0,
-            skipped: 0,
-            conflicts: 0,
-            errors: 0,
-            sensitive: 0,
-          },
-          items: [
-            {
-              id: "memory:codex:MEMORY.md",
-              status: "planned",
-              source: "/synthetic/codex/MEMORY.md",
-              target: "/synthetic/workspace/memory/imports/codex/MEMORY.md",
-              details: {
-                collectionId: "codex",
-                collectionLabel: "Codex",
-                relativePath: "MEMORY.md",
-              },
-            },
-          ],
-        },
-      ],
-    });
+    add("migrations.memory.plan", createMemoryImportPlan("Synthetic memory import."));
   }
   if (id === "debug") {
     add("status", {

@@ -39,7 +39,7 @@ import {
 } from "./goal-continuation.js";
 import { prepareGroupParticipation } from "./group-participation.js";
 import { refreshActiveGoalContext, refreshQueuedThreadStarter } from "./inbound-meta.js";
-import { getFollowupQueueDepth } from "./queue/enqueue.js";
+import { yieldToWaitingFollowup } from "./queue/enqueue.js";
 import {
   admitFollowupRunLifecycle,
   prepareFollowupRunOperatorAuthority,
@@ -338,7 +338,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
             : activeEntry;
         if (
           !isAutomaticSuccessorCurrent(params.queued, successorEntry) ||
-          getFollowupQueueDepth(replySessionKey ?? "") > 0
+          yieldToWaitingFollowup(replySessionKey ?? "", params.queued)
         ) {
           return { kind: "skipped", reason: "goal-inactive", operation } as const;
         }
@@ -587,7 +587,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           !placementCurrent ||
           operation.abortSignal.aborted ||
           !isAutomaticSuccessorCurrent(params.queued, currentEntry) ||
-          getFollowupQueueDepth(replySessionKey ?? "") > 0
+          yieldToWaitingFollowup(replySessionKey ?? "", params.queued)
         ) {
           return { kind: "skipped", reason: "goal-inactive", operation } as const;
         }

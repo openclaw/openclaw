@@ -14,7 +14,6 @@ import {
   untrack,
   useContext,
 } from "solid-js";
-import { readMessageWorkContext } from "../../../../../src/chat/work-context.js";
 import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
@@ -231,13 +230,10 @@ export function GroupedMessage(props: {
                       {t("chat.queue.states.waitingToSend")}
                     </span>
                   </Show>
-                  <Show
-                    when={
-                      !props.options.hideAttachedContext && readMessageWorkContext(state().message)
-                    }
-                  >
-                    <MessageWorkContext message={state().message} />
-                  </Show>
+                  <MessageWorkContext
+                    message={state().message}
+                    contextVisibility={props.options.contextVisibility}
+                  />
                 </>
               );
             }}

@@ -8,8 +8,29 @@ registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
 const fields = ["title", "page", "agentId", "workspace", "file", "selection"] as const;
 
-export function MessageWorkContext(props: { message: unknown }) {
-  const attached = createMemo(() => readMessageWorkContext(props.message));
+export function visibleMessageContext(
+  message: unknown,
+  contextVisibility?: "references" | "hidden",
+): ReturnType<typeof readMessageWorkContext> {
+  if (contextVisibility === "hidden") {
+    return undefined;
+  }
+  const context = readMessageWorkContext(message);
+  if (!context || !contextVisibility) {
+    return context;
+  }
+  const { page, title, detail, sessionKey, sessionId } = context.snapshot;
+  if (!detail?.cardId?.trim() && !detail?.cardIds?.trim() && !detail?.questionId?.trim()) {
+    return undefined;
+  }
+  return { snapshot: { page, detail, title: sessionKey || sessionId ? undefined : title } };
+}
+
+export function MessageWorkContext(props: {
+  message: unknown;
+  contextVisibility?: "references" | "hidden";
+}) {
+  const attached = createMemo(() => visibleMessageContext(props.message, props.contextVisibility));
   const snapshot = () => attached()!.snapshot;
   return (
     <Show when={attached()}>
