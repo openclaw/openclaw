@@ -1,6 +1,12 @@
 import type { AssistantMessage, Context } from "@openclaw/llm-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
+import {
+  captureAgent,
+  makeCall,
+  makeTool,
+} from "../../../agent-core/src/agent-loop.test-support.js";
+import { setInternalToolRepeatPolicy } from "../../../agent-core/src/internal-hooks.js";
 import { getAiTransportHost } from "../host.js";
 import { createZeroUsage } from "../usage.test-support.js";
 import {
@@ -112,6 +118,33 @@ describe("Anthropic progress updates", () => {
     const updateEvents = events.filter((event) => event.contentIndex === 1).map((e) => e.type);
     expect(updateEvents.slice(-3)).toEqual(["text_start", "text_delta", "text_end"]);
     expect(updateEvents).not.toContain("thinking_end");
+  });
+
+  it("asks for an answer after the denied call when only signed progress follows it", async () => {
+    const executed: string[] = [];
+    const text = { type: "text" as const, text: "Finished." };
+    const { agent, requests } = captureAgent(
+      [makeTool("read", executed)],
+      { initialState: { model: makeAnthropicTransportModel() } },
+      [
+        Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+        [makeCall("read", "toolu_denied"), shownUpdate],
+        [text],
+      ],
+    );
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    await agent.prompt("Read the file.");
+    expect(executed).toHaveLength(19);
+    expect(requests).toHaveLength(3);
+    expect(agent.state.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      stopReason: "stop",
+      content: [text],
+    });
+    const history = requests[2] ?? [];
+    expect(history.at(-1)).toMatchObject({ operatorMessage: { turnScoped: true } });
+    const original = history.findLast((message) => message.role === "assistant");
+    expect(original?.content.at(-1)).toEqual(shownUpdate);
   });
 
   it("returns a shown progress update to Anthropic as its signed thinking block", async () => {

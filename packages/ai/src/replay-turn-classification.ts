@@ -4,6 +4,7 @@ import {
   type Context,
 } from "@openclaw/llm-core/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readAnthropicProgressUpdateSignature } from "./providers/anthropic-progress-update.js";
 import { parseOpenAIResponsesTextSignature } from "./utils/text-signature.js";
 
 type AssistantTurnLike = {
@@ -88,7 +89,10 @@ export function hasFinalAnswerAfterToolCalls(
     if (index <= lastCall || block.type !== "text" || !block.text.trim()) {
       return false;
     }
-    return parseOpenAIResponsesTextSignature(block.textSignature)?.phase !== "commentary";
+    return (
+      !readAnthropicProgressUpdateSignature(block.textSignature) &&
+      parseOpenAIResponsesTextSignature(block.textSignature)?.phase !== "commentary"
+    );
   });
 }
 

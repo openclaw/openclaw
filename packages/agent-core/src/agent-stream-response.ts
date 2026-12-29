@@ -30,7 +30,7 @@ import { createStreamSteering } from "./stream-steering.js";
 import { hasTerminalToolOutput, mergeToolExecutionFailure } from "./tool-batch-completion.js";
 import type { FinalizedToolCallOutcome } from "./tool-call-outcome.js";
 import { resolveAgentAssistantTurnId } from "./tool-execution-context.js";
-import type { ToolRepeatVerdict } from "./tool-repeat-guard.js";
+import { mayBlockPendingToolCalls, type ToolRepeatVerdict } from "./tool-repeat-guard.js";
 import { createFailureMessage } from "./turn-interruption.js";
 import { withToolResultContentSource } from "./turn-taint.js";
 import type {
@@ -546,7 +546,7 @@ export async function streamAgentResponse(
                 const holdForToolSettlement =
                   textUpdate &&
                   (responseHasDenial ||
-                    fragment.content.some((block) => block.type === "toolCall"));
+                    mayBlockPendingToolCalls(config.toolRepeatState, fragment.content));
                 await emit({
                   type: "message_update",
                   ...(holdForToolSettlement ? { holdForToolSettlement: true as const } : {}),

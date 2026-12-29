@@ -83,6 +83,35 @@ function isRepeatable(repeatable: ToolRepeatable | undefined, args: unknown): bo
   return typeof action === "string" && repeatable?.actions.includes(action) === true;
 }
 
+export function mayBlockPendingToolCalls(
+  state: ToolRepeatState | undefined,
+  content: readonly { type: string; name?: string }[],
+): boolean {
+  let count = 0;
+  let previousName: string | undefined;
+  for (const block of content) {
+    if (block.type !== "toolCall" || !block.name) {
+      continue;
+    }
+    if (block.name !== previousName) {
+      const prior = previousName === undefined && state?.key?.startsWith(block.name + "\0");
+      count = prior && state ? Math.max(state.count, state.exactCount) : 0;
+      previousName = block.name;
+      if (state?.recovery) {
+        for (const blocked of state.recovery.blocked.values()) {
+          if (blocked.toolName === block.name) {
+            return true;
+          }
+        }
+      }
+    }
+    if (++count >= TOOL_REPEAT_STOP_AT) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function observeToolRepeat(
   state: ToolRepeatState,
   toolCall: AgentToolCall,

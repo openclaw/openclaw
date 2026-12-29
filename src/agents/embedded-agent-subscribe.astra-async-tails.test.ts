@@ -276,8 +276,14 @@ it.each([0, 1] as const)(
   "keeps ordinary tool commentary and answer previews live before message_end (attempts=%s)",
   async (recoveryAttempts) => {
     const previews: string[] = [];
+    const blocks: string[] = [];
     const { emit, subscription } = createSubscribedSessionHarness({
       runId: "ordinary-stream-" + recoveryAttempts,
+      onBlockReply: async (payload) => {
+        if (payload.text) {
+          blocks.push(payload.text);
+        }
+      },
       blockReplyBreak: "text_end",
       onAgentEvent: ({ stream, data }) => {
         if (
@@ -315,9 +321,11 @@ it.each([0, 1] as const)(
     );
     setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts });
     let early: string[] = [];
+    let earlyBlocks: string[] = [];
     agent.subscribe(async (event) => {
       if (event.type === "message_end" && event.message.role === "assistant") {
         early = [...previews];
+        earlyBlocks = [...blocks];
       }
       emit(event);
       await subscription.waitForPendingEvents();
@@ -325,12 +333,14 @@ it.each([0, 1] as const)(
     await agent.prompt("Check the counter.");
     expect(early).toContain("Checking.");
     expect(early).toContain(answer);
+    expect(earlyBlocks).toEqual([answer]);
+    expect(blocks).toEqual([answer]);
   },
 );
 
-it.each([true, false])(
-  "holds text_end block delivery until the repeat denial settles (stop=%s)",
-  async (stop) => {
+it.each([true, false].flatMap((stop) => [true, false].map((asyncCall) => ({ stop, asyncCall }))))(
+  "holds text_end block delivery until the repeat denial settles (stop=$stop, async=$asyncCall)",
+  async ({ stop, asyncCall }) => {
     const entered = createDeferred();
     const release = createDeferred();
     const textEnded = createDeferred();
@@ -367,7 +377,7 @@ it.each([true, false])(
             throw new Error("Unexpected recovery request");
           }
           return responsesStream("resp_blocked", [
-            { ...syncLookup(19), async: true },
+            { ...syncLookup(19), async: asyncCall },
             finalAnswer("msg_final", answer),
           ]);
         },
