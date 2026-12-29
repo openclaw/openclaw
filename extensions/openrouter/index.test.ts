@@ -181,6 +181,7 @@ describe("openrouter provider hooks", () => {
     ).toEqual([
       { id: "api-key", kind: "api_key", choiceId: "openrouter-api-key" },
       { id: "oauth", kind: "oauth", choiceId: "openrouter-oauth" },
+      { id: "free", kind: "oauth", choiceId: "openrouter-free" },
     ]);
     expect(
       provider.auth.map((method) =>

@@ -1147,6 +1147,17 @@ it.each(["chat.history", "chat.startup"] as const)(
         expect(page).not.toHaveProperty("messagesBytes");
         expect(page).not.toHaveProperty("activityBytes");
       }
+      context.chatRunState.recordProgressEvent("run-history-bytes", {
+        runId: "run-history-bytes",
+        seq: 1,
+        ts: 1_000,
+        stream: "lifecycle",
+        data: { phase: "start", continuation: { source: "exec" } },
+      });
+      const full = deltaBytes - Buffer.byteLength(JSON.stringify(expected)) + 50;
+      expect(await call({ cursor: exact.deltaCursor, maxBytes: full }, true)).toEqual({
+        kind: "reset",
+      });
       expect(delta).not.toHaveProperty("messagesBytes");
       expect(delta).not.toHaveProperty("activityBytes");
       expect(JSON.stringify(inactive.messages)).toBe(historyJson);
