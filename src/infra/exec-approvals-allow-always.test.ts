@@ -15,6 +15,7 @@ import {
   evaluateExecAllowlist,
   evaluateShellAllowlistWithAuthorization,
   requiresExecApproval,
+  resolveAllowAlwaysPatternCoverage,
   resolveAllowAlwaysPersistenceDecision,
   resolveExecApprovalAllowedDecisions,
   resolveSafeBins,
@@ -440,6 +441,27 @@ it("limits script grants to installed PowerShell without profile startup", async
   using roots = vi.spyOn(windowsInstallRoots, "getWindowsProgramFilesRoots");
   roots.mockReturnValue([f.dir]);
   await withMockedPlatform("win32", async () => {
+    const coverage = async (launcher: string) => {
+      const { segments } = await f.analyze([
+        launcher,
+        installed,
+        "-NoProfile",
+        "-File",
+        "report.ps1",
+        "",
+      ]);
+      return resolveAllowAlwaysPatternCoverage({
+        segments,
+        cwd: f.dir,
+        env: f.env,
+        platform: "win32",
+      });
+    };
+    expect(await coverage(env)).toEqual({
+      complete: true,
+      patterns: [{ pattern: script, argPattern: f.hash([script, ""]) }],
+    });
+    expect(await coverage(privateEnv)).toEqual({ complete: false, patterns: [] });
     for (const [argv, allowed] of [
       [[installed, "-NoProfile", "-File", "report.ps1", ""], true],
       [[installed, "-NoProfile", "-NoProfileLoadTime", "-File", "report.ps1"], true],

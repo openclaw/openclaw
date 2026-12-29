@@ -748,6 +748,13 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
   const powerShell = resolvePowerShellInvocation(unwrapped.argv);
+  if (powerShell?.kind === "file" && powerShell.startupFile) {
+    return {
+      ok: false,
+      message:
+        "SYSTEM_RUN_DENIED: approval cannot bind PowerShell startup files. If the script can run without them, omit the startup file option and retry with -NoProfile -File.",
+    };
+  }
   if (powerShell?.kind === "ambiguous") {
     return {
       ok: false,

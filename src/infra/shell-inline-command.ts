@@ -45,13 +45,15 @@ const POWERSHELL_OPTIONS = new Set([
   ...powerShellPrefixes("workingdirectory", "wo"),
   "wd",
 ]);
-const POWERSHELL_STARTUP_OPTIONS = new Set([
+const POWERSHELL_STARTUP_FILES = new Set([
   "configurationfile",
+  ...powerShellPrefixes("settingsfile", "settings"),
+]);
+const POWERSHELL_STARTUP_OPTIONS = new Set([
   ...powerShellPrefixes("configurationname", "config"),
   ...powerShellPrefixes("custompipename", "cus"),
   ...powerShellPrefixes("encodedarguments", "encodeda"),
   "ea",
-  ...powerShellPrefixes("settingsfile", "settings"),
 ]);
 const POWERSHELL_STARTUP_SWITCHES = new Set([
   ...powerShellPrefixes("interactive", "i"),
@@ -67,11 +69,7 @@ const POWERSHELL_WINDOWS_OPTIONS = new Set([
   ...powerShellPrefixes("utctimestamp", "utc"),
 ]);
 const POWERSHELL_WINDOWS_SERVER = new Set(powerShellPrefixes("v2socketservermode", "v2so"));
-const POWERSHELL_LEGACY_OPTIONS = new Set([
-  "psconsolefile",
-  "pscf",
-  ...powerShellPrefixes("version", "v"),
-]);
+const POWERSHELL_LEGACY_VERSION = new Set(powerShellPrefixes("version", "v"));
 
 const POSIX_SHELL_OPTIONS_WITH_SEPARATE_VALUES = new Set(["--init-file", "--rcfile"]);
 
@@ -306,16 +304,24 @@ function scanPowerShell(argv: readonly string[], platform?: string) {
   const ambiguous = { kind: "ambiguous" } as const;
   let profilesDisabled = false;
   let startup = false;
+  let startupFile = false;
   for (let i = 1; i < argv.length; i++) {
     const arg = argv[i] ?? "";
     const key = powerShellSwitchKey(arg);
     const explicit = key !== undefined && POWERSHELL_FILE.has(key);
-    const noProfile = profilesDisabled && !startup;
+    const noProfile = profilesDisabled && !startup && !startupFile;
     if (explicit || key === undefined || /[^a-z0-9?]/u.test(key)) {
       const index = explicit ? i + 1 : i;
       const token = argv[index];
       return token && token !== "-" && (explicit || !legacy)
-        ? { kind: "file" as const, index, token: token.replaceAll("\\", "/"), explicit, noProfile }
+        ? {
+            kind: "file" as const,
+            index,
+            token: token.replaceAll("\\", "/"),
+            explicit,
+            noProfile,
+            startupFile,
+          }
         : ambiguous;
     }
     if (POWERSHELL_COMMAND.has(key) || POWERSHELL_ENCODED.has(key)) {
@@ -337,8 +343,14 @@ function scanPowerShell(argv: readonly string[], platform?: string) {
     ) {
       i++;
     } else if (
+      POWERSHELL_STARTUP_FILES.has(key) ||
+      (legacy && (key === "psconsolefile" || key === "pscf"))
+    ) {
+      startupFile = true;
+      i++;
+    } else if (
       POWERSHELL_STARTUP_OPTIONS.has(key) ||
-      (legacy && POWERSHELL_LEGACY_OPTIONS.has(key))
+      (legacy && POWERSHELL_LEGACY_VERSION.has(key))
     ) {
       startup = true;
       i++;

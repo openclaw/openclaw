@@ -348,18 +348,19 @@ BusyBox/Toybox shell applets. Approve non-system wrappers by exact path.
 After `-` or `--`, only the selected script counts. Commands like `sh - -x report`
 or those with blank arguments may offer only **Allow once** or **Deny**.
 
-Upgrades can pause unattended jobs without deleting rules. PowerShell script
-rules require a verified installation and `-NoProfile`. For profiles or private
-interpreters, approve the exact executable, arguments and working directory.
+Upgrades preserve rules but may pause jobs. PowerShell script rules require
+verified installations and `-NoProfile`. Profiles and private interpreters require
+exact executable, argument and working directory approval. Nodes can't verify
+startup files during approval. If optional, omit `-ConfigurationFile`,
+`-SettingsFile` or `-PSConsoleFile` and retry with `-NoProfile -File`.
 
-Linux node login startup can change directories, affecting relative launchers,
-`PATH` lookups, scripts after `-` or `--` and `./-x`. Even absolute paths can fail
-preparation through `exec` with `host=node`, which sends shell text.
+Linux login shells can change directories, affecting relative launchers, `PATH`,
+scripts after `-` or `--` and `./-x`. With `host=node`, `exec` sends shell text.
+Even absolute paths can fail preparation.
 
-For direct integrations, verify both paths. Send `command: ["/bin/sh", "-", "/work/-x", "report"]`
-and `cwd: "/work"` to `system.run.prepare`. Follow normal approval and pass the
-returned plan to `system.run`. Direct invocation skips login startup.
-Absolute script paths can change `$0`.
+To skip login startup, verify both paths and send `command: ["/bin/sh", "-", "/work/-x", "report"]`
+and `cwd: "/work"` directly to `system.run.prepare`. After approval, pass the plan
+to `system.run`. Absolute paths can change `$0`.
 
 Entries for `npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx`, and `bunx` cover the package manager.
 **Always allow here** saves all arguments. A path-only `npx` entry allows any package.

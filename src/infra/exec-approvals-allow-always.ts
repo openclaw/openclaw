@@ -188,7 +188,10 @@ export async function resolveAllowAlwaysPatternCoverage(
     }
     if (
       !isShellWrapperInvocation(segment.argv) ||
-      resolvePowerShellFileOperand(segment.argv, params.platform)?.noProfile
+      resolvePowerShellFileOperand(
+        segment.resolution?.effectiveArgv ?? segment.argv,
+        params.platform,
+      )?.noProfile
     ) {
       representedSegmentCount += 1;
     }

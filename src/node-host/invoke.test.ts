@@ -621,6 +621,28 @@ describe("node host invoke", () => {
     },
   );
 
+  it("refuses unbound PowerShell startup files before requesting approval", async () => {
+    const cwd = fs.realpathSync(tempDirs.make("node-powershell-startup-"));
+    const receiver = path.join(cwd, process.platform === "win32" ? "pwsh.exe" : "pwsh");
+    fs.writeFileSync(receiver, "", { mode: 0o755 });
+    fs.writeFileSync(path.join(cwd, "report.ps1"), "");
+    for (const [flag, file] of [
+      ["-ConfigurationFile", "session.pssc"],
+      ["-Settings", "settings.json"],
+    ] as const) {
+      fs.writeFileSync(path.join(cwd, file), "");
+      const command = [receiver, flag, file, "-NoProfile", "-File", "report.ps1"];
+      const { result } = await invokeCommand("system.run.prepare", { command, cwd });
+      expect(result, flag).toMatchObject({
+        ok: false,
+        error: {
+          code: "INVALID_REQUEST",
+          message: expect.stringMatching(/startup file.*-NoProfile -File/i),
+        },
+      });
+    }
+  });
+
   it.each([true, false])(
     "reports prepared PowerShell file coverage with NoProfile=%s",
     async (noProfile) => {
@@ -628,7 +650,14 @@ describe("node host invoke", () => {
       const receiver = path.join(cwd, process.platform === "win32" ? "pwsh.exe" : "pwsh");
       fs.writeFileSync(receiver, "", { mode: 0o755 });
       fs.writeFileSync(path.join(cwd, "report.ps1"), "");
-      const command = [receiver, ...(noProfile ? ["-NoProfile"] : []), "-File", "report.ps1", ""];
+      const command = [
+        receiver,
+        ...(noProfile ? ["-NoProfile"] : []),
+        "-File",
+        "report.ps1",
+        "-ConfigurationFile",
+        "",
+      ];
       const { result } = await invokeCommand("system.run.prepare", { command, cwd });
       expect(JSON.parse(result?.payloadJSON ?? "{}")).toMatchObject({
         plan: { argv: command, cwd },
