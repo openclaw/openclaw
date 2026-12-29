@@ -139,7 +139,6 @@ const EXPECTED_CLI_ERROR_NAMES = new Set([
   "ConfigReadOnlyError",
   "NixModeConfigMutationError",
   "LocalStateOwnerError",
-  "CompletionCacheMissingError",
   "CompletionProfileEncodingError",
   "WorktreeSourceInspectionTimeoutError",
 ]);

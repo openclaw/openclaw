@@ -217,6 +217,52 @@ describe("completion-cli write-state", () => {
     await expect(fs.readFile(profilePath, "utf8")).resolves.toBe(original);
   });
 
+  it("identifies the cache folder when a file blocks it", async () => {
+    const cacheDir = path.dirname(resolveCompletionCachePath("bash", "openclaw"));
+    await fs.writeFile(cacheDir, "# blocking entry\n");
+
+    await expect(runCompletion(["--shell", "bash", "--install"])).rejects.toThrow(
+      "Completion cache directory at " + cacheDir + " is blocked by a non-directory entry",
+    );
+    await expect(fs.stat(resolveCompletionProfilePath("bash"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "rejects an unreadable cache before installing a profile hook",
+    async () => {
+      const { cachePath } = await seedCache("bash");
+      await fs.chmod(cachePath, 0o000);
+      try {
+        await expect(runCompletion(["--shell", "bash", "--install"])).rejects.toThrow(
+          "Cannot access completion cache at " + cachePath,
+        );
+        await expect(fs.stat(resolveCompletionProfilePath("bash"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      } finally {
+        await fs.chmod(cachePath, 0o640);
+      }
+    },
+  );
+
+  it("rejects a cache when its metadata is readable but opening it is denied", async () => {
+    const { cachePath } = await seedCache("bash");
+    const open = fs.open;
+    const denied = Object.assign(new Error("permission denied"), { code: "EACCES" });
+    vi.spyOn(fs, "open").mockImplementation((target, flags, mode) =>
+      target === cachePath ? Promise.reject(denied) : open(target, flags, mode),
+    );
+
+    await expect(runCompletion(["--shell", "bash", "--install"])).rejects.toThrow(
+      "Cannot access completion cache at " + cachePath,
+    );
+    await expect(fs.stat(resolveCompletionProfilePath("bash"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
   it("preserves zsh completion when staged publication fails", async () => {
     const { cachePath, cacheDir } = await seedCache();
     publish.mockImplementationOnce(async (params) => {

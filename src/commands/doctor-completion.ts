@@ -51,6 +51,10 @@ async function installCompletionForDoctor(
     if (!failure) {
       throw err;
     }
+    if (failure.kind === "cache") {
+      note(failure.message, "Shell completion");
+      return;
+    }
     const command = formatCompletionReloadCommand(shell, cachePath);
     if (failure.kind === "write") {
       const failedPath = failure.error.path ?? resolveCompletionProfilePath(shell);

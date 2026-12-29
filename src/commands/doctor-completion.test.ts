@@ -227,6 +227,25 @@ describe("doctorShellCompletion", () => {
     expect(installCompletionMock).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the existing Bash hook and reports recovery when the cache is a directory", async () => {
+    const { profilePath } = await setupBashHome(true);
+    const original = await fs.readFile(profilePath, "utf8");
+    const cachePath = resolveCompletionCachePath("bash", "openclaw");
+    await fs.unlink(cachePath);
+    await fs.mkdir(cachePath);
+    const runtime = await vi.importActual<typeof import("../cli/completion-runtime.js")>(
+      "../cli/completion-runtime.js",
+    );
+    installCompletionMock.mockImplementationOnce(runtime.installCompletion);
+
+    await doctorShellCompletion(makePrompter(true, true), { nonInteractive: true });
+
+    expectCompletionNote("Completion cache is not a file at " + cachePath);
+    expectCompletionNote("completion --write-state");
+    expect(spawnSyncMock).not.toHaveBeenCalled();
+    await expect(fs.readFile(profilePath, "utf8")).resolves.toBe(original);
+  });
+
   it("re-throws non-permission errors from installCompletion", async () => {
     const { profilePath } = await setupBashHome(true);
     installCompletionMock.mockRejectedValue(wrappedFsError("ENOSPC", profilePath));
