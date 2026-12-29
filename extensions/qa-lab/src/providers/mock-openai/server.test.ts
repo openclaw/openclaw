@@ -1031,6 +1031,67 @@ describe("qa mock openai server", () => {
     },
   );
 
+  it.each(["wrapped", "rendered", "echoed", "wait", "text"])(
+    "ignores a retired write on a repeated personal task prompt (%s)",
+    async (receipt) => {
+      const server = await startMockServer();
+      const options = {
+        tools: CODE_MODE_TOOLS,
+        client_metadata: { session_id: "personal-replay" },
+      };
+      const send = (...items: Parameters<typeof userInputs>) =>
+        respondOpenAi(server, userInputs(...items), options);
+      const exec = findToolCall(await send(compactionPrompt), "exec");
+      const writeId = callIdOf(exec, "exec");
+      const result = receipt === "rendered" ? compactionWriteResult.value : compactionWriteResult;
+      let id = writeId;
+      if (receipt === "wait") {
+        const pending = toolResult(
+          writeId,
+          JSON.stringify({ status: "waiting", runId: "earlier" }),
+        );
+        const wait = findToolCall(await send(pending), "wait");
+        id = `${callIdOf(wait, "wait")}|${String(wait.id)}`;
+      }
+
+      const prompt = "Personal task followthrough check. Read the ledger and the note first.";
+      const current = findToolCall(await send(prompt), "exec");
+      expect(callArgs(current).code).toContain("PERSONAL_TASK_LEDGER.md");
+      const stale = toolResult(
+        id,
+        receipt === "text" ? "Successfully wrote the file" : JSON.stringify(result),
+      );
+      const repeated = await send(prompt, ...(receipt === "echoed" ? [exec] : []), stale);
+      expect(JSON.stringify(outputItems(repeated))).not.toContain("Done: local evidence captured");
+      expect(callArgs(findToolCall(repeated, "exec")).code).toContain("PERSONAL_TASK_LEDGER.md");
+
+      const ledger = toolResult(callIdOf(current, "exec"), "# Personal task ledger");
+      const note = findToolCall(await send(prompt, stale, ledger), "exec");
+      expect(callArgs(note).code).toContain("FOLLOWTHROUGH_NOTE.md");
+      const evidence = toolResult(
+        callIdOf(note, "exec"),
+        "Task: prepare a local OpenClaw PR readiness note.\nDone: local evidence captured in personal-task-status.txt.",
+      );
+      const write = findToolCall(await send(prompt, ledger, evidence), "exec");
+      expect(callArgs(write).code).toContain("personal-task-status.txt");
+      const success = toolResult(callIdOf(write, "exec"), JSON.stringify(compactionWriteResult));
+      expect(outputText(await send(prompt, success))).toContain("Done: local evidence captured");
+    },
+  );
+
+  it.each([
+    ["Repo contract followthrough check", "AGENT.md"],
+    ["Personal share-safe diagnostics check", "DIAGNOSTICS_REQUEST.md"],
+  ])("keeps the first read for %s after a late text receipt", async (prompt, path) => {
+    const server = await startMockServer();
+    const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "text-replay" } };
+    const exec = findToolCall(await respondOpenAi(server, compactionPrompt, options), "exec");
+    const result = toolResult(callIdOf(exec, "exec"), "Successfully created the file");
+    await respondOpenAi(server, prompt, options);
+    const next = await respondOpenAi(server, userInputs(prompt, result), options);
+    expect(callArgs(findToolCall(next, "exec")).code).toContain(path);
+  });
+
   it("reports personal failure recovery with a retry boundary", async () => {
     const server = await startMockServer();
 

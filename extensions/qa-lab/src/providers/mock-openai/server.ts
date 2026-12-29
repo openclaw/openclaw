@@ -167,8 +167,6 @@ import {
   extractToolOutputStructuredError,
   extractUserTextAfterLatestToolOutput,
   extractToolOutputCallId,
-  extractAllToolOutputText,
-  extractFollowthroughEvidenceText,
   normalizeResponsesInput,
   normalizeQaMockProviderRequest,
   buildSlackMpimHistoryReply,
@@ -398,6 +396,7 @@ async function buildResponsesPayload(
     scenarioToolOutput,
     toolJson,
     hasCompletedStructuredWrite,
+    followthroughEvidence,
   } = options.completion;
   const buildToolCallEventsWithArgs = (name: string, args: Record<string, unknown>) =>
     buildScenarioToolCallEvents(toolDeclarationBody, name, args);
@@ -1445,9 +1444,7 @@ async function buildResponsesPayload(
     if (!fixture.prompt.test(allInputText)) {
       continue;
     }
-    const evidence = fixture.includeUserFollowup
-      ? extractFollowthroughEvidenceText(input)
-      : extractAllToolOutputText(input);
+    const evidence = followthroughEvidence(fixture.includeUserFollowup);
     if (
       hasCompletedStructuredWrite ||
       /successfully (?:wrote|created|updated|replaced)/i.test(evidence)
@@ -1705,7 +1702,7 @@ async function buildResponsesPayload(
     return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(prompt) });
   }
   if (/repo contract followthrough check/i.test(allInputText)) {
-    const repoEvidenceText = extractFollowthroughEvidenceText(input);
+    const repoEvidenceText = followthroughEvidence();
     if (
       hasCompletedStructuredWrite ||
       /successfully (?:wrote|created|updated|replaced)/i.test(repoEvidenceText) ||
@@ -1743,7 +1740,7 @@ async function buildResponsesPayload(
     }
   }
   if (/personal task followthrough check/i.test(allInputText)) {
-    const taskEvidenceText = extractFollowthroughEvidenceText(input);
+    const taskEvidenceText = followthroughEvidence();
     if (
       hasCompletedStructuredWrite ||
       /successfully (?:wrote|created|updated|replaced)/i.test(taskEvidenceText)

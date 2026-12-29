@@ -25,6 +25,8 @@ import { buildAssistantEvents, extractPlannedTool } from "./mock-openai-events.j
 import {
   baseCallId,
   extractAllRequestTexts,
+  extractAllToolOutputText,
+  extractFollowthroughEvidenceText,
   hasToolOutput,
   extractToolOutput,
   extractToolOutputValue,
@@ -142,8 +144,6 @@ function readGeneratedCodeModeExecSource(toolCall: ResponsesInputItem | undefine
   return typeof code === "string" ? code : undefined;
 }
 
-// The target marker alone cannot distinguish scripts for different checkpoints.
-// Bind the wire form and issued program without copying it into the debug log.
 function execSourceDigest(source: string, native: boolean) {
   return createHash("sha256")
     .update(native ? "custom:" : "function:")
@@ -477,8 +477,6 @@ function conflictsWithToolPlan(
       if (!source || !target.args) {
         return true;
       }
-      // Only a cold replay lacks an issued program. Then only the canonical
-      // wrapper can be verified from the decoded tool and arguments.
       const matches = expected.plannedExecDigest
         ? execSourceDigest(source, native) === expected.plannedExecDigest
         : source.trim() === buildCodeModeExecSource(target.name, target.args, native);
@@ -675,9 +673,10 @@ export function readScenarioToolCompletion(
     (waitTarget && plan && rootCallId !== plan.plannedToolCallId) ||
     (validationPlan && conflictsWithToolPlan(input, validationPlan, !plan, completedYields)),
   );
+  const currentTaskReceipt = plan !== undefined && !plan.retired && !conflictingEcho;
   return {
     rawToolOutput,
-    currentTaskReceipt: plan !== undefined && !plan.retired && !conflictingEcho,
+    currentTaskReceipt,
     // A poll may arrive after a different user task starts. Date its result by
     // the original exec or the pending receipt if compaction removed that call.
     taskOrigin:
@@ -707,7 +706,13 @@ export function readScenarioToolCompletion(
     completedToolArgs: linkedTarget?.args,
     scenarioToolOutput,
     toolJson,
-    hasCompletedStructuredWrite,
+    hasCompletedStructuredWrite:
+      hasCompletedStructuredWrite &&
+      (currentTaskReceipt || (!plan && currentCall === true && !conflictingEcho)),
+    followthroughEvidence: (includeUserFollowup = true) =>
+      includeUserFollowup
+        ? extractFollowthroughEvidenceText(input, findPlan)
+        : extractAllToolOutputText(input, findPlan),
   };
 }
 

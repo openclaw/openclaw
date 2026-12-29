@@ -4,6 +4,7 @@ import { countImageInputs } from "../shared/image-inputs.js";
 import { isInternalRuntimeContextCarrierText } from "../shared/runtime-context.js";
 import { normalizeAnthropicMessagesRequest } from "./mock-anthropic-messages.js";
 import {
+  type FindMockToolPlan,
   type ResponsesInputItem,
   type QaMockProviderDispatchRequest,
   type MockOpenAiRequestKind,
@@ -559,10 +560,15 @@ export function extractLatestToolOutput(input: ResponsesInputItem[]) {
   return stringifyFunctionCallOutput(input.findLast(isResponsesToolCallOutput)?.output);
 }
 
-export function extractAllToolOutputText(input: ResponsesInputItem[]) {
+export function extractAllToolOutputText(input: ResponsesInputItem[], findPlan?: FindMockToolPlan) {
   return input
     .filter(isResponsesToolCallOutput)
-    .map((item) => stringifyFunctionCallOutput(item.output))
+    .map((item) => {
+      const plan = findPlan?.(baseCallId(readToolOutputCallId(item)));
+      return plan?.retired && plan.plannedToolName === "write"
+        ? ""
+        : stringifyFunctionCallOutput(item.output);
+    })
     .filter(Boolean)
     .join("\n");
 }
@@ -580,8 +586,11 @@ export function extractUserTextAfterLatestToolOutput(input: ResponsesInputItem[]
     .join("\n");
 }
 
-export function extractFollowthroughEvidenceText(input: ResponsesInputItem[]): string {
-  return [extractAllToolOutputText(input), extractUserTextAfterLatestToolOutput(input)]
+export function extractFollowthroughEvidenceText(
+  input: ResponsesInputItem[],
+  findPlan?: FindMockToolPlan,
+): string {
+  return [extractAllToolOutputText(input, findPlan), extractUserTextAfterLatestToolOutput(input)]
     .filter(Boolean)
     .join("\n");
 }
