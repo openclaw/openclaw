@@ -428,10 +428,10 @@ vi.mock("./helpers.js", async (importOriginal) => ({
   resolveCronPayloadOutcome: resolveCronPayloadOutcomeMock,
 }));
 
-vi.mock("../../channels/plugins/index.js", () => ({
+vi.mock("../../channels/plugins/index.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../channels/plugins/index.js")>()),
   getChannelPlugin: getChannelPluginMock,
   getLoadedChannelPlugin: getChannelPluginMock,
-  listChannelPlugins: () => [],
   normalizeChannelId: normalizeAnyChannelId,
 }));
 
