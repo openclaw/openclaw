@@ -1550,3 +1550,24 @@ it("drops the runtime with the remembered model before a failed refresh", async 
   expect(control.modelForSubmission()).toBe("");
   expect(control.agentRuntime).toBeUndefined();
 });
+
+it("does not replay a cleared speed after a failed refresh", async () => {
+  const state = contextWith([{ provider: "example", id: "default", name: "Default" }]);
+  state.context.config.current.newSessionModelDefaults = "last-used";
+  const models = [{ provider: "example", id: "default", name: "Default" }];
+  state.request.mockResolvedValueOnce({ models });
+  state.request.mockRejectedValue(new Error("refresh failed"));
+  const stored: Record<string, unknown> = { model: "remembered/model", fastMode: true };
+  const control = managed.make(
+    () => undefined,
+    (patch) => Object.assign(stored, patch),
+  );
+  const agent = { id: "main", model: { primary: "example/default" } };
+  control.load(state.context, "main", true, { agent, preference: { ...stored } });
+  await waitForFast(() => expect(stored.model).toBe(""));
+  state.emitCatalogChanged();
+  await waitForFast(() => expect(state.request).toHaveBeenCalledTimes(2));
+  await control.metadataRead?.catch(() => undefined);
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  expect(control.fastMode).toBeUndefined();
+});

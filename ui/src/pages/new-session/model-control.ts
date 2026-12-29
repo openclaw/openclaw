@@ -555,9 +555,10 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     if (persistRepair && this.pendingPreference) {
       this.pendingPreference = {
         ...this.pendingPreference,
-        model: this.selected ? this.pendingPreference.model : undefined,
-        agentRuntime: this.selected ? this.pendingPreference.agentRuntime : undefined,
+        model: this.selected || undefined,
+        agentRuntime: this.agentRuntime,
         thinkingLevel: this.thinkingLevel || undefined,
+        fastMode: this.fastMode,
       };
     }
     if (changed) {
