@@ -927,7 +927,7 @@ describe("setup activation credentials and configuration", () => {
     assert.ok(saved);
     expect(saved[1]).toMatchObject(credential);
     const retry = { kind: `saved-auth:${encodeURIComponent(saved[0])}`, modelRef };
-    expect(onCredentialSaved.mock.calls).toEqual([[retry]]);
+    expect(onCredentialSaved).toHaveBeenCalledOnce();
     // Later setup offers the account with the model it was saved for, not the provider's default.
     expect((await setup.detect()).candidates).toEqual([expect.objectContaining(retry)]);
     expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);

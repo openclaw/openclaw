@@ -297,6 +297,7 @@ describe("guided provider catalog", () => {
       selectValues: string[],
       candidates: Parameters<typeof runManualStage>[0]["detection"]["candidates"] = [],
       freeStart?: string,
+      mayLookAround = true,
     ) {
       const prompter = createWizardPrompter({}, { selectValues });
       const activate = vi.fn<Parameters<typeof runManualStage>[0]["activate"]>();
@@ -311,6 +312,9 @@ describe("guided provider catalog", () => {
           credentials: true,
         },
       ]);
+      const findSavedFreeStart = vi.fn<
+        NonNullable<Parameters<typeof runManualStage>[0]["findSavedFreeStart"]>
+      >(async () => undefined);
       const run = () =>
         runManualStage({
           detection: {
@@ -356,7 +360,8 @@ describe("guided provider catalog", () => {
             setupComplete: false,
           },
           freeStart,
-          refreshSavedCandidates,
+          findSavedFreeStart,
+          ...(mayLookAround ? { refreshSavedCandidates } : {}),
           config: {},
           workspace: "/tmp/fixture-workspace",
           runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() as never },
@@ -364,7 +369,7 @@ describe("guided provider catalog", () => {
           activate,
         });
       const questions = () => vi.mocked(prompter.select).mock.calls.map(([call]) => call.message);
-      return { prompter, activate, refreshSavedCandidates, run, questions };
+      return { prompter, activate, findSavedFreeStart, refreshSavedCandidates, run, questions };
     }
     const question = "Do you already pay for an AI subscription?";
     const connected = {
@@ -374,21 +379,18 @@ describe("guided provider catalog", () => {
       modelRef: "fixture/model:free",
     };
 
-    const saved = { kind: "saved-auth:fixture%3Afree", modelRef: "fixture/free" } as const;
+    const saved = { kind: "saved-auth:fixture%3Afree" } as const;
     const signIn = { kind: "provider-auth", authChoice: "fixture-free" } as const;
     const again = "You already signed in to Fixture. How do you want to continue?";
     it.each([
-      ["the saved account", "rate_limit", saved, ["saved"], saved],
-      ["a different account", "rate_limit", saved, ["new"], signIn],
-      ["a new sign-in when the account was refused", "auth", saved, [], signIn],
-      ["a new sign-in when none was saved", "unavailable", undefined, [], signIn],
-    ] as const)("starts free, then tries %s", async (_case, status, account, answer, retry) => {
+      ["the saved account", "rate_limit", ["saved"], saved],
+      ["a different account", "rate_limit", ["new"], signIn],
+      ["a new sign-in when the account was refused", "auth", [], signIn],
+    ] as const)("starts free, then tries %s", async (_case, status, answer, retry) => {
       const h = start(["free", "free", ...answer]);
       h.activate
-        .mockImplementationOnce(async ({ onCredentialSaved }) => {
-          if (account) {
-            onCredentialSaved?.(account);
-          }
+        .mockImplementationOnce(async () => {
+          h.findSavedFreeStart.mockResolvedValue(saved.kind);
           return { ok: false, status, error: "Daily limit reached." };
         })
         .mockResolvedValueOnce(connected);
@@ -409,6 +411,7 @@ describe("guided provider catalog", () => {
 
     const savedCandidate = {
       ...saved,
+      modelRef: "fixture/free",
       label: "Saved fixture sign-in",
       detail: "Verify this saved sign-in to use it.",
       recommended: false,
@@ -430,8 +433,8 @@ describe("guided provider catalog", () => {
       const h = start(["free", "api-key", "fixture", "listed", "saved"]);
       h.refreshSavedCandidates.mockResolvedValue([savedCandidate]);
       h.activate
-        .mockImplementationOnce(async ({ onCredentialSaved }) => {
-          onCredentialSaved?.(saved);
+        .mockImplementationOnce(async () => {
+          h.findSavedFreeStart.mockResolvedValue(saved.kind);
           return { ok: false, status: "rate_limit", error: "Daily limit reached." };
         })
         .mockResolvedValueOnce({ ok: false, status: "auth", error: "Wrong key." })
@@ -453,6 +456,43 @@ describe("guided provider catalog", () => {
       expect(vi.mocked(h.prompter.note).mock.calls[0]?.[0]).toContain("training");
       expect(h.activate).toHaveBeenNthCalledWith(1, expect.objectContaining(signIn));
       expect(h.activate).toHaveBeenNthCalledWith(2, expect.objectContaining(signIn));
+    });
+
+    it.each([
+      ["reuses", "saved", saved, []],
+      ["replaces", "new", signIn, [expect.stringContaining("training")]],
+    ] as const)(
+      "%s the account an earlier run saved for the command-line choice",
+      async (_case, answer, activation, notes) => {
+        const h = start([answer], [savedCandidate], "fixture-free");
+        h.findSavedFreeStart.mockResolvedValue(saved.kind);
+        h.activate.mockResolvedValueOnce(connected);
+        await expect(h.run()).resolves.toContain("Connected");
+        expect(h.findSavedFreeStart).toHaveBeenCalledWith("fixture-free");
+        expect(h.questions()).toEqual([again]);
+        expect(vi.mocked(h.prompter.note).mock.calls.map(([message]) => message)).toEqual(notes);
+        expect(h.activate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(activation));
+      },
+    );
+
+    it.each([
+      ["offers the account this run saved", true, [question, again], saved],
+      ["never offers an earlier account", false, [question], signIn],
+    ] as const)("after a declined look around %s", async (_case, savedNow, asked, retry) => {
+      const h = start(["free", "saved"], [], "fixture-free", false);
+      h.findSavedFreeStart.mockResolvedValue(saved.kind);
+      h.activate
+        .mockImplementationOnce(async ({ onCredentialSaved }) => {
+          if (savedNow) {
+            onCredentialSaved?.();
+          }
+          return { ok: false, status: "unavailable", error: "The check failed." };
+        })
+        .mockResolvedValueOnce(connected);
+      await expect(h.run()).resolves.toContain("Connected");
+      expect(h.questions()).toEqual(asked);
+      expect(h.activate).toHaveBeenNthCalledWith(1, expect.objectContaining(signIn));
+      expect(h.activate).toHaveBeenNthCalledWith(2, expect.objectContaining(retry));
     });
 
     it.each([
@@ -495,8 +535,8 @@ describe("guided provider catalog", () => {
     it("explains the free start also when it is picked from the provider list", async () => {
       const h = start(["subscription", "listed", "free", "saved"]);
       h.activate
-        .mockImplementationOnce(async ({ onCredentialSaved }) => {
-          onCredentialSaved?.(saved);
+        .mockImplementationOnce(async () => {
+          h.findSavedFreeStart.mockResolvedValue(saved.kind);
           return { ok: false, status: "rate_limit", error: "Daily limit reached." };
         })
         .mockResolvedValueOnce(connected);

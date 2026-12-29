@@ -214,6 +214,9 @@ export function applyJobResult(
     result.status === "error" &&
     !result.interruptedByRestart &&
     result.errorClassification?.kind !== "aborted";
+  const occurrenceStopped =
+    result.errorClassification?.kind === "permanent" &&
+    result.errorClassification.recovery === "occurrence";
   const learning =
     keepsLearning(job) &&
     !opts.replaySchedule &&
@@ -389,7 +392,8 @@ export function applyJobResult(
     const canRecover =
       job.schedule.kind === "at"
         ? permanentFailure?.recovery !== undefined
-        : isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule";
+        : permanentFailure?.recovery === "occurrence" ||
+          (isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule");
     const ownerRefused = Boolean(job.ownerProfileId) && result.executionStarted === false;
     if (
       stopsAfterRun &&
@@ -444,6 +448,7 @@ export function applyJobResult(
     } else if (
       learning &&
       runFailed &&
+      !occurrenceStopped &&
       (job.state.lastErrorReason === "rate_limit" ||
         result.rateLimitResetAt !== undefined ||
         previousConsecutiveErrors >= 2)
