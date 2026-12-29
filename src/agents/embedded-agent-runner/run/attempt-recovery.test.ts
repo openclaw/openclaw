@@ -726,6 +726,29 @@ describe("recoverEmbeddedRunAttempt", () => {
   it.each([
     ["direct rejection", JSON.stringify({ error: rejectedParameter }), false],
     [
+      "provider error description",
+      JSON.stringify({ error: "temporarily_unavailable", error_description: "Try again in 12s" }),
+      true,
+      503,
+      12000,
+    ],
+    [
+      "serialized competing message",
+      JSON.stringify({
+        message: '503: [{"message":"Try again in 75s"},{"message":"Resource exhausted"}]',
+      }),
+      true,
+    ],
+    [
+      "nested detail selects a transient final response",
+      JSON.stringify({
+        type: "invalid_request_error",
+        param: "mode",
+        detail: { attempts: [{ status: 503, details: busy }] },
+      }),
+      true,
+    ],
+    [
       "direct detail rejection",
       JSON.stringify({
         detail: { ...rejectedParameter, message: "Request could not be processed" },

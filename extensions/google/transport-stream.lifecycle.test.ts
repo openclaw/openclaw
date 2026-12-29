@@ -435,6 +435,24 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         header: "2",
         expected: 2000,
       },
+      {
+        body: { error: "temporarily_unavailable", error_description: "Try again in 12s" },
+        status: 503,
+        header: "2",
+        expected: 12000,
+      },
+      {
+        body: { message: '503: [{"message":"Try again in 75s"},{"message":"Resource exhausted"}]' },
+        status: 503,
+        header: "2",
+        expected: 2000,
+      },
+      {
+        body: { type: "invalid_request_error", param: "mode", detail: { attempts: [busyAttempt] } },
+        status: 503,
+        header: "2",
+        expected: 2000,
+      },
       ...["body", "errorBody", "error"].flatMap((field) => [
         {
           body: { message: "Resource exhausted", [field]: JSON.stringify(attempt("12s").details) },
