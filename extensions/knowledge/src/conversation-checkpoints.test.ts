@@ -806,3 +806,52 @@ it("retains published truncation when an equal-cutoff numbered note supplies onl
     truncatedCount: 2,
   });
 });
+
+it("refuses an archived through value later than the exact checkpoint", () => {
+  const saved = [key, iso, through, original].join("\t");
+  const later = new Date(through + 60_000).toISOString();
+  const notes = new Map([
+    [1, note(1, saved + "\n- " + key + " — skipped\n\nthrough: " + later + " (from archive)\n")],
+  ]);
+  expect(() => conversationCheckpoints(notes, receipts)(key)).toThrow(
+    /saved checkpoint.*ambiguous/u,
+  );
+});
+
+it.each(["later part", "same note with truncation"])(
+  "retains listing activity beside a markerless decorated copy in %s",
+  (layout) => {
+    const saved = [key, iso, through + 1, original, "truncated=2"].join("\t");
+    const duplicate = [
+      "`" + key + "`",
+      iso,
+      "",
+      original,
+      ...(layout === "later part" ? [] : ["truncated=2"]),
+    ].join("\t");
+    const notes =
+      layout === "later part"
+        ? new Map([
+            [1, note(1, saved)],
+            [2, note(2, duplicate)],
+          ])
+        : new Map([[1, note(1, saved + "\n" + duplicate)]]);
+    expect(conversationCheckpoints(notes, receipts)(key).cursor).toEqual({
+      through,
+      requestId: original,
+      listedAt: through + 1,
+      truncatedCount: 2,
+    });
+  },
+);
+
+it("uses the cutoff but never returns an unrelated receipt from a decorated row", () => {
+  const row = ["`" + key + "`", iso, "", different].join("\t");
+  const saved = conversationCheckpoints(new Map([[1, note(1, row)]]), {
+    ...receipts,
+    windowId: (name, boundary) =>
+      name === "agent:main:another-chat" ? different : receipts.windowId(key, boundary),
+  })(key);
+  expect(saved.cursor?.through).toBe(through);
+  expect(saved.coveredRequestId).toBeUndefined();
+});

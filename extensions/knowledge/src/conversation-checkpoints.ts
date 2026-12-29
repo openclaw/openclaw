@@ -16,7 +16,7 @@ type Cursor = {
   partialBefore?: number;
   resumeAfter?: number;
 };
-type Entry = Cursor & { refreshId?: string };
+type Entry = Cursor & { refreshId?: string; exactRow?: boolean };
 type Partial = Cursor & { partialBefore: number };
 type Window = Pick<Cursor, "partialBefore" | "resumeAfter" | "coveredFrom">;
 type Location = { page: Page; rows: number[]; keepsBoundary?: boolean };
@@ -32,6 +32,7 @@ const progressField =
   /^(?:through|cursor|timestamp|savedupto|(?:last)?(?:learned|read|processed|message)(?:at|time|timestamp)?)?$/iu;
 const progressLabel =
   /\b(?:through|cursor|timestamp|saved up to|last (?:learned|read|processed|message))\b/iu;
+const qualifiedProgressField = /^(?:[-*+] )?(?:through|cursor|timestamp|saved up to)\s*[:=]/iu;
 const namedLastProgressField =
   /^(?:[-*+] )?last (?:learned|read|processed|message)(?: (?:at|time|timestamp))?\s*[:=]/iu;
 const skipStatus = /^(?:skipped|unread|failed|not (?:read|learned|processed))$/iu;
@@ -237,9 +238,13 @@ function skipEvidence(lines: string[], index: number, remaining: string, explici
     }
     const reason = /^(?:[-*+] )?reason\s*[:=]/iu.test(next.trimStart());
     const progress = progressLine(next);
-    const namedProgress = explicit && namedLastProgressField.test(next.trimStart());
+    const qualifiedProgress = qualifiedProgressField.test(next);
+    const namedProgress =
+      explicit &&
+      (qualifiedProgressField.test(next.trimStart()) ||
+        namedLastProgressField.test(next.trimStart()));
     const explicitContinuation =
-      /^(?:[-*+] )?(?:through|cursor|timestamp|saved up to)\s*[:=]/iu.test(next) ||
+      qualifiedProgress ||
       namedProgress ||
       (explicit && progress && /\p{L}/u.test(next.replace(timestamp, "")));
     if (
@@ -293,7 +298,7 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
         continue;
       }
       if (tab.writable && tab.names[0] === key) {
-        entries.push(tab.entry);
+        entries.push({ ...tab.entry, exactRow: true });
         rows.push(index);
       } else {
         legacyTabs.push(tab.entry);
@@ -384,23 +389,7 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
   );
   const eligible = current.filter((entry) => (entry.coveredFrom ?? -Infinity) === widest);
   const ordinary = eligible.filter((entry) => !entry.refreshId);
-  let fallback = ordinary.findLast((entry) => entry.requestId) ?? ordinary[0];
-  // A metadata-free legacy copy is not a newer publication of the same receipt.
-  if (
-    fallback?.requestId &&
-    legacyTabs.includes(fallback) &&
-    fallback.listedAt === undefined &&
-    fallback.truncatedCount === undefined
-  ) {
-    const requestId = fallback.requestId;
-    fallback =
-      ordinary.findLast(
-        (entry) =>
-          entry.requestId === requestId &&
-          entries.includes(entry) &&
-          (entry.listedAt !== undefined || entry.truncatedCount !== undefined),
-      ) ?? fallback;
-  }
+  const fallback = ordinary.findLast((entry) => entry.requestId) ?? ordinary[0];
   const keepsBoundary = legacyTabs.some((entry) => entry.through === through);
   return {
     through,
@@ -430,15 +419,16 @@ function resolveCursor(
     ? receipts.windowId(key, through, coveredFrom)
     : undefined;
   const requestId = entries.find((entry) => entry.requestId === expected)?.requestId;
-  // A numbered note may supply the listing marker without repeating the publication metadata.
+  // The chosen row may repeat only one field. Fill gaps separately at this cutoff and scope.
+  const markers = entries.filter(
+    (entry) => !entry.refreshId && (!entry.requestId || entry.requestId === requestId),
+  );
+  const listedAt =
+    fallback?.listedAt ?? markers.find((entry) => entry.listedAt !== undefined)?.listedAt;
   const truncatedCount =
     fallback?.truncatedCount ??
-    (requestId
-      ? entries.find(
-          (entry) =>
-            entry.requestId === requestId && !entry.refreshId && entry.truncatedCount !== undefined,
-        )?.truncatedCount
-      : undefined);
+    markers.find((entry) => entry.requestId === requestId && entry.truncatedCount !== undefined)
+      ?.truncatedCount;
   if (requestId) {
     const verified = entries.find(
       (entry) =>
@@ -461,7 +451,7 @@ function resolveCursor(
     through,
     ...scope,
     requestId,
-    listedAt: fallback?.listedAt,
+    listedAt,
     truncatedCount,
   };
 }
@@ -640,7 +630,10 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     });
     return {
       cursor,
-      coveredRequestId: complete?.requestId ?? fallback?.requestId,
+      // Keep canonical legacy receipts for rollback compatibility, but never trust a
+      // receipt written beside a decorated key unless it matches the resolved window.
+      coveredRequestId:
+        complete?.requestId ?? (fallback?.exactRow ? fallback.requestId : undefined),
       write(
         through: number,
         listedAt: number | undefined,
