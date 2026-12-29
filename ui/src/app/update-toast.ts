@@ -5,7 +5,7 @@ import { showToast, type ToastSeverity } from "../lib/toast.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { isMobileNavLayout, observeNavigationLayout } from "./mobile-nav-layout.ts";
 import { setMobileUpdate } from "./mobile-update.tsx";
-import { isNativeMobileHost } from "./native-web-chrome.ts";
+import { isNativeEmbedHost, isNativeMobileHost } from "./native-web-chrome.ts";
 import type { ApplicationOverlays } from "./overlays-types.ts";
 import { resolveKnownUpdateGuidance } from "./update-guidance.ts";
 
@@ -32,7 +32,8 @@ export function bindUpdateToast(
     registerEnglishCatalog(registerUpdateToastEnglish);
     const running = run.status === "running";
     const waiting = running && run.phase === "requested";
-    const reconnecting = running && gateway.snapshot.phase !== "connected";
+    const inline = running && !isNativeEmbedHost() && isMobileNavLayout();
+    const reconnecting = running && !inline && gateway.snapshot.phase !== "connected";
     const key = running ? (waiting ? "preparing" : "processing") : run.status;
     const message = reconnecting ? t("updates.dialog.reconnecting") : t(`updates.run.toast.${key}`);
     const description = reconnecting
@@ -42,7 +43,6 @@ export function bindUpdateToast(
           ? undefined
           : t(`updates.run.phase.${run.phase}`)
         : (resolveKnownUpdateGuidance(run.reason) ?? t("updates.run.toast.reviewOutcome"));
-    const inline = running && isMobileNavLayout();
     setMobileUpdate(inline ? [message, description].filter(Boolean).join(" · ") : "");
     if (inline) {
       current?.controller.abort();

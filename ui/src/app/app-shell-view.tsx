@@ -35,7 +35,7 @@ import { ShellDocks } from "./app-shell-docks.tsx";
 import { ShellLazyOverlays, type ShellElementAttributes } from "./app-shell-lazy-view.tsx";
 import { readShellView, type ShellView, type ShellViewHost } from "./app-shell-view-state.ts";
 import { loadDragPreview, previewDrag } from "./drag-preview.ts";
-import { MobileUpdate } from "./mobile-update.tsx";
+import { MobileUpdate, mobileUpdate } from "./mobile-update.tsx";
 import { isNativeMacWebChromeHost } from "./native-web-chrome.ts";
 import {
   beginNativeWindowDrag,
@@ -444,7 +444,9 @@ export function ApplicationShell(props: {
         <Show when={sidebarAlongsidePage()}>
           <SidebarDivider />
         </Show>
-        <MobileUpdate enabled={!view().mergedChatChrome} />
+        <MobileUpdate
+          enabled={!view().mergedChatChrome || (view().sessionRoute && !view().workbenchRoute)}
+        />
         <Show when={view().readOnlyConfigNotice} keyed>
           {(notice) => (
             <InlineAlert
@@ -476,7 +478,9 @@ export function ApplicationShell(props: {
         </Show>
         <main
           id="control-ui-main"
-          style={view().contentStyle}
+          style={
+            view().activeRoute === "new-session" && mobileUpdate() ? undefined : view().contentStyle
+          }
           class={[
             "content",
             {

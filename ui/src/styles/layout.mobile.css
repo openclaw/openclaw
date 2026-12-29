@@ -285,8 +285,11 @@
 .mobile-update {
   grid-area: update;
   display: flex;
-  flex: none;
   margin: 4px 12px;
+}
+
+:is(.agent-chat__header--mobile, .topbar):has(.mobile-header__notices) ~ .mobile-update {
+  margin-top: 42px;
 }
 
 .mobile-update > span,
@@ -482,17 +485,16 @@
     }
 
     & > .mobile-update,
-    & .shell-config-read-only {
+    & > .shell-config-read-only {
       margin-top: var(--floating-header-clearance);
-    }
 
-    & > .mobile-update + .shell-config-read-only {
-      margin-top: 0;
-    }
+      & + .shell-config-read-only {
+        margin-top: 0;
+      }
 
-    & > .mobile-update + main.content,
-    & .shell-config-read-only + main.content {
-      padding-top: 8px;
+      & + main.content {
+        padding-top: 8px;
+      }
     }
   }
 }

@@ -95,7 +95,6 @@ import {
 import { createSidebarAttentionStore } from "./sidebar-attention-store.ts";
 import { createStartupLifecycle, type StartupStep } from "./startup-lifecycle.ts";
 import { bindUpdateConfigWriteInterlock } from "./update-config-interlock.ts";
-import { bindUpdateToast } from "./update-toast.ts";
 import { openUpdateFailureTriage } from "./update-triage.ts";
 import { seedUserPreferences } from "./user-prefs-cache.ts";
 import { createWebPushCapability } from "./web-push.ts";
@@ -340,7 +339,19 @@ export function bootstrapApplication(
     connectionBootstrap,
   });
   const stopConfigWriteSuspension = bindUpdateConfigWriteInterlock(overlays, runtimeConfig);
-  const stopUpdateToast = bindUpdateToast(gateway, overlays);
+  async function startUpdateToast() {
+    const { bindUpdateToast } = await import("./update-toast.ts");
+    startupLifecycle.signal.throwIfAborted();
+    return bindUpdateToast(gateway, overlays);
+  }
+  const stopUpdateToast = overlays.subscribe(({ updateRun }) => {
+    if (updateRun?.origin.noticeSurface === "app") {
+      stopUpdateToast();
+      startupLifecycle.trackDisposer(startUpdateToast(), (error) =>
+        console.error("[openclaw] update notice unavailable", error),
+      );
+    }
+  });
   const navigation = createApplicationNavigationPreferences(theme);
   const nativeChatDrafts = createNativeChatDrafts();
   let shell: MountedApplicationShell | undefined;

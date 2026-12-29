@@ -1,8 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import { Icon } from "../components/solid/icon.tsx";
 
-const [mobileUpdate, setMobileUpdate] = createSignal("");
-export { setMobileUpdate };
+export const [mobileUpdate, setMobileUpdate] = createSignal("");
 
 export function MobileUpdate(props: { enabled: boolean }) {
   return (

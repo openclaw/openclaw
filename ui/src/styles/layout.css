@@ -460,7 +460,7 @@ html.openclaw-native-macos
 }
 
 div.shell.shell--onboarding {
-  grid-template-rows: 0 auto minmax(0, 1fr);
+  --shell-topbar-height: 0px;
 }
 
 .shell.shell--onboarding .topbar,
