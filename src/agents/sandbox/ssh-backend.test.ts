@@ -295,17 +295,6 @@ describe("ssh sandbox backend", () => {
     expect(commandAt().remoteCommand).toContain("/remote/openclaw/openclaw-ssh-agent-worker");
   });
 
-  it("keeps endpoint details on SSH runtime status failures", async () => {
-    const failure = Object.assign(
-      new Error("ssh: connect to host private.example port 2222: Connection refused"),
-      { code: 255 },
-    );
-    sshMocks.runSshSandboxCommand.mockRejectedValueOnce(failure);
-    await expect(
-      sshSandboxBackendManager.describeRuntime({ entry: runtimeEntry(), config: createConfig() }),
-    ).rejects.toBe(failure);
-    expect(commandAt()).not.toMatchObject({ ...managedProbe });
-  });
   it("rejects a cold agent owner before opening an SSH management session", async () => {
     markCold("worker", "agents.defaults.sandbox.ssh.identityData", "MISSING_SSH_IDENTITY");
 
@@ -548,21 +537,6 @@ describe("ssh sandbox backend", () => {
     },
   );
 
-  it("only requests SSH diagnosis for managed probes, not caller scripts", async () => {
-    const backend = await createPreprovisionedBackend();
-    const raw = commandResult("", "nested@guest: Permission denied (publickey).", 255);
-    sshMocks.runSshSandboxCommand.mockResolvedValueOnce(raw);
-    await expect(
-      backend.runShellCommand({ script: "ssh nested", allowFailure: true }),
-    ).resolves.toEqual(raw);
-    expect(sshMocks.runSshSandboxCommand.mock.calls.at(-1)?.[0]).not.toMatchObject({
-      ...managedProbe,
-    });
-    await backend.runShellCommand({ script: "pwd", ...managedProbe });
-    expect(sshMocks.runSshSandboxCommand.mock.calls.at(-1)?.[0]).toMatchObject({
-      ...managedProbe,
-    });
-  });
   it("adopts a preprovisioned workdir without clearing or uploading placement files", async () => {
     const remoteWorkspaceDir = "/srv/openclaw/workspaces/session-1";
     const backend = await createPreprovisionedBackend({
@@ -613,6 +587,7 @@ describe("ssh sandbox backend", () => {
     sshMocks.runSshSandboxCommand
       .mockResolvedValueOnce(commandResult("1\n"))
       .mockResolvedValueOnce(commandResult())
+      .mockResolvedValueOnce(commandResult())
       .mockResolvedValueOnce(commandResult(`${skillsWorkdir}\n`));
 
     const backend = await createBackend({ skillsWorkspaceDir });
@@ -645,6 +620,7 @@ describe("ssh sandbox backend", () => {
     const { skillsWorkspaceDir, skillsWorkdir } = await skillsFixture();
     sshMocks.runSshSandboxCommand
       .mockResolvedValueOnce(commandResult("1\n"))
+      .mockResolvedValueOnce(commandResult())
       .mockResolvedValueOnce(commandResult())
       .mockResolvedValueOnce(commandResult(`${skillsWorkdir}\n`))
       .mockResolvedValueOnce(commandResult());
@@ -687,7 +663,7 @@ describe("ssh sandbox backend", () => {
     const execSpec = await backend.buildExecSpec(defaultExec);
 
     expect(sshMocks.uploadDirectoryToSshTarget).not.toHaveBeenCalled();
-    const commandParams = commandAt(1);
+    const commandParams = commandAt(2);
     expect(commandParams.remoteCommand).toContain("openclaw-sandbox-skills-publish");
     expect(commandParams.remoteCommand).toContain("/workspace/.openclaw/sandbox-skills");
     await finalize(backend, execSpec);
@@ -727,5 +703,3 @@ describe("ssh sandbox backend", () => {
     });
   });
 });
-
-const managedProbe = { diagnoseTransport: true } as const;

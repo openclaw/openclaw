@@ -1,5 +1,5 @@
-import type { SandboxBackendHandle, SandboxFsBridge } from "openclaw/plugin-sdk/sandbox";
-import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+import type { SandboxFsBridge } from "openclaw/plugin-sdk/sandbox";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { sandboxExecServerRegistry } from "./sandbox-exec-server-registry.js";
 import { ensureCodexSandboxExecServerEnvironment } from "./sandbox-exec-server.js";
 import {
@@ -12,7 +12,6 @@ import {
   openSandboxSocket,
   rpc,
   specialPath,
-  registerSandboxPublicGuidance,
   waitForSocketClose,
 } from "./sandbox-exec-server.test-helpers.js";
 
@@ -71,50 +70,6 @@ function makeWorkspacePolicy(path: unknown, access: "read" | "deny" = "deny") {
 }
 
 describe("OpenClaw Codex sandbox exec-server filesystem", () => {
-  it("keeps listing internals off the sandbox SDK while allowing legacy bridges", () => {
-    type SDK = typeof import("openclaw/plugin-sdk/sandbox");
-    type CommandKeys =
-      | keyof import("openclaw/plugin-sdk/sandbox").SandboxBackendCommandParams
-      | keyof import("openclaw/plugin-sdk/sandbox").SandboxBackendCommandResult
-      | keyof Parameters<SDK["runSshSandboxCommand"]>[0];
-    expectTypeOf<
-      Extract<CommandKeys, "diagnoseTransport" | "sshFailure" | "sshConnectionReason">
-    >().toEqualTypeOf<never>();
-    type RunnerKeys =
-      | keyof import("openclaw/plugin-sdk/run-command").PluginCommandRunOptions
-      | keyof import("openclaw/plugin-sdk/run-command").PluginCommandRunResult;
-    expectTypeOf<
-      Extract<RunnerKeys, "signal" | "launchErrorCode" | "timedOut">
-    >().toEqualTypeOf<never>();
-    type Exports = keyof typeof import("openclaw/plugin-sdk/sandbox");
-    expectTypeOf<
-      Extract<
-        Exports,
-        "registerSandboxPublicGuidance" | "readSandboxPublicGuidance" | "sshFailureGuidance"
-      >
-    >().toEqualTypeOf<never>();
-    expectTypeOf<
-      Extract<keyof SandboxBackendHandle, "withDirectoryListing">
-    >().toEqualTypeOf<never>();
-    expectTypeOf<Pick<SandboxFsBridge, "resolveDirectoryReadPolicyPath">>().toEqualTypeOf<
-      Partial<Pick<SandboxFsBridge, "resolveDirectoryReadPolicyPath">>
-    >();
-  });
-  it("keeps listing internals off the sandbox SDK while allowing legacy bridges", () => {
-    type Exports = keyof typeof import("openclaw/plugin-sdk/sandbox");
-    expectTypeOf<
-      Extract<
-        Exports,
-        "registerSandboxPublicGuidance" | "readSandboxPublicGuidance" | "sshFailureGuidance"
-      >
-    >().toEqualTypeOf<never>();
-    expectTypeOf<
-      Extract<keyof SandboxBackendHandle, "withDirectoryListing">
-    >().toEqualTypeOf<never>();
-    expectTypeOf<Pick<SandboxFsBridge, "resolveDirectoryReadPolicyPath">>().toEqualTypeOf<
-      Partial<Pick<SandboxFsBridge, "resolveDirectoryReadPolicyPath">>
-    >();
-  });
   it("returns the required Codex file size in sandbox metadata", async () => {
     const socket = await connect({
       stat: async () => ({ type: "file", size: 1234, mtimeMs: 5678 }),
@@ -181,11 +136,14 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     ).resolves.toEqual({});
     expect(mkdirp).toHaveBeenCalledWith({ filePath: "/workspace/legacy-dir" });
     await expect(copy(socket, "source.txt", "copied.txt")).resolves.toEqual({});
-    expect(copyFile).toHaveBeenCalledWith({
-      sourcePath: "/workspace/source.txt",
-      destinationPath: "/workspace/copied.txt",
-      mkdir: true,
-    });
+    expect(copyFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourcePath: "/workspace/source.txt",
+        destinationPath: "/workspace/copied.txt",
+        mkdir: true,
+        signal: expect.any(AbortSignal),
+      }),
+    );
     await expect(
       fileRpc(socket, "remove", "legacy.txt", { recursive: false, force: false }),
     ).resolves.toEqual({});
@@ -237,6 +195,611 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(copyFile).not.toHaveBeenCalled();
   });
 
+  it("denies copies whose canonical source is policy-protected", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const stat = vi.fn(async () => ({ ...fileStat(7), type: "file" as const }));
+    const socket = await connect({
+      copyFile,
+      stat,
+      copySourceAdmission: {
+        resolvePolicyPaths: async () => ["/workspace/private/secret.txt"] as [string, ...string[]],
+        readDirectory: async () => [],
+      },
+    });
+    let error: Error | undefined;
+    try {
+      await copy(socket, "public/alias_direct/secret.txt", "public/exfil.txt", {
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      });
+    } catch (caught) {
+      error = caught as Error;
+    }
+    expect(error).toBeDefined();
+    expect(error!.message).toContain("Codex fs sandbox denied read access");
+    expect(error!.message).toContain("/workspace/public/alias_direct/secret.txt");
+    expect(error!.message).not.toContain("/workspace/private");
+    expect(stat).not.toHaveBeenCalled();
+    expect(copyFile).not.toHaveBeenCalled();
+  });
+
+  it("passes the canonical source policy path to copyFile", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const socket = await connect({
+      copyFile,
+      copySourceAdmission: {
+        resolvePolicyPaths: async () => ["/workspace/public/ok.txt"] as [string, ...string[]],
+        readDirectory: async () => [],
+      },
+    });
+    await expect(
+      copy(socket, "public/alias.txt", "public/copied.txt", {
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).resolves.toEqual({});
+    expect(copyFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourcePath: "/workspace/public/alias.txt",
+        destinationPath: "/workspace/public/copied.txt",
+        expectedPolicyPath: "/workspace/public/ok.txt",
+      }),
+    );
+  });
+
+  it("enforces all applicable directory policy paths before listing", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const readDirectory = vi.fn(async () => []);
+    const socket = await connect({
+      copyFile,
+      copySourceAdmission: {
+        resolvePolicyPaths: async () =>
+          ["/workspace/public/dir", "/workspace/private/dir"] as [string, ...string[]],
+        readDirectory,
+      },
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    await expect(
+      copy(socket, "public/dir", "public/backup", {
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("Codex fs sandbox denied read access");
+    expect(readDirectory).not.toHaveBeenCalled();
+    expect(copyFile).not.toHaveBeenCalled();
+  });
+
+  it("honors a decisive deny glob on an alternate copy source path", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const readDirectory = vi.fn(async () => []);
+    const socket = await connect({
+      copyFile,
+      copySourceAdmission: {
+        resolvePolicyPaths: async () =>
+          ["/workspace/public/dir", "/workspace/private/dir"] as [string, ...string[]],
+        readDirectory,
+      },
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    const policy = codexFsSandboxContext({
+      entries: [
+        { path: { type: "path", path: "file:///workspace/public" }, access: "write" },
+        { path: globPath("/workspace/private/**"), access: "deny" },
+      ],
+    });
+    await expect(
+      copy(socket, "public/dir", "public/backup", {
+        recursive: true,
+        sandbox: policy,
+      }),
+    ).rejects.toThrow("Codex fs sandbox denied read access");
+    expect(readDirectory).not.toHaveBeenCalled();
+    expect(copyFile).not.toHaveBeenCalled();
+  });
+
+  it("allows an unmentioned alternate mount name for an admitted directory", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const readDirectory = vi.fn(async () => []);
+    const socket = await connect({
+      copyFile,
+      copySourceAdmission: {
+        resolvePolicyPaths: async () =>
+          ["/workspace/public/dir", "/workspace/agent/dir"] as [string, ...string[]],
+        readDirectory,
+      },
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    await expect(
+      copy(socket, "public/dir", "public/backup", {
+        recursive: true,
+        sandbox: codexFsSandboxContext({
+          entries: [
+            {
+              path: { type: "path", path: "file:///workspace/public" },
+              access: "write",
+            },
+          ],
+        }),
+      }),
+    ).resolves.toEqual({});
+    expect(readDirectory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/dir",
+        expectedPolicyPath: "/workspace/public/dir",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+  });
+
+  it("rejects an opted-in copy admission with no policy path", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const readDirectory = vi.fn(async () => []);
+    const socket = await connect({
+      copyFile,
+      copySourceAdmission: {
+        resolvePolicyPaths: async () => [] as unknown as [string, ...string[]],
+        readDirectory,
+      },
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    await expect(
+      copy(socket, "public/dir", "public/backup", {
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("copy source admission returned no policy path");
+    expect(readDirectory).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "bounds a directly requested authorized file link with recursive=%s",
+    async (recursive) => {
+      const data = Buffer.from("allowed bytes");
+      const readFile = vi.fn(async () => data);
+      const writeFile = vi.fn(async () => undefined);
+      const copyFile = vi.fn(async () => undefined);
+      const target = "/workspace/public/target";
+      const statCopySource = vi.fn(async () => ({
+        type: "other" as const,
+        size: data.length,
+        mtimeMs: 1,
+      }));
+      const socket = await connect({
+        readFile,
+        writeFile,
+        copyFile,
+        statCopySource,
+        copySourceAdmission: {
+          resolvePolicyPaths: async () => [target],
+          readDirectory: async () => [],
+        },
+      });
+      await copy(socket, "public/alias", "public/output", {
+        recursive,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      });
+      expect(statCopySource).toHaveBeenCalledWith(
+        expect.objectContaining({
+          filePath: "/workspace/public/alias",
+          expectedPolicyPath: target,
+        }),
+      );
+      expect(readFile).toHaveBeenCalledWith(
+        expect.objectContaining({ expectedPolicyPath: target, maxBytes: 512 * 1024 * 1024 }),
+      );
+      expect(copyFile).not.toHaveBeenCalled();
+      expect(writeFile).toHaveBeenCalledWith(
+        expect.objectContaining({ filePath: "/workspace/public/output", data }),
+      );
+    },
+  );
+
+  it("honors mounted source rejection before either copy data path", async () => {
+    const readFile = vi.fn(async () => Buffer.from("permitted target"));
+    const copyFile = vi.fn(async () => undefined);
+    const writeFile = vi.fn(async () => undefined);
+    const socket = await connect({
+      readFile,
+      copyFile,
+      writeFile,
+      stat: async () => ({ type: "other", size: 1, mtimeMs: 1 }),
+      statCopySource: async () => {
+        throw new Error("Cannot copy unsupported filesystem entry");
+      },
+      copySourceAdmission: {
+        resolvePolicyPaths: async () => ["/workspace/public/target"],
+        readDirectory: async () => [],
+      },
+    });
+    await expect(
+      copy(socket, "public/alias", "public/output", {
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("unsupported filesystem entry");
+    expect(readFile).not.toHaveBeenCalled();
+    expect(copyFile).not.toHaveBeenCalled();
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it("preserves the requested source entry kind for recursive copy", async () => {
+    const mkdirp = vi.fn(async () => undefined);
+    const readFile = vi.fn(async () => {
+      throw new Error("EISDIR: illegal operation on a directory, read");
+    });
+    const stat = vi.fn(async (params?: { expectedPolicyPath?: string }) =>
+      params?.expectedPolicyPath !== undefined
+        ? { type: "directory" as const, size: 1, mtimeMs: 1 }
+        : { type: "other" as const, size: 1, mtimeMs: 1 },
+    );
+    const socket = await connect({
+      mkdirp,
+      readFile,
+      stat,
+      copySourceAdmission: {
+        resolvePolicyPaths: async () => ["/workspace/public/drafts"] as [string, ...string[]],
+        readDirectory: async () => [],
+      },
+    });
+    await expect(
+      copy(socket, "public/drafts-link", "public/backup", {
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("EISDIR");
+    expect(stat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/drafts-link",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(mkdirp).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "copies only published mirror members after source admission (first seed: %s)",
+    async (first) => {
+      const copyFile = vi.fn(async () => undefined);
+      const mkdirp = vi.fn(async () => undefined);
+      const order: string[] = [];
+      const visible = { name: "published.txt", isDirectory: false, isFile: true };
+      let seeded = !first;
+      const socket = await connect({
+        copyFile,
+        mkdirp,
+        copySourceAdmission: {
+          resolvePolicyPaths: async ({ filePath }) => {
+            order.push("authorize");
+            return [filePath];
+          },
+          readPublishedDirectory: async () => {
+            expect(mkdirp).not.toHaveBeenCalled();
+            order.push("guest");
+            seeded = true;
+            return [visible];
+          },
+          readDirectory: async () => {
+            order.push("host");
+            return [...(seeded ? [visible] : []), { ...visible, name: "host-only.txt" }];
+          },
+        },
+        stat: async ({ filePath }) =>
+          filePath.endsWith("/dir") ? { type: "directory", size: 0, mtimeMs: 1 } : fileStat(1),
+      });
+      await expect(
+        copy(socket, "public/dir", "public/backup", {
+          recursive: true,
+          sandbox: makeWorkspacePolicy({
+            type: "path",
+            path: "file:///workspace/private",
+            access: "deny",
+          }),
+        }),
+      ).resolves.toEqual({});
+      expect(order.slice(0, 4)).toEqual(["authorize", "guest", "authorize", "host"]);
+      expect(copyFile).toHaveBeenCalledTimes(1);
+      expect(copyFile).toHaveBeenCalledWith(
+        expect.objectContaining({ sourcePath: "/workspace/public/dir/published.txt" }),
+      );
+    },
+  );
+
+  it.each([false, true])(
+    "reports an actionable mirror mismatch without naming the child (wrong type: %s)",
+    async (wrongType) => {
+      const mkdirp = vi.fn(async () => undefined);
+      const name = "private-report.txt";
+      const socket = await connect({
+        mkdirp,
+        copySourceAdmission: {
+          resolvePolicyPaths: async ({ filePath }) => [filePath],
+          readPublishedDirectory: async () => [{ name, isDirectory: false, isFile: true }],
+          readDirectory: async ({ publishedNames }) => {
+            expect(publishedNames).toEqual(new Set([name]));
+            return wrongType ? [{ name, isDirectory: true, isFile: false }] : [];
+          },
+        },
+        stat: async () => ({ type: "directory", size: 0, mtimeMs: 1 }),
+      });
+      const result = copy(socket, "public/dir", "public/backup", {
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      });
+      await expect(result).rejects.toThrow(
+        /published copy source could not be verified.*Retry after the mirror syncs or select another source/,
+      );
+      await expect(result).rejects.not.toThrow(name);
+      expect(mkdirp).not.toHaveBeenCalled();
+    },
+  );
+
+  it("binds recursive copy listing to the admitted directory", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const mkdirp = vi.fn(async () => undefined);
+    const readAdmittedDirectory = vi.fn(async () => [
+      { name: "child.txt", isDirectory: false, isFile: true },
+    ]);
+    const copySourceAdmission = {
+      resolvePolicyPaths: async ({ filePath }: { filePath: string }) =>
+        [filePath] as [string, ...string[]],
+      readDirectory: readAdmittedDirectory,
+    };
+    const socket = await connect({
+      copyFile,
+      mkdirp,
+      copySourceAdmission,
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async ({ filePath }) => ({
+        type: filePath.endsWith("/dir") ? ("directory" as const) : ("file" as const),
+        size: 1,
+        mtimeMs: 1,
+      }),
+    });
+    await expect(
+      rpc(socket, "fs/copy", {
+        sourcePath: uri("public/dir"),
+        destinationPath: uri("public/backup"),
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).resolves.toEqual({});
+    expect(readAdmittedDirectory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/dir",
+        expectedPolicyPath: "/workspace/public/dir",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(mkdirp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/backup",
+        pinnedPath: "/workspace/public/backup",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(copyFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourcePath: "/workspace/public/dir/child.txt",
+        destinationPath: "/workspace/public/backup/child.txt",
+        expectedPolicyPath: "/workspace/public/dir/child.txt",
+      }),
+    );
+  });
+
+  it("rejects invalid admitted child names before creating the destination", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const mkdirp = vi.fn(async () => undefined);
+    const readAdmittedDirectory = vi.fn(async () => [
+      { name: "reports/note.txt", isDirectory: false, isFile: true },
+    ]);
+    const socket = await connect({
+      copyFile,
+      mkdirp,
+      copySourceAdmission: {
+        resolvePolicyPaths: async ({ filePath }: { filePath: string }) =>
+          [filePath] as [string, ...string[]],
+        readDirectory: readAdmittedDirectory,
+      },
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    await expect(
+      rpc(socket, "fs/copy", {
+        sourcePath: uri("public/dir"),
+        destinationPath: uri("public/backup"),
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("Invalid sandbox directory entry name");
+    expect(mkdirp).not.toHaveBeenCalled();
+    expect(copyFile).not.toHaveBeenCalled();
+  });
+
+  it("refuses recursive copy before creating the destination if the admitted directory changed", async () => {
+    const mkdirp = vi.fn(async () => undefined);
+    const readAdmittedDirectory = vi.fn(async () => {
+      throw new Error("Sandbox directory changed after authorization: /workspace/public/dir");
+    });
+    const copySourceAdmission = {
+      resolvePolicyPaths: async ({ filePath }: { filePath: string }) =>
+        [filePath] as [string, ...string[]],
+      readDirectory: readAdmittedDirectory,
+    };
+    const socket = await connect({
+      mkdirp,
+      copySourceAdmission,
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    await expect(
+      rpc(socket, "fs/copy", {
+        sourcePath: uri("public/dir"),
+        destinationPath: uri("public/backup"),
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("changed after authorization");
+    expect(mkdirp).not.toHaveBeenCalled();
+  });
+
+  it("creates the destination for an admitted recursive copy with an empty listing", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const mkdirp = vi.fn(async () => undefined);
+    const readAdmittedDirectory = vi.fn(async () => []);
+    const copySourceAdmission = {
+      resolvePolicyPaths: async ({ filePath }: { filePath: string }) =>
+        [filePath] as [string, ...string[]],
+      readDirectory: readAdmittedDirectory,
+    };
+    const socket = await connect({
+      copyFile,
+      mkdirp,
+      copySourceAdmission,
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    await expect(
+      rpc(socket, "fs/copy", {
+        sourcePath: uri("public/dir"),
+        destinationPath: uri("public/backup"),
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).resolves.toEqual({});
+    expect(readAdmittedDirectory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/dir",
+        expectedPolicyPath: "/workspace/public/dir",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(mkdirp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/backup",
+        pinnedPath: "/workspace/public/backup",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+  });
+
+  it("falls back to legacy recursive listing when the bridge has no admitted listing", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const mkdirp = vi.fn(async () => undefined);
+    const stat = vi.fn(async ({ filePath }: { filePath: string }) => ({
+      type: filePath.endsWith("/dir") ? ("directory" as const) : ("file" as const),
+      size: 1,
+      mtimeMs: 1,
+    }));
+    const socket = await connect({
+      copyFile,
+      mkdirp,
+      runShellCommand: async () => ({
+        stdout: Buffer.from("ffile.txt\0"),
+        stderr: Buffer.alloc(0),
+        code: 0,
+      }),
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat,
+    });
+    await expect(
+      rpc(socket, "fs/copy", {
+        sourcePath: uri("public/dir"),
+        destinationPath: uri("public/backup"),
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).resolves.toEqual({});
+    expect(mkdirp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/backup",
+        pinnedPath: "/workspace/public/backup",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(copyFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourcePath: "/workspace/public/dir/file.txt",
+        destinationPath: "/workspace/public/backup/file.txt",
+      }),
+    );
+  });
+
   it("honors Codex fs sandbox protected metadata carveouts", async () => {
     const remove = vi.fn(async () => undefined);
     const writeFile = vi.fn(async () => undefined);
@@ -284,520 +847,6 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(writeFile).toHaveBeenCalledTimes(1);
   });
 
-  it("passes the admitted file identity to content and metadata operations", async () => {
-    const readFile = vi.fn(async () => Buffer.from("ok"));
-    const stat = vi.fn(async () => fileStat(2));
-    const expectedPolicyPath = "/workspace/physical.txt";
-    const socket = await connect({
-      readFile,
-      stat,
-      resolveReadPolicyPath: async () => expectedPolicyPath,
-    });
-    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    for (const [method, params] of [
-      ["open", { handleId: "read" }],
-      ["readFile", {}],
-      ["getMetadata", {}],
-    ] as const) {
-      readFile.mockClear();
-      stat.mockClear();
-      await fileRpc(socket, method, "allowed.txt", { ...params, sandbox });
-      const binding = expect.objectContaining({ expectedPolicyPath });
-      if (method !== "getMetadata") {
-        expect(readFile).toHaveBeenCalledWith(binding);
-      }
-      if (method !== "readFile") {
-        expect(stat).toHaveBeenCalledWith(binding);
-      }
-    }
-  });
-
-  it.each([
-    [
-      { code: "GATEWAY_STATE_OWNER_REQUIRED" },
-      "Retry through the owning Gateway or ask the operator to resolve Gateway state ownership first.",
-    ],
-    [
-      { code: "ENOSPC", sshFailure: "SANDBOX_SSH_TEMP_STORAGE" },
-      "SSH setup ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
-    ],
-    [
-      { code: "EACCES", sshFailure: "SANDBOX_SSH_TEMP_ACCESS" },
-      "SSH setup cannot write temporary files. Ask the operator to check the Gateway service account’s write access to its temporary directory.",
-    ],
-  ])("redacts listing startup failures %j", async (fields, message) => {
-    const socket = await connect({
-      resolveDirectoryReadPolicyPath: async () => {
-        throw Object.assign(new Error("private.example /secret/guest"), fields);
-      },
-    });
-    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
-      code: -32603,
-      message,
-    });
-    socket.close();
-  });
-  it.each(["unrestricted", "restricted"])(
-    "preserves the recreation remedy for %s listings",
-    async (mode) => {
-      const socket = await connect({
-        resolveDirectoryReadPolicyPath: async () => "/workspace/reports",
-        runShellCommand: async () => {
-          throw Object.assign(new Error("private.example /secret/guest"), {
-            code: "SANDBOX_RUNTIME_REMOVING",
-          });
-        },
-      });
-      const options =
-        mode === "restricted"
-          ? { sandbox: makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" }) }
-          : {};
-      await expect(fileRpc(socket, "readDirectory", "reports", options)).rejects.toMatchObject({
-        code: -32603,
-        message:
-          "Sandbox runtime was removed or is being removed. Retry after sandbox recreation completes.",
-      });
-      socket.close();
-    },
-  );
-  it.each(["admission", "enumeration", "unrestricted"])(
-    "redacts Docker daemon refusals during %s",
-    async (phase) => {
-      const fail = () => {
-        throw Object.assign(new Error("runtime-id /private/docker.sock"), {
-          sandboxDaemonFailure: "SANDBOX_DOCKER_DAEMON",
-        });
-      };
-      const socket = await connect({
-        resolveDirectoryReadPolicyPath: async () =>
-          phase === "admission" ? fail() : "/workspace/reports",
-        runShellCommand: async () => fail(),
-      });
-      const options =
-        phase === "unrestricted"
-          ? {}
-          : { sandbox: makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" }) };
-      await expect(fileRpc(socket, "readDirectory", "reports", options)).rejects.toMatchObject({
-        code: -32603,
-        message:
-          "Sandbox Docker daemon is unavailable or has changed. Ask the operator to restore the sandbox’s Docker daemon and retry.",
-      });
-      socket.close();
-    },
-  );
-  it("redacts the Docker executable path after local launch refusal", async () => {
-    const socket = await connect({
-      runShellCommand: async () => {
-        throw Object.assign(new Error("spawn /private/docker"), {
-          code: "EACCES",
-          sandboxLaunchFailure: "SANDBOX_DOCKER_EXECUTE",
-        });
-      },
-    });
-    await expect(fileRpc(socket, "readDirectory", "reports", {})).rejects.toMatchObject({
-      code: -32603,
-      message:
-        "Docker could not start. Ask the operator to check the Gateway service account’s execute permissions for the Docker CLI.",
-    });
-    socket.close();
-  });
-  it.each([true, false])(
-    "rejects forged public creation guidance (admission: %s)",
-    async (admission) => {
-      const fail = () => {
-        throw Object.assign(new Error("private /secret"), {
-          code: "SANDBOX_ROOTFS_MISSING",
-          publicCreationGuidance: "private.example /private/rootfs",
-        });
-      };
-      const socket = await connect({
-        resolveDirectoryReadPolicyPath: async () => (admission ? fail() : "/workspace/reports"),
-        runShellCommand: async () => fail(),
-      });
-      const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-      await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
-        code: -32603,
-        message:
-          "Sandbox creation failed. Ask the operator to check the configured creation sources.",
-      });
-      socket.close();
-    },
-  );
-  it("never treats raw OpenShell creation errors as public guidance", async () => {
-    const socket = await connect({
-      runShellCommand: async () => {
-        throw Object.assign(new Error("policy /private/source"), {
-          code: "SANDBOX_CREATION_POLICY_MISSING",
-        });
-      },
-    });
-    await expect(fileRpc(socket, "readDirectory", "reports", {})).rejects.toMatchObject({
-      code: -32603,
-      message:
-        "Sandbox creation failed. Ask the operator to check the configured creation sources.",
-    });
-    socket.close();
-  });
-  it.each(["admission", "enumeration"])(
-    "uses only registered recovery text on container refusal during %s",
-    async (phase) => {
-      const remedy =
-        "Sandbox container is unavailable. Ask the operator to restore the sandbox and retry.";
-      const socket = await connect({
-        resolveDirectoryReadPolicyPath: async () => {
-          if (phase === "admission") {
-            throw registerSandboxPublicGuidance(new Error("private container ID"), remedy);
-          }
-          return "/workspace/reports";
-        },
-        runShellCommand: async () =>
-          registerSandboxPublicGuidance(
-            { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.from("private container ID") },
-            remedy,
-          ),
-      });
-      const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-      await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
-        code: -32603,
-        message:
-          "Sandbox container is unavailable. Ask the operator to restore the sandbox and retry.",
-      });
-      socket.close();
-    },
-  );
-  it.each([true, false])(
-    "uses public guidance for listing preparation (restricted: %s)",
-    async (restricted) => {
-      const runShellCommand = vi.fn();
-      const socket = await connect({
-        runShellCommand,
-        withDirectoryListing: async () => {
-          throw registerSandboxPublicGuidance(
-            new Error("provider private.example /secret"),
-            "Retry after restoring the sandbox.",
-          );
-        },
-      });
-      const options = restricted
-        ? { sandbox: makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" }) }
-        : {};
-      await expect(fileRpc(socket, "readDirectory", "reports", options)).rejects.toMatchObject({
-        code: -32603,
-        message: "Retry after restoring the sandbox.",
-      });
-      expect(runShellCommand).not.toHaveBeenCalled();
-      socket.close();
-    },
-  );
-  it.each([true, false])(
-    "redacts bridge resolution failure (restricted: %s)",
-    async (restricted) => {
-      const runShellCommand = vi.fn();
-      const socket = await connect({
-        runShellCommand,
-        resolveDirectoryReadPolicyPath: async () => "/workspace/reports",
-        resolvePath: () => {
-          throw registerSandboxPublicGuidance(
-            new Error("host /private/location"),
-            "Restore the workspace mount.",
-          );
-        },
-      });
-      const options = restricted
-        ? { sandbox: makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" }) }
-        : {};
-      await expect(fileRpc(socket, "readDirectory", "reports", options)).rejects.toMatchObject({
-        code: -32603,
-        message: "Restore the workspace mount.",
-      });
-      expect(runShellCommand).not.toHaveBeenCalled();
-      socket.close();
-    },
-  );
-  it("reports missing find after admission without guest paths", async () => {
-    const socket = await connect({
-      resolveDirectoryReadPolicyPath: async () => "/workspace/reports",
-      runShellCommand: async () => ({
-        code: 127,
-        stdout: Buffer.alloc(0),
-        stderr: Buffer.from("/private/bin/sh: find: not found"),
-      }),
-    });
-    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
-      code: -32603,
-      message:
-        "Directory listing utility unavailable. Ask the operator to restore find in the sandbox image.",
-    });
-    socket.close();
-  });
-  it("redacts temporary SSH config write failures", async () => {
-    const socket = await connect({
-      resolveDirectoryReadPolicyPath: async () => {
-        throw Object.assign(new Error("EACCES /private/config"), {
-          code: "EACCES",
-          sandboxSetupFailure: "SANDBOX_TEMP_ACCESS",
-        });
-      },
-    });
-    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
-      code: -32603,
-      message:
-        "OpenShell SSH setup cannot write temporary files. Ask the operator to check the Gateway service account’s write access to its temporary directory.",
-    });
-    socket.close();
-  });
-  it.each([
-    [
-      "SANDBOX_OUTSIDE_ROOT",
-      "Path is outside the sandbox mounts. Choose a path under the sandbox root.",
-    ],
-    [
-      "SANDBOX_SETUP_STORAGE",
-      "OpenShell SSH setup ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
-    ],
-    [
-      "SANDBOX_BACKEND_SETUP",
-      "Sandbox backend setup failed. Retry or ask the operator to check the sandbox and SSH configuration.",
-    ],
-  ])("redacts directory admission diagnostics for %s", async (code, message) => {
-    const socket = await connect({
-      resolveDirectoryReadPolicyPath: async () => {
-        throw Object.assign(new Error("Permission denied: private.example /secret/guest"), {
-          code,
-        });
-      },
-    });
-    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
-      code: -32603,
-      message,
-    });
-    socket.close();
-  });
-
-  it.each([
-    [
-      "SANDBOX_SSH_CONFIG_PROVIDER",
-      "OpenShell SSH configuration lookup failed. Ask the operator to check provider access and availability, then retry.",
-    ],
-    [
-      "SANDBOX_SSH_CONFIG",
-      "Failed to parse SSH config output. Ask the operator to check the sandbox SSH Host entry.",
-    ],
-    [
-      "SANDBOX_SETUP_STORAGE",
-      "OpenShell SSH setup ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
-    ],
-    [
-      "SANDBOX_BACKEND_SETUP",
-      "Sandbox backend setup failed. Retry or ask the operator to check the sandbox and SSH configuration.",
-    ],
-    [
-      "SANDBOX_LEGACY_RUNTIME_UNAVAILABLE",
-      "Registered legacy OpenShell sandbox is unavailable. Ask the operator to preserve remote work and run openclaw sandbox recreate --session <scope> to migrate this session.",
-    ],
-    [
-      "SANDBOX_CREATION_SOURCE_FILE",
-      "OpenShell creation source is not operator-owned or has unsafe file permissions. Use a private, single-link regular file owned by the operator or root and remove group and other write access.",
-    ],
-    [
-      "SANDBOX_CREATION_SOURCE_PARENT",
-      "OpenShell creation source has an unsafe parent directory. Check parent ownership and remove group and other write access or choose a trusted directory.",
-    ],
-    [
-      "SANDBOX_LOCAL_IMAGE_UNSUPPORTED",
-      "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.",
-    ],
-    [
-      "SANDBOX_CREATION_SOURCE_UNREADABLE",
-      "OpenShell creation source is unreadable. Ask the operator to check the Gateway service account's read access to the configured policy or rootfs archive.",
-    ],
-    [
-      "SANDBOX_SSH_IDENTITY",
-      "Sandbox SSH identity could not be loaded. Ask the operator to check the configured key format.",
-    ],
-    [
-      "SANDBOX_SSH_AUTH",
-      "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.",
-    ],
-    [
-      "SANDBOX_SSH_HOST_KEY",
-      "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.",
-    ],
-    [
-      "SANDBOX_SSH_CONNECTION",
-      "Sandbox connection failed. Retry or ask the operator to check connectivity.",
-    ],
-    [
-      "SANDBOX_OPENSHELL_TIMEOUT",
-      "OpenShell command timed out. Retry or ask the operator to check provider availability and the configured timeout.",
-    ],
-    [
-      "SANDBOX_OPENSHELL_WORKDIR",
-      "OpenShell working directory unavailable. Ask the operator to restore the Gateway workspace and check directory access.",
-    ],
-    [
-      "SANDBOX_OPENSHELL_LAUNCH",
-      "OpenShell CLI could not start. Ask the operator to check the Gateway command path and execution permissions.",
-    ],
-    [
-      "SANDBOX_SSH_LAUNCH",
-      "Local SSH client could not start. Ask the operator to check the Gateway SSH client and command path.",
-    ],
-    [
-      "SANDBOX_POLICY_STORAGE",
-      "OpenShell policy staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
-    ],
-    [
-      "SANDBOX_OPENSHELL_CLI_MISSING",
-      "OpenShell CLI not found. Ask the operator to install it or correct the Gateway command path.",
-    ],
-    [
-      "SANDBOX_PROVIDER_LOOKUP",
-      "OpenShell sandbox lookup failed. Ask the operator to check provider availability and access, then retry.",
-    ],
-    [
-      "SANDBOX_PROVIDER_CREATE",
-      "OpenShell sandbox creation failed. Ask the operator to check the configured image and provider access, then retry.",
-    ],
-    [
-      "SANDBOX_ROOTFS_MISSING",
-      "OpenShell rootfs archive not found. Ask the operator to restore the archive or correct its configured location.",
-    ],
-    [
-      "SANDBOX_CREATION_POLICY_MISSING",
-      "OpenShell creation policy file not found. Ask the operator to restore the policy file or configure its correct trusted path.",
-    ],
-    [
-      "SANDBOX_UNTRUSTED_CREATION_SOURCE",
-      "OpenShell creation source is not operator-owned. Ask the operator to move it outside agent workspaces and configure its trusted path.",
-    ],
-    [
-      "SANDBOX_UNVERIFIED_RUNTIME",
-      "OpenShell sandbox creation source could not be verified. Files were preserved. Ask the operator to export and verify a backup of remote work, stop the OpenClaw Gateway, wait for state ownership to release, then run openclaw sandbox recreate --session <scope> offline with the original OpenShell gateway and workspace selected.",
-    ],
-    [
-      "SANDBOX_WORKSPACE_ROOT_SYMLINK",
-      "The workspace root is a symlink. Ask the operator to check the workspace mount.",
-    ],
-    [
-      "SANDBOX_WORKSPACE_COMPONENT",
-      "A non-directory blocks the materialized skills directory. Ask the operator to check the skills mount.",
-    ],
-    [
-      "SANDBOX_WORKSPACE_SYMLINK",
-      "A symlink blocks the materialized skills directory. Ask the operator to check the workspace mounts.",
-    ],
-    [
-      "SANDBOX_WORKSPACE_PREPARATION",
-      "Sandbox workspace preparation failed. Retry or ask the operator to check workspace publication.",
-    ],
-    [
-      "SANDBOX_GUEST_COMMAND",
-      "Sandbox guest command failed. Retry or ask the operator to check the sandbox runtime.",
-    ],
-  ])("sanitizes %s during admission and enumeration", async (code, message) => {
-    for (const admission of [true, false]) {
-      const fail = () => {
-        const failure = Object.assign(new Error("Permission denied: private.example /secret"), {
-          code,
-        });
-        const remedy = fixtureCreationGuidance(code) ?? fixtureSshGuidance(code, undefined);
-        if (remedy) {
-          throw registerSandboxPublicGuidance(failure, remedy);
-        }
-        throw failure;
-      };
-      const socket = await connect({
-        resolveDirectoryReadPolicyPath: async () => (admission ? fail() : "/workspace/reports"),
-        runShellCommand: async () => fail(),
-      });
-      const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-      await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
-        code: -32603,
-        message,
-      });
-      socket.close();
-    }
-  });
-
-  it("redacts the workspace upload path on temporary storage failure", async () => {
-    const socket = await connect({
-      resolveDirectoryReadPolicyPath: async () => {
-        throw Object.assign(new Error("ENOSPC /private/upload"), {
-          code: "ENOSPC",
-          sandboxSetupFailure: "SANDBOX_UPLOAD_STORAGE",
-        });
-      },
-    });
-    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
-      code: -32603,
-      message:
-        "OpenShell workspace staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
-    });
-    socket.close();
-  });
-  it.each(["docker", "podman"])(
-    "names missing %s without disclosing the executable path",
-    async (engineId) => {
-      const socket = await connect({
-        runShellCommand: async () => {
-          throw Object.assign(new Error("/private/engine"), { code: "INVALID_CONFIG", engineId });
-        },
-      });
-      await expect(fileRpc(socket, "readDirectory", "reports", {})).rejects.toMatchObject({
-        code: -32603,
-        message: `Sandbox container engine not found. Ask the operator to install ${engineId} and make it available on the Gateway PATH.`,
-      });
-      socket.close();
-    },
-  );
-  it.each([
-    [
-      "Sandbox connection failed",
-      "Sandbox connection failed. Retry or ask the operator to check connectivity.",
-    ],
-    [
-      "Input/output error",
-      "Input/output error while resolving the directory. Retry or ask the operator to check sandbox storage.",
-    ],
-    ["File name too long", "File name too long. Shorten the requested directory path."],
-  ])("gives safe guidance for %s", async (reason, message) => {
-    const socket = await connect({
-      resolveDirectoryReadPolicyPath: async () => {
-        throw new Error(reason);
-      },
-    });
-    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
-      code: -32603,
-      message,
-    });
-    socket.close();
-  });
-
-  it.each([
-    "No such file or directory",
-    "Permission denied",
-    "Not a directory",
-    "Too many levels of symbolic links",
-  ])("reports %s without exposing guest paths", async (reason) => {
-    const socket = await connect({
-      resolveDirectoryReadPolicyPath: async () => {
-        throw new Error(reason + ": /secret/guest");
-      },
-    });
-    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    await expect(fileRpc(socket, "readDirectory", "missing", { sandbox })).rejects.toMatchObject({
-      code: -32603,
-      message: reason + "; cannot list directories: /workspace/missing",
-    });
-  });
-
   it("does not let a deeper path allow override a Codex fs sandbox glob deny", async () => {
     const readFile = vi.fn(async () => Buffer.from("secret"));
     const writeFile = vi.fn(async () => undefined);
@@ -841,611 +890,6 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     }
     expect(stat).not.toHaveBeenCalled();
     expect(readFile).not.toHaveBeenCalled();
-  });
-
-  it("never synthesizes a slash grant for a bridge without directory admission", async () => {
-    const runShellCommand = vi.fn(async () => ({
-      code: 0,
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.alloc(0),
-    }));
-    const socket = await connect({ runShellCommand, resolveDirectoryReadPolicyPath: undefined });
-    const sandbox = codexFsSandboxContext({
-      entries: [{ path: globPath("/workspace/reports/*/"), access: "read" }],
-    });
-    await expect(fileRpc(socket, "readDirectory", "reports/week", { sandbox })).rejects.toThrow(
-      "denied read access",
-    );
-    expect(runShellCommand).not.toHaveBeenCalled();
-  });
-
-  it("allows the parent but keeps descendant glob denials decisive", async () => {
-    const runShellCommand = vi.fn(async () => ({
-      code: 0,
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.alloc(0),
-    }));
-    const socket = await connect({
-      runShellCommand,
-      resolveDirectoryReadPolicyPath: async ({ filePath }) => filePath,
-    });
-    const sandbox = codexFsSandboxContext({
-      entries: [
-        { path: specialPath("project_roots"), access: "read" },
-        { path: globPath("/workspace/reports/**"), access: "deny" },
-        { path: { type: "path", path: uri("reports/week") }, access: "read" },
-      ],
-    });
-    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).resolves.toEqual({
-      entries: [],
-    });
-    for (const name of ["reports/", "reports/week"]) {
-      await expect(fileRpc(socket, "readDirectory", name, { sandbox })).rejects.toThrow(
-        "denied read access",
-      );
-    }
-    expect(runShellCommand).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps mount verification guidance on the requested directory", async () => {
-    const socket = await connect({
-      resolveDirectoryReadPolicyPath: async () => {
-        throw new Error("Cannot verify directory identity");
-      },
-    });
-    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    await expect(fileRpc(socket, "readDirectory", "public", { sandbox })).rejects.toMatchObject({
-      message:
-        "Cannot verify directory identity: /workspace/public. Choose another directory or ask the operator to check the mounts.",
-    });
-  });
-
-  it("keeps a path-free identity-key refusal", async () => {
-    const socket = await connect({
-      resolveDirectoryReadPolicyPath: async () => {
-        throw new Error("File tools cannot access an OpenClaw ID identity key.");
-      },
-    });
-    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    await expect(fileRpc(socket, "readDirectory", "public", { sandbox })).rejects.toMatchObject({
-      message: "File tools cannot access an OpenClaw ID identity key. Choose a different path.",
-    });
-  });
-
-  it("preserves a normalized slash grant only for the same resolved directory", async () => {
-    let resolved = "/workspace/reports";
-    const runShellCommand = vi.fn(async () => ({
-      code: 0,
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.alloc(0),
-    }));
-    const socket = await connect({
-      runShellCommand,
-      resolveDirectoryReadPolicyPath: async () => resolved,
-    });
-    const sandbox = codexFsSandboxContext({
-      entries: [
-        { path: globPath("/workspace/reports/**"), access: "read" },
-        { path: globPath("/workspace/other/**"), access: "read" },
-      ],
-    });
-    const list = () => fileRpc(socket, "readDirectory", "/reports/", { sandbox });
-    await expect(list()).resolves.toEqual({ entries: [] });
-    resolved = "/workspace/other";
-    await expect(list()).rejects.toThrow("denied read access");
-    expect(runShellCommand).toHaveBeenCalledTimes(1);
-  });
-
-  it("honors an explicitly supplied slash without granting its unslashed parent", async () => {
-    const runShellCommand = vi.fn(async () => ({
-      code: 0,
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.alloc(0),
-    }));
-    const socket = await connect({
-      runShellCommand,
-      resolveDirectoryReadPolicyPath: async () => "/workspace/reports",
-    });
-    const grant = { path: globPath("/workspace/reports/**"), access: "read" } as const;
-    const sandbox = codexFsSandboxContext({ entries: [grant] });
-    await expect(fileRpc(socket, "readDirectory", "reports/", { sandbox })).resolves.toEqual({
-      entries: [],
-    });
-    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toThrow(
-      "denied read access",
-    );
-    const denied = codexFsSandboxContext({ entries: [grant, { ...grant, access: "deny" }] });
-    await expect(fileRpc(socket, "readDirectory", "reports/", { sandbox: denied })).rejects.toThrow(
-      "denied read access",
-    );
-    expect(runShellCommand).toHaveBeenCalledTimes(1);
-  });
-
-  it("reports container-only canonical endpoints using only the requested path", async () => {
-    const socket = await connect({
-      resolveDirectoryReadPolicyPath: async () => {
-        throw Object.assign(
-          new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads"),
-          { code: "SANDBOX_CONTAINER_ONLY" },
-        );
-      },
-    });
-    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    await expect(fileRpc(socket, "readDirectory", "public", { sandbox })).rejects.toMatchObject({
-      message:
-        "Sandbox path is container-only: /workspace/public. Use exec to access this mount; file tools require a host-backed bind mount.",
-    });
-  });
-
-  it("keeps container-only advice without exposing a guest path", async () => {
-    const socket = await connect({
-      resolveDirectoryReadPolicyPath: async () => {
-        throw new Error("Sandbox path is container-only: /secret/guest");
-      },
-    });
-    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    await expect(fileRpc(socket, "readDirectory", "public", { sandbox })).rejects.toMatchObject({
-      message:
-        "Sandbox path is container-only: /workspace/public. Use exec to access this mount; file tools require a host-backed bind mount.",
-    });
-  });
-
-  it("allows a scoped directory grant unless an alternate name is explicitly denied", async () => {
-    const runShellCommand = vi.fn(async () => ({
-      code: 0,
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.alloc(0),
-    }));
-    const socket = await connect({
-      runShellCommand,
-      resolveDirectoryReadPolicyPath: async () => ({
-        policyPath: "/workspace/public",
-        pinnedPath: "/guest/docs",
-        additionalPolicyPaths: ["/workspace/private/docs"],
-      }),
-    });
-    const grant = {
-      path: { type: "path", path: "file:///workspace/public" },
-      access: "read",
-    } as const;
-    await expect(
-      fileRpc(socket, "readDirectory", "public", {
-        sandbox: codexFsSandboxContext({ entries: [grant] }),
-      }),
-    ).resolves.toEqual({ entries: [] });
-    const sandbox = codexFsSandboxContext({
-      entries: [grant, { path: globPath("/workspace/private/*"), access: "deny" }],
-    });
-    await expect(fileRpc(socket, "readDirectory", "public", { sandbox })).rejects.toThrow(
-      "denied read access",
-    );
-    expect(runShellCommand).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps a slash-terminated directory grant and denies either spelling", async () => {
-    const runShellCommand = vi.fn(async () => ({
-      code: 0,
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.alloc(0),
-    }));
-    const socket = await connect({
-      runShellCommand,
-      resolveDirectoryReadPolicyPath: async () => "/workspace/reports",
-    });
-    const grant = {
-      path: { type: "path", path: "file:///workspace/reports/" },
-      access: "read",
-    } as const;
-    const list = (sandbox: ReturnType<typeof codexFsSandboxContext>) =>
-      fileRpc(socket, "readDirectory", "reports/", { sandbox });
-    await expect(list(codexFsSandboxContext({ entries: [grant] }))).resolves.toEqual({
-      entries: [],
-    });
-    for (const name of ["reports", "reports/"]) {
-      await expect(
-        list(
-          codexFsSandboxContext({
-            entries: [grant, { path: { type: "path", path: uri(name) }, access: "deny" }],
-          }),
-        ),
-      ).rejects.toThrow("denied read access");
-    }
-    expect(runShellCommand).toHaveBeenCalledTimes(1);
-  });
-
-  it("preserves directory glob grants for either spelling without granting the parent", async () => {
-    const runShellCommand = vi.fn(async () => ({
-      code: 0,
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.alloc(0),
-    }));
-    const socket = await connect({
-      runShellCommand,
-      resolveDirectoryReadPolicyPath: async () => "/workspace/reports/weekly",
-    });
-    const grant = { path: globPath("/workspace/reports/*/"), access: "read" } as const;
-    const sandbox = codexFsSandboxContext({ entries: [grant] });
-    for (const name of ["reports/weekly", "reports/weekly/"]) {
-      await expect(fileRpc(socket, "readDirectory", name, { sandbox })).resolves.toEqual({
-        entries: [],
-      });
-    }
-    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toThrow(
-      "denied read access",
-    );
-    const denied = codexFsSandboxContext({
-      entries: [grant, { path: globPath("/workspace/reports/week*/"), access: "deny" }],
-    });
-    await expect(
-      fileRpc(socket, "readDirectory", "reports/weekly", { sandbox: denied }),
-    ).rejects.toThrow("denied read access");
-    expect(runShellCommand).toHaveBeenCalledTimes(2);
-  });
-
-  it("requires a grant for a distinct exposed single-mount physical path before enumeration", async () => {
-    const runShellCommand = vi.fn();
-    const socket = await connect({
-      runShellCommand,
-      resolveDirectoryReadPolicyPath: async () => ({
-        policyPath: "/workspace/real",
-        pinnedPath: "/workspace/host-alias",
-        additionalPolicyPaths: ["/workspace/host-alias"],
-      }),
-    });
-    const sandbox = codexFsSandboxContext({
-      entries: ["requested", "real"].map((name) => ({
-        path: { type: "path" as const, path: uri(name) },
-        access: "read" as const,
-      })),
-    });
-    await expect(fileRpc(socket, "readDirectory", "requested", { sandbox })).rejects.toThrow(
-      "denied read access",
-    );
-    expect(runShellCommand).not.toHaveBeenCalled();
-    socket.close();
-  });
-  it("does not publish a recursive copy after disconnect during listing disposal", async () => {
-    const disposal = Promise.withResolvers<void>();
-    let signal: AbortSignal | undefined;
-    const mkdirp = vi.fn();
-    const socket = await connect({
-      mkdirp,
-      stat: async () => ({ type: "directory" as const, size: 0, mtimeMs: 0 }),
-      runShellCommand: async (params) => {
-        signal = params.signal;
-        await disposal.promise;
-        return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
-      },
-    });
-    socket.send(
-      JSON.stringify({
-        id: 1,
-        method: "fs/copy",
-        params: { sourcePath: uri("reports"), destinationPath: uri("dest"), recursive: true },
-      }),
-    );
-    await vi.waitFor(() => expect(signal?.aborted).toBe(false));
-    const closed = waitForSocketClose(socket);
-    socket.close();
-    await closed;
-    await vi.waitFor(() => expect(signal?.aborted).toBe(true));
-    disposal.resolve();
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
-    expect(mkdirp).not.toHaveBeenCalled();
-  });
-  it("requires the exposed physical spelling rather than a nested alias", async () => {
-    const socket = await connect({
-      runShellCommand: async () => ({ code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),
-      resolveDirectoryReadPolicyPath: async () => ({
-        policyPath: "/agent/docs",
-        pinnedPath: "/workspace/public",
-        additionalPolicyPaths: ["/workspace/public"],
-      }),
-    });
-    const sandbox = codexFsSandboxContext({
-      entries: [{ path: specialPath("project_roots"), access: "read" }],
-    });
-    await expect(fileRpc(socket, "readDirectory", "public", { sandbox })).resolves.toEqual({
-      entries: [],
-    });
-  });
-
-  it("honors a physical guest denial without disclosing the pinned path", async () => {
-    const runShellCommand = vi.fn();
-    const socket = await connect({
-      runShellCommand,
-      resolveDirectoryReadPolicyPath: async () => ({
-        policyPath: "/workspace/public",
-        pinnedPath: "/guest/docs",
-      }),
-    });
-    const sandbox = codexFsSandboxContext({
-      entries: [
-        { path: specialPath("project_roots"), access: "read" },
-        { path: globPath("/guest/*"), access: "deny" },
-      ],
-    });
-    await expect(fileRpc(socket, "readDirectory", "public", { sandbox })).rejects.toMatchObject({
-      message: "Codex fs sandbox denied read access to /workspace/public",
-    });
-    expect(runShellCommand).not.toHaveBeenCalled();
-  });
-
-  it("checks every logical mount spelling before guest enumeration", async () => {
-    const runShellCommand = vi.fn(async () => ({
-      code: 0,
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.alloc(0),
-    }));
-    const socket = await connect({
-      runShellCommand,
-      resolveDirectoryReadPolicyPath: async () => ({
-        policyPath: "/workspace/public",
-        pinnedPath: "/guest/docs",
-        additionalPolicyPaths: ["/workspace/private/docs"],
-      }),
-    });
-    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    await expect(fileRpc(socket, "readDirectory", "public", { sandbox })).rejects.toThrow(
-      "denied read access",
-    );
-    expect(runShellCommand).not.toHaveBeenCalled();
-  });
-
-  it("denies a bridge-resolved directory listing without exposing the canonical path", async () => {
-    const runShellCommand = vi.fn(async () => ({
-      stdout: Buffer.from("fsecret.txt\0"),
-      stderr: Buffer.alloc(0),
-      code: 0,
-    }));
-    const socket = await connect({
-      runShellCommand,
-      resolveDirectoryReadPolicyPath: async () => "/workspace/private",
-    });
-    const policy = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    let denial: unknown;
-    try {
-      await fileRpc(socket, "readDirectory", "allowed.txt", { sandbox: policy });
-    } catch (error) {
-      denial = error;
-    }
-    expect(denial).toBeInstanceOf(Error);
-    expect((denial as Error).message).toBe(
-      "Codex fs sandbox denied read access to /workspace/allowed.txt",
-    );
-    expect((denial as Error).message).not.toContain("/workspace/private");
-    expect(runShellCommand).not.toHaveBeenCalled();
-  });
-
-  it("lists entries through the canonical read path using the guest backend", async () => {
-    const runShellCommand = vi.fn(async () => ({
-      stdout: Buffer.from("fvisible.txt\0dsub\0"),
-      stderr: Buffer.alloc(0),
-      code: 0,
-    }));
-    const socket = await connect({
-      runShellCommand,
-      resolveDirectoryReadPolicyPath: async ({ filePath }) =>
-        filePath === "/workspace/alias/sub" ? "/workspace/public/canonical/sub" : filePath,
-    });
-    const policy = makeWorkspacePolicy({ type: "path", path: "file:///workspace/public" }, "read");
-    await expect(
-      fileRpc(socket, "readDirectory", "alias/sub", { sandbox: policy }),
-    ).resolves.toEqual({
-      entries: [
-        { fileName: "visible.txt", isDirectory: false, isFile: true },
-        { fileName: "sub", isDirectory: true, isFile: false },
-      ],
-    });
-    expect(runShellCommand).toHaveBeenCalledWith(
-      expect.objectContaining({
-        args: ["/workspace/alias/sub", "/workspace/public/canonical/sub"],
-      }),
-    );
-  });
-
-  it("lists a mount root with the canonical policy path", async () => {
-    const runShellCommand = vi.fn(async () => ({
-      stdout: Buffer.from("fvisible.txt\0"),
-      stderr: Buffer.alloc(0),
-      code: 0,
-    }));
-    const socket = await connect({
-      runShellCommand,
-      resolveDirectoryReadPolicyPath: async () => "/workspace",
-    });
-    const policy = makeWorkspacePolicy({ type: "path", path: "file:///workspace" }, "read");
-    await expect(fileRpc(socket, "readDirectory", "", { sandbox: policy })).resolves.toEqual({
-      entries: [{ fileName: "visible.txt", isDirectory: false, isFile: true }],
-    });
-    expect(runShellCommand).toHaveBeenCalledWith(
-      expect.objectContaining({ args: ["/workspace", "/workspace"] }),
-    );
-  });
-
-  it("sanitizes directory resolver errors to the requested path", async () => {
-    const socket = await connect({
-      resolveDirectoryReadPolicyPath: async () => {
-        throw new Error("Sandbox path escapes allowed mounts; canonical /secret/hidden");
-      },
-    });
-    const policy = makeWorkspacePolicy({ type: "path", path: "file:///workspace/public" }, "read");
-    let error: unknown;
-    try {
-      await fileRpc(socket, "readDirectory", "allowed.txt", { sandbox: policy });
-    } catch (caught) {
-      error = caught;
-    }
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toBe(
-      "Sandbox path escapes allowed mounts; cannot list directories: /workspace/allowed.txt",
-    );
-    expect((error as Error).message).not.toContain("/secret/hidden");
-  });
-
-  it("keeps guest shell listing when the bridge has no directory policy resolver", async () => {
-    const runShellCommand = vi.fn(async () => ({
-      stdout: Buffer.from("fguest.txt\0"),
-      stderr: Buffer.alloc(0),
-      code: 0,
-    }));
-    const socket = await connect({ runShellCommand });
-    const policy = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    await expect(fileRpc(socket, "readDirectory", "", { sandbox: policy })).resolves.toEqual({
-      entries: [{ fileName: "guest.txt", isDirectory: false, isFile: true }],
-    });
-    expect(runShellCommand).toHaveBeenCalledWith(expect.objectContaining({ args: ["/workspace"] }));
-  });
-
-  it("denies recursive copy source admission before creating the destination", async () => {
-    const mkdirp = vi.fn(async () => undefined);
-    const runShellCommand = vi.fn(async () => ({
-      stdout: Buffer.from("fsecret.txt\0"),
-      stderr: Buffer.alloc(0),
-      code: 0,
-    }));
-    const socket = await connect({
-      mkdirp,
-      runShellCommand,
-      resolveDirectoryReadPolicyPath: async ({ filePath }) =>
-        filePath === "/workspace/alias-dir" ? "/workspace/private" : filePath,
-    });
-    const policy = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    await expect(
-      copy(socket, "alias-dir", "dest", { recursive: true, sandbox: policy }),
-    ).rejects.toThrow("Codex fs sandbox denied read access");
-    expect(mkdirp).not.toHaveBeenCalled();
-    expect(runShellCommand).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["dns", "Sandbox SSH could not resolve the hostname. Check the configured host and DNS."],
-    ["refused", "Sandbox SSH connection refused. Check the SSH service and configured port."],
-    ["timeout", "Sandbox SSH connection timed out. Check host availability and firewall rules."],
-    ["routing", "Sandbox SSH destination unreachable. Check network connectivity and routing."],
-  ] as const)(
-    "redacts SSH %s during bootstrap and enumeration",
-    async (sshConnectionReason, message) => {
-      for (const bootstrap of [true, false]) {
-        const failure = {
-          code: 255,
-          sshFailure: "SANDBOX_SSH_CONNECTION" as const,
-          sshConnectionReason,
-          stdout: Buffer.alloc(0),
-          stderr: Buffer.from("private.example /secret"),
-        };
-        const socket = await connect({
-          resolveDirectoryReadPolicyPath: async () => {
-            if (bootstrap) {
-              throw registerSandboxPublicGuidance(
-                Object.assign(new Error("private.example /secret"), failure),
-                fixtureSshGuidance(failure.sshFailure, sshConnectionReason)!,
-              );
-            }
-            return "/workspace/reports";
-          },
-          runShellCommand: async () =>
-            registerSandboxPublicGuidance(
-              failure,
-              fixtureSshGuidance(failure.sshFailure, sshConnectionReason)!,
-            ),
-        });
-        const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-        await expect(
-          fileRpc(socket, "readDirectory", "reports", { sandbox }),
-        ).rejects.toMatchObject({ code: -32603, message });
-        socket.close();
-      }
-    },
-  );
-  it.each([
-    [
-      "Could not resolve hostname private.example: Name or service not known",
-      "SANDBOX_SSH_CONNECTION",
-      "Sandbox connection failed. Retry or ask the operator to check connectivity.",
-    ],
-    [
-      "Connection refused",
-      "SANDBOX_SSH_CONNECTION",
-      "Sandbox connection failed. Retry or ask the operator to check connectivity.",
-    ],
-    [
-      'Load key "/private/identity": error in libcrypto\nPermission denied (publickey)',
-      "SANDBOX_SSH_IDENTITY",
-      "Sandbox SSH identity could not be loaded. Ask the operator to check the configured key format.",
-    ],
-    [
-      "Permission denied (publickey)",
-      "SANDBOX_SSH_AUTH",
-      "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.",
-    ],
-    [
-      "Host key verification failed",
-      "SANDBOX_SSH_HOST_KEY",
-      "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.",
-    ],
-    [
-      "find: /private/storage: Input/output error",
-      undefined,
-      "Input/output error while listing /workspace/reports. Retry or ask the operator to check sandbox storage.",
-    ],
-    ["Not a directory", undefined, "Not a directory; cannot list directories: /workspace/reports"],
-  ] as const)(
-    "redacts enumeration failure after admission without inferring SSH from status: %s",
-    async (diagnostic, sshFailure, message) => {
-      const socket = await connect({
-        resolveDirectoryReadPolicyPath: async () => "/workspace/reports",
-        runShellCommand: async () => {
-          const failure = {
-            code: 255,
-            sshFailure,
-            stdout: Buffer.alloc(0),
-            stderr: Buffer.from("private.example: " + diagnostic),
-          };
-          const remedy = fixtureSshGuidance(sshFailure, undefined);
-          return remedy ? registerSandboxPublicGuidance(failure, remedy) : failure;
-        },
-      });
-      const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-      await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
-        code: -32603,
-        message,
-      });
-      socket.close();
-    },
-  );
-
-  it("reports a guest non-directory without assuming the host directory is a link", async () => {
-    const mkdirp = vi.fn(async () => undefined);
-    const socket = await connect({
-      mkdirp,
-      stat: async () => ({ type: "directory", size: 0, mtimeMs: 0 }),
-      resolveDirectoryReadPolicyPath: async () => null,
-    });
-    await expect(
-      copy(socket, "alias-dir", "dest", {
-        recursive: true,
-        sandbox: makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" }),
-      }),
-    ).rejects.toThrow(
-      "Copy source is unavailable as a directory in the sandbox. Choose a directory",
-    );
-    expect(mkdirp).not.toHaveBeenCalled();
-    socket.close();
-  });
-
-  it("does not create a directory for a no-follow copy source", async () => {
-    const mkdirp = vi.fn(async () => undefined);
-    const socket = await connect({ mkdirp, resolveDirectoryReadPolicyPath: async () => null });
-    await expect(
-      copy(socket, "alias-dir", "dest", {
-        recursive: true,
-        sandbox: makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" }),
-      }),
-    ).rejects.toThrow("symbolic link");
-    expect(mkdirp).not.toHaveBeenCalled();
   });
 
   it("ignores non-granting Codex fs sandbox special entries", async () => {
@@ -1523,17 +967,25 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       recursive: true,
     });
     for (const suffix of ["", "/subdir"]) {
-      expect(mkdirp).toHaveBeenCalledWith({ filePath: `/workspace/destination-dir${suffix}` });
+      expect(mkdirp).toHaveBeenCalledWith(
+        expect.objectContaining({
+          filePath: `/workspace/destination-dir${suffix}`,
+          signal: expect.any(AbortSignal),
+        }),
+      );
       expect(runShellCommand).toHaveBeenCalledWith(
         expect.objectContaining({ args: [`/workspace/source-dir${suffix}`] }),
       );
     }
     for (const file of ["file.txt", "subdir/nested.txt"]) {
-      expect(copyFile).toHaveBeenCalledWith({
-        sourcePath: `/workspace/source-dir/${file}`,
-        destinationPath: `/workspace/destination-dir/${file}`,
-        mkdir: true,
-      });
+      expect(copyFile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sourcePath: `/workspace/source-dir/${file}`,
+          destinationPath: `/workspace/destination-dir/${file}`,
+          mkdir: true,
+          signal: expect.any(AbortSignal),
+        }),
+      );
     }
   });
 
@@ -1551,15 +1003,21 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     }
     const socket = await openSandboxSocket(sandbox);
     await copy(socket, "source.txt", "destination.txt");
-    expect(readFile).toHaveBeenCalledWith({
-      filePath: "/workspace/source.txt",
-      maxBytes: 512 * 1024 * 1024,
-    });
-    expect(writeFile).toHaveBeenCalledWith({
-      filePath: "/workspace/destination.txt",
-      data,
-      mkdir: true,
-    });
+    expect(readFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/source.txt",
+        maxBytes: 512 * 1024 * 1024,
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(writeFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/destination.txt",
+        data,
+        mkdir: true,
+        signal: expect.any(AbortSignal),
+      }),
+    );
   });
 
   it("bounds legacy whole-file reads within the sandbox filesystem bridge", async () => {
@@ -1809,43 +1267,6 @@ describe("OpenClaw Codex sandbox exec-server filesystem streaming", () => {
     await expect(recovered).resolves.toEqual({ handleId: "first" });
   });
 
-  it.each(["admission", "enumeration"])("aborts directory %s on disconnect", async (phase) => {
-    const pending = Promise.withResolvers<void>();
-    let active: AbortSignal | undefined;
-    const runShellCommand = vi.fn(async ({ signal }: { signal?: AbortSignal }) => {
-      active = signal;
-      await pending.promise;
-      return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
-    });
-    const socket = await connect({
-      runShellCommand,
-      resolveDirectoryReadPolicyPath: async ({ signal }) => {
-        if (phase === "admission") {
-          active = signal;
-          await pending.promise;
-        }
-        return "/workspace/reports";
-      },
-    });
-    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-    socket.send(
-      JSON.stringify({
-        id: 1,
-        method: "fs/readDirectory",
-        params: { path: uri("reports"), sandbox },
-      }),
-    );
-    await vi.waitFor(() => expect(active?.aborted).toBe(false));
-    const closed = waitForSocketClose(socket);
-    socket.close();
-    await closed;
-    await vi.waitFor(() => expect(active?.aborted).toBe(true));
-    pending.resolve();
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
-    expect(runShellCommand).toHaveBeenCalledTimes(phase === "admission" ? 0 : 1);
-  });
   it("aborts pending reads and never starts new sandbox reads after socket disconnect", async () => {
     const { run: readFile, releases: reads } = pendingIo<Buffer>();
     const { run: pendingStat, releases: stats } = pendingIo<ReturnType<typeof fileStat>>();
@@ -1876,58 +1297,3 @@ describe("OpenClaw Codex sandbox exec-server filesystem streaming", () => {
     expect(readFile).toHaveBeenCalledTimes(1);
   });
 });
-
-// Independent simulated backend inputs; never copy the expected RPC output into a failure.
-function fixtureCreationGuidance(code: unknown): string | undefined {
-  switch (code) {
-    case "SANDBOX_UNTRUSTED_CREATION_SOURCE":
-      return "OpenShell creation source is not operator-owned. Ask the operator to move it outside agent workspaces and configure its trusted path.";
-    case "SANDBOX_CREATION_SOURCE_FILE":
-      return "OpenShell creation source is not operator-owned or has unsafe file permissions. Use a private, single-link regular file owned by the operator or root and remove group and other write access.";
-    case "SANDBOX_CREATION_SOURCE_PARENT":
-      return "OpenShell creation source has an unsafe parent directory. Check parent ownership and remove group and other write access or choose a trusted directory.";
-    case "SANDBOX_CREATION_SOURCE_UNREADABLE":
-      return "OpenShell creation source is unreadable. Ask the operator to check the Gateway service account's read access to the configured policy or rootfs archive.";
-    case "SANDBOX_ROOTFS_MISSING":
-      return "OpenShell rootfs archive not found. Ask the operator to restore the archive or correct its configured location.";
-    case "SANDBOX_CREATION_POLICY_MISSING":
-      return "OpenShell creation policy file not found. Ask the operator to restore the policy file or configure its correct trusted path.";
-    case "SANDBOX_LOCAL_IMAGE_UNSUPPORTED":
-      return "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.";
-    case "SANDBOX_POLICY_STORAGE":
-      return "OpenShell policy staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.";
-    default:
-      return undefined;
-  }
-}
-
-const connectionGuidance = {
-  dns: "Sandbox SSH could not resolve the hostname. Check the configured host and DNS.",
-  refused: "Sandbox SSH connection refused. Check the SSH service and configured port.",
-  timeout: "Sandbox SSH connection timed out. Check host availability and firewall rules.",
-  routing: "Sandbox SSH destination unreachable. Check network connectivity and routing.",
-};
-
-/** Static public remedies for diagnosed SSH failures, including legacy code-only results. */
-function fixtureSshGuidance(code: unknown, reason: unknown): string | undefined {
-  switch (code) {
-    case "SANDBOX_SSH_HOST_KEY":
-      return "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.";
-    case "SANDBOX_SSH_AUTH":
-      return "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.";
-    case "SANDBOX_SSH_IDENTITY":
-      return "Sandbox SSH identity could not be loaded. Ask the operator to check the configured key format.";
-    case "SANDBOX_SSH_CONNECTION":
-      switch (reason) {
-        case "dns":
-        case "refused":
-        case "timeout":
-        case "routing":
-          return connectionGuidance[reason];
-        default:
-          return "Sandbox connection failed. Retry or ask the operator to check connectivity.";
-      }
-    default:
-      return undefined;
-  }
-}

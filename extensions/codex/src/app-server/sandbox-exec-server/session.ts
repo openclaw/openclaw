@@ -6,8 +6,8 @@ import type { CodexNativeProcessClient } from "../native-process-authority.js";
 import type { JsonValue, JsonObject } from "../protocol.js";
 import { sandboxExecServerRegistry } from "../sandbox-exec-server-registry.js";
 import {
-  assertDirectoryReadAccess,
   assertNoReadOnlyDescendant,
+  assertNoExplicitFsSandboxReadDeny,
   assertResolvedFsSandboxAccess,
   joinSandboxChildPath,
   normalizeSandboxAbsolutePath,
@@ -25,7 +25,6 @@ import {
   requireObject,
   requireString,
 } from "./json-rpc.js";
-import { listingScopes, readSandboxPublicGuidance, managedProbe } from "./listing-internal.js";
 import { resolveExecServerPath } from "./path-uri.js";
 import {
   readProcess,
@@ -95,303 +94,53 @@ async function authorizePhysicalReadPath(
   return { expectedPolicyPath };
 }
 
-function directoryFailure(message: string, filePath: string): Error {
-  if (message === "File tools cannot access an OpenClaw ID identity key.") {
-    return new Error(
-      "File tools cannot access an OpenClaw ID identity key. Choose a different path.",
-    );
-  }
-  if (message === "Sandbox connection failed") {
-    return new Error("Sandbox connection failed. Retry or ask the operator to check connectivity.");
-  }
-  if (message === "Input/output error") {
-    return new Error(
-      "Input/output error while resolving the directory. Retry or ask the operator to check sandbox storage.",
-    );
-  }
-  if (message === "File name too long") {
-    return new Error("File name too long. Shorten the requested directory path.");
-  }
-  if (message === "Cannot verify directory identity") {
-    return new Error(
-      `Cannot verify directory identity: ${filePath}. Choose another directory or ask the operator to check the mounts.`,
-    );
-  }
-  if (message === "Invalid UTF-8 directory identity") {
-    return new Error(
-      `Invalid UTF-8 directory identity: ${filePath}. Choose a directory with a valid UTF-8 name.`,
-    );
-  }
-  if (message.startsWith("Sandbox path is container-only:")) {
-    return new Error(
-      `Sandbox path is container-only: ${filePath}. Use exec to access this mount; file tools require a host-backed bind mount.`,
-    );
-  }
-  const reason =
-    [
-      "Sandbox path escapes allowed mounts",
-      "No such file or directory",
-      "Not a directory",
-      "Too many levels of symbolic links",
-      "Permission denied",
-      "Sandbox directory changed after authorization",
-    ].find((label) => message.includes(label)) ?? "Sandbox path could not be resolved";
-  return new Error(`${reason}; cannot list directories: ${filePath}`);
-}
-
-function directoryCommandFailure(error: unknown, filePath: string): Error {
-  const guidance = readSandboxPublicGuidance(error);
-  if (guidance) {
-    return new Error(guidance, { cause: error });
-  }
-
-  if (
-    error instanceof Error &&
-    "sandboxLaunchFailure" in error &&
-    error.sandboxLaunchFailure === "SANDBOX_DOCKER_EXECUTE"
-  ) {
-    return new Error(
-      "Docker could not start. Ask the operator to check the Gateway service account’s execute permissions for the Docker CLI.",
-      { cause: error },
-    );
-  }
-  if (
-    error instanceof Error &&
-    "sandboxDaemonFailure" in error &&
-    error.sandboxDaemonFailure === "SANDBOX_DOCKER_DAEMON"
-  ) {
-    return new Error(
-      "Sandbox Docker daemon is unavailable or has changed. Ask the operator to restore the sandbox’s Docker daemon and retry.",
-      { cause: error },
-    );
-  }
-  if (error instanceof Error && "code" in error) {
-    if (
-      error.code === "INVALID_CONFIG" &&
-      "engineId" in error &&
-      (error.engineId === "docker" || error.engineId === "podman")
-    ) {
-      return new Error(
-        `Sandbox container engine not found. Ask the operator to install ${error.engineId} and make it available on the Gateway PATH.`,
-      );
-    }
-    if ("sandboxSetupFailure" in error && error.sandboxSetupFailure === "SANDBOX_UPLOAD_STORAGE") {
-      return new Error(
-        "OpenShell workspace staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
-        { cause: error },
-      );
-    }
-    if ("sandboxSetupFailure" in error && error.sandboxSetupFailure === "SANDBOX_TEMP_ACCESS") {
-      return new Error(
-        "OpenShell SSH setup cannot write temporary files. Ask the operator to check the Gateway service account’s write access to its temporary directory.",
-        { cause: error },
-      );
-    }
-    if (
-      typeof error.code === "string" &&
-      /^SANDBOX_(?:CREATION_|ROOTFS_|POLICY_STORAGE|LOCAL_IMAGE_|UNTRUSTED_CREATION_)/u.test(
-        error.code,
-      )
-    ) {
-      return new Error(
-        "Sandbox creation failed. Ask the operator to check the configured creation sources.",
-        { cause: error },
-      );
-    }
-    const failureCode = "sshFailure" in error ? error.sshFailure : error.code;
-    switch (failureCode) {
-      case "SANDBOX_RUNTIME_REMOVING":
-        return new Error(
-          "Sandbox runtime was removed or is being removed. Retry after sandbox recreation completes.",
-          { cause: error },
-        );
-      case "GATEWAY_STATE_OWNER_REQUIRED":
-        return new Error(
-          "Retry through the owning Gateway or ask the operator to resolve Gateway state ownership first.",
-          { cause: error },
-        );
-      case "SANDBOX_SSH_TEMP_STORAGE":
-        return new Error(
-          "SSH setup ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
-          { cause: error },
-        );
-      case "SANDBOX_SSH_TEMP_ACCESS":
-        return new Error(
-          "SSH setup cannot write temporary files. Ask the operator to check the Gateway service account’s write access to its temporary directory.",
-          { cause: error },
-        );
-      case "SANDBOX_CONTAINER_ONLY":
-        return directoryFailure("Sandbox path is container-only:", filePath);
-      case "SANDBOX_OUTSIDE_ROOT":
-        return new Error(
-          "Path is outside the sandbox mounts. Choose a path under the sandbox root.",
-          { cause: error },
-        );
-      case "SANDBOX_SETUP_STORAGE":
-        return new Error(
-          "OpenShell SSH setup ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
-          { cause: error },
-        );
-      case "SANDBOX_SSH_CONFIG_PROVIDER":
-        return new Error(
-          "OpenShell SSH configuration lookup failed. Ask the operator to check provider access and availability, then retry.",
-          { cause: error },
-        );
-      case "SANDBOX_SSH_CONFIG":
-        return new Error(
-          "Failed to parse SSH config output. Ask the operator to check the sandbox SSH Host entry.",
-          { cause: error },
-        );
-      case "SANDBOX_LEGACY_RUNTIME_UNAVAILABLE":
-        return new Error(
-          "Registered legacy OpenShell sandbox is unavailable. Ask the operator to preserve remote work and run openclaw sandbox recreate --session <scope> to migrate this session.",
-          { cause: error },
-        );
-      case "SANDBOX_OPENSHELL_TIMEOUT":
-        return new Error(
-          "OpenShell command timed out. Retry or ask the operator to check provider availability and the configured timeout.",
-          { cause: error },
-        );
-      case "SANDBOX_OPENSHELL_WORKDIR":
-        return new Error(
-          "OpenShell working directory unavailable. Ask the operator to restore the Gateway workspace and check directory access.",
-        );
-      case "SANDBOX_OPENSHELL_LAUNCH":
-        return new Error(
-          "OpenShell CLI could not start. Ask the operator to check the Gateway command path and execution permissions.",
-        );
-      case "SANDBOX_SSH_LAUNCH":
-        return new Error(
-          "Local SSH client could not start. Ask the operator to check the Gateway SSH client and command path.",
-        );
-      case "SANDBOX_OPENSHELL_CLI_MISSING":
-        return new Error(
-          "OpenShell CLI not found. Ask the operator to install it or correct the Gateway command path.",
-        );
-      case "SANDBOX_PROVIDER_LOOKUP":
-        return new Error(
-          "OpenShell sandbox lookup failed. Ask the operator to check provider availability and access, then retry.",
-          { cause: error },
-        );
-      case "SANDBOX_PROVIDER_CREATE":
-        return new Error(
-          "OpenShell sandbox creation failed. Ask the operator to check the configured image and provider access, then retry.",
-          { cause: error },
-        );
-      case "SANDBOX_UNVERIFIED_RUNTIME":
-        return new Error(
-          "OpenShell sandbox creation source could not be verified. Files were preserved. Ask the operator to export and verify a backup of remote work, stop the OpenClaw Gateway, wait for state ownership to release, then run openclaw sandbox recreate --session <scope> offline with the original OpenShell gateway and workspace selected.",
-          { cause: error },
-        );
-      case "SANDBOX_WORKSPACE_ROOT_SYMLINK":
-        return new Error(
-          "The workspace root is a symlink. Ask the operator to check the workspace mount.",
-          { cause: error },
-        );
-      case "SANDBOX_WORKSPACE_COMPONENT":
-        return new Error(
-          "A non-directory blocks the materialized skills directory. Ask the operator to check the skills mount.",
-          { cause: error },
-        );
-      case "SANDBOX_WORKSPACE_SYMLINK":
-        return new Error(
-          "A symlink blocks the materialized skills directory. Ask the operator to check the workspace mounts.",
-          { cause: error },
-        );
-      case "SANDBOX_WORKSPACE_PREPARATION":
-        return new Error(
-          "Sandbox workspace preparation failed. Retry or ask the operator to check workspace publication.",
-          { cause: error },
-        );
-      case "SANDBOX_GUEST_COMMAND":
-        return new Error(
-          "Sandbox guest command failed. Retry or ask the operator to check the sandbox runtime.",
-          { cause: error },
-        );
-      case "SANDBOX_BACKEND_SETUP":
-        return new Error(
-          "Sandbox backend setup failed. Retry or ask the operator to check the sandbox and SSH configuration.",
-          { cause: error },
-        );
-    }
-  }
-  return directoryFailure(error instanceof Error ? error.message : "", filePath);
-}
-
-async function authorizeDirectoryReadPath(
+async function authorizePhysicalCopySourceReadPath(
   fsBridge: OpenClawExecServer["fsBridge"],
   policy: ResolvedFsSandboxPolicy | undefined,
-  filePath: string,
+  sourcePath: string,
+  recursive: boolean,
+  copyScope: object,
   signal?: AbortSignal,
-): Promise<{ pinnedPath?: string } | null> {
-  if (!policy || policy.unrestricted || !fsBridge.resolveDirectoryReadPolicyPath) {
+): Promise<{ expectedPolicyPath?: string; expectedPolicyPaths?: readonly string[] }> {
+  if (!policy || policy.unrestricted) {
     return {};
   }
-  let target;
+  const admission = fsBridge.copySourceAdmission;
+  const resolveCopySourcePolicyPaths = admission?.resolvePolicyPaths.bind(admission);
+  if (!resolveCopySourcePolicyPaths) {
+    return {};
+  }
   try {
-    target = await fsBridge.resolveDirectoryReadPolicyPath({
-      filePath,
+    const policyPaths = await resolveCopySourcePolicyPaths({
+      filePath: sourcePath,
+      recursive,
+      copyScope,
       signal,
     });
-  } catch (error) {
-    signal?.throwIfAborted();
-    throw directoryCommandFailure(error, filePath);
-  }
-  if (target === null) {
-    return null;
-  }
-  const { policyPath, pinnedPath } =
-    typeof target === "string" ? { policyPath: target, pinnedPath: target } : target;
-  try {
-    const extra = typeof target === "string" ? [] : (target.additionalPolicyPaths ?? []);
-    // Prefer the physical spelling only when the bridge also exposes it as a policy path.
-    const required = extra.includes(pinnedPath) ? pinnedPath : policyPath;
-    // Carry an explicit trailing slash only across the same admitted path.
-    const requested = normalizeSandboxAbsolutePath(filePath, "directory path");
-    assertDirectoryReadAccess(policy, requested === required + "/" ? requested : required);
-    const identities = new Set([policyPath, pinnedPath, ...extra]);
-    identities.delete(required);
-    for (const alias of identities) {
-      assertDirectoryReadAccess(policy, alias, true);
+    const [requiredPolicyPath, ...alternatePolicyPaths] = policyPaths;
+    if (!requiredPolicyPath) {
+      throw new Error(
+        `Cannot authorize copy source ${sourcePath}: copy source admission returned no policy path.`,
+      );
     }
-  } catch {
-    throw new Error(`Codex fs sandbox denied read access to ${filePath}`);
+    assertResolvedFsSandboxAccess(policy, [
+      { path: sourcePath, access: "read" },
+      { path: requiredPolicyPath, access: "read" },
+    ]);
+    for (const alternatePolicyPath of alternatePolicyPaths) {
+      assertNoExplicitFsSandboxReadDeny(policy, alternatePolicyPath);
+    }
+    return { expectedPolicyPath: requiredPolicyPath, expectedPolicyPaths: policyPaths };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.startsWith("Codex fs sandbox denied read access to ")
+    ) {
+      throw new Error(`Codex fs sandbox denied read access to ${sourcePath}`, { cause: error });
+    }
+    throw error;
   }
-  return { pinnedPath };
 }
-
-function parseDirectoryListing(stdout: Buffer): DirectoryEntry[] {
-  return stdout
-    .toString("utf8")
-    .split("\0")
-    .filter(Boolean)
-    .map((entry) => ({
-      fileName: entry.slice(1),
-      isDirectory: entry[0] === "d",
-      isFile: entry[0] === "f",
-    }));
-}
-
-const SANDBOX_FIND_DIRECTORY_SCRIPT =
-  'find "$1" -mindepth 1 -maxdepth 1 -exec sh -c \'for path do name=${path##*/}; if [ -L "$path" ]; then kind=o; elif [ -d "$path" ]; then kind=d; elif [ -f "$path" ]; then kind=f; else kind=o; fi; printf "%s%s\\000" "$kind" "$name"; done\' sh {} +';
-
-export const SANDBOX_ADMITTED_DIRECTORY_SCRIPT = [
-  "set -eu",
-  'if [ -L "$1" ] || [ ! -d "$1" ]; then echo >&2 "Sandbox directory changed after authorization"; exit 0; fi',
-  'CDPATH= cd -P "$1" 2>/dev/null || { echo >&2 "Permission denied"; exit 1; }',
-  "opened=$(pwd -P && printf x) || exit 1",
-  "opened=${opened%??}",
-  'if [ "$opened" != "$2" ]; then',
-  '  opened_lower=$(printf "%s" "$opened" | tr "[:upper:]" "[:lower:]")',
-  '  expected_lower=$(printf "%s" "$2" | tr "[:upper:]" "[:lower:]")',
-  '  if [ "$opened_lower" != "$expected_lower" ] || ! [ . -ef "$2" ]; then',
-  '    echo >&2 "Sandbox directory changed after authorization"',
-  "    exit 1",
-  "  fi",
-  "fi",
-  "set -- .",
-  SANDBOX_FIND_DIRECTORY_SCRIPT,
-].join("\n");
 
 function assertSandboxFileReadWithinLimit(stat: SandboxFsStat): void {
   if (stat.type === "file" && stat.size > CODEX_SANDBOX_EXEC_SERVER_MAX_READ_FILE_BYTES) {
@@ -792,119 +541,42 @@ export class CodexSandboxExecSession {
     );
     const fsSandboxPolicy = resolveFsSandboxPolicy(this.execServer, record);
     return {
-      entries: (await this.listDirectoryEntries(filePath, fsSandboxPolicy)) ?? [],
+      entries: await this.listDirectoryEntries(filePath, fsSandboxPolicy),
     };
   }
 
   private async listDirectoryEntries(
     filePath: string,
     fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined,
-  ): Promise<DirectoryEntry[] | null> {
-    const list = () => this.resolveAndListDirectory(filePath, fsSandboxPolicy);
-    const backend = this.execServer.backend;
-    const scope = listingScopes().get(backend.runShellCommand);
-    if (!scope) {
-      return list();
-    }
-    let listingError: unknown;
-    try {
-      return await scope(async () => {
-        try {
-          return await list();
-        } catch (error) {
-          listingError = error;
-          throw error;
-        }
-      });
-    } catch (error) {
-      // Do not remap policy denials or already sanitized listing failures.
-      if (error === listingError && error !== undefined) {
-        throw error;
-      }
-      throw directoryCommandFailure(error, filePath);
-    }
-  }
-
-  private async resolveAndListDirectory(
-    filePath: string,
-    fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined,
-  ): Promise<DirectoryEntry[] | null> {
-    const fsBridge = this.execServer.fsBridge;
-    if (fsBridge.resolveDirectoryReadPolicyPath) {
-      assertDirectoryReadAccess(fsSandboxPolicy, filePath);
-    } else {
-      assertResolvedFsSandboxAccess(fsSandboxPolicy, [{ path: filePath, access: "read" }]);
-    }
-    const signal = this.closeController.signal;
-    signal.throwIfAborted();
-    const readPolicy = await authorizeDirectoryReadPath(
-      fsBridge,
-      fsSandboxPolicy,
+    signal?: AbortSignal,
+  ): Promise<DirectoryEntry[]> {
+    assertResolvedFsSandboxAccess(fsSandboxPolicy, [{ path: filePath, access: "read" }]);
+    const resolved = this.execServer.fsBridge.resolvePath({
       filePath,
-      signal,
-    );
-    signal.throwIfAborted();
-    if (!readPolicy) {
-      return null;
-    }
-    const { pinnedPath } = readPolicy;
-    let resolved;
-    try {
-      resolved = fsBridge.resolvePath({ filePath });
-    } catch (error) {
-      throw directoryCommandFailure(error, filePath);
-    }
+    });
     if (!resolved) {
       throw new Error(`Cannot resolve sandbox path: ${filePath}`);
     }
-    const guestPath = resolved.containerPath.replace(/\/+$/u, "") || "/";
-    signal.throwIfAborted();
-    const result = await this.execServer.backend
-      .runShellCommand({
-        signal,
-        ...managedProbe,
-        script:
-          pinnedPath === undefined
-            ? SANDBOX_FIND_DIRECTORY_SCRIPT
-            : SANDBOX_ADMITTED_DIRECTORY_SCRIPT,
-        args: pinnedPath === undefined ? [resolved.containerPath] : [guestPath, pinnedPath],
-        allowFailure: true,
-      })
-      .catch((error: unknown) => {
-        throw directoryCommandFailure(error, filePath);
-      });
-    const remedy = readSandboxPublicGuidance(result);
-    if (remedy) {
-      throw new Error(remedy);
-    }
-    if (
-      result.code !== 0 ||
-      (pinnedPath !== undefined &&
-        result.stderr.includes("Sandbox directory changed after authorization"))
-    ) {
+    const result = await this.execServer.backend.runShellCommand({
+      script:
+        'find "$1" -mindepth 1 -maxdepth 1 -exec sh -c \'for path do name=${path##*/}; if [ -L "$path" ]; then kind=o; elif [ -d "$path" ]; then kind=d; elif [ -f "$path" ]; then kind=f; else kind=o; fi; printf "%s%s\\000" "$kind" "$name"; done\' sh {} +',
+      args: [resolved.containerPath],
+      allowFailure: true,
+      signal,
+    });
+    if (result.code !== 0) {
       const stderr = result.stderr.toString("utf8").trim();
-      if (pinnedPath !== undefined) {
-        if (
-          result.code === 127 &&
-          !stderr.includes("Sandbox directory changed after authorization")
-        ) {
-          throw new Error(
-            "Directory listing utility unavailable. Ask the operator to restore find in the sandbox image.",
-          );
-        }
-        if (
-          /input\/output error/i.test(stderr) &&
-          !stderr.includes("Sandbox directory changed after authorization")
-        ) {
-          throw new Error(
-            `Input/output error while listing ${filePath}. Retry or ask the operator to check sandbox storage.`,
-          );
-        }
-        throw directoryFailure(stderr, filePath);
-      }
       throw new Error(stderr || `sandbox directory listing failed with code ${result.code}`);
     }
-    return parseDirectoryListing(result.stdout);
+    return result.stdout
+      .toString("utf8")
+      .split("\0")
+      .filter(Boolean)
+      .map((entry) => ({
+        fileName: entry.slice(1),
+        isDirectory: entry[0] === "d",
+        isFile: entry[0] === "f",
+      }));
   }
 
   private async removePath(params: JsonValue | undefined): Promise<void> {
@@ -950,7 +622,10 @@ export class CodexSandboxExecSession {
       sourcePath,
       destinationPath,
       recursive: record.recursive === true,
+      copyScope: {},
+      directSource: true,
       fsSandboxPolicy,
+      signal: this.closeController.signal,
     });
   }
 
@@ -958,20 +633,40 @@ export class CodexSandboxExecSession {
     sourcePath: string;
     destinationPath: string;
     recursive: boolean;
+    directSource: boolean;
+    copyScope: object;
     fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined;
+    signal: AbortSignal;
   }): Promise<void> {
     const fsBridge = this.execServer.fsBridge;
     assertResolvedFsSandboxAccess(params.fsSandboxPolicy, [
       { path: params.sourcePath, access: "read" },
       { path: params.destinationPath, access: "write" },
     ]);
-    const sourceStat = await fsBridge.stat({ filePath: params.sourcePath });
+    const readPolicy = await authorizePhysicalCopySourceReadPath(
+      fsBridge,
+      params.fsSandboxPolicy,
+      params.sourcePath,
+      params.recursive,
+      params.copyScope,
+      params.signal,
+    );
+    const { expectedPolicyPath, expectedPolicyPaths } = readPolicy;
+    const sourceStat =
+      expectedPolicyPath !== undefined && fsBridge.statCopySource
+        ? await fsBridge.statCopySource({
+            filePath: params.sourcePath,
+            signal: params.signal,
+            ...(params.directSource ? { expectedPolicyPath } : {}),
+          })
+        : await fsBridge.stat({ filePath: params.sourcePath, signal: params.signal });
     if (!sourceStat) {
       throw new JsonRpcProtocolError(JSON_RPC_NOT_FOUND, "file not found");
     }
     const canonicalDestination = await fsBridge.resolvePinnedMutationTarget?.({
       filePath: params.destinationPath,
       action: sourceStat.type === "directory" ? "mkdir" : "copy-destination",
+      signal: params.signal,
     });
     const canonicalPolicyEntries = canonicalDestination
       ? [{ path: canonicalDestination.policyPath, access: "write" as const }]
@@ -984,6 +679,7 @@ export class CodexSandboxExecSession {
       const canonicalSource = await fsBridge.resolvePinnedMutationTarget?.({
         filePath: params.sourcePath,
         action: "mkdir",
+        signal: params.signal,
       });
       if (
         pathContains(
@@ -999,38 +695,98 @@ export class CodexSandboxExecSession {
       ) {
         throw new Error("Cannot recursively copy a directory into itself.");
       }
-      const entries = await this.listDirectoryEntries(params.sourcePath, params.fsSandboxPolicy);
-      this.closeController.signal.throwIfAborted();
-      if (!entries) {
-        throw new Error(
-          "Copy source is unavailable as a directory in the sandbox. Choose a directory, not a file or symbolic link.",
+      const admission = fsBridge.copySourceAdmission;
+      const readAdmittedDirectory = admission?.readDirectory.bind(admission);
+      let entries: DirectoryEntry[];
+      if (expectedPolicyPath !== undefined) {
+        if (!readAdmittedDirectory) {
+          throw new Error(
+            `Cannot recursively copy directory without admitted listing support: ${params.sourcePath}`,
+          );
+        }
+        const published = await admission?.readPublishedDirectory?.({
+          filePath: params.sourcePath,
+          signal: params.signal,
+        });
+        const refreshed = published
+          ? await authorizePhysicalCopySourceReadPath(
+              fsBridge,
+              params.fsSandboxPolicy,
+              params.sourcePath,
+              true,
+              params.copyScope,
+              params.signal,
+            )
+          : readPolicy;
+        if (!refreshed.expectedPolicyPath) {
+          throw new Error("Sandbox copy source lost authorization");
+        }
+        const listed = await readAdmittedDirectory({
+          ...(published ? { publishedNames: new Set(published.map((entry) => entry.name)) } : {}),
+          filePath: params.sourcePath,
+          expectedPolicyPath: refreshed.expectedPolicyPath,
+          ...(refreshed.expectedPolicyPaths === undefined
+            ? {}
+            : { expectedPolicyPaths: refreshed.expectedPolicyPaths }),
+          signal: params.signal,
+        });
+        const admitted = new Map(listed.map((entry) => [entry.name, entry]));
+        for (const entry of published ?? []) {
+          const match = admitted.get(entry.name);
+          if (!match || match.isDirectory !== entry.isDirectory || match.isFile !== entry.isFile) {
+            throw new Error(
+              "The published copy source could not be verified. Retry after the mirror syncs or select another source.",
+            );
+          }
+        }
+        entries = (published ?? listed).map((entry) => ({
+          fileName: entry.name,
+          isDirectory: entry.isDirectory,
+          isFile: entry.isFile,
+        }));
+      } else {
+        entries = await this.listDirectoryEntries(
+          params.sourcePath,
+          params.fsSandboxPolicy,
+          params.signal,
         );
       }
-      await fsBridge.mkdirp({
-        filePath: params.destinationPath,
-        pinnedPath: canonicalDestination?.pinnedPath,
-      });
       for (const entry of entries) {
         if (!entry.isDirectory && !entry.isFile) {
           throw new Error(`Cannot copy unsupported filesystem entry: ${entry.fileName}`);
         }
+      }
+      const childPaths = entries.map((entry) => ({
+        sourcePath: joinSandboxChildPath(params.sourcePath, entry.fileName),
+        destinationPath: joinSandboxChildPath(params.destinationPath, entry.fileName),
+      }));
+      await fsBridge.mkdirp({
+        filePath: params.destinationPath,
+        pinnedPath: canonicalDestination?.pinnedPath,
+        signal: params.signal,
+      });
+      for (const child of childPaths) {
         await this.copySandboxPath({
-          sourcePath: joinSandboxChildPath(params.sourcePath, entry.fileName),
-          destinationPath: joinSandboxChildPath(params.destinationPath, entry.fileName),
+          sourcePath: child.sourcePath,
+          destinationPath: child.destinationPath,
           recursive: true,
+          copyScope: params.copyScope,
+          directSource: false,
           fsSandboxPolicy: params.fsSandboxPolicy,
+          signal: params.signal,
         });
       }
       return;
     }
 
     if (sourceStat.type === "file" && fsBridge.copyFile) {
-      this.closeController.signal.throwIfAborted();
       await fsBridge.copyFile({
         sourcePath: params.sourcePath,
         destinationPath: params.destinationPath,
         mkdir: true,
         pinnedPath: canonicalDestination?.pinnedPath,
+        signal: params.signal,
+        ...(expectedPolicyPath === undefined ? {} : { expectedPolicyPath }),
       });
       return;
     }
@@ -1039,13 +795,16 @@ export class CodexSandboxExecSession {
     const data = await fsBridge.readFile({
       filePath: params.sourcePath,
       maxBytes: CODEX_SANDBOX_EXEC_SERVER_MAX_READ_FILE_BYTES,
+      signal: params.signal,
+      ...(expectedPolicyPath === undefined ? {} : { expectedPolicyPath }),
+      ...(expectedPolicyPaths === undefined ? {} : { expectedPolicyPaths }),
     });
-    this.closeController.signal.throwIfAborted();
     await fsBridge.writeFile({
       filePath: params.destinationPath,
       data,
       mkdir: true,
       pinnedPath: canonicalDestination?.pinnedPath,
+      signal: params.signal,
     });
   }
 }

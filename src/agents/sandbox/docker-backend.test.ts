@@ -15,7 +15,6 @@ import { resolveSandboxConfigForAgent } from "./config.js";
 import type { SandboxContainerEngineTarget } from "./container-engine.js";
 import { writeFakeSystemdScope } from "./container-engine.scope.test-support.js";
 import { containerState } from "./container-inspect.js";
-import { readSandboxPublicGuidance } from "./public-guidance.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(restoreMocksAndEnvs);
@@ -95,115 +94,6 @@ async function createDockerExecBackend() {
   return createDockerSandboxBackend(backendParams({ scopeKey, readOnlyResourceMounts }));
 }
 
-it("forwards caller cancellation to Docker validation before guest execution", async () => {
-  const backend = await createDockerExecBackend();
-  const caller = new AbortController();
-  const error = createAbortError("Aborted");
-  const previous = mocks.execContainerRaw.mock.calls.length;
-  mocks.validateSandboxContainerEngineTarget.mockImplementationOnce(async (_, __, signal) => {
-    expect(signal).toBe(caller.signal);
-    caller.abort();
-    throw error;
-  });
-  await expect(backend.runShellCommand({ script: "true", signal: caller.signal })).rejects.toBe(
-    error,
-  );
-  expect(error).not.toHaveProperty("sandboxDaemonFailure");
-  expect(mocks.execContainerRaw).toHaveBeenCalledTimes(previous);
-});
-
-it.each(["unavailable", "changed"])(
-  "preserves the original %s daemon refusal before guest execution",
-  async (reason) => {
-    const backend = await createDockerExecBackend();
-    const failure = new Error("Daemon " + reason + " /private/docker.sock");
-    mocks.validateSandboxContainerEngineTarget.mockRejectedValueOnce(failure);
-    const previous = mocks.execContainerRaw.mock.calls.length;
-    await expect(backend.runShellCommand({ script: "true" })).rejects.toBe(failure);
-    expect(failure).toMatchObject({ sandboxDaemonFailure: "SANDBOX_DOCKER_DAEMON" });
-    expect(mocks.execContainerRaw).toHaveBeenCalledTimes(previous);
-  },
-);
-
-it.each(["EACCES", "EPERM"])(
-  "distinguishes a local Docker launch %s from daemon rejection",
-  async (code) => {
-    const backend = await createDockerExecBackend();
-    const error = Object.assign(new Error("spawn /private/docker"), { code });
-    mocks.validateSandboxContainerEngineTarget.mockRejectedValueOnce(error);
-    const previous = mocks.execContainerRaw.mock.calls.length;
-    await expect(backend.runShellCommand({ script: "true" })).rejects.toBe(error);
-    expect(error).toMatchObject({ code, sandboxLaunchFailure: "SANDBOX_DOCKER_EXECUTE" });
-    expect(error).not.toHaveProperty("sandboxDaemonFailure");
-    expect(mocks.execContainerRaw).toHaveBeenCalledTimes(previous);
-  },
-);
-
-it.each([
-  [
-    "paused, unpause the container before exec",
-    "Sandbox container is paused. Ask the operator to unpause the sandbox and retry.",
-  ],
-  [
-    "restarting, wait until the container is running",
-    "Sandbox container is restarting. Retry once the sandbox is running.",
-  ],
-])("registers safe Docker guidance only for the bound container: %s", async (reason, remedy) => {
-  const backend = await createDockerExecBackend();
-  const diagnostic = (id: string) =>
-    "Error response from daemon: Container " + id + " is " + reason;
-  const result = rawResult(1, diagnostic(containerId));
-  const error = Object.assign(new Error(diagnostic(containerId)), result);
-  mocks.execContainerRaw
-    .mockRejectedValueOnce(error)
-    .mockResolvedValueOnce(result)
-    .mockResolvedValueOnce(rawResult(1, diagnostic("unrelated")));
-  await expect(backend.runShellCommand({ script: "true" })).rejects.toBe(error);
-  const command = { script: "true", allowFailure: true };
-  await expect(backend.runShellCommand(command)).resolves.toBe(result);
-  expect(readSandboxPublicGuidance(error)).toBe(remedy);
-  expect(readSandboxPublicGuidance(result)).toBe(remedy);
-  expect(readSandboxPublicGuidance(await backend.runShellCommand(command))).toBeUndefined();
-});
-it.each(["No such container: " + containerId, "Container " + containerId + " is not running"])(
-  "retains lifecycle guidance for %s",
-  async (reason) => {
-    const backend = await createDockerExecBackend();
-    const result = rawResult(1, "Error response from daemon: " + reason);
-    const error = Object.assign(new Error(reason), result);
-    mocks.execContainerRaw
-      .mockRejectedValueOnce(error)
-      .mockResolvedValueOnce(result)
-      .mockResolvedValueOnce(rawResult(1, "No such container: unrelated"));
-    await expect(backend.runShellCommand({ script: "true" })).rejects.toBe(error);
-    await expect(backend.runShellCommand({ script: "true", allowFailure: true })).resolves.toBe(
-      result,
-    );
-    for (const failure of [error, result]) {
-      expect(readSandboxPublicGuidance(failure)).toBe(
-        "Sandbox container is unavailable. Ask the operator to restore the sandbox and retry.",
-      );
-    }
-    expect(
-      readSandboxPublicGuidance(
-        await backend.runShellCommand({ script: "true", allowFailure: true }),
-      ),
-    ).toBeUndefined();
-  },
-);
-it.each(["EACCES", "EPERM"])(
-  "preserves Docker CLI %s after successful target validation",
-  async (code) => {
-    const backend = await createDockerExecBackend();
-    const error = Object.assign(new Error("spawn /private/docker"), { code });
-    mocks.execContainerRaw.mockRejectedValueOnce(error);
-    await expect(backend.runShellCommand({ script: "true", allowFailure: true })).rejects.toBe(
-      error,
-    );
-    expect(error).toMatchObject({ code, sandboxLaunchFailure: "SANDBOX_DOCKER_EXECUTE" });
-    expect(error).not.toHaveProperty("sandboxDaemonFailure");
-  },
-);
 const finalize = (backend: SandboxBackendHandle, token: unknown) =>
   backend.finalizeExec?.({ ...completed, token });
 const envFile = (spec: { argv: string[] }) => spec.argv[spec.argv.indexOf("--env-file") + 1]!;
@@ -528,47 +418,6 @@ it("rejects an unreadable filesystem snapshot", async () => {
   await expect(createDockerExecBackend()).rejects.toThrow("inspect failed");
 });
 
-it.each([
-  "can only create exec sessions on running containers",
-  "can only start exec sessions when their container is running",
-])("preserves Podman lifecycle remedy: %s", async (reason) => {
-  provision("sandbox-podman", localTarget);
-  const backend = await createPodmanSandboxBackend(
-    backendParams({
-      scopeKey,
-      readOnlyResourceMounts,
-      cfg: resolveSandboxConfigForAgent(createConfig("podman", false)),
-    }),
-  );
-  const result = rawResult(125, "Error: " + reason + ": container state improper");
-  const error = Object.assign(new Error(reason), result);
-  mocks.execContainerRaw.mockResolvedValueOnce(result).mockRejectedValueOnce(error);
-  await expect(backend.runShellCommand({ script: "true", allowFailure: true })).resolves.toBe(
-    result,
-  );
-  await expect(backend.runShellCommand({ script: "true" })).rejects.toBe(error);
-  for (const failure of [result, error]) {
-    expect(readSandboxPublicGuidance(failure)).toBe(
-      "Podman sandbox is not running. Ask the operator to start or unpause the sandbox and retry.",
-    );
-  }
-});
-it.each(["EACCES", "EPERM"])("preserves Podman launch error %s", async (code) => {
-  provision("sandbox-podman", localTarget);
-  const backend = await createPodmanSandboxBackend(
-    backendParams({
-      scopeKey,
-      readOnlyResourceMounts,
-      cfg: resolveSandboxConfigForAgent(createConfig("podman", false)),
-    }),
-  );
-  const error = Object.assign(new Error("spawn /private/podman"), { code });
-  mocks.execContainerRaw.mockRejectedValueOnce(error);
-  await expect(backend.runShellCommand({ script: "true", allowFailure: true })).rejects.toBe(error);
-  expect(readSandboxPublicGuidance(error)).toBe(
-    "Podman could not start. Ask the operator to check the Gateway service account’s execute permissions for the Podman CLI.",
-  );
-});
 it("binds Podman provisioning and later execs to the resolved target", async () => {
   const podmanTarget = {
     key: `machine:${"a".repeat(32)}`,

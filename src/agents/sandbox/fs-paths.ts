@@ -275,11 +275,8 @@ export function resolveSandboxFsPathWithMounts(params: {
   if (workspaceRoot.startsWith(`~${path.sep}`)) {
     workspaceRoot = workspaceRoot.replaceAll(path.sep, path.posix.sep);
   }
-  throw Object.assign(
-    new Error(
-      `Path escapes sandbox root (${workspaceRoot}; container root ${containerRoot}): ${input}. Use a path under ${containerRoot}/ instead.`,
-    ),
-    { code: "SANDBOX_OUTSIDE_ROOT" },
+  throw new Error(
+    `Path escapes sandbox root (${workspaceRoot}; container root ${containerRoot}): ${input}. Use a path under ${containerRoot}/ instead.`,
   );
 }
 

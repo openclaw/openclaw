@@ -167,32 +167,6 @@ describe("OpenShell standalone worker CLI", () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
-  it.skipIf(process.platform === "win32").each(["file", "parent"])(
-    "reports unsafe %s permissions without private paths",
-    async (kind) => {
-      await withConfigHome(async (_home, configPath) => {
-        const dir = path.dirname(configPath);
-        const file = path.join(dir, "private-policy.yaml");
-        await fs.mkdir(dir, { recursive: true });
-        await fs.writeFile(file, "policy", { mode: 0o600 });
-        await fs.chmod(kind === "file" ? file : dir, kind === "file" ? 0o660 : 0o770);
-        const cfg = config();
-        Object.assign(cfg.plugins!.entries!.openshell!.config!, { policy: file });
-        await expect(invoke(cfg, "create", "unsafe-worker")).rejects.toMatchObject({
-          publicCreationGuidance:
-            kind === "file"
-              ? "OpenShell creation source is not operator-owned or has unsafe file permissions. Use a private, single-link regular file owned by the operator or root and remove group and other write access."
-              : "OpenShell creation source has an unsafe parent directory. Check parent ownership and remove group and other write access or choose a trusted directory.",
-          message:
-            kind === "file"
-              ? "OpenShell creation source is not operator-owned or has unsafe file permissions. Use a private, single-link regular file owned by the operator or root and remove group and other write access."
-              : "OpenShell creation source has an unsafe parent directory. Check parent ownership and remove group and other write access or choose a trusted directory.",
-        });
-        expect(run).not.toHaveBeenCalled();
-      });
-    },
-  );
-
   it("admits worker creation policy from operator config and rejects an agent workspace source", async () => {
     await withConfigHome(async (home, configPath) => {
       const operatorDir = path.dirname(configPath);

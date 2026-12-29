@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +7,6 @@ import { createSandboxedReadTool, createSandboxedWriteTool } from "../agent-tool
 import { createCoreCodingTools } from "../core-coding-tools.js";
 import { resolveSandboxFileMutationQueueKey } from "./file-mutation-identity.js";
 import { createSandbox } from "./fs-bridge.test-helpers.js";
-import { readSandboxPublicGuidance, registerSandboxPublicGuidance } from "./public-guidance.js";
 import {
   createRemoteShellSandboxFsBridge,
   type RemoteShellSandboxHandle,
@@ -109,328 +107,6 @@ async function createFixture(remote = false, overrides?: Parameters<typeof creat
   };
 }
 
-describe.runIf(process.platform !== "win32")("remote directory read targets", () => {
-  it("maps parent aliases to the exposed destination and pins its physical directory", async () => {
-    const { root, workspaceDir, remoteDir, at } = await createFixture(true);
-    const physical = path.join(await fs.realpath(root), "physical");
-    const logical = path.join(root, "agent");
-    await fs.mkdir(path.join(physical, "docs"), { recursive: true });
-    await fs.symlink(physical, logical);
-    await fs.symlink(logical, at("alias"));
-    const { runtime } = createLocalRemoteRuntime({
-      remoteWorkspaceDir: remoteDir,
-      remoteAgentWorkspaceDir: logical,
-    });
-    const resolve = (workspaceAccess: "ro" | "none") =>
-      createWorkspaceBridge(workspaceDir, runtime, {
-        agentWorkspaceDir: path.join(root, "local-agent"),
-        workspaceAccess,
-      }).resolveDirectoryReadPolicyPath!({ filePath: "alias/docs" });
-    await expect(resolve("ro")).resolves.toEqual({
-      policyPath: path.join(logical, "docs"),
-      pinnedPath: path.join(physical, "docs"),
-    });
-    await expect(resolve("none")).rejects.toThrow(/escapes allowed mounts/);
-  });
-
-  it("checks backing identity across distinct remote roots without including a decoy", async () => {
-    const { root, workspaceDir, remoteDir, at } = await createFixture(true);
-    const agent = path.join(root, "agent");
-    await fs.mkdir(agent);
-    await fs.mkdir(at("docs"));
-    await fs.mkdir(at("other"));
-    await fs.symlink(at("docs"), path.join(agent, "docs"));
-    await fs.mkdir(path.join(agent, "other"));
-    const { runtime } = createLocalRemoteRuntime({
-      remoteWorkspaceDir: remoteDir,
-      remoteAgentWorkspaceDir: agent,
-    });
-    const bridge = createWorkspaceBridge(workspaceDir, runtime, {
-      agentWorkspaceDir: path.join(root, "local-agent"),
-      workspaceAccess: "ro",
-    });
-    const resolve = (filePath: string) => bridge.resolveDirectoryReadPolicyPath!({ filePath });
-    await expect(resolve("docs")).resolves.toMatchObject({
-      policyPath: at("docs"),
-      additionalPolicyPaths: [path.join(agent, "docs")],
-    });
-    await expect(resolve("other")).resolves.not.toHaveProperty("additionalPolicyPaths");
-  });
-
-  it("preserves the verified workspace projection across nested remote roots", async () => {
-    const { root, workspaceDir, remoteDir, at } = await createFixture(true);
-    const workspace = path.join(root, "workspace-alias");
-    const agent = path.join(root, "agent-alias");
-    await fs.mkdir(at("nested/docs"), { recursive: true });
-    await fs.symlink(remoteDir, workspace);
-    await fs.symlink(at("nested"), agent);
-    const { runtime } = createLocalRemoteRuntime({
-      remoteWorkspaceDir: workspace,
-      remoteAgentWorkspaceDir: agent,
-    });
-    const bridge = createWorkspaceBridge(workspaceDir, runtime, {
-      agentWorkspaceDir: path.join(root, "local-agent"),
-      workspaceAccess: "ro",
-    });
-    const requested = path.join(workspace, "nested/docs");
-    await expect(
-      bridge.resolveDirectoryReadPolicyPath!({ filePath: requested }),
-    ).resolves.toMatchObject({
-      policyPath: requested,
-      additionalPolicyPaths: [path.join(agent, "docs")],
-    });
-  });
-
-  it("retains the requested agent name when physical mount roots tie", async () => {
-    const { root, workspaceDir, remoteDir, at } = await createFixture(true);
-    const workspace = path.join(root, "workspace-alias");
-    const agent = path.join(root, "agent-alias");
-    await fs.mkdir(at("docs"));
-    await fs.symlink(remoteDir, workspace);
-    await fs.symlink(remoteDir, agent);
-    const { runtime } = createLocalRemoteRuntime({
-      remoteWorkspaceDir: workspace,
-      remoteAgentWorkspaceDir: agent,
-    });
-    const bridge = createWorkspaceBridge(workspaceDir, runtime, {
-      agentWorkspaceDir: path.join(root, "local-agent"),
-      workspaceAccess: "ro",
-    });
-    const requested = path.join(agent, "docs");
-    await expect(
-      bridge.resolveDirectoryReadPolicyPath!({ filePath: requested + "/" }),
-    ).resolves.toMatchObject({
-      policyPath: requested,
-      additionalPolicyPaths: [path.join(workspace, "docs")],
-    });
-  });
-
-  it("retains outer and nested mount policy names for the same guest directory", async () => {
-    const { root, workspaceDir, remoteDir, at } = await createFixture(true);
-    await fs.mkdir(at("nested/docs"), { recursive: true });
-    const logical = path.join(root, "agent");
-    await fs.symlink(at("nested"), logical);
-    const { runtime } = createLocalRemoteRuntime({
-      remoteWorkspaceDir: remoteDir,
-      remoteAgentWorkspaceDir: logical,
-    });
-    const bridge = createWorkspaceBridge(workspaceDir, runtime, {
-      agentWorkspaceDir: path.join(root, "local-agent"),
-      workspaceAccess: "ro",
-    });
-    await expect(
-      bridge.resolveDirectoryReadPolicyPath!({ filePath: "nested/docs" }),
-    ).resolves.toMatchObject({
-      policyPath: path.join(logical, "docs"),
-      additionalPolicyPaths: [at("nested/docs")],
-    });
-  });
-
-  it("rejects a shadowed remote projection without live endpoint evidence", async () => {
-    const { runtime, bridge } = await createFixture(true);
-    runtime.runRemoteShellScript = async ({ args }) =>
-      shellResult(
-        ["/physical/docs", ...(args ?? []).slice(1).flatMap(() => ["/physical", ""]), ""].join(
-          "\0",
-        ),
-      );
-    const refusal = bridge.resolveDirectoryReadPolicyPath!({ filePath: "docs" });
-    await expect(refusal).rejects.toMatchObject({ code: "SANDBOX_OUTSIDE_ROOT" });
-    await expect(refusal).rejects.toThrow("escapes allowed mounts");
-  });
-
-  it("requires a verified root and endpoint for a bind-only policy target", async () => {
-    const { runtime, bridge, at } = await createFixture(true);
-    const resolve = (marker: string) => {
-      runtime.runRemoteShellScript = async ({ args }) =>
-        shellResult(
-          [
-            "/physical/docs",
-            ...(args ?? [])
-              .slice(1)
-              .flatMap((_, index) =>
-                index === 0 ? ["/exposed", marker + "/docs", ""] : ["/other", ""],
-              ),
-            "",
-          ].join("\0"),
-        );
-      return bridge.resolveDirectoryReadPolicyPath!({ filePath: "docs" });
-    };
-    await expect(resolve("+")).resolves.toMatchObject({
-      policyPath: at("docs"),
-      pinnedPath: "/physical/docs",
-    });
-    await expect(resolve(".")).rejects.toThrow(/escapes allowed mounts/);
-  });
-
-  it.runIf(process.platform === "linux")(
-    "validates non-UTF-8 root bytes only for live matches",
-    async () => {
-      const { root, workspaceDir, remoteDir, at } = await createFixture(true);
-      const bad = Buffer.concat([Buffer.from(root + "/"), Buffer.from([255])]);
-      const agent = path.join(root, "agent-alias");
-      await fs.mkdir(bad);
-      await fs.symlink(bad, agent);
-      await fs.mkdir(at("docs"));
-      const { runtime } = createLocalRemoteRuntime({
-        remoteWorkspaceDir: remoteDir,
-        remoteAgentWorkspaceDir: agent,
-      });
-      const bridge = createWorkspaceBridge(workspaceDir, runtime, {
-        agentWorkspaceDir: path.join(root, "local-agent"),
-        workspaceAccess: "ro",
-      });
-      const resolve = () => bridge.resolveDirectoryReadPolicyPath!({ filePath: "docs" });
-      await expect(resolve()).resolves.toMatchObject({ policyPath: at("docs") });
-      await fs.symlink(at("docs"), path.join(agent, "docs"));
-      await expect(resolve()).rejects.toThrow("Invalid UTF-8 directory identity");
-    },
-  );
-
-  it("rejects an invalid mount root before matching its decoded spelling", async () => {
-    const { runtime, bridge } = await createFixture(true);
-    runtime.runRemoteShellScript = async () => ({
-      code: 0,
-      stderr: Buffer.alloc(0),
-      stdout: Buffer.concat([Buffer.from("/\uFFFD/docs\0/"), Buffer.from([255, 0])]),
-    });
-    await expect(bridge.resolveDirectoryReadPolicyPath!({ filePath: "docs" })).rejects.toThrow(
-      "Invalid UTF-8 directory identity",
-    );
-  });
-
-  it.skipIf(process.platform === "win32")(
-    "preserves missing readlink before guest enumeration",
-    async () => {
-      const probe = async (script: string) => {
-        const result = spawnSync("/bin/sh", ["-c", script, "probe", "/", "/"], {
-          env: { PATH: "/nonexistent-guest-bin" },
-        });
-        expect(result.status).toBe(127);
-        return { code: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
-      };
-      const { runtime, bridge } = await createFixture(true);
-      runtime.runRemoteShellScript = ({ script }) => probe(script);
-      let failure: unknown;
-      try {
-        await bridge.resolveDirectoryReadPolicyPath!({ filePath: "subdir" });
-      } catch (error) {
-        failure = error;
-      }
-      expect(readSandboxPublicGuidance(failure)).toBe(
-        "Directory resolution utility unavailable. Ask the operator to restore readlink in the sandbox image.",
-      );
-    },
-  );
-  it("carries registered probe guidance without exposing raw diagnostics", async () => {
-    const result = registerSandboxPublicGuidance(
-      { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.from("/private/location") },
-      "Restore the sandbox connection.",
-    );
-    const { runtime, bridge } = await createFixture(true);
-    runtime.runRemoteShellScript = async () => result;
-    let failure: unknown;
-    try {
-      await bridge.resolveDirectoryReadPolicyPath!({ filePath: "subdir" });
-    } catch (error) {
-      failure = error;
-    }
-    expect(readSandboxPublicGuidance(failure)).toBe("Restore the sandbox connection.");
-    expect(failure).toMatchObject({ cause: result, message: "Sandbox directory probe failed" });
-  });
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "preserves guest permission denial behind a searchable alias",
-    async () => {
-      const { bridge, at } = await createFixture(true);
-      await fs.mkdir(at("locked/inner/reports"), { recursive: true });
-      await fs.symlink("locked/inner", at("alias"));
-      await fs.chmod(at("locked"), 0);
-      try {
-        await expect(
-          bridge.resolveDirectoryReadPolicyPath!({ filePath: "alias/reports" }),
-        ).rejects.toThrow("Permission denied");
-      } finally {
-        await fs.chmod(at("locked"), 0o700);
-      }
-    },
-  );
-  it("distinguishes SSH failure without forwarding diagnostics", async () => {
-    const { runtime, bridge } = await createFixture(true);
-    runtime.runRemoteShellScript = async () => ({
-      code: 255,
-      sshFailure: "SANDBOX_SSH_CONNECTION",
-      stdout: Buffer.from([255]),
-      stderr: Buffer.from("ssh: private.example: Connection refused"),
-    });
-    await expect(bridge.resolveDirectoryReadPolicyPath!({ filePath: "reports" })).rejects.toThrow(
-      /^Sandbox connection failed$/,
-    );
-  });
-
-  it.each([255, 1])(
-    "does not infer a path denial from a failed directory probe (%s)",
-    async (code) => {
-      const { runtime, bridge } = await createFixture(true);
-      runtime.runRemoteShellScript = async () => ({
-        code,
-        stdout: Buffer.alloc(0),
-        stderr: Buffer.from("kex_exchange_identification: Connection closed by private.example"),
-      });
-      await expect(
-        bridge.resolveDirectoryReadPolicyPath!({ filePath: "reports" }),
-      ).rejects.toMatchObject({
-        code: "SANDBOX_GUEST_COMMAND",
-        message: "Sandbox directory probe failed",
-      });
-    },
-  );
-  it("refuses unmounted directory requests before starting a remote command", async () => {
-    const { runtime, bridge } = await createFixture(true);
-    let invoked = false;
-    runtime.runRemoteShellScript = async () => {
-      invoked = true;
-      throw new Error("unexpected guest command");
-    };
-    await expect(
-      bridge.resolveDirectoryReadPolicyPath!({ filePath: "/unmounted/reports" }),
-    ).rejects.toMatchObject({ code: "SANDBOX_OUTSIDE_ROOT" });
-    expect(invoked).toBe(false);
-  });
-  it("does not include physical paths in remote permission failures", async () => {
-    const { runtime, bridge, remoteDir } = await createFixture(true);
-    runtime.runRemoteShellScript = async () => ({
-      code: 1,
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.from(`stat: ${remoteDir}: Permission denied`),
-    });
-    await expect(bridge.resolveDirectoryReadPolicyPath!({ filePath: "private" })).rejects.toThrow(
-      /^Permission denied$/,
-    );
-  });
-
-  it("rejects a final symlink with trailing slashes and redacts missing paths", async () => {
-    const { bridge, at } = await createFixture(true);
-    await expect(
-      bridge.resolveDirectoryReadPolicyPath!({ filePath: "x".repeat(300) }),
-    ).rejects.toThrow(/^File name too long$/);
-    await fs.symlink("cycle", at("cycle"));
-    await expect(
-      bridge.resolveDirectoryReadPolicyPath!({ filePath: "cycle/weekly" }),
-    ).rejects.toThrow(/^Too many levels of symbolic links$/);
-    await fs.writeFile(at("notes"), "file");
-    await expect(
-      bridge.resolveDirectoryReadPolicyPath!({ filePath: "notes/weekly" }),
-    ).rejects.toThrow(/^Not a directory$/);
-    await fs.symlink(".", at("alias"));
-    await expect(
-      bridge.resolveDirectoryReadPolicyPath!({ filePath: at("alias") + "///" }),
-    ).resolves.toBeNull();
-    await expect(bridge.resolveDirectoryReadPolicyPath!({ filePath: "missing" })).rejects.toThrow(
-      /^No such file or directory$/,
-    );
-  });
-});
-
 describe("remote pinned read sources", () => {
   it.runIf(process.platform !== "win32")(
     "protects OpenClaw ID keys through remote directory aliases",
@@ -447,6 +123,16 @@ describe("remote pinned read sources", () => {
       await expect(bridge.readDirectory!({ filePath: "alias" })).resolves.toEqual([
         { name: "status.json", isDirectory: false },
       ]);
+      await expect(
+        bridge.copySourceAdmission!.readDirectory({
+          filePath: "openclaw-id",
+          expectedPolicyPath: (
+            await bridge.copySourceAdmission!.resolvePolicyPaths({
+              filePath: "openclaw-id",
+            })
+          )[0],
+        }),
+      ).rejects.toThrow("protected entries are omitted");
       await contents("openclaw-id/gateway-v2.key", "fixture");
     },
   );
@@ -597,6 +283,816 @@ describe("remote sandbox fs bridge", () => {
       });
       await fixture.contents("nested/copy.txt", "streamed");
       expect(fixture.calls.some((call) => call.args?.[0] === "copy")).toBe(true);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "rejects copyFile sources that changed after authorization",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("real/from.txt", "admitted");
+      await fixture.put("other.txt", "other");
+      await fs.symlink("real", fixture.at("aliasdir"));
+      await fs.symlink("real/from.txt", fixture.at("alias-leaf.txt"));
+      const admitted = path.join(fixture.workspaceDir, "real/from.txt");
+      const copyFile = fixture.bridge.copyFile?.bind(fixture.bridge);
+      expect(copyFile).toBeTypeOf("function");
+      await expect(
+        copyFile!({
+          sourcePath: "aliasdir/from.txt",
+          destinationPath: "copy.txt",
+          expectedPolicyPath: path.join(fixture.workspaceDir, "other.txt"),
+        }),
+      ).rejects.toThrow("changed after authorization");
+      await expect(
+        copyFile!({
+          sourcePath: "alias-leaf.txt",
+          destinationPath: "leaf-copy.txt",
+          expectedPolicyPath: path.join(fixture.workspaceDir, "alias-leaf.txt"),
+        }),
+      ).rejects.toThrow();
+      fixture.calls.splice(0);
+      await expect(
+        copyFile!({
+          sourcePath: "aliasdir/from.txt",
+          destinationPath: "copy.txt",
+          expectedPolicyPath: admitted,
+        }),
+      ).resolves.toBeUndefined();
+      await fixture.contents("copy.txt", "admitted");
+      const copyCall = fixture.calls.find((call) => call.args?.[0] === "copy");
+      expect(copyCall?.args?.[1]).toBe(await fs.realpath(fixture.workspaceDir));
+      expect(copyCall?.args?.[2]).toBe("real");
+      expect(copyCall?.args?.[3]).toBe("from.txt");
+      await expect(
+        fixture.bridge.readFile({
+          filePath: "real/from.txt",
+          expectedPolicyPath: path.join(fixture.workspaceDir, "other.txt"),
+        }),
+      ).rejects.toThrow("changed after authorization");
+      await expect(
+        fixture.bridge.readFile({ filePath: "real/from.txt", expectedPolicyPath: admitted }),
+      ).resolves.toEqual(Buffer.from("admitted"));
+      await expect(
+        fixture.bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "." }),
+      ).resolves.toEqual([fixture.workspaceDir]);
+      await expect(
+        fixture.bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "aliasdir" }),
+      ).resolves.toEqual([path.join(fixture.workspaceDir, "real")]);
+      await expect(
+        fixture.bridge.copySourceAdmission!.readDirectory({
+          filePath: `${fixture.workspaceDir}/`,
+          expectedPolicyPath: fixture.workspaceDir,
+        }),
+      ).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "real", isDirectory: true, isFile: false }),
+        ]),
+      );
+      await expect(
+        fixture.bridge.copySourceAdmission!.readDirectory({
+          filePath: "real",
+          expectedPolicyPath: path.join(fixture.workspaceDir, "other"),
+        }),
+      ).rejects.toThrow("changed after authorization");
+      await expect(
+        fixture.bridge.copySourceAdmission!.readDirectory({
+          filePath: "real",
+          expectedPolicyPath: path.join(fixture.workspaceDir, "real"),
+        }),
+      ).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "from.txt", isDirectory: false, isFile: true }),
+        ]),
+      );
+      await expect(
+        fixture.bridge.copySourceAdmission!.readDirectory({
+          filePath: "aliasdir",
+          expectedPolicyPath: path.join(fixture.workspaceDir, "real"),
+        }),
+      ).resolves.toEqual([]);
+      const trailingAliasPath = `${fixture.workspaceDir}/aliasdir/`;
+      await expect(
+        fixture.bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: trailingAliasPath }),
+      ).resolves.toEqual([path.join(fixture.workspaceDir, "real")]);
+      await expect(
+        fixture.bridge.copySourceAdmission!.readDirectory({
+          filePath: trailingAliasPath,
+          expectedPolicyPath: path.join(fixture.workspaceDir, "real"),
+        }),
+      ).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "from.txt", isDirectory: false, isFile: true }),
+        ]),
+      );
+      await fixture.put("a/b/notes.txt", "normalized");
+      await expect(
+        fixture.bridge.copySourceAdmission!.readDirectory({
+          filePath: `${fixture.workspaceDir}/a\\b`,
+          expectedPolicyPath: path.join(fixture.workspaceDir, "a/b"),
+        }),
+      ).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "notes.txt", isDirectory: false, isFile: true }),
+        ]),
+      );
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "rejects a directory listing whose parent changed after authorization",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("realA/sub/a.txt", "A");
+      await fixture.put("realB/sub/b.txt", "B");
+      const alias = fixture.at("aliasparent");
+      await fs.symlink("realA", alias);
+      const original = fixture.runtime.runRemoteShellScript.bind(fixture.runtime);
+      let swapped = false;
+      const runtime = {
+        ...fixture.runtime,
+        async runRemoteShellScript(command: Parameters<typeof original>[0]) {
+          const result = await original(command);
+          if (!swapped && command.script.includes('readlink -n -f -- "$cursor"')) {
+            swapped = true;
+            await fs.unlink(alias);
+            await fs.symlink("realB", alias);
+          }
+          return result;
+        },
+      };
+      const bridge = createWorkspaceBridge(fixture.workspaceDir, runtime);
+      await expect(
+        bridge.copySourceAdmission!.readDirectory({
+          filePath: "aliasparent/sub",
+          expectedPolicyPath: path.join(fixture.workspaceDir, "realA/sub"),
+        }),
+      ).rejects.toThrow("changed after authorization");
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "lists an admitted directory through a search-only ancestor",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("team/inbox/note.txt", "ok");
+      const team = fixture.at("team");
+      await fs.chmod(team, 0o111);
+      try {
+        const [expectedPolicyPath] = await fixture.bridge.copySourceAdmission!.resolvePolicyPaths({
+          filePath: "team/inbox",
+        });
+        await expect(
+          fixture.bridge.copySourceAdmission!.readDirectory({
+            filePath: "team/inbox",
+            expectedPolicyPath,
+          }),
+        ).resolves.toEqual([{ name: "note.txt", isDirectory: false, isFile: true }]);
+      } finally {
+        await fs.chmod(team, 0o755);
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "returns policy paths for overlapping remote mounts",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("team/inbox/note.txt", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      await fs.mkdir(agentHost);
+      const agentRoot = path.join(fixture.root, "agent-root");
+      await fs.symlink(fixture.workspaceDir, agentRoot);
+      const runtime = createLocalRemoteRuntime({
+        remoteWorkspaceDir: fixture.workspaceDir,
+        remoteAgentWorkspaceDir: agentRoot,
+      }).runtime;
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "team/inbox" }),
+      ).resolves.toEqual(
+        expect.arrayContaining([
+          path.join(fixture.workspaceDir, "team/inbox"),
+          path.join(agentRoot, "team/inbox"),
+        ]),
+      );
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "fails closed when a remote mount root cannot be resolved",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("team/inbox/note.txt", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      await fs.mkdir(agentHost);
+      const agentRoot = path.join(fixture.root, "agent-root");
+      await fs.symlink(fixture.workspaceDir, agentRoot);
+      const original = fixture.runtime.runRemoteShellScript.bind(fixture.runtime);
+      const runtime = {
+        ...fixture.runtime,
+        remoteAgentWorkspaceDir: agentRoot,
+        async runRemoteShellScript(command: Parameters<typeof original>[0]) {
+          if (command.args?.includes(agentRoot)) {
+            throw new Error("remote mount lookup failed");
+          }
+          return await original(command);
+        },
+      };
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "team/inbox" }),
+      ).rejects.toThrow("remote mount lookup failed");
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "finds bind-mounted aliases with distinct canonical paths",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("team/inbox/note.txt", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      await fs.mkdir(agentHost);
+      const agentRoot = path.join(fixture.root, "agent-root");
+      await fs.symlink(fixture.workspaceDir, agentRoot);
+      const fakeBin = path.join(fixture.root, "fake-bin");
+      await fs.mkdir(fakeBin);
+      const fakeReadlink = path.join(fakeBin, "readlink");
+      await fs.writeFile(
+        fakeReadlink,
+        [
+          "#!/bin/sh",
+          `prefix=${JSON.stringify(fixture.workspaceDir)}`,
+          `replacement=${JSON.stringify(agentRoot)}`,
+          'out=$(/usr/bin/readlink "$@") || exit $?',
+          'case "$out" in',
+          '  "$prefix"*) printf "%s" "$replacement"; printf "%s" "${out#"$prefix"}";;',
+          '  *) printf "%s" "$out";;',
+          "esac",
+        ].join("\n"),
+      );
+      await fs.chmod(fakeReadlink, 0o755);
+      const originalRuntime = createLocalRemoteRuntime({
+        remoteWorkspaceDir: fixture.workspaceDir,
+        remoteAgentWorkspaceDir: agentRoot,
+      }).runtime;
+      const originalRun = originalRuntime.runRemoteShellScript.bind(originalRuntime);
+      const runtime = {
+        ...originalRuntime,
+        async runRemoteShellScript(command: Parameters<typeof originalRun>[0]) {
+          const nextCommand = command.script.includes("openclaw-remote-copy-admission")
+            ? {
+                ...command,
+                script: `PATH=${JSON.stringify(fakeBin)}:$PATH\n${command.script}`,
+              }
+            : command;
+          return await originalRun(nextCommand);
+        },
+      };
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "team/inbox" }),
+      ).resolves.toEqual(
+        expect.arrayContaining([
+          path.join(fixture.workspaceDir, "team/inbox"),
+          path.join(agentRoot, "team/inbox"),
+        ]),
+      );
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "rejects remote copy paths that are not representable as UTF-8",
+    async () => {
+      const fixture = await createFixture();
+      const badDirName = Buffer.concat([Buffer.from("bad-dir-"), Buffer.from([0xff])]);
+      const badDirPath = Buffer.concat([Buffer.from(`${fixture.workspaceDir}/`), badDirName]);
+      await fs.mkdir(badDirPath, { recursive: true });
+      await fs.writeFile(Buffer.concat([badDirPath, Buffer.from("/child.txt")]), "x");
+      await fs.symlink(badDirName, path.join(fixture.workspaceDir, "linkdir"));
+      await expect(async () => {
+        const paths = fixture.bridge.copySourceAdmission?.resolvePolicyPaths({
+          filePath: "linkdir/child.txt",
+        });
+        if (!paths) {
+          throw new Error("remote bridge must provide copySourceAdmission.resolvePolicyPaths");
+        }
+        await paths;
+      }).rejects.toThrow("not valid UTF-8");
+      await expect(async () => {
+        const copy = fixture.bridge.copyFile?.({
+          sourcePath: "linkdir/child.txt",
+          destinationPath: "destination.txt",
+          mkdir: true,
+          expectedPolicyPath: path.join(fixture.workspaceDir, "linkdir/child.txt"),
+        });
+        if (!copy) {
+          throw new Error("remote bridge must provide copyFile");
+        }
+        await copy;
+      }).rejects.toThrow("Sandbox path canonicalization failed");
+    },
+  );
+
+  it.runIf(process.platform === "linux" && process.getuid?.() !== 0)(
+    "skips excluded guest directories before marker lookup while keeping eligible errors",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("listing/readme.txt", "ok");
+      const dir = fixture.at("listing");
+      const hooks = fixture.at("listing/hooks");
+      await fs.mkdir(hooks, { mode: 0 });
+      const list = (preserveNames: string[]) =>
+        createRemoteShellSandboxFsBridge({
+          sandbox: createSandbox({
+            workspaceDir: fixture.workspaceDir,
+            agentWorkspaceDir: fixture.workspaceDir,
+          }),
+          runtime: fixture.runtime,
+          mirrorListing: { excludedNames: ["hooks"], trimNames: true, preserveNames },
+        }).copySourceAdmission!.readDirectory({ filePath: "listing", expectedPolicyPath: dir });
+      try {
+        await expect(list([])).resolves.toEqual([
+          { name: "readme.txt", isDirectory: false, isFile: true },
+        ]);
+        await expect(list(["hooks"])).rejects.toThrow("not readable");
+      } finally {
+        await fs.chmod(hooks, 0o700);
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "preserves literal sibling paths in pinned mirror listings",
+    async () => {
+      const fixture = await createFixture();
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: fixture.workspaceDir,
+        }),
+        runtime: fixture.runtime,
+        mirrorListing: true,
+      });
+      const siblings = ["reports", "reports ", " reports", "archive\\2026", "archive/2026"];
+      for (const [index, dir] of siblings.entries()) {
+        await fixture.put(dir + "/" + index + ".txt", "published");
+      }
+      for (const [index, dir] of siblings.entries()) {
+        const filePath = fixture.at(dir);
+        await expect(
+          bridge.copySourceAdmission!.readDirectory({ filePath, expectedPolicyPath: filePath }),
+        ).resolves.toEqual([{ name: index + ".txt", isFile: true, isDirectory: false }]);
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "uses publisher whitespace in pinned mirror listings",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("listing/\u0085hooks", "published");
+      await fixture.put("listing/\uFEFFhooks", "excluded");
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: fixture.workspaceDir,
+        }),
+        runtime: fixture.runtime,
+        mirrorListing: { excludedNames: ["hooks"], trimNames: true, preserveNames: [] },
+      });
+      await expect(
+        bridge.copySourceAdmission!.readDirectory({
+          filePath: "listing",
+          expectedPolicyPath: fixture.at("listing"),
+        }),
+      ).resolves.toEqual([{ name: "\u0085hooks", isDirectory: false, isFile: true }]);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "checks mirror entry eligibility before decoding pinned guest names",
+    async () => {
+      const fixture = await createFixture();
+      const dir = fixture.at("listing");
+      await fixture.put("listing/good.txt", "ok");
+      const invalid = (name: string) =>
+        Buffer.concat([Buffer.from(path.join(dir, name)), Buffer.from([0xff])]);
+      await fs.symlink("good.txt", invalid("link-"));
+      const stage = invalid("stage-");
+      await fs.mkdir(Buffer.concat([stage, Buffer.from("/.openclaw-mirror-owner")]), {
+        recursive: true,
+      });
+      await fs.writeFile(Buffer.concat([stage, Buffer.from("/.openclaw-mirror-owner/.git")]), "");
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: fixture.workspaceDir,
+        }),
+        runtime: fixture.runtime,
+        mirrorListing: true,
+      });
+      const list = () =>
+        bridge.copySourceAdmission!.readDirectory({ filePath: "listing", expectedPolicyPath: dir });
+      await expect(list()).resolves.toEqual([
+        { name: "good.txt", isFile: true, isDirectory: false },
+      ]);
+      await fs.writeFile(invalid("regular-"), "x");
+      await expect(list()).rejects.toThrow("cannot be represented losslessly as UTF-8");
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "rejects admitted listings that contain names not round-trippable as UTF-8",
+    async () => {
+      const fixture = await createFixture();
+      const listingDir = path.join(fixture.workspaceDir, "listing");
+      await fs.mkdir(listingDir, { recursive: true });
+      await fs.writeFile(
+        Buffer.concat([Buffer.from(`${listingDir}/bad-`), Buffer.from([0xff])]),
+        "x",
+      );
+      await fs.writeFile(path.join(listingDir, "good.txt"), "ok");
+      const admission = fixture.bridge.copySourceAdmission;
+      if (!admission) {
+        throw new Error("remote bridge must provide copySourceAdmission");
+      }
+      const ordinaryEntries = await fixture.bridge.readDirectory!({ filePath: "listing" });
+      expect(ordinaryEntries).toHaveLength(2);
+      expect(ordinaryEntries).toEqual(
+        expect.arrayContaining([{ name: "good.txt", isDirectory: false }]),
+      );
+      expect(ordinaryEntries.some((entry) => entry.name.startsWith("bad-"))).toBe(true);
+      await expect(
+        admission.readDirectory({
+          filePath: "listing",
+          expectedPolicyPath: path.join(fixture.workspaceDir, "listing"),
+        }),
+      ).rejects.toThrow(
+        /^Cannot copy sandbox directory listing: entry name cannot be represented losslessly as UTF-8\. Choose another source or ask the operator to rename the entry\.$/,
+      );
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "preserves the missing policy path for a trailing-slash remote source",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("reports/note.txt", "ok");
+      const missingPath = `${path.join(fixture.workspaceDir, "reports", "missing")}/`;
+      await expect(
+        fixture.bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: missingPath }),
+      ).resolves.toEqual([path.join(fixture.workspaceDir, "reports", "missing")]);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "preserves policy paths for missing remote copy ancestors",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("reports/note.txt", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      await fs.mkdir(agentHost);
+      const runtime = createLocalRemoteRuntime({
+        remoteWorkspaceDir: fixture.workspaceDir,
+        remoteAgentWorkspaceDir: agentHost,
+      }).runtime;
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "reports/missing/leaf.txt" }),
+      ).resolves.toEqual([path.join(fixture.workspaceDir, "reports/missing/leaf.txt")]);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "resolves remote copy admission in one backend call",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("reports/note.txt", "ok");
+      await expect(
+        fixture.bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "reports/note.txt" }),
+      ).resolves.toEqual([path.join(fixture.workspaceDir, "reports", "note.txt")]);
+      expect(fixture.calls).toHaveLength(1);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "skips confirmed-absent alternate remote mount roots",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("reports/note.txt", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      await fs.mkdir(path.join(agentHost, ".agents", "skills", "demo"), { recursive: true });
+      await fs.writeFile(path.join(agentHost, ".agents", "skills", "demo", "SKILL.md"), "skill");
+      const runtime = createLocalRemoteRuntime({
+        remoteWorkspaceDir: fixture.workspaceDir,
+        remoteAgentWorkspaceDir: agentHost,
+      }).runtime;
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "reports/note.txt" }),
+      ).resolves.toEqual([path.join(fixture.workspaceDir, "reports/note.txt")]);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "ignores inaccessible unrelated remote mount roots",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("reports/note.txt", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      await fs.mkdir(path.join(agentHost, ".agents", "skills", "demo"), { recursive: true });
+      await fs.writeFile(path.join(agentHost, ".agents", "skills", "demo", "SKILL.md"), "skill");
+      const fakeBin = path.join(fixture.root, "fake-bin");
+      await fs.mkdir(fakeBin);
+      const fakeStat = path.join(fakeBin, "stat");
+      await fs.writeFile(
+        fakeStat,
+        [
+          "#!/bin/sh",
+          'case "$4" in',
+          '  *"/.agents/skills") printf "stat: cannot statx %s: Permission denied\\n" "$4" >&2; exit 1 ;;',
+          "esac",
+          'exec /usr/bin/stat "$@"',
+        ].join("\n"),
+      );
+      await fs.chmod(fakeStat, 0o755);
+      const runtimeBase = createLocalRemoteRuntime({
+        remoteWorkspaceDir: fixture.workspaceDir,
+        remoteAgentWorkspaceDir: agentHost,
+      }).runtime;
+      const originalRun = runtimeBase.runRemoteShellScript.bind(runtimeBase);
+      const runtime = {
+        ...runtimeBase,
+        async runRemoteShellScript(command: Parameters<typeof originalRun>[0]) {
+          const nextCommand = command.script.includes("openclaw-remote-copy-admission")
+            ? {
+                ...command,
+                script: `PATH=${JSON.stringify(fakeBin)}:$PATH\n${command.script}`,
+              }
+            : command;
+          return await originalRun(nextCommand);
+        },
+      };
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "reports/note.txt" }),
+      ).resolves.toEqual([path.join(fixture.workspaceDir, "reports", "note.txt")]);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "applies effective mount precedence to the complete remote copy path",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("reports/note.txt", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      await fs.mkdir(agentHost);
+      const unrelated = path.join(fixture.root, "unrelated");
+      await fs.mkdir(unrelated);
+      const agentRoot = path.join(fixture.root, "agent-root");
+      await fs.symlink(fixture.workspaceDir, agentRoot);
+      const shadowContainerPath = path.join(agentRoot, "reports", "note.txt");
+      const originalRuntime = createLocalRemoteRuntime({
+        remoteWorkspaceDir: fixture.workspaceDir,
+        remoteAgentWorkspaceDir: agentRoot,
+      }).runtime;
+      const originalRun = originalRuntime.runRemoteShellScript.bind(originalRuntime);
+      const unrelatedStat = await fs.stat(unrelated, { bigint: true });
+      const unrelatedIdentity = `${unrelatedStat.dev}:${unrelatedStat.ino}`;
+      const fakeBin = path.join(fixture.root, "fake-bin");
+      await fs.mkdir(fakeBin);
+      const fakeStat = path.join(fakeBin, "stat");
+      await fs.writeFile(
+        fakeStat,
+        [
+          "#!/bin/sh",
+          'if [ "$4" = ' +
+            JSON.stringify(shadowContainerPath) +
+            ' ]; then printf "' +
+            unrelatedIdentity +
+            '\\n"; exit 0; fi',
+          'exec /usr/bin/stat "$@"',
+        ].join("\n"),
+      );
+      await fs.chmod(fakeStat, 0o755);
+      const runtime = {
+        ...originalRuntime,
+        async runRemoteShellScript(command: Parameters<typeof originalRun>[0]) {
+          const nextCommand = command.script.includes("openclaw-remote-copy-admission")
+            ? { ...command, script: `PATH=${JSON.stringify(fakeBin)}:$PATH\n${command.script}` }
+            : command;
+          return await originalRun(nextCommand);
+        },
+      };
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+          readOnlyResourceMounts: [{ hostPath: unrelated, containerPath: shadowContainerPath }],
+        }),
+        runtime,
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "reports/note.txt" }),
+      ).resolves.toEqual([path.join(fixture.workspaceDir, "reports/note.txt")]);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "fails closed when an alternate remote path probe is indeterminate",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("reports/note.txt", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      await fs.mkdir(agentHost);
+      const agentRoot = path.join(fixture.root, "agent-root");
+      await fs.symlink(fixture.workspaceDir, agentRoot);
+      const candidatePath = path.join(agentRoot, "reports", "note.txt");
+      const fakeBin = path.join(fixture.root, "fake-bin");
+      await fs.mkdir(fakeBin);
+      const fakeStat = path.join(fakeBin, "stat");
+      await fs.writeFile(
+        fakeStat,
+        [
+          "#!/bin/sh",
+          'if [ "$4" = ' +
+            JSON.stringify(candidatePath) +
+            ' ]; then printf "stat: cannot statx %s: Permission denied\\n" "$4" >&2; exit 1; fi',
+          'exec /usr/bin/stat "$@"',
+        ].join("\n"),
+      );
+      await fs.chmod(fakeStat, 0o755);
+      const runtimeBase = createLocalRemoteRuntime({
+        remoteWorkspaceDir: fixture.workspaceDir,
+        remoteAgentWorkspaceDir: agentRoot,
+      }).runtime;
+      const originalRun = runtimeBase.runRemoteShellScript.bind(runtimeBase);
+      const runtime = {
+        ...runtimeBase,
+        async runRemoteShellScript(command: Parameters<typeof originalRun>[0]) {
+          const nextCommand = command.script.includes("openclaw-remote-copy-admission")
+            ? {
+                ...command,
+                script: `PATH=${JSON.stringify(fakeBin)}:$PATH\n${command.script}`,
+              }
+            : command;
+          return await originalRun(nextCommand);
+        },
+      };
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      let error: Error | undefined;
+      try {
+        await bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "reports/note.txt" });
+      } catch (caught) {
+        error = caught instanceof Error ? caught : new Error(String(caught));
+      }
+      expect(error?.message).toContain("could not verify source access");
+      expect(error?.message).toContain("reports/note.txt");
+      expect(error?.message).not.toContain("Permission denied");
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "fails closed when a remote mount identity probe fails",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("team/inbox/note.txt", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      await fs.mkdir(agentHost);
+      const agentRoot = path.join(fixture.root, "agent-root");
+      await fs.symlink(fixture.workspaceDir, agentRoot);
+      const fakeBin = path.join(fixture.root, "fake-bin");
+      await fs.mkdir(fakeBin);
+      const fakeStat = path.join(fakeBin, "stat");
+      await fs.writeFile(
+        fakeStat,
+        [
+          "#!/bin/sh",
+          'printf "stat: cannot statx %s: Permission denied\\n" "$4" >&2',
+          "exit 1",
+        ].join("\n"),
+      );
+      await fs.chmod(fakeStat, 0o755);
+      const originalRuntime = createLocalRemoteRuntime({
+        remoteWorkspaceDir: fixture.workspaceDir,
+        remoteAgentWorkspaceDir: agentRoot,
+      }).runtime;
+      const originalRun = originalRuntime.runRemoteShellScript.bind(originalRuntime);
+      const runtime = {
+        ...originalRuntime,
+        async runRemoteShellScript(command: Parameters<typeof originalRun>[0]) {
+          const nextCommand = command.script.includes("openclaw-remote-copy-admission")
+            ? {
+                ...command,
+                script: `PATH=${JSON.stringify(fakeBin)}:$PATH\n${command.script}`,
+              }
+            : command;
+          return await originalRun(nextCommand);
+        },
+      };
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      let error: Error | undefined;
+      try {
+        await bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "team/inbox" });
+      } catch (caught) {
+        error = caught instanceof Error ? caught : new Error(String(caught));
+      }
+      expect(error?.message).toContain("could not verify source access");
+      expect(error?.message).toContain("team/inbox");
+      expect(error?.message).not.toContain("Permission denied");
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "sanitizes admitted directory listing failures",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("real/file.txt", "ok");
+      const original = fixture.runtime.runRemoteShellScript.bind(fixture.runtime);
+      const runtime = {
+        ...fixture.runtime,
+        async runRemoteShellScript(command: Parameters<typeof original>[0]) {
+          if (command.script.includes("openclaw-admitted-directory-listing")) {
+            return {
+              stdout: Buffer.alloc(0),
+              stderr: Buffer.from("Traceback (most recent call last): PermissionError"),
+              code: 127,
+            };
+          }
+          return await original(command);
+        },
+      };
+      const bridge = createWorkspaceBridge(fixture.workspaceDir, runtime);
+      let error: Error | undefined;
+      try {
+        await bridge.copySourceAdmission!.readDirectory({
+          filePath: "real",
+          expectedPolicyPath: path.join(fixture.workspaceDir, "real"),
+        });
+      } catch (caught) {
+        error = caught as Error;
+      }
+      expect(error?.message).toContain("Cannot copy sandbox directory");
+      expect(error?.message).toContain("interpreter is missing");
+      expect(error?.message).not.toContain("Traceback");
     },
   );
 

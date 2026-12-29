@@ -1,14 +1,12 @@
 import { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { PassThrough } from "node:stream";
-import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type { SandboxContext } from "openclaw/plugin-sdk/sandbox";
 import { vi } from "vitest";
 import type { RawData, WebSocket } from "ws";
 import type { RpcRequest, RpcResponse } from "./protocol-json.js";
 import { websocket } from "./sandbox-exec-server.websocket.js";
 import { requireObject, requireString } from "./sandbox-exec-server/json-rpc.js";
-import { listingScopes } from "./sandbox-exec-server/listing-internal.js";
 import type { ManagedProcess } from "./sandbox-exec-server/types.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
@@ -21,26 +19,29 @@ type ProcessRead = Partial<
 export function createSandboxContext(overrides: {
   buildExecSpec?: Backend["buildExecSpec"];
   finalizeExec?: Backend["finalizeExec"];
-  resolvePath?: FsBridge["resolvePath"];
-  withDirectoryListing?: <T>(list: () => Promise<T>) => Promise<T>;
   runShellCommand?: Backend["runShellCommand"];
+  workspaceDir?: string;
+  agentWorkspaceDir?: string;
+  workspaceAccess?: SandboxContext["workspaceAccess"];
   copyFile?: FsBridge["copyFile"];
   mkdirp?: FsBridge["mkdirp"];
+  readDirectory?: FsBridge["readDirectory"];
+  copySourceAdmission?: FsBridge["copySourceAdmission"];
   readFile?: FsBridge["readFile"];
   remove?: FsBridge["remove"];
-  resolveDirectoryReadPolicyPath?: FsBridge["resolveDirectoryReadPolicyPath"];
   resolvePinnedMutationTarget?: FsBridge["resolvePinnedMutationTarget"];
   resolveReadPolicyPath?: FsBridge["resolveReadPolicyPath"];
   stat?: FsBridge["stat"];
+  statCopySource?: FsBridge["statCopySource"];
   writeFile?: FsBridge["writeFile"];
 }): SandboxContext {
-  const context = {
+  return {
     enabled: true,
     backendId: "docker",
     sessionKey: "agent:codex:test",
-    workspaceDir: "/host/workspace",
-    agentWorkspaceDir: "/host/workspace",
-    workspaceAccess: "rw",
+    workspaceDir: overrides.workspaceDir ?? "/host/workspace",
+    agentWorkspaceDir: overrides.agentWorkspaceDir ?? "/host/workspace",
+    workspaceAccess: overrides.workspaceAccess ?? "rw",
     runtimeId: "openclaw-test-runtime",
     runtimeLabel: "openclaw-test-runtime",
     containerName: "openclaw-test-runtime",
@@ -66,21 +67,21 @@ export function createSandboxContext(overrides: {
         (async () => ({ stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), code: 0 })),
     },
     fsBridge: {
-      resolvePath:
-        overrides.resolvePath ??
-        (({ filePath }: Parameters<FsBridge["resolvePath"]>[0]) => ({
-          relativePath: filePath,
-          containerPath: filePath,
-        })),
+      resolvePath: ({ filePath }: Parameters<FsBridge["resolvePath"]>[0]) => ({
+        relativePath: filePath,
+        containerPath: filePath,
+      }),
       copyFile: overrides.copyFile ?? (async () => undefined),
       readFile: overrides.readFile ?? (async () => Buffer.alloc(0)),
       writeFile: overrides.writeFile ?? (async () => undefined),
       mkdirp: overrides.mkdirp ?? (async () => undefined),
+      readDirectory: overrides.readDirectory,
+      copySourceAdmission: overrides.copySourceAdmission,
       remove: overrides.remove ?? (async () => undefined),
       rename: async () => undefined,
-      resolveDirectoryReadPolicyPath: overrides.resolveDirectoryReadPolicyPath,
       resolvePinnedMutationTarget: overrides.resolvePinnedMutationTarget,
       resolveReadPolicyPath: overrides.resolveReadPolicyPath,
+      statCopySource: overrides.statCopySource,
       stat:
         overrides.stat ??
         (async ({ filePath }) => ({
@@ -90,10 +91,6 @@ export function createSandboxContext(overrides: {
         })),
     },
   } as unknown as SandboxContext;
-  if (overrides.withDirectoryListing && context.backend) {
-    listingScopes().set(context.backend.runShellCommand, overrides.withDirectoryListing);
-  }
-  return context;
 }
 
 export function createClient(options: { serverVersion?: string } = {}) {
@@ -238,17 +235,4 @@ export function rpc(socket: WebSocket, method: string, params: unknown): Promise
     socket.on("message", onMessage);
     socket.send(JSON.stringify({ id, method, params }));
   });
-}
-
-function guidance() {
-  return resolveGlobalSingleton(
-    Symbol.for("openclaw.sandbox.public-guidance.v1"),
-    () => new WeakMap<object, string>(),
-  );
-}
-
-/** Trusted backend use only: register a static, path-free remedy, never raw output. */
-export function registerSandboxPublicGuidance<T extends object>(failure: T, remedy: string): T {
-  guidance().set(failure, remedy);
-  return failure;
 }

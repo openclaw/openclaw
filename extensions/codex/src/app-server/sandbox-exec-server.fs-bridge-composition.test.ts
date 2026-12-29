@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -16,7 +16,6 @@ import {
   rpc,
   specialPath,
 } from "./sandbox-exec-server.test-helpers.js";
-import { SANDBOX_ADMITTED_DIRECTORY_SCRIPT } from "./sandbox-exec-server/session.js";
 import { useAutoCleanupTempDirTracker } from "./test-support.js";
 
 const SANDBOX_MOUNT = "/workspace";
@@ -39,6 +38,10 @@ printf "%s|%s|%s\n" "$kind" "$size" "$mtime"`,
       String.raw`kind=$(LC_ALL=C stat -f "%HT" -- "$1" | tr "[:upper:]" "[:lower:]")
 links=$(LC_ALL=C stat -f "%l" -- "$1")
 stats="$kind|$links"`,
+    )
+    .replace(
+      'LC_ALL=C stat -Lc "%d:%i" -- "$path" 2>&1',
+      'LC_ALL=C stat -Lf "%d:%i" -- "$path" 2>&1',
     );
 }
 
@@ -48,6 +51,14 @@ function rewriteMountArgs(args: string[] | undefined, mountDir: string): string[
       ? `${mountDir}${arg.slice(SANDBOX_MOUNT.length)}`
       : arg,
   );
+}
+
+function translateFixtureRootOutput(output: Buffer, mountDir: string): Buffer {
+  const text = output.toString("utf8");
+  if (!text.includes(mountDir)) {
+    return output;
+  }
+  return Buffer.from(text.split(mountDir).join(SANDBOX_MOUNT), "utf8");
 }
 
 async function runLocalShellScript(
@@ -72,8 +83,8 @@ async function runLocalShellScript(
   child.stdin?.end(command.stdin);
   const [code] = await closed;
   return {
-    stdout: Buffer.concat(stdout),
-    stderr: Buffer.concat(stderr),
+    stdout: translateFixtureRootOutput(Buffer.concat(stdout), mountDir),
+    stderr: translateFixtureRootOutput(Buffer.concat(stderr), mountDir),
     code: typeof code === "number" ? code : 0,
   };
 }
@@ -109,13 +120,8 @@ it.runIf(process.platform !== "win32")(
         return await runLocalShellScript(command, mountDir);
       },
     };
-    let enumerations = 0;
-    const runShell = (command: SandboxBackendCommandParams) => {
-      if (command.script === SANDBOX_ADMITTED_DIRECTORY_SCRIPT) {
-        enumerations += 1;
-      }
-      return runLocalShellScript(command, mountDir);
-    };
+    const runShell = (command: SandboxBackendCommandParams) =>
+      runLocalShellScript(command, mountDir);
     const fsBridge = createRemoteShellSandboxFsBridge({
       sandbox: {
         workspaceDir: mountDir,
@@ -135,31 +141,6 @@ it.runIf(process.platform !== "win32")(
         { path: specialPath("project_roots", ".git"), access: "read" },
       ],
     });
-    // Exercise the shipped exec-server WebSocket method with synthetic entries.
-    await mkdir("fixture/child");
-    await writeLocal("fixture/child/note.txt", "fixture");
-    await link("fixture", "fixture-alias");
-    const listFixture = (sandbox: unknown) =>
-      rpc(socket, "fs/readDirectory", {
-        path: "file:///workspace/fixture-alias/child",
-        sandbox,
-      });
-    await expect(listFixture(workspacePolicy)).resolves.toEqual({
-      entries: [{ fileName: "note.txt", isFile: true, isDirectory: false }],
-    });
-    expect(enumerations).toBe(1);
-    const deniedPolicy = codexFsSandboxContext({
-      entries: [
-        { path: specialPath("root"), access: "read" },
-        { path: { type: "path", path: "file:///workspace/fixture/child" }, access: "deny" },
-      ],
-    });
-    await expect(listFixture(deniedPolicy)).rejects.toMatchObject({
-      code: -32603,
-      message: expect.stringContaining("Codex fs sandbox denied read access"),
-    });
-    expect(enumerations).toBe(1);
-
     const write = (filePath: string, data: string) =>
       rpc(socket, "fs/writeFile", {
         path: `file:///workspace/${filePath}`,
@@ -173,31 +154,6 @@ it.runIf(process.platform !== "win32")(
         recursive: true,
         sandbox: workspacePolicy,
       });
-
-    if (process.platform === "linux") {
-      const raw = Buffer.concat([Buffer.from(mountDir + "/"), Buffer.from([255])]);
-      const child = Buffer.concat([raw, Buffer.from("/child")]);
-      await fs.mkdir(child, { recursive: true });
-      await fs.writeFile(Buffer.concat([child, Buffer.from("/raw-only")]), "raw-only");
-      await fs.symlink(raw, local("byte-alias"));
-      await expect(
-        rpc(socket, "fs/readDirectory", {
-          path: "file:///workspace/byte-alias/child",
-          sandbox: workspacePolicy,
-        }),
-      ).rejects.toThrow(
-        /^Invalid UTF-8 directory identity: \/workspace\/byte-alias\/child\. Choose a directory with a valid UTF-8 name\.$/,
-      );
-      await fs.mkdir(local("\uFFFD/child"), { recursive: true });
-      await fs.writeFile(local("\uFFFD/child/ok"), "ok");
-      await link("\uFFFD", "unicode-alias");
-      await expect(
-        rpc(socket, "fs/readDirectory", {
-          path: "file:///workspace/unicode-alias/child",
-          sandbox: workspacePolicy,
-        }),
-      ).resolves.toEqual({ entries: [{ fileName: "ok", isFile: true, isDirectory: false }] });
-    }
 
     await expect(write("alias/config", "blocked")).rejects.toThrow(
       "Codex fs sandbox denied write access",
@@ -238,10 +194,6 @@ it.runIf(process.platform !== "win32")(
     await mkdir(`names-source/${directoryName}`);
     await writeLocal(`names-source/${fileName}`, "top-level bytes");
     await writeLocal(`names-source/${directoryName}/${nestedName}`, "nested bytes");
-    const symlinkName = "zlink";
-    const symlinkDirName = "zdir-link";
-    await link(`names-source/${fileName}`, `names-source/${symlinkName}`);
-    await link(`names-source/${directoryName}`, `names-source/${symlinkDirName}`);
 
     const listing = (await rpc(socket, "fs/readDirectory", {
       path: "file:///workspace/names-source",
@@ -250,20 +202,7 @@ it.runIf(process.platform !== "win32")(
     expect.soft(listing.entries.toSorted((a, b) => a.fileName.localeCompare(b.fileName))).toEqual([
       { fileName: directoryName, isDirectory: true, isFile: false },
       { fileName, isDirectory: false, isFile: true },
-      { fileName: symlinkDirName, isDirectory: false, isFile: false },
-      { fileName: symlinkName, isDirectory: false, isFile: false },
     ]);
-    await expect(
-      rpc(socket, "fs/readDirectory", {
-        path: "file:///workspace/names-source/zdir-link",
-        sandbox: workspacePolicy,
-      }),
-    ).resolves.toEqual({ entries: [] });
-    await expect(copy("names-copy-link", "names-source")).rejects.toThrow(
-      "Cannot copy unsupported filesystem entry",
-    );
-    await fs.unlink(local("names-source", symlinkName));
-    await fs.unlink(local("names-source", symlinkDirName));
 
     await expect(copy("names-copy", "names-source")).resolves.toEqual({});
     expect((await fs.readdir(local("names-copy"))).toSorted()).toEqual(
@@ -276,36 +215,121 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
-it.runIf(process.platform === "linux")(
-  "preserves trailing newlines in the cwd-anchored directory listing script",
+it.runIf(process.platform !== "win32")(
+  "denies restricted remote copies of an alias whose canonical source is read-denied",
   async () => {
-    const root = tempDirs.make("openclaw-codex-listing-newline-");
-    const dir = path.join(root, "trail\n");
-    await fs.mkdir(dir, { recursive: true });
-    const realDir = await fs.realpath(dir);
-    await fs.writeFile(path.join(dir, "inner.txt"), "ok");
-    const result = spawnSync(
-      "sh",
-      ["-c", SANDBOX_ADMITTED_DIRECTORY_SCRIPT, "sh", realDir, realDir],
-      { encoding: "utf8" },
-    );
-    expect(result.status).toBe(0);
-    expect(result.stdout).toBe("finner.txt\0");
+    const stateDir = tempDirs.make("openclaw-codex-remote-copy-");
+    const mountDir = path.join(await fs.realpath(stateDir), "workspace");
+    const local = (...parts: string[]) => path.join(mountDir, ...parts);
+    await fs.mkdir(local("public"), { recursive: true });
+    await fs.mkdir(local("private"), { recursive: true });
+    await fs.writeFile(local("private/secret.txt"), "denied");
+    await fs.writeFile(local("public/ok.txt"), "allowed");
+    await fs.symlink(local("private"), local("public/aliasdir"));
+
+    const runtime = {
+      remoteWorkspaceDir: SANDBOX_MOUNT,
+      remoteAgentWorkspaceDir: SANDBOX_MOUNT,
+      runRemoteShellScript: async (command: SandboxBackendCommandParams) =>
+        await runLocalShellScript(command, mountDir),
+    };
+    const runShell = (command: SandboxBackendCommandParams) =>
+      runLocalShellScript(command, mountDir);
+    const sandboxContext = createSandboxContext({
+      workspaceDir: mountDir,
+      agentWorkspaceDir: mountDir,
+      workspaceAccess: "rw",
+      runShellCommand: runShell,
+    });
+    const fsBridge = createRemoteShellSandboxFsBridge({
+      sandbox: sandboxContext,
+      runtime,
+    });
+    const socket = await openSandboxSocket({
+      ...sandboxContext,
+      fsBridge,
+    });
+    const policy = codexFsSandboxContext({
+      entries: [
+        { path: specialPath("root"), access: "read" },
+        { path: specialPath("project_roots"), access: "write" },
+        { path: { type: "path", path: "file:///workspace/private" }, access: "deny" },
+      ],
+    });
+    const copy = (source: string, destination: string) =>
+      rpc(socket, "fs/copy", {
+        sourcePath: `file:///workspace/${source}`,
+        destinationPath: `file:///workspace/${destination}`,
+        sandbox: policy,
+      });
+
+    await expect(copy("public/ok.txt", "public/copied.txt")).resolves.toEqual({});
+    await expect(fs.readFile(local("public/copied.txt"), "utf8")).resolves.toBe("allowed");
+
+    let error: Error | undefined;
+    try {
+      await copy("public/aliasdir/secret.txt", "public/exfil.txt");
+    } catch (caught) {
+      error = caught as Error;
+    }
+    expect(error).toBeDefined();
+    expect(error!.message).toContain("Codex fs sandbox denied read access");
+    expect(error!.message).toContain("/workspace/public/aliasdir/secret.txt");
+    expect(error!.message).not.toContain("/workspace/private");
+    await expect(fs.stat(local("public/exfil.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    socket.close();
   },
 );
 
 it.runIf(process.platform !== "win32")(
-  "lists only the admitted directory and never opens a pipe",
+  "preserves restricted recursive copies through a search-only ancestor",
   async () => {
-    const root = tempDirs.make("openclaw-codex-listing-kind-");
-    const pipe = path.join(root, "pipe");
-    expect(spawnSync("mkfifo", [pipe]).status).toBe(0);
-    const list = (target: string, expected: string) =>
-      spawnSync("sh", ["-c", SANDBOX_ADMITTED_DIRECTORY_SCRIPT, "sh", target, expected], {
-        encoding: "utf8",
-        timeout: 3000,
+    const stateDir = tempDirs.make("openclaw-codex-searchable-copy-");
+    const mountDir = path.join(await fs.realpath(stateDir), "workspace");
+    const local = (...parts: string[]) => path.join(mountDir, ...parts);
+    await fs.mkdir(local("team/inbox"), { recursive: true });
+    await fs.chmod(local("team"), 0o111);
+    try {
+      const runtime = {
+        remoteWorkspaceDir: SANDBOX_MOUNT,
+        remoteAgentWorkspaceDir: SANDBOX_MOUNT,
+        runRemoteShellScript: async (command: SandboxBackendCommandParams) =>
+          await runLocalShellScript(command, mountDir),
+      };
+      const runShell = (command: SandboxBackendCommandParams) =>
+        runLocalShellScript(command, mountDir);
+      const sandboxContext = createSandboxContext({
+        workspaceDir: mountDir,
+        agentWorkspaceDir: mountDir,
+        workspaceAccess: "rw",
+        runShellCommand: runShell,
       });
-    expect(list(pipe, pipe)).toMatchObject({ status: 0, stdout: "" });
-    expect(list(root, pipe)).toMatchObject({ status: 1, stdout: "" });
+      const fsBridge = createRemoteShellSandboxFsBridge({
+        sandbox: sandboxContext,
+        runtime,
+      });
+      const socket = await openSandboxSocket({
+        ...sandboxContext,
+        fsBridge,
+      });
+      const policy = codexFsSandboxContext({
+        entries: [
+          { path: specialPath("root"), access: "read" },
+          { path: specialPath("project_roots"), access: "write" },
+        ],
+      });
+      await expect(
+        rpc(socket, "fs/copy", {
+          sourcePath: "file:///workspace/team/inbox",
+          destinationPath: "file:///workspace/inbox-copy",
+          recursive: true,
+          sandbox: policy,
+        }),
+      ).resolves.toEqual({});
+      await expect(fs.readdir(local("inbox-copy"))).resolves.toEqual([]);
+      socket.close();
+    } finally {
+      await fs.chmod(local("team"), 0o755);
+    }
   },
 );

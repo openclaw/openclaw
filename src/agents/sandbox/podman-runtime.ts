@@ -290,31 +290,14 @@ async function probePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeInfo
 export async function validateSandboxContainerEngineTarget(
   engine: SandboxContainerEngine,
   expectedTarget?: SandboxContainerEngineTarget,
-  callerSignal?: AbortSignal,
 ): Promise<void> {
   if (engine.id === "docker" && expectedTarget) {
     const { assertDockerPersistentTargetCurrent, dockerPersistentTargetFromEngineTarget } =
       await import("./docker-persistent-target.js");
-    const deadline = AbortSignal.timeout(SANDBOX_ENGINE_PROBE_TIMEOUT_MS);
-    const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
-    try {
-      await assertDockerPersistentTargetCurrent(
-        dockerPersistentTargetFromEngineTarget(expectedTarget),
-        signal,
-      );
-    } catch (error) {
-      // The other signal can also abort while the probe is shutting down.
-      if (
-        deadline.aborted &&
-        signal.reason === deadline.reason &&
-        error instanceof Error &&
-        error.name === "AbortError" &&
-        Object.isExtensible(error)
-      ) {
-        Object.assign(error, { sandboxDaemonFailure: "SANDBOX_DOCKER_DAEMON" });
-      }
-      throw error;
-    }
+    await assertDockerPersistentTargetCurrent(
+      dockerPersistentTargetFromEngineTarget(expectedTarget),
+      AbortSignal.timeout(30_000),
+    );
   }
   if (engine.id === "podman") {
     const runtimeInfo = await resolvePodmanSandboxRuntimeInfo();

@@ -4,7 +4,6 @@ import { parseSshTarget } from "../../infra/ssh-tunnel.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { resolveUserPath } from "../../utils.js";
 import type { SandboxBackendCommandResult } from "./backend-handle.types.js";
-import { registerSandboxPublicGuidance } from "./public-guidance.js";
 import {
   createRemoteShellSandboxSession,
   type RemoteShellSandboxSession,
@@ -41,20 +40,13 @@ function normalizeInlineSshMaterial(contents: string, filename: string): string 
   return expanded.endsWith("\n") ? expanded : `${expanded}\n`;
 }
 
-const SSH_IDENTITY_REMEDY =
-  "SSH sandbox failed to load the configured identity. The private key contents may be malformed (for example CRLF or escaped newlines). Prefer identityFile when possible.";
-
-function isSshIdentityLoadFailure(diagnostic: string): boolean {
-  return (
-    diagnostic.includes("error in libcrypto") &&
-    (diagnostic.includes('Load key "') || diagnostic.includes("Permission denied (publickey)"))
-  );
-}
-
 function buildSshFailureMessage(stderr: string, exitCode: number): string {
   const trimmed = stderr.trim();
-  if (isSshIdentityLoadFailure(trimmed)) {
-    return `${trimmed}\n${SSH_IDENTITY_REMEDY}`;
+  if (
+    trimmed.includes("error in libcrypto") &&
+    (trimmed.includes('Load key "') || trimmed.includes("Permission denied (publickey)"))
+  ) {
+    return `${trimmed}\nSSH sandbox failed to load the configured identity. The private key contents may be malformed (for example CRLF or escaped newlines). Prefer identityFile when possible.`;
   }
   return trimmed || `ssh exited with code ${exitCode}`;
 }
@@ -83,70 +75,58 @@ export async function createSshSandboxSessionFromSettings(
     throw new Error(`Invalid sandbox SSH target: ${settings.target}`);
   }
 
-  try {
-    return await createSshSandboxSession(
-      settings.command.trim() || "ssh",
-      "openclaw-sandbox",
-      async (configDir) => {
-        const materializedIdentity = settings.identityData
-          ? await writeSecretMaterial(configDir, "identity", settings.identityData)
-          : undefined;
-        const materializedCertificate = settings.certificateData
-          ? await writeSecretMaterial(configDir, "certificate.pub", settings.certificateData)
-          : undefined;
-        const materializedKnownHosts = settings.knownHostsData
-          ? await writeSecretMaterial(configDir, "known_hosts", settings.knownHostsData)
-          : undefined;
-        const identityFile =
-          materializedIdentity ?? resolveOptionalLocalPath(settings.identityFile);
-        const certificateFile =
-          materializedCertificate ?? resolveOptionalLocalPath(settings.certificateFile);
-        const knownHostsFile =
-          materializedKnownHosts ?? resolveOptionalLocalPath(settings.knownHostsFile);
-        assertSshConfigLineValue(identityFile, "identityFile");
-        assertSshConfigLineValue(certificateFile, "certificateFile");
-        assertSshConfigLineValue(knownHostsFile, "knownHostsFile");
-        const lines = [
-          "Host openclaw-sandbox",
-          `  HostName ${parsed.host}`,
-          `  Port ${parsed.port}`,
-          "  BatchMode yes",
-          "  ConnectTimeout 5",
-          "  ServerAliveInterval 15",
-          "  ServerAliveCountMax 3",
-          `  StrictHostKeyChecking ${settings.strictHostKeyChecking ? "yes" : "no"}`,
-          `  UpdateHostKeys ${settings.updateHostKeys ? "yes" : "no"}`,
-        ];
-        if (parsed.user) {
-          lines.push(`  User ${parsed.user}`);
-        }
-        if (knownHostsFile) {
-          lines.push(`  UserKnownHostsFile ${quoteSshConfigPath(knownHostsFile)}`);
-        } else if (!settings.strictHostKeyChecking) {
-          lines.push("  UserKnownHostsFile /dev/null");
-        }
-        if (identityFile) {
-          lines.push(`  IdentityFile ${quoteSshConfigPath(identityFile)}`);
-        }
-        if (certificateFile) {
-          lines.push(`  CertificateFile ${quoteSshConfigPath(certificateFile)}`);
-        }
-        if (identityFile || certificateFile) {
-          lines.push("  IdentitiesOnly yes");
-        }
-        return `${lines.join("\n")}\n`;
-      },
-    );
-  } catch (error) {
-    if (error instanceof Error && "code" in error) {
-      if (error.code === "ENOSPC") {
-        Object.assign(error, { sshFailure: "SANDBOX_SSH_TEMP_STORAGE" });
-      } else if (error.code === "EACCES" || error.code === "EPERM") {
-        Object.assign(error, { sshFailure: "SANDBOX_SSH_TEMP_ACCESS" });
+  return await createSshSandboxSession(
+    settings.command.trim() || "ssh",
+    "openclaw-sandbox",
+    async (configDir) => {
+      const materializedIdentity = settings.identityData
+        ? await writeSecretMaterial(configDir, "identity", settings.identityData)
+        : undefined;
+      const materializedCertificate = settings.certificateData
+        ? await writeSecretMaterial(configDir, "certificate.pub", settings.certificateData)
+        : undefined;
+      const materializedKnownHosts = settings.knownHostsData
+        ? await writeSecretMaterial(configDir, "known_hosts", settings.knownHostsData)
+        : undefined;
+      const identityFile = materializedIdentity ?? resolveOptionalLocalPath(settings.identityFile);
+      const certificateFile =
+        materializedCertificate ?? resolveOptionalLocalPath(settings.certificateFile);
+      const knownHostsFile =
+        materializedKnownHosts ?? resolveOptionalLocalPath(settings.knownHostsFile);
+      assertSshConfigLineValue(identityFile, "identityFile");
+      assertSshConfigLineValue(certificateFile, "certificateFile");
+      assertSshConfigLineValue(knownHostsFile, "knownHostsFile");
+      const lines = [
+        "Host openclaw-sandbox",
+        `  HostName ${parsed.host}`,
+        `  Port ${parsed.port}`,
+        "  BatchMode yes",
+        "  ConnectTimeout 5",
+        "  ServerAliveInterval 15",
+        "  ServerAliveCountMax 3",
+        `  StrictHostKeyChecking ${settings.strictHostKeyChecking ? "yes" : "no"}`,
+        `  UpdateHostKeys ${settings.updateHostKeys ? "yes" : "no"}`,
+      ];
+      if (parsed.user) {
+        lines.push(`  User ${parsed.user}`);
       }
-    }
-    throw error;
-  }
+      if (knownHostsFile) {
+        lines.push(`  UserKnownHostsFile ${quoteSshConfigPath(knownHostsFile)}`);
+      } else if (!settings.strictHostKeyChecking) {
+        lines.push("  UserKnownHostsFile /dev/null");
+      }
+      if (identityFile) {
+        lines.push(`  IdentityFile ${quoteSshConfigPath(identityFile)}`);
+      }
+      if (certificateFile) {
+        lines.push(`  CertificateFile ${quoteSshConfigPath(certificateFile)}`);
+      }
+      if (identityFile || certificateFile) {
+        lines.push("  IdentitiesOnly yes");
+      }
+      return `${lines.join("\n")}\n`;
+    },
+  );
 }
 
 export async function disposeSshSandboxSession(session: SshSandboxSession): Promise<void> {
@@ -172,153 +152,10 @@ function commandSession(session: SshSandboxSession): RemoteShellSandboxSession {
   });
 }
 
-type SshDiagnosis = {
-  /** SSH transport diagnosis, when available. Do not infer it from a guest exit code. */
-  sshConnectionReason?: "dns" | "refused" | "timeout" | "routing";
-  sshFailure?:
-    | "SANDBOX_SSH_IDENTITY"
-    | "SANDBOX_SSH_AUTH"
-    | "SANDBOX_SSH_HOST_KEY"
-    | "SANDBOX_SSH_CONNECTION";
-};
-function classifySshFailure(stderr: Buffer): SshDiagnosis["sshFailure"] {
-  const diagnostic = stderr.toString("utf8");
-  if (
-    /host key verification failed|remote host identification has changed|no .*host key is known/i.test(
-      diagnostic,
-    )
-  ) {
-    return "SANDBOX_SSH_HOST_KEY";
-  }
-  if (isSshIdentityLoadFailure(diagnostic)) {
-    return "SANDBOX_SSH_IDENTITY";
-  }
-  if (
-    /permission denied \((?:publickey|password|keyboard-interactive|gssapi|hostbased)|^received disconnect from .*too many authentication failures|^ssh: no supported authentication methods/i.test(
-      diagnostic,
-    )
-  ) {
-    return "SANDBOX_SSH_AUTH";
-  }
-  return sshConnectionReason(stderr) ? "SANDBOX_SSH_CONNECTION" : undefined;
-}
-
-function sshConnectionReason(stderr: Buffer): SshDiagnosis["sshConnectionReason"] {
-  const diagnostic = stderr.toString("utf8");
-  if (/^ssh: could not resolve hostname /im.test(diagnostic)) {
-    return "dns";
-  }
-  const transport = diagnostic
-    .split(/\r?\n/)
-    .find((line) =>
-      /^(?:ssh: connect to host .+ port [0-9]+: |connection timed out during banner exchange)/i.test(
-        line,
-      ),
-    );
-  if (!transport) {
-    return undefined;
-  }
-  if (/connection refused/i.test(transport)) {
-    return "refused";
-  }
-  if (
-    /connection timed out|operation timed out|connection timeout|timed out during/i.test(transport)
-  ) {
-    return "timeout";
-  }
-  if (
-    /no route to host|network is unreachable|host is unreachable|network unreachable/i.test(
-      transport,
-    )
-  ) {
-    return "routing";
-  }
-  return undefined;
-}
-
-const connectionGuidance = {
-  dns: "Sandbox SSH could not resolve the hostname. Check the configured host and DNS.",
-  refused: "Sandbox SSH connection refused. Check the SSH service and configured port.",
-  timeout: "Sandbox SSH connection timed out. Check host availability and firewall rules.",
-  routing: "Sandbox SSH destination unreachable. Check network connectivity and routing.",
-};
-
-/** Static public remedies for diagnosed SSH failures. */
-function sshFailureGuidance(code: unknown, reason: unknown): string | undefined {
-  switch (code) {
-    case "SANDBOX_SSH_HOST_KEY":
-      return "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.";
-    case "SANDBOX_SSH_AUTH":
-      return "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.";
-    case "SANDBOX_SSH_IDENTITY":
-      return SSH_IDENTITY_REMEDY;
-    case "SANDBOX_SSH_CONNECTION":
-      switch (reason) {
-        case "dns":
-        case "refused":
-        case "timeout":
-        case "routing":
-          return connectionGuidance[reason];
-        default:
-          return "Sandbox connection failed. Retry or ask the operator to check connectivity.";
-      }
-    default:
-      return undefined;
-  }
-}
-
 export async function runSshSandboxCommand(
   params: RunSshSandboxCommandParams,
 ): Promise<SandboxBackendCommandResult> {
-  if (!("diagnoseTransport" in params && params.diagnoseTransport)) {
-    return commandSession(params.session).runCommand(params);
-  }
-  const result = await commandSession(params.session)
-    .runCommand(params)
-    .catch((cause: unknown) => {
-      if (
-        !params.signal?.aborted &&
-        cause instanceof Error &&
-        "code" in cause &&
-        (cause.code === "ENOENT" || cause.code === "EACCES" || cause.code === "EPERM")
-      ) {
-        throw Object.assign(cause, { sshFailure: "SANDBOX_SSH_LAUNCH" });
-      }
-      if (
-        cause instanceof Error &&
-        "code" in cause &&
-        cause.code === 255 &&
-        "stderr" in cause &&
-        Buffer.isBuffer(cause.stderr)
-      ) {
-        const code = classifySshFailure(cause.stderr);
-        if (!code) {
-          throw cause;
-        }
-        const reason = sshConnectionReason(cause.stderr);
-        const remedy = sshFailureGuidance(code, reason);
-        if (!remedy) {
-          throw cause;
-        }
-        throw registerSandboxPublicGuidance(
-          Object.assign(new Error(remedy, { cause }), {
-            code: cause.code,
-            stdout: "stdout" in cause ? cause.stdout : undefined,
-            stderr: cause.stderr,
-            sshFailure: code,
-            sshConnectionReason: reason,
-          }),
-          remedy,
-        );
-      }
-      throw cause;
-    });
-  const sshFailure = result.code === 255 ? classifySshFailure(result.stderr) : undefined;
-  const reason = sshFailure ? sshConnectionReason(result.stderr) : undefined;
-  const remedy = sshFailureGuidance(sshFailure, reason);
-  return remedy
-    ? registerSandboxPublicGuidance({ ...result, sshFailure, sshConnectionReason: reason }, remedy)
-    : result;
+  return commandSession(params.session).runCommand(params);
 }
 
 export async function prepareSshSandboxExec(

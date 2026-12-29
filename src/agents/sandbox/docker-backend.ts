@@ -52,7 +52,6 @@ import {
   type SandboxPersistentExecCommand,
 } from "./persistent-exec.types.js";
 import { createSandboxProcessCleanup } from "./process-cleanup.js";
-import { registerSandboxPublicGuidance, readSandboxPublicGuidance } from "./public-guidance.js";
 import type { SandboxRegistryEntry } from "./registry.js";
 
 type ContainerExecFinalizeToken = () => Promise<void>;
@@ -162,147 +161,33 @@ async function createContainerSandboxBackend(
       const engineTarget =
         podmanTarget ??
         (dockerTarget ? dockerPersistentTargetToEngineTarget(dockerTarget) : undefined);
-      const markLaunchFailure = (error: unknown) => {
-        if (readSandboxPublicGuidance(error)) {
-          return true;
-        }
-        if (
-          (boundEngine.id !== "docker" && boundEngine.id !== "podman") ||
-          !(error instanceof Error) ||
-          error.name === "AbortError" ||
-          !Object.isExtensible(error) ||
-          !("code" in error) ||
-          (error.code !== "EACCES" && error.code !== "EPERM")
-        ) {
-          return false;
-        }
-        if (boundEngine.id === "podman") {
-          registerSandboxPublicGuidance(
-            error,
-            "Podman could not start. Ask the operator to check the Gateway service account’s execute permissions for the Podman CLI.",
-          );
-          return true;
-        }
-        Object.assign(error, { sandboxLaunchFailure: "SANDBOX_DOCKER_EXECUTE" });
-        return true;
-      };
       const run = async (
         command: SandboxBackendCommandParams,
         assertCommandCurrent?: () => void,
       ) => {
         if (boundEngine.id === "docker") {
-          try {
-            await validateSandboxContainerEngineTarget(boundEngine, engineTarget, command.signal);
-          } catch (error) {
-            if (
-              error instanceof Error &&
-              Object.isExtensible(error) &&
-              error.name !== "AbortError" &&
-              !(
-                "code" in error &&
-                (error.code === "INVALID_CONFIG" ||
-                  error.code === "GATEWAY_STATE_OWNER_REQUIRED" ||
-                  error.code === "SANDBOX_RUNTIME_REMOVING")
-              )
-            ) {
-              if (!markLaunchFailure(error)) {
-                Object.assign(error, { sandboxDaemonFailure: "SANDBOX_DOCKER_DAEMON" });
-              }
-            }
-            throw error;
-          }
+          await validateSandboxContainerEngineTarget(boundEngine, engineTarget);
         }
         assertCommandCurrent?.();
-        const classify = (failure: unknown) => {
-          if (
-            (boundEngine.id !== "docker" && boundEngine.id !== "podman") ||
-            !failure ||
-            typeof failure !== "object" ||
-            !("code" in failure) ||
-            !failure.code ||
-            !("stderr" in failure) ||
-            !Buffer.isBuffer(failure.stderr)
-          ) {
-            return;
-          }
-          if (boundEngine.id === "podman") {
-            const reason = failure.stderr
-              .toString("utf8")
-              .trim()
-              .replace(/^Error: /u, "");
-            if (
-              reason ===
-                "can only create exec sessions on running containers: container state improper" ||
-              reason ===
-                "can only start exec sessions when their container is running: container state improper"
-            ) {
-              registerSandboxPublicGuidance(
-                failure,
-                "Podman sandbox is not running. Ask the operator to start or unpause the sandbox and retry.",
-              );
-            }
-            return;
-          }
-          const diagnostic = failure.stderr
-            .toString("utf8")
-            .trim()
-            .replace(/^Error response from daemon: /iu, "")
-            .toLowerCase();
-          if (
-            diagnostic === "no such container: " + containerId ||
-            diagnostic === "container " + containerId + " is not running"
-          ) {
-            registerSandboxPublicGuidance(
-              failure,
-              "Sandbox container is unavailable. Ask the operator to restore the sandbox and retry.",
-            );
-          }
-          const prefix = "container " + containerId + " is ";
-          if (
-            diagnostic === prefix + "paused" ||
-            diagnostic === prefix + "paused, unpause the container before exec"
-          ) {
-            registerSandboxPublicGuidance(
-              failure,
-              "Sandbox container is paused. Ask the operator to unpause the sandbox and retry.",
-            );
-          } else if (
-            diagnostic === prefix + "restarting" ||
-            diagnostic === prefix + "restarting, wait until the container is running"
-          ) {
-            registerSandboxPublicGuidance(
-              failure,
-              "Sandbox container is restarting. Retry once the sandbox is running.",
-            );
-          }
-        };
-        try {
-          const result = await execContainerRaw(
-            boundEngine,
-            [
-              "exec",
-              "-i",
-              containerId,
-              "sh",
-              "-c",
-              command.script,
-              "openclaw-sandbox-fs",
-              ...(command.args ?? []),
-            ],
-            {
-              input: command.stdin,
-              allowFailure: command.allowFailure,
-              signal: command.signal,
-              assertCurrent: assertCommandCurrent,
-            },
-          );
-          classify(result);
-          return result;
-        } catch (error) {
-          markLaunchFailure(error);
-          classify(error);
-          throw error;
-        }
+        return execContainerRaw(
+          boundEngine,
+          [
+            "exec",
+            "-i",
+            containerId,
+            "sh",
+            "-c",
+            command.script,
+            "openclaw-sandbox-fs",
+            ...(command.args ?? []),
+          ],
+          {
+            input: command.stdin,
+            allowFailure: command.allowFailure,
+            signal: command.signal,
+            assertCurrent: assertCommandCurrent,
+          },
+        );
       };
       const prepareGit = gitBinDir
         ? buildAgentGitShimInstallCommand(

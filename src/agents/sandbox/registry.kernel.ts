@@ -156,11 +156,8 @@ function assertSandboxRegistryReservationCurrent(
     current.backendId !== expected.backendId ||
     current.sessionKey !== expected.sessionKey
   ) {
-    throw Object.assign(
-      new Error(
-        "Sandbox runtime was removed or is being removed; retry after sandbox recreate completes.",
-      ),
-      { code: "SANDBOX_RUNTIME_REMOVING" },
+    throw new Error(
+      "Sandbox runtime was removed or is being removed; retry after sandbox recreate completes.",
     );
   }
 }

@@ -1,8 +1,7 @@
-import { access, constants, stat } from "node:fs/promises";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import {
   createSshSandboxSessionFromConfigText,
+  disposeSshSandboxSession,
+  runPluginCommandWithTimeout,
   shellEscape,
   type SshSandboxSession,
 } from "openclaw/plugin-sdk/sandbox";
@@ -50,84 +49,47 @@ function applyGatewayEndpointToSshConfig(params: {
 export async function runOpenShellCli(params: {
   context: OpenShellExecContext;
   args: string[];
-  signal?: AbortSignal;
   cwd?: string;
   timeoutMs?: number;
   env?: NodeJS.ProcessEnv;
-}): Promise<{
-  code: number;
-  stdout: string;
-  stderr: string;
-  launchErrorCode?: string;
-  launchFailure?:
-    | "SANDBOX_OPENSHELL_TIMEOUT"
-    | "SANDBOX_OPENSHELL_WORKDIR"
-    | "SANDBOX_OPENSHELL_CLI_MISSING"
-    | "SANDBOX_OPENSHELL_LAUNCH";
-}> {
-  const timeoutMs = params.timeoutMs ?? params.context.timeoutMs ?? params.context.config.timeoutMs;
-  const argv = [...buildOpenShellBaseArgv(params.context.config), ...params.args];
-  params.signal?.throwIfAborted();
-  try {
-    const { code, stdout, stderr, termination } = await runCommandWithTimeout(argv, {
-      cwd: params.cwd,
-      signal: params.signal,
-      timeoutMs,
-      env: params.env ?? process.env,
-    });
-    params.signal?.throwIfAborted();
-    if (termination === "timeout" || termination === "no-output-timeout") {
-      return {
-        code: code || 1,
-        stdout,
-        stderr: stderr || `command timed out after ${timeoutMs}ms`,
-        launchFailure: "SANDBOX_OPENSHELL_TIMEOUT",
-      };
-    }
-    return { code: code ?? 1, stdout, stderr };
-  } catch (error) {
-    params.signal?.throwIfAborted();
-    const result = { code: 1, stdout: "", stderr: formatErrorMessage(error) };
-    if (!(error instanceof Error && "code" in error && typeof error.code === "string")) {
-      return result;
-    }
-    const launchErrorCode = error.code;
-    if (
-      params.cwd &&
-      !(await Promise.all([stat(params.cwd), access(params.cwd, constants.X_OK)]).then(
-        ([info]) => info.isDirectory(),
-        () => false,
-      ))
-    ) {
-      return { ...result, launchErrorCode, launchFailure: "SANDBOX_OPENSHELL_WORKDIR" };
-    }
-    return {
-      ...result,
-      launchErrorCode,
-      launchFailure:
-        launchErrorCode === "ENOENT" ? "SANDBOX_OPENSHELL_CLI_MISSING" : "SANDBOX_OPENSHELL_LAUNCH",
-    };
-  }
+  signal?: AbortSignal;
+}): Promise<{ code: number; stdout: string; stderr: string }> {
+  return await runPluginCommandWithTimeout({
+    argv: [...buildOpenShellBaseArgv(params.context.config), ...params.args],
+    cwd: params.cwd,
+    timeoutMs: params.timeoutMs ?? params.context.timeoutMs ?? params.context.config.timeoutMs,
+    env: params.env ?? process.env,
+    signal: params.signal,
+  });
 }
 
 export async function createOpenShellSshSession(params: {
-  signal?: AbortSignal;
   context: OpenShellExecContext;
+  signal?: AbortSignal;
 }): Promise<SshSandboxSession> {
+  params.signal?.throwIfAborted();
   const result = await runOpenShellCli({
     context: params.context,
     args: ["sandbox", "ssh-config", params.context.sandboxName],
     signal: params.signal,
   });
+  params.signal?.throwIfAborted();
   if (result.code !== 0) {
-    throw Object.assign(new Error(result.stderr.trim() || "openshell sandbox ssh-config failed"), {
-      code: result.launchFailure ?? "SANDBOX_SSH_CONFIG_PROVIDER",
-    });
+    throw new Error(result.stderr.trim() || "openshell sandbox ssh-config failed");
   }
-  return await createSshSandboxSessionFromConfigText({
+  const session = await createSshSandboxSessionFromConfigText({
     configText: applyGatewayEndpointToSshConfig({
       configText: result.stdout,
       gatewayEndpoint: params.context.config.gatewayEndpoint,
     }),
   });
+  try {
+    params.signal?.throwIfAborted();
+    return session;
+  } catch (error) {
+    try {
+      await disposeSshSandboxSession(session);
+    } catch {}
+    throw error;
+  }
 }

@@ -4,9 +4,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../../../test/helpers/temp-dir.js";
-import { readSandboxPublicGuidance } from "./public-guidance.js";
 import { ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT } from "./remote-shell-command.js";
-import * as transport from "./remote-shell-transport.js";
 import {
   buildExecRemoteCommand,
   buildRemoteWorkdirValidationCommand,
@@ -14,7 +12,6 @@ import {
   createSshSandboxSessionFromConfigText,
   createSshSandboxSessionFromSettings,
   disposeSshSandboxSession,
-  runSshSandboxCommand,
   type SshSandboxSession,
   type SshSandboxSettings,
   uploadDirectoryToSshTarget,
@@ -30,171 +27,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.all(sessions.splice(0).map(disposeSshSandboxSession));
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
-});
-
-it.skipIf(process.platform === "win32").each([
-  [
-    'Load key "/private/identity": error in libcrypto\nPermission denied (publickey).',
-    "SANDBOX_SSH_IDENTITY",
-  ],
-  ["Permission denied (publickey).", "SANDBOX_SSH_AUTH"],
-  ["Host key verification failed.", "SANDBOX_SSH_HOST_KEY"],
-  ["REMOTE HOST IDENTIFICATION HAS CHANGED!", "SANDBOX_SSH_HOST_KEY"],
-  [
-    "Could not resolve hostname private.example: Name or service not known",
-    "SANDBOX_SSH_CONNECTION",
-  ],
-  ["Connection refused", "SANDBOX_SSH_CONNECTION"],
-])(
-  "classifies SSH exit 255 without changing command output: %s",
-  async (diagnostic, sshFailure) => {
-    const command = path.join(makeTempDir(tempDirs, "ssh-listing-"), "ssh");
-    const stderr =
-      diagnostic === "Connection refused"
-        ? "ssh: connect to host private.example port 22: " + diagnostic
-        : diagnostic.startsWith("Could not resolve")
-          ? "ssh: " + diagnostic
-          : "private.example: " + diagnostic;
-    await fs.writeFile(command, "#!/bin/sh\nprintf '%s' '" + stderr + "' >&2\nexit 255\n", {
-      mode: 0o700,
-    });
-    const session = await createSession({ command });
-    const result = await runSshSandboxCommand({
-      ...managedProbe,
-      session,
-      remoteCommand: "true",
-      allowFailure: true,
-    });
-    expect(result).toMatchObject({ code: 255, sshFailure });
-    expect(result.stderr.toString()).toBe(stderr);
-    const bootstrap = runSshSandboxCommand({
-      ...managedProbe,
-      session,
-      remoteCommand: "true",
-    });
-    await expect(bootstrap).rejects.toMatchObject({
-      code: 255,
-      sshFailure,
-      stdout: result.stdout,
-      stderr: result.stderr,
-      cause: expect.objectContaining({ code: 255, stderr: result.stderr }),
-    });
-    await expect(bootstrap).rejects.not.toThrow("private.example");
-    const rejection = await bootstrap.catch((error: unknown) => error);
-    expect(readSandboxPublicGuidance(result)).toBeTruthy();
-    expect(readSandboxPublicGuidance(rejection)).toBe(readSandboxPublicGuidance(result));
-    expect(rejection).toMatchObject({ message: readSandboxPublicGuidance(result) });
-    if (sshFailure === "SANDBOX_SSH_CONNECTION") {
-      await expect(bootstrap).rejects.toMatchObject({
-        message:
-          diagnostic === "Connection refused"
-            ? "Sandbox SSH connection refused. Check the SSH service and configured port."
-            : "Sandbox SSH could not resolve the hostname. Check the configured host and DNS.",
-      });
-    }
-    if (sshFailure === "SANDBOX_SSH_IDENTITY") {
-      await expect(bootstrap).rejects.toMatchObject({
-        message:
-          "SSH sandbox failed to load the configured identity. The private key contents may be malformed (for example CRLF or escaped newlines). Prefer identityFile when possible.",
-      });
-    }
-    if (sshFailure === "SANDBOX_SSH_HOST_KEY") {
-      await expect(bootstrap).rejects.toThrow("verify the host fingerprint and trusted host keys");
-    }
-  },
-);
-
-it.each([
-  [
-    "Connection timed out",
-    "Sandbox SSH connection timed out. Check host availability and firewall rules.",
-  ],
-  [
-    "No route to host",
-    "Sandbox SSH destination unreachable. Check network connectivity and routing.",
-  ],
-  [
-    "Network is unreachable",
-    "Sandbox SSH destination unreachable. Check network connectivity and routing.",
-  ],
-])("preserves operator guidance and a shared RPC category for %s", async (reason, message) => {
-  const stderr = "ssh: connect to host private.example port 22: " + reason;
-  useFailingSshCommand(stderr);
-  const session = await createSession({});
-  const params = { ...managedProbe, session, remoteCommand: "true" };
-  await expect(runSshSandboxCommand(params)).rejects.toMatchObject({
-    message,
-    code: 255,
-    sshFailure: "SANDBOX_SSH_CONNECTION",
-    stdout: Buffer.alloc(0),
-    stderr: Buffer.from(stderr),
-    sshConnectionReason: reason === "Connection timed out" ? "timeout" : "routing",
-  });
-  await expect(runSshSandboxCommand({ ...params, allowFailure: true })).resolves.toMatchObject({
-    code: 255,
-    sshFailure: "SANDBOX_SSH_CONNECTION",
-  });
-});
-
-function useFailingSshCommand(reason: string) {
-  const create = transport.createRemoteShellSandboxSession;
-  vi.spyOn(transport, "createRemoteShellSandboxSession").mockImplementation((options) =>
-    create({
-      ...options,
-      buildCommand: (input) => ({
-        ...options.buildCommand(input),
-        argv: [
-          process.execPath,
-          "-e",
-          "process.stderr.write(process.argv[1]); process.exitCode = 255",
-          reason,
-        ],
-      }),
-    }),
-  );
-}
-it.each([
-  "private.example: application rejected input",
-  "nested@guest.example: Permission denied (publickey).",
-  "ssh: connect to host nested.example port 22: Connection refused",
-  "application: connection timed out",
-  "registry authentication failed",
-  "application: too many authentication failures",
-  "permission denied (registry)",
-  "Connection timed out",
-  "database: connection refused",
-])("preserves guest exit 255 without inventing an SSH failure: %s", async (diagnostic) => {
-  useFailingSshCommand(diagnostic);
-  const session = await createSession({});
-  const params = { session, remoteCommand: "true" };
-  const raw = { code: 255, stdout: Buffer.alloc(0), stderr: Buffer.from(diagnostic) };
-  const rejected = runSshSandboxCommand(params);
-  await expect(rejected).rejects.toMatchObject({ ...raw, message: diagnostic });
-  await expect(rejected).rejects.not.toHaveProperty("sshFailure");
-  await expect(runSshSandboxCommand({ ...params, allowFailure: true })).resolves.toEqual(raw);
-});
-it("tags a missing SSH client only on managed probes", async () => {
-  const session = await createSession({ command: "nonexistent-openclaw-ssh-probe-1342" });
-  const params = { session, remoteCommand: "true", allowFailure: true };
-  await expect(runSshSandboxCommand(params)).rejects.not.toHaveProperty("sshFailure");
-  await expect(runSshSandboxCommand({ ...params, ...managedProbe })).rejects.toMatchObject({
-    code: "ENOENT",
-    sshFailure: "SANDBOX_SSH_LAUNCH",
-  });
-});
-it.each([
-  ["ENOSPC", "SANDBOX_SSH_TEMP_STORAGE"],
-  ["EACCES", "SANDBOX_SSH_TEMP_ACCESS"],
-  ["EPERM", "SANDBOX_SSH_TEMP_ACCESS"],
-])("retains the original SSH temporary config error for %s", async (code, sshFailure) => {
-  const original = Object.assign(new Error("private /secret/config"), { code });
-  const temp = vi.spyOn(fs, "mkdtemp").mockRejectedValueOnce(original);
-  try {
-    await expect(createSession({})).rejects.toBe(original);
-    expect(original).toMatchObject({ code, sshFailure });
-  } finally {
-    temp.mockRestore();
-  }
 });
 
 async function createSession(settings: Partial<SshSandboxSettings>) {
@@ -404,5 +236,3 @@ describe("sandbox ssh helpers", () => {
     });
   });
 });
-
-const managedProbe = { diagnoseTransport: true } as const;

@@ -42,614 +42,6 @@ describe("sandbox effective filesystem mounts", () => {
   installFsBridgeTestHarness();
 
   it.runIf(process.platform !== "win32")(
-    "compares backing identity for distinct bind roots",
-    async () => {
-      await withTempDir("directory-backing-", async (root) => {
-        const workspace = await fs.realpath(root);
-        const source = path.join(workspace, "source");
-        await fs.mkdir(path.join(source, "docs"), { recursive: true });
-        const mirror = path.join(workspace, "mirror");
-        // Supply separate root spellings while keeping real device and inode checks.
-        await fs.symlink(source, mirror);
-        const guard = new SandboxFsPathGuard({
-          mountsByContainer: [
-            { hostRoot: source, containerRoot: "/data", source: "workspace", writable: true },
-            {
-              hostRoot: mirror,
-              canonicalHostRoot: mirror,
-              containerRoot: "/mirror",
-              source: "bind",
-              writable: false,
-            },
-          ],
-          runCommand: async (script, options) => {
-            if (!script.includes(" -ef ")) {
-              return { stdout: Buffer.from("/data/docs\n") };
-            }
-            const args = (options?.args ?? []).map((arg) =>
-              arg
-                .replace(/^\/data(?=\/|$)/u, source)
-                .replace(/^\/mirror(?=\/|$)/u, mirror)
-                .replace(/^\/outer(?=\/|$)/u, path.join(workspace, "enclosing")),
-            );
-            const { stdout } = await promisify(execFile)(
-              "/bin/sh",
-              ["-c", script, "guest", ...args],
-              { encoding: "buffer" },
-            );
-            return { stdout };
-          },
-        });
-        const resolve = () =>
-          guard.resolveDirectoryReadPolicyPath({
-            containerPath: "/data/docs",
-            hostPath: path.join(source, "docs"),
-            relativePath: "docs",
-            writable: true,
-          });
-        await expect(resolve()).resolves.toMatchObject({
-          policyPath: "/data/docs",
-          additionalPolicyPaths: ["/mirror/docs"],
-        });
-        await fs.unlink(mirror);
-        await fs.mkdir(path.join(mirror, "docs"), { recursive: true });
-        await expect(resolve()).resolves.toBe("/data/docs");
-        const shadow = path.join(workspace, "shadow");
-        await fs.mkdir(shadow);
-        await fs.symlink(path.join(source, "docs"), path.join(shadow, "docs"));
-        const nestedGuard = new SandboxFsPathGuard({
-          mountsByContainer: [
-            { hostRoot: source, containerRoot: "/data", source: "workspace", writable: true },
-            { hostRoot: workspace, containerRoot: "/outer", source: "bind", writable: false },
-            { hostRoot: mirror, containerRoot: "/private/nested", source: "bind", writable: false },
-          ],
-          runCommand: async (script, options) => {
-            if (!script.includes(" -ef ")) {
-              return { stdout: Buffer.from("/data/docs\n") };
-            }
-            const args = (options?.args ?? []).map((arg) =>
-              arg
-                .replace(/^\/data(?=\/|$)/u, source)
-                .replace(/^\/outer\/source(?=\/|$)/u, shadow)
-                .replace(/^\/outer(?=\/|$)/u, workspace),
-            );
-            const { stdout } = await promisify(execFile)(
-              "/bin/sh",
-              ["-c", script, "guest", ...args],
-              { encoding: "buffer" },
-            );
-            const states = [...stdout.toString()];
-            for (const [index, arg] of args.slice(1).entries()) {
-              if (arg === "/private/nested") {
-                states[index] = "u";
-              }
-            }
-            return { stdout: Buffer.from(states.join("")) };
-          },
-        });
-        await expect(
-          nestedGuard.resolveDirectoryReadPolicyPath({
-            containerPath: "/data/docs",
-            hostPath: path.join(source, "docs"),
-            relativePath: "docs",
-            writable: true,
-          }),
-        ).resolves.toMatchObject({
-          policyPath: "/data/docs",
-          additionalPolicyPaths: ["/outer/source/docs"],
-        });
-        const enclosing = path.join(workspace, "enclosing");
-        await fs.symlink(workspace, enclosing);
-        const outer = new SandboxFsPathGuard({
-          mountsByContainer: [
-            { hostRoot: source, containerRoot: "/data", source: "workspace", writable: true },
-            {
-              hostRoot: enclosing,
-              canonicalHostRoot: enclosing,
-              containerRoot: "/outer",
-              source: "bind",
-              writable: false,
-            },
-          ],
-          runCommand: async (script, options) => {
-            if (!script.includes(" -ef ")) {
-              return { stdout: Buffer.from("/data/docs\n") };
-            }
-            const args = (options?.args ?? []).map((arg) =>
-              arg
-                .replace(/^\/data(?=\/|$)/u, source)
-                .replace(/^\/mirror(?=\/|$)/u, mirror)
-                .replace(/^\/outer(?=\/|$)/u, path.join(workspace, "enclosing")),
-            );
-            const { stdout } = await promisify(execFile)(
-              "/bin/sh",
-              ["-c", script, "guest", ...args],
-              { encoding: "buffer" },
-            );
-            return { stdout };
-          },
-        });
-        await expect(
-          outer.resolveDirectoryReadPolicyPath({
-            containerPath: "/data/docs",
-            hostPath: path.join(source, "docs"),
-            relativePath: "docs",
-            writable: true,
-          }),
-        ).resolves.toMatchObject({
-          policyPath: "/data/docs",
-          additionalPolicyPaths: ["/outer/source/docs"],
-        });
-      });
-    },
-  );
-
-  it.runIf(process.platform !== "win32")(
-    "preserves backend refusals at alias verification after successful directory lookup",
-    async () => {
-      await withTempDir("directory-refusal-", async (root) => {
-        const source = await fs.realpath(root);
-        const docs = path.join(source, "docs");
-        await fs.mkdir(docs);
-        for (const fields of [
-          { code: "GATEWAY_STATE_OWNER_REQUIRED" },
-          { code: "SANDBOX_RUNTIME_REMOVING" },
-          { sandboxDaemonFailure: "SANDBOX_DOCKER_DAEMON" },
-          { sandboxLaunchFailure: "SANDBOX_DOCKER_EXECUTE" },
-          { code: "INVALID_CONFIG", engineId: "docker" },
-          { code: "INVALID_CONFIG", engineId: "podman" },
-        ]) {
-          const refusal = Object.assign(new Error("private backend details"), fields);
-          let lookupSucceeded = false;
-          const guard = new SandboxFsPathGuard({
-            mountsByContainer: [
-              { hostRoot: source, containerRoot: source, source: "workspace", writable: true },
-              {
-                hostRoot: docs,
-                containerRoot: path.join(source, "alias"),
-                source: "bind",
-                writable: false,
-              },
-            ],
-            runCommand: async (script, options) => {
-              if (script.includes(" -ef ")) {
-                expect(lookupSucceeded).toBe(true);
-                throw refusal;
-              }
-              const { stdout } = await promisify(execFile)(
-                "/bin/sh",
-                ["-c", script, "guest", ...(options?.args ?? [])],
-                { encoding: "buffer" },
-              );
-              lookupSucceeded = true;
-              return { stdout };
-            },
-          });
-          await expect(
-            guard.resolveDirectoryReadPolicyPath({
-              containerPath: docs,
-              hostPath: docs,
-              relativePath: "docs",
-              writable: true,
-            }),
-          ).rejects.toBe(refusal);
-        }
-      });
-    },
-  );
-
-  it.runIf(process.platform !== "win32")(
-    "checks missing host bind names in the guest and fails closed on uncertain results",
-    async () => {
-      await withTempDir("directory-detached-", async (root) => {
-        const source = await fs.realpath(root);
-        const docs = path.join(source, "docs");
-        const guest = path.join(source, "guest");
-        const missing = path.join(source, "missing-host");
-        let failCommand = false;
-        const file = path.join(source, "ordinary-file");
-        const decoy = path.join(source, "decoy");
-        await fs.writeFile(file, "plain", { mode: 0o644 });
-        await fs.mkdir(path.join(decoy, "docs"), { recursive: true });
-        await fs.mkdir(docs);
-        let uncertain = false;
-        const guard = new SandboxFsPathGuard({
-          mountsByContainer: [
-            { hostRoot: source, containerRoot: source, source: "workspace", writable: true },
-            { hostRoot: missing, containerRoot: guest, source: "bind", writable: false },
-            { hostRoot: file, containerRoot: file, source: "bind", writable: false },
-            // The host projects docs under decoy; the guest sees a different directory there.
-            { hostRoot: source, containerRoot: decoy, source: "bind", writable: false },
-          ],
-          runCommand: async (script, options) => {
-            if (failCommand && script.includes(" -ef ")) {
-              throw new Error("guest command failed: private path");
-            }
-            if (uncertain && script.includes(" -ef ")) {
-              return { stdout: Buffer.from("?") };
-            }
-            const { stdout } = await promisify(execFile)(
-              "/bin/sh",
-              ["-c", script, "guest", ...(options?.args ?? [])],
-              { encoding: "buffer" },
-            );
-            return { stdout };
-          },
-        });
-        const resolve = () =>
-          guard.resolveDirectoryReadPolicyPath({
-            containerPath: docs,
-            hostPath: docs,
-            relativePath: "docs",
-            writable: true,
-          });
-        await fs.mkdir(missing);
-        await expect(resolve()).resolves.toBe(docs);
-        await fs.rmdir(missing);
-        await expect(resolve()).resolves.toBe(docs);
-        failCommand = true;
-        await expect(resolve()).rejects.toThrow(/^Cannot verify directory identity$/);
-        failCommand = false;
-        await fs.symlink(docs, guest);
-        await expect(resolve()).resolves.toMatchObject({
-          policyPath: docs,
-          additionalPolicyPaths: [guest],
-        });
-        uncertain = true;
-        await expect(resolve()).rejects.toThrow("Cannot verify directory identity");
-      });
-    },
-  );
-
-  it.runIf(process.platform !== "win32")(
-    "requires positive guest evidence when the requested host bind disappears",
-    async () => {
-      await withTempDir("live-guest-", async (root) => {
-        const base = await fs.realpath(root);
-        const guest = path.join(base, "guest");
-        const missing = path.join(base, "missing");
-        const other = path.join(base, "other");
-        await fs.mkdir(path.join(guest, "docs"), { recursive: true });
-        await fs.mkdir(other);
-        await fs.symlink(path.join(guest, "docs"), path.join(other, "docs"));
-        let uncertain = false;
-        const guard = new SandboxFsPathGuard({
-          mountsByContainer: [
-            { hostRoot: missing, containerRoot: guest, source: "workspace", writable: true },
-            { hostRoot: other, containerRoot: other, source: "bind", writable: false },
-          ],
-          runCommand: async (script, options) => {
-            if (uncertain && script.includes(" -ef ")) {
-              return { stdout: Buffer.from("n".repeat((options?.args?.length ?? 1) - 1)) };
-            }
-            const { stdout } = await promisify(execFile)(
-              "/bin/sh",
-              ["-c", script, "guest", ...(options?.args ?? [])],
-              { encoding: "buffer" },
-            );
-            return { stdout };
-          },
-        });
-        const resolve = () =>
-          guard.resolveDirectoryReadPolicyPath({
-            containerPath: path.join(guest, "docs"),
-            hostPath: path.join(missing, "docs"),
-            relativePath: "docs",
-            writable: true,
-          });
-        await expect(resolve()).resolves.toMatchObject({
-          policyPath: path.join(guest, "docs"),
-          additionalPolicyPaths: [path.join(other, "docs")],
-        });
-        uncertain = true;
-        await expect(resolve()).rejects.toThrow("Cannot verify directory identity");
-      });
-    },
-  );
-
-  it.runIf(process.platform !== "win32")(
-    "does not descend into unrelated inaccessible binds",
-    async () => {
-      await withTempDir("directory-unrelated-", async (root) => {
-        const base = await fs.realpath(root);
-        const workspace = path.join(base, "workspace");
-        const unrelated = path.join(base, "locked");
-        const reports = path.join(workspace, "reports");
-        await fs.mkdir(reports, { recursive: true });
-        await fs.mkdir(unrelated, { mode: 0o000 });
-        const probes: string[] = [];
-        const guard = new SandboxFsPathGuard({
-          mountsByContainer: [
-            { hostRoot: workspace, containerRoot: workspace, source: "workspace", writable: true },
-            { hostRoot: unrelated, containerRoot: unrelated, source: "bind", writable: false },
-          ],
-          runCommand: async (script, options) => {
-            if (script.includes(" -ef ")) {
-              probes.push(...(options?.args ?? []));
-            }
-            const { stdout } = await promisify(execFile)(
-              "/bin/sh",
-              ["-c", script, "guest", ...(options?.args ?? [])],
-              { encoding: "buffer" },
-            );
-            return { stdout };
-          },
-        });
-        try {
-          await expect(
-            guard.resolveDirectoryReadPolicyPath({
-              containerPath: reports,
-              hostPath: reports,
-              relativePath: "reports",
-              writable: true,
-            }),
-          ).resolves.toBe(reports);
-          expect(probes).toContain(reports);
-          expect(probes.some((name) => name.startsWith(unrelated + "/"))).toBe(false);
-        } finally {
-          await fs.chmod(unrelated, 0o700);
-        }
-      });
-    },
-  );
-
-  it.runIf(process.platform !== "win32")(
-    "uses live alias roots after host replacement without descending into detached unrelated binds",
-    async () => {
-      await withTempDir("directory-live-alias-", async (root) => {
-        const base = await fs.realpath(root);
-        const workspace = path.join(base, "workspace");
-        const alias = path.join(base, "alias");
-        const locked = path.join(base, "locked");
-        const reports = path.join(workspace, "reports");
-        await fs.mkdir(reports, { recursive: true });
-        await fs.mkdir(alias);
-        await fs.mkdir(locked, { mode: 0o000 });
-        const probes: string[] = [];
-        const guard = new SandboxFsPathGuard({
-          mountsByContainer: [
-            {
-              hostRoot: workspace,
-              containerRoot: "/workspace",
-              source: "workspace",
-              writable: true,
-            },
-            { hostRoot: alias, containerRoot: "/alias", source: "bind", writable: false },
-            { hostRoot: locked, containerRoot: "/locked", source: "bind", writable: false },
-          ],
-          runCommand: async (script, options) => {
-            if (!script.includes(" -ef ")) {
-              return { stdout: Buffer.from("/workspace/reports\n") };
-            }
-            const args = (options?.args ?? []).map((name) => {
-              probes.push(name);
-              return name
-                .replace(/^\/(workspace|alias)(?=\/|$)/u, workspace)
-                .replace(/^\/locked(?=\/|$)/u, locked + "-live");
-            });
-            const { stdout } = await promisify(execFile)(
-              "/bin/sh",
-              ["-c", script, "guest", ...args],
-              { encoding: "buffer" },
-            );
-            return { stdout };
-          },
-        });
-        await fs.rename(locked, locked + "-live");
-        await fs.rename(alias, alias + "-old");
-        await fs.mkdir(alias);
-        try {
-          await expect(
-            guard.resolveDirectoryReadPolicyPath({
-              containerPath: "/workspace/reports",
-              hostPath: reports,
-              relativePath: "reports",
-              writable: true,
-            }),
-          ).resolves.toEqual({
-            policyPath: "/workspace/reports",
-            pinnedPath: "/workspace/reports",
-            additionalPolicyPaths: ["/alias/reports"],
-          });
-          expect(probes).toContain("/alias/reports");
-          expect(probes.some((name) => name.startsWith("/locked/"))).toBe(false);
-        } finally {
-          await fs.chmod(locked + "-live", 0o700);
-        }
-      });
-    },
-  );
-
-  it.runIf(process.platform !== "win32")(
-    "uses the live workspace suffix without descending into an unrelated private subtree",
-    async () => {
-      await withTempDir("live-workspace-layout-", async (root) => {
-        const base = await fs.realpath(root);
-        const workspace = path.join(base, "workspace");
-        const live = path.join(base, "retained");
-        const other = path.join(base, "other");
-        const privateDir = path.join(other, "reports");
-        await fs.mkdir(path.join(workspace, "reports", "weekly"), { recursive: true });
-        await fs.mkdir(other);
-        await fs.mkdir(privateDir, { mode: 0o000 });
-        const probes: string[] = [];
-        const guard = new SandboxFsPathGuard({
-          mountsByContainer: [
-            {
-              hostRoot: workspace,
-              containerRoot: "/workspace",
-              source: "workspace",
-              writable: true,
-            },
-            {
-              hostRoot: path.join(base, "alias"),
-              containerRoot: "/alias",
-              source: "bind",
-              writable: false,
-            },
-            { hostRoot: other, containerRoot: "/other", source: "bind", writable: false },
-          ],
-          runCommand: async (script, options) => {
-            if (!script.includes(" -ef ")) {
-              return { stdout: Buffer.from("/workspace/reports/weekly\n") };
-            }
-            const args = (options?.args ?? []).map((name) => {
-              probes.push(name);
-              return name
-                .replace(/^\/(workspace|alias)(?=\/|$)/u, live)
-                .replace(/^\/other(?=\/|$)/u, other);
-            });
-            const { stdout } = await promisify(execFile)(
-              "/bin/sh",
-              ["-c", script, "guest", ...args],
-              { encoding: "buffer" },
-            );
-            return { stdout };
-          },
-        });
-        await fs.rename(workspace, live);
-        await fs.mkdir(path.join(workspace, "replacement"), { recursive: true });
-        await fs.symlink("replacement", path.join(workspace, "reports"));
-        try {
-          await expect(
-            guard.resolveDirectoryReadPolicyPath({
-              containerPath: "/workspace/reports/weekly",
-              hostPath: path.join(workspace, "reports/weekly"),
-              relativePath: "reports/weekly",
-              writable: true,
-            }),
-          ).resolves.toEqual({
-            policyPath: "/workspace/reports/weekly",
-            pinnedPath: "/workspace/reports/weekly",
-            additionalPolicyPaths: ["/alias/reports/weekly"],
-          });
-          expect(probes).not.toContain("/other/reports/weekly");
-          expect(probes).not.toContain("/alias/replacement/weekly");
-        } finally {
-          await fs.chmod(privateDir, 0o700);
-        }
-      });
-    },
-  );
-
-  it("checks equivalent visible directory mappings but excludes shadowed paths", async () => {
-    await withTempDir("openclaw-directory-mappings-", async (root) => {
-      const workspace = path.join(root, "workspace");
-      const shared = path.join(workspace, "shared");
-      const other = path.join(root, "other");
-      await fs.mkdir(shared, { recursive: true });
-      await fs.mkdir(other);
-      const bridge = createSandboxFsBridge({
-        sandbox: mountedSandbox(workspace, {
-          binds: [`${shared}:/data:ro`, `${workspace}:/mirror:ro`, `${other}:/mirror/shared:ro`],
-        }),
-      });
-      mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/data\n"));
-      mockedExecDockerRaw.mockImplementationOnce(async (args) => {
-        const candidates = args.slice(8);
-        // Probe the visible nested bind once, not the shadowed projection from /mirror.
-        expect(candidates.filter((name) => name === "/mirror/shared")).toHaveLength(1);
-        return dockerExecResult(
-          candidates
-            .map((name) => (name === "/data" || name === "/workspace/shared" ? "y" : "n"))
-            .join(""),
-        );
-      });
-      await expect(bridge.resolveDirectoryReadPolicyPath!({ filePath: "/data" })).resolves.toEqual({
-        policyPath: "/data",
-        pinnedPath: "/data",
-        additionalPolicyPaths: ["/workspace/shared"],
-      });
-    });
-  });
-
-  it.runIf(process.platform !== "win32")(
-    "authorizes mounted directories with shell builtins and rejects links and mount escapes",
-    async () => {
-      await withTempDir("openclaw-directory-policy-", async (root) => {
-        const workspace = path.join(root, "workspace");
-        await fs.mkdir(path.join(workspace, "real", "child\n"), { recursive: true });
-        await fs.symlink("real", path.join(workspace, "alias"));
-        await fs.symlink("..", path.join(workspace, "outside"));
-        await fs.mkdir(path.join(root, "private"));
-        const bridge = createSandboxFsBridge({
-          sandbox: { ...mountedSandbox(workspace), containerWorkdir: workspace },
-        });
-        mockedExecDockerRaw.mockImplementation(async (args) => {
-          const { stdout } = await promisify(execFile)(
-            "/bin/sh",
-            ["-c", getDockerScript(args), "directory-test", getDockerArg(args, 1)],
-            { env: { PATH: "" } },
-          );
-          return dockerExecResult(stdout);
-        });
-        const resolve = (filePath: string) => bridge.resolveDirectoryReadPolicyPath!({ filePath });
-        await expect(resolve("alias/child\n")).resolves.toBe(
-          path.join(workspace, "real", "child\n"),
-        );
-        await expect(resolve("alias/")).resolves.toBeNull();
-        await promisify(execFile)("mkfifo", [path.join(workspace, "pipe")]);
-        await expect(resolve("pipe")).resolves.toBeNull();
-        await fs.writeFile(path.join(workspace, "notes"), "file");
-        await expect(resolve("x".repeat(300))).rejects.toThrow(/^File name too long$/);
-        await fs.symlink("cycle", path.join(workspace, "cycle"));
-        await expect(resolve("cycle/weekly")).rejects.toThrow(
-          /^Too many levels of symbolic links$/,
-        );
-        await expect(resolve("notes/weekly")).rejects.toThrow(/^Not a directory$/);
-        await expect(resolve("missing")).rejects.toThrow(/^No such file or directory$/);
-        await expect(resolve("/outside-sandbox/reports")).rejects.toMatchObject({
-          code: "SANDBOX_OUTSIDE_ROOT",
-        });
-        const refusal = resolve("outside/private");
-        await expect(refusal).rejects.toMatchObject({ code: "SANDBOX_OUTSIDE_ROOT" });
-        await expect(refusal).rejects.toThrow(
-          /^Sandbox path escapes allowed mounts; cannot authorize directory reads$/,
-        );
-      });
-    },
-  );
-
-  it.runIf(process.platform !== "win32")(
-    "maps physical directories through host identity and rejects masked mounts",
-    async () => {
-      await withTempDir("openclaw-directory-identity-", async (workspace) => {
-        await fs.mkdir(path.join(workspace, "real"));
-        await fs.symlink("real", path.join(workspace, "host-alias"));
-        const bridge = createSandboxFsBridge({
-          sandbox: mountedSandbox(workspace),
-          containerOnlyMounts: ["/workspace/masked"],
-        });
-        const resolve = () => bridge.resolveDirectoryReadPolicyPath!({ filePath: "requested" });
-        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/host-alias\n"));
-        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("yy"));
-        await expect(resolve()).resolves.toEqual({
-          policyPath: "/workspace/real",
-          pinnedPath: "/workspace/host-alias",
-          additionalPolicyPaths: ["/workspace/host-alias"],
-        });
-        // The replacement host symlink is not present in a retained workspace.
-        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/host-alias\n"));
-        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("yn"));
-        await expect(resolve()).resolves.toBe("/workspace/host-alias");
-        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/masked/private\n"));
-        await expect(resolve()).rejects.toMatchObject({ code: "SANDBOX_CONTAINER_ONLY" });
-        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/masked/private\n"));
-        await expect(resolve()).rejects.toThrow(
-          /^Sandbox path escapes allowed mounts; cannot authorize directory reads$/,
-        );
-        mockedExecDockerRaw.mockResolvedValueOnce({
-          ...dockerExecResult(""),
-          stdout: Buffer.concat([Buffer.from("/workspace/"), Buffer.from([255, 10])]),
-        });
-        await expect(resolve()).rejects.toThrow("Invalid UTF-8 directory identity");
-        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("denied"));
-        await expect(resolve()).rejects.toThrow(/^Permission denied$/);
-      });
-    },
-  );
-
-  it.runIf(process.platform !== "win32")(
     "filters OpenClaw ID keys in the mounted directory reached by an alias",
     async () => {
       await withTempDir("openclaw-id-mount-", async (root) => {
@@ -785,6 +177,268 @@ describe("sandbox effective filesystem mounts", () => {
       expect(await fs.readFile(path.join(workspaceDir, "A/marker"), "utf8")).toBe("A");
     });
   });
+
+  it("returns all policy paths for overlapping mounted roots", async () => {
+    await withTempDir("openclaw-overlapping-policy-", async (workspace) => {
+      await fs.mkdir(path.join(workspace, "team/inbox"), { recursive: true });
+      const bridge = createSandboxFsBridge({
+        sandbox: mountedSandbox(workspace, { binds: [`${workspace}:/data:rw`] }),
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths!({ filePath: "team/inbox" }),
+      ).resolves.toEqual(expect.arrayContaining(["/workspace/team/inbox", "/data/team/inbox"]));
+    });
+  });
+
+  it("excludes policy paths shadowed by deeper mounts", async () => {
+    await withTempDir("openclaw-shadowed-policy-", async (root) => {
+      const workspace = path.join(root, "workspace");
+      const other = path.join(root, "other");
+      await fs.mkdir(path.join(workspace, "reports"), { recursive: true });
+      await fs.mkdir(other, { recursive: true });
+      await fs.writeFile(path.join(workspace, "reports/summary.txt"), "workspace");
+      await fs.writeFile(path.join(other, "summary.txt"), "other");
+      const bridge = createSandboxFsBridge({
+        sandbox: mountedSandbox(workspace, {
+          binds: [`${workspace}:/data:rw`, `${other}:/data/reports:rw`],
+        }),
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths!({ filePath: "reports/summary.txt" }),
+      ).resolves.toEqual(["/workspace/reports/summary.txt"]);
+    });
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "resolves alternate mounted policy paths by backing identity",
+    async () => {
+      await withTempDir("openclaw-mounted-identity-", async (root) => {
+        const workspace = path.join(root, "workspace");
+        const bindAlias = path.join(root, "bind-alias");
+        await fs.mkdir(path.join(workspace, "reports"), { recursive: true });
+        await fs.writeFile(path.join(workspace, "reports/summary.txt"), "ok");
+        await fs.symlink(workspace, bindAlias);
+        const guard = new SandboxFsPathGuard({
+          mountsByContainer: [
+            {
+              hostRoot: workspace,
+              canonicalHostRoot: workspace,
+              containerRoot: "/workspace",
+              writable: true,
+              source: "workspace",
+            },
+            {
+              hostRoot: bindAlias,
+              canonicalHostRoot: path.join(root, "bind-canonical-view"),
+              containerRoot: "/data",
+              writable: true,
+              source: "bind",
+            },
+          ],
+          runCommand: async (_script, options) => ({
+            stdout: Buffer.from(`${options?.args?.[0] ?? ""}\n`),
+          }),
+        });
+        const summaryPath = path.join(workspace, "reports/summary.txt");
+        await expect(
+          guard.resolveReadPolicyPaths({
+            containerPath: "/workspace/reports/summary.txt",
+            hostPath: summaryPath,
+            relativePath: "reports/summary.txt",
+            writable: true,
+          }),
+        ).resolves.toEqual(["/workspace/reports/summary.txt", "/data/reports/summary.txt"]);
+        await expect(
+          guard.resolveReadPolicyPaths({
+            containerPath: "/workspace/reports/missing.txt",
+            hostPath: path.join(workspace, "reports/missing.txt"),
+            relativePath: "reports/missing.txt",
+            writable: true,
+          }),
+        ).resolves.toEqual(["/workspace/reports/missing.txt", "/data/reports/missing.txt"]);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "returns policy paths for a missing mounted copy source",
+    async () => {
+      await withTempDir("openclaw-missing-copy-policy-", async (workspace) => {
+        await fs.mkdir(path.join(workspace, "reports"), { recursive: true });
+        const guard = new SandboxFsPathGuard({
+          mountsByContainer: [
+            {
+              hostRoot: workspace,
+              canonicalHostRoot: workspace,
+              containerRoot: "/workspace",
+              writable: true,
+              source: "workspace",
+            },
+          ],
+          runCommand: async (_script, options) => ({
+            stdout: Buffer.from(`${options?.args?.[0] ?? ""}\n`),
+          }),
+        });
+        for (const relativePath of ["reports/missing.txt", "reports/missing/leaf.txt"]) {
+          await expect(
+            guard.resolveReadPolicyPaths({
+              containerPath: `/workspace/${relativePath}`,
+              hostPath: path.join(workspace, relativePath),
+              relativePath,
+              writable: true,
+            }),
+          ).resolves.toEqual([`/workspace/${relativePath}`]);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "does not admit a shadowed mounted name for a missing source",
+    async () => {
+      await withTempDir("openclaw-shadowed-missing-", async (root) => {
+        const workspace = path.join(root, "workspace");
+        const bindAlias = path.join(root, "bind-alias");
+        await fs.mkdir(path.join(workspace, "reports"), { recursive: true });
+        await fs.symlink(workspace, bindAlias);
+        const guard = new SandboxFsPathGuard({
+          mountsByContainer: [
+            {
+              hostRoot: workspace,
+              canonicalHostRoot: workspace,
+              containerRoot: "/workspace",
+              writable: true,
+              source: "workspace",
+            },
+            {
+              hostRoot: bindAlias,
+              canonicalHostRoot: path.join(root, "bind-canonical-view"),
+              containerRoot: "/data",
+              writable: true,
+              source: "bind",
+            },
+            {
+              hostRoot: path.join(workspace, "reports"),
+              canonicalHostRoot: path.join(workspace, "reports"),
+              containerRoot: "/data/reports/missing.txt",
+              writable: false,
+              source: "bind",
+            },
+          ],
+          runCommand: async (_script, options) => ({
+            stdout: Buffer.from(`${options?.args?.[0] ?? ""}\n`),
+          }),
+        });
+        const policyPaths = await guard.resolveReadPolicyPaths({
+          containerPath: "/workspace/reports/missing.txt",
+          hostPath: path.join(workspace, "reports/missing.txt"),
+          relativePath: "reports/missing.txt",
+          writable: true,
+        });
+        expect(policyPaths).toContain("/workspace/reports/missing.txt");
+        expect(policyPaths).not.toContain("/data/reports/missing.txt");
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "ignores permission errors on unrelated mounted roots",
+    async () => {
+      await withTempDir("openclaw-mount-error-", async (root) => {
+        const workspace = path.join(root, "workspace");
+        const unrelated = path.join(root, "unrelated");
+        await fs.mkdir(path.join(workspace, "reports"), { recursive: true });
+        await fs.writeFile(path.join(workspace, "reports/summary.txt"), "ok");
+        await fs.mkdir(unrelated);
+        const originalStat = fsSync.promises.stat.bind(fsSync.promises);
+        const statSpy = vi.spyOn(fsSync.promises, "stat").mockImplementation((async (
+          filePath: string | Buffer | URL,
+          options?: unknown,
+        ) => {
+          if (filePath === unrelated) {
+            throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+          }
+          return originalStat(filePath as string, options as never);
+        }) as typeof fsSync.promises.stat);
+        try {
+          const guard = new SandboxFsPathGuard({
+            mountsByContainer: [
+              {
+                hostRoot: workspace,
+                canonicalHostRoot: workspace,
+                containerRoot: "/workspace",
+                writable: true,
+                source: "workspace",
+              },
+              {
+                hostRoot: unrelated,
+                canonicalHostRoot: unrelated,
+                containerRoot: "/data",
+                writable: false,
+                source: "bind",
+              },
+            ],
+            runCommand: async (_script, options) => ({
+              stdout: Buffer.from(`${options?.args?.[0] ?? ""}\n`),
+            }),
+          });
+          await expect(
+            guard.resolveReadPolicyPaths({
+              containerPath: "/workspace/reports/summary.txt",
+              hostPath: path.join(workspace, "reports/summary.txt"),
+              relativePath: "reports/summary.txt",
+              writable: true,
+            }),
+          ).resolves.toEqual(["/workspace/reports/summary.txt"]);
+        } finally {
+          statSpy.mockRestore();
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "includes enclosing configured mount aliases for copied sources",
+    async () => {
+      await withTempDir("openclaw-enclosing-mount-", async (root) => {
+        const workspace = path.join(root, "workspace");
+        const reports = path.join(workspace, "reports");
+        await fs.mkdir(reports, { recursive: true });
+        await fs.writeFile(path.join(reports, "summary.txt"), "ok");
+        const guard = new SandboxFsPathGuard({
+          mountsByContainer: [
+            {
+              hostRoot: workspace,
+              canonicalHostRoot: workspace,
+              containerRoot: "/workspace",
+              writable: true,
+              source: "workspace",
+            },
+            {
+              hostRoot: reports,
+              canonicalHostRoot: reports,
+              containerRoot: "/bind",
+              writable: true,
+              source: "bind",
+            },
+          ],
+          runCommand: async (_script, options) => ({
+            stdout: Buffer.from(`${options?.args?.[0] ?? ""}\n`),
+          }),
+        });
+        await expect(
+          guard.resolveReadPolicyPaths({
+            containerPath: "/bind/summary.txt",
+            hostPath: path.join(reports, "summary.txt"),
+            relativePath: "summary.txt",
+            writable: true,
+          }),
+        ).resolves.toEqual(
+          expect.arrayContaining(["/bind/summary.txt", "/workspace/reports/summary.txt"]),
+        );
+      });
+    },
+  );
 
   it("refuses configured tmpfs and symlink aliases while allowing a deeper bind", async () => {
     await withTempDir("openclaw-effective-mounts-", async (workspaceDir) => {
