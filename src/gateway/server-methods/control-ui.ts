@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveGitHubToolIdentity } from "../../agents/github-tool-identity-config.js";
 import { GitHubIdentityError } from "../../agents/github-tool-identity.js";
 import {
   getSubagentSessionListReadSnapshotIdentity,
@@ -105,11 +104,10 @@ function createGitHubReadHandler<
       respondError(respond, ErrorCodes.INVALID_REQUEST, `invalid ${method} params`);
       return;
     }
-    const config = context.getRuntimeConfig();
     const resolved = resolveAgentIdOrRespondError({
       rawAgentId: params.agentId,
       respond,
-      cfg: config,
+      cfg: context.getRuntimeConfig(),
     });
     if (!resolved) {
       return;
@@ -158,23 +156,14 @@ function createGitHubReadHandler<
           : error instanceof GitHubIdentityError
             ? { message: error.message, retryable: false }
             : gitHubPublicApi.formatControlUiGitHubPreviewError(error);
-      let identityFix = false;
-      if (method === "controlUi.githubPreview") {
-        if (error instanceof GitHubIdentityError) {
-          identityFix = error.reason === "unavailable" || error.reason === "changed";
-          if (error.reason === "unverified" && !sessionRead) {
-            const selected = resolveGitHubToolIdentity({ config, agentId: resolved.agentId });
-            identityFix =
-              selected.source !== "system-detected" && selected.config.kind !== "app-installation";
-          }
-        } else {
-          identityFix =
-            isTrustedSecretSurfaceUnavailableError(error) ||
-            (requiresIdentity &&
-              error instanceof gitHubPublicApi.ControlUiGitHubError &&
-              (error.statusCode === 401 || error.statusCode === 403));
-        }
-      }
+      const identityFix =
+        method === "controlUi.githubPreview" &&
+        ((error instanceof GitHubIdentityError &&
+          (error.reason === "unavailable" || error.reason === "changed")) ||
+          isTrustedSecretSurfaceUnavailableError(error) ||
+          (requiresIdentity &&
+            error instanceof gitHubPublicApi.ControlUiGitHubError &&
+            (error.statusCode === 401 || error.statusCode === 403)));
       respond(
         false,
         undefined,

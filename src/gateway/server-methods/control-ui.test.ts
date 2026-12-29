@@ -9,6 +9,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.js";
+import * as gitWorker from "../../infra/git-worker.js";
 import { setActiveDegradedSecretOwners } from "../../secrets/runtime-degraded-state.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -557,44 +558,11 @@ describe("controlUi.githubPreview", () => {
     }
   });
 
-  it("keeps ambiguous GitHub App verification failures quiet", async () => {
-    vi.spyOn(githubIdentity, "prepareGitHubReadIdentity").mockRejectedValue(
-      new githubIdentity.GitHubIdentityError("unverified"),
-    );
-    const { respond, send } = fixture("githubPreview");
-    await send(
-      githubTarget(91999),
-      runtime(() => ({
-        tools: {
-          github: {
-            kind: "app-installation",
-            profileId: `ghp_${"b".repeat(32)}`,
-            app: {
-              appId: 10,
-              installationId: 20,
-              accountId: 30,
-              repositories: [{ id: 40, fullName: "example/repository" }],
-              permissions: { contents: "read" },
-              privateKey: "synthetic",
-              keyVersion: "synthetic-v1",
-            },
-          },
-        },
-      })),
-    );
-    expectError(respond, {
-      code: "UNAVAILABLE",
-      message: new githubIdentity.GitHubIdentityError("unverified").message,
-      retryable: false,
-    });
-  });
-
   it.each([
     ...(["unavailable", "unverified", "rate_limited"] as const).map((reason) => ({
       failure: `managed identity ${reason}`,
-      identityFix: reason !== "rate_limited",
-      managed: true,
-      error: new githubIdentity.GitHubIdentityError(reason),
+      identityFix: reason === "unavailable",
+      status: { unavailable: 401, unverified: 503, rate_limited: 429 }[reason],
       message:
         reason === "unavailable"
           ? "The selected GitHub credential is unavailable; reconnect the agent's GitHub identity in Settings."
@@ -604,18 +572,20 @@ describe("controlUi.githubPreview", () => {
     {
       failure: "GitHub quota",
       identityFix: false,
-      managed: false,
-      error: new gitHubPublicApi.ControlUiGitHubError(429, "rate limited"),
+      status: undefined,
       message: "GitHub API rate limit exceeded (HTTP 429). Wait and retry.",
       retryable: true,
     },
   ])("preserves the $failure diagnostic", async (scenario) => {
-    const { managed, error, message, retryable, identityFix } = scenario;
+    const { status, message, retryable, identityFix } = scenario;
+    const managed = status !== undefined;
     const loadPreview = vi.spyOn(gitHubPublicApi, "loadControlUiGitHubPreview");
     if (managed) {
-      vi.spyOn(githubIdentity, "prepareGitHubReadIdentity").mockRejectedValue(error);
+      vi.spyOn(oauthLifecycle, "requestCurrentGitHubOAuthRefresh").mockResolvedValue(undefined);
+      vi.spyOn(gitWorker, "runGitWorkerOperation").mockResolvedValue(`synthetic-preview-${status}`);
+      vi.stubGlobal("fetch", async () => new Response("{}", { status }));
     } else {
-      loadPreview.mockRejectedValue(error);
+      loadPreview.mockRejectedValue(new gitHubPublicApi.ControlUiGitHubError(429, "rate limited"));
     }
     const { respond, send } = fixture("githubPreview");
     await send(
