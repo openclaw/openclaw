@@ -141,6 +141,23 @@ describe("toSanitizedMarkdownHtml", () => {
     expect(fragment.querySelector("img")).toBeNull();
   });
 
+  it("keeps relative and protocol-relative recovered images behind deferred activation", () => {
+    const fragment = render(
+      "![Relative](assets/report.png)\n\n![Root](/same-origin/chart.png)\n\n![Protocol](//cdn.example.test/diagram.png)\n\n![Unsafe](javascript:alert(1))",
+      { mode: "document", remoteImages: false, interactiveImages: true },
+    );
+    const buttons = Array.from(
+      fragment.querySelectorAll<HTMLButtonElement>(".markdown-inline-image-button--deferred"),
+    );
+    expect(buttons.map((button) => button.getAttribute("data-image-src"))).toEqual([
+      "assets/report.png",
+      "/same-origin/chart.png",
+      "//cdn.example.test/diagram.png",
+    ]);
+    expect(fragment.querySelector("img")).toBeNull();
+    expect(fragment.querySelector("a")).toBeNull();
+  });
+
   it("preserves rich authored links and adds a direct image action around remote image placeholders", () => {
     const fragment = render(
       "[Before ![Preview](https://example.com/image.png) after](https://example.com/full.png)",

@@ -513,6 +513,66 @@ describe("message attachment image gallery projection", () => {
     },
   );
 
+  it.each([
+    ["same-origin root", "/same-origin/report.png"],
+    ["relative path", "assets/diagram.png"],
+    ["protocol-relative", "//images.example.test/diagram.png"],
+  ])(
+    "keeps recovered %s images deferred-open in the gallery",
+    async (_name, src) => {
+      const neighbor = "https://example.com/neighbor.png";
+      const markdown = `![Preview](${src})\n\n![Neighbor](${neighbor})`;
+      const fetchImage = vi.fn(async () => imageResponse());
+      vi.stubGlobal("fetch", fetchImage);
+      const onOpenImage = vi.fn<(item: ImageLightboxItem) => void>();
+      renderMessage(
+        createAssistantMessage("Loading preview", {
+          __openclaw: { id: "recovered-relative-image", seq: 1, truncated: true },
+        }),
+        "assistant",
+        {
+          onOpenImage,
+          sessionKey: "agent:main:main",
+          loadFullAssistantMessage: async () => null,
+          getAssistantMessageExpansion: () => ({
+            status: "loaded",
+            markdown,
+            message: createAssistantMessage(markdown),
+            revision: 1,
+          }),
+          onToggleAssistantMessageExpanded: vi.fn(),
+        },
+      );
+      await vi.dynamicImportSettled();
+      const buttons = () =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>(
+            ".chat-text .markdown-inline-image-button--deferred",
+          ),
+        );
+      await waitForSolid(() =>
+        expect(buttons().map((button) => button.getAttribute("data-image-src"))).toEqual([
+          src,
+          neighbor,
+        ]),
+      );
+      expect(container.querySelector(".chat-text img")).toBeNull();
+      expect(fetchImage).not.toHaveBeenCalled();
+      buttons()[0]!.click();
+      const resolved = new URL(src, window.location.href).href;
+      expect(onOpenImage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          src: resolved,
+          gallery: { index: 0, items: [expect.any(Function), expect.any(Function)] },
+        }),
+      );
+      const opened = onOpenImage.mock.calls[0]![0];
+      const items = await Promise.all(opened.gallery!.items.map((load) => load()));
+      expect(items.map((item) => item?.src)).toEqual([resolved, neighbor]);
+      expect(fetchImage).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps multiple recovered remote images in one explicit-open gallery", async () => {
     const first = "https://example.com/first.png";
     const second = "https://example.com/second.png";

@@ -14,6 +14,7 @@ const workInputs = vi.hoisted(() => {
   return {
     sanitizer: [] as { chars: number; directDom: boolean }[],
     directDom: [] as number[],
+    blockParseLengths: [] as number[],
   };
 });
 
@@ -55,6 +56,23 @@ vi.mock(import("./markdown-tokens.ts"), async (importOriginal) => {
       const fragment = actual.renderMarkdownTokens(...args);
       workInputs.directDom.push(fragment?.textContent?.length ?? 0);
       return fragment;
+    },
+  };
+});
+
+vi.mock(import("./markdown-parser.ts"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    createMarkdownParser: (...args: Parameters<typeof actual.createMarkdownParser>) => {
+      const parser = actual.createMarkdownParser(...args);
+      const parseBlock = parser.block.parse.bind(parser.block);
+      type BlockParseArgs = Parameters<typeof parseBlock>;
+      parser.block.parse = ((...blockArgs: BlockParseArgs) => {
+        workInputs.blockParseLengths.push(blockArgs[0].length);
+        return parseBlock(...blockArgs);
+      }) as typeof parseBlock;
+      return parser;
     },
   };
 });
@@ -213,6 +231,40 @@ describe("toStreamingMarkdownParts", () => {
     const completed = htmlFragment(toSanitizedMarkdownHtml(source, { parseLimit: 140_000 }));
     expect(completed.querySelector(".markdown-plain-text-fallback")).toBeNull();
     expect(completed.querySelector('a[href="https://example.com/guide"]')).not.toBeNull();
+  });
+
+  it("retries a new list item for a reference definition after an unfinished bracket label", () => {
+    const key = "list-item-reference-definition";
+    const prefix = "See [guide] while streaming.\n\n";
+    expect(streamFragment(prefix, {}, key).querySelector("a")).toBeNull();
+    expect(splitStableStreamingMarkdown(prefix, key).boundary).toBe(prefix.length);
+    const partial = `${prefix}- [unfinished label\n`;
+    expect(streamFragment(partial, {}, key).querySelector("a")).toBeNull();
+    const completed = `${partial}- [guide]: /docs\n`;
+    expect(splitStableStreamingMarkdown(completed, key)).toMatchObject({
+      boundary: 0,
+      requiresWholeReplyParse: true,
+    });
+    const fragment = streamFragment(completed, {}, key);
+    expect(fragment.querySelector('a[href="/docs"]')?.textContent).toBe("guide");
+    expect(streamHtml(completed, {}, key)).toBe(streamHtml(completed));
+  });
+
+  it("bounds splitter block parsing of an unfinished list to the live work budget", () => {
+    const row = `- ${"unfinished item ".repeat(50)}\n`;
+    let source = "";
+    const key = "unfinished-list-parser-budget";
+    workInputs.blockParseLengths.length = 0;
+    withSanitizerBudget(() => {
+      for (let index = 0; index < 120; index += 1) {
+        source += row;
+        streamHtml(source, { parseLimit: 140_000 }, key);
+      }
+    });
+    expect(source.length).toBeGreaterThan(80_000);
+    expect(workInputs.blockParseLengths.length).toBeGreaterThan(0);
+    expect(workInputs.blockParseLengths.filter((length) => length > 40_000)).toEqual([]);
+    expect(Math.max(...workInputs.blockParseLengths)).toBeLessThanOrEqual(40_000);
   });
 
   it.each(["table", "list"] as const)(

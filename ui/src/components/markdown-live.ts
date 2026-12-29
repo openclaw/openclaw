@@ -52,24 +52,6 @@ function liveTailParseLimit(parseLimit: number, unstableTailLength: number): num
     : parseLimit;
 }
 
-export function streamingMarkdownParseLimit(
-  markdownLocal: string,
-  options: MarkdownRenderOptions = {},
-): number {
-  const renderOptions = normalizeMarkdownRenderOptions(options);
-  if (renderOptions.parseLimit <= MARKDOWN_PARSE_LIMIT || renderOptions.humanMentions.length) {
-    return renderOptions.parseLimit;
-  }
-  const rawInput = normalizeStreamingMarkdownInput(markdownLocal);
-  if (isMarkdownBlockArtText(rawInput) || !rawInput.trim()) {
-    return renderOptions.parseLimit;
-  }
-  const truncated = truncateText(rawInput, MARKDOWN_CHAR_LIMIT);
-  const input = appendMarkdownTruncationNotice(truncated);
-  const { boundary } = splitStableStreamingMarkdown(input, undefined, truncated.text.length);
-  return liveTailParseLimit(renderOptions.parseLimit, input.length - boundary);
-}
-
 export function toStreamingMarkdownDomParts(
   markdownLocal: string,
   options: MarkdownRenderOptions = {},

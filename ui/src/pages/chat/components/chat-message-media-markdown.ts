@@ -62,10 +62,14 @@ export function readMarkdownImageSlots(
       images.push(image);
       inlineImages.push(image);
     } else if (isDeferredChatImage(node)) {
-      const url = node.getAttribute("data-image-src")?.trim();
-      if (!url) {
+      const source = node.getAttribute("data-image-src")?.trim();
+      if (!source) {
         continue;
       }
+      let url = source;
+      try {
+        url = new URL(source, document.baseURI).href;
+      } catch {}
       const alt = node.getAttribute("data-image-alt")?.trim() || undefined;
       const image: ImageBlock = { url, ...(alt ? { alt } : {}) };
       images.push(image);

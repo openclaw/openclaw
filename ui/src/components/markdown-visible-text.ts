@@ -7,6 +7,7 @@ import { truncateText } from "../lib/format.ts";
 import { prepareMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { parseMarkdownJson, renderMarkdownJsonTree } from "./markdown-json.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
+import { streamingMarkdownBoundaries } from "./markdown-streaming.ts";
 import {
   MARKDOWN_PARSE_LIMIT,
   normalizeMarkdownRenderOptions,
@@ -23,8 +24,10 @@ const PLAIN_PROSE = /^(?:\p{L}[\p{L}\p{N} ,!?]*\.?(?:\n|$)|\n)*$/u;
 type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode" | "parseLimit"> & {
   prepared?: ChatMessageRenderPreparation;
   assistant?: boolean;
+  streaming?: boolean;
   userSkillCommands?: readonly SlashCommandDef[];
 };
+type MarkdownVisiblePart = { markdown: string; parseLimit: number };
 type SessionLinkReference = {
   key: string;
   href: string;
@@ -47,6 +50,7 @@ const visibleTexts = new WeakMap<
     document: boolean;
     parseLimit: number;
     assistant: boolean;
+    streaming: boolean;
     userSkillCommands: VisibleTextOptions["userSkillCommands"];
     visible: VisibleTexts;
   }
@@ -157,6 +161,7 @@ export function markdownVisibleTexts(
   const parseLimit =
     options.parseLimit ?? (document ? Number.POSITIVE_INFINITY : MARKDOWN_PARSE_LIMIT);
   const assistant = options.assistant === true;
+  const streaming = options.streaming === true;
   const cached = cacheOwner && visibleTexts.get(cacheOwner);
   if (
     cached &&
@@ -164,6 +169,7 @@ export function markdownVisibleTexts(
     cached.document === document &&
     cached.parseLimit === parseLimit &&
     cached.assistant === assistant &&
+    cached.streaming === streaming &&
     cached.userSkillCommands === options.userSkillCommands
   ) {
     return cached.visible;
@@ -188,14 +194,46 @@ export function markdownVisibleTexts(
       ? undefined
       : truncateText(normalizedMarkdown, MARKDOWN_CHAR_LIMIT);
   const limitText = truncated?.text ?? normalizedMarkdown;
-  const formatted = limitText.length <= parseLimit && !PLAIN_PROSE.test(limitText);
   const formattedMarkdown = truncated
     ? appendMarkdownTruncationNotice(truncated)
     : normalizedMarkdown;
-  const json = formatted ? parseMarkdownJson(formattedMarkdown) : null;
+  const parsedParts: MarkdownVisiblePart[] = [];
+  if (streaming && !document) {
+    if (humanMentions?.length) {
+      parsedParts.push({ markdown: formattedMarkdown, parseLimit });
+    } else {
+      const { boundary, tailParseLimit } = streamingMarkdownBoundaries(
+        formattedMarkdown,
+        parseLimit,
+        truncated?.text.length ?? formattedMarkdown.length,
+      );
+      const stableMarkdown = formattedMarkdown.slice(0, boundary);
+      const tailMarkdown = formattedMarkdown.slice(boundary);
+      if (stableMarkdown) {
+        parsedParts.push({ markdown: stableMarkdown, parseLimit });
+      }
+      if (tailMarkdown) {
+        parsedParts.push({ markdown: tailMarkdown, parseLimit: tailParseLimit });
+      }
+      if (parsedParts.length === 0) {
+        parsedParts.push({ markdown: formattedMarkdown, parseLimit });
+      }
+    }
+  } else if (limitText.length <= parseLimit && !PLAIN_PROSE.test(limitText)) {
+    parsedParts.push({ markdown: formattedMarkdown, parseLimit });
+  }
+  const partFormattedLength = (part: MarkdownVisiblePart) =>
+    Math.min(part.markdown.length, MARKDOWN_CHAR_LIMIT);
+  const json =
+    parsedParts.length === 1 &&
+    parsedParts[0]!.markdown === formattedMarkdown &&
+    partFormattedLength(parsedParts[0]!) <= parsedParts[0]!.parseLimit &&
+    !PLAIN_PROSE.test(formattedMarkdown)
+      ? parseMarkdownJson(formattedMarkdown)
+      : null;
   if (json?.root && assistant) {
     tree = renderMarkdownJsonTree(json, "text");
-  } else if (formatted && !json) {
+  } else if (parsedParts.length > 0 && !json) {
     const parts: string[] = [];
     try {
       parser ??= createMarkdownParser();
@@ -210,13 +248,19 @@ export function markdownVisibleTexts(
       });
       environment.humanMentionTokens = mentionSource.tokens;
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
-      collectVisibleText(
-        parser.parse(formattedMarkdown, environment),
-        parts,
-        trees,
-        sessionLinks,
-        texts,
-      );
+      for (const part of parsedParts) {
+        if (partFormattedLength(part) > part.parseLimit || PLAIN_PROSE.test(part.markdown)) {
+          parts.push(part.markdown);
+          continue;
+        }
+        collectVisibleText(
+          parser.parse(part.markdown, environment),
+          parts,
+          trees,
+          sessionLinks,
+          texts,
+        );
+      }
       raw = parts.join("");
       const projections = sessionLinks.length ? [trees?.length ? [...parts] : parts] : undefined;
       if (trees?.length) {
@@ -298,6 +342,7 @@ export function markdownVisibleTexts(
       document,
       parseLimit,
       assistant,
+      streaming,
       userSkillCommands: options.userSkillCommands,
       visible,
     });

@@ -3,7 +3,6 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { escapeRegExp } from "../../../../src/shared/regexp.ts";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
-import { streamingMarkdownParseLimit } from "../../components/markdown-live.ts";
 import { MARKDOWN_CHAR_LIMIT } from "../../components/markdown.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import type { SlashCommandDef } from "../../lib/chat/commands.ts";
@@ -144,15 +143,11 @@ export function compileTranscriptSearch(
       return true;
     }
     const prepared = prepareChatMessageRender(message);
-    const parseLimit = streaming
-      ? streamingMarkdownParseLimit(prepared.displayMarkdown, {
-          parseLimit: MARKDOWN_CHAR_LIMIT,
-        })
-      : MARKDOWN_CHAR_LIMIT;
     return visibleMatches(
       markdownVisibleTexts(message, prepared.displayMarkdown, {
-        parseLimit,
+        parseLimit: MARKDOWN_CHAR_LIMIT,
         prepared,
+        streaming,
         assistant: prepared.normalizedMessage.role === "assistant",
         userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
       }),

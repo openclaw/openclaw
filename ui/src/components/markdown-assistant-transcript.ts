@@ -38,11 +38,16 @@ function linkedImageIndices(tokens: readonly { type: string }[]): ReadonlySet<nu
 }
 
 function remoteImageUrl(src: string): URL | null {
-  if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(src)) {
+  if (!src || /^data:image\/[a-z0-9.+-]+;base64,/i.test(src)) {
     return null;
   }
-  const url = URL.parse(src);
-  return url && (url.protocol === "https:" || url.protocol === "http:") ? url : null;
+  try {
+    const url =
+      typeof document === "undefined" ? new URL(src) : new URL(src, document.baseURI);
+    return url.protocol === "https:" || url.protocol === "http:" ? url : null;
+  } catch {
+    return null;
+  }
 }
 
 function renderAssistantTranscriptRoleImageLabel(

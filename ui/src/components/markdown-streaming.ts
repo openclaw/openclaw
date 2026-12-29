@@ -14,6 +14,7 @@ import {
 } from "./markdown-details.ts";
 import { displayMathCloser, findUnescapedMathDelimiter, MAX_MATH_SCAN } from "./markdown-math.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
+import { MARKDOWN_PARSE_LIMIT } from "./markdown-render-options.ts";
 import {
   streamingMarkdownState,
   type FenceMarker,
@@ -188,6 +189,9 @@ function findCompletedStreamingContainerBoundary(
   if (!containerSource || containerSource.includes("<")) {
     return undefined;
   }
+  if (containerSource.length > MARKDOWN_PARSE_LIMIT) {
+    return undefined;
+  }
   const parser = (streamingBlockParser ??= createMarkdownParser());
   const tokens: Token[] = [];
   parser.block.parse(containerSource, parser, {}, tokens);
@@ -338,9 +342,10 @@ function scanStableStreamingMarkdown(
       const strippedLine = stripMarkdownContainerPrefixes(line);
       const rawHtmlRange = findRawHtmlRange(line, index);
       rawHtmlLine = rawHtmlRange !== undefined;
+      const startsListItem = LIST_ITEM_OPEN_RE.test(line);
       if (
         containerOffset === null &&
-        LIST_ITEM_OPEN_RE.test(line) &&
+        startsListItem &&
         (!rawHtmlRange || rawHtmlRange[0] === index)
       ) {
         containerOffset = boundary;
@@ -375,6 +380,9 @@ function scanStableStreamingMarkdown(
             );
           }
           if (detailsStack.length === 0) {
+            if (startsListItem) {
+              pendingLinkReference = null;
+            }
             const linkReference = scanLinkReferenceCandidate(
               strippedLine.content,
               pendingLinkReference,
@@ -464,6 +472,22 @@ function canResumeStreamingLine(line: string, fence: FenceMarker | null): boolea
     return false;
   }
   return fence ? first !== fence.marker : !/[\s`~<[\]*+\-\d>]/u.test(first);
+}
+
+export function streamingMarkdownBoundaries(
+  input: string,
+  parseLimit: number,
+  stablePrefixLength = input.length,
+): { boundary: number; tailParseLimit: number } {
+  const { boundary } = splitStableStreamingMarkdown(input, undefined, stablePrefixLength);
+  const unstableTailLength = input.length - boundary;
+  return {
+    boundary,
+    tailParseLimit:
+      parseLimit > MARKDOWN_PARSE_LIMIT && unstableTailLength > MARKDOWN_PARSE_LIMIT
+        ? MARKDOWN_PARSE_LIMIT
+        : parseLimit,
+  };
 }
 
 export function splitStableStreamingMarkdown(

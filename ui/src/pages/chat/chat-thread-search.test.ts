@@ -258,6 +258,26 @@ it("searches the formatted prefix of an oversized completed reply", () => {
   expect(searchMessage(assistant(markdown, 1_000), "Use blue now")).toHaveLength(1);
 });
 
+it("finds a formatted live prefix when only the unfinished tail falls back", () => {
+  const prefix = "Use **blue** now\n\n";
+  const row = `| ${"wide cell ".repeat(70)} | ${"detail ".repeat(35)} |\n`;
+  const source = `${prefix}| Heading | Detail |\n| --- | --- |\n${row.repeat(90)}`;
+  expect(source.length).toBeGreaterThan(80_000);
+  const stream = {
+    kind: "stream",
+    key: "live-formatted-prefix-fallback-tail",
+    text: source,
+    startedAt: 1_000,
+    isStreaming: true,
+  } satisfies Extract<ChatItem, { kind: "stream" }>;
+  const findLive = (query: string) =>
+    compileTranscriptSearch(query).matchesStreams!([stream], () => ({
+      message: { role: "assistant", content: [{ type: "text", text: source }] },
+    }));
+  expect(findLive("Use blue now")).toBe(true);
+  expect(findLive("Use **blue** now")).toBe(true);
+});
+
 it("matches live Find to the literal display fallback for reference-bearing streams", () => {
   const source = `Use **blue** now\n\n${"x".repeat(40_000)}\n\n[proof]: https://example.com/proof\n`;
   expect(source.length).toBeGreaterThan(40_000);
