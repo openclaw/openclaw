@@ -248,6 +248,7 @@ export function createRealtimeVoiceBridgeSession(
         }
       }
     },
+    ...(params.reportIncompleteTranscripts ? { reportIncompleteTranscripts: true } : {}),
     onTranscript: (...args) => {
       const isFinal = args[2];
       if (isAdmitting() || (phase === "closing" && isFinal)) {

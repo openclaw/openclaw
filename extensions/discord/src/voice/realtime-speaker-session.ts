@@ -269,7 +269,8 @@ export class DiscordRealtimeSpeakerSession {
           this.harness.flushOutput(() => this.playback.clearOutputAudio("provider-clear-audio"));
         },
       },
-      onTranscript: (role, text, isFinal) => {
+      reportIncompleteTranscripts: true,
+      onTranscript: (role, text, isFinal, metadata) => {
         if (this.lifecycle.status === "stopped") {
           return;
         }
@@ -280,6 +281,7 @@ export class DiscordRealtimeSpeakerSession {
           const duplicate = this.playback.suppressDuplicateControlSpeech(text);
           if (
             !duplicate &&
+            !metadata?.incomplete &&
             !this.playback.isDiscardedUnheard() &&
             this.outputEnabled &&
             !this.policy.handlesAgentConsult &&

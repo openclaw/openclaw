@@ -72,6 +72,25 @@ defineDiscordVoiceTests((harness) => {
     );
   });
 
+  it("leaves out an incomplete final and records the next reply once", async () => {
+    const { f, batch, provider, rows } = await askWithPendingBatch();
+    provider.onTranscript?.("assistant", "Thursday", false);
+    provider.onTranscript?.("assistant", "Thursday", true, { incomplete: true });
+    provider.onTranscript?.("assistant", "In the main room.", true);
+    batch.resolve();
+    await f.entry.processingQueue;
+    lastRealtimeBridge().session.close.mockImplementationOnce(async () => {
+      provider.onTranscript?.("assistant", "Bring the", true, { incomplete: true });
+    });
+    await f.manager.leave({ guildId: "g1" });
+    await vi.waitFor(() =>
+      expect(rows()).toEqual([
+        ["Owner", "When is the review?"],
+        ["Assistant", "In the main room."],
+      ]),
+    );
+  });
+
   it.each(["stop", "leave", "vc leave"] as const)(
     "saves a received reply on %s without waiting for batch transcription",
     async (action) => {

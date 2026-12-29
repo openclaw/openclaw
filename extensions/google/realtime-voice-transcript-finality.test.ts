@@ -41,6 +41,53 @@ describe("Google Live transcript finality", () => {
     vi.clearAllMocks();
   });
 
+  it("marks assistant finals that the model cut off before audio or a close flushed", async () => {
+    const onTranscript = vi.fn();
+    const bridge = buildGoogleRealtimeVoiceProvider().createBridge({
+      reportIncompleteTranscripts: true,
+      providerConfig: { apiKey: "test-key" },
+      audioFormat: REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
+      onAudio: vi.fn(),
+      onClearAudio: vi.fn(),
+      onTranscript,
+    });
+    const say = (text: string): LiveServerContent => ({ outputTranscription: { text } });
+    const audio: LiveServerContent = {
+      modelTurn: {
+        parts: [{ inlineData: { data: "EBAQEA==", mimeType: "audio/pcm;rate=24000" } }],
+      },
+    };
+    await bridge.connect();
+    try {
+      for (const content of [
+        say("Never voiced"),
+        { interrupted: true },
+        say("trailing words"),
+        { turnComplete: true },
+        audio,
+        say("Cut off while playing"),
+        { interrupted: true },
+        { turnComplete: true },
+        say("No audio, generated"),
+        { generationComplete: true },
+        { turnComplete: true },
+        audio,
+        say("Still speaking"),
+      ]) {
+        emitContent(content);
+      }
+    } finally {
+      await bridge.close();
+    }
+    expect(onTranscript.mock.calls.filter((call) => call[2])).toEqual([
+      ["assistant", "Never voiced", true, { incomplete: true }],
+      ["assistant", "trailing words", true, { incomplete: true }],
+      ["assistant", "Cut off while playing", true],
+      ["assistant", "No audio, generated", true],
+      ["assistant", "Still speaking", true, { incomplete: true }],
+    ]);
+  });
+
   it.each(["completed", "cancelled"] as const)(
     "reports %s only after the native model turn completes",
     async (status) => {

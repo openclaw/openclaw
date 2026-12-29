@@ -895,9 +895,6 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         }
       }
     }
-    if (content.interrupted || content.turnComplete) {
-      this.modelTurn = { spoke: false };
-    }
     if (content.generationComplete || content.interrupted || content.turnComplete) {
       if (this.responseInterrupted) {
         this.outputAudio.reset();
@@ -905,6 +902,9 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         this.outputAudio.flush();
       }
       this.flushPendingTranscript("assistant");
+    }
+    if (content.interrupted || content.turnComplete) {
+      this.modelTurn = { spoke: false };
     }
     const done = isResponseDone(
       this.model,
@@ -941,17 +941,27 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     return true;
   }
 
-  private flushPendingTranscript(role: RealtimeVoiceRole): void {
+  private flushPendingTranscript(role: RealtimeVoiceRole, closing = false): void {
     const completeText = this.pendingTranscripts[role].text.trim();
     this.pendingTranscripts[role] = { text: "", byteCount: 0 };
     if (completeText) {
-      this.emitTranscript(role, completeText, true);
+      const unheard = this.responseInterrupted && !this.modelTurn.spoke;
+      this.emitTranscript(role, completeText, true, role === "assistant" && (closing || unheard));
     }
   }
 
-  private emitTranscript(role: RealtimeVoiceRole, text: string, isFinal: boolean): void {
+  private emitTranscript(
+    role: RealtimeVoiceRole,
+    text: string,
+    isFinal: boolean,
+    incomplete = false,
+  ): void {
     try {
-      this.config.onTranscript?.(role, text, isFinal);
+      if (incomplete && this.config.reportIncompleteTranscripts) {
+        this.config.onTranscript?.(role, text, isFinal, { incomplete: true });
+      } else {
+        this.config.onTranscript?.(role, text, isFinal);
+      }
     } catch (error) {
       try {
         this.config.onError?.(
@@ -963,7 +973,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
 
   private flushPendingTranscripts(): void {
     this.flushPendingTranscript("user");
-    this.flushPendingTranscript("assistant");
+    this.flushPendingTranscript("assistant", true);
   }
 
   private resetPendingTranscripts(): void {
