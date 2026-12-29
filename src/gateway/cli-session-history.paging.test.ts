@@ -1006,7 +1006,7 @@ it("expands an incognito stopped reply with no covering native text without a fu
     await fixture.owner.run(fixture.target.database, async () => {
       const params = {
         ...historyParams({ scope, entry }, homeDir),
-        entry: { ...entry, incognito: true },
+        entry: { ...entry, incognito: true as const },
       };
       let localPageReads = 0;
       const countingReaders = {
@@ -1029,6 +1029,128 @@ it("expands an incognito stopped reply with no covering native text without a fu
       // The bounded read proves the result on its own; falling back to the
       // full merged-history build would read more local pages.
       expect(localPageReads).toBeLessThanOrEqual(1);
+    });
+  });
+});
+
+it("does not trim an incognito stopped reply against an earlier repeated prompt", async () => {
+  await withPagingHistory("cli-stopped-repeat", async (fixture) => {
+    const { scope, entry, readers, filePath, homeDir } = fixture;
+    const first = local("first", null, "continue", 1_000, "user");
+    const firstReply = local("first-reply", "first", "A one.", 2_000);
+    const second = local("second", "first-reply", "continue", 3_000, "user");
+    const stopped = local("stopped", "second", "A one. A still", 5_000);
+    await fixture.setEvents([
+      {
+        ...first,
+        message: { ...first.message, __openclaw: { id: "first", idempotencyKey: "run-0:user" } },
+      },
+      firstReply,
+      {
+        ...second,
+        message: {
+          ...second.message,
+          __openclaw: { id: "second", idempotencyKey: "run-1:user" },
+        },
+      },
+      {
+        ...stopped,
+        message: {
+          ...stopped.message,
+          content: [
+            { type: "text", text: "A one. A still" },
+            { type: "text", text: "[Response interrupted]" },
+          ],
+          openclawDisplayContent: [{ type: "text", text: "A one. A still" }],
+          openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+          idempotencyKey: "run-1:assistant",
+          provider: "openclaw",
+          model: "gateway-injected",
+        },
+      },
+    ]);
+    await fs.writeFile(
+      filePath,
+      [
+        native("native-first", "continue", 1_001, "user"),
+        native("native-first-reply", "A one.", 2_000),
+        native("native-second", "continue", 3_001, "user"),
+      ].join("\n"),
+    );
+    await fixture.owner.run(fixture.target.database, async () => {
+      const params = {
+        ...historyParams({ scope, entry }, homeDir),
+        entry: { ...entry, incognito: true as const },
+      };
+      const direct = await readChatHistoryMessageFromReaders(
+        { ...params, sessionId: scope.sessionId, messageId: "stopped" },
+        readers,
+      );
+      expect(
+        readAssistantDisplayContent(asOptionalRecord(direct.message)).map((block) => block.text),
+      ).toEqual(["A one. A still"]);
+    });
+  });
+});
+
+it("falls back when a repeated prompt is the only proof inside the native tail", async () => {
+  await withPagingHistory("cli-stopped-repeat-tail", async (fixture) => {
+    const { scope, entry, readers, filePath, homeDir } = fixture;
+    const question = local("question", null, "continue", 1_000, "user");
+    const stopped = local("stopped", "question", "Old one. Old two. Old still", 5_000);
+    const later = local("later", "stopped", "continue", 400_000, "user");
+    await fixture.setEvents([
+      {
+        ...question,
+        message: {
+          ...question.message,
+          __openclaw: { id: "question", idempotencyKey: "run-1:user" },
+        },
+      },
+      {
+        ...stopped,
+        message: {
+          ...stopped.message,
+          content: [
+            { type: "text", text: "Old one. Old two. Old still" },
+            { type: "text", text: "[Response interrupted]" },
+          ],
+          openclawDisplayContent: [{ type: "text", text: "Old one. Old two. Old still" }],
+          openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+          idempotencyKey: "run-1:assistant",
+          provider: "openclaw",
+          model: "gateway-injected",
+        },
+      },
+      {
+        ...later,
+        message: { ...later.message, __openclaw: { id: "later", idempotencyKey: "run-2:user" } },
+      },
+    ]);
+    // Push the stopped turn beyond the bounded native tail. Only the later
+    // repeat of the same prompt remains inside it.
+    await fs.writeFile(
+      filePath,
+      [
+        native("native-question", "continue", 1_001, "user"),
+        native("native-one", "Old one.", 2_000),
+        native("native-two", "Old two.", 3_000),
+        native("native-padding", "x".repeat(9 * 1024 * 1024), 300_000),
+        native("native-later", "continue", 400_001, "user"),
+      ].join("\n"),
+    );
+    await fixture.owner.run(fixture.target.database, async () => {
+      const params = {
+        ...historyParams({ scope, entry }, homeDir),
+        entry: { ...entry, incognito: true as const },
+      };
+      const direct = await readChatHistoryMessageFromReaders(
+        { ...params, sessionId: scope.sessionId, messageId: "stopped" },
+        readers,
+      );
+      expect(
+        readAssistantDisplayContent(asOptionalRecord(direct.message)).map((block) => block.text),
+      ).toEqual(["Old still"]);
     });
   });
 });
