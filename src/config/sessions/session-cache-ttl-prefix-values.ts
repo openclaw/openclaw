@@ -6,14 +6,18 @@ import {
 import type { CacheTtlProjectionPrefix } from "./session-accessor.sqlite-contract.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 
+export function startsCacheTtlProjectionPrefix(entry: unknown): boolean {
+  return (
+    isIndexedSessionEntry(entry) &&
+    (entry.type === "reset" || Boolean(readCacheTtlCheckpoint([entry])))
+  );
+}
+
 export function collectCacheTtlProjectionPrefix(
   anchor: { id: string; entry: unknown },
   preceding: Iterable<unknown>,
 ): CacheTtlProjectionPrefix | undefined {
-  if (
-    isIndexedSessionEntry(anchor.entry) &&
-    (anchor.entry.type === "reset" || readCacheTtlCheckpoint([anchor.entry]))
-  ) {
+  if (startsCacheTtlProjectionPrefix(anchor.entry)) {
     return undefined;
   }
   const prefix: Record<string, unknown>[] = [];
@@ -30,7 +34,7 @@ export function collectCacheTtlProjectionPrefix(
     if (isRecord(entry)) {
       prefix.push(entry);
     }
-    if (entry.type === "reset" || readCacheTtlCheckpoint([entry])) {
+    if (startsCacheTtlProjectionPrefix(entry)) {
       break;
     }
   }

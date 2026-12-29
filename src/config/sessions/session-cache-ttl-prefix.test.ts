@@ -135,20 +135,26 @@ it.each([
           anchorIds: [anchor.id],
           entries: [marker],
         });
-        expect(statements.size).toBe(1);
-        const plan = prepare(`EXPLAIN QUERY PLAN ${statements.values().next().value!}`).all();
-        const drivingSearch = plan.find(
-          ({ detail }) => typeof detail === "string" && detail.startsWith("SEARCH "),
-        )?.detail;
+        const plans = [...statements.values()].map((query) =>
+          prepare(`EXPLAIN QUERY PLAN ${query}`)
+            .all()
+            .map(({ detail }) => String(detail)),
+        );
         if (legacy) {
+          expect(plans).toHaveLength(1);
           expect(
-            plan.some(
-              ({ detail }) =>
-                typeof detail === "string" && detail.includes("(session_id=? AND seq=?) LEFT-JOIN"),
-            ),
+            plans[0]!.some((detail) => detail.includes("(session_id=? AND seq=?) LEFT-JOIN")),
           ).toBe(true);
         } else {
-          expect(drivingSearch).toMatch(/\(session_id=\? AND event_type=\?/u);
+          expect(plans).toHaveLength(2);
+          const [newest, bounded] = plans.map((plan) =>
+            plan.filter((detail) => /^(?:SEARCH|USE TEMP B-TREE) /u.test(detail)),
+          );
+          expect(newest![0]).toMatch(/\(session_id=\? AND event_type=\? AND seq<\?\)/u);
+          expect(newest!.some((detail) => detail.startsWith("USE TEMP B-TREE"))).toBe(false);
+          expect(bounded![0]).toMatch(
+            /\(session_id=\? AND active_position>\? AND active_position<\?\)/u,
+          );
         }
       } finally {
         spy.mockRestore();
@@ -156,6 +162,39 @@ it.each([
     });
   },
 );
+
+it("follows branch order when a later-written checkpoint is an ancestor", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { database, scope } = createSessionCompoundWorkerFixture();
+    const newest = checkpoint("branch-newest", "written-last", frozenData("newest"));
+    const ancestor = checkpoint("written-last", null, frozenData("ancestor"));
+    const anchor = messageEvent("current-message", newest.id, {
+      role: "user",
+      content: "synthetic request",
+    });
+    append({ database, scope }, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      newest,
+      ancestor,
+      anchor,
+    ]);
+    await reconcileSessionTranscriptIndexes({
+      agentId: scope.agentId,
+      path: database.path,
+      env: state.env,
+      preferredSessionId: scope.sessionId,
+    });
+    expect(
+      database.db
+        .prepare(
+          "SELECT event_seq FROM session_transcript_active_events WHERE session_id = ? ORDER BY active_position",
+        )
+        .all(scope.sessionId)
+        .map((row) => row.event_seq),
+    ).toEqual([2, 1, 3]);
+    expect(prefixAt(scope, anchor)).toEqual({ anchorIds: [anchor.id], entries: [newest] });
+  });
+});
 
 it("reads the live cache-TTL prefix without decoding obsolete checkpoints", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
