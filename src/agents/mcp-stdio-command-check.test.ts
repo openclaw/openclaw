@@ -7,9 +7,11 @@ import { stdioCommandExists } from "./mcp-stdio-command-check.js";
 
 describe("stdioCommandExists", () => {
   it("finds a command resolvable on PATH", async () => {
-    expect(await stdioCommandExists(process.platform === "win32" ? "cmd" : "sh", undefined, {
-      PATH: process.env.PATH ?? "",
-    })).toBe(true);
+    expect(
+      await stdioCommandExists(process.platform === "win32" ? "cmd" : "sh", undefined, {
+        PATH: process.env.PATH ?? "",
+      }),
+    ).toBe(true);
   });
 
   it("reports a command absent from every PATH entry", async () => {
@@ -88,23 +90,47 @@ describe("stdioCommandExists", () => {
     },
   );
 
-  // Node's own spawn (via libuv) tries PATHEXT suffixes for an explicit path
-  // too, not just PATH-search candidates: an extensionless `C:\Tools\uvx`
-  // successfully launches `C:\Tools\uvx.exe`. This must match, or a working
-  // Windows launch config trips a false "command not found".
-  describe.runIf(process.platform === "win32")("on Windows", () => {
-    it("resolves an extensionless absolute path via its .exe suffix", async () => {
-      const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "stdio-command-check-win-"));
+  it.skipIf(process.platform === "win32")(
+    "uses filesystem traversal for relative commands and literal PATH entries",
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "stdio-command-link-"));
       try {
-        const exePath = path.join(tempDir, "runnable.exe");
-        await fs.writeFile(exePath, "");
-
-        expect(
-          await stdioCommandExists(path.join(tempDir, "runnable"), undefined, undefined),
-        ).toBe(true);
+        const cwd = path.join(root, "work");
+        const target = path.join(root, "target");
+        const bin = path.join(target, "bin ");
+        await fs.mkdir(path.join(target, "work"), { recursive: true });
+        await fs.mkdir(bin);
+        await fs.symlink(path.join(target, "work"), cwd);
+        const name = "my\\launcher";
+        await fs.writeFile(path.join(bin, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        expect(await stdioCommandExists(`../bin /${name}`, cwd, {})).toBe(true);
+        expect(await stdioCommandExists(name, cwd, { PATH: "../bin " })).toBe(true);
+        expect(await stdioCommandExists(name, cwd, { PATH: "../bin" })).toBe(false);
       } finally {
-        await fs.rm(tempDir, { recursive: true, force: true });
+        await fs.rm(root, { recursive: true, force: true });
       }
-    });
+    },
+  );
+
+  describe.runIf(process.platform === "win32")("on Windows", () => {
+    it.each(["runnable.exe", "npm.cmd"])(
+      "finds the Windows launcher %s without a suffix",
+      async (file) => {
+        const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "stdio-command-check-win-"));
+        try {
+          await fs.writeFile(path.join(tempDir, file), "");
+
+          expect(
+            await stdioCommandExists(
+              path.join(tempDir, path.parse(file).name),
+              undefined,
+              undefined,
+            ),
+          ).toBe(true);
+        } finally {
+          await fs.rm(tempDir, { recursive: true, force: true });
+        }
+      },
+    );
   });
 });

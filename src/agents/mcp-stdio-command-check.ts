@@ -13,11 +13,13 @@ function resolveConfiguredPath(filePath: string, cwd: unknown): string {
   if (path.isAbsolute(filePath)) {
     return filePath;
   }
-  // A meaningful cwd (or PATH entry, below) can contain significant leading
-  // or trailing whitespace on POSIX; trimming only decides whether a value
-  // was configured at all, never the literal bytes used to resolve it.
-  const base = typeof cwd === "string" && cwd.trim().length > 0 ? cwd : process.cwd();
-  return path.resolve(base, filePath);
+  const base = typeof cwd === "string" && cwd.length > 0 ? cwd : process.cwd();
+  // POSIX traverses symlinks before "..". Normalizing first can inspect a
+  // different executable than the one the child would start.
+  if (process.platform === "win32") {
+    return path.resolve(base, filePath);
+  }
+  return base.endsWith("/") ? `${base}${filePath}` : `${base}/${filePath}`;
 }
 
 async function isExecutable(filePath: string): Promise<boolean> {
@@ -51,13 +53,11 @@ export async function stdioCommandExists(
   env: Record<string, string> | undefined,
 ): Promise<boolean> {
   const hasPathSeparator =
-    path.isAbsolute(command) || command.includes("/") || command.includes("\\");
+    path.isAbsolute(command) ||
+    command.includes("/") ||
+    (process.platform === "win32" && command.includes("\\"));
   if (hasPathSeparator) {
     const resolvedPath = resolveConfiguredPath(command, cwd);
-    // Node's own spawn (via libuv) tries PATHEXT suffixes for an explicit
-    // path too, not just PATH-search candidates — an extensionless
-    // `C:\Tools\uvx` successfully launches `C:\Tools\uvx.exe`. Match that so
-    // this check doesn't reject a launch config the actual launcher accepts.
     for (const candidate of executableCandidates(resolvedPath)) {
       if (await isExecutable(candidate)) {
         return true;
@@ -74,11 +74,9 @@ export async function stdioCommandExists(
     .split(path.delimiter)
     .map((entry) => (entry === "" ? "." : entry));
   for (const pathEntry of pathEntries) {
-    const resolvedPathEntry = path.isAbsolute(pathEntry)
-      ? pathEntry
-      : resolveConfiguredPath(pathEntry, cwd);
+    const resolvedPathEntry = resolveConfiguredPath(pathEntry, cwd);
     for (const candidate of executableCandidates(command)) {
-      if (await isExecutable(path.join(resolvedPathEntry, candidate))) {
+      if (await isExecutable(resolveConfiguredPath(candidate, resolvedPathEntry))) {
         return true;
       }
     }
