@@ -32,8 +32,8 @@ const selectionParagraph = "Select just these words for the clipboard.";
 const fractionSentence = String.raw`The probability is \(\frac{1}{2}\) for this outcome.`;
 const linkedFractionSentence = String.raw`A linked fraction \(\frac{3}{4}\) stays intact.`;
 const richSelectionMarkdown =
-  '# Clipboard heading\n\n**Bold words** and [linked words](https://example.com/selection).\n\n\\(PUBLIC_FORMULA\\)\n\n| Item | Value |\n| --- | --- |\n| One | Two |\n\n4. Alpha\n5. Bravo\n6. Charlie\n\nBefore tree.\n\n```json\n{"secret":42}\n```\n\nAfter tree.';
-const nonbreakingCode = "A\u00a0B";
+  '# Clipboard heading\n\n**Bold words** and [linked words](https://example.com/selection).\n\n\\(PUBLIC_FORMULA\\)\n\n| Item | Value |\n| --- | --- |\n| One | Two |\n\n4. Alpha\n5. Bravo\n6. Charlie\n\nBefore tree.\n\n```json\n{"outer":{"hiddenGroup":{"secret":"COLLAPSED_VALUE"}}}\n```\n\nAfter tree.\n\n- [x] Finished task\n- [ ] Pending task';
+const nonbreakingCode = "A\u00a0B\n  indented";
 const assistantMarkdown = [
   selectionParagraph,
   `[${linkedFractionSentence}](#copy-reference)`,
@@ -191,9 +191,12 @@ suite.define(() => {
       });
       await page.goto(`${suite.server.baseUrl}chat`);
       await gateway.waitForRequest("sessions.messages.subscribe");
+      const user = page.locator('.chat-bubble[data-entry-id="copy-user"]');
+      // Move past nested code scrollers before wheeling the transcript itself.
+      await user.evaluate((element) => element.scrollIntoView({ block: "start" }));
+      await waitForChatScrollIdle(page);
       await scrollChatThreadToTop(page);
       await waitForChatScrollIdle(page);
-      const user = page.locator('.chat-bubble[data-entry-id="copy-user"]');
       const assistant = page.locator('.chat-bubble[data-entry-id="copy-assistant"]');
       const menu = page.locator(".chat-reply-context-menu");
       const copy = async (target: Locator, label: string, text: string) => {
@@ -262,6 +265,13 @@ suite.define(() => {
         const math = document.createElement("openclaw-markdown-math");
         math.textContent = String.raw`\(PRIVATE_FORMULA\)`;
         preview.append(math);
+        const hiddenTask = document.createElement("input");
+        hiddenTask.type = "checkbox";
+        hiddenTask.className = "task-list-item-checkbox";
+        hiddenTask.disabled = true;
+        hiddenTask.hidden = true;
+        hiddenTask.checked = true;
+        element.append(hiddenTask);
         element.insertBefore(preview, element.querySelector("p"));
       });
       await richSelection.locator(".chat-thinking .katex").waitFor();
@@ -276,6 +286,15 @@ suite.define(() => {
       expect(ordinaryHtml).toContain('href="https://example.com/selection"');
       expect(ordinaryHtml).toMatch(/<td[^>]*>.*One.*<\/td>.*<td[^>]*>.*Two.*<\/td>/s);
       expect(ordinaryHtml).not.toContain("code-block-viewport");
+      expect(ordinaryHtml).toContain("hiddenGroup");
+      expect(ordinaryHtml).not.toContain("COLLAPSED_VALUE");
+      const taskLabels = await page.evaluate((html) => {
+        const doc = new DOMParser().parseFromString(html, "text/html");
+        return Array.from(doc.querySelectorAll("li.task-list-item"), (item) => item.textContent);
+      }, ordinaryHtml);
+      expect(taskLabels).toEqual(["[x] Finished task", "[ ] Pending task"]);
+      expect(ordinaryHtml.match(/\[x\]/g)).toHaveLength(1);
+      expect(ordinaryHtml).not.toContain("<input");
       expect(ordinaryHtml).not.toContain("data-code=");
       expect(ordinaryHtml).not.toContain("Collapsed reasoning sentinel.");
       expect(ordinaryHtml).toContain("PUBLIC_FORMULA");
@@ -330,6 +349,20 @@ suite.define(() => {
       await page.mouse.click(listPoint.x, listPoint.y, { button: "right" });
       await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
       expect(await clipboardHtml(page)).toMatch(/<ol[^>]*start="5"[^>]*>.*Bravo.*Charlie.*<\/ol>/s);
+      const throughProse = await richSelection.locator("ol").evaluate((list) => {
+        const first = document
+          .createTreeWalker(list.querySelectorAll("li")[1]!, NodeFilter.SHOW_TEXT)
+          .nextNode()!;
+        const end = list.nextElementSibling!;
+        window.getSelection()?.setBaseAndExtent(first, 0, end, end.childNodes.length);
+        const bounds = window.getSelection()!.getRangeAt(0).getClientRects()[0]!;
+        return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+      });
+      await page.mouse.click(throughProse.x, throughProse.y, { button: "right" });
+      await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
+      expect(await clipboardHtml(page)).toMatch(
+        /<ol[^>]*start="5"[^>]*>.*Bravo.*Charlie.*<\/ol>.*Before tree\./s,
+      );
       await richSelection.locator("strong").evaluate((element) => {
         const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
         window.getSelection()?.setBaseAndExtent(text, 0, text, 4);
@@ -346,6 +379,13 @@ suite.define(() => {
       await codeWithNonbreakingSpace.locator("code").click({ button: "right" });
       await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
       expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(nonbreakingCode);
+      const copiedCode = await page.evaluate(
+        (html) =>
+          new DOMParser().parseFromString(html, "text/html").querySelector("pre code")?.textContent,
+        await clipboardHtml(page),
+      );
+      // The selected fenced code DOM includes the newline before the closing fence.
+      expect(copiedCode).toBe(`${nonbreakingCode}\n`);
       await sentence.evaluate((element) => {
         const label = document
           .createTreeWalker(element.querySelector("a")!, NodeFilter.SHOW_TEXT)
