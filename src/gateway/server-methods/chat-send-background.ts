@@ -14,7 +14,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
-import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { AsyncWorkScopeClosedError, getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isThinTitleOpening } from "../../shared/session-title-opening.js";
 import {
   buildDashboardSessionTitleSource,
@@ -204,7 +204,11 @@ export function scheduleChatDashboardSessionTitle(
         }),
     }).catch((error: unknown) => {
       const signal = getAsyncWorkSignal();
-      if (!signal?.aborted || (error !== signal.reason && !isAbortError(error))) {
+      const stopped =
+        error === signal?.reason ||
+        error instanceof AsyncWorkScopeClosedError ||
+        isAbortError(error);
+      if (!signal?.aborted || !stopped) {
         throw error;
       }
     });
