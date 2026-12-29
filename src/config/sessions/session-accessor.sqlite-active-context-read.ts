@@ -207,6 +207,18 @@ function readIndexedLogicalParents(
   );
 }
 
+function hasActiveLabels(projection: CurrentTranscriptProjection): boolean {
+  const labels = selectActiveTranscriptIdentityRows(projection.database)
+    .select("identity.seq")
+    .where("identity.session_id", "=", projection.resolved.sessionId)
+    .where("identity.event_type", "=", "label")
+    .limit(1);
+  return (
+    projection.hasUnindexedPrefix ||
+    executeSqliteQueryTakeFirstSync(projection.database.db, labels) !== undefined
+  );
+}
+
 export type SessionTranscriptActiveContextReadOptions = SessionTranscriptContextSelection & {
   maxMaterializedBytes?: number;
   carryCustomEntries?: boolean;
@@ -454,7 +466,8 @@ export function createSessionTranscriptActiveContextReader(
       options.omitReplacedMessages && limits && selection.truncated
         ? selection.selectedRows.find(isReplaced)
         : undefined;
-    const omitsReplaced = newestReplaced && !hasForkRowsStoredBeforeParents(projection);
+    const omitsReplaced =
+      newestReplaced && !hasActiveLabels(projection) && !hasForkRowsStoredBeforeParents(projection);
     const selectedRows = omitsReplaced
       ? selection.selectedRows.filter((row) => !isReplaced(row))
       : selection.selectedRows;
@@ -788,7 +801,7 @@ export function createSessionTranscriptActiveContextReader(
           opaqueParents.set(entry.parentId, previousId);
         }
         const activeParent = omitsReplaced && parents.get(String(entry.id));
-        if (activeParent && typeof previousId === "string" && activeParent !== previousId) {
+        if (activeParent && typeof previousId === "string") {
           opaqueParents.set(activeParent, previousId);
         }
         previousId = entry.id;

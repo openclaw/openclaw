@@ -807,8 +807,14 @@ it("reports lost kept history by chat order when replies are stored before quest
 });
 
 it.for([
-  { name: "in order", order: [0, 1, 2, 3, 4, 5, 6, 7, 8], omitted: ["archived", "label"] },
-  { name: "with a reply before its question", order: [0, 1, 6, 2, 3, 4, 5, 7, 8], omitted: [] },
+  { name: "in order", order: [0, 1, 2, 3, 4, 5, 6, 7, 8], note: "custom", omitted: ["archived"] },
+  { name: "with a label", order: [0, 1, 2, 3, 4, 5, 6, 7, 8], note: "label", omitted: [] },
+  {
+    name: "with a reply before its question",
+    order: [0, 1, 6, 2, 3, 4, 5, 7, 8],
+    note: "custom",
+    omitted: [],
+  },
 ])("keeps the branch without replaced messages, stored $name", async (testCase, { scope }) => {
   const chat = [
     storedMessage("beyond", null, "user", "beyond"),
@@ -816,8 +822,14 @@ it.for([
     storedMessage("archived", "model", "user", "archived"),
     { type: "leaf", id: "branch", parentId: "archived", targetId: "archived" },
     storedMessage("kept", "branch", "user", "kept"),
-    { type: "label", id: "label", parentId: "kept", targetId: "archived", label: "seen" },
-    storedMessage("reply", "label", "assistant", "reply"),
+    {
+      type: testCase.note,
+      id: "note",
+      parentId: "kept",
+      targetId: "archived",
+      customType: "plugin",
+    },
+    storedMessage("reply", "note", "assistant", "reply"),
     compaction("summary", "reply", "kept", "earlier work"),
     {
       type: "leaf",
@@ -840,7 +852,7 @@ it.for([
     return eventIds((await SessionManager.openAsync(scope, "/tmp", limits)).getBranch());
   };
   const whole = await readBranch();
-  expect(whole).toEqual(["model", "archived", "kept", "label", "reply", "summary"]);
+  expect(whole).toEqual(["model", "archived", "kept", "note", "reply", "summary"]);
   expect(await readBranch(true)).toEqual(whole.filter((id) => !testCase.omitted.includes(id)));
 });
 
