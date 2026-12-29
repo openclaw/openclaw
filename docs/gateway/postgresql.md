@@ -1048,7 +1048,10 @@ First boot, ports, rebuilds, and migrations can take longer on slow disks or a
 remote server. Connection waits allow 60 seconds. On runtime store connections,
 OpenClaw sets session-level `lock_timeout` to 60 seconds and `statement_timeout`
 to 90 seconds. These liveness bounds override role, database, and DSN startup
-settings. The synchronous bridge has a 120-second deadline. If it expires, the
+settings. The synchronous bridge has a 120-second runtime deadline. Worker
+requests can wait up to five extra minutes while PostgreSQL confirms that the
+backend is active and not waiting on the client. Main-thread requests and lost
+replies get no extra time. If the bridge deadline expires, the
 process root terminates the whole I/O service, resetting every connection assigned
 to that service (roughly a quarter of the process's PostgreSQL connections) with
 an unknown outcome. Runtime statements time out after 90 seconds, so the bridge
@@ -1069,8 +1072,10 @@ Inspect server load, locks, network, and storage, and retry only
 after resolving the reported cause.
 
 Runtime connections enable TCP keepalive with a 10-second initial delay. Each
-bridge request carries its deadline, and the I/O service closes that request's
-connection 20 seconds before the deadline (100 seconds for default runtime requests).
+bridge request carries its deadline. At 20 seconds before the deadline (100 seconds
+for default runtime requests), the I/O service checks eligible worker requests
+in 30-second increments. It closes the connection if the server cannot confirm
+active work or the extra wait is exhausted.
 Maintenance requests retain their one-hour statement budget and use the same
 deadline forwarding, including nested work and the commit callback.
 A lost response then fails only that connection instead of resetting the healthy
@@ -1309,8 +1314,8 @@ the heartbeat reports lease loss as before.
 
 If another store remains unavailable, restart the Gateway through its service owner.
 
-An expired bridge deadline (120 seconds for runtime requests, one hour plus
-30 seconds for maintenance) also has an unknown outcome and resets the whole
+An expired bridge deadline (including any extra worker wait) also has an unknown
+outcome and resets the whole
 I/O service, including its other assigned connections. Check the recorded result
 through the owning feature after connectivity recovers; a lost reply does not
 prove that the write rolled back. Do not blindly repeat an operation that could
