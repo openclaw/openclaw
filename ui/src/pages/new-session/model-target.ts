@@ -23,8 +23,10 @@ import {
 } from "../../lib/chat/model-select-state.ts";
 import {
   normalizeThinkingOptionValue,
+  resolveThinkingDisplayProfile,
   resolveThinkingProfileForSession,
   type ChatThinkingTarget,
+  resolveChatThinkingSelectState,
 } from "../../lib/chat/thinking.ts";
 import type { ChatModelCatalogState } from "../../lib/model-catalog-store.ts";
 import { draftCloudProfileSupportsExecutionMode, type DraftCloudProfile } from "./discovery.ts";
@@ -98,6 +100,7 @@ export function resolveDraftModelControls(params: {
   metadata: NewSessionModelMetadata;
   agent?: GatewayAgentRow;
   defaults?: SessionsListResult["defaults"];
+  recoverEffortLevels?: boolean;
 }) {
   const { model, selection, metadata, agent, defaults } = params;
   const policy = metadata.modelSelectionPolicy;
@@ -118,11 +121,60 @@ export function resolveDraftModelControls(params: {
   );
   const entry = selectedTarget?.entry ?? defaultTarget?.entry;
   const contextWindow = selection.contextWindow || entry?.contextWindowDefault;
-  const thinkingProfile = resolveThinkingProfileForSession(
+  const thinkingArgs = [
     resolveDraftThinkingTarget(defaultTarget, policy?.restricted ? undefined : agent),
     policy?.restricted ? undefined : defaults,
     metadata.catalog,
+  ] as const;
+  const submissionProfile = resolveThinkingProfileForSession(...thinkingArgs);
+  const recovered =
+    params.recoverEffortLevels && entry?.reasoning !== false
+      ? resolveThinkingDisplayProfile(...thinkingArgs)
+      : submissionProfile;
+  const submittable = model
+    ? undefined
+    : submissionProfile?.thinkingLevels?.map((level) => normalizeThinkingOptionValue(level.id));
+  const recoveredLevels = recovered?.thinkingLevels?.filter(
+    (level) => !submittable || submittable.includes(normalizeThinkingOptionValue(level.id)),
   );
+  const saved = selection.thinkingLevel
+    ? normalizeThinkingOptionValue(selection.thinkingLevel)
+    : undefined;
+  const useSubmission =
+    recoveredLevels?.length === 0 ||
+    Boolean(
+      saved &&
+      recoveredLevels?.every(
+        (level) => level.fallback || normalizeThinkingOptionValue(level.id) !== saved,
+      ),
+    );
+  const thinkingProfile = useSubmission ? submissionProfile : recovered;
+  const thinkingSession = resolveDraftThinkingTarget(selectedTarget, undefined, selection);
+  const thinkingDefaults = {
+    modelProvider: defaultTarget?.provider ?? null,
+    model: defaultTarget?.model ?? null,
+    contextTokens: policy?.restricted ? null : (defaults?.contextTokens ?? null),
+    agentRuntime: thinkingProfile?.agentRuntime,
+    thinkingLevels: useSubmission ? submissionProfile?.thinkingLevels : recoveredLevels,
+    thinkingDefault: thinkingProfile?.thinkingDefault,
+  };
+  const offersReset = (profile: typeof thinkingDefaults) =>
+    resolveChatThinkingSelectState({
+      catalog: metadata.catalog,
+      defaults: profile,
+      session: thinkingSession,
+      sessionKey: "",
+      sessionsResult: null,
+    }).options.some((option) => !option.value);
+  const keepThinkingReset =
+    !useSubmission &&
+    !offersReset(thinkingDefaults) &&
+    offersReset({
+      ...thinkingDefaults,
+      agentRuntime: submissionProfile?.agentRuntime,
+      thinkingLevels: submissionProfile?.thinkingLevels,
+      thinkingDefault: submissionProfile?.thinkingDefault,
+    });
   const modelCatalogState: ChatModelCatalogState = {
     hasSnapshot: agent !== undefined && metadata.hasSnapshot,
     initialized: !metadata.retired && (metadata.initialized ?? metadata.hasSnapshot),
@@ -154,14 +206,10 @@ export function resolveDraftModelControls(params: {
       effectiveFastMode: selection.fastMode ?? entry?.effectiveFastMode,
     },
     thinkingDefaults: {
-      modelProvider: defaultTarget?.provider ?? null,
-      model: defaultTarget?.model ?? null,
-      contextTokens: policy?.restricted ? null : (defaults?.contextTokens ?? null),
-      agentRuntime: thinkingProfile?.agentRuntime,
-      thinkingLevels: thinkingProfile?.thinkingLevels,
-      thinkingDefault: thinkingProfile?.thinkingDefault,
+      ...thinkingDefaults,
+      ...(keepThinkingReset ? { keepThinkingReset } : {}),
     },
-    thinkingSession: resolveDraftThinkingTarget(selectedTarget, undefined, selection),
+    thinkingSession,
   };
 }
 

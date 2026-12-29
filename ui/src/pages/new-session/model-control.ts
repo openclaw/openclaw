@@ -529,6 +529,13 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       !policy?.restricted && this.initialModel === this.pendingPreference?.model
         ? this.initialModel
         : undefined;
+    const persistRepair =
+      !linkedModel &&
+      !this.metadataState.refreshFailed &&
+      !this.metadataState.pendingProviders?.length &&
+      !policy?.restricted &&
+      this.modelDefaultsPolicy !== "configured" &&
+      this.modelDefaultsPolicy !== null;
     const changed = this.restoreModelPreference(
       this.pendingPreference,
       {
@@ -538,16 +545,26 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         catalog: this.catalog,
         linkedModel,
       },
-      !linkedModel &&
-        !this.metadataState.refreshFailed &&
-        !this.metadataState.pendingProviders?.length &&
-        !policy?.restricted &&
-        this.modelDefaultsPolicy !== "configured" &&
-        this.modelDefaultsPolicy !== null,
+      persistRepair,
     );
+    if (persistRepair && this.pendingPreference) {
+      this.pendingPreference = {
+        ...this.pendingPreference,
+        model: this.selected ? this.pendingPreference.model : undefined,
+        thinkingLevel: this.thinkingLevel || undefined,
+      };
+    }
     if (changed) {
       this.notify();
     }
+  }
+
+  protected override holdsSavedModel(): boolean {
+    return Boolean(
+      !this.selected &&
+      this.pendingPreference?.model &&
+      (this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length),
+    );
   }
 
   restoreDraftSelection(selection: DurableDraftModelSelection | undefined) {
@@ -616,6 +633,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     this.selectionGeneration += 1;
     this.initialModelPending = false;
     this.restoringPreference = false;
+    this.pendingPreference = undefined;
     const change = this.selectModelIntent(
       value,
       agentRuntime,
@@ -693,6 +711,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       metadata: this.metadataState,
       agent: options.agent,
       defaults: sourceResult?.defaults,
+      recoverEffortLevels: true,
     });
     const client = snapshot?.client;
     const scope = this.metadataScope;
