@@ -1044,11 +1044,13 @@ const runIdleSummary = async (
       anchorEntryId: reply.id,
       provider,
       model,
-      lastPingAt: Date.now(),
+      lastPingAt: Date.now() - (vi.isFakeTimers() ? 245_000 : 0),
       pings: 2,
     },
   }));
-  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 245_000 });
+  if (!vi.isFakeTimers()) {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 245_000 });
+  }
   const due = { ...candidate, dueAtMs: 0 };
   promptCacheKeepWarmState.candidates.set(`main\0${key}`, due);
   promptCacheKeepWarmState.recoverAtMs = Infinity;
@@ -1910,6 +1912,7 @@ it("compacts on request at once while another chat's idle summary is written", a
   await start("memory");
   await fill(key, 100_000);
   await waitForSessionMaintenance(key);
+  promptCacheKeepWarmState.candidates.get(`main\0${key}`)!.dueAtMs = Infinity;
   await fill(other, 250_000);
   const { idle } = await runIdleSummary(other);
   await until(() => expect(held).toHaveLength(1));
@@ -1934,27 +1937,25 @@ it.each(["ends in time", "outlasts the cache"])(
     const second = `${key}-second`;
     await fill(second, 250_000);
     await fill(key, 250_000);
+    promptCacheKeepWarmState.candidates.get(`main\0${second}`)!.dueAtMs = Infinity;
     const { idle } = await runIdleSummary(key);
     await until(() => expect(held).toHaveLength(1));
-    const pass = async () => {
-      const { idle: other } = await runIdleSummary(second);
-      await other;
-      return promptCacheKeepWarmState.candidates.get(`main\0${second}`)!;
-    };
-    vi.useRealTimers();
     requests.length = 0;
-    await pass();
+    const waiting = await runIdleSummary(second);
+    await waiting.idle;
     expect(requests).toEqual([]);
-    summaries = "write";
+    const next = promptCacheKeepWarmState.candidates.get(`main\0${second}`)!.dueAtMs - Date.now();
+    expect(next).toBeGreaterThan(0);
+    expect(next).toBeLessThanOrEqual(15_000);
     if (first === "outlasts the cache") {
       vi.setSystemTime(Date.now() + 60_000);
     }
+    summaries = "write";
     held.shift()?.();
     await idle;
     await waitForSessionMaintenance(key);
     requests.length = 0;
-    const waiting = promptCacheKeepWarmState.candidates.get(`main\0${second}`)!;
-    waiting.dueAtMs = 0;
+    promptCacheKeepWarmState.candidates.get(`main\0${second}`)!.dueAtMs = 0;
     await runPromptCacheKeepWarm(AbortSignal.timeout(120_000));
     await promptCacheKeepWarmState.summaries.get(`main\0${second}`)?.idle;
     expect(requests.includes("summary")).toBe(first === "ends in time");

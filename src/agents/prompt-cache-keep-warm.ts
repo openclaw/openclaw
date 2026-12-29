@@ -1970,7 +1970,7 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
       (next) => settle(next),
       (error: unknown) => {
         if (signal.aborted || isGatewayRestartDraining()) {
-          return;
+          return "stopped";
         }
         log.debug(
           `Prompt cache keep-warm skipped ${candidate.sessionKey}: ${formatErrorMessage(error)}`,
@@ -1979,13 +1979,13 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
           undefined,
           candidate.dueAtMs === Infinity ? undefined : Date.now() + RECOVERY_RETRY_MS,
         );
+        return undefined;
       },
     );
     // A summary goes on beside the other chats' pings.
-    await Promise.race([work, summarizing]);
-  }
-  if (signal.aborted || isGatewayRestartDraining()) {
-    return Date.now() + RECOVERY_RETRY_MS;
+    if ((await Promise.race([work, summarizing])) === "stopped") {
+      return Date.now() + RECOVERY_RETRY_MS;
+    }
   }
   if (state.recoverAtMs <= Date.now()) {
     if (state.recoverAtMs === 0) {
