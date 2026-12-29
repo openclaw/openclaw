@@ -475,60 +475,71 @@ export function buildGatewayCronService(params: {
       return { ...base, ...completion };
     },
     cleanupTimedOutAgentRun: async ({ job, execution }) => {
-      if (!execution?.sessionId) {
-        return;
-      }
-      const mcpRetirement = captureSessionMcpRuntimeRetirement({
-        sessionId: execution.sessionId,
-        sessionKey: execution.sessionKey,
-      });
-      const cleanup = {
-        sessionId: execution.sessionId,
-        sessionKey: execution.sessionKey,
-        settleMs: 15_000,
-        forceClear: true,
-        reason: "cron_timeout",
-      };
-      const result = await (execution.runId
-        ? embeddedRuns.abortAndDrainEmbeddedAgentRunByRunId({ ...cleanup, runId: execution.runId })
-        : embeddedRuns.abortAndDrainEmbeddedAgentRun(cleanup));
-      const runScopeKey = execution.sessionKey;
-      if (runScopeKey && parseCronRunScopeSuffix(runScopeKey).runId) {
-        await stopSessionExecProcesses([runScopeKey], () =>
-          params.scheduler.signal.throwIfAborted(),
-        ).catch((error: unknown) => {
-          cronLogger.warn(
-            { jobId: job.id, sessionKey: runScopeKey },
-            `cron: failed to stop commands of timed-out run: ${String(error)}`,
-          );
-        });
-      }
-      if (!result) {
-        cronLogger.warn(
-          { jobId: job.id, sessionId: execution.sessionId, sessionKey: execution.sessionKey },
-          "cron: timed-out agent run no longer registered; kept the current run",
-        );
-        return;
-      }
-      cronLogger.warn(
-        {
-          jobId: job.id,
+      const cleanupEmbeddedRun = async () => {
+        if (!execution?.sessionId) {
+          return;
+        }
+        const mcpRetirement = captureSessionMcpRuntimeRetirement({
           sessionId: execution.sessionId,
           sessionKey: execution.sessionKey,
-          aborted: result.aborted,
-          drained: result.drained,
-          forceCleared: result.forceCleared,
-        },
-        "cron: cleaned up timed-out agent run",
-      );
-      await mcpRetirement
-        ?.retire(() => params.scheduler.signal.throwIfAborted())
-        .catch((error: unknown) => {
-          cronLogger.warn(
-            { jobId: job.id, sessionId: execution.sessionId },
-            `cron: failed to retire MCP runtime for timed-out session: ${String(error)}`,
-          );
         });
+        const cleanup = {
+          sessionId: execution.sessionId,
+          sessionKey: execution.sessionKey,
+          settleMs: 15_000,
+          forceClear: true,
+          reason: "cron_timeout",
+        };
+        const result = await (execution.runId
+          ? embeddedRuns.abortAndDrainEmbeddedAgentRunByRunId({
+              ...cleanup,
+              runId: execution.runId,
+            })
+          : embeddedRuns.abortAndDrainEmbeddedAgentRun(cleanup));
+        if (!result) {
+          cronLogger.warn(
+            { jobId: job.id, sessionId: execution.sessionId, sessionKey: execution.sessionKey },
+            "cron: timed-out agent run no longer registered; kept the current run",
+          );
+          return;
+        }
+        cronLogger.warn(
+          {
+            jobId: job.id,
+            sessionId: execution.sessionId,
+            sessionKey: execution.sessionKey,
+            aborted: result.aborted,
+            drained: result.drained,
+            forceCleared: result.forceCleared,
+          },
+          "cron: cleaned up timed-out agent run",
+        );
+        await mcpRetirement
+          ?.retire(() => params.scheduler.signal.throwIfAborted())
+          .catch((error: unknown) => {
+            cronLogger.warn(
+              { jobId: job.id, sessionId: execution.sessionId },
+              `cron: failed to retire MCP runtime for timed-out session: ${String(error)}`,
+            );
+          });
+      };
+      const runScopeKey = execution?.sessionKey;
+      const commandStop =
+        runScopeKey && parseCronRunScopeSuffix(runScopeKey).runId
+          ? stopSessionExecProcesses([runScopeKey], () =>
+              params.scheduler.signal.throwIfAborted(),
+            ).catch((error: unknown) => {
+              cronLogger.warn(
+                { jobId: job.id, sessionKey: runScopeKey },
+                `cron: failed to stop commands of timed-out run: ${String(error)}`,
+              );
+            })
+          : undefined;
+      try {
+        await cleanupEmbeddedRun();
+      } finally {
+        await commandStop;
+      }
     },
     onIsolatedAgentSetupTimeout: ({ job, error, timeoutMs }) => {
       cronLogger.warn(

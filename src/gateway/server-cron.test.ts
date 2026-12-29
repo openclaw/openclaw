@@ -11,6 +11,7 @@ import { addSession, getSession, markExited } from "../agents/bash-process-regis
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import {
+  abortAndDrainEmbeddedAgentRunByRunId,
   detachActiveEmbeddedRun,
   isEmbeddedAgentRunHandleActive,
   attachActiveEmbeddedRun,
@@ -186,6 +187,15 @@ vi.mock("../cron/isolated-agent.js", () => ({
 vi.mock("../plugins/hook-runner-global.js", () => ({
   getGlobalHookRunner: mocks.hooks,
 }));
+
+// mock-isolation: Timeout cleanup cases make the real embedded-run drain fail on demand.
+vi.mock("../agents/embedded-agent-runner/runs.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../agents/embedded-agent-runner/runs.js")>();
+  return {
+    ...actual,
+    abortAndDrainEmbeddedAgentRunByRunId: vi.fn(actual.abortAndDrainEmbeddedAgentRunByRunId),
+  };
+});
 
 vi.mock("../agents/agent-bundle-mcp-manager-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/agent-bundle-mcp-manager-api.js")>()),
@@ -1410,50 +1420,69 @@ describe("buildGatewayCronService", () => {
       },
     );
 
-    it("stops commands the timed-out run left running, but not a shared chat's", async () => {
-      const cancel = vi.fn((id: string) => {
-        const session = getSession(id);
-        if (session) {
-          markExited(session, null, "SIGTERM", "killed", "manual-cancel");
-        }
-      });
-      mocks.supervisor.mockReturnValue({
-        acquireScopeCleanup: vi.fn(() => async () => {}),
-        spawn: vi.fn(),
-        cancelScope: vi.fn(),
-        cancel,
-      });
-      const runCommand = (id: string, scopeKey: string) => {
-        const session = createProcessSessionFixture({ id, backgrounded: true });
-        session.scopeKey = scopeKey;
-        addSession(session);
-        return session;
-      };
-      await withCronService(createCronConfig("server-cron-timeout-commands"), async (state) => {
-        const job = await addAgentTurnJob(state, "timed-out writer", "work");
-        const runSessionKey = `agent:main:cron:${job.id}:run:cron-session`;
-        const timedOut = runCommand("timed-out-run-command", runSessionKey);
-        const chat = runCommand("chat-command", sessionKey);
-        try {
-          for (const execution of [
-            { sessionId, sessionKey, runId: "chat-run" },
-            { sessionId: "cron-session", sessionKey: runSessionKey, runId: "cron-run" },
-          ]) {
-            await getCronDeps(state).cleanupTimedOutAgentRun?.({
+    it.each([
+      ["the drain settles", false],
+      ["forced cleanup fails", true],
+    ])(
+      "stops the timed-out run's commands but not a shared chat's when %s",
+      async (_, drainFails) => {
+        const cancel = vi.fn((id: string) => {
+          const session = getSession(id);
+          if (session) {
+            markExited(session, null, "SIGTERM", "killed", "manual-cancel");
+          }
+        });
+        mocks.supervisor.mockReturnValue({
+          acquireScopeCleanup: vi.fn(() => async () => {}),
+          spawn: vi.fn(),
+          cancelScope: vi.fn(),
+          cancel,
+        });
+        const runCommand = (id: string, scopeKey: string) => {
+          const session = createProcessSessionFixture({ id, backgrounded: true });
+          session.scopeKey = scopeKey;
+          addSession(session);
+          return session;
+        };
+        await withCronService(createCronConfig("server-cron-timeout-commands"), async (state) => {
+          const job = await addAgentTurnJob(state, "timed-out writer", "work");
+          const runSessionKey = `agent:main:cron:${job.id}:run:cron-session`;
+          const timedOut = runCommand("timed-out-run-command", runSessionKey);
+          const chat = runCommand("chat-command", sessionKey);
+          try {
+            const cleanup = getCronDeps(state).cleanupTimedOutAgentRun;
+            await cleanup?.({
               job,
               timeoutMs: 600_000,
-              execution: { jobId: job.id, ...execution },
+              execution: { jobId: job.id, sessionId, sessionKey, runId: "chat-run" },
             });
-          }
+            const drainFailure = new Error("forced cleanup failed");
+            if (drainFails) {
+              vi.mocked(abortAndDrainEmbeddedAgentRunByRunId).mockRejectedValueOnce(drainFailure);
+            }
+            const timedOutCleanup = cleanup?.({
+              job,
+              timeoutMs: 600_000,
+              execution: {
+                jobId: job.id,
+                sessionId: "cron-session",
+                sessionKey: runSessionKey,
+                runId: "cron-run",
+              },
+            });
+            await (drainFails
+              ? expect(timedOutCleanup).rejects.toBe(drainFailure)
+              : timedOutCleanup);
 
-          expect(cancel).toHaveBeenCalledExactlyOnceWith(timedOut.id, "manual-cancel");
-          expect(timedOut.exited).toBe(true);
-          expect(chat.exited).toBe(false);
-        } finally {
-          resetProcessRegistryForTests();
-        }
-      });
-    });
+            expect(cancel).toHaveBeenCalledExactlyOnceWith(timedOut.id, "manual-cancel");
+            expect(timedOut.exited).toBe(true);
+            expect(chat.exited).toBe(false);
+          } finally {
+            resetProcessRegistryForTests();
+          }
+        });
+      },
+    );
 
     it("aborts only the timed-out cron run when physical stores share a session ID", async () => {
       await withCronService(
