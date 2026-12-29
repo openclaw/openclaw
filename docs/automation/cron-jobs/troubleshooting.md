@@ -78,7 +78,7 @@ openclaw doctor
 
     - `The operator authority that created this automation was refused (device, access grant, role or definition changed); recreate it from an authenticated turn. Cause: <reason>`: read the `Cause` under **Activity history** → **Show details** or run `openclaw automations runs <jobId> --limit 1`. Fix the cause and re-enable as the saved requester in **Automations** or the CLI. A signed-in administrator can resume jobs under a restored owner grant.
     - `OpenClaw's sign-in token or password changed`: the saved requester can sign in with the new one and re-enable eligible jobs. This cannot renew invitation-bound access or restore a removed device's authority.
-    - **Removed OpenClaw ID device:** In the new device's Control UI (not CLI), use the authorizing OpenClaw ID and owner profile. Resume the paused agent-turn job in **Automations**. For pending transfers, the recipient chooses **Accept and use my account** instead. If prompted `Choose Edit to review and save it on this device.`, leave settings unchanged, select **Save changes**, then enable.
+    - **Removed OpenClaw ID device:** In the new device's Control UI (not CLI), use the authorizing OpenClaw ID and owner profile. Resume the agent-turn job in **Automations**. Pending transfer? The recipient chooses **Accept and use my account**, then enables it. If prompted `Choose Edit to review and save it on this device.`, leave settings unchanged, select **Save changes**, then enable.
 
     For ended one-time jobs, use **Run now** or reschedule. Verify success in history, not just enablement. Recreate from a signed-in turn if the Gateway pairing or grant cannot be restored.
 
