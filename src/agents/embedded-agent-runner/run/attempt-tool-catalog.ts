@@ -4,7 +4,7 @@ import {
   isCodeModeDiagnosticEnabled,
   logCodeModeDiagnostic,
 } from "../../../logging/code-mode-diagnostic.js";
-import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { copyPluginToolMeta, getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
@@ -104,7 +104,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     legacyRefusalAliases = readReservations?.(tools);
     let aliases = legacyRefusalAliases && new Set(legacyRefusalAliases);
     let available: ReturnType<typeof indexSessionTools> | undefined;
-    const placeVerified = (name: string, identity: string) => {
+    const placeVerified = (name: string, identity: string, listed = false) => {
       available ??= indexSessionTools(tools);
       const match = available.get(identity);
       if (match?.name !== name) {
@@ -121,7 +121,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       }
       if (
         deferredBySelector &&
-        (!definitions || search.include || pin?.unresolvedToolNames?.includes(name)) &&
+        (!listed || search.include || pin?.unresolvedToolNames?.includes(name)) &&
         getPluginToolMeta(match)?.mcp &&
         deferredBySelector({ source: "mcp", name })
       ) {
@@ -135,7 +135,8 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     if (definitions) {
       names = new Set();
       let mcpNames: Set<string> | undefined;
-      const identities = new Map(definitions.map((tool) => [tool.name, tool.mcpIdentity]));
+      const listed = new Map(definitions.map((tool) => [tool.name, tool.mcpIdentity]));
+      const identities = new Map(listed);
       available = indexSessionTools(tools);
       for (const [name, identity] of snapshot?.bindings ?? []) {
         if (identity && available.has(identity) && !legacyRefusalAliases?.has(name)) {
@@ -153,7 +154,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
             names.add(name);
           }
         } else {
-          placeVerified(name, mcpIdentity);
+          placeVerified(name, mcpIdentity, listed.get(name) === mcpIdentity);
         }
       }
     } else if (snapshot?.bindings) {
@@ -216,6 +217,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           uncompactedEffectiveTools,
           attempt.toolExecutionAllow,
           attempt.sessionForkRequest?.toolRefusalNote,
+          Boolean(additive),
         )
       : uncompactedEffectiveTools;
     const catalogToolHookContext = preparedToolBase.toolHookContext;
@@ -556,7 +558,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         if (
           !catalogChanged &&
           next &&
-          (next.size || previous || catalogRef.hasSessionToolListing)
+          (previous || catalogRef.hasSessionToolListing || (!additive && next.size))
         ) {
           const pinnedMcp = selectDirectMcpToolNames(tools, next, toolSearchConfig);
           catalogChanged = entries.some((entry) =>
@@ -602,18 +604,27 @@ function gateToolExecution(
   tools: readonly AnyAgentTool[],
   allowNames: readonly string[],
   refusalNote: string | undefined,
+  preserveLoading: boolean,
 ): AnyAgentTool[] {
   const executionAllowed = createToolExecutionMatcher(allowNames);
-  return tools.map((tool) =>
-    TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name)
-      ? tool
-      : (restrictToolOperations(tool, executionAllowed) ??
-        gateAgentToolExecution(
-          tool,
-          [
-            formatToolExecutionGatedMessage(tool.name, allowNames),
-            ...(refusalNote ? [refusalNote] : []),
-          ].join(" "),
-        )),
-  );
+  return tools.map((tool) => {
+    if (TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name)) {
+      return tool;
+    }
+    const allowed = restrictToolOperations(tool, executionAllowed);
+    if (allowed) {
+      return allowed;
+    }
+    const gated = gateAgentToolExecution(
+      tool,
+      [
+        formatToolExecutionGatedMessage(tool.name, allowNames),
+        ...(refusalNote ? [refusalNote] : []),
+      ].join(" "),
+    );
+    if (preserveLoading && getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined) {
+      copyPluginToolMeta(tool, gated);
+    }
+    return gated;
+  });
 }
