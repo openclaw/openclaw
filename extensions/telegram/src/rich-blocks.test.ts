@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { markdownToTelegramHtml } from "./format.js";
 import {
   inputRichBlocksToPlainText,
+  countRichTextChars,
+  richTextToPlainString,
   measureInputRichBlocks,
   type InputRichBlock,
   type RichText,
@@ -207,6 +209,66 @@ describe("markdownToTelegramRichBlocks", () => {
 });
 
 describe("splitTelegramRichBlocks", () => {
+  it("uses the same text positions in every kind of rich node", () => {
+    const text = "🍎e\u0301";
+    const styles: RichText[] = (
+      [
+        "bold",
+        "italic",
+        "underline",
+        "strikethrough",
+        "code",
+        "spoiler",
+        "marked",
+        "subscript",
+        "superscript",
+      ] as const
+    ).map((type) => ({ type, text }));
+    const nodes: RichText[] = [
+      "",
+      text,
+      ...styles,
+      mention(1),
+      { type: "url", url: "https://example.org", text },
+      { type: "anchor_link", anchor_name: "target", text },
+      { type: "custom_emoji", alternative_text: text, custom_emoji_id: "42" },
+      { type: "mathematical_expression", expression: text },
+      { type: "date_time", unix_time: 123, date_time_format: "r", text: styles },
+    ];
+    for (const node of [...nodes, nodes]) {
+      expect(countRichTextChars(node)).toBe(richTextToPlainString(node).length);
+    }
+  });
+
+  it("keeps an oversized atom intact and starts the following page at the right character", () => {
+    const atom: RichText = { type: "mathematical_expression", expression: "x+y+z" };
+    expect(splitTelegramRichBlocks([paragraph([atom, "ab🍎c"])], { textLimit: 3 })).toEqual([
+      [paragraph(atom)],
+      [paragraph("ab")],
+      [paragraph("🍎c")],
+    ]);
+  });
+
+  it("makes progress through a cluster larger than a page", () => {
+    const text = "👩🏾‍🚀!";
+    const pages = splitTelegramRichBlocks([paragraph(text)], { textLimit: 2 });
+    const parts = pages.map((page) => inputRichBlocksToPlainText(page));
+    expect(parts.join("")).toBe(text);
+    expect(parts.every((part) => part.length > 0 && part.length <= 2 && part.isWellFormed())).toBe(
+      true,
+    );
+    expect(splitTelegramRichBlocks([], { textLimit: 2 })).toEqual([]);
+    expect(splitTelegramRichBlocks([paragraph("")], { textLimit: 2 })).toEqual([[paragraph("")]]);
+  });
+
+  it("moves both styled halves of a cluster to the next page", () => {
+    const bold = (text: string): RichText => ({ type: "bold", text });
+    const italic: RichText = { type: "italic", text: "🏾!" };
+    expect(
+      splitTelegramRichBlocks([paragraph([bold("abcd👍"), italic])], { textLimit: 6 }),
+    ).toEqual([[paragraph(bold("abcd"))], [paragraph([bold("👍"), italic])]]);
+  });
+
   it("keeps a separately styled accent with its letter", () => {
     const prefix = "a".repeat(11);
     const accent = { type: "bold", text: "\u0301end" } as const;
