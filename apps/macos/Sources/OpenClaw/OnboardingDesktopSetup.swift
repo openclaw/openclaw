@@ -228,7 +228,7 @@ struct OnboardingDesktopSetupView: View {
                 .padding(18)
                 .background(OnboardingSurface(cornerRadius: 12))
             }
-            Text("You can change this later in Settings → Connection → Computer control.")
+            Text("You can change this later in Settings → Gateway → Computer Control.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             if self.model.outcome != nil {
@@ -277,7 +277,7 @@ struct OnboardingDesktopSetupView: View {
                 Button("Confirm") { Task { await self.model.answer(step, value: AnyCodable(true)) } }
             }
         default:
-            Text("Finish computer setup in Settings → Connection.")
+            Text("Finish computer setup in Settings → Gateway → Computer Control.")
         }
     }
 
@@ -293,7 +293,7 @@ struct OnboardingDesktopSetupView: View {
             }
         case "off": Text("Gateway computer control is off. macOS permissions are unchanged.")
         case "unchanged": Text("Computer settings are unchanged.")
-        default: Text("Could not confirm computer access. Check Settings → Connection before trying again.")
+        default: Text("Could not confirm computer access. Check Settings → Gateway → Computer Control before trying again.")
         }
         if let desktop = self.model.desktop {
             if desktop.actions.contains("test") {
