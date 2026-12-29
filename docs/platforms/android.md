@@ -245,7 +245,7 @@ Open **Operation timeouts** under **Settings → Gateway**, **Manual setup** bef
 
 `talkCatalogWarmup` (10s) covers retries independently of `gatewayRequest`. Shorter caller limits win. Queued requests allow `voiceAgentWait` (10s) plus `voiceAgentWaitGrace` (5s).
 
-Talk starts history reads for 12s after completion or 25s during recovery. Each read allows 15s. Setting `voiceHistory` or `voiceHistoryRecovery` also caps in-flight reads.
+`voiceHistory` (12s after completion) and `voiceHistoryRecovery` (25s) limit when Talk starts 15s reads. Overrides also cap in-flight reads.
 
 Longer Mermaid phase limits extend the 20s watchdog unless you set `renderMermaid`.
 
@@ -254,7 +254,7 @@ Longer Mermaid phase limits extend the 20s watchdog unless you set `renderMermai
 Wear OS uses the paired phone's connection without storing Gateway credentials. Update both apps to select agents and sessions, read transcripts, type or dictate replies, stop runs, start realtime Talk, control the phone's Gateway connection, receive notifications, and hear optional spoken replies.
 
 - Messages stay with the chat where you started them. If your phone or that Gateway is unavailable, the text stays as a draft.
-- **Reply not sent** or an unconfirmed message offers **Send again**. The first copy may still arrive, so check the chat first. If the chat confirms a failure, edit the draft and tap **Send**.
+- **Reply not sent** and unconfirmed replies offer **Send again**. Check the chat first; the original may still arrive. Opening an unconfirmed reply keeps its notification. After a confirmed failure, edit the draft and tap **Send**.
 - If a reply still shows as running after it ended elsewhere, refresh the chat.
 
 ## Assistant entrypoints

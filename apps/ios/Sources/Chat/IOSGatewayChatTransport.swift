@@ -1072,7 +1072,11 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
 
     static func requiresDefaultOpeningHistoryWindow(_ payload: OpenClawChatHistoryPayload) -> Bool {
         // Keep the former window when the cap clips live text, a complete display group, or unpageable rows.
-        if payload.inFlightRun != nil || (payload.hasMore == true && payload.olderCursor == nil) { return true }
+        payload.inFlightRun != nil || self.clipsUnpageableHistory(payload)
+    }
+
+    static func clipsUnpageableHistory(_ payload: OpenClawChatHistoryPayload) -> Bool {
+        if payload.hasMore == true, payload.olderCursor == nil { return true }
         return payload.messages?.contains {
             $0.dictionaryValue?["__openclaw"]?.dictionaryValue?["reason"]?.stringValue == "oversized"
         } == true

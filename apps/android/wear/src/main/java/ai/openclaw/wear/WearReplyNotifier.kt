@@ -117,7 +117,7 @@ internal class WearReplyNotifier(
         openSessionIntent(sessionKey, notificationTag, phoneNodeId, gatewayRoute).apply {
           draftId?.let { putExtra(EXTRA_INPUT_ID, it) }
         },
-      ).setAutoCancel(draftId == null)
+      ).setAutoCancel(false)
         .apply { extras.putString(EXTRA_GATEWAY_ROUTE, gatewayRoute) }
         .addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute, reply, inputId))
         .addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute, inputId = "wear-notification-${UUID.randomUUID()}"))

@@ -396,6 +396,7 @@ async function restoreDurableProcesses(
       truncated: false,
       backgrounded: true,
       independentService: true,
+      ...(record.execDelivery?.reportRoute !== undefined ? { replyOnExit: true as const } : {}),
       cleanupUncertain: record.cancellationRequested === true && !record.result,
       cursorKeyMode: "normal",
     });
@@ -408,6 +409,7 @@ async function restoreDurableProcesses(
       return prepareAdoptedDurableProcessNotification(session);
     };
     await prepareNotification();
+    const yielded = record.notificationSettled === false;
     if (session.notifySessionTarget && session.resumesYieldedRun === undefined) {
       session.wakeOwners = [
         createExecRequestOwner({
@@ -417,6 +419,9 @@ async function restoreDurableProcesses(
           storePath: session.notifySessionTarget.storePath,
         }),
       ];
+    }
+    if (yielded && session.notifySessionTarget) {
+      session.resumesYieldedRun ??= true;
     }
     const run = bind(session, record, current);
     if (task && restoreTask) {
@@ -559,6 +564,7 @@ export async function startDurableExecProcess(
     notifyOnExit: notification.notifyOnExit ?? session.notifyOnExit,
     notifyOnExitEmptySuccess:
       notification.notifyOnExitEmptySuccess ?? session.notifyOnExitEmptySuccess,
+    replyOnExit: session.replyOnExit,
     execDelivery: session.execDelivery,
     // A record without this field is from a version that didn't always save who asked.
     operatorSource: notification.operatorSource ??
