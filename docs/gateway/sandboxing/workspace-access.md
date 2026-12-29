@@ -44,9 +44,10 @@ prepare the directory before upgrading, including any custom permissions needed 
 The Gateway checks the configured Docker and Podman engines and the recorded original engines of
 previous shared sandboxes. The first sandboxed reply can wait for this check, even
 if it needs no tools or uses a remote backend that prepares files on the Gateway. The Gateway
-waits for active work in previous shared sandboxes, then stops those sandboxes. This includes
-shared sandboxes with `workspaceAccess: "rw"`. Their agent workspace
-files stay in place. Subsequent turns use a new sandbox for tools. A text-only reply can finish
+waits for active work in previous shared sandboxes, then stops those sandboxes, including
+shared sandboxes with `workspaceAccess: "rw"`. Their agent workspace files stay in place.
+For Podman, select the original connection before the Gateway can stop a sandbox or disable
+automatic restart. Subsequent turns use a new sandbox for tools. A text-only reply can finish
 before the new sandbox starts. The stopped containers remain available through their original
 engine until ordinary sandbox pruning removes them. Save any files
 you need from their writable layers before pruning. If they already qualify, save them before
@@ -76,8 +77,9 @@ engine connection. Restore containers with their original identities, names, and
 previous shared containers that you recreated, renamed, or relabeled outside OpenClaw through
 their original engine.
 If a registered Podman sandbox is missing, restore the original Podman
-account and storage configuration before running the recovery command. Use separate,
-nonoverlapping directories for managed sandboxes and agent workspaces. Files inside an
+account and storage configuration before running the recovery command. If the connection
+changed, follow the [Podman connection recovery steps](/gateway/sandboxing/podman-backend#changing-connections-and-upgrading-existing-sandboxes).
+Use separate, nonoverlapping directories for managed sandboxes and agent workspaces. Files inside an
 agent workspace are visible to sandboxes with `ro` or `rw` access
 to that workspace, including any sandbox directories you put there. A generated workspace
 directory must be a real directory.
