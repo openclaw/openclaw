@@ -80,7 +80,7 @@ openclaw doctor
     - `OpenClaw's sign-in token or password changed`: the saved requester can sign in with the new one and re-enable eligible jobs. This cannot renew invitation-bound access or restore a removed device's authority.
     - **Removed OpenClaw ID device:** In the new device's Control UI (not CLI), use the authorizing OpenClaw ID and owner profile. Resume the paused agent-turn job in **Automations**. For pending transfers, the recipient chooses **Accept and use my account** instead. If prompted `Choose Edit to review and save it on this device.`, leave settings unchanged, select **Save changes**, then enable.
 
-    Check history: enabling can succeed while runs fail. For one-time jobs with no next run, use **Run now** or reschedule and verify. Recreate from an authorized sign-in only if recovery is impossible.
+    For ended one-time jobs, use **Run now** or reschedule. Verify success in history, not just enablement. Recreate from a signed-in turn if the Gateway pairing or grant cannot be restored.
 
   </Accordion>
   <Accordion title="Job fired but no delivery">
