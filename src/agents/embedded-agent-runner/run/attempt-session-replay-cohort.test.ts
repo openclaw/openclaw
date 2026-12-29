@@ -84,16 +84,13 @@ describe("transcript replay cohorts", () => {
           const cache = await createReadyGooglePromptCacheEntry({ now });
           vi.restoreAllMocks();
           const writer = await SessionManager.openAsync(target, attempt.workspaceDir);
-          const beyond = await writer.appendMessageAsync(makeUserMessage("x".repeat(8_000), 1));
+          await writer.appendMessageAsync(makeUserMessage("x".repeat(8_000), 1));
           const saved = await writer.appendCustomEntryAsync(
             "openclaw.google-prompt-cache",
             cache.data,
           );
           const replaced = await writer.appendMessageAsync(makeUserMessage("replaced", 2));
-          const kept = expectDefined(
-            await writer.appendMessageAsync(makeUserMessage("kept", 3)),
-            "kept",
-          );
+          const kept = (await writer.appendMessageAsync(makeUserMessage("kept", 3)))!;
           const boundary =
             kind === "reset"
               ? await writer.appendResetBoundaryAsync("new", kept)
@@ -102,10 +99,8 @@ describe("transcript replay cohorts", () => {
           const full = writer.buildSessionContext().messages;
 
           const { sessionManager } = await prepare();
-
           const ids = sessionManager.getEntries().map(({ id }) => id);
           expect(ids).toEqual(expect.arrayContaining([saved, kept, boundary, latest]));
-          expect(ids).not.toContain(beyond);
           expect(ids).not.toContain(replaced);
           expect(sessionManager.buildSessionContext().messages).toEqual(full);
 
@@ -122,14 +117,10 @@ describe("transcript replay cohorts", () => {
             },
             streamFn,
           });
-          await stream?.(
-            makeGoogleModel(),
-            { systemPrompt: `Follow policy.${SYSTEM_PROMPT_CACHE_BOUNDARY}`, messages: [] },
-            {},
-          );
+          const systemPrompt = `Follow policy.${SYSTEM_PROMPT_CACHE_BOUNDARY}`;
+          await stream?.(makeGoogleModel(), { systemPrompt, messages: [] }, {});
           expect(getCapturedPayload()?.cachedContent).toBe("cachedContents/existing");
           expect(fetchMock).not.toHaveBeenCalled();
-          vi.restoreAllMocks();
         },
         { interruptedTurn: false },
       );

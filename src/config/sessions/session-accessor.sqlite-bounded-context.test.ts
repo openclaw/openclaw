@@ -818,7 +818,9 @@ it("keeps what the last boundary keeps when boundaries are stored out of order",
     compaction("first", "later", "later", "earlier work"),
     storedMessage("next", "last", "user", "next"),
     { type: "leaf", id: "end", parentId: "next", targetId: "next", appendParentId: "next" },
-  ].map((event) => ({ ...event, timestamp: "2026-08-30T00:00:00.000Z", appendMode: "side" }));
+  ].map((event) =>
+    Object.assign(event, { timestamp: "2026-08-30T00:00:00.000Z", appendMode: "side" }),
+  );
   await withTranscriptWriteSequence(scope, (writer) => writer.replaceEvents(events));
   await waitProjection(scope);
 

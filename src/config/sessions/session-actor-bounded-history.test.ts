@@ -413,16 +413,7 @@ it.each(["reset", "compaction"])("omits only messages that a %s replaced", (type
     { ...custom, id: "saved", parentId: "beyond" },
     message("replaced", "saved"),
     message("kept", "replaced"),
-    {
-      type,
-      id: "boundary",
-      parentId: "kept",
-      firstKeptEntryId: "kept",
-      reason: "new",
-      summary: "Earlier work.",
-      tokensBefore: 100,
-      timestamp,
-    },
+    { ...custom, type, id: "boundary", parentId: "kept", firstKeptEntryId: "kept" },
     message("next", "boundary"),
   ].map((event, rawSeq) => ({ rawSeq, event, serializedBytes: 100 }));
   const read = (maxEvents: number, omitReplacedMessages?: true) =>

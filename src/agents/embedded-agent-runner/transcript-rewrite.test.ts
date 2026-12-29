@@ -901,6 +901,22 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
     },
   );
 
+  it("keeps replaced messages in the chat when rewriting the first kept one", async () => {
+    const { directory, target } = await persistedTarget("gap-rewrite");
+    const full = SessionManager.open(target, directory);
+    full.appendMessage(makeUserMessage("x".repeat(2_000), 1));
+    full.appendCustomEntry("plugin", {});
+    full.appendMessage(makeUserMessage("replaced", 2));
+    const kept = full.appendMessage(makeUserMessage("kept", 3));
+    full.appendCompaction("Earlier work.", kept, 100);
+    const expected = [...getBranchMessages(full).slice(0, 2), makeUserMessage("rewritten", 3)];
+    const limits = { maxBytes: 4096, maxEvents: 4, omitReplacedMessages: true as const };
+    const bounded = await SessionManager.openAsync(target, directory, limits);
+    expect(bounded.getEntries()).toHaveLength(3);
+    await rewrite(bounded, kept, makeUserMessage("rewritten", 3));
+    expect(getBranchMessages(SessionManager.open(target, directory))).toEqual(expected);
+  });
+
   it("keeps an unhydrated prefix when rewriting the first bounded entry", async () => {
     const { directory, target } = await persistedTarget("bounded-rewrite");
     const full = SessionManager.open(target, directory);
