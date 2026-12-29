@@ -1580,3 +1580,22 @@ it("applies the running idle summary when a message reaches the trigger", async 
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(1);
 }, 180_000);
+
+it("recovers a rejected message with the idle summary that is being written", async () => {
+  const key = "agent:main:idle-and-rejected";
+  const { idle } = await inFlightIdleSummary(key);
+  summaries = "write";
+  requests.length = 0;
+  overflows = 1;
+  const next = send(key, "Asked past the limit", 5_000);
+  await until(() => expect(overflows).toBe(0));
+  await sleep(2_000);
+  expect(requests).not.toContain("summary");
+  held.shift()?.();
+  await next;
+  await idle;
+  expect(requests).not.toContain("summary");
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(answers.at(-1)).toContain("Asked past the limit");
+  expect(compactions(key)).toBe(1);
+}, 180_000);

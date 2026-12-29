@@ -1772,17 +1772,16 @@ export async function takeCompactionSummary(params: {
   if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
     return undefined;
   }
+  let promptTokens = 0;
   const readHeld = async () => {
     const session = await readCandidateSession(candidate, signal);
+    promptTokens = resolveFreshSessionTotalTokens(session?.entry) ?? 0;
     const idle = session && restoreCandidateSummary(cfg, candidate, session);
     if (
       !idle ||
       idle.applicationAttempted ||
       !sameRoute(idle.route, route) ||
-      !coversCompactionTrigger(
-        idle.result.tokensBefore,
-        resolveFreshSessionTotalTokens(session.entry) ?? 0,
-      )
+      !coversCompactionTrigger(idle.result.tokensBefore, promptTokens)
     ) {
       return undefined;
     }
@@ -1799,13 +1798,23 @@ export async function takeCompactionSummary(params: {
     return held;
   }
   const summary = state.summaries.get(key);
-  const early = summary?.early && summary;
-  if (early && !sameRoute(early.route, route)) {
-    early.cancel();
+  // A new early summary joins an idle one; without `write` only the idle one can be used.
+  const running =
+    summary?.early ||
+    (!params.write &&
+      summary?.sent &&
+      coversCompactionTrigger(summary.sent.tokensBefore, promptTokens))
+      ? summary
+      : undefined;
+  if (running && !sameRoute(running.route, route)) {
+    running.cancel();
     return undefined;
   }
-  if (!early && !params.write) {
+  if (!running && !params.write) {
     return undefined;
+  }
+  if (running) {
+    running.awaited = true;
   }
   // The caller's own timeout keeps running, so the wait ends in time for an ordinary compaction:
   // at the first check when the summary is still queued behind another chat's, and after half the
@@ -1816,13 +1825,13 @@ export async function takeCompactionSummary(params: {
   let quietSince = Date.now();
   const watch = setInterval(
     () => {
-      const running = state.summaries.get(key);
-      if (running && (running.progressedAt ?? 0) > progressedAt) {
-        progressedAt = running.progressedAt!;
+      const current = state.summaries.get(key);
+      if (current && (current.progressedAt ?? 0) > progressedAt) {
+        progressedAt = current.progressedAt!;
         quietSince = Date.now();
         params.onProgress();
-      } else if ((running && !running.sent) || Date.now() - quietSince >= params.timeoutMs / 2) {
-        running?.cancel();
+      } else if ((current && !current.sent) || Date.now() - quietSince >= params.timeoutMs / 2) {
+        current?.cancel();
         stop.abort();
       }
     },
@@ -1830,7 +1839,7 @@ export async function takeCompactionSummary(params: {
   );
   try {
     await racePromiseWithAbortSignal<unknown>(
-      early?.done ?? startEarlySummary(params.candidate, waiting, route),
+      running?.done ?? startEarlySummary(params.candidate, waiting, route),
       waiting,
     );
   } catch (error) {
