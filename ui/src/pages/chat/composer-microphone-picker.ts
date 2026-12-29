@@ -19,8 +19,6 @@ import {
   type RealtimeTalkInputDevice,
 } from "./talk/input.ts";
 
-const sharedRefreshAt = new WeakMap<Promise<TalkCatalogResult>, number>();
-
 type VoiceApiKeyProviders = Partial<Record<"talk" | "dictation" | "speech", string>>;
 
 function keyed(
@@ -182,9 +180,9 @@ export class ComposerMicrophoneOwner extends EventTarget {
       }
     });
     const ready = switching && canRead && !this.open && readyVoiceByAgent(active).get(agentId);
-    this.#refreshAt = ready ? (sharedRefreshAt.get(ready) ?? 0) : 0;
+    this.#refreshAt = ready ? ready.refreshAt : 0;
     if (ready && Date.now() < this.#refreshAt) {
-      this.catalogRead = ready;
+      this.catalogRead = ready.read;
       this.realtimeStatus = this.dictationStatus = "ready";
     }
     if (this.catalogRead || (this.#idle === false && !this.open)) {
@@ -294,6 +292,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.#failed = false;
     this.#refreshAt = 0;
     let cold = false;
+    let share = false;
     readyVoice.delete(agentId);
     if (this.catalogRead === null) {
       this.realtimeStatus = this.dictationStatus = "unknown";
@@ -326,11 +325,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
       if (!split) {
         this.splitTalkMissing = undefined;
         this.realtimeStatus = catalog.realtime?.ready === true ? "ready" : "unavailable";
-        if (agentId && this.realtimeStatus === "ready" && this.dictationStatus === "ready") {
-          if (this.catalogRead !== null) {
-            readyVoice.set(agentId, this.catalogRead);
-          }
-        }
+        share = this.realtimeStatus === "ready" && this.dictationStatus === "ready";
         cold = Boolean(catalog.realtime?.activeProvider && !catalog.realtime.ready);
         return;
       }
@@ -379,9 +374,11 @@ export class ComposerMicrophoneOwner extends EventTarget {
     } finally {
       if (request === this.catalogRequest) {
         this.#automaticRead = undefined;
-        if (this.catalogRead != null) {
-          this.#refreshAt = this.#failed || cold ? 0 : Date.now() + 30_000;
-          sharedRefreshAt.set(this.catalogRead, this.#refreshAt);
+        if (this.catalogRead && !this.#failed && !cold) {
+          this.#refreshAt = Date.now() + 30_000;
+          if (share && agentId) {
+            readyVoice.set(agentId, { read: this.catalogRead, refreshAt: this.#refreshAt });
+          }
         }
         this.notify();
       }

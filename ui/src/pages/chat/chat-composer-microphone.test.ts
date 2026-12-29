@@ -396,7 +396,9 @@ const freeze = (offset = 0) => vi.spyOn(Date, "now").mockReturnValue(Date.now() 
 function scopedVoice(split?: boolean, pending = false) {
   discover.mockResolvedValue(emptyDevices);
   const { request } = catalogClient(true, true, split);
-  const client = createTestGatewayClient(request);
+  const read = createDeferred<Awaited<ReturnType<typeof request>>>();
+  const hold = () => request.mockReturnValueOnce(read.promise);
+  const client = createTestGatewayClient(pending ? hold() : request);
   const auth = { role: "operator", scopes: ["operator.admin"], recoveryScope: "first" };
   vi.spyOn(client, "auth", "get").mockReturnValue(auth);
   const { gateway, emitEvent: emit, update } = createGatewayHarness(client);
@@ -405,12 +407,7 @@ function scopedVoice(split?: boolean, pending = false) {
   const methods = () => request.mock.calls.map(([method]) => method);
   const change = (agentId?: string, modelCatalogChanged?: boolean) =>
     emit("chat.metadata.changed", { authChanged: true, agentId, modelCatalogChanged });
-  const read = createDeferred<Awaited<ReturnType<typeof request>>>();
-  const hold = () => request.mockReturnValueOnce(read.promise);
   const scope = { request, methods, emit, change, listen, update, hold, read };
-  if (pending) {
-    hold();
-  }
   async function mount(...[overrides, beforeDraw]: Parameters<typeof mountPicker>) {
     const v = await mountPicker({ ...props, ...overrides }, beforeDraw);
     const talk = () => v.all(`button[aria-label="${copy("realtimeTalkCapability")}"]`).length;
@@ -419,10 +416,8 @@ function scopedVoice(split?: boolean, pending = false) {
       await action;
       await expectEventually(() => [...state(), talk()], [wave, calls, wave]);
     }
-    async function refocus(calls: number, wave?: number) {
-      await focus();
-      expect(state()).toEqual([wave ?? expect.any(Number), calls]);
-    }
+    const refocus = (calls: number, wave?: number) =>
+      focus().then(() => expect(state()).toEqual([wave ?? expect.any(Number), calls]));
     async function reconnect() {
       for (const connected of [false, true]) {
         update({ phase: connected ? "connected" : "reconnecting" });
@@ -456,6 +451,7 @@ it.each(["submitting", "waiting-reconnect"] as const)("defers voice on %s", asyn
 it.each([
   [{ text: "Review", sendState: "held" }, "waiting-idle"],
   [{ text: "Review", sendState: "held" }, "waiting-reconnect"],
+  [{ text: "Review", sendState: "held" }, undefined],
   [{ text: "/compact", sendState: "failed", localCommandName: "compact" }, "waiting-idle"],
   [{ text: "Offline", sendState: "failed", offlineTarget: "guarded" }, "waiting-idle"],
 ] as const)("offers Talk when %o blocks an unpaused %s row", async (blocker, sendState) => {
