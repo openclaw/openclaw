@@ -463,29 +463,83 @@ export async function readOwnGitHubPullRequest(params: {
     requireSuccess: false,
   });
   const readRequired = (endpoint: string) => read(endpoint, { requireResponse: true });
+  const userLoginCache = new Map<number, string | null | GitHubPublicationReadUnavailableError>();
+  const resolveAccountLogin = async (accountId: number): Promise<string | null> => {
+    if (userLoginCache.has(accountId)) {
+      const cached = userLoginCache.get(accountId)!;
+      if (cached instanceof GitHubPublicationReadUnavailableError) {
+        throw cached;
+      }
+      return cached;
+    }
+    try {
+      const user = await readRequired(`user/${accountId}`);
+      const login =
+        isRecord(user) &&
+        user.id === accountId &&
+        typeof user.login === "string" &&
+        isGitHubLogin(user.login)
+          ? user.login
+          : null;
+      userLoginCache.set(accountId, login);
+      return login;
+    } catch (error) {
+      if (isRetryableReadUnavailable(error)) {
+        userLoginCache.set(accountId, error);
+      }
+      throw error;
+    }
+  };
+  const repoPermissionCache = new Map<
+    string,
+    string | null | GitHubPublicationReadUnavailableError
+  >();
+  const readAccountPermission = async (
+    repository: string,
+    accountId: number,
+    login: string,
+  ): Promise<string | null> => {
+    const key = `${repository.toLowerCase()}\0${accountId}`;
+    if (repoPermissionCache.has(key)) {
+      const cached = repoPermissionCache.get(key)!;
+      if (cached instanceof GitHubPublicationReadUnavailableError) {
+        throw cached;
+      }
+      return cached;
+    }
+    try {
+      const permission = await readRequired(
+        `repos/${repository}/collaborators/${encodeURIComponent(login)}/permission`,
+      );
+      const value =
+        isRecord(permission) &&
+        isRecord(permission.user) &&
+        permission.user.id === accountId &&
+        typeof permission.permission === "string"
+          ? permission.permission
+          : null;
+      repoPermissionCache.set(key, value);
+      return value;
+    } catch (error) {
+      if (isRetryableReadUnavailable(error)) {
+        repoPermissionCache.set(key, error);
+      }
+      throw error;
+    }
+  };
   const hasAccess = async (repository: string, accountId: number, login: string, write = false) => {
-    const permission = await readRequired(
-      `repos/${repository}/collaborators/${encodeURIComponent(login)}/permission`,
-    );
+    const permission = await readAccountPermission(repository, accountId, login);
     return (
-      isRecord(permission) &&
-      isRecord(permission.user) &&
-      permission.user.id === accountId &&
+      permission !== null &&
       (write
         ? ["write", "maintain", "admin"]
         : ["read", "triage", "write", "maintain", "admin"]
-      ).includes(String(permission.permission))
+      ).includes(permission)
     );
   };
   const hasAccountAccess = async (repository: string, accountId: number, write = false) => {
-    const user = await readRequired(`user/${accountId}`);
-    return (
-      isRecord(user) &&
-      user.id === accountId &&
-      typeof user.login === "string" &&
-      isGitHubLogin(user.login) &&
-      (await hasAccess(repository, accountId, user.login, write))
-    );
+    const login = await resolveAccountLogin(accountId);
+    return login !== null && (await hasAccess(repository, accountId, login, write));
   };
   const baseRepository = repositoryFacts(await readRequired(`repos/${target.repository}`));
   let linkedIds = admittedIds;
@@ -607,29 +661,11 @@ export async function readOwnGitHubPullRequest(params: {
     return { allowed: false, ...(unavailableError ? { unavailableError } : {}) };
   };
   const isPrivateFork = Boolean(headRepository?.private && headRepository.id !== baseRepository.id);
-  const privateForkAccess = new Map<number, boolean | GitHubPublicationReadUnavailableError>();
   const checkPrivateForkAccess = async (accountId: number): Promise<boolean> => {
     if (!isPrivateFork || !headRepository) {
       return true;
     }
-    if (privateForkAccess.has(accountId)) {
-      const cached = privateForkAccess.get(accountId)!;
-      if (cached instanceof GitHubPublicationReadUnavailableError) {
-        throw cached;
-      }
-      return cached;
-    }
-    try {
-      const allowed = await hasAccountAccess(headRepository.name, accountId);
-      privateForkAccess.set(accountId, allowed);
-      return allowed;
-    } catch (error) {
-      if (!isRetryableReadUnavailable(error)) {
-        throw error;
-      }
-      privateForkAccess.set(accountId, error);
-      throw error;
-    }
+    return hasAccountAccess(headRepository.name, accountId);
   };
   const resolveUnverifiedContributorError = async (unverifiedAccountIds: readonly number[]) => {
     if (!unverifiedAccountIds.length) {
@@ -674,11 +710,15 @@ export async function readOwnGitHubPullRequest(params: {
       )));
   if (needsContribution || (!operatorWrite && !ownPublication && !linkedIds.includes(author.id))) {
     if (params.requireAuthorship) {
-      throw (
-        unverifiedBaseErrors.get(author.id) ??
-        new Error(
-          "This PR is not authored by a GitHub account linked to you or your original shared publication.",
-        )
+      if (unverifiedBaseErrors.has(author.id)) {
+        const outcome = await resolveUnverifiedContributorError([author.id]);
+        if (outcome.kind === "retryable") {
+          throw outcome.error;
+        }
+        throw unavailable();
+      }
+      throw new Error(
+        "This PR is not authored by a GitHub account linked to you or your original shared publication.",
       );
     }
     let contributor: GitHubPullRequestContributorMatches | undefined;
@@ -771,11 +811,16 @@ export async function readOwnGitHubPullRequest(params: {
       if (branchWrite.allowed) {
         readsPrivateHead = undefined;
       } else {
+        const unverifiedAuthorOutcome = unverifiedBaseErrors.has(author.id)
+          ? await resolveUnverifiedContributorError([author.id])
+          : ({ kind: "none" } as const);
         const unverifiedContributorOutcome = await resolveUnverifiedContributorError(
           contributor?.unverifiedAccountIds ?? [],
         );
         const retryableError =
-          unverifiedBaseErrors.get(author.id) ??
+          (unverifiedAuthorOutcome.kind === "retryable"
+            ? unverifiedAuthorOutcome.error
+            : undefined) ??
           (unverifiedContributorOutcome.kind === "retryable"
             ? unverifiedContributorOutcome.error
             : undefined) ??

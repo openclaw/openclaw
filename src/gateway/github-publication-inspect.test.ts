@@ -1336,4 +1336,115 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     }
     expect(f.externalWrites).toEqual([]);
   });
+
+  it("reuses answered base read permission on a private same-repo PR instead of re-querying into HTTP 429", async () => {
+    const f = await fixture();
+    f.baseRepo.private = true;
+    f.pr.head.repo = f.baseRepo;
+    f.pr.user = { id: 999, login: "stranger" };
+    let permissionCalls = 0;
+    overrideCommands((argv) => {
+      const endpoint = argv.at(-1)!;
+      if (endpoint === "user/101") {
+        return commandResult(JSON.stringify({ id: 101, login: "contributor" }));
+      }
+      if (endpoint === "repos/example/repository/collaborators/contributor/permission") {
+        permissionCalls++;
+        return permissionCalls === 1
+          ? commandResult(JSON.stringify({ permission: "read", user: { id: 101 } }))
+          : httpFailure("gh: API rate limit exceeded (HTTP 429)");
+      }
+      return undefined;
+    });
+    const error = await f.inspectOwn().catch((caught: unknown) => caught);
+    expect(permissionCalls).toBe(1);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(GitHubPublicationReadUnavailableError);
+    expect((error as Error).message).toContain("no linked account has write access to its branch");
+    expect(f.externalWrites).toEqual([]);
+  });
+
+  it("reuses answered private fork none permission for maintainerCanModify instead of re-querying read into HTTP 429", async () => {
+    const f = await fixture();
+    f.baseRepo.private = true;
+    f.fork.private = true;
+    Object.assign(f.fork, { owner: { type: "User", id: 999 } });
+    Object.assign(f.pr, { maintainer_can_modify: true });
+    f.pr.user = { id: 999, login: "stranger" };
+    let forkPermissionCalls = 0;
+    overrideCommands((argv) => {
+      const endpoint = argv.at(-1)!;
+      if (endpoint === "user/101") {
+        return commandResult(JSON.stringify({ id: 101, login: "contributor" }));
+      }
+      if (endpoint === "repos/example/repository/collaborators/contributor/permission") {
+        return commandResult(JSON.stringify({ permission: "read", user: { id: 101 } }));
+      }
+      if (endpoint === "repos/contributor/repository/collaborators/contributor/permission") {
+        forkPermissionCalls++;
+        return forkPermissionCalls === 1
+          ? commandResult(JSON.stringify({ permission: "none", user: { id: 101 } }))
+          : httpFailure("gh: API rate limit exceeded (HTTP 429)");
+      }
+      return undefined;
+    });
+    const error = await f.inspectOwn().catch((caught: unknown) => caught);
+    expect(forkPermissionCalls).toBe(1);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(GitHubPublicationReadUnavailableError);
+    expect((error as Error).message).toContain("no linked account has write access to its branch");
+    expect(f.externalWrites).toEqual([]);
+  });
+
+  it.each(
+    [true, false].flatMap((requireAuthorship) =>
+      (["none", "read"] as const).map((forkPermission) => ({ requireAuthorship, forkPermission })),
+    ),
+  )(
+    "checks private fork read access before surfacing author base 429 (requireAuthorship=$requireAuthorship, forkPermission=$forkPermission)",
+    async ({ requireAuthorship, forkPermission }) => {
+      const f = await fixture();
+      f.baseRepo.private = true;
+      f.fork.private = true;
+      overrideCommands((argv) => {
+        const endpoint = argv.at(-1)!;
+        if (endpoint === "user/101") {
+          return commandResult(JSON.stringify({ id: 101, login: "contributor" }));
+        }
+        if (endpoint === "user/202") {
+          return commandResult(JSON.stringify({ id: 202, login: "secondary" }));
+        }
+        if (endpoint === "repos/example/repository/collaborators/contributor/permission") {
+          return httpFailure("gh: API rate limit exceeded (HTTP 429)");
+        }
+        if (endpoint === "repos/example/repository/collaborators/secondary/permission") {
+          return commandResult(JSON.stringify({ permission: "read", user: { id: 202 } }));
+        }
+        if (endpoint === "repos/contributor/repository/collaborators/contributor/permission") {
+          return commandResult(JSON.stringify({ permission: forkPermission, user: { id: 101 } }));
+        }
+        if (endpoint === "repos/contributor/repository/collaborators/secondary/permission") {
+          return commandResult(JSON.stringify({ permission: "none", user: { id: 202 } }));
+        }
+        return undefined;
+      });
+      const error = await f
+        .inspectOwn({ accountIds: [101, 202], requireAuthorship })
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(Error);
+      if (forkPermission === "read") {
+        expect(error).toBeInstanceOf(GitHubPublicationReadUnavailableError);
+        expect((error as Error).message).toContain(readUnavailableMessage);
+      } else {
+        expect(error).not.toBeInstanceOf(GitHubPublicationReadUnavailableError);
+        expect((error as Error).message).toContain(
+          requireAuthorship
+            ? unavailableMessage
+            : "no linked account has write access to its branch",
+        );
+        expect((error as Error).message).not.toContain(readUnavailableMessage);
+      }
+      expect(f.externalWrites).toEqual([]);
+    },
+  );
 });
