@@ -23,8 +23,6 @@ const { AsyncWorkScope } = await import("../../shared/async-work-scope.js");
 
 beforeEach(() => {
   resetIsolatedCompletionTestState();
-  // Authorization routing must not consume its budget while CI schedules other workers.
-  // isolated-completion.deadline.test.ts owns elapsed-time and expiry behavior.
   vi.spyOn(performance, "now").mockReturnValue(0);
 });
 
@@ -294,7 +292,6 @@ describe("runIsolatedCompletion native authorization", () => {
 
     const err = await runIsolatedCompletion(isolatedRequest()).catch((error: unknown) => error);
 
-    // The models probe maps this reason to "The provider reported a billing problem."
     expect(describeFailoverError(err).reason).toBe("billing");
     expect(dispatch).not.toHaveBeenCalled();
   });

@@ -1,4 +1,3 @@
-import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { readPositiveIntegerParam, readStringParam } from "openclaw/plugin-sdk/channel-actions";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -12,11 +11,9 @@ import {
   listAgentIds,
   resolveDefaultAgentId,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
-import { resolveMemoryRemDreamingConfig } from "openclaw/plugin-sdk/memory-core-host-status";
 import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
-import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
-import type { SessionBackfillResult } from "./session-backfill-contract.js";
+import { sessionBackfillCliJson, type SessionBackfillResult } from "./session-backfill-contract.js";
 import { normalizeSessionBackfillSelection } from "./session-backfill-selection.js";
 
 class InvalidSessionBackfillRequestError extends Error {}
@@ -47,9 +44,15 @@ function readOptionalSessionBoundary(params: Record<string, unknown>, key: "from
   return readStringParam(params, key);
 }
 
-function readGatewayParams(value: unknown, rollback: boolean, defaultAgentId: () => string) {
+function readGatewayParams(
+  value: unknown,
+  rollback: boolean,
+  allowDrain: boolean,
+  defaultAgentId: () => string,
+) {
   const params = paramsRecord(value);
-  const cliResult = params.cliResult === true;
+  const drain = allowDrain && params.drain === true;
+  const cliResult = drain || params.cliResult === true;
   const ownerId =
     params.expectedOwnerId === undefined
       ? undefined
@@ -68,15 +71,16 @@ function readGatewayParams(value: unknown, rollback: boolean, defaultAgentId: ()
       "expectedOwnerId",
       "operationOwnerId",
       "cliResult",
+      ...(drain ? ["drain"] : []),
       ...(rollback ? ["agentId"] : ["agentId", "from", "to", "limitDays"]),
     ]),
   );
-  const agentId = normalizeAgentId(
+  const requestedAgentId =
     readStringParam(params, "agentId", { required: !cliResult || params.agentId !== undefined }) ??
-      defaultAgentId(),
-  );
+    defaultAgentId();
+  const agentId = requestedAgentId.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
   if (rollback) {
-    return { agentId, ownerId, cliResult };
+    return { agentId, ownerId, cliResult, drain };
   }
   const selection = normalizeSessionBackfillSelection(
     {
@@ -86,26 +90,23 @@ function readGatewayParams(value: unknown, rollback: boolean, defaultAgentId: ()
     },
     { from: "from", to: "to", limitDays: "limitDays" },
   );
-  return { agentId, ...selection, ownerId, cliResult };
+  return { agentId, ...selection, ownerId, cliResult, drain };
 }
 
 function resolveExecutionContext(api: OpenClawPluginApi, agentId: string) {
   const config = api.runtime.config.current() as OpenClawConfig;
   const configuredAgentIds = listAgentIds(config);
   if (!configuredAgentIds.includes(agentId)) {
-    throw new InvalidSessionBackfillRequestError(`Unknown agent id "${agentId}".`);
+    throw new InvalidSessionBackfillRequestError("Agent not found. Use a configured agent ID");
   }
   const workspaceDir = api.runtime.agent.resolveAgentWorkspaceDir(config, agentId);
   const pluginConfig = resolvePluginConfigObject(config, "memory-core");
-  const remConfig = resolveMemoryRemDreamingConfig({
-    cfg: config,
-    pluginConfig,
-  });
   return {
     workspaceDir,
-    workspaceFileMode: resolveAgentConfig(config, agentId)?.workspaceFileMode,
+    ...(config.agents?.defaults?.userTimezone
+      ? { timezone: config.agents.defaults.userTimezone }
+      : {}),
     ...(pluginConfig ? { pluginConfig } : {}),
-    ...(remConfig.timezone !== undefined ? { timezone: remConfig.timezone } : {}),
   };
 }
 
@@ -141,18 +142,34 @@ function gatewayResult(
 
 function respondInvalid(respond: GatewayRequestHandlerOptions["respond"], error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
-  respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
+  respond(
+    false,
+    undefined,
+    errorShape(ErrorCodes.INVALID_REQUEST, message, { details: { mutationAccepted: false } }),
+  );
 }
 
 export function registerSessionBackfillGatewayMethods(api: OpenClawPluginApi): void {
   for (const operation of ["preview", "apply", "rollback"] as const) {
     const apply = operation === "apply";
     const rollback = operation === "rollback";
-    for (const ownerBound of [false, true]) {
+    for (const suffix of ["", ".owner", ".markdown", ".markdown.owner"]) {
+      const ownerBound = suffix.endsWith(".owner");
       api.registerGatewayMethod(
-        `memory.sessionBackfill.${operation}${ownerBound ? ".owner" : ""}`,
+        `memory.sessionBackfill.${operation}${suffix}`,
         async (invocation: GatewayRequestHandlerOptions) => {
           const { params, respond } = invocation;
+          if (operation !== "preview" && !suffix.startsWith(".markdown")) {
+            respondInvalid(
+              respond,
+              new Error(
+                ownerBound
+                  ? "Update the CLI before changing session imports. This Gateway writes workspace Markdown, not diary entries."
+                  : "Update the Control UI and reload it before changing session imports. This Gateway writes workspace Markdown, not diary entries.",
+              ),
+            );
+            return;
+          }
           let request: ReturnType<typeof readGatewayParams>;
           try {
             if (
@@ -161,7 +178,7 @@ export function registerSessionBackfillGatewayMethods(api: OpenClawPluginApi): v
             ) {
               throw new Error("expectedOwnerId must be a non-empty string");
             }
-            request = readGatewayParams(params, rollback, () =>
+            request = readGatewayParams(params, rollback, ownerBound && apply, () =>
               resolveDefaultAgentId(invocation.context.getRuntimeConfig()),
             );
           } catch (error) {
@@ -169,30 +186,44 @@ export function registerSessionBackfillGatewayMethods(api: OpenClawPluginApi): v
             return;
           }
           try {
-            const { ownerId, cliResult, ...selection } = request;
+            const { ownerId, cliResult, drain, ...selection } = request;
             let assertOwnerCurrent: (() => void) | undefined;
             const run = async (assertCurrent?: () => void) => {
               assertOwnerCurrent = assertCurrent;
               const context = resolveExecutionContext(api, request.agentId);
-              const { executeSessionBackfillBatch } = await loadSessionBackfillGatewayRuntime();
+              const runtime = await loadSessionBackfillGatewayRuntime();
               assertCurrent?.();
-              const execution = await executeSessionBackfillBatch({
+              const options = {
                 ...selection,
                 ...context,
                 ...(assertCurrent ? { assertCurrent } : {}),
                 ...(apply ? { apply: true } : {}),
                 ...(rollback ? { rollback: true } : {}),
-              });
+              };
+              if (drain) {
+                const result = await runtime.runSessionBackfill(
+                  options,
+                  invocation.client?.connectionSignal,
+                );
+                return { execution: { result }, ownerId };
+              }
+              const execution = await runtime.executeSessionBackfillBatch(options);
               const { result, continuation } = execution;
               assertCurrent?.();
-              return cliResult
-                ? { execution, ownerId }
-                : rollback
-                  ? {
-                      removedDiaryEntries: result.rollback?.removedDiaryEntries ?? 0,
-                      removedStagedEntries: result.rollback?.removedStagedEntries ?? 0,
-                    }
-                  : gatewayResult(result, { includeCursor: apply, continuation });
+              if (cliResult) {
+                return {
+                  execution:
+                    suffix === ".owner"
+                      ? { ...execution, result: sessionBackfillCliJson(result) }
+                      : execution,
+                  ownerId,
+                };
+              }
+              return rollback
+                ? {
+                    removedStagedEntries: result.rollback?.removedStagedEntries ?? 0,
+                  }
+                : gatewayResult(result, { includeCursor: apply, continuation });
             };
             const payload = ownerId
               ? await runWithLocalStateMutationOwner(ownerId, invocation, run)

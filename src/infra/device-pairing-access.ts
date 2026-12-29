@@ -1,19 +1,40 @@
 import type { PairedDeviceMetadataPatch } from "./device-pairing-core.types.js";
-import type { PairedDevice } from "./device-pairing.types.js";
+import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
 
 export type DevicePairingAccessIdentity = Pick<PairedDevice, "publicKey" | "approvedAtMs">;
 
-/** Last-seen time/reason may lag by a minute; changed metadata is always recorded. */
+const ACTIVITY_INTERVAL_MS = 60_000;
+
+export function deviceTokenActivityDue(
+  entry: DeviceAuthToken,
+  usedAtMs: number,
+  nowMs = usedAtMs,
+): boolean {
+  const last = entry.lastUsedAtMs;
+  return (
+    last === undefined ||
+    last > Math.max(usedAtMs, nowMs) ||
+    usedAtMs - last >= ACTIVITY_INTERVAL_MS
+  );
+}
+
+export function pairedDeviceMetadataChanged(
+  device: PairedDevice,
+  patch: Partial<PairedDeviceMetadataPatch>,
+): boolean {
+  return (
+    ["displayName", "operatorLabel", "platform", "clientId", "clientMode", "remoteIp"] as const
+  ).some((key) => key in patch && device[key] !== patch[key]);
+}
+
 export function preparePairedDeviceAccessPatch(
   device: PairedDevice,
   patch: Partial<PairedDeviceMetadataPatch>,
 ): Partial<PairedDeviceMetadataPatch> | undefined {
-  const metadataChanged = (
-    ["displayName", "operatorLabel", "platform", "clientId", "clientMode", "remoteIp"] as const
-  ).some((key) => key in patch && device[key] !== patch[key]);
   if (
-    !metadataChanged &&
-    (patch.lastSeenAtMs === undefined || patch.lastSeenAtMs - (device.lastSeenAtMs ?? 0) < 60_000)
+    !pairedDeviceMetadataChanged(device, patch) &&
+    (patch.lastSeenAtMs === undefined ||
+      patch.lastSeenAtMs - (device.lastSeenAtMs ?? 0) < ACTIVITY_INTERVAL_MS)
   ) {
     return undefined;
   }

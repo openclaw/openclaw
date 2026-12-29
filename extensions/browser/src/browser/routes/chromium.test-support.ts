@@ -38,7 +38,6 @@ export async function withChromiumPage(
   );
   try {
     const page = context.pages()[0] ?? (await context.newPage());
-    // The control connection owns dialog responses, not the fixture connection.
     page.on("dialog", () => {});
     for (const [url, body] of Object.entries(pages)) {
       await page.route(url, (route) => route.fulfill({ contentType: "text/html", body }));

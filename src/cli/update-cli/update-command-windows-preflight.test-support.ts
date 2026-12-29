@@ -68,7 +68,6 @@ export function registerWindowsTaskAdmissionTests(
           installKind: "package",
           timeoutMs: 2_400_000,
         });
-        // Native HRESULTs must come from the adapter, not be invented from token type.
         expect(queriedScript).not.toMatch(/Write-Output\s+['"]-2147024891['"]/);
         expect(queriedScript).toContain(".RunLevel");
         expect(queriedScript).toContain(".UserId");

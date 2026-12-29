@@ -24,8 +24,6 @@ export async function buildRemoteAwareWorkspaceSkillStatus(
   skillCardKey?: string,
 ) {
   await prepareRemoteSkillConnections();
-  // Remote skill availability depends on the agent's executable-node surface,
-  // not only the workspace contents, so status reports include live eligibility.
   const nodeSkills = await resolveNodeExecEligibilityAsync({
     cfg: resolved.cfg,
     agentId: resolved.agentId,
@@ -78,7 +76,9 @@ export const handleSkillsStatus = defineValidatedGatewayHandler(
           resolved,
           entry?.skillLibrarySelections,
         );
-        return report;
+        return params.projection === "names"
+          ? { skills: report.skills.map(({ name }) => ({ name })) }
+          : report;
       },
     );
   },

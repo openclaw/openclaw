@@ -1,10 +1,6 @@
 # Package And Docker Proof
 
-Read for installable-package behavior, plugin package trust, targeted Docker or
-live lanes, and failed-lane reruns. Release decisions and full-validation
-recovery belong to `$release-openclaw-ci`; plugin release coverage belongs to
-`$release-openclaw-plugin-testing`. Apply the entrypoint's source-trust and
-operator-state boundaries before any execution.
+Apply the entrypoint’s source and state boundaries. `$release-openclaw-ci` owns release decisions and full-validation recovery. `$release-openclaw-plugin-testing` owns plugin release coverage.
 
 ## Candidate Identity
 
@@ -25,17 +21,9 @@ credentials.
   artifact/provenance fields. Read the input contract rather than reconstructing
   it from an older command. Never treat a URL or artifact label as trust proof.
 
-Select a bounded `suite_profile`: `smoke` for installation/onboarding confidence,
-`package` for install/update and package contracts, `product` for broader product
-flows, or `custom` with exact `docker_lanes` for recovery. Inspect current
-profiles for Telegram or full-release coverage. Optional Telegram QA consumes
-the same resolved tarball; `mock-openai` mocks the model, not the Telegram
-credential boundary. Skipping it is appropriate only when outside the selected
-proof scope.
+Choose `suite_profile`: `smoke` for onboarding, `package` for install/update contracts, `product` for broader flows, or `custom` with exact `docker_lanes` for recovery. Check current Telegram and release profiles. Telegram QA uses the same tarball. `mock-openai` mocks only the model, not credentials. Skip Telegram only outside scope.
 
-Package Acceptance is a shard of release validation, not a second release
-orchestrator. The caller owns release identity, secret policy, blocking status,
-and evidence rollup.
+The release caller owns identity, secrets, blocking status and evidence. Package Acceptance supplies one shard.
 
 ## Plugin Package Trust
 

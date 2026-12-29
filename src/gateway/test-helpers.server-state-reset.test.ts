@@ -3,14 +3,10 @@ import { recordPersistedContextEngineQuarantine } from "../context-engine/quaran
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { installGatewayTestHooks } from "./test-helpers.server.js";
 
-// Registered before the Gateway hooks, so Vitest's stacked afterEach order runs
-// this after the case has closed its databases and before the next case resets.
 let lateRead = false;
 afterEach(() => {
   if (lateRead) {
     lateRead = false;
-    // Models the post-restore subagent sweep timer: it outlives a closed Gateway
-    // and captures the shared-state database the fixture is about to delete.
     captureOpenClawStateWorkerContext();
   }
 });

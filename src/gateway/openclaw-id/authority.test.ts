@@ -30,8 +30,6 @@ function memoryStore() {
   };
 }
 
-// What the Control UI does in "Make reachable": derive R from a fresh kit, create
-// owner device D1 and its peer key W1, and sign D1's certificate and the binding.
 async function ownerCeremony(prep: LinkPreparation) {
   const root = await deriveRootSigner(generateKitSecret());
   const rootPub = formatEd25519PublicKey(root.publicKey);
@@ -120,13 +118,10 @@ describe("OpenClaw ID membership authority: linking", () => {
     expect(record.authority?.seq).toBe(1);
     expect(record.binding?.body.k_srv).toBe(K_SRV);
     expect(await authority.admittedPeerKeys()).toEqual({ seq: 1, admitted: [ceremony.peerKey] });
-    // Nothing secret about R is stored: only its public key. Match secret-named fields and the
-    // kit text, not substrings that random signature bytes can contain.
     expect(JSON.stringify(record)).not.toMatch(/"[^"]*(seed|kit)[^"]*":/i);
     expect(JSON.stringify(record)).not.toContain("OCK1-");
   });
 
-  // Spec section 11 #7: relayed traffic tries a root ceremony and is refused.
   it.each(["tunnel", "mailbox", undefined] as const)("refuses to link over %s", async (channel) => {
     const { authority, kGw, prep, store } = await prepared();
     const writes = store.writes.length;

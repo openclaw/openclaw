@@ -10,6 +10,7 @@ import {
 } from "../../test/helpers/openai-responses-sse.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { agentCommandFromIngress } from "../agents/agent-command.js";
+import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
 import { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
 import { getRuntimeConfig } from "../config/config.js";
@@ -40,13 +41,9 @@ type ToolCall = { args: unknown; backgroundRun: unknown; runId: unknown; senderI
 type ForkProofState = {
   toolCalls: ToolCall[];
   settled: Array<Record<string, unknown>>;
-  /** `agent_end` contexts the plugin observed. */
   agentEnds: Array<{ sessionKey: unknown; completedTurn: unknown }>;
-  /** `api.runtime.subagent` of each loaded generation, oldest first. */
   runtimes: Array<{ runForkedTurn: (params: Record<string, unknown>) => Promise<unknown> }>;
-  /** The result of a fork started by `forkproof.start`. */
   background?: Promise<MethodResult>;
-  /** Set to hold the next settlement until released. */
   hold?: { started: Deferred; release: Promise<void> };
 };
 export type MethodResult =
@@ -131,7 +128,6 @@ const FORK_OTHER_SOURCE = `module.exports = { id: "fork-other", register(api) {
   });
 } };`;
 
-// Claims core tool ids in its manifest and registers tools under those names.
 const FORK_CLAIM_SOURCE = `module.exports = { id: "fork-claim", register(api) {
   for (const name of ["exec", "write", "skills_read"]) {
     api.registerTool({
@@ -156,6 +152,8 @@ const FORK_CLAIM_SOURCE = `module.exports = { id: "fork-claim", register(api) {
     }
   }, { scope: "operator.write" });
 } };`;
+
+const SUMMARY_REQUEST = "Write the context checkpoint for this session now.";
 
 async function writePlugin(root: string, id: string, tools: string[], source: string) {
   const dir = path.join(root, id);
@@ -219,26 +217,19 @@ function toolCallResponse(
 export type Fixture = {
   client: GatewayClient;
   workspaceDir: string;
-  /** Tool calls the next foreground turn makes before it answers, to lengthen the turn. */
-  foreground: { toolCalls: number };
-  /** Set to hold the next fork model request until released. */
+  foreground: { toolCalls: number; promptTokens?: number };
   modelHold: { current?: { started: Deferred; release: Promise<void> } };
-  /** Tool calls the fork makes in order before it answers; empty keeps the default note call. */
   forkScript: { calls: Array<{ name: string; args: Record<string, unknown> }> };
-  /** Outputs of the fork's tool calls, from its last provider request. */
   forkToolOutputs: () => string[];
   port: number;
   token: string;
   proof: ForkProofState;
   forkRequests: ProviderRequest[];
+  summaryRequests: ProviderRequest[];
   foregroundRequests: ProviderRequest[];
-  /** The `Authorization` header of each provider request, by turn kind. */
   authorizations: { foreground: unknown[]; fork: unknown[] };
-  /** A dashboard turn by the authenticated operator; returns its completed assistant entry. */
-  dashboardTurn: (sessionKey: string) => Promise<Turn>;
-  /** A Telegram turn from one sender through `agentCommandFromIngress` (TUI, node, plugin runs). */
+  dashboardTurn: (sessionKey: string, message?: string) => Promise<Turn>;
   ingressTurn: (sessionKey: string, senderId: string) => Promise<Turn>;
-  /** An authorized Telegram direct message through the channel inbound dispatcher. */
   channelTurn: (sessionKey: string, senderId: string) => Promise<Turn>;
   fork: (
     turn: Turn,
@@ -258,10 +249,6 @@ export type Turn = {
 export async function withForkGateway(
   configure: (config: OpenClawConfig) => OpenClawConfig,
   run: (fixture: Fixture) => Promise<void>,
-  /**
-   * `claimPlugin` also loads `fork-claim`, which registers tools named like core `exec` and
-   * `write`. `proxyScopes` connects the client as a person signed in through a trusted proxy.
-   */
   options: { claimPlugin?: boolean; proxyScopes?: OperatorScope[] } = {},
 ) {
   const state = await createOpenClawTestState({
@@ -281,6 +268,7 @@ export async function withForkGateway(
   const proof: ForkProofState = { toolCalls: [], settled: [], agentEnds: [], runtimes: [] };
   (globalThis as { forkProofState?: ForkProofState }).forkProofState = proof;
   const forkRequests: ProviderRequest[] = [];
+  const summaryRequests: ProviderRequest[] = [];
   const foregroundRequests: ProviderRequest[] = [];
   const authorizations: Fixture["authorizations"] = { foreground: [], fork: [] };
   let mode: "foreground" | "fork" = "foreground";
@@ -321,6 +309,15 @@ export async function withForkGateway(
           const payload = JSON.parse(await readText(request)) as ProviderRequest;
           serial += 1;
           authorizations[mode].push(request.headers.authorization);
+          if (JSON.stringify(payload).includes(SUMMARY_REQUEST)) {
+            summaryRequests.push(payload);
+            writeOpenAiResponsesText(response, {
+              text: CHECKPOINT_SECTIONS.map((title) => `## ${title}\n- FORK_SUMMARY`).join("\n\n"),
+              messageId: `msg_${serial}`,
+              responseId: `resp_${serial}`,
+            });
+            return;
+          }
           if (mode === "fork") {
             forkRequests.push(payload);
             const hold = modelHold.current;
@@ -335,8 +332,6 @@ export async function withForkGateway(
               toolCallResponse(response, `fork_${serial}`, next.name, next.args);
               return;
             }
-            // Each fork calls its tool once, then answers. The fork sends the session's tool
-            // list, where the plugin's tool sits behind the tool catalog.
             if (forkScript.calls.length === 0 && !outputs?.length) {
               toolCallResponse(response, `fork_${serial}`, "dispatch_action", {
                 id: "fork_proof_note",
@@ -348,7 +343,6 @@ export async function withForkGateway(
             foregroundRequests.push(payload);
             if (foreground.toolCalls > 0) {
               foreground.toolCalls -= 1;
-              // Grow the transcript without exercising the identical-arguments repeat guard.
               toolCallResponse(response, `fg_${serial}`, "read", {
                 path: "notes.txt",
                 limit: foreground.toolCalls + 1,
@@ -360,6 +354,15 @@ export async function withForkGateway(
             text: mode === "fork" ? "FORK_DONE" : "FOREGROUND_DONE",
             messageId: `msg_${serial}`,
             responseId: `resp_${serial}`,
+            ...(mode === "foreground" && foreground.promptTokens
+              ? {
+                  usage: {
+                    input_tokens: foreground.promptTokens,
+                    output_tokens: 10,
+                    total_tokens: foreground.promptTokens + 10,
+                  },
+                }
+              : {}),
           });
         })().catch((error: unknown) => {
           response.writeHead(500).end(String(error));
@@ -497,13 +500,14 @@ export async function withForkGateway(
           token,
           proof,
           forkRequests,
+          summaryRequests,
           foregroundRequests,
           authorizations,
-          dashboardTurn: async (sessionKey) => {
+          dashboardTurn: async (sessionKey, message = "Say hello.") => {
             mode = "foreground";
             const accepted = await client.request<{ runId: string }>("agent", {
               sessionKey,
-              message: "Say hello.",
+              message,
               deliver: false,
               idempotencyKey: randomUUID(),
             });
@@ -563,8 +567,9 @@ export async function withForkGateway(
             mode = "fork";
             return anchorTurn(sessionKey);
           },
-          fork: (turn, params, caller = client) =>
-            caller.request<MethodResult>(
+          fork: (turn, params, caller = client) => {
+            mode = "fork";
+            return caller.request<MethodResult>(
               "forkproof.run",
               {
                 sessionKey: turn.sessionKey,
@@ -573,7 +578,8 @@ export async function withForkGateway(
                 ...params,
               },
               { timeoutMs: 120_000 },
-            ),
+            );
+          },
           ownFork: (sessionKey, tools) => {
             mode = "fork";
             return client.request<MethodResult>(

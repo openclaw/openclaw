@@ -6,7 +6,6 @@ import {
 } from "./errors.js";
 import { formatSqliteErrorCodeSuffix } from "./sqlite-error-diagnostics.js";
 
-/** Keep acquisition failures distinct from contention when Doctor records a refusal. */
 export function formatGatewayLockFailure(error: unknown): string {
   const causes = collectErrorGraphCandidates(error, readErrorCauses);
   const codes = new Set(causes.map(extractErrorCode));

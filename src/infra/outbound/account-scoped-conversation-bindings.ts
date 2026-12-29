@@ -54,7 +54,6 @@ import type {
   SessionBindingUnbindInput,
 } from "./session-binding.types.js";
 
-/** Binding record scoped to one channel account and conversation id. */
 export type AccountScopedConversationBindingRecord<TKind extends string = string> = {
   accountId: string;
   conversationId: string;
@@ -100,7 +99,6 @@ export type AccountScopedConversationBindingManager<TKind extends string = strin
   stop: () => void;
 };
 
-/** Worker-owned persistence, including reads that expire or normalize stored bindings. */
 export type AccountScopedConversationBindingManagerV2<TKind extends string = string> = {
   accountId: string;
   getByConversationIdAsync: (
@@ -223,7 +221,6 @@ export function createAccountScopedConversationBindingManager<TKind extends stri
   return legacy;
 }
 
-/** Creates the worker-owned manager and registers its required async adapter. */
 export function createAccountScopedConversationBindingManagerV2<TKind extends string>(
   params: AccountBindingManagerParams<TKind>,
 ): AccountScopedConversationBindingManagerV2<TKind> {
@@ -293,7 +290,6 @@ function prepareAccountBindingManager<TKind extends string>(
     try {
       inferredAgentId = resolveSessionAgentId({ config: params.cfg, sessionKey: targetSessionKey });
     } catch (error) {
-      // The committed row may supply plugin ownership or an explicit agent, making inference unnecessary.
       assertAgentResolved = () => {
         throw error;
       };
@@ -356,8 +352,6 @@ function createAccountBindingManager<TKind extends string>(
   const state = getState<TKind>(params.stateKey);
   const existingManager = state.managersByAccountId.get(accountId);
   if (existingManager) {
-    // Manager state is account-scoped and process-global so repeated channel
-    // setup calls reuse the same binding adapter instead of double-registering.
     return existingManager;
   }
 
@@ -459,7 +453,6 @@ function createAccountBindingManager<TKind extends string>(
     accountId,
     stop: () => {
       unsubscribePublication();
-      // Registrations are process-local; SQLite-owned bindings must survive manager shutdown.
       if (state.managersByAccountId.get(accountId)?.manager === manager) {
         state.managersByAccountId.delete(accountId);
       }
@@ -618,7 +611,6 @@ function createAccountBindingManager<TKind extends string>(
   return owner;
 }
 
-/** Stops registered account-scoped adapters for one test key without clearing durable bindings. */
 export function resetAccountScopedConversationBindingsForTests(params: { stateKey: symbol }) {
   const state = getState(params.stateKey);
   for (const { manager } of state.managersByAccountId.values()) {

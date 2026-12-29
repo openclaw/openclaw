@@ -1,14 +1,17 @@
-// Agent Core tests cover agent loop behavior.
+import { setImmediate } from "node:timers/promises";
+import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { runAgentLoop, runAgentLoopContinue } from "./agent-loop.js";
 import {
+  captureAgent,
   captureAgentLoop,
   collectEvents,
   config,
   createTurnSequenceStream,
+  finishMessageStream,
   makeAssistantMessage,
   makeCall,
   makeTool,
@@ -27,6 +30,7 @@ import {
   getInternalToolResultProvenance,
 } from "./internal-hooks.js";
 import type { AssistantMessage, Context, Message } from "./llm.js";
+import { getAgentToolExecutionContext } from "./tool-execution-context.js";
 import type {
   AgentContext,
   AgentEvent,
@@ -263,8 +267,6 @@ describe("agentLoop tool termination", () => {
           resolveDeferredTool: async ({ toolCall }) => {
             resolverCalls.push(toolCall.name);
             if (toolCall.name === "d_first_tool") {
-              // The run is cancelled while the first async resolver is in
-              // flight; later resolvers must never be awaited.
               controller.abort(new Error("user aborted"));
             }
             return makeTool(toolCall.name, executed);
@@ -985,5 +987,563 @@ describe("agentLoop tool termination", () => {
       "agent_end",
     ]);
     expect(events.at(-1)).toMatchObject({ type: "agent_end" });
+  });
+});
+
+describe("steering waiting before a parallel batch", () => {
+  const names = ["first", "second", "third"];
+  const steer = { role: "user" as const, content: "wait", timestamp: 2 };
+  const systemUpdate = {
+    role: "custom" as const,
+    customType: "openclaw.system-update",
+    content: "runtime fact",
+    display: false,
+    timestamp: 2,
+  };
+  const parallelStart = ["first:start", "second:start"];
+  const expectedResults = (ran: string[]) =>
+    names.map((id) =>
+      ran.includes(id)
+        ? { toolCallId: id, isError: false }
+        : {
+            toolCallId: id,
+            isError: true,
+            details: { status: "skipped", deniedReason: "steering" },
+          },
+    );
+
+  function trackedTools(log: string[]) {
+    return names.map((name) => ({
+      ...makeTool(name),
+      execute: async () => {
+        log.push(`${name}:start`);
+        await Promise.resolve();
+        log.push(`${name}:end`);
+        return { content: [{ type: "text" as const, text: `${name} result` }], details: {} };
+      },
+    }));
+  }
+
+  it.each([
+    { when: "during the model response", input: steer, ran: ["first"], last: steer },
+    { when: "after the batch launched", input: steer, ran: names, last: steer },
+    {
+      when: "as a system update only",
+      input: systemUpdate,
+      ran: names,
+      last: { role: "toolResult", toolCallId: "third" },
+    },
+  ])("runs the right calls when input arrives $when", async ({ when, input, ran, last }) => {
+    const log: string[] = [];
+    const steerDuringTool = when === "after the batch launched";
+    const tools = trackedTools(log);
+    const requests: Message[][] = [];
+    const { agent } = captureAgent(tools, {
+      streamFn: createTurnSequenceStream(
+        [names.map((name) => makeCall(name)), [{ type: "text", text: "ok" }]],
+        requests,
+        (_context, turn) => {
+          if (turn === 1 && !steerDuringTool) {
+            agent.steer(input);
+          }
+        },
+      ),
+    });
+    const [first] = tools;
+    if (first && steerDuringTool) {
+      const execute = first.execute;
+      first.execute = async (...args) => {
+        agent.steer(input);
+        return execute(...args);
+      };
+    }
+    await agent.prompt("read three files");
+
+    expect(log.slice(0, 2)).toEqual(
+      ran.length === 1 ? ["first:start", "first:end"] : parallelStart,
+    );
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.filter((message) => message.role === "toolResult")).toMatchObject(
+      expectedResults(ran),
+    );
+    expect(requests[1]?.at(-1)).toMatchObject(last);
+  });
+
+  it.each([
+    { name: "alone", queued: [] },
+    { name: "with a later queued steer", queued: [steer] },
+  ])("keeps a plan parallel after a live response took the steer $name", async ({ queued }) => {
+    const log: string[] = [];
+    const live = { role: "user" as const, content: "seen live", timestamp: 1 };
+    const turns = [names.map((name) => makeCall(name)), [{ type: "text" as const, text: "ok" }]];
+    const { agent } = captureAgent(trackedTools(log), {
+      streamFn: (_model, _context, options) => {
+        const stream = createAssistantMessageEventStream();
+        const content = turns.shift() ?? [];
+        void Promise.resolve().then(async () => {
+          if (content.length === names.length) {
+            options?.onActiveResponse?.({
+              steer: async () => true,
+              needsContinuation: () => false,
+            });
+            agent.steer(live);
+            await Promise.resolve();
+            await Promise.resolve();
+            queued.forEach((message) => agent.steer(message));
+          }
+          finishMessageStream(stream, makeAssistantMessage(content));
+        });
+        return stream;
+      },
+    });
+    await agent.prompt("read three files");
+
+    expect(log.slice(0, 2)).toEqual(parallelStart);
+    expect(agent.state.messages.filter((message) => message.role === "toolResult")).toMatchObject(
+      expectedResults(names),
+    );
+  });
+
+  it.each([
+    {
+      event: "nothing",
+      during: "conversion",
+      prepares: true,
+      live: ["one", "two"],
+      kept: ["one", "two"],
+    },
+    {
+      event: "nothing",
+      during: "provider",
+      prepares: true,
+      live: ["one", "two"],
+      kept: ["one", "two"],
+    },
+    {
+      event: "nothing",
+      during: "provider",
+      prepares: false,
+      live: ["one", "two"],
+      kept: ["one", "two"],
+    },
+    { event: "withdraw all", during: "conversion", prepares: true, live: [], kept: [] },
+    { event: "withdraw all", during: "conversion", prepares: false, live: [], kept: [] },
+    { event: "withdraw all", during: "provider", prepares: true, live: [], kept: [] },
+    {
+      event: "withdraw all",
+      during: "provider",
+      prepares: false,
+      live: ["one", "two"],
+      kept: ["one", "two"],
+    },
+    { event: "withdraw one", during: "conversion", prepares: true, live: [], kept: ["two"] },
+    { event: "withdraw one", during: "conversion", prepares: false, live: [], kept: ["two"] },
+    { event: "withdraw one", during: "provider", prepares: true, live: [], kept: ["two"] },
+    { event: "reply ends", during: "conversion", prepares: true, live: [], kept: ["one", "two"] },
+    { event: "reply ends", during: "provider", prepares: true, live: [], kept: ["one", "two"] },
+  ])(
+    "delivers live steers once: $event in $during, prepares $prepares",
+    async ({ event, during, prepares, live, kept }) => {
+      const held = createDeferred();
+      const proceed = createDeferred();
+      const settled = createDeferred();
+      const sent: unknown[] = [];
+      const cancelled: unknown[] = [];
+      const steers = [
+        { ...steer, content: "one", timestamp: 0 },
+        { ...steer, content: "two", timestamp: 1 },
+      ];
+      const withdrawn =
+        event === "withdraw all" ? steers : event === "withdraw one" ? steers.slice(0, 1) : [];
+      const texts = (messages: readonly unknown[]) =>
+        messages.flatMap((message) => {
+          const { content } = message as { content: unknown };
+          return content === "one" || content === "two" ? [content] : [];
+        });
+      const hold = async (stage: string) => {
+        if (stage === during) {
+          held.resolve();
+          await proceed.promise;
+        }
+      };
+      const { agent, requests } = captureAgent([], {
+        steeringMode: "all",
+        convertToLlm: async (messages) => {
+          if (requests.length === 1 && texts(messages).length > 0) {
+            await hold("conversion");
+          }
+          return messages as Message[];
+        },
+        streamFn: (_model, _context, options) => {
+          const stream = createAssistantMessageEventStream();
+          const finish = () =>
+            finishMessageStream(stream, makeAssistantMessage([{ type: "text", text: "ok" }]));
+          if (requests.length > 1) {
+            queueMicrotask(finish);
+            return stream;
+          }
+          queueMicrotask(() => {
+            steers.forEach((message) => agent.steer(message));
+            const send = async (messages: readonly unknown[]) => {
+              sent.push(...texts(messages));
+              settled.resolve();
+              return true;
+            };
+            options?.onActiveResponse?.({
+              steer: async (messages) => {
+                await hold("provider");
+                return await send(messages);
+              },
+              ...(prepares
+                ? {
+                    prepareSteer: async (messages) => {
+                      await hold("provider");
+                      return () => send(messages);
+                    },
+                  }
+                : {}),
+              needsContinuation: () => false,
+            });
+            void held.promise.then(async () => {
+              cancelled.push(
+                ...withdrawn.map((message) =>
+                  agent.cancelSteeringMessage((queued) => queued === message),
+                ),
+              );
+              if (event === "reply ends") {
+                finish();
+                await setImmediate();
+                proceed.resolve();
+                return;
+              }
+              proceed.resolve();
+              if (live.length > 0) {
+                await settled.promise;
+              } else {
+                await setImmediate();
+              }
+              finish();
+            });
+          });
+          return stream;
+        },
+      });
+      await agent.prompt("start");
+
+      expect(sent).toEqual(live);
+      expect(cancelled).toEqual(live.length > 0 ? withdrawn.map(() => undefined) : withdrawn);
+      expect(texts(requests[1] ?? [])).toEqual(kept);
+      expect(texts(agent.state.messages)).toEqual(kept);
+      expect(agent.hasQueuedMessages()).toBe(false);
+    },
+  );
+
+  it("leaves a live steer to the next run when the connection fails while sending", async () => {
+    const failed = createDeferred();
+    let cancelled: AgentMessage | undefined;
+    const { agent, requests } = captureAgent([], {
+      streamFn: (_model, _context, options) => {
+        const stream = createAssistantMessageEventStream();
+        if (requests.length > 1) {
+          queueMicrotask(() =>
+            finishMessageStream(stream, makeAssistantMessage([{ type: "text", text: "ok" }])),
+          );
+          return stream;
+        }
+        queueMicrotask(() => {
+          agent.steer(steer);
+          options?.onActiveResponse?.({
+            steer: async () => {
+              cancelled = agent.cancelSteeringMessage((queued) => queued === steer);
+              failed.resolve();
+              throw new Error("connection closed");
+            },
+            needsContinuation: () => false,
+          });
+          void failed.promise.then(() =>
+            finishMessageStream(stream, makeAssistantMessage([{ type: "text", text: "ok" }])),
+          );
+        });
+        return stream;
+      },
+    });
+    await agent.prompt("start");
+
+    expect(cancelled).toBeUndefined();
+    expect(requests).toHaveLength(1);
+    expect(agent.state.messages.at(-1)).toMatchObject({
+      stopReason: "error",
+      errorMessage: "connection closed",
+    });
+    await agent.continue();
+    expect(requests).toHaveLength(2);
+    expect(agent.state.messages.filter((message) => message === steer)).toHaveLength(1);
+    expect(agent.hasQueuedMessages()).toBe(false);
+  });
+
+  it("runs every tool once when a batch starts while a live steer is converted", async () => {
+    const converting = createDeferred();
+    const proceed = createDeferred();
+    const accepted = createDeferred();
+    const log: string[] = [];
+    const early = names.map((name) => ({ ...makeCall(name), async: true as const }));
+    const { agent, requests } = captureAgent(trackedTools(log), {
+      convertToLlm: async (messages) => {
+        if (requests.length === 1 && messages.includes(steer)) {
+          converting.resolve();
+          await proceed.promise;
+        }
+        return messages as Message[];
+      },
+      streamFn: (_model, _context, options) => {
+        const stream = createAssistantMessageEventStream();
+        if (requests.length > 1) {
+          queueMicrotask(() =>
+            finishMessageStream(stream, makeAssistantMessage([{ type: "text", text: "ok" }])),
+          );
+          return stream;
+        }
+        void Promise.resolve().then(async () => {
+          options?.onActiveResponse?.({
+            steer: async () => {
+              accepted.resolve();
+              return true;
+            },
+            needsContinuation: () => false,
+          });
+          agent.steer(steer);
+          await converting.promise;
+          stream.push({ type: "start", partial: makeAssistantMessage([]) });
+          early.forEach((toolCall, contentIndex) =>
+            stream.push({
+              type: "toolcall_end",
+              contentIndex,
+              toolCall,
+              partial: makeAssistantMessage(early.slice(0, contentIndex + 1)),
+            }),
+          );
+          await setImmediate();
+          proceed.resolve();
+          await accepted.promise;
+          finishMessageStream(stream, makeAssistantMessage(early));
+        });
+        return stream;
+      },
+    });
+    await agent.prompt("read three files");
+
+    expect(log.filter((entry) => entry.endsWith(":start")).toSorted()).toEqual(
+      names.map((name) => `${name}:start`).toSorted(),
+    );
+    expect(agent.state.messages.filter((message) => message.role === "toolResult")).toMatchObject(
+      expectedResults(names),
+    );
+  });
+
+  it.each([
+    { from: "another session", arrivals: ["session"], ran: names, read: ["session"] },
+    { from: "a person", arrivals: ["person"], ran: ["first"], read: ["person"] },
+    {
+      from: "another session, with a person's message taken back",
+      arrivals: ["session", "person", "take back"],
+      ran: names,
+      read: ["session"],
+    },
+    {
+      from: "another session, then a system update",
+      arrivals: ["session", "update"],
+      ran: names,
+      read: ["session"],
+    },
+    {
+      from: "another session, then a person",
+      arrivals: ["session", "person"],
+      ran: ["first"],
+      read: ["session", "person"],
+    },
+  ])("runs the right sequential calls after input from $from", async ({ arrivals, ran, read }) => {
+    const executed: string[] = [];
+    const tools = names.map((name) => ({
+      ...makeTool(name, executed),
+      executionMode: "sequential" as const,
+    }));
+    const [first] = tools;
+    if (first) {
+      const execute = first.execute;
+      first.execute = async (...args) => {
+        for (const content of arrivals) {
+          if (content === "take back") {
+            agent.cancelSteeringMessage(
+              (message) => "content" in message && message.content === "person",
+            );
+            continue;
+          }
+          agent.admitSteeringMessage(
+            content === "update" ? systemUpdate : { ...steer, content },
+            content === "session" ? "after-step" : undefined,
+          )();
+        }
+        return execute(...args);
+      };
+    }
+    const { agent, requests } = captureAgent(tools, {}, [
+      names.map((name) => makeCall(name)),
+      ...read.map(() => [{ type: "text" as const, text: "ok" }]),
+    ]);
+    await agent.prompt("read three files");
+
+    expect(executed).toEqual(ran);
+    expect(requests[1]?.filter((message) => message.role === "toolResult")).toMatchObject(
+      expectedResults(ran),
+    );
+    const inputs = requests
+      .slice(1)
+      .map((request) =>
+        request.findLast((message) => !JSON.stringify(message).includes(systemUpdate.content)),
+      );
+    expect(inputs).toMatchObject(read.map((content) => ({ role: "user", content })));
+  });
+
+  it.each([
+    { name: "another session", timings: ["after-step"], command: false, wait: false },
+    {
+      name: "another session, then input that waits for commands",
+      timings: ["after-step", "after-tool"],
+      command: false,
+      wait: true,
+    },
+    {
+      name: "another session, then a person",
+      timings: ["after-step", undefined],
+      command: true,
+      wait: true,
+    },
+  ] as const)("tells a running tool what input from $name may end", async (scenario) => {
+    const seen: unknown[] = [];
+    const tool = makeTool("first");
+    const execute = tool.execute;
+    tool.execute = async (...args) => {
+      const input = getAgentToolExecutionContext()?.pendingInput;
+      for (const timing of scenario.timings) {
+        agent.admitSteeringMessage({ ...steer, content: String(timing) }, timing)();
+      }
+      seen.push({ command: input?.hasPending(), wait: input?.hasPending("wait") });
+      return execute(...args);
+    };
+    const { agent } = captureAgent([tool], {}, [
+      [makeCall("first")],
+      ...scenario.timings.map(() => [{ type: "text" as const, text: "ok" }]),
+    ]);
+    await agent.prompt("run one tool");
+
+    expect(seen).toEqual([{ command: scenario.command, wait: scenario.wait }]);
+  });
+
+  it("does not let an older steer interrupt a tool when delayed input arrives", async () => {
+    const tool = makeTool("first");
+    const execute = tool.execute;
+    tool.interruptible = true;
+    tool.execute = async (...args) => {
+      agent.admitSteeringMessage({ ...steer, content: "later" }, "after-tool")();
+      return execute(...args);
+    };
+    const { agent, requests } = captureAgent([tool], {
+      steeringMode: "all",
+      streamFn: createTurnSequenceStream(
+        [[makeCall("first")], [{ type: "text", text: "ok" }]],
+        [],
+        (_, turn) => {
+          if (turn === 1) {
+            agent.steer(steer);
+          }
+        },
+      ),
+    });
+    await agent.prompt("read a file");
+    expect(requests[1]?.slice(-3)).toMatchObject([
+      { role: "toolResult", isError: false },
+      steer,
+      { role: "user", content: "later" },
+    ]);
+  });
+
+  it.each([
+    { held: "a live-taken steer", liveTaken: true, ran: names },
+    { held: "an undelivered steer", liveTaken: false, ran: [] as string[] },
+    {
+      held: "a steer waiting for the tool",
+      liveTaken: false,
+      ran: [] as string[],
+      timing: "after-tool" as const,
+    },
+    {
+      held: "another session's message ahead of a person's",
+      liveTaken: false,
+      ran: [] as string[],
+      timing: "after-step" as const,
+    },
+  ])("decides a later batch with $held", async (scenario) => {
+    const { liveTaken, ran, timing } = scenario;
+    const log: string[] = [];
+    const live = { role: "user" as const, content: "held steer", timestamp: 1 };
+    const later = { role: "user" as const, content: "arrived later", timestamp: 3 };
+    const early = { ...makeCall("early"), async: true as const };
+    const calls = [early, ...names.map((name) => makeCall(name))];
+    const earlySettled = createDeferred();
+    const turns = [
+      [{ type: "text" as const, text: "ok" }],
+      [{ type: "text" as const, text: "done" }],
+    ];
+    const requests: Message[][] = [];
+    const { agent } = captureAgent([makeTool("early"), ...trackedTools(log)], {
+      streamFn: (_model, context, options) => {
+        requests.push(context.messages.slice());
+        const stream = createAssistantMessageEventStream();
+        if (requests.length > 1) {
+          finishMessageStream(stream, makeAssistantMessage(turns.shift() ?? []));
+          return stream;
+        }
+        void Promise.resolve().then(async () => {
+          if (liveTaken || timing === "after-tool") {
+            options?.onActiveResponse?.({
+              steer: async () => true,
+              needsContinuation: () => false,
+            });
+          }
+          agent.admitSteeringMessage(live, timing)();
+          await Promise.resolve();
+          await Promise.resolve();
+          stream.push({ type: "start", partial: makeAssistantMessage([]) });
+          stream.push({
+            type: "toolcall_end",
+            contentIndex: 0,
+            toolCall: early,
+            partial: makeAssistantMessage([early]),
+          });
+          await earlySettled.promise;
+          await setImmediate();
+          agent.steer(later);
+          finishMessageStream(stream, makeAssistantMessage(calls));
+        });
+        return stream;
+      },
+    });
+    agent.subscribe((event) => {
+      if (
+        event.type === "message_end" &&
+        event.message.role === "toolResult" &&
+        event.message.toolCallId === "early"
+      ) {
+        earlySettled.resolve();
+      }
+    });
+    await agent.prompt("read three files");
+
+    expect(log.slice(0, 2)).toEqual(liveTaken ? parallelStart : []);
+    const results = agent.state.messages.filter((message) => message.role === "toolResult");
+    expect(results.slice(1)).toMatchObject(expectedResults(ran));
+    expect(requests).toHaveLength(3);
+    expect(requests[1]?.at(-1)).toMatchObject({ content: "held steer" });
+    expect(requests[2]?.at(-1)).toMatchObject({ content: "arrived later" });
   });
 });

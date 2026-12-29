@@ -66,7 +66,7 @@ export const lineChannelDataSchema = Type.Optional(
       mediaKind: Type.Optional(
         Type.Union([Type.Literal("image"), Type.Literal("video"), Type.Literal("audio")]),
       ),
-      previewImageUrl: Type.Optional(Type.String({ pattern: "^https://" })),
+      previewImageUrl: Type.Optional(nonempty()),
       durationMs: Type.Optional(Type.Integer({ minimum: 1 })),
       trackingId: Type.Optional(nonempty()),
     }),

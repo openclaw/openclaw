@@ -10,7 +10,6 @@ import {
   fetchMattermostMe,
 } from "./client.js";
 
-// Undici's testing-only reset releases timers that retain Vitest's retired clock.
 const undiciTimers: { reset: () => void } = createRequire(import.meta.url)(
   "undici/lib/util/timers.js",
 );
@@ -40,7 +39,6 @@ async function withHangingServer(
       request.resume();
     },
     async (baseUrl) => {
-      // Advance deadlines only after real socket I/O.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       try {
         const client = createMattermostClient({ ...clientDefaults, baseUrl });

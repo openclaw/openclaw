@@ -1,4 +1,3 @@
-// QA Lab test API exposes evidence helpers without loading runtime entrypoints.
 export {
   captureQaEvidenceRuntimeIdentity,
   captureQaEvidenceSourceIdentity,
@@ -16,7 +15,7 @@ export {
   type QaEvidenceSummaryV3Entry,
   validateQaEvidenceSummaryJson,
 } from "./src/evidence-summary.js";
-export { seedQaSessionTranscript } from "./src/suite-runtime-agent-session.js";
+export * as qaGatewayPorts from "./src/gateway-port-reservation.js";
 export { splitQaModelRef } from "./src/model-selection.js";
 export { buildQaGatewayConfig } from "./src/qa-gateway-config.js";
 export {

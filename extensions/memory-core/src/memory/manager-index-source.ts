@@ -29,7 +29,6 @@ export async function verifyMemoryIndexFile(
   if (current?.hash !== entry.hash) {
     return false;
   }
-  // A busy transaction revalidates. Replace the previous observation on each attempt.
   const { mtimeMs, size } = current;
   replacement.verifiedFile =
     mtimeMs !== entry.mtimeMs || size !== entry.size ? { mtimeMs, size } : undefined;
@@ -85,16 +84,13 @@ export async function readMemoryIndexSource({
   return { content, pathClassification };
 }
 
-/**
- * Chunks a session by streaming its export again under the indexed entry's hash and reset
- * boundary; neither the export nor the index worker holds the whole transcript. A later change
- * differs from that hash, so the next sync reindexes it.
- */
 export async function prepareSessionIndexSource(
   entry: MemoryIndexEntry,
   settings: Omit<SessionIndexPreparation, "pathClassification" | "cutoffLine">,
   workspaceDir: string,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   if (!entry.streamSessionExport) {
     throw new Error("Session index entries stream their export");
   }
@@ -110,5 +106,6 @@ export async function prepareSessionIndexSource(
       }),
     },
     entry.streamSessionExport,
+    signal,
   );
 }

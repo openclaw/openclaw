@@ -39,7 +39,6 @@ export function bindWorkboardHost(host: ControlUiHost, onLocaleReady?: () => voi
 }
 
 export function workboardRedact(text: string): string {
-  // Error completions can arrive during teardown; redaction carries no host authority.
   return redact(text);
 }
 
@@ -50,7 +49,6 @@ export function workboardHost(): ControlUiHost {
   return activeHost;
 }
 
-// i18n/index.ts imports this module; translate directly to avoid an import cycle.
 function inactiveMessage(): string {
   return translateControlUiMessage(messages, workboardLocale(), "workboard.inactive");
 }

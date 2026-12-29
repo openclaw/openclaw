@@ -68,7 +68,6 @@ export async function prepareSessionCreateFilesystemRoot(params: {
   requestedExecNode?: string;
   requestedProjectId?: string;
   enforceSandboxContainment: boolean;
-  /** Effective requirement from the locked creation owner before the child is persisted. */
   sandboxRequired?: boolean;
   sessionCwd?: string;
   sessionKey?: string;
@@ -96,8 +95,6 @@ export async function prepareSessionCreateFilesystemRoot(params: {
           sessionKey: params.sessionKey ?? `agent:${params.targetAgentId}:dashboard:pending`,
           preparedSessionEntry: null,
         }).sandboxed;
-      // Canonical paths admit workspace aliases while rejecting links that
-      // resolve outside the selected agent's workspace.
       if (sandboxRequired && !isPathInside(await fs.realpath(workspaceDir), sessionRoot)) {
         return invalidSessionRequest(
           params.requestedProjectId
@@ -114,7 +111,6 @@ export async function prepareSessionCreateFilesystemRoot(params: {
   }
 }
 
-/** Keep an implicit Gateway default distinct from a caller-selected fork destination. */
 export function resolveSessionCreateRootParameters(
   params: Pick<SessionsCreateParams, "cwd" | "projectId" | "fork" | "worktree">,
   root: PreparedSessionCreateRoot | undefined,
@@ -133,7 +129,6 @@ export function resolveSessionCreateRootParameters(
   };
 }
 
-/** Reuse local workspace selections without inheriting managed or remote ownership. */
 export async function prepareSessionForkFilesystemRoot(params: {
   cfg: OpenClawConfig;
   parent: InternalSessionEntry;
@@ -183,7 +178,6 @@ export async function prepareSessionForkFilesystemRoot(params: {
   });
 }
 
-/** Existing sessions keep their accepted workspace source across keyed create retries. */
 export function sessionWorkspaceReuseError(
   params: Pick<SessionsCreateParams, "deviceFolder" | "repository">,
   automaticEmptyWorkspace: boolean,

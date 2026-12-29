@@ -104,9 +104,7 @@ function resolveBindingIdentity(
     if (avatar?.kind === "remote") {
       identity.avatarUrl = avatar.url;
     }
-  } catch {
-    // Avatar is cosmetic; delivery should not depend on local identity config.
-  }
+  } catch {}
   return identity;
 }
 
@@ -179,8 +177,6 @@ export async function deliverDiscordReply(params: {
     onPlatformSendDispatch: params.onPlatformSendDispatch,
     assertDirectAdapterHandoff: params.assertPlatformSendAuthorized,
     deps: {
-      // Discord webhooks default to user-only parsing; bot messages need this
-      // explicit policy to prevent a fresh preview final from broadcasting.
       discord: (recipient: string, text: string, opts?: Parameters<typeof sendMessageDiscord>[2]) =>
         sendMessageDiscord(recipient, text, {
           ...opts,
@@ -236,7 +232,6 @@ export async function deliverDiscordReply(params: {
     visibleReplySent: true as const,
   };
   if (send.status === "partial_failed") {
-    // Accepted receipts must survive failure so dispatch never replays visible chunks.
     throw createChannelPartialDeliveryError(send.error, deliveryResult);
   }
   return deliveryResult;

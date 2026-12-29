@@ -2,17 +2,12 @@ import type { MessagePort } from "node:worker_threads";
 import { recordWorkerMessage } from "../infra/worker-message-metrics.js";
 import { createRealtimeVoiceAudioQueue } from "./realtime-session-lifecycle.js";
 
-/** A call-bound mono PCM16/24kHz sink. Transfer port; share state, never transfer it.
- * The first Int32 is a close fence: zero permits audio, one permanently revokes it.
- * The receiver checks it before playback and acknowledges each accepted audio message.
- */
 export type RealtimeVoiceAudioOutputPort = { port: MessagePort; state: SharedArrayBuffer };
 export type RealtimeVoiceAudioOutputMessage =
   | { type: "audio"; audio: Uint8Array }
   | { type: "clear" }
   | { type: "flushed"; marker: number };
 
-/** Keeps continuous media off the control event loop with one outstanding PCM message. */
 export function createRealtimeVoiceAudioPortSender(output: RealtimeVoiceAudioOutputPort) {
   const fence = new Int32Array(output.state, 0, 1);
   const queue = createRealtimeVoiceAudioQueue("drop-oldest");
@@ -37,7 +32,6 @@ export function createRealtimeVoiceAudioPortSender(output: RealtimeVoiceAudioOut
       }
       return;
     }
-    // Dequeue transfers unique custody of the queue's unpooled copy.
     const byteLength = audio.byteLength;
     inFlight = true;
     output.port.postMessage({ type: "audio", audio } satisfies RealtimeVoiceAudioOutputMessage, [
@@ -51,7 +45,6 @@ export function createRealtimeVoiceAudioPortSender(output: RealtimeVoiceAudioOut
       return;
     }
     if (message.type === "flush") {
-      // The sink keeps one completion decision; a newer marker supersedes its old request.
       pendingFlush = message.marker;
     } else if (message.type === "ack") {
       inFlight = false;
@@ -87,7 +80,6 @@ export function createRealtimeVoiceAudioPortSender(output: RealtimeVoiceAudioOut
         return;
       }
       queue.clear();
-      // The same port orders interruption after old PCM and before new PCM.
       output.port.postMessage({ type: "clear" } satisfies RealtimeVoiceAudioOutputMessage, []);
       recordWorkerMessage("realtime", "to_worker");
     },

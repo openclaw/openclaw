@@ -2,7 +2,6 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { dispatchNativeHookRelayHttpCallback } from "../agents/harness/native-hook-relay.js";
 import type { AuthRateLimiter } from "./auth-rate-limit.js";
 
-/** Independent capability auth: forwarded operator identity is never accepted. */
 export async function handleNativeHookRelayHttpRequest(options: {
   req: IncomingMessage;
   res: ServerResponse;

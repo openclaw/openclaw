@@ -53,14 +53,12 @@ const SOURCE_LABEL = "io.openclaw.managed-setup.source";
 const GUEST_PATH = "/managed-setup-guest.mjs";
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 
-/** Real, task-owned container storage behind the existing Crabbox binary contract. */
 export async function startManagedSetupBackend(options: {
   root: string;
   image: string;
   gitWrapperPath?: string;
   gatewayCaPath?: string;
   gitHttps?: { repositoryPath: string; port: number; keyPath: string; certPath: string };
-  /** Delay external read-only metadata, never a dispatched setup command. */
   beforeInspect?: (leaseId: string) => Promise<void>;
 }) {
   const root = resolve(options.root);
@@ -82,7 +80,6 @@ export async function startManagedSetupBackend(options: {
   const binaryPath = join(root, "crabbox");
   const socketPath = join(root, "backend.sock");
   const receipts: Receipt[] = [];
-  // The host process needs Podman's runtime, not provider/proxy credentials.
   const hostEnv = managedSetupPodmanEnv({});
   for (const name of ["PATH", "TMPDIR"]) {
     if (process.env[name] !== undefined) {
@@ -226,7 +223,6 @@ export async function startManagedSetupBackend(options: {
       signal?.removeEventListener("abort", cancel);
     }
   };
-  // Serialize only resource mutations. Runs remain concurrent, including heartbeat.
   let mutationTail = Promise.resolve();
   const mutate = async <T>(operation: () => Promise<T>) => {
     const previous = mutationTail;
@@ -322,7 +318,6 @@ export async function startManagedSetupBackend(options: {
     throw failure;
   };
   const stopLease = async (leaseId: string) => {
-    // ps labels are the authority check immediately before removal; never inspect/prune.
     if (await findContainer(leaseId)) {
       await podman(["rm", "--force", nameFor(leaseId)]);
     }
@@ -343,7 +338,6 @@ export async function startManagedSetupBackend(options: {
   };
   const record = async (receipt: Receipt) => {
     receipts.push(receipt);
-    // Evidence only: live inventory always comes from task-labelled Podman resources.
     await appendFile(join(root, "backend-receipts.jsonl"), JSON.stringify(receipt) + "\n", {
       mode: 0o600,
     });
@@ -563,8 +557,6 @@ export async function startManagedSetupBackend(options: {
       requests.add(running);
     });
   });
-  // /proc/self/fd avoids Linux's 108-byte sockaddr limit for deep worktree roots.
-  // Both sides open the same mounted directory; no shared network namespace needed.
   const rootHandle = await open(root, "r");
   await new Promise<void>((resolveListen, reject) => {
     server.once("error", reject);

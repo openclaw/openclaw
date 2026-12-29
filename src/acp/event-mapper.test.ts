@@ -1,4 +1,3 @@
-/** Tests ACP tool-call location extraction limits. */
 import { expect, it } from "vitest";
 import {
   extractAttachmentsFromPrompt,

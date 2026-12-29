@@ -1,7 +1,5 @@
-// Target runtime admission, executable identity, and compatible-runtime recovery guidance.
 import path from "node:path";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { err as resultError, ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { validRange, valid } from "semver";
@@ -14,14 +12,15 @@ import {
   resolveBunRuntimeInfo,
   resolveNodeRuntimeInfo,
 } from "../../daemon/runtime-paths.js";
+import { readDaemonRuntimePin } from "../../daemon/runtime-pin-state.js";
 import { isContainerEnvironment } from "../../infra/container-environment.js";
 import { resolveExecutableFromPathEnv } from "../../infra/executable-path.js";
-import { tryReadJson } from "../../infra/json-files.js";
 import { capturePackageActivationRuntime } from "../../infra/package-update-activation-paths.js";
 import type { PackageActivationRuntime } from "../../infra/package-update-activation-runtime.types.js";
 import { resolveEnvironmentValue } from "../../infra/process-env.js";
 import { nodeVersionSatisfiesEngine } from "../../infra/runtime-guard.js";
 import type { UpdateChannel } from "../../infra/update-channels.js";
+import { readInstalledPackageTarget } from "../../infra/update-check-package-target.js";
 import {
   createUpdatePreflightDiagnostics,
   type UpdateFailureFact,
@@ -34,6 +33,7 @@ import {
   type UpdateRecoveryStep,
 } from "../../shared/update-outcome.js";
 import { resolveNodeVersionManager } from "../../shared/version-manager-path.js";
+import { activeManagedNodePatch } from "../../update/managed-node.js";
 import { formatCliCommand } from "../command-format.js";
 import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 import { resolveNodeRunner } from "./shared.js";
@@ -55,7 +55,6 @@ export type PackageRuntimePreflight = {
 };
 
 export async function resolvePackageRuntimePreflight(params: {
-  /** Read-only target admission before staging; activation retains capability and identity checks. */
   engineOnly?: boolean;
   channel?: UpdateChannel;
   requestedChannel?: UpdateChannel | null;
@@ -68,7 +67,6 @@ export async function resolvePackageRuntimePreflight(params: {
   alreadyCurrent?: boolean;
   service?: ManagedGatewayRuntimeObservation;
   invocationCwd?: string;
-  /** An already-current source checkout retains its launcher across a global-prefix switch. */
   sourceRoot?: string;
   fallbackNodeRunner?: string;
   runtimeRecovery?: PackageRuntimeRecovery;
@@ -92,21 +90,12 @@ export async function resolvePackageRuntimePreflight(params: {
     });
     let target = params.target;
     if (!target && params.installedRoot) {
-      const manifest = asNullableRecord(
-        await tryReadJson<unknown>(path.join(params.installedRoot, "package.json"), {
-          maxBytes: 1024 * 1024,
-        }),
-      );
-      const version = normalizeOptionalString(manifest?.version);
-      if (!version) {
+      target = await readInstalledPackageTarget(params.installedRoot, { maxBytes: 1024 * 1024 });
+      if (!target) {
         return resultError(
           "Cannot inspect the installed OpenClaw runtime requirement; repair its package.json before retrying openclaw update.",
         );
       }
-      target = {
-        version,
-        nodeEngine: normalizeOptionalString(asNullableRecord(manifest?.engines)?.node) ?? null,
-      };
     }
     if (!target) {
       return ok(unchanged());
@@ -122,13 +111,11 @@ export async function resolvePackageRuntimePreflight(params: {
       }
     };
     let activationRuntime = captureRuntime(selected);
-    // The running Bun can have any executable name; a separate service still owns its selection.
     const currentBun =
       process.versions.bun &&
       (!nodeRunner ||
         selected === process.execPath ||
         activationRuntime?.path === (await tryRealpathOrResolve(process.execPath)));
-    // Bun has its own capability contract; its emulated Node version is not an engine.
     if (currentBun || isBunRuntime(selected)) {
       if (params.engineOnly) {
         return ok(unchanged());
@@ -149,7 +136,6 @@ export async function resolvePackageRuntimePreflight(params: {
               "Bun 1.4.4+ with WAL-reset-safe node:sqlite is required.",
           );
         }
-        // Finalization keeps the updater runtime; service recovery cannot replace it.
         const updater = process.versions.bun
           ? ok<PackageRuntimePreflight, string>({})
           : await resolvePackageRuntimePreflight({ target, timeoutMs: params.timeoutMs });
@@ -184,12 +170,48 @@ export async function resolvePackageRuntimePreflight(params: {
             targetVersion,
           })
         : resultError(coerceErrorMessage(captureError));
-    if (satisfies === true) {
-      return params.engineOnly ? ok(unchanged()) : runtimeResult(activationRuntime);
-    }
-    const canRefreshCurrentService =
-      params.service?.running && verdict?.kind === "owned" && verdict.refreshDefinition;
     const canRefreshService = verdict?.kind === "owned" && verdict.refreshDefinition;
+    const canRefreshCurrentService = params.service?.running && canRefreshService;
+    if (satisfies === true) {
+      if (params.engineOnly) {
+        return ok(unchanged());
+      }
+      const service = params.service;
+      if (
+        !nodeSecurityWarning ||
+        !params.shouldRestart ||
+        !canRefreshService ||
+        !service?.serviceEnv ||
+        service.serviceMutationAllowed === false ||
+        !nodeRunner ||
+        nodeRunner !== service.serviceNodeRunner ||
+        params.fallbackNodeRunner !== process.execPath ||
+        nodeVersionSatisfiesEngine(process.versions.node, target.nodeEngine) !== true
+      ) {
+        return runtimeResult(activationRuntime);
+      }
+      const patch = await activeManagedNodePatch(nodeRunner, service.serviceEnv);
+      if (!patch) {
+        return runtimeResult(activationRuntime);
+      }
+      try {
+        if (readDaemonRuntimePin({ kind: "gateway", env: service.serviceEnv }, null).stored) {
+          return runtimeResult(activationRuntime);
+        }
+        const candidate = captureRuntime(patch);
+        const check = await resolvePackageRuntimeForPreflight({
+          nodeRunner: patch,
+          timeoutMs: params.timeoutMs,
+        });
+        if (!candidate || check.failure || check.version !== process.versions.node) {
+          return runtimeResult(activationRuntime);
+        }
+        nodeSecurityWarning = null;
+        return runtimeResult(candidate, patch, nodeRunner);
+      } catch {
+        return runtimeResult(activationRuntime);
+      }
+    }
     const fallbackNodeRunner =
       params.fallbackNodeRunner ??
       (params.shouldRestart &&
@@ -231,12 +253,10 @@ export async function resolvePackageRuntimePreflight(params: {
         await import("./update-command-node-runtime-resolution.js");
       const recovered = await resolveTargetNodeRuntime({
         engine: target.nodeEngine,
-        // Early admission shares guarded discovery, without provisioning authority.
         recovery: params.engineOnly ? { env: runtimeRecovery.env } : runtimeRecovery,
         timeoutMs: params.timeoutMs,
       });
       if (recovered) {
-        // Runtime recovery already admitted this executable; a best-effort warning probe must not block it.
         const recoveredInfo = await resolvePackageRuntimeForPreflight({
           nodeRunner: recovered,
           timeoutMs: params.timeoutMs,
@@ -297,8 +317,6 @@ export async function resolvePackageRuntimePreflight(params: {
             continuation,
           })
         : undefined;
-    // An early engine refusal for the service's own Node needs the same owner step when this
-    // updater cannot rewrite that service definition; retrying from a new shell Node refuses again.
     const serviceKeepsNode = params.engineOnly
       ? nodeRunner === params.service?.serviceNodeRunner && !canRefreshService
       : params.alreadyCurrent && !canRefreshCurrentService;
@@ -323,8 +341,6 @@ export async function resolvePackageRuntimePreflight(params: {
         ? `Gateway service Node ${runtime.version ?? "unknown"} at ${runtimePath} requires ${target.nodeEngine}. Install ${recommendation ? `Node ${recommendation}` : "a compatible Node runtime"} and update that service definition, then retry; changing the shell's Node alone does not update the service.`
         : undefined;
     const pathEnv = runtimeRecovery?.env ?? {};
-    // Diagnostics name PATH's executable without executing it. Only the shared
-    // runtime recovery owner may probe discovered candidates and admit a fallback.
     const pathNodeRunner = params.engineOnly
       ? resolveExecutableFromPathEnv(
           "node",
@@ -357,8 +373,6 @@ export async function resolvePackageRuntimePreflight(params: {
           : undefined,
       remedy: [runtime.failure, upgrade, serviceHint, ...runtimeHints].filter(Boolean).join("\n"),
     });
-    // The refusal block (problem line plus the owner's recovery steps) leads; the blank line
-    // separates it from the diagnostics that stay in the saved report.
     const owner =
       nodeRunner && nodeRunner === params.service?.serviceNodeRunner
         ? "the Gateway service runs"
@@ -373,7 +387,6 @@ export async function resolvePackageRuntimePreflight(params: {
     return {
       ...(recoverySteps ? { recoverySteps } : {}),
       ...resultError<PackageRuntimePreflight, string>(`${summary}\n\n${diagnostics.message}`),
-      // Preserve the single Node refusal fact; the error retains the full diagnostic.
       failureFacts: diagnostics.failureFacts.slice(0, 1),
     };
   });

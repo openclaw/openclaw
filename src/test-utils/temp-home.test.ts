@@ -1,4 +1,3 @@
-// Tests temporary home directory helper setup and cleanup.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -116,7 +115,6 @@ describe("createTempHomeEnv", () => {
       expect(Object.fromEntries(envKeys.map((key) => [key, process.env[key]]))).toEqual(previous);
       expect(await fs.readFile(marker, "utf8")).toBe("retained fixture");
     } finally {
-      // Release the deliberately retained owner before disposing its fixture.
       rejectClose = false;
       await closeOpenClawStateDatabaseByPathAsync(databasePath);
       unregister();

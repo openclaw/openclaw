@@ -1,24 +1,3 @@
-/**
- * Owner-boundary proof over usage-refresh-stats-measure.ts's synthetic agent DB.
- * First enrich only that fixture: --root <fixture> --prepare-identity.
- * Then: --root <fixture> --operation identity|hydration|accounting --revision <base>
- *   --samples 5 [--cold] [--allocation] [--profile-dir <directory>]
- * Each A1/A2/B sample uses a fresh worker and admitted connection. The exact production
- * SQL owners run inside withHistoryDatabase and its cumulative physical-read counters.
- * A1/A2 load the selected owners from --revision; B uses the working tree. Gitless
- * copies accept --baseline-file <json> --baseline-sha256 <hash>: an exact object
- * mapping the selected repository-relative owner paths below to their source text.
- * Admission/module warmup is excluded; SQLite pages are released before every sample.
- * Cold additionally evicts only the owned DB/WAL with Linux fadvise. Warm retains the
- * OS cache after warming the complete selected operation. Allocation samples this
- * worker, excluding native SQLite allocations. Acceptance: identical complete
- * results, less work and no material regression; physical reads may remain unchanged
- * when both queries use the same pages. Report CPU/time against A/A spread and any
- * >20% regression. These are owner measurements, not Gateway/RPC latency.
- * --flow repeat --actor absent|retained --label A1 exercises the public async readers
- * in this source checkout. Run pinned baseline/candidate checkouts separately; the
- * kernel baseline hooks below do not propagate to the public readers' child workers.
- */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";

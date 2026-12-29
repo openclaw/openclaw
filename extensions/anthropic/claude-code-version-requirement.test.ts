@@ -6,7 +6,6 @@ import {
 
 type Row = Awaited<ReturnType<ClaudeCodeVersionStore["lookup"]>>;
 
-// One backing table shared by separate instances models plugin state across a process restart.
 function requirement(rows: Map<string, Row>, installed?: string, openStore?: () => never) {
   return createClaudeCodeVersionRequirement({
     openStore:

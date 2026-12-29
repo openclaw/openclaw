@@ -13,7 +13,6 @@ import {
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { startSignalObserver } from "./signal-exit-barrier.js";
 
-/** Keep animated labels inside Clack's captured erase width. */
 export function createProgressSpinner(
   options: Parameters<typeof spinner>[0] & { output: NodeJS.WriteStream },
   decorationColumns: number,
@@ -21,7 +20,8 @@ export function createProgressSpinner(
   const { output } = options;
   const readColumns = () =>
     Number.isFinite(output.columns) && output.columns > 0 ? Math.floor(output.columns) : undefined;
-  let columns = readColumns();
+  const initialColumns = readColumns();
+  let columns = initialColumns;
   let label = "";
   let finished = false;
   let releaseSignalObserver: (() => void) | undefined;
@@ -39,10 +39,16 @@ export function createProgressSpinner(
   };
   const resize = () => {
     const next = readColumns();
-    if (columns === undefined || next === undefined || next >= columns) {
+    if (initialColumns === undefined || next === undefined) {
       return;
     }
-    columns = next;
+    // The spinner captures its width at construction, so labels may recover
+    // when the terminal widens again but never past that initial width.
+    const effective = Math.min(next, initialColumns);
+    if (effective === columns) {
+      return;
+    }
+    columns = effective;
     if (columns <= decorationColumns) {
       spin.clear();
     } else {
@@ -58,7 +64,6 @@ export function createProgressSpinner(
         }
         const cookedInput = process.stdin.isTTY && !process.stdin.isRaw;
         releaseSignalObserver = startSignalObserver(() => spin.start(render(message)));
-        // Clack's spinner puts stdin in raw mode and exits 0 on Ctrl+C; keep the terminal's SIGINT.
         if (cookedInput && process.stdin.isRaw) {
           process.stdin.setRawMode(false);
         }
@@ -80,7 +85,6 @@ export function createProgressSpinner(
   };
 }
 
-// Only one active progress renderer may own the terminal line at a time.
 let activeProgress = 0;
 
 type ProgressOptions = {
@@ -130,10 +134,9 @@ export function createCliProgress(options: ProgressOptions): ProgressReporter {
   const canOsc = isTty && supportsOscProgress(process.env);
   const stdinIsRaw = process.stdin.isRaw;
   const wantsSpinner = fallback === undefined || fallback === "spinner";
-  const allowSpinner = wantsSpinner && isTty && !stdinIsRaw;
+  const allowSpinner = wantsSpinner && isTty && process.stdin.isTTY && !stdinIsRaw;
   const allowLine = isTty && fallback === "line";
   if (isTty && stdinIsRaw && wantsSpinner) {
-    // Raw stdin usually means an interactive prompt owns cursor movement.
     return noopReporter;
   }
 
@@ -224,7 +227,6 @@ export function createCliProgress(options: ProgressOptions): ProgressReporter {
   };
 
   const done = () => {
-    // A finally block may finish an already-stopped reporter; never clear a newer owner's line.
     if (finished) {
       return;
     }
@@ -249,7 +251,6 @@ export function createCliProgress(options: ProgressOptions): ProgressReporter {
   return { setLabel, setPercent, tick, done };
 }
 
-/** Run async work with a progress reporter that is always stopped in finally. */
 export async function withProgress<T>(
   options: ProgressOptions,
   work: (progress: ProgressReporter) => Promise<T>,
@@ -262,7 +263,6 @@ export async function withProgress<T>(
   }
 }
 
-/** Run async work with a progress reporter plus a completed/total update adapter. */
 export async function withProgressTotals<T>(
   options: ProgressOptions,
   work: (update: (update: ProgressTotalsUpdate) => void, progress: ProgressReporter) => Promise<T>,

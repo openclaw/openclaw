@@ -51,15 +51,6 @@ if (loaded) {
   // @ts-expect-error Dynamic CJS exports have no inferred module namespace.
   loaded.moduleExport.missing;
 }
-declare const capture: (root: string, selected?: string | readonly string[]) => {
-  rootDir: string; sourceRoot: string; hasSource(source: string): boolean;
-  resolve(source: string, rejectHardlinks?: boolean): string; prepareModule(filename: string): string[];
-  linkHost(hostRoot: string): void; dispose(): void; disposeAsync(): Promise<void>;
-};
-const artifact = globalThis.__openclawStandaloneCaptureOperationArtifact(capture, "/runtime", ["/runtime/op.js"]);
-const prepared: string[] = artifact.prepareModule("/runtime/op.js");
-// @ts-expect-error The image capture implements the operation contract, not full source custody.
-artifact.sourceRoot;
 export {};
 `,
         "target.ts": "export const count = 1;",

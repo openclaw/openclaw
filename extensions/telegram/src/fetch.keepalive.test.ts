@@ -83,7 +83,6 @@ it("rich sends avoid the idle socket retired as a reply starts, without disablin
     async (apiRoot) => {
       await withApi(apiRoot, async (api) => {
         await api.getMe();
-        // Let Undici publish its idle pool state before racing the next request.
         await setImmediate();
         await api.getMe();
         await setImmediate();
@@ -174,6 +173,81 @@ it.each(["close", "body"] as const)(
     );
   },
 );
+
+it("recovers a Telegram media download from a real mid-body TCP reset on the next route", async () => {
+  const payload = Buffer.from("recovered-after-real-tcp-reset");
+  let getFileCalls = 0;
+  const downloadPaths: string[] = [];
+  await withOpenClawTestState({ label: "telegram-real-tcp-reset-media" }, async () => {
+    await withServer(
+      (request, response) => {
+        request.resume();
+        request.on("end", () => {
+          const urlPath = request.url ?? "";
+          if (urlPath.endsWith("/getFile")) {
+            getFileCalls += 1;
+            response.setHeader("content-type", "application/json");
+            response.end(
+              JSON.stringify({
+                ok: true,
+                result: { file_id: "file-1", file_path: "documents/note.txt" },
+              }),
+            );
+            return;
+          }
+          downloadPaths.push(urlPath);
+          if (downloadPaths.length === 1) {
+            response.writeHead(200, {
+              "content-type": "text/plain",
+              "content-length": String(payload.length + 200),
+            });
+            response.write("partial-bytes");
+            void setImmediate().then(() => request.socket.resetAndDestroy());
+            return;
+          }
+          response.writeHead(200, {
+            "content-type": "text/plain",
+            "content-length": String(payload.length),
+          });
+          response.end(payload);
+        });
+      },
+      async (apiRoot) => {
+        await withApi(apiRoot, async (api) => {
+          const transport = resolveTelegramTransport();
+          try {
+            const media = await resolveMedia({
+              budget: new AbortController().signal,
+              ctx: {
+                message: {
+                  document: {
+                    file_id: "file-1",
+                    file_unique_id: "unique-1",
+                    file_name: "note.txt",
+                  },
+                },
+                getFile: (signal) => api.getFile("file-1", signal),
+              },
+              token: "123456:fixture-token",
+              transport,
+              apiRoot,
+              dangerouslyAllowPrivateNetwork: true,
+              maxBytes: 1_024,
+            });
+            assert(media);
+            expect(getFileCalls).toBe(1);
+            expect(downloadPaths).toEqual(
+              Array(2).fill("/file/bot123456:fixture-token/documents/note.txt"),
+            );
+            expect(await readFile(media.path)).toEqual(payload);
+          } finally {
+            await transport.close();
+          }
+        });
+      },
+    );
+  });
+});
 
 it("downloads distinct concurrent attachments, cancels an in-flight body, and recovers through SOCKS", async () => {
   await withOpenClawTestState({ label: "telegram-socks-media" }, async () => {

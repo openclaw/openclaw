@@ -84,7 +84,6 @@ export function buildDiscordInboundAccessContext(params: {
   channelTopic?: string;
 }) {
   return {
-    // Use the admitted parent identity, never the thread's user-controlled title.
     toolPolicy:
       params.isGuild && params.channelConfig?.matchSource === "parent"
         ? resolveDiscordGroupToolPolicy({

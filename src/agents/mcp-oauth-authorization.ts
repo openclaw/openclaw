@@ -10,7 +10,6 @@ import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { retainMcpOAuthAuthorizationState } from "./mcp-oauth-store.authorization.js";
 import { mutateMcpOAuthStore, readMcpOAuthStoreReadOnly } from "./mcp-oauth-store.js";
 
-/** Capture native credential custody without refreshing or holding a flow lease over a source. */
 export async function captureMcpOAuthAuthorization(params: {
   identity: McpOAuthIdentity;
   assertCurrent: () => void;
@@ -51,9 +50,6 @@ export async function captureMcpOAuthAuthorization(params: {
       throw new McpConnectionAuthorityError("retired");
     }
     if (!store.authorizationId) {
-      // Legacy rows acquire their incarnation through the existing serialized writer.
-      // Capture may run inside login verification; take no lease unless initialization
-      // is necessary, and release it before any connection/network callback can run.
       await withOpenClawStateLeaseAsync(
         { scope: "core:mcp-oauth", key: storeKey, leaseMs: 60_000, waitMs: 30_000 },
         context,

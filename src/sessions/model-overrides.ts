@@ -10,10 +10,8 @@ export {
   ModelSelectionLockedError,
 } from "./model-selection-error.js";
 
-/** User or automatic model/provider override selection for a session entry. */
 export type ModelOverrideSelection =
   | { provider: string; model: string; isDefault?: boolean }
-  /** Returning to the default when the agent has no configured model to name. */
   | { provider?: undefined; model?: undefined; isDefault: true };
 
 export const MODEL_SELECTION_LOCKED_RESET_MESSAGE =
@@ -25,7 +23,6 @@ export function isModelSelectionLocked(entry: SessionEntry | undefined): boolean
   return entry?.modelSelectionLocked === true;
 }
 
-/** A locked harness owns both model selection and transcript lineage. */
 export function assertModelSelectionUnlocked(
   entry: SessionEntry,
   message = MODEL_SELECTION_LOCKED_MESSAGE,
@@ -58,7 +55,29 @@ function setField<K extends keyof SessionEntry>(
   return true;
 }
 
-/** Applies a model/auth-profile override to a session entry and clears stale runtime fields. */
+export function applyAuthProfileOverrideToSessionEntry(params: {
+  entry: SessionEntry;
+  profileOverride: string | undefined;
+  profileOverrideSource?: "auto" | "user";
+  markLiveSwitchPending?: boolean;
+}): boolean {
+  const { entry, profileOverride } = params;
+  assertModelSelectionUnlocked(entry);
+  let changed: boolean;
+  if (profileOverride) {
+    changed = setField(entry, "authProfileOverride", profileOverride);
+    changed =
+      setField(entry, "authProfileOverrideSource", params.profileOverrideSource ?? "user") ||
+      changed;
+  } else {
+    changed = clearDefinedFields(entry, "authProfileOverride", "authProfileOverrideSource");
+  }
+  if (changed && params.markLiveSwitchPending) {
+    entry.liveModelSwitchPending = true;
+  }
+  return clearDefinedFields(entry, "authProfileOverrideCompactionCount") || changed;
+}
+
 export function applyModelOverrideToSessionEntry(params: {
   entry: SessionEntry;
   selection: ModelOverrideSelection;
@@ -71,11 +90,9 @@ export function applyModelOverrideToSessionEntry(params: {
 }): { updated: boolean } {
   const { entry, selection, profileOverride } = params;
   assertModelSelectionUnlocked(entry);
-  const profileOverrideSource = params.profileOverrideSource ?? "user";
   const selectionSource = params.selectionSource ?? "user";
   let updated: boolean;
   let selectionUpdated: boolean;
-  let profileUpdated = false;
 
   if (selection.isDefault) {
     selectionUpdated = params.explicitDefaultSelection
@@ -107,7 +124,6 @@ export function applyModelOverrideToSessionEntry(params: {
     updated = clearDefinedFields(entry, "model", "modelProvider") || updated;
   }
 
-  // Switching to the default may only replace steering/fallback runtime fields.
   if (selection.isDefault && runtimePresent && !runtimeAligned) {
     selectionUpdated = true;
   }
@@ -115,28 +131,27 @@ export function applyModelOverrideToSessionEntry(params: {
   const shouldClearModelDerivedState = selectionUpdated || (runtimePresent && !runtimeAligned);
   if (shouldClearModelDerivedState) {
     updated =
-      clearDefinedFields(entry, "contextTokens", "contextTokensSource", "contextBudgetStatus") ||
-      updated;
+      clearDefinedFields(
+        entry,
+        "contextTokens",
+        "contextTokensSource",
+        "contextBudgetStatus",
+        "promptCacheExpiresAt",
+      ) || updated;
   }
 
-  if (profileOverride) {
-    profileUpdated = setField(entry, "authProfileOverride", profileOverride);
-    profileUpdated =
-      setField(entry, "authProfileOverrideSource", profileOverrideSource) || profileUpdated;
-  } else if (!params.preserveAuthProfileOverride) {
-    profileUpdated = clearDefinedFields(entry, "authProfileOverride", "authProfileOverrideSource");
-  }
-  updated = profileUpdated || updated;
   if (profileOverride || !params.preserveAuthProfileOverride) {
-    updated = clearDefinedFields(entry, "authProfileOverrideCompactionCount") || updated;
+    updated =
+      applyAuthProfileOverrideToSessionEntry({
+        entry,
+        profileOverride,
+        profileOverrideSource: params.profileOverrideSource,
+        markLiveSwitchPending: params.markLiveSwitchPending,
+      }) || updated;
   }
 
-  // Clear stale fallback notice when the user explicitly switches models.
   if (updated) {
-    if ((selectionUpdated || profileUpdated) && params.markLiveSwitchPending) {
-      // Pending without modelOverride is the deliberate encoding for "switch
-      // back to the agent default": the default branch above also clears the
-      // runtime model fields so live-switch resolution lands on the default.
+    if (selectionUpdated && params.markLiveSwitchPending) {
       entry.liveModelSwitchPending = true;
     }
     delete entry.fallbackNotice;
@@ -146,13 +161,6 @@ export function applyModelOverrideToSessionEntry(params: {
   return { updated };
 }
 
-/**
- * Repairs overrides where legacy provider/model fields were stored as provider/model strings.
- * `isKnownRoute` reports whether the stored pair is a real, selectable model on its own
- * provider; such a pair is a deliberate direct selection (e.g. `anthropic/claude-opus-5-5`
- * beside a `clawrouter/anthropic/claude-opus-5-5` default), not a split wrapper, and stays
- * untouched.
- */
 export function repairProviderWrappedModelOverride(params: {
   entry: SessionEntry;
   defaultProvider: string;

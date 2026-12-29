@@ -3,6 +3,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { memoryRecallResult } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { Type } from "typebox";
 import {
   handleDynamicToolCallWithTimeout,
@@ -87,6 +88,78 @@ async function discoveryProjector() {
 }
 
 describe("CodexAppServerEventProjector dynamic tool projection", () => {
+  it.each(["root", "nested", "both"])(
+    "keeps background media identities through native completion (%s)",
+    async (shape) => {
+      await withOpenClawTestState({ prefix: "openclaw-codex-media-identities-" }, async () => {
+        const params = await createParams();
+        const { projector, events } = await createProjection(params);
+        const ids = { runId: "run-image", taskId: "task-image" };
+        const bridge = createCodexDynamicToolBridge({
+          tools: [
+            {
+              name: "image_generate",
+              label: "Image",
+              description: "Synthetic image generation",
+              parameters: Type.Object({}),
+              execute: async () => ({
+                content: [{ type: "text", text: "Background task started." }],
+                details: {
+                  async: true,
+                  status: "started",
+                  ...(shape === "nested" ? {} : ids),
+                  ...(shape === "root" ? {} : { task: ids }),
+                },
+              }),
+            },
+          ],
+          signal: new AbortController().signal,
+          hookContext: { runId: params.runId },
+        });
+        const call = {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          callId: "call-image",
+          tool: "image_generate",
+          arguments: {},
+        };
+        projector.recordDynamicToolCall(call);
+        const response = await handleDynamicToolCallWithTimeout({
+          call,
+          toolBridge: bridge,
+          signal: new AbortController().signal,
+          timeoutMs: 1000,
+        });
+        const wire = toCodexDynamicToolProtocolResponse(response);
+        recordCodexDynamicToolResult(projector, call, response, wire);
+        const expected = {
+          toolName: "image_generate",
+          asyncStarted: true,
+          asyncTaskRunId: ids.runId,
+          asyncTaskId: ids.taskId,
+          isError: false,
+        };
+        expect(events.result(bridge.telemetry).toolMetas).toContainEqual(
+          expect.objectContaining(expected),
+        );
+        await events.completed({
+          type: "dynamicToolCall",
+          id: call.callId,
+          namespace: null,
+          tool: call.tool,
+          arguments: call.arguments,
+          status: "completed",
+          contentItems: wire.contentItems,
+          success: wire.success,
+          durationMs: 1,
+        });
+        expect(events.result(bridge.telemetry).toolMetas).toContainEqual(
+          expect.objectContaining(expected),
+        );
+      });
+    },
+  );
+
   it.each([false, true])(
     "preserves replay safety through dynamic tool settlement (async: %s)",
     async (asyncStarted) => {
@@ -208,7 +281,7 @@ describe("CodexAppServerEventProjector dynamic tool projection", () => {
       expect(rows.map((row) => row.role)).toEqual(["user", "assistant", "toolResult", "assistant"]);
       expect(rows[2]).not.toHaveProperty("__openclaw.resultContentSource");
       expect(rows.filter((row) => Reflect.get(row, "__openclaw")?.turnTainted === true)).toEqual(
-        quarantined ? [rows[3]] : [],
+        quarantined ? [rows[2], rows[3]] : [],
       );
     },
   );
@@ -336,7 +409,6 @@ describe("CodexAppServerEventProjector dynamic tool projection", () => {
         if (closed) {
           await projector.closeProjection();
         } else {
-          // Admitted native results still settle after abort until finalization closes projection.
           projector.markAborted();
         }
         const transcriptBeforeRelease = await readSessionTranscriptEvents(sessionTarget);
@@ -430,6 +502,38 @@ describe("CodexAppServerEventProjector dynamic tool projection", () => {
     ]);
     expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: true, replaySafe: false });
   });
+
+  it.each([
+    ["recorded", true],
+    ["rejected", false],
+  ] as const)(
+    "carries terminate for a %s structured_output into attempt results",
+    async (_label, success) => {
+      const { projector, events } = await createProjection();
+      const call = { callId: "call-so-1", tool: "structured_output", arguments: { result: {} } };
+      const contentItems = [{ type: "inputText" as const, text: "recorded" }];
+      projector.recordDynamicToolCall(call);
+      projector.recordDynamicToolResult({ ...call, terminate: true, success, contentItems });
+      await events.completed({
+        type: "dynamicToolCall",
+        ...call,
+        id: call.callId,
+        namespace: null,
+        status: "completed",
+        contentItems,
+        success,
+        durationMs: 1,
+      });
+
+      expect(
+        events
+          .result()
+          .toolMetas.map(({ toolName, terminate, isError }) => ({ toolName, terminate, isError })),
+      ).toEqual([
+        { toolName: "structured_output", terminate: success ? true : undefined, isError: !success },
+      ]);
+    },
+  );
 
   it("does not replay transcript summaries when only tool output is enabled", async () => {
     const onToolResult = vi.fn();

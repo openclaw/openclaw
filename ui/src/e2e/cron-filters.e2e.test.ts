@@ -419,6 +419,31 @@ suite.define(() => {
     });
   });
 
+  it("returns from Edit to the chosen automation’s history with Back", async () => {
+    const job = cronJob("morning-digest", "Morning digest", { kind: "every", everyMs: 86_400_000 });
+    await suite.withPage(contextOptions, async ({ page }) => {
+      await installCronGateway(page, {
+        "cron.list": cronListResponseFixture(cronListResponse([job])),
+        "cron.get": job,
+        "cron.runs": cronRunsResponse([run(1, job.id, "Morning report ready")]),
+      });
+      await page.goto(`${suite.server.baseUrl}cron`);
+      await openAutomationActivity(page);
+      await openAutomation(page, job.id);
+      const historyUrl = page.url();
+      await page.locator('[data-test-id="cron-edit"]').click();
+      await page.locator("fieldset.cron-editor").waitFor();
+      await page.goBack();
+      await page.locator('.cron-page[data-view="detail"] .cron-run-entry__header').click();
+      expect(page.url()).toBe(historyUrl);
+      await page.goForward();
+      await page.locator("fieldset.cron-editor").waitFor();
+      await page.locator('[data-test-id="cron-cancel"]').click();
+      await page.locator('.cron-page[data-view="detail"]').waitFor();
+      expect(page.url()).toBe(historyUrl);
+    });
+  });
+
   it("creates and edits agent-turn jobs with an explicit zero timeout", async () => {
     const existingJob = {
       ...cronJob("existing-no-timeout", "Existing no-timeout task", {
@@ -449,7 +474,6 @@ suite.define(() => {
       expect(requestParams(addRequest)).toMatchObject({
         payload: agentPayload("Continue until the new task finishes"),
       });
-      // The Gateway names a new automation from its prompt.
       expect(requestParams(addRequest)).not.toHaveProperty("name");
 
       await openAutomation(page, existingJob.id);

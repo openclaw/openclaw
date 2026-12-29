@@ -91,7 +91,6 @@ it.each(["loaded", "unrestricted", "owner-only", "disabled"] as const)(
         },
       }),
     ]);
-    // Loaded plugins are absent from both catalog discovery buckets.
     discoverChannels.mockReturnValue(
       makeChannelSetupEntries({ entries: [{ id: channel, meta: makeMeta(channel, label) }] }),
     );
@@ -119,7 +118,6 @@ it.each(["loaded", "unrestricted", "owner-only", "disabled"] as const)(
     const next = await runChannelSetup(
       cfg,
       { note, select },
-      // Eager setup reaches the fallback guard without the earlier deferred guard.
       policy === "disabled"
         ? { skipConfirm: true, skipDmPolicyPrompt: true }
         : {

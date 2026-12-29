@@ -1,4 +1,3 @@
-/** Cleanup must not replace a generation failure, even when either rejection is undefined. */
 export async function rethrowAfterMediaCleanup(
   error: unknown,
   cleanup: () => void | Promise<void>,

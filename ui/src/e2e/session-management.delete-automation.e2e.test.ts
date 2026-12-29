@@ -18,6 +18,7 @@ suite.define(() => {
       suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
         const main = sessionRow("agent:main:main", "Main", 1);
         const target = sessionRow("agent:main:backup", "Backup maintenance", 2, {
+          label: "",
           hasAutomation: true,
         });
         const gateway = await ui.installSessionRows(page, [main, target], {
@@ -56,22 +57,32 @@ suite.define(() => {
         );
         const row =
           surface === "list"
-            ? page.locator(".session-data-row").filter({ hasText: target.label })
+            ? page.locator(".session-row").filter({ hasText: target.displayName })
             : page.locator('.sidebar-recent-session[data-session-key="' + target.key + '"]');
         const openDelete = async () => {
           await ui.visible(row);
+          const openingFrame =
+            surface === "sidebar"
+              ? await page.addStyleTag({
+                  content: `openclaw-session-menu .session-menu__panel[data-phase="opening"] {
+                    animation-play-state: paused;
+                    animation-delay: -1ms;
+                  }`,
+                })
+              : null;
           if (surface === "sidebar") {
             await row.click({ button: "right" });
           } else {
             await ui.button(row, "Open session menu", false).click();
           }
-          await ui.menuItem(page, "Advanced").click();
+          const menu = page.getByRole("menu", { name: "Actions for Backup maintenance" });
+          await ui.menuItem(menu, "Advanced").click();
           await gateway.setMethodDelay("users.list", null);
+          await openingFrame?.evaluate((style) => style.parentNode?.removeChild(style));
           await support.activateSelfRemovingControl(
             ui.menuItem(page.locator("openclaw-session-menu"), "Delete…"),
           );
           const dialog = await support.waitForConfirmModal(page);
-          // Bound automations render as cards that name the job without its ID.
           await dialog
             .getByRole("listitem")
             .filter({ hasText: "Nightly backup" })
@@ -89,10 +100,12 @@ suite.define(() => {
           path.join(suite.artifactDir, "delete-automation-" + surface + ".png"),
           frame.elements[0]!.png,
         );
+        const text = await dialog.textContent();
+        expect.soft(text).toContain("Delete “Backup maintenance”?");
         expect
-          .soft(await dialog.textContent())
+          .soft(text)
           .toContain(
-            'Automations linked to "Backup maintenance" may keep running after deletion. Disable or remove them separately.',
+            'Automations linked to "Backup maintenance" may keep running after deletion. In Automations, disable jobs to stop future runs. To remove copied chat text, edit or delete the reminder.',
           );
         await ui.button(dialog, "Cancel").click();
         await dialog.waitFor({ state: "detached" });

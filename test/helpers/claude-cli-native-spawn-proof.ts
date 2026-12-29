@@ -5,6 +5,8 @@ import { hasErrnoCode } from "../../src/infra/errno.js";
 import { runUtf8CommandWithTimeout } from "../../src/process/exec.js";
 import { createOpenClawTestInstance } from "./openclaw-test-instance.js";
 
+const CLAUDE_CLI_FIXTURE_VERSION = "2.1.299";
+
 type ClaudeCliSpawnProofKind = "native" | "node-leading" | "npm-shim";
 
 export type ClaudeCliSpawnProofLaunch =
@@ -22,8 +24,6 @@ export type ClaudeCliSpawnProof = {
   launches: unknown[];
 };
 
-// A controlled external CLI speaks the same initialize/user/result protocol as
-// the Anthropic transport fixtures. No provider request or real credential is used.
 const CLAUDE_CLI = String.raw`
 const fs = require("node:fs");
 const { createInterface } = require("node:readline");
@@ -34,7 +34,7 @@ fs.appendFileSync(process.env.CLAUDE_SPAWN_PROOF_LOG, JSON.stringify({
   phase, platform: process.platform, pid: process.pid, executable: process.execPath,
   entrypoint: process.argv[1], execArgv: process.execArgv,
 }) + "\n");
-if (phase === "version") { console.log("2.1.205 (Claude Code)"); process.exit(0); }
+if (phase === "version") { console.log("${CLAUDE_CLI_FIXTURE_VERSION} (Claude Code)"); process.exit(0); }
 if (phase === "auth") {
   console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: "fixture@example.test" }));
   process.exit(0);
@@ -135,7 +135,6 @@ const PROCESS_ENV: Record<string, true> = {
   PROGRAMW6432: true,
   ALLUSERSPROFILE: true,
   CI: true,
-  // The shared state fixture replaces these; extraEnv must not erase its replacements.
   HOME: true,
   USERPROFILE: true,
   HOMEDRIVE: true,
@@ -147,11 +146,8 @@ const PROCESS_ENV: Record<string, true> = {
   PI_CODING_AGENT_DIR: true,
 };
 
-// Cold csc.exe usually takes seconds but has exceeded 30s on loaded Windows
-// runners. Compilation is suite setup, not the launch contract under test.
 const NATIVE_LAUNCHER_COMPILE_TIMEOUT_MS = 120_000;
 
-/** Compile the native claude.exe once; it reads every fixture path from the proof env. */
 export async function compileClaudeCliNativeLauncher(outputDir: string): Promise<string> {
   const windowsRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT;
   if (!windowsRoot) {
@@ -177,7 +173,6 @@ export async function compileClaudeCliNativeLauncher(outputDir: string): Promise
   return launcher;
 }
 
-/** Run the ordinary shipped agent command, not the auth-binding/isolated-exec path. */
 export async function runClaudeCliNativeSpawnProof(
   launch: ClaudeCliSpawnProofLaunch,
 ): Promise<ClaudeCliSpawnProof> {
@@ -213,7 +208,7 @@ export async function runClaudeCliNativeSpawnProof(
       path.join(packageDir, "package.json"),
       JSON.stringify({
         name: "@anthropic-ai/claude-code",
-        version: "2.1.205",
+        version: CLAUDE_CLI_FIXTURE_VERSION,
         bin: { claude: "cli.js" },
       }),
     );

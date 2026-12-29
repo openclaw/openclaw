@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { omit, Show } from "solid-js";
+import { createMemo, omit, onSettled, Show } from "solid-js";
 import { iconData } from "../../../components/icon-data.ts";
 import { Icon, type IconName } from "../../../components/solid/icon.tsx";
 import type { PluginToolIcons } from "../chat-tool-icon-controller.ts";
@@ -25,8 +25,11 @@ export function syncToolDisclosureOverflow(event: Event, content: HTMLElement | 
 
 export function ToolIcon(props: {
   name: string;
+  placeholder?: boolean;
   tool?: { toolName: string; pluginToolIcons?: PluginToolIcons };
 }) {
+  const shown = createMemo(() => (props.placeholder ? undefined : props.tool));
+  onSettled(() => shown()?.pluginToolIcons?.shown?.(shown()!.toolName));
   const activityIcon = () => props.tool?.pluginToolIcons?.get(props.tool.toolName);
   const fallbackIcon = () => {
     // SAFETY: Own icon-data keys are the IconName union; unknown names use its puzzle entry.
@@ -74,5 +77,39 @@ export function ChatToolIcon(
     <openclaw-chat-tool-icon {...attributes}>
       <ToolIcon name={props.name} tool={props.tool} />
     </openclaw-chat-tool-icon>
+  );
+}
+
+export function LoadingToolRow(props: {
+  icon: JSX.Element;
+  iconLabel?: string;
+  running?: boolean;
+  outcome?: JSX.Element;
+  children: JSX.Element;
+}) {
+  return (
+    <button
+      class={[
+        "chat-inline-disclosure chat-tool-msg-summary",
+        { "chat-tool-row": props.running !== undefined, "chat-tool-row--running": props.running },
+      ]}
+      type="button"
+      disabled
+      aria-busy="true"
+    >
+      <span
+        class="chat-tool-msg-summary__icon"
+        role={props.iconLabel ? "img" : undefined}
+        aria-label={props.iconLabel}
+        title={props.iconLabel}
+      >
+        {props.icon}
+      </span>
+      <span class="chat-tool-disclosure__content">{props.children}</span>
+      {props.outcome}
+      <span class="chat-tool-row__chevron" aria-hidden="true">
+        <Icon name="chevronRight" />
+      </span>
+    </button>
   );
 }

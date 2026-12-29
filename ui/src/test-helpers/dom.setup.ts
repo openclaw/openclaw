@@ -4,10 +4,8 @@ import { cleanupSolid } from "./solid-cleanup.ts";
 import { installSafeLocalStorageForTesting } from "./storage.ts";
 import { beginUiLeakCheck, reportUiLeaks } from "./unit-leak-guard.ts";
 
-// Setup files run for every test file; ordinary helpers stay cached with isolate:false.
 afterEach(cleanupSolid);
 
-// The outer hook observes state after local afterEach and onTestFinished cleanup.
 aroundEach(async (runTest, { task }) => {
   if (task.file.projectName !== "unit") {
     return runTest();
@@ -32,7 +30,6 @@ if (typeof document !== "undefined" && !("__vitest_browser__" in globalThis)) {
   // mock-isolation: JSDOM rendering tests assume admission; the real browser gate has E2E coverage.
   vi.doMock("../app/boot-capabilities.ts", () => ({ unsupportedControlUiBrowser: false }));
 
-  // JSDOM does not load fonts; browser layout tests retain the native FontFaceSet.
   if (!document.fonts) {
     Object.defineProperty(document, "fonts", {
       configurable: true,
@@ -40,8 +37,6 @@ if (typeof document !== "undefined" && !("__vitest_browser__" in globalThis)) {
     });
   }
 
-  // JSDOM has no layout. Geometry/visibility tests install controlled observers;
-  // ordinary rendering fixtures treat their mounted content as visible.
   const globals = {
     Highlight: class extends Set<Range> {
       constructor(...ranges: Range[]) {
@@ -116,14 +111,11 @@ if (typeof document !== "undefined" && !("__vitest_browser__" in globalThis)) {
 
   defineMissing(globalThis, "CSS", { value: {} });
   defineMissing(CSS, "highlights", { value: new Map<string, Highlight>() });
-  // JSDOM ranges have no layout; geometry-specific tests supply their own bounds.
   defineMissing(Range.prototype, "getBoundingClientRect", {
     writable: true,
     value: () => new DOMRect(),
   });
 
-  // Synthetic pointer events have no browser capture owner. Keep capture and
-  // release observable to drag lifecycles and the unit leak guard.
   const pointerCaptures = new WeakMap<Element, Set<number>>();
   const dispatchCapture = (element: Element, type: string, pointerId: number) => {
     element.dispatchEvent(
@@ -177,11 +169,9 @@ if (typeof document !== "undefined" && !("__vitest_browser__" in globalThis)) {
   });
 }
 
-// JSDOM has no Web Animations API; native overlay tests use an empty animation list.
 const elementPrototype = typeof Element === "undefined" ? undefined : Element.prototype;
 defineMissing(elementPrototype, "getAnimations", { value: () => [] });
 
-// JSDOM has no layout or scrolling; browser tests retain the native method.
 defineMissing(elementPrototype, "scrollIntoView", { writable: true, value: () => {} });
 
 const dialogPrototype =
@@ -197,9 +187,6 @@ defineMissing(dialogPrototype, "close", {
   },
 });
 
-// Node 25+ exposes accessor-backed WebStorage that can be disabled or inert.
-// Vitest intentionally rejects all storage accessors, so jsdom needs an owned
-// value descriptor even when invoking the original getter appears to work.
 function globalLocalStorageIsUsable(): boolean {
   try {
     const existing = globalThis.localStorage;

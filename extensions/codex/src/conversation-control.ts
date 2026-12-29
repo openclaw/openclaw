@@ -197,8 +197,6 @@ export async function setCodexConversationModel(input: {
       : {};
   const identity = params.identity;
   if (identity.kind === "session" && identity.sessionKey) {
-    // SessionEntry owns the desired model; retain the loaded binding until
-    // lifecycle reconciliation can rotate its native generation safely.
     const updated = await prepareSessionEntryPatch({
       agentId: identity.agentId,
       storePath:
@@ -244,8 +242,6 @@ export async function setCodexConversationModel(input: {
       );
     }
   } else {
-    // Conversation bindings and ephemeral sessions own native selection;
-    // ambient outer-session metadata must never redirect their runtime.
     await patchThreadBinding(
       params.bindingStore,
       params.identity,
@@ -274,8 +270,6 @@ export async function setCodexConversationFastMode(params: {
     return `Codex fast mode: ${isCodexFastServiceTier(binding.serviceTier) ? "on" : "off"}.`;
   }
   const serviceTier: CodexServiceTier = params.enabled ? "priority" : "flex";
-  // Fast mode is sent on each later turn; do not require Codex to accept an
-  // immediate thread/resume control request just to persist the preference.
   await patchThreadBinding(
     params.bindingStore,
     params.identity,
@@ -317,14 +311,12 @@ export async function setCodexConversationPermissions(params: {
     return `Codex permissions: ${formatPermissionsMode(entry.permissionMode)}.`;
   }
   if (!params.patchSessionPermissions) {
-    // Only verified entries carry operator authority for a permission write.
     return operatorRefusalText("channel-unverified", "change Codex permissions");
   }
-  // The Gateway owner persists the mode and retires/restarts the captured native run together.
   await params.patchSessionPermissions({
     permissionMode: params.mode === "yolo" ? "full" : "guarded",
   });
-  return `Codex permissions set to ${params.mode === "yolo" ? "full access" : "guarded"}.`;
+  return `Codex permissions set to ${params.mode === "yolo" ? "full access" : "guarded"}. The change applies from the next turn.`;
 }
 
 export function parseCodexFastModeArg(arg: string | undefined): boolean | undefined {

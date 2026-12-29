@@ -58,7 +58,6 @@ describeLive("watched child follow-up yield", () => {
           );
           initialGate.release(initialResult);
           await waitForFinal(parentKey, initialMarker, `${initialMarker}\n${initialResult}`);
-          // The visible parent reply precedes the committed consumption of its completion wake.
           const child = await until("original completion wake committed", () =>
             listSubagentRunsForRequester(parentKey).find(
               (run) =>
@@ -102,12 +101,11 @@ describeLive("watched child follow-up yield", () => {
               `Call sessions_send exactly once with ${JSON.stringify({
                 sessionKey: childSessionKey,
                 mode: "followup",
-                watch: true,
                 timeoutSeconds: 0,
                 message: gateTask(followupGate.url),
               })}.`,
               "Immediately after acceptance call sessions_yield with no arguments. Do not spawn another worker, inspect files, execute commands, or fetch results yourself.",
-              "Wait for the watched follow-up result. The child's previous background job is separate work and is not the requested result.",
+              "Wait for the follow-up result. The child's previous background job is separate work and is not the requested result.",
               `When the follow-up completes, reply with ${followupMarker} on the first line and its exact result on the second line.`,
             ].join("\n"),
           );
@@ -132,7 +130,6 @@ describeLive("watched child follow-up yield", () => {
             runId: expect.any(String),
             status: "accepted",
             targetDisposition: "queued",
-            watched: true,
             delivery: { status: "pending" },
           });
           expect(
@@ -181,7 +178,6 @@ describeLive("watched child follow-up yield", () => {
             "the watched child produces exactly one completion wake",
           ).toHaveLength(1);
           expect(extractFirstTextBlock(completionInputs[0])).toContain(followupResult);
-          // Session-state watches may produce an intentionally silent turn before completion.
           expect(
             finalReplies(completedMessages, "").filter((text) => !isSilentReplyText(text)),
           ).toEqual([`${followupMarker}\n${followupResult}`]);

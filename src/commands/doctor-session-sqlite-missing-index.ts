@@ -15,14 +15,16 @@ import { verifyCanonicalSessionTranscriptSources } from "../infra/session-sqlite
 import { collectRecoveryInventory } from "./doctor-session-sqlite-recovery-inventory.js";
 import type { DoctorSessionSqliteTargetReport } from "./doctor-session-sqlite-types.js";
 
-/** Missing index receipts describe history; only unimported transcript content requires action. */
 export function createMissingSessionIndexVerifier(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
+  integrityCheck?: "quick" | "full";
 }) {
   let inventory: ReturnType<typeof collectRecoveryInventory> | undefined;
   return (target: DoctorSessionSqliteTargetReport): boolean => {
-    if (target.issues.length > 0) {
+    // Verification reads quick_check on the live store; without a requested check the sources stay
+    // protected until an explicit Doctor run verifies them.
+    if (!params.integrityCheck || target.issues.length > 0) {
       return false;
     }
     try {
@@ -50,7 +52,7 @@ export function createMissingSessionIndexVerifier(params: {
         return false;
       }
       const snapshot = readOnlySqliteValidationSnapshot(target);
-      const stats = readOnlySqliteDbStats(target);
+      const stats = readOnlySqliteDbStats(target, params.integrityCheck);
       if (!snapshot.ok || !stats.ok || stats.stats.integrityCheck !== "ok") {
         return false;
       }
@@ -93,7 +95,6 @@ export function createMissingSessionIndexVerifier(params: {
       });
       return true;
     } catch {
-      // Incomplete evidence retains the existing actionable finding; it cannot certify history.
       return false;
     }
   };

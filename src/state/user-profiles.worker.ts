@@ -34,6 +34,8 @@ import {
   type OpenClawIdProfileRoleAssignment,
 } from "./user-profile-openclaw-id.types.js";
 import {
+  deleteOpenClawIdInvitePlaceholders,
+  ensureOpenClawIdInvitePlaceholder,
   ensureOpenClawIdUserProfile,
   linkOpenClawIdUserProfile,
   unlinkOpenClawIdUserProfile,
@@ -48,6 +50,7 @@ import {
   syncGitHubIdentity,
 } from "./user-profile-writes.worker.js";
 import {
+  insertUserProfile,
   inspectProfileAvatarInDatabase,
   requireResolvedUserProfileMetadataById,
   selectResolvedUserProfileById,
@@ -59,6 +62,7 @@ import {
   ensureGatewayOwnerProfile,
   ensureProfileForEmail,
   ensureProfileForTailscaleIdentity,
+  normalizeInitialDisplayName,
 } from "./user-profiles.js";
 import type { ProfileDisplayRow, UserProfileAvatarMime } from "./user-profiles.types.js";
 import type {
@@ -191,6 +195,16 @@ const userProfileWriteOperations = {
     (input: Parameters<typeof ensureOpenClawIdUserProfile>[0], owned) =>
       ensureOpenClawIdUserProfile(input, owned),
   ),
+  "userProfiles.ensureOpenClawIdInvitePlaceholder": createUserProfileWriteOperation(
+    "userProfiles.ensureOpenClawIdInvitePlaceholder",
+    (input: Parameters<typeof ensureOpenClawIdInvitePlaceholder>[0], owned) =>
+      ensureOpenClawIdInvitePlaceholder(input, owned),
+  ),
+  "userProfiles.deleteOpenClawIdInvitePlaceholders": createUserProfileWriteOperation(
+    "userProfiles.deleteOpenClawIdInvitePlaceholders",
+    (input: Parameters<typeof deleteOpenClawIdInvitePlaceholders>[0], owned) =>
+      deleteOpenClawIdInvitePlaceholders(input, owned),
+  ),
   "userProfiles.linkOpenClawId": createUserProfileWriteOperation(
     "userProfiles.linkOpenClawId",
     (input: Parameters<typeof linkOpenClawIdUserProfile>[0], owned) =>
@@ -205,6 +219,25 @@ const userProfileWriteOperations = {
   "userProfiles.syncGitHub": createUserProfileWriteOperation(
     "userProfiles.syncGitHub",
     (input: Parameters<typeof syncGitHubIdentity>[0], owned) => syncGitHubIdentity(input, owned),
+  ),
+  "userProfiles.create": createUserProfileWriteOperation(
+    "userProfiles.create",
+    ({ displayName }: { displayName: string }, owned) =>
+      runUserProfileWriteTransaction(
+        ({ db }) => {
+          const { id } = insertUserProfile(
+            db,
+            normalizeInitialDisplayName(displayName),
+            Date.now(),
+            owned.mutation,
+          );
+          owned.mutation?.authority(id);
+          owned.mutation?.publish(id);
+          return id;
+        },
+        owned,
+        { operationLabel: "user-profiles.create" },
+      ),
   ),
   "userProfiles.ensureOwner": createUserProfileWriteOperation(
     "userProfiles.ensureOwner",

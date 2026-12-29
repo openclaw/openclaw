@@ -44,7 +44,6 @@ async function tick(): Promise<void> {
       try {
         process.kill(-rootPid, 0);
       } catch (error) {
-        // A live intermediate may still hold grandchildren we have not adopted.
         if (hasErrnoCode(error, "ESRCH")) {
           groups.delete(rootPid);
         }
@@ -53,8 +52,6 @@ async function tick(): Promise<void> {
     if (groups.size === 0) {
       return;
     }
-    // Children can belong to any runtime thread. Enumerate our children once
-    // for all terminating groups, never every process on the host per group.
     for (const thread of await readdir("/proc/self/task")) {
       let children: string;
       try {
@@ -70,7 +67,6 @@ async function tick(): Promise<void> {
         } catch {
           continue;
         }
-        // A comm value may contain spaces or parentheses; fields follow its last ')'.
         const [state, ppid, pgid] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
         if (
           !groups.has(Number(pgid)) ||
@@ -81,8 +77,6 @@ async function tick(): Promise<void> {
           continue;
         }
         try {
-          // Keep native initialization lazy and the final wait observation/reap synchronous.
-          // libuv owns tracked roots; only adopted zombies in retained groups belong here.
           if (!isSupported()) {
             groups.clear();
             return;
@@ -90,13 +84,10 @@ async function tick(): Promise<void> {
           if (inspectChildWaitState(pid).kind === "exited") {
             reapChild(pid);
           }
-        } catch {
-          // Retry transient native failures within the group's existing cleanup budget.
-        }
+        } catch {}
       }
     }
   } catch {
-    // Failure to enumerate children is not evidence that the groups are empty.
   } finally {
     scanning = false;
     if (groups.size > 0) {
@@ -109,7 +100,6 @@ async function tick(): Promise<void> {
   }
 }
 
-/** Retain only the terminated group's adopted children after libuv consumes root exit. */
 export function scheduleAdoptedChildZombieReapAfterExit(
   child: TrackedChild,
   usedProcessGroup: boolean,

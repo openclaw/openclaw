@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { expectRequestCounts, makeChatHost } from "./chat-host.test-support.ts";
+import "./chat-outbox-readiness.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";

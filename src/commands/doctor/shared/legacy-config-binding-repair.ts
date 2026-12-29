@@ -1,4 +1,3 @@
-// Repairs canonical binding references after agent config migration.
 import { asNullableRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { AgentSelectionRequiredError } from "../../../agents/agent-scope-config.js";
 import { resolveReadOnlyChannelPluginsForConfig } from "../../../channels/plugins/read-only.js";
@@ -54,7 +53,6 @@ export function pruneBindingsForMissingAgents<T extends object>(cfg: T, changes:
   };
 }
 
-/** Preserve proven route owners before explicit ownership retires implicit account routing. */
 export function repairUnownedChannelAccountBindings({
   config: cfg,
   sourceConfigBeforeMigrations,
@@ -71,7 +69,6 @@ export function repairUnownedChannelAccountBindings({
   const warnings: string[] = [];
   const sourceAgents = asNullableRecord(asNullableRecord(sourceConfigBeforeMigrations)?.agents);
   const sourceList = sourceAgents?.list;
-  // The shipped list fallback used source array order, which keyed rosters cannot recover.
   const legacyDefaultAgentId =
     sourceAgents?.ownership === undefined &&
     sourceAgents?.entries === undefined &&
@@ -125,7 +122,6 @@ export function repairUnownedChannelAccountBindings({
       }
       const agentId = legacyDefaultAgentId;
       if (agentId && agentIds.has(agentId)) {
-        // An exact account fallback preserves narrower precedence and never assigns sibling accounts.
         additions.push({ agentId, match: { channel: channelId, accountId } });
       } else if (missingOwner) {
         warnings.push(

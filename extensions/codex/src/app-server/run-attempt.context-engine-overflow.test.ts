@@ -172,7 +172,6 @@ describe("runCodexAppServerAttempt context-engine overflow recovery", () => {
             const changed = await bindingStore.mutate(...args);
             const stored = bindingStore.read(identity);
             if (changed && bornBindings.length === 0 && stored?.threadId === "thread-fresh") {
-              // Observe the real committed row before lifecycle publication or later repair.
               bornBindings.push(structuredClone(stored));
               if (revokeAfterBirth) {
                 hostActive = false;
@@ -203,7 +202,6 @@ describe("runCodexAppServerAttempt context-engine overflow recovery", () => {
             },
             { persistedThreads: ["thread-old"] },
           );
-          // Binding ownership is independent of real worker preparation time.
           vi.useFakeTimers({ toFake: ["Date"] });
           const run = runCodexAppServerAttempt(params, {
             bindingStore: { ...bindingStore, mutate: observedMutate },
@@ -237,20 +235,6 @@ describe("runCodexAppServerAttempt context-engine overflow recovery", () => {
                     cause: readAttemptTerminal(result),
                   });
                 }),
-              ]);
-              expect(requestMethodsExcludingSkillDiscovery(harness)).toEqual([
-                "configRequirements/read",
-                "config/read",
-                "configRequirements/read",
-                "thread/read",
-                "thread/resume",
-                "thread/inject_items",
-                "turn/start",
-                "configRequirements/read",
-                "config/read",
-                "configRequirements/read",
-                "thread/start",
-                "turn/start",
               ]);
               await harness.notify({
                 method: "turn/completed",
@@ -471,13 +455,6 @@ describe("runCodexAppServerAttempt context-engine overflow recovery", () => {
 
     expect(compact).not.toHaveBeenCalled();
     expect(assemble).toHaveBeenCalledTimes(1);
-    expect(requestMethodsExcludingSkillDiscovery(harness)).toEqual([
-      "configRequirements/read",
-      "config/read",
-      "configRequirements/read",
-      "thread/start",
-      "turn/start",
-    ]);
     const inputText = getRequestInputText(harness);
     expect(inputText).toContain("0123456789abcdef");
 

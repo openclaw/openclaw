@@ -163,7 +163,6 @@ it("runs a script copy only with the cloner’s authority across another operato
         "runtimeAuthority",
         "owner",
         "toolsAllowProvenance",
-        "inferenceBinding",
       ] as const) {
         expect(saved?.[key], key).toBeUndefined();
       }
@@ -171,11 +170,8 @@ it("runs a script copy only with the cloner’s authority across another operato
       const force = () => rpc(manager, "cron.run", { id, mode: "force" });
       await expect(force()).resolves.toMatchObject({ ran: false, reason: "disabled" });
       for (const [patch, refusal] of [
-        [
-          { enabled: true, payload: { kind: "script", script: "return {};" } },
-          /original requester/,
-        ],
-        [{ enabled: true, payload: { kind: "script", toolsAllow: ["*"] } }, /original requester/],
+        [{ enabled: true, payload: { kind: "script", script: "return {};" } }, /own copy/],
+        [{ enabled: true, payload: { kind: "script", toolsAllow: ["*"] } }, /own copy/],
         [
           { enabled: true, state: { triggerState: { target: "other" } } },
           /script manages its own state/,
@@ -187,7 +183,6 @@ it("runs a script copy only with the cloner’s authority across another operato
       let expectedSource = source;
       for (const count of [1, 2]) {
         if (count === 2) {
-          // Only the cloner can re-save the executable; their narrower connection replaces the old grant.
           await rpc(ui(editor, "operator.write"), "cron.update", {
             id,
             patch: { payload: { kind: "script", script: `${payload.script} // edited` } },
@@ -195,7 +190,6 @@ it("runs a script copy only with the cloner’s authority across another operato
           expectedSource = (await cron.readJob(id))?.operatorSource;
           const resavedScopes = expectedSource?.source.snapshot.scopes;
           expect(resavedScopes).toEqual(["operator.write"]);
-          // Settings resends the unchanged target, wake mode and delivery with an edit.
           for (const [caller, everyMs] of [
             [manager, 90_000],
             [cloner, 120_000],
@@ -236,15 +230,22 @@ it("runs a script copy only with the cloner’s authority across another operato
       };
       setRuntimeConfigSnapshot(config);
       await toggle(true);
+      await expect(
+        rpc(manager, "cron.update", {
+          id,
+          patch: { ownerProfileId: manager.authenticatedUserProfile.profileId },
+        }),
+      ).rejects.toThrow(/separate script/);
+      expect(await cron.readJob(id)).toMatchObject({ ownerProfileId: clonerId, enabled: true });
       await expect(cron.run(id, "force")).resolves.toMatchObject({ ran: true });
       const refused = (await cron.readJob(id))?.state;
       expect(refused?.lastRunStatus).toBe("error");
       expect(refused?.lastError).toContain("Choose Clone from the menu");
       expect(effect).toHaveBeenCalledTimes(2);
-      // Management can transfer as usual, but its new owner cannot reauthorize the cloner's code.
+      expect((await cron.readJob(id))?.enabled).toBe(false);
       const newOwner = manager.authenticatedUserProfile.profileId;
       await expect(
-        rpc(manager, "cron.update", { id, patch: { ownerProfileId: newOwner, enabled: true } }),
+        rpc(manager, "cron.update", { id, patch: { ownerProfileId: newOwner } }),
       ).resolves.toMatchObject({ ownerProfileId: newOwner, enabled: false });
       expect((await cron.readJob(id))?.operatorSource).toBeUndefined();
       await expect(toggle(true)).rejects.toThrow(/person who made it/);

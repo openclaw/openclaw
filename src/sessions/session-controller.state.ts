@@ -3,7 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { isEmbeddedRunHandleCompacting } from "../agents/embedded-agent-runner/runs.probes.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
-import { logSessionStateChange } from "../logging/diagnostic-runtime.js";
+import { diagnosticLogger as diag, logSessionStateChange } from "../logging/diagnostic-runtime.js";
 import {
   isDiagnosticSessionStateCurrent,
   peekDiagnosticSessionState,
@@ -11,6 +11,7 @@ import {
   type SessionStateValue,
 } from "../logging/diagnostic-session-state.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
+import { notifyListeners } from "../shared/listeners.js";
 import { assertTurnAdmission } from "./session-controller.admission-rule.js";
 import {
   REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
@@ -22,6 +23,7 @@ import {
   type SessionControllerMailboxClaim,
   type ReplyRunAdmissionSource,
   type SessionControllerEntry,
+  type SessionControllerInput,
   type ReplyRunCompletionObservation,
   sessionControllerOperationState,
 } from "./session-controller.contracts.js";
@@ -49,13 +51,11 @@ export type {
 } from "./session-controller.contracts.js";
 export { waitForReplyBarrierSettlement } from "./session-controller.settlement.js";
 
-/** Read the exact current owner's internal observations, never a replacement's state. */
 export function readSessionControllerOperationState(operation: ReplyOperation | undefined) {
   const active = operation && controllerStorage.controllerEntryByOperation.get(operation)?.active;
   return active && active === operation ? active[sessionControllerOperationState] : undefined;
 }
 
-/** Physical scope participates in selection, not just later writer validation. */
 export function findSessionControllerEntries(
   key: string,
   target?: SessionTarget,
@@ -82,13 +82,24 @@ export function findSessionControllerEntries(
 export function findSessionControllerEntry(
   key: string,
   target?: SessionTarget,
+  candidateBudget?: number,
 ): SessionControllerEntry | undefined {
   const exact = controllerStorage.sessionControllers.get(key);
-  // Registry IDs are private and never substituted for operation.key.
   if (exact && exact.id !== exact.key && !target) {
     return exact;
   }
-  // Key-only lookup can overlap across stores while logical aliases and rekeys remain live.
+  if (candidateBudget !== undefined) {
+    let remaining = candidateBudget;
+    for (const alias of target?.aliases ?? [key.trim()]) {
+      remaining -= Math.max(
+        1,
+        controllerStorage.sessionControllerEntriesByAlias.get(alias)?.size ?? 0,
+      );
+      if (remaining < 0) {
+        return undefined;
+      }
+    }
+  }
   const matches = findSessionControllerEntries(key, target);
   return matches.length === 1 ? matches[0] : undefined;
 }
@@ -118,7 +129,6 @@ export function bindSessionControllerEntryTarget(
       entry.logicalAliases.add(alias);
     }
   }
-  // Nested logical lookups must retain the owner's prepared physical store and agent.
   const agentId = target.agentId ?? entry.target?.agentId;
   const physicalStorePath = target.physicalStorePath ?? entry.target?.physicalStorePath;
   entry.target =
@@ -159,6 +169,13 @@ export function refreshSessionControllerEntryAliases(entry: SessionControllerEnt
   for (const alias of entry.aliases) {
     addSessionControllerEntryAlias(entry, alias);
   }
+  if (
+    (entry.active || entry.mailbox?.entries.some((input) => input.custody.rpcAccepted)) &&
+    (entry.aliases.size !== previousAliases.size ||
+      [...entry.aliases].some((alias) => !previousAliases.has(alias)))
+  ) {
+    notifyGatewayWorkMetricsChanged(new Set([...previousAliases, ...entry.aliases]));
+  }
 }
 function unindexSessionControllerAliases(entry: SessionControllerEntry, aliases: Set<string>) {
   for (const alias of aliases) {
@@ -170,7 +187,6 @@ function unindexSessionControllerAliases(entry: SessionControllerEntry, aliases:
   }
 }
 
-/** Adds a learned incarnation to the exact alias index. */
 export function addSessionControllerEntryAlias(entry: SessionControllerEntry, alias: string): void {
   entry.aliases.add(alias);
   const entries = controllerStorage.sessionControllerEntriesByAlias.get(alias) ?? new Set();
@@ -219,7 +235,6 @@ export {
   hasSessionControllerIdentity,
   isCurrentSessionControllerOperation,
 } from "./session-controller.identity.js";
-/** Drops an entry that holds no custody so historical session keys are not retained. */
 export function pruneSessionControllerEntry(entry: SessionControllerEntry): void {
   if (
     !entry.active &&
@@ -279,7 +294,6 @@ export {
   detachControllerNativeAttempt,
 } from "./session-controller.native-attempt.js";
 
-/** Observe owner departures only for the lifetime of one awaited admission attempt. */
 export function observeReplyRunCompletions(sessionKey: string) {
   const entry = getSessionControllerEntry(sessionKey);
   const observation: ReplyRunCompletionObservation = { changed: false, sources: new Map() };
@@ -314,7 +328,6 @@ export function prepareReplyRunKeyUpdate(
   if (nextKey === operation.key && nextAgentId === operation.agentId) {
     return undefined;
   }
-  // Running and settled operations have already published their abort/steer/wait identity.
   const operationState = readSessionControllerOperationState(operation);
   if (operation.result || stateCleared || operationState?.phase !== "queued") {
     throw new Error(`Cannot rekey reply operation ${operation.key} in phase ${operation.phase}`);
@@ -387,8 +400,10 @@ export function markReplyOperationExecutionStarted(operation: ReplyOperation): v
     return;
   }
   controllerStorage.executionStartedOperations.add(operation);
-  notifyGatewayWorkMetricsChanged();
-  // Roster liveness must not wait for transcript preparation or first model activity.
+  const entry = controllerStorage.controllerEntryByOperation.get(operation);
+  if (entry) {
+    notifyGatewayWorkMetricsChanged(entry.aliases);
+  }
   emitSessionLifecycleEvent({
     sessionKey: operation.key,
     agentId: operation.agentId,
@@ -399,7 +414,6 @@ export function markReplyOperationExecutionStarted(operation: ReplyOperation): v
 export function hasReplyOperationExecutionStarted(operation: ReplyOperation): boolean {
   return controllerStorage.executionStartedOperations.has(operation);
 }
-/** Backend run IDs stay the operation's identity after detach, until the operation settles. */
 export function recordOperationBackendRunId(operation: ReplyOperation, runId: string | undefined) {
   if (!runId) {
     return;
@@ -426,8 +440,6 @@ export function getAttachedBackend(operation: ReplyOperation): ReplyBackendHandl
   return getAttachedBackendAttachment(operation)?.handle;
 }
 
-// Committed output belongs to the bounded finalization owner. Stale recovery
-// must not cancel delivery after the backend has already produced its answer.
 export function hasCommittedReplyOperationOutcome(operation: ReplyOperation): boolean {
   return !operation.result && operation.abortFrozen;
 }
@@ -447,7 +459,6 @@ export function isReplyOperationAbortable(operation: ReplyOperation): boolean {
   }
 }
 
-/** Only the operation's own unforgeable signal can borrow its turn for preflight. */
 export function resolveSessionControllerOperationForSignal(
   signal: AbortSignal | undefined,
 ): ReplyOperation | undefined {
@@ -461,6 +472,21 @@ export function resolveSessionControllerOperationForSignal(
     : undefined;
 }
 
+// Observers run synchronously in registration order. A throw must not skip later
+// releases or turn the delivery barrier's continuation into a rejected promise.
+export function notifyReplyOperationAfterClear(
+  callbacks: Iterable<(sessionId: string) => void>,
+  sessionId: string,
+): void {
+  notifyListeners(callbacks, sessionId, () => {
+    try {
+      diag.warn("reply operation after-clear callback failed");
+    } catch {
+      // A failed diagnostic sink cannot interrupt the remaining releases either.
+    }
+  });
+}
+
 export function runAfterReplyOperationClear(
   operation: ReplyOperation,
   afterClear: (sessionId: string) => void,
@@ -472,10 +498,12 @@ export function runAfterReplyOperationClear(
       controllerStorage.lifecycleAdmissionByOperation.get(operation)?.databaseIdentity,
     );
     if (barrier && source) {
-      void barrier.settled.then(() => afterClear(source.sessionId));
+      void barrier.settled.then(() =>
+        notifyReplyOperationAfterClear([afterClear], source.sessionId),
+      );
       return;
     }
-    afterClear(operation.sessionId);
+    notifyReplyOperationAfterClear([afterClear], operation.sessionId);
     return;
   }
   const state = afterClearState ?? { callbacks: new Set<(sessionId: string) => void>() };
@@ -491,8 +519,6 @@ export function mergeReplyRunAdmissionSource<T extends ReplyRunAdmissionSource>(
   source: T,
   previous?: ReplyRunAdmissionSource,
 ): T {
-  // Only a connected, non-restarted lineage in one store merges, in place so retained
-  // clear callbacks keep a stable source reference.
   if (
     previous &&
     !isReplyOperationAbortedForRestart(previous.operation) &&
@@ -507,7 +533,6 @@ export function mergeReplyRunAdmissionSource<T extends ReplyRunAdmissionSource>(
   return source;
 }
 
-/** Carries the exact operation lineage and physical database into an admission fence. */
 export function resolveReplyRunAdmissionSource(
   operation: ReplyOperation,
   sessionId: string,
@@ -561,11 +586,10 @@ export function clearReplyRunState(params: {
     reason: "reply_operation_ended",
     consumeQueuedTurn: false,
   });
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(entry.aliases);
   notifyReplyRunEnded(entry);
 }
 
-/** Repair only the projection; missing execution never releases retained writer or input custody. */
 export function reconcileSessionControllerDiagnosticState(
   params: SessionRef & { stateGeneration?: number; expectedState?: SessionStateValue },
 ): "idle" | "waiting" | undefined {
@@ -612,17 +636,30 @@ export function reconcileSessionControllerDiagnosticState(
     reason: state === "waiting" ? "session_work_pending" : "stale_session_state_reconciled",
     consumeQueuedTurn: false,
   });
-  // Publish first: waking the mailbox may synchronously start a successor.
   for (const entry of entries) {
     entry.mailbox?.wake();
   }
   return state;
 }
 
-/** Incoming sources consult the same owner policy as the autonomous timer. */
 export function isReplyRunEvidenceStale(operation: ReplyOperation): boolean {
   const action = operation.watchdog.decide().action;
   return action === "stop" || action === "expire_cleanup" || action === "blocked";
+}
+
+/** The watchdog stopped this operation, and no forced cleanup that could retire it is left. */
+export function isReplyOperationCleanupExhausted(operation: ReplyOperation): boolean {
+  return operation.watchdog.isCleanupExhausted();
+}
+
+/** Arrived behind a stuck turn, and that session's active turn is still stuck now. */
+export function isSessionControllerInputBehindStuckRun(input: SessionControllerInput): boolean {
+  const active = input.mailbox.owner.active;
+  return (
+    input.queuedBehindStuckRun === true &&
+    active !== undefined &&
+    isReplyOperationCleanupExhausted(active)
+  );
 }
 
 export function expireVisibleStaleOperation(operation: ReplyOperation | undefined): boolean {
@@ -645,15 +682,12 @@ export {
   getReplyOperationSessionTarget,
   acquireReplyOperationSessionActor,
   captureReplyOperationSessionReader,
-  acknowledgeReplySessionTransition,
 } from "./session-controller.session-reader.js";
 
-/** Release backend waiters after the final attempt, without releasing finalization ownership. */
 export function finishReplyOperationBackend(operation: ReplyOperation): void {
   controllerStorage.backendReadyByOperation.get(operation)?.resolve();
 }
 
-/** Await this exact owner's current backend generation, including recovery startup. */
 export async function waitForReplyOperationBackend(
   operation: ReplyOperation,
   signal?: AbortSignal,

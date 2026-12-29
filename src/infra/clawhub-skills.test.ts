@@ -235,6 +235,16 @@ describe("clawhub skills", () => {
     );
   });
 
+  it("keeps the Trending feed display name when the listing supplies only identity and status", async () => {
+    catalogListing({ family: "skill", name: "weather", ownerHandle: "alice", isOfficial: false });
+    await expect(catalog({ feed: "trending" })).resolves.toMatchObject({
+      items: [
+        { installRef: "@alice/weather", displayName: trendingWeather.displayName, official: false },
+      ],
+      nextCursor: "snapshot:next",
+    });
+  });
+
   it.each([{ family: "code-plugin" }, { ownerHandle: "bob" }])(
     "does not borrow official status from mismatched trending metadata: %j",
     async (mismatch) => {
@@ -276,6 +286,20 @@ describe("clawhub skills", () => {
     const plugin = { packageName: "@openclaw/voice-call", version: "2026.7.23" };
     await reportClawHubPluginInstallTelemetry({ token: "test-token", ...plugin });
     expect(request.body()).toEqual({ event: "plugin_install", ...plugin });
+  });
+
+  it("reports install telemetry only with a credential for its registry", async () => {
+    process.env.CLAWHUB_TOKEN = "test-auth-token";
+    const { fetch } = telemetryRequest();
+    const recorded = { baseUrl: "https://recorded.example", slug: "calendar" };
+
+    await reportClawHubSkillInstallTelemetry(recorded);
+    expect(fetch).not.toHaveBeenCalled();
+    await reportClawHubSkillInstallTelemetry({ slug: "calendar" });
+    await reportClawHubSkillInstallTelemetry({ ...recorded, token: "explicit-test-token" });
+    expect(
+      fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get("Authorization")),
+    ).toEqual(["Bearer test-auth-token", "Bearer explicit-test-token"]);
   });
 
   it("preserves skills-sh references in install telemetry", async () => {

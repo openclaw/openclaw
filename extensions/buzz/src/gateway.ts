@@ -64,8 +64,8 @@ function resolveBuzzProfileName(params: {
 }
 
 export async function startBuzzGatewayAccount(ctx: ChannelGatewayContextV2<ResolvedBuzzAccount>) {
-  const channelRuntime = ctx.channelRuntime as PluginRuntime["channel"] | undefined;
-  const buildContext = channelRuntime?.inbound.buildContext;
+  const channelRuntime = ctx.channelRuntime as PluginRuntime["channel"];
+  const buildContext = channelRuntime.inbound.buildContext;
   const account = ctx.account;
   assertBuzzAccountAvailable(account);
   if (!account.configured) {
@@ -112,7 +112,6 @@ export async function startBuzzGatewayAccount(ctx: ChannelGatewayContextV2<Resol
         since: (channelId) => sinceByRoom.get(channelId) ?? nowSeconds,
         signal: ctx.abortSignal,
         onMessage: async (message, sessionBus, signal, assertCurrent) => {
-          // Subscription filters reduce traffic, but relay events remain untrusted.
           if (!isConfiguredBuzzChannel(configuredChannelIds, message.channelId)) {
             return;
           }
@@ -184,7 +183,6 @@ export async function startBuzzGatewayAccount(ctx: ChannelGatewayContextV2<Resol
       }
       cycleError = error instanceof Error ? error : new Error(String(error));
     } finally {
-      // Retire before fallible async shutdown so new work cannot reacquire this bus.
       if (activeBuses.get(account.accountId) === bus) {
         activeBuses.delete(account.accountId);
       }

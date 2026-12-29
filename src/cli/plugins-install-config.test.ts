@@ -1,4 +1,3 @@
-// Plugin install config tests cover install specs and generated plugin config.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +6,7 @@ import type { OpenClawConfig } from "../config/config.js";
 import { hashConfigIncludeRaw } from "../config/includes.js";
 import type { ConfigWriteOptions } from "../config/io.js";
 import type { ConfigFileSnapshot } from "../config/types.openclaw.js";
+import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import {
   loadConfigForInstall,
   resolvePluginInstallRequestContext,
@@ -67,7 +67,6 @@ const installWriteOptions = {
   inputBase: "source",
   envSnapshotForRestore: { INSTALL_CONFIG_READ_VALUE: "read-time" },
   assertConfigPathForWrite: assertConfigPathForWriteMock,
-  // Central install persistence stamps the journal origin onto every write.
   auditOrigin: "plugin-install",
   expectedConfigPath: "/tmp/config.json5",
   ownedConfigPathForWrite: "/tmp/config.json5",
@@ -117,6 +116,27 @@ describe("loadConfigForInstall", () => {
       "/tmp/plugins.json5": "/tmp/plugins.json5",
     });
     listPersistedBundledPluginRecoveryLocationsMock.mockResolvedValue([]);
+  });
+
+  it("does not read the local plugin identity for a scoped package argument", () => {
+    const root = tempDirs.make("plugin-package-context-");
+    const rawSpec = "@Scope/Demo@ Beta+signed";
+    const localPath = path.join(root, rawSpec);
+    fs.mkdirSync(localPath, { recursive: true });
+    writeFixtureJsonSync(path.join(localPath, "package.json"), { name: rawSpec });
+    writeFixtureJsonSync(path.join(localPath, "openclaw.plugin.json"), {
+      id: "local-demo",
+      configSchema: { type: "object", properties: {} },
+    });
+    withUserPathBaseDirectory(root, () => {
+      expect(resolvePluginInstallRequestContext({ rawSpec })).toEqual({
+        ok: true,
+        request: { rawSpec },
+      });
+      expect(resolvePluginInstallRequestContext({ rawSpec: `./${rawSpec}` })).toMatchObject({
+        request: { bundledPluginId: "local-demo" },
+      });
+    });
   });
 
   it("does not borrow local recovery authority for a resolved registry source", () => {

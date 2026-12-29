@@ -7,7 +7,6 @@ import {
 } from "../registry/subagent-run-generation.js";
 import type { FollowupCompletionOwner } from "./session-followup-completion.types.js";
 
-// Weak projection only: the logical followup owner retains custody and makes every decision.
 const owners = resolveGlobalSingleton(
   Symbol.for("openclaw.sessions.followupCohorts"),
   () => new WeakMap<object, FollowupCompletionOwner>(),
@@ -26,7 +25,6 @@ export function transferFollowupCohort(previous: SubagentRunRecord, next: Subage
   if (!owner) {
     return;
   }
-  // Keep the restriction even when a replacement cannot inherit the old obligation.
   owners.set(getSubagentRunRuntimeKey(next), owner);
   owner.replaceCohortEntry(previous, next);
 }

@@ -12,7 +12,6 @@ import {
 import { isManagedPluginSnapshotSource } from "./plugin-source-snapshot-options.js";
 import type { PluginSourceSnapshotPublication } from "./plugin-source-snapshot.types.js";
 
-/** The install lease owns all tentative artifacts until config/index settlement. */
 export async function preparePluginInstallSourceSnapshots(params: {
   installOwner: string;
   installRecord: PluginInstallRecord;
@@ -56,8 +55,6 @@ export async function preparePluginInstallSourceSnapshots(params: {
       if (prepared.size) {
         params.installRecord.sourceSnapshotDigests = digests;
       }
-      // Record the install-time closure for qualified lazy publication. Eager publication
-      // stays suspended until a startup reader can use the persisted artifact.
     }
     return { sourceSnapshots, [Symbol.asyncDispose]: dispose };
   } catch (error) {

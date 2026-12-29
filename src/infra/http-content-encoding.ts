@@ -30,13 +30,9 @@ export function resolveHttpContentEncodings(
   }
 
   const wildcardQuality = qualities.get("*");
-  // RFC 9110 keeps identity acceptable unless identity or a rejecting wildcard
-  // explicitly disables it. This distinction is required to return 406 rather
-  // than silently violate identity;q=0.
   const identityQuality = qualities.get("identity") ?? (wildcardQuality === 0 ? 0 : 1);
   const qualityFor = (name: HttpRepresentationEncoding) =>
     name === "identity" ? identityQuality : (qualities.get(name) ?? wildcardQuality ?? 0);
-  // Stable sorting preserves the server's br/gzip/identity preference for equal quality.
   const encodings: HttpRepresentationEncoding[] = ["br", "gzip", "identity"];
   return encodings
     .filter(

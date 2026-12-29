@@ -87,7 +87,6 @@ async function retainedWal(file: string, sql: string) {
   return { files, bytes };
 }
 
-// Another process acts on the source and exits without closing, as a crashed or busy peer would.
 function runSqlitePeer(file: string, readOnly: boolean, sql = "") {
   const script = `
     import { DatabaseSync } from 'node:sqlite';
@@ -167,7 +166,6 @@ it.each(["legacy", "current"] as const)(
       },
     };
     const inspectionPlan = await discoverUpdateStateSchemaInspectionInProcess(input);
-    // Released drivers parse these owners before invoking the candidate's capture code.
     const releasedOwner = z.discriminatedUnion("role", [
       z.object({ role: z.literal("global") }),
       z.object({ role: z.literal("agent"), agentId: z.string().min(1) }),
@@ -176,7 +174,6 @@ it.each(["legacy", "current"] as const)(
       expect(z.array(releasedOwner).optional().safeParse(database.owners).success).toBe(true);
     }
     if (dialect === "legacy") {
-      // Released parents parse only spellings and discard the candidate's optional ownership fields.
       for (const [, database] of inspectionPlan.files) {
         delete database.owners;
       }
@@ -282,7 +279,6 @@ it.each([
       before = await readFiles(files);
     }
     if (activity !== "reader-empty-wal") {
-      // Retain WAL without a live native connection whose POSIX locks copying could release.
       for (const [index, file] of files.entries()) {
         if (activity !== "reader-new-shm" || index !== 2) {
           await fs.writeFile(file, before[index]!);
@@ -296,7 +292,6 @@ it.each([
         if (phase !== "pre-migration database backup" || source !== f.shared) {
           return;
         }
-        // The stopped owner may checkpoint first; subsequent readers must not change those bytes.
         before = [readFileSync(f.shared), Buffer.alloc(0)];
         runSqlitePeer(
           f.shared,
@@ -357,7 +352,6 @@ it.each(["original-custody", "rollback", "ordinary", "maintenance"] as const)(
     if (scope) {
       expect(backup.originalCaptureSourcePaths).toBeUndefined();
     } else {
-      // Manual originals retain bytes without promising automatic generation attribution.
       expect(generations.mock.calls.map(([file]) => file)).toEqual(
         mode === "original-custody" ? [] : [f.shared],
       );
@@ -395,7 +389,6 @@ it("classifies maintenance-owned sources once for the backup worker", async () =
   const sourceEngines = Object.fromEntries(classified.map((file) => [file, sqlite]));
   expect(engines).toEqual(sourceEngines);
 
-  // Each engine probe copies the whole source; the worker must not repeat the parent's.
   const probes = vi.spyOn(physicalStore, "readBackupEngine");
   await f.capture({ originalCaptureSourcePaths: classified, sourceEngines });
   expect(probes.mock.calls.filter(([file]) => classified.includes(file))).toEqual([]);
@@ -434,7 +427,6 @@ it.each(["opens", "commits"] as const)(
   async (activity) => {
     const f = await fixture();
     {
-      // A closed WAL database keeps no index until its next connection opens.
       using database = new DatabaseSync(f.shared);
       database.exec("PRAGMA journal_mode=WAL");
     }
@@ -452,10 +444,8 @@ it.each(["opens", "commits"] as const)(
         }
       },
     });
-    // One private image serves the before read; only a real write costs a second one.
     expect(images).toHaveBeenCalledTimes(opens ? 1 : 2);
     await expectSnapshot(backup.databases[0]!);
-    // The reader's zero-commit index is equivalent to the closed generation recorded.
     const now = generationReads.readUpdateDatabaseGenerationPair([f.shared]);
     expect(backup.sourceGenerations[f.shared]).toBe(
       opens ? now.emptyReaderAlternates[f.shared] : undefined,
@@ -557,15 +547,11 @@ async function originalCaptureFixture(externalAgents = false) {
   await fs.symlink("SKILL.md", paths.skillLink);
   await fs.copyFile(f.shared, paths.pluginDatabase);
 
-  // Retain a real committed WAL family after closing its fixture writer. A native
-  // source open can alter/remove these sidecars even though it requests read-only.
   const { files: familyPaths, bytes: family } = await retainedWal(
     f.shared,
     "PRAGMA wal_autocheckpoint=0; CREATE TABLE state_leases(token TEXT); INSERT INTO state_leases(rowid,token) VALUES(87,'original-lease');",
   );
 
-  // Only declaration producers are synthetic; acquisition, copying, revalidation,
-  // manifest parsing, and publication all use their production owners.
   const registry = await import("../plugins/doctor-contract-preparation.js");
   vi.spyOn(registry, "preparePluginDoctorMigrationBackupResources").mockResolvedValue({
     resources: [
@@ -960,7 +946,6 @@ it("seals the chosen manual image without discarding later live writes", async (
 it("seals a live manual image without generation warnings while a writer commits", async () => {
   const f = await originalCaptureFixture();
   using writer = new DatabaseSync(f.shared);
-  // Stands in for a running Gateway, whose owner lease alone commits every 30 s.
   const commits = setInterval(() => {
     try {
       writer.exec("INSERT INTO payload VALUES ('later')");
@@ -989,14 +974,12 @@ it.each(["tight", "unknown"] as const)(
     const largest = Math.max(
       ...(await Promise.all(f.external.map(async (file) => (await fs.stat(file)).size))),
     );
-    // Too little for both retained originals plus publication, which restore checks itself.
     const available = 64 * 1024 * 1024 + 2 * largest;
     const stat = fs.stat;
     const backupDevice = (await stat(f.directory, { bigint: true })).dev;
     const deviceQueries = new Set(externalDirectories);
     vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
       const info = await stat(...args);
-      // Only the volume inventory sees synthetic device identities; native file publication stays real.
       if (deviceQueries.delete(String(args[0]))) {
         assert(info, "Fixture source volume must exist");
         Object.defineProperty(info, "dev", {
@@ -1023,7 +1006,6 @@ it.each(["tight", "unknown"] as const)(
       expect(backup.databases.map((entry) => entry.path).toSorted()).toEqual(
         [f.shared, ...f.external].toSorted(),
       );
-      // The image volume is measured; source volumes are restore's own check, made when it runs.
       expect(backup.warnings).toEqual([]);
       const sources = JSON.parse(
         await fs.readFile(path.join(backup.directory, "sources.json"), "utf8"),

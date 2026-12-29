@@ -51,7 +51,6 @@ export async function backupSqliteCreateCommand(
       if (!isSqliteCorruptionError(error)) {
         throw error;
       }
-      // Preserve the native snapshot owner's corruption diagnostics and cleanup.
     }
     if (postgres) {
       throw new Error(
@@ -202,9 +201,10 @@ async function resolveSnapshotDatabase(
 function resolveSnapshot(snapshot: string, scratch?: string) {
   const snapshotPath = resolveRequiredBackupPath(snapshot, "<snapshot>");
   const repositoryPath = path.dirname(snapshotPath);
-  const validationRootPath = scratch
-    ? resolveRequiredBackupPath(scratch, "--scratch")
-    : path.dirname(repositoryPath);
+  const validationRootPath =
+    scratch === undefined
+      ? path.dirname(repositoryPath)
+      : resolveRequiredBackupPath(scratch, "--scratch");
   return {
     provider: createLocalSqliteSnapshotProvider({
       repositoryPath,

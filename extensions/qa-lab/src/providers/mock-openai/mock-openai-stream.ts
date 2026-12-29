@@ -18,7 +18,6 @@ export class MockResponseStream {
     this.events = [
       {
         type: "response.created",
-        // Creation must keep an empty snapshot while later items accumulate.
         response: {
           ...this.response,
           status: "in_progress",

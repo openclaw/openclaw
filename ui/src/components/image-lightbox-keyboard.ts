@@ -21,7 +21,6 @@ export function panImageWithKeyboard(event: KeyboardEvent, panzoom?: PanzoomObje
   if (panzoom && scale > 1) {
     event.preventDefault();
     event.stopPropagation();
-    // Panzoom scales translations, so keep each key press the same screen distance.
     const step = PAN_STEP_PX / scale;
     panzoom.pan(pan.x * step, pan.y * step, { relative: true, animate: false });
   }

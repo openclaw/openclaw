@@ -24,7 +24,6 @@ function fixture() {
   const f = makePublisherRepo();
   const { write } = f;
   const writeJson = (name: string, value: unknown) => f.write(name, JSON.stringify(value));
-  // Metadata is native fixture state, never part of the reviewed candidate.
   appendFileSync(join(f.repoDir, ".git/info/exclude"), "\n.local/\n");
   f.env.OPENCLAW_ALLOW_UNSIGNED_GIT_PUSH = "";
   f.env.OPENCLAW_PR_PUSH_MODE = "graphql";
@@ -71,9 +70,7 @@ function runCorrection(
   options: { command?: string; setup?: string[]; duringProof?: string } = {},
 ) {
   return runPublisher(f, options.command ?? "prepare_push 4242", [
-    // Preserve the fixture transport before review.sh reloads the GitHub helpers.
     "eval \"$(declare -f pr_gh_plain | sed '1s/pr_gh_plain/fixture_gh_plain/')\"",
-    // Restore the actual correction owner instead of the generic publisher fixture's stub.
     'source "$script_parent_dir/pr-lib/review.sh"',
     'pr_gh_run() { echo "unexpected external GitHub request" >&2; return 98; }',
     "PR_HEAD_OWNER=fixture",
@@ -85,15 +82,12 @@ function runCorrection(
     '    *) echo "unexpected GitHub request" >&2; return 98;;',
     "  esac",
     "}",
-    // Keep transport publication real against the bare fixture remote; only GitHub is synthetic.
     "pr_gh_writer_login() { echo fixture; }",
     "pr_gh_plain() {",
     '  if [ "$1" = api ] && [ "$2" = orgs/openclaw/memberships/fixture ]; then',
     '    printf \'{"state":"active","role":"admin"}\\n\'',
     '  else fixture_gh_plain "$@"; fi',
     "}",
-    // The protected publisher is the external process boundary. The real finalizer
-    // must validate its exact tuple and revalidate correction custody afterward.
     "run_quiet_logged() {",
     '  [ "$3" = node ] && [ "$4" = "$script_parent_dir/pr-lib/ci-dispatch.mjs" ] || return 97',
     "  echo proof >> .local/events",

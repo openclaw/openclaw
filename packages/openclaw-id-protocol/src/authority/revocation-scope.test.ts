@@ -1,6 +1,3 @@
-// A revocation covers only the listings its signer saw: replaying the same bytes after the key
-// is approved again changes nothing, while a fresh revocation, a device re-added while listed,
-// and every device the target approved later are still covered.
 import { describe, expect, it } from "vitest";
 import { fingerprint } from "../keys.js";
 import { signStatement } from "../statements/envelope.js";
@@ -20,7 +17,6 @@ const mailbox = { channel: "mailbox" as const, now: WORLD_NOW };
 
 type Key = Awaited<ReturnType<typeof buildWorld>>["device1"];
 
-// Applies a write and returns the new state, failing loudly when it is refused.
 async function apply(state: AuthorityState, statement: unknown, context: WriteContext = tunnel) {
   const result = await submitStatement(state, statement, context);
   if (!result.ok) {
@@ -29,7 +25,6 @@ async function apply(state: AuthorityState, statement: unknown, context: WriteCo
   return result.state;
 }
 
-// `approver` approves (or re-adds) `device` as an owner device, with `peers` as its peer keys.
 async function approve(state: AuthorityState, approver: Key, device: Key, peers = [device.peer]) {
   const body = { ...certBody(device), peer_keys: peers };
   const cert = await signStatement("OwnerDeviceCert", body, approver.signer);

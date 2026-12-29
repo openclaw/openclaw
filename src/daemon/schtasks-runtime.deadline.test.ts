@@ -1,6 +1,11 @@
 import type { SpawnSyncOptions, SpawnSyncReturns } from "node:child_process";
 import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
+import { resolveGatewayLockPaths } from "../infra/gateway-lock.js";
+import * as roots from "../infra/windows-install-roots.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { readScheduledTaskRuntime, resolveFallbackRuntime } from "./schtasks-runtime.js";
@@ -134,8 +139,6 @@ it.each(["gateway", "node"] as const)("identifies %s in incomplete snapshots", a
 });
 
 it.each<["gateway" | "node", string, string]>([
-  ["gateway", "null command", snapshot({ ProcessId: 222, CommandLine: null })],
-  ["gateway", "empty command", snapshot({ ProcessId: 222, CommandLine: "" })],
   ["gateway", "unparseable command", snapshot({ ProcessId: 222, CommandLine: "node\0 gateway" })],
   [
     "gateway",
@@ -185,9 +188,10 @@ it("retains a listener cleanup refusal rather than reporting stopped", async () 
   await expect(inspection).rejects.toBe(error);
 });
 it.each([
-  { queryMs: 40, expired: false },
-  { queryMs: 100, expired: true },
-])("charges registered query $queryMs ms to its deadline", async ({ queryMs, expired }) => {
+  { lookupMs: 40, queryMs: 40, expired: false },
+  { lookupMs: 0, queryMs: 100, expired: true },
+  { lookupMs: 100, queryMs: 0, expired: true },
+])("shares the task deadline across lookup $lookupMs", async ({ lookupMs, queryMs, expired }) => {
   const { readScheduledTaskCommand } =
     await vi.importActual<typeof import("./schtasks-layout.js")>("./schtasks-layout.js");
   const taskName = "\\Custom\\Gateway";
@@ -197,6 +201,10 @@ it.each([
     arguments: '"C:\\openclaw\\entry.js" gateway',
     workingDirectory: "",
   };
+  vi.spyOn(roots, "getWindowsPowerShellExePath").mockImplementation(() => {
+    now += lookupMs;
+    return "powershell.exe";
+  });
   native.mockImplementation(() => {
     now += queryMs;
     return result(JSON.stringify({ taskPath: taskName, state: 4, actions: [action] }));
@@ -215,8 +223,9 @@ it.each([
       programArguments: [action.path, "C:\\openclaw\\entry.js", "gateway"],
     });
   }
-  expect(native).toHaveBeenCalledOnce();
-  expect(native.mock.calls.map((call) => call[2]?.timeout)).toEqual([100]);
+  expect(native.mock.calls.map((call) => call[2]?.timeout)).toEqual(
+    lookupMs === 100 ? [] : [100 - lookupMs],
+  );
 });
 
 it.each([
@@ -275,4 +284,102 @@ it("does not treat native process inspection failure as stopped proof", async ()
   schedulerState = 3;
   processExit = 1;
   await expect(readScheduledTaskRuntime({})).resolves.toMatchObject({ status: "unknown" });
+});
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+async function lockedState(pid?: number) {
+  const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-login-item-") };
+  if (pid !== undefined) {
+    const { stateLockPath, configPath } = resolveGatewayLockPaths(env);
+    await fs.mkdir(path.dirname(stateLockPath), { recursive: true });
+    await fs.writeFile(
+      stateLockPath,
+      JSON.stringify({
+        pid,
+        createdAt: new Date().toISOString(),
+        configPath,
+        port: 18789,
+        processNamespace: readGatewayLockProcessNamespace(),
+      }),
+    );
+  }
+  return env;
+}
+
+it.each([
+  ["null command and no lock", null, undefined, "0", "stopped"],
+  ["empty command and no lock", "", undefined, "0", "stopped"],
+  ["null command and a dead lock owner", null, 2 ** 30, "0", "stopped"],
+  ["null command and a busy port", null, undefined, "1", "unknown"],
+] as const)("reads a login item with %s", async (_label, CommandLine, pid, port, status) => {
+  const env = await lockedState(pid);
+  processOutput = snapshot({ ProcessId: 222, CommandLine });
+  portOutput = port;
+  const installed = { ...command("gateway"), environment: env };
+  const runtime = await resolveFallbackRuntime({}, installed, "observe", 100);
+  expect(runtime.status).toBe(status);
+});
+
+it("does not read the lock while the port is busy", async () => {
+  processOutput = snapshot({ ProcessId: 222, CommandLine: null });
+  portOutput = "1";
+  const readFile = vi.spyOn(fs, "readFile");
+  const installed = { ...command("gateway"), environment: await lockedState(process.pid) };
+  const runtime = await resolveFallbackRuntime({}, installed, "observe", 100);
+  expect(runtime.status).toBe("unknown");
+  expect(readFile).not.toHaveBeenCalled();
+});
+
+it("stops waiting for a slow lock file at the inspection limit", async () => {
+  processOutput = snapshot({ ProcessId: 222, CommandLine: null });
+  const installed = { ...command("gateway"), environment: await lockedState() };
+  const readFile = vi.spyOn(fs, "readFile").mockImplementation(() => {
+    now += 100;
+    return new Promise(() => {});
+  });
+  const runtime = await resolveFallbackRuntime({}, installed, "observe", 100);
+  expect(runtime.status).toBe("unknown");
+  expect(readFile).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a login item unknown when the lock owner cannot be read", async () => {
+  const env = await lockedState(process.pid);
+  processOutput = snapshot({ ProcessId: process.pid, CommandLine: null });
+  const startup = "C:\\Startup\\gateway.cmd";
+  const script = "C:\\service\\gateway.cmd";
+  const readFile = fs.readFile.bind(fs);
+  vi.spyOn(fs, "readFile").mockImplementation(async (pathname, options) => {
+    if (pathname === startup) {
+      return Buffer.from(
+        `@echo off\r\nstart "" /min C:\\Windows\\System32\\cmd.exe /d /c "${script}"\r\n`,
+      );
+    }
+    return pathname === script
+      ? Buffer.from(
+          `@echo off\r\nset "OPENCLAW_STATE_DIR=${env.OPENCLAW_STATE_DIR}"\r\n"C:\\node.exe" "C:\\openclaw\\entry.js" gateway run --port 18789\r\n`,
+        )
+      : readFile(pathname, options);
+  });
+  const state = await readGatewayServiceState(resolveGatewayService(), {
+    env: {},
+    windowsStartupEntry: startup,
+    timeoutMs: 100,
+  });
+  expect(portCalls()).toHaveLength(1);
+  expect(state.runtime).toMatchObject({
+    status: "unknown",
+    inspectionFailure: {
+      detail: expect.stringContaining("owner identity could not be verified"),
+    },
+  });
+});
+
+it("keeps a Scheduled Task unknown when a process cannot be read", async () => {
+  schedulerMissing = false;
+  schedulerState = 3;
+  processOutput = snapshot({ ProcessId: 222, CommandLine: null });
+  await expect(readScheduledTaskRuntime(await lockedState())).resolves.toMatchObject({
+    status: "unknown",
+  });
 });

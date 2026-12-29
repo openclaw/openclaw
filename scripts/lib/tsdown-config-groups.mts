@@ -1,4 +1,3 @@
-// Full builds compile the shared declaration graph once; CI can select SDK roots only.
 export const TSDOWN_PACKAGE_CONFIG_GROUP = "openclaw-packages";
 export const TSDOWN_UNIFIED_CONFIG_GROUP = "openclaw-unified";
 export const TSDOWN_UNIFIED_DTS_CONFIG_GROUPS = ["openclaw-dts"] as const;

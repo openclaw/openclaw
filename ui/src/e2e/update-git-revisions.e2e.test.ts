@@ -37,8 +37,11 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}settings/updates`);
         await waitForControlUiRoute(page, { pathname: "/settings/updates", routeId: "updates" });
-        await page.locator(".settings-status", { hasText: "5 commits behind" }).waitFor();
-        await page.getByRole("button", { name: "Update Gateway…", exact: true }).click();
+        await page.locator(".updates-event__title", { hasText: "5 new commits on main" }).waitFor();
+        await page
+          .locator(".updates-timeline")
+          .getByRole("button", { name: "Update and restart", exact: true })
+          .click();
         await page.getByRole("dialog", { name: "Update and restart?", exact: true }).waitFor();
         const modal = page.locator("openclaw-modal-dialog");
         const summary = modal.locator(".exec-approval-command > div").first();

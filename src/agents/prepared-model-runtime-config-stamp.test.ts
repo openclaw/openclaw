@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -362,7 +361,6 @@ describe("prepared model runtime config stamps", () => {
     claimCurrent = false;
     stale.release();
     await stale.pending;
-    // A lost external claim must settle readers without requiring a replacement.
     await vi.waitFor(() => expect(readerSettled).toHaveBeenCalledWith(expect.any(Error)));
     await reader;
     await publish(nextConfig);

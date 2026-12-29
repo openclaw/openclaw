@@ -1,6 +1,9 @@
+import { resolveOpenAIReasoningEffortMapping } from "openclaw/plugin-sdk/llm";
 import type { ProviderThinkingProfile } from "openclaw/plugin-sdk/plugin-entry";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
+import { META_EMBEDDED_MAX_CAPABLE_DEFAULT_THINKING_LEVELS } from "./model-profiles/embedded-max-capable.generated.js";
+import { META_EMBEDDED_SPARK_STANDARD_DEFAULT_THINKING_LEVELS } from "./model-profiles/embedded-spark-standard.generated.js";
 import { runMuseLogin } from "./muse-login.js";
 import { applyMetaConnectionConfig } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
@@ -55,8 +58,6 @@ export default defineSingleProviderPluginEntry({
     wrapSimpleCompletionStreamFn: wrapMetaProviderStream,
     wrapStreamFn: wrapMetaProviderStream,
     resolveThinkingProfile: (context) => {
-      // Some control-plane callers have no runtime catalog. Fall back to the
-      // process-stable manifest so those paths retain the same model policy.
       const catalogModel = META_REASONING_MODELS.get(context.modelId.toLowerCase());
       if (!(context.reasoning ?? catalogModel?.reasoning)) {
         return undefined;
@@ -67,16 +68,40 @@ export default defineSingleProviderPluginEntry({
         context.thinkingLevelMap?.max !== null && efforts?.includes("max")
           ? META_MAX_THINKING_PROFILE
           : META_THINKING_PROFILE;
-      const requestedDefaultLevel =
-        context.agentRuntime === "muse" && context.modelProfileDefaultThinkingLevel !== undefined
+      // The Responses fallback belongs to these exact API models. Native Muse
+      // inventory and account-discovered models retain the provider fallback.
+      const embeddedDefault =
+        context.agentRuntime === "openclaw" &&
+        context.provider === PROVIDER_ID &&
+        context.compat?.supportsReasoningEffort !== false &&
+        (!context.api || context.api === "openai-responses") &&
+        (context.params?.canonicalModelId === undefined ||
+          context.params.canonicalModelId === context.modelId)
+          ? (META_EMBEDDED_SPARK_STANDARD_DEFAULT_THINKING_LEVELS.get(context.modelId) ??
+            META_EMBEDDED_MAX_CAPABLE_DEFAULT_THINKING_LEVELS.get(context.modelId))
+          : undefined;
+      const fallback =
+        embeddedDefault === undefined ? profile : { ...profile, defaultLevel: embeddedDefault };
+      const requested =
+        (context.agentRuntime === "muse" || embeddedDefault !== undefined) &&
+        context.modelProfileDefaultThinkingLevel !== undefined
           ? profile.levels.find(({ id }) => id === context.modelProfileDefaultThinkingLevel)?.id
           : undefined;
-      // The legacy High fallback still owns requests such as explicit Adaptive.
-      return requestedDefaultLevel !== undefined &&
-        context.thinkingLevelMap?.[requestedDefaultLevel] !== null &&
-        efforts?.some((effort) => effort === requestedDefaultLevel)
-        ? { ...profile, requestedDefaultLevel }
-        : profile;
+      if (requested === undefined || context.thinkingLevelMap?.[requested] === null) {
+        return fallback;
+      }
+      // Responses applies the operator's wire mapping before checking efforts.
+      // Muse uses the catalog's off-to-minimal translation.
+      const embeddedEffort =
+        embeddedDefault !== undefined
+          ? (resolveOpenAIReasoningEffortMapping(requested, context.compat?.reasoningEffortMap) ??
+            context.thinkingLevelMap?.[requested])
+          : undefined;
+      const requestedEffort =
+        embeddedEffort ?? (requested === "off" ? catalogModel?.thinkingLevelMap.off : requested);
+      return efforts?.some((effort) => effort === requestedEffort)
+        ? { ...fallback, requestedDefaultLevel: requested }
+        : fallback;
     },
   },
 });

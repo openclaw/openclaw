@@ -1,4 +1,3 @@
-// Whatsapp tests cover qa driver plugin behavior.
 import { EventEmitter } from "node:events";
 import type { proto, WAMessage } from "baileys";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";

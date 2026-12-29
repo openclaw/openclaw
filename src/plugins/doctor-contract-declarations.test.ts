@@ -22,7 +22,6 @@ const sourceManifestEnv: NodeJS.ProcessEnv = {
 const records = () => loadBundledPluginManifestRegistry({ env: sourceManifestEnv }).plugins;
 const artifact = (record: ReturnType<typeof records>[number]) =>
   resolvePluginDoctorContractArtifact({ ...record, sourcePreferred: true })?.modulePath;
-// Use Vitest's transform once per artifact; production loading has its own tests.
 async function contract(artifactPath: string) {
   return coercePluginDoctorContractModule(
     await vi.importActual<Parameters<typeof coercePluginDoctorContractModule>[0]>(artifactPath),

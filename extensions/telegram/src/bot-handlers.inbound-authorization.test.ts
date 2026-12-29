@@ -31,7 +31,6 @@ vi.mock("./forum-topic-metadata.js", () => ({
 }));
 
 const forumChatId = -1001234567890;
-// Listed without a sender list: the group gate admits every member.
 const listedChatId = -1009876543210;
 const topicId = 99;
 const ownerId = "42";
@@ -40,7 +39,6 @@ const listedConfig = { requireMention: false };
 const telegram = {
   dmPolicy: "allowlist" as const,
   allowFrom: [ownerId],
-  // No group sender list: the listed group's members are admitted by the group gate alone.
   groupAllowFrom: [],
   groupPolicy: "allowlist" as const,
   groups: { [String(forumChatId)]: forumConfig, [String(listedChatId)]: listedConfig },
@@ -70,13 +68,9 @@ const listedChat = {
 } as const;
 const privateChat = { id: Number(ownerId), type: "private", first_name: "Pat" } as const;
 
-// The authorization gate and the context builder each describe the conversation.
-// The host binds the sender's identity only when both descriptions agree, so every
-// row runs both real producers instead of a hand-written context.
 it.each([
   { name: "forum topic", accountId: "default", chat: forumChat, topic: topicId, messageIds: [7] },
   {
-    // A member, not the owner: owners pass the command gate, members only the group gate.
     name: "listed group without a sender list",
     accountId: "default",
     chat: listedChat,
@@ -117,8 +111,7 @@ it.each([
         ownerAgentId: "main",
         bot: {} as RegisterTelegramHandlerParams["bot"],
         cfg,
-        mediaMaxBytes: 1,
-        opts: { token: "test-token" },
+        opts: { token: "test-token", buildContext: runtime.channel.inbound.buildContext },
         runtime: { error: vi.fn(), exit: vi.fn(), log: vi.fn() },
         telegramCfg: telegram,
         logger: getChildLogger({ module: "telegram/admission-test" }),
@@ -192,8 +185,6 @@ it.each([
   ),
 );
 
-// A button press reaches the message pipeline as a synthetic message from the presser; the
-// router's sender check returns the ingress the host binds to that turn.
 it.each([
   { name: "forum topic", chat: forumChat, topic: topicId, senderId: ownerId },
   { name: "listed group without a sender list", chat: listedChat, senderId: "77" },
@@ -210,8 +201,7 @@ it.each([
         ownerAgentId: "main",
         bot: {} as RegisterTelegramHandlerParams["bot"],
         cfg,
-        mediaMaxBytes: 1,
-        opts: { token: "test-token" },
+        opts: { token: "test-token", buildContext: runtime.channel.inbound.buildContext },
         runtime: { error: vi.fn(), exit: vi.fn(), log: vi.fn() },
         telegramCfg: telegram,
         logger: getChildLogger({ module: "telegram/admission-test" }),

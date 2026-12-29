@@ -1,19 +1,21 @@
-import { spawnSync } from "node:child_process";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   evaluateWorkflowCondition,
+  evaluateWorkflowExpression,
   evaluateWorkflow,
   readCiWorkflow,
   readWorkflowOutputs,
   requiredWorkflowStep,
+  runWorkflowCommand,
   type WorkflowStep,
 } from "./ci-workflow.test-support.js";
+import { requireSwiftCacheToolchain } from "./swift-build-cache.test-support.js";
 
-type Step = WorkflowStep & { "timeout-minutes"?: number };
 const job = readCiWorkflow().jobs["macos-swift"];
-const steps: Step[] = job.steps;
+const steps: WorkflowStep[] = job.steps;
 const temps = useAutoCleanupTempDirTracker(afterEach);
 const step = (name: string) => requiredWorkflowStep(steps, name);
 const clock = step("Start Swift cache clock");
@@ -22,36 +24,73 @@ const packageSave = step("Save SwiftPM cache");
 const metadata = step("Record Swift build input timestamps");
 const buildSave = step("Save Swift build directory cache");
 const saves = [packageSave, metadata, buildSave];
+const wallOffset = 1_700_000_000;
 
-function runClockStep(owner: Step, now: number, started = "") {
-  const output = path.join(temps.make("swift-cache-budget-"), "output");
-  const code = owner.run?.match(/^python3 -I -S - <<'PYTHON'\n([\s\S]*)\nPYTHON\n?$/)?.[1];
-  const result = spawnSync(
-    "python3",
-    ["-I", "-S", "-c", `import time\ntime.time = time.monotonic = lambda: ${now}\n${code}`],
-    {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        JOB_TIMEOUT_MINUTES: String(evaluateWorkflow(clock.env?.JOB_TIMEOUT_MINUTES)),
-        CACHE_STARTED: started,
-        GITHUB_OUTPUT: output,
-      },
-    },
+function runClockStep(
+  owner: WorkflowStep,
+  now: number | undefined,
+  context: Context = {},
+  nativeRecorder = false,
+) {
+  const cwd = temps.make("swift-cache-budget-");
+  const output = path.join(cwd, "output");
+  if (owner === metadata) {
+    mkdirSync(path.join(cwd, "apps/macos/.build"), { recursive: true });
+    mkdirSync(path.join(cwd, ".ci-harness"));
+    const scripts = path.join(cwd, ".ci-harness/scripts");
+    if (nativeRecorder) {
+      symlinkSync(path.resolve("scripts"), scripts, "dir");
+    } else {
+      mkdirSync(scripts);
+      writeFileSync(
+        path.join(scripts, "swift-build-cache-metadata.mjs"),
+        'if (process.argv.slice(2).join(" ") !== "record") process.exit(2);',
+      );
+    }
+  }
+  const completedRecord = nativeRecorder
+    ? 'raise "metadata missing before save budget" unless File.file?("apps/macos/.build/ci-input-metadata.json")\n'
+    : "";
+  const code =
+    now === undefined
+      ? owner.run!
+      : owner.run!.replace(
+          "<<'RUBY'",
+          `<<'RUBY'
+${completedRecord}raise "clock inherited ambient variables" if ENV.key?("SWIFT_CLOCK_TEST_AMBIENT")
+# Other hosts exercise the same Darwin clock call with a synthetic clock id.
+Process.const_set(:CLOCK_UPTIME_RAW, :uptime) unless Process.const_defined?(:CLOCK_UPTIME_RAW)
+Process.define_singleton_method(:clock_gettime) { |id| raise unless id == Process::CLOCK_UPTIME_RAW; ${now}.to_f }
+Time.define_singleton_method(:now) { Time.at(${wallOffset + now}) }`,
+        );
+  const env = Object.fromEntries(
+    Object.entries(owner.env ?? {}).map(([key, expression]) => [
+      key,
+      String(evaluateWorkflow(expression, workflowContext(context))),
+    ]),
   );
+  const result = runWorkflowCommand("bash", ["-e", "-c", code], {
+    cwd,
+    env: { ...process.env, ...env, GITHUB_OUTPUT: output, SWIFT_CLOCK_TEST_AMBIENT: "ambient" },
+  });
   expect(result.status, result.stderr).toBe(0);
+  if (nativeRecorder) {
+    expect(result.stdout).toContain("record: 0 verified input timestamps");
+  }
   return readWorkflowOutputs(output);
 }
+
 type Context = Partial<
-  Record<"allowed" | "phase" | "primary", string> &
-    Record<"authorized" | "historical" | "hit", boolean> & {
+  Record<"allowed" | "cutoff" | "minutes" | "started" | "phase" | "primary", string> &
+    Record<"authorized" | "historical" | "hit" | "packageHit", boolean> & {
+      eventName: "push" | "schedule" | "workflow_dispatch";
       metadataOutcome: "success" | "failure" | "cancelled" | "skipped" | "";
     }
 >;
-function selected(owner: Step, context: Context = {}) {
+function workflowContext(context: Context) {
   const outputs = (value: Record<string, string>) => ({ outputs: value });
-  return evaluateWorkflowCondition(owner.if ?? "true", {
-    eventName: "push",
+  return {
+    eventName: context.eventName ?? ("schedule" as const),
     repository: "openclaw/openclaw",
     runAttempt: 1,
     preflightOutputs: { cache_write_allowed: String(context.authorized ?? true) },
@@ -61,16 +100,23 @@ function selected(owner: Step, context: Context = {}) {
       HISTORICAL_TARGET: String(context.historical ?? false),
     },
     steps: {
-      "swift-cache-budget": outputs({ allowed: context.allowed ?? "true" }),
-      "swiftpm-cache": outputs({ "cache-hit": String(context.hit ?? false) }),
+      "swift-cache-clock": outputs({ started: context.started ?? "1000" }),
+      "swift-cache-budget": outputs({
+        allowed: context.allowed ?? "true",
+        build_cutoff: context.cutoff ?? "3100",
+      }),
+      "swiftpm-cache": outputs({ "cache-hit": String(context.packageHit ?? context.hit ?? false) }),
       "swift-build-cache": outputs({ "cache-hit": String(context.hit ?? false) }),
       "record-swift-build-cache-metadata": {
-        outputs: {},
+        outputs: { minutes: context.minutes ?? "2" },
         outcome:
           context.metadataOutcome === "" ? undefined : (context.metadataOutcome ?? "success"),
       },
     },
-  });
+  };
+}
+function selected(owner: WorkflowStep, context: Context = {}) {
+  return evaluateWorkflowCondition(owner.if ?? "true", workflowContext(context));
 }
 
 it("bounds the optional cache tail after required Swift work", () => {
@@ -79,15 +125,16 @@ it("bounds the optional cache tail after required Swift work", () => {
   const outputs = runClockStep(clock, 1234.5);
   const started = outputs.started;
   expect(started).toBe("1234.5");
-  expect(runClockStep(budget, 1235, started).allowed).toBe("true");
-  expect(budget.env?.CACHE_STARTED).toBe("${{ steps.swift-cache-clock.outputs.started }}");
+  expect(runClockStep(budget, 1235, { started }).allowed).toBe("true");
   const tail = steps.slice(steps.indexOf(budget));
   expect(steps.indexOf(step("Swift test"))).toBeLessThan(steps.indexOf(budget));
-  for (const owner of tail) {
+  const minutes = tail.reduce((sum, owner) => {
     expect(owner["continue-on-error"], owner.name).toBe(true);
-    expect(owner["timeout-minutes"], owner.name).toBeGreaterThan(0);
-  }
-  const minutes = tail.reduce((sum, owner) => sum + owner["timeout-minutes"]!, 0);
+    const cap = owner["timeout-minutes"];
+    const limit = typeof cap === "number" ? cap : evaluateWorkflow(cap, workflowContext({}));
+    expect(limit, owner.name).toBeGreaterThan(0);
+    return sum + limit;
+  }, 0);
   const timeout = evaluateWorkflow(job["timeout-minutes"], {
     preflightOutputs: { validation_tier: "main" },
     matrix: { phase: "tests" },
@@ -97,29 +144,94 @@ it("bounds the optional cache tail after required Swift work", () => {
     evaluateWorkflow(step("Swift test").env?.MACOS_SWIFT_JOB_DEADLINE, {
       steps: { "swift-cache-clock": { outputs } },
     }),
-  ).toBe(String(1234 + timeout * 60));
+  ).toBe(String(wallOffset + 1234 + timeout * 60));
+});
+
+it.skipIf(process.platform !== "darwin")("shares Darwin uptime across processes", () => {
+  const sample = () => {
+    const result = runWorkflowCommand("ruby", [
+      "--disable=gems",
+      "-e",
+      "puts Process.clock_gettime(Process::CLOCK_UPTIME_RAW)",
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    return Number(result.stdout);
+  };
+  const before = sample();
+  const started = Number(runClockStep(clock, undefined).started);
+  expect(started).toBeGreaterThanOrEqual(before);
+  expect(started).toBeLessThanOrEqual(sample());
 });
 
 it.each([
-  [0, "1000", "true"],
-  [1199, "1000", "true"],
-  [1200, "1000", "false"],
-  [-1, "1000", "false"],
-  [1, "broken", "false"],
-  [1, "nan", "false"],
-])("admits elapsed %s / clock %s as %s", (elapsed, started, expected) => {
-  const allowed = runClockStep(budget, 1000 + elapsed, started).allowed;
-  expect(allowed).toBe(expected);
-  for (const owner of saves) {
-    expect(selected(owner, { allowed }), owner.name).toBe(expected === "true");
-  }
-});
+  [1199, "1000", 65, true, 2],
+  [1200, "1000", 5, false, 2],
+  [30 * 60 + 13, "1000", 5, false, 2],
+  [33 * 60 + 43, "1000", 5, false, 1],
+  [33 * 60 + 43, "1000", 18, false, 0],
+  [34 * 60, "1000", 0, false, 1],
+  [34 * 60 + 0.001, "1000", null, false, 0],
+  [34 * 60 + 53, "1000", null, false, 0],
+  [-1, "1000", null, false, 0],
+  [1, "", null, false, 0],
+  [1, "broken", null, false, 0],
+  [1, "0x3e8", null, false, 0],
+  [1, "nan", null, false, 0],
+] as const)(
+  "budgets elapsed %s / clock %s / work seconds %s",
+  (elapsed, started, work, early, limit) => {
+    const now = 1000 + elapsed;
+    const { allowed, build_cutoff } = runClockStep(budget, now, { started });
+    const context = { allowed, cutoff: build_cutoff ?? "", packageHit: true };
+    expect(selected(packageSave, { ...context, packageHit: false })).toBe(early);
+    expect(selected(metadata, context)).toBe(work !== null);
+    const minutes = work === null ? "" : runClockStep(metadata, now + work, context).minutes;
+    const after = { ...context, minutes };
+    expect(selected(buildSave, after)).toBe(limit > 0);
+    if (limit) {
+      expect(evaluateWorkflow(buildSave["timeout-minutes"], workflowContext(after))).toBe(limit);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "records metadata before writing the remaining save budget",
+  (context) => {
+    requireSwiftCacheToolchain(context);
+    expect(runClockStep(metadata, 1200, { cutoff: "1300" }, true).minutes).toBe("1");
+  },
+);
 
 it.each(saves)("guards $name cache writes", (owner) => {
-  for (const context of [{ authorized: false }, { hit: true }, { allowed: "" }]) {
+  for (const context of [
+    { authorized: false },
+    { hit: true },
+    { allowed: "", cutoff: "", minutes: "" },
+  ]) {
     expect(selected(owner, context), JSON.stringify(context)).toBe(false);
   }
   expect(owner.if).not.toMatch(/always\(|failure\(|cancelled\(/);
+});
+
+it.each([true, false])("uses the cache writer's inputs for historical=%s", (historical) => {
+  const targetInput = "scripts/swift-build-cache-metadata.py";
+  const stagedInput = ".ci-harness/scripts/swift-build-cache-metadata.mjs";
+  const key = step("Detect Swift toolchain cache key").env?.METADATA_KEY;
+  expect(key).toContain(
+    "hashFiles('scripts/swift-build-cache-metadata.py', 'scripts/swift-build-cache-metadata.mjs', 'scripts/lib/swift-build-cache-posix.c')",
+  );
+  expect(key).toContain(
+    "hashFiles('.ci-harness/scripts/swift-build-cache-metadata.mjs', '.ci-harness/scripts/lib/swift-build-cache-posix.c')",
+  );
+  for (const digest of ["matched", ""]) {
+    const fileHashes = {
+      [targetInput]: historical ? digest : "other",
+      [stagedInput]: historical ? "other" : digest,
+    };
+    expect(
+      evaluateWorkflowExpression(key, { ...workflowContext({ historical }), fileHashes }),
+    ).toBe(digest);
+  }
 });
 
 it("retains phase ownership and historical metadata compatibility", () => {
@@ -129,6 +241,13 @@ it("retains phase ownership and historical metadata compatibility", () => {
   expect(selected(buildSave, { primary: "release" })).toBe(true);
   expect(selected(metadata, { historical: true })).toBe(false);
   expect(selected(buildSave, { historical: true, metadataOutcome: "skipped" })).toBe(true);
+  for (const context of [
+    { eventName: "workflow_dispatch" },
+    { eventName: "workflow_dispatch", phase: "release" },
+    { historical: true },
+  ] as const) {
+    expect(runClockStep(budget, 1000 + 23 * 60, context)).toEqual({ allowed: "false" });
+  }
 });
 
 it.each(["failure", "cancelled", "skipped", ""] as const)(

@@ -3,7 +3,10 @@ import { CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION } from "../state/openclaw-stat
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import { readStateSchemaContentVersion } from "../state/openclaw-state-db-schema-version.js";
 import { resolveStateClientCredentialEnvironment } from "./client-credential-paths.js";
-import { readClientCredentialReceipt } from "./client-credential-readiness.js";
+import {
+  readClientCredentialReceipt,
+  readStoredClientCredentialReceipt,
+} from "./client-credential-readiness.js";
 import {
   isSameClientCredentialFile,
   readClientCredentialFileIdentity,
@@ -13,9 +16,6 @@ import { hasClientCredentialStoreMigrationWork } from "./client-credential-store
 import { readEngineAnchor } from "./database-engine/open.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 
-// Recovery decisions shared by the credential owner's Doctor recovery and its read-only plan.
-
-/** Pre-cutover stores still keep their credentials in the shared database. */
 export function hasAuthoritativeSharedClientCredentials(source: EngineConnection): boolean {
   return (
     readStateSchemaContentVersion(source) < CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION ||
@@ -23,11 +23,6 @@ export function hasAuthoritativeSharedClientCredentials(source: EngineConnection
   );
 }
 
-/**
- * The receipt decision `recoverClientCredentialStore` acts on: "complete" when the local
- * receipt already records this shared file, otherwise the receipt to rewrite. It throws for a
- * missing or mismatched receipt, as recovery does.
- */
 export function planClientCredentialReceiptRecovery(
   source: EngineConnection,
   database: DatabaseSync,
@@ -42,7 +37,7 @@ export function planClientCredentialReceiptRecovery(
   const metadata = source
     .prepare("SELECT created_at FROM schema_meta WHERE meta_key = 'primary'")
     .get();
-  const stored = readClientCredentialReceipt(database);
+  const stored = readStoredClientCredentialReceipt(database, undefined, true);
   if (!stored) {
     throw new Error("Local credential receipt is missing; restore its matching backup.");
   }
@@ -79,12 +74,12 @@ export function planClientCredentialReceiptRecovery(
       provenance.identity = identity;
     }
   }
-  // A renumbered device falls through so recovery records the current binding.
   if (
     stored.phase === "complete" &&
     sameFile &&
     original?.dev === file.dev &&
     !sameNativeBootstrap &&
+    !stored.repaired &&
     provenance
   ) {
     return { kind: "complete" };
@@ -92,11 +87,6 @@ export function planClientCredentialReceiptRecovery(
   return { kind: "rewrite", stored, file };
 }
 
-/**
- * Read-only: whether current-schema Doctor repair of `source` would act on the local
- * credential store: refuse it (shared credentials still authoritative, a missing, unsafe
- * or unadmittable store, a missing or mismatched receipt) or rewrite its receipt.
- */
 export function hasClientCredentialStoreRecoveryWork(
   source: DatabaseSync,
   options: { path: string; env: NodeJS.ProcessEnv },

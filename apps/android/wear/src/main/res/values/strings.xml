@@ -8,6 +8,7 @@
     <string name="talk">Talk</string>
     <string name="real_time_audio_failed">Watch audio failed</string>
     <!-- The serialized native-locale refresh publishes these pending translations after merge. -->
+    <string name="live_interrupted" tools:ignore="MissingTranslation">Another app took over. Tap Live to retry.</string>
     <string name="microphone_permission_required" tools:ignore="MissingTranslation">Microphone permission required</string>
     <string name="open_settings" tools:ignore="MissingTranslation">Open Settings</string>
     <string name="dictate">Dictate</string>
@@ -110,7 +111,9 @@
     <string name="notification_reply">Reply</string>
     <string name="notification_title">OpenClaw reply</string>
     <string name="notification_reply_failed_title">Reply not sent</string>
-    <string name="notification_reply_failed_text">Phone unavailable. Tap Reply to try again.</string>
+    <string name="notification_reply_failed_text">Tap Send again to retry your message.</string>
+    <string name="notification_reply_choose_chat" tools:ignore="MissingTranslation">Choose the original chat and enter your reply again.</string>
+    <string name="notification_reply_gateway_offline" tools:ignore="MissingTranslation">Reconnect this chat’s Gateway on your phone.</string>
     <string name="notification_phone_changed_title">Open OpenClaw to reply</string>
     <string name="notification_phone_changed_text">Your preferred phone changed. Open the app to reload the session before replying.</string>
     <string name="tile_label">OpenClaw</string>

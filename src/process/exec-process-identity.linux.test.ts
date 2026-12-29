@@ -120,7 +120,6 @@ describe.skipIf(process.platform !== "linux")("scoped command process identity",
         if (kind !== "exited" || typeof value !== "string") {
           return value;
         }
-        // A delayed lookup can describe a successor after the owned child has exited.
         const end = value.lastIndexOf(")");
         const fields = value
           .slice(end + 2)
@@ -142,13 +141,11 @@ describe.skipIf(process.platform !== "linux")("scoped command process identity",
       });
       const settled = vi.fn();
       const released = vi.fn();
-      // The root's exit closes stdin. Keep the descendant alive until process-group cleanup.
       const descendant =
         "process.on('SIGTERM',()=>{});setInterval(()=>{},60000);process.stdout.write('ready\\n')";
       const script = [
         "process.on('SIGUSR2',()=>process.exit(0))",
         "process.stdin.on('data',()=>{process.stdout.write('input\\n');process.exit(0)})",
-        // Keep the unguarded fixture alive after its empty stdin reaches EOF; this does no polling.
         ...(kind === "exited" ? ["setInterval(()=>{},60000)"] : []),
         kind === "custody-error"
           ? `require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(descendant)}],{stdio:['inherit','inherit','inherit']})`

@@ -1,4 +1,3 @@
-/** Verifies hook dispatch that waits out a plugin reload reruns its admission and context for the replacement. */
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withClaimingHookAdmission } from "./hook-claim-admission.js";
@@ -9,7 +8,6 @@ import { attachSessionEndTranscriptSource } from "./session-end-transcript.js";
 
 type MockHook = Parameters<typeof createMockPluginRegistry>[0][number];
 
-// A registry whose hooks a reload swaps in place, as the live global facade does.
 function createSwap(
   pluginId: string,
   hook: (instance: PluginInstance, replacement: boolean) => MockHook,

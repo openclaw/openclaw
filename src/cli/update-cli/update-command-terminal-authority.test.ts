@@ -48,7 +48,6 @@ vi.mock("../../infra/gateway-lock.js", async (importOriginal) => ({
   readActiveGatewayLockPort: async () => 19101,
 }));
 
-// Only unrelated plugin/native work is mocked; terminal state stays real.
 vi.mock("./update-command-convergence.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-command-convergence.js")>()),
   convergeUpdatePlugins: async (params: { result: unknown }) => ({
@@ -105,7 +104,6 @@ async function journaledFixture(root: string) {
     runtimeProcessEntrypoints.updateMigratedFinalize.distWorkerPath,
   );
   await fs.mkdir(path.dirname(worker), { recursive: true });
-  // Exercise the candidate's real capability probe through the compiled test closure.
   await fs.writeFile(
     worker,
     `import(${JSON.stringify(resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.updateMigratedFinalize).href)});\n`,
@@ -205,12 +203,10 @@ it.skipIf(process.platform === "win32")(
           return;
         }
         injected = true;
-        // Retiring the journal must not admit a successor before terminal release.
         try {
           before = await beforeRelease(run, fixture, anchor);
           contenderFailure = await publishNext().catch((error: unknown) => error);
         } catch (error) {
-          // Sentinel notification is best-effort; surface fixture failures outside that catch.
           injectionFailure = error;
         }
         notification.resolve();
@@ -240,8 +236,6 @@ it.skipIf(process.platform === "win32")(
         }).catch((error: unknown) => error);
         expect(createManagedHandoffLeaseStore().read(fixture.packageRoot).kind).toBe("absent");
         expectUnpublished(onResult);
-        // Publication cannot reuse released update authority after a successor.
-        // Optional cleanup must acquire its own state custody and only add diagnostics.
         await publishNext();
         expectPublication(anchor);
         afterRelease = releasedState(run, anchor);
@@ -335,7 +329,6 @@ it
           );
           if (prepared) {
             if (childFailed) {
-              // Join before refusal; retain the settlement error for terminal preparation.
               await expect(
                 withChild(run.executorFence, fixture.packageRoot, async () => {
                   throw childFailure;

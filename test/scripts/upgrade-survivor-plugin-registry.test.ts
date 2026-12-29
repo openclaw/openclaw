@@ -323,7 +323,6 @@ describe.each(shells)("%s wrapper", (shell) => {
   });
 });
 
-// macOS /bin/bash is 3.2; PATH may select a newer Bash.
 it.each([
   ...shells.map((shell) => ["direct", shell, "prepare"]),
   ["published", "bash", "prepare"],
@@ -713,8 +712,6 @@ it.each([
   "checks the published plugin cohort for core %s (%s, %s, %s)",
   (baseline, pluginVersion, tag, errorCode) => {
     const root = tempDirs.make("openclaw-survivor-plugin-cohort-");
-    // Exercise registry preparation and installation together; only external
-    // npm/CLI operations are replaced so a corrected core never pins a nonexistent plugin.
     const result = runInner(
       root,
       `

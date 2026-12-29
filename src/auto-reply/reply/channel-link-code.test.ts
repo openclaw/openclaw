@@ -21,7 +21,6 @@ let alice: string;
 let bob: string;
 beforeEach(async () => {
   state = await createOpenClawTestState({ scenario: "minimal", applyEnv: true });
-  // Codes are process state, so each test issues them for its own people.
   alice = ensureProfileForEmail(`alice-${randomUUID()}@example.test`).id;
   bob = ensureProfileForEmail(`bob-${randomUUID()}@example.test`).id;
 });
@@ -102,7 +101,6 @@ it("never re-links a sender that already belongs to another profile", async () =
     handled: true,
     reply: { text: expect.stringMatching(/already linked to another profile/) },
   });
-  // A stale unlinked ingress fact still meets the canonical conflict check.
   expect(await tryRedeemChannelLinkCode(unlinked(issue(alice)))).toEqual({
     handled: true,
     reply: { text: expect.stringMatching(/already linked to another profile/) },

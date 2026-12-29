@@ -9,6 +9,7 @@ import type {
   OpenKeyedStoreOptions,
   PluginStateKeyedStore,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { resolveSessionMaintenanceConfig } from "openclaw/plugin-sdk/session-store-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { OpenClawPluginService, OpenClawPluginServiceContext } from "../runtime-api.js";
@@ -51,12 +52,14 @@ type AcpxBackendLifecycle = {
 };
 
 type CreateAcpxRuntimeServiceParams = {
+  runtimeSource?: string;
   probeAtStartup?: boolean;
   startupPurpose?: "gateway" | "inspection";
   assertCurrent?: () => void;
   backendLifecycle: AcpxBackendLifecycle;
   pluginConfig?: unknown;
   getAllowedAgents?: () => readonly string[] | undefined;
+  getSessionMaintenance?: () => Parameters<typeof resolveSessionMaintenanceConfig>[0];
   openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>;
 };
 
@@ -71,8 +74,6 @@ function resolveAgentProcessEnv(): Record<string, string> | undefined {
   if (process.env.TOKIO_WORKER_THREADS?.trim()) {
     return undefined;
   }
-  // Each managed ACP child owns a Tokio pool; cap its implicit host-wide default
-  // so concurrent children do not multiply the Gateway's scheduler footprint.
   return {
     TOKIO_WORKER_THREADS: String(Math.min(availableParallelism(), MAX_ACPX_TOKIO_WORKER_THREADS)),
   };
@@ -150,8 +151,6 @@ async function reapOpenAcpxProcessLeases(params: {
           assertCurrent,
         });
     terminatedPids.push(...result.terminatedPids);
-    // A missing probe wrapper cannot prove its detached adapter descendants
-    // exited because those descendants do not carry the lease arguments.
     const retryableEvidenceFailure =
       result.skippedReason === "process-list-unavailable" ||
       result.skippedReason === "unsupported-platform" ||
@@ -165,9 +164,6 @@ async function reapOpenAcpxProcessLeases(params: {
       retryableEvidenceFailure ? "open" : result.terminatedPids.length > 0 ? "closed" : "lost",
     );
   }
-  // Preserve the previous narrow trigger for marker cleanup: a pending lease
-  // proves this Gateway had an uncertain spawn. Keep aggregate results wholly
-  // separate from the state transition of any specific lease.
   for (const wrapperRoot of legacyWrapperRoots) {
     const legacyResult = await reapStaleOpenClawOwnedAcpxOrphans({
       wrapperRoot,
@@ -188,6 +184,7 @@ export function createAcpxRuntimeService(
     | ((assertCurrent: () => void) => Promise<{ terminatedPids: number[] }>)
     | undefined;
   let recoveryPromise: Promise<void> | undefined;
+  let pruneOnPromotion: (() => void) | undefined;
   let lifecycleRevision = 0;
 
   const promote = async (ctx: OpenClawPluginServiceContext, assertOwner = params.assertCurrent) => {
@@ -212,6 +209,9 @@ export function createAcpxRuntimeService(
       }
     });
     await recoveryPromise;
+    const prune = pruneOnPromotion;
+    pruneOnPromotion = undefined;
+    prune?.();
   };
 
   return {
@@ -250,6 +250,7 @@ export function createAcpxRuntimeService(
       const pluginConfig = await measureAcpxStartup(ctx, "config.prepare-codex-auth", () =>
         prepareAcpxCodexAuthConfig({
           pluginConfig: basePluginConfig,
+          runtimeSource: params.runtimeSource,
           stateDir: ctx.stateDir,
         }),
       );
@@ -277,16 +278,18 @@ export function createAcpxRuntimeService(
       const getProbeAgent = () =>
         pluginConfig.probeAgent ??
         getAllowedAgents()?.map(normalizeLowercaseStringOrEmpty).find(Boolean);
+      const sessionStore = createFileSessionStore({ stateDir: pluginConfig.stateDir });
       const startedRuntime = await measureAcpxStartup(ctx, "runtime.create", async () => {
-        // Snapshot filenames once under the service owner. Runtime never migrates or reads legacy payloads.
-        const names = await fs
-          .readdir(path.join(pluginConfig.stateDir, "sessions"))
-          .catch((error: unknown) => {
-            if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-              return [];
-            }
-            throw error;
-          });
+        const names =
+          adoption.sessionNames ??
+          (await fs
+            .readdir(path.join(pluginConfig.stateDir, "sessions"))
+            .catch((error: unknown) => {
+              if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+                return [];
+              }
+              throw error;
+            }));
         const legacyBareSessionKeys = new Set<string>();
         for (const name of names) {
           if (!name.endsWith(".json")) {
@@ -310,7 +313,7 @@ export function createAcpxRuntimeService(
           openclawGatewayInstanceId: gatewayInstanceId,
           openclawProcessLeaseStore: processLeaseStore,
           openclawWrapperRoot: wrapperRoot,
-          sessionStore: createFileSessionStore({ stateDir: pluginConfig.stateDir }),
+          sessionStore,
           agentRegistry: createAgentRegistry({
             overrides: withNativeCliLaunches(pluginConfig.agents),
           }),
@@ -339,6 +342,31 @@ export function createAcpxRuntimeService(
         params.backendLifecycle.publish(backend);
         ctx.logger.info(`embedded acpx runtime backend registered (cwd: ${pluginConfig.cwd})`);
       });
+      const pruneClosedRecords = () => {
+        const maintenance = resolveSessionMaintenanceConfig(
+          (params.getSessionMaintenance ?? (() => ctx.config.session?.maintenance))(),
+        );
+        if (maintenance.mode !== "enforce") {
+          return;
+        }
+        void sessionStore.prune({ olderThanMs: maintenance.pruneAfterMs }).then(
+          ({ pruned }) => {
+            if (pruned.length > 0) {
+              ctx.logger.info(`pruned ${pruned.length} closed ACPX session records`);
+            }
+          },
+          (error: unknown) => {
+            ctx.logger.warn(
+              `could not prune closed ACPX session records: ${formatErrorMessage(error)}`,
+            );
+          },
+        );
+      };
+      if (params.startupPurpose === "inspection") {
+        pruneOnPromotion = pruneClosedRecords;
+      } else {
+        pruneClosedRecords();
+      }
 
       if (!shouldProbeRuntime) {
         return;
@@ -385,6 +413,7 @@ export function createAcpxRuntimeService(
       }
       runtime = null;
       recoverProcesses = undefined;
+      pruneOnPromotion = undefined;
       recoveryPromise = undefined;
     },
   };

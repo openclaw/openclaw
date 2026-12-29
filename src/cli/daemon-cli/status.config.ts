@@ -1,4 +1,3 @@
-// Config reads and diagnostic projection for Gateway service status.
 import fs from "node:fs/promises";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import JSON5 from "json5";
@@ -32,7 +31,6 @@ async function resolveInvalidStatusConfig(value: unknown): Promise<OpenClawConfi
       import("../../config/zod-schema.logging.js"),
     ]);
   const raw = asNonArrayRecord(value);
-  // Diagnostic consumers need valid connection fields, not unrelated runtime policy.
   const gateway = asNonArrayRecord(raw.gateway);
   const fields = GatewayConfigSchema.unwrap().shape;
   const secrets = SecretsConfigSchema.safeParse(raw.secrets);
@@ -88,7 +86,6 @@ async function readFastStatusConfig(
     };
   }
 
-  // Includes and environment expansion require the full config owner.
   if (
     raw.includes("$include") ||
     raw.includes("${") ||

@@ -1,4 +1,3 @@
-// Runtime postbuild freshness, repair, and serialization at the node launcher boundary.
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -649,8 +648,6 @@ describe("run-node script", () => {
       },
       trackConfig: true,
     });
-    // CI shape: the build rewrote a generated manifest, and QA bootstrap commands
-    // run the source launcher without private QA before the QA Gateway starts.
     const gitStatus = ` M ${EXTENSION_MANIFEST}\0`;
     const bootstrap = createCurrentGitSpawnRecorder({ gitStatus });
     expect(

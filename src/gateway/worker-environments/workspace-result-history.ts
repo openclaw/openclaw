@@ -83,14 +83,12 @@ export async function importWorkerWorkspaceHistory(params: {
       },
     );
   }
-  // Verify the received graph, not just the worker's ancestry claim.
   await git(params.root, ["merge-base", "--is-ancestor", history.baseCommit, history.headCommit], {
     baseEnv: params.baseEnv,
   });
   params.assertCurrent?.();
 }
 
-/** Reclaim advances only an unchanged managed branch; file reconciliation already ran. */
 export async function adoptStagedWorkerWorkspaceHistory(params: {
   root: string;
   stagedResultRef: string;
@@ -216,8 +214,6 @@ async function adoptWorkerWorkspaceHistory(params: {
         throw error;
       }
     }
-    // Merge the index without touching reconciled files or discarding staged-only content.
-    // Explicit trees also make recovery after the ref update repeatable.
     params.assertCurrent?.();
     await git(params.root, mergeIndex, { baseEnv });
     return undefined;

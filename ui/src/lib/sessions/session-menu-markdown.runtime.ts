@@ -9,7 +9,8 @@ import type { SessionNavigationTarget } from "./session-menu-navigation.ts";
 
 export async function copySessionMarkdown<TRouteId extends string>(
   params: SessionNavigationTarget<TRouteId>,
-): Promise<boolean> {
+  currentCopy?: () => boolean,
+): Promise<boolean | undefined> {
   if (!params.isCurrent()) {
     throw new Error(t("sessionsView.copyTranscriptChanged"));
   }
@@ -43,6 +44,9 @@ export async function copySessionMarkdown<TRouteId extends string>(
     },
     isChatMarkdownTurn,
   );
+  if (currentCopy && !currentCopy()) {
+    return undefined;
+  }
   const assistantName =
     context.agents.state.agentsList?.agents.find((agent) => agent.id === agentId)?.name ??
     "OpenClaw";

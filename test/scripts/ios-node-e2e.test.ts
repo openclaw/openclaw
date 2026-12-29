@@ -29,8 +29,6 @@ it.aroundEach(async (runTest) => {
   try {
     await runTest();
   } finally {
-    // Timeout can finish the test before its body unwinds. Join the child and
-    // output pipes before closing the WebSocket it may still be using.
     await lifetime.cleanup();
     if (wss) {
       await new Promise<void>((resolve) => {
@@ -133,7 +131,6 @@ async function runScriptRaw(args: readonly string[], signal: AbortSignal) {
       ["--import", "tsx", "scripts/dev/ios-node-e2e.ts", ...args],
       process.env,
       undefined,
-      // No maxBuffer: retain the existing independent 128 KiB output tails.
       {
         signal,
         executable: process.execPath,

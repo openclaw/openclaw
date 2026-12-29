@@ -20,12 +20,8 @@ it.skipIf(chmodFaultUnavailable)(
         ),
       ),
     );
-    // A scan that reached this page would fail with EACCES, so rejecting with the
-    // caller's reason shows the cancellation stopped the scan before it read the vault.
     const unreadable = path.join(rootDir, "entities", "page-0.md");
     await fs.chmod(unreadable, 0o000);
-    // Start without reader workers: the search's first task is still waiting for the
-    // worker being created when the caller cancels.
     await closeMemoryWikiQueryReader();
     const controller = new AbortController();
     const reason = new Error("Turn cancelled");

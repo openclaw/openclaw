@@ -3,19 +3,12 @@ import { restoreTerminalState } from "../packages/terminal-core/src/restore.js";
 import { loggingState } from "./logging/state.js";
 
 export type RuntimeExitOptions = {
-  /** Route ANSI terminal-reset bytes away from structured stdout when needed. */
   resetStream?: NodeJS.WriteStream;
 };
 
 export type RuntimeEnv = {
   log: (...args: unknown[]) => void;
   error: (...args: unknown[]) => void;
-  /**
-   * Unwind the command after restoring terminal state. Its executable owner
-   * records the exit code after awaited cleanup, then lets Node exit naturally.
-   * Pass `resetStream` to route the ANSI reset sequence to a specific
-   * stream (e.g. stderr) when structured output on stdout must stay clean.
-   */
   exit: (code: number, opts?: RuntimeExitOptions) => void;
 };
 
@@ -97,7 +90,6 @@ function createRuntimeIo(): Pick<OutputRuntimeEnv, "log" | "error" | "writeStdou
   };
 }
 
-/** Keep terminal reset bytes off stdout when the invocation owns machine-readable output. */
 export function restoreRuntimeTerminalState(
   reason?: string,
   options: NonNullable<Parameters<typeof restoreTerminalState>[1]> = {},
@@ -117,13 +109,10 @@ export const defaultRuntime: OutputRuntimeEnv = {
       resumeStdinIfPaused: false,
       ...(opts?.resetStream ? { resetStream: opts.resetStream } : {}),
     });
-    // Native process.exit skips finally cleanup and can deadlock V8 compiler
-    // workers waiting for main-thread GC: https://github.com/nodejs/node/issues/64274.
     throw new ExitError(code);
   },
 };
 
-/** Signals a deferred or non-exiting runtime exit so callers can unwind owned resources. */
 export class ExitError extends Error {
   constructor(
     public readonly code: number,
@@ -143,7 +132,6 @@ export function createNonExitingRuntime(): OutputRuntimeEnv {
   };
 }
 
-/** Ingress owners return payloads through their transport, never process output. */
 export function withoutRuntimeOutput(runtime: RuntimeEnv): OutputRuntimeEnv {
   return { ...runtime, writeStdout() {}, writeJson() {} };
 }

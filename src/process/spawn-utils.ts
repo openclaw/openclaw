@@ -1,21 +1,114 @@
-import type { ChildProcess, SpawnOptions } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
+import type {
+  ChildProcess,
+  ChildProcessWithoutNullStreams,
+  SpawnOptions,
+} from "node:child_process";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { expectDefined } from "@openclaw/normalization-core";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { assertAppContainerSpawnSupported } from "../infra/windows-appcontainer-spawn.js";
+import { readLinuxProcessStat } from "../shared/pid-alive.js";
 import { getAgentExecCgroup, type ProcessExecutionIntent } from "./linux-exec-cgroup.js";
+import type { OomSpawnOptions } from "./linux-oom-score-spawn.js";
 import { prepareOomScoreAdjustedSpawn } from "./linux-oom-score.js";
 import { getSpawnBroker } from "./spawn-broker/context.js";
-import { brokerSpawnOptions } from "./spawn-broker/pipe.js";
+import { brokerSpawnOptions, supportsSpawnBrokerCommandTransport } from "./spawn-broker/pipe.js";
 import { recordChildProcessSpawn } from "./spawn-diagnostics.js";
 import type { SpawnInitiation } from "./spawn-initiation.js";
 
-/** Select the process-scoped native spawn transport without changing launch options. */
+export type StdioBrokerGeneration = { pid: number; startTicks: number };
+type BrokeredStdioProcess = ChildProcess &
+  Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout" | "stderr"> & {
+    brokerGeneration: StdioBrokerGeneration;
+    waitForCleanup: () => Promise<void>;
+  };
+
+export async function trySpawnDetachedBrokerStdio(
+  command: string,
+  args: string[],
+  options: Pick<SpawnOptions, "cwd" | "env">,
+  assertCurrent?: () => void | Promise<void>,
+): Promise<BrokeredStdioProcess | undefined> {
+  const broker =
+    process.platform === "linux" && supportsSpawnBrokerCommandTransport()
+      ? getSpawnBroker()
+      : undefined;
+  if (!broker) {
+    return undefined;
+  }
+  if (
+    !(await broker.ready().then(
+      () => true,
+      () => false,
+    ))
+  ) {
+    return undefined;
+  }
+  const pid = broker.pid;
+  const parent = pid === undefined ? null : readLinuxProcessStat(pid);
+  if (pid === undefined || parent?.parentPid !== process.pid) {
+    throw new Error("Detached stdio launcher identity is unavailable");
+  }
+  let launchRefusal: { error: unknown } | undefined;
+  const initiateSpawn = assertCurrent
+    ? AsyncLocalStorage.bind(async (launch: () => void) => {
+        try {
+          await assertCurrent();
+        } catch (error) {
+          launchRefusal = { error };
+          throw error;
+        }
+        launch();
+      })
+    : undefined;
+  const child = broker.spawn(
+    command,
+    args,
+    {
+      ...options,
+      cwd: options.cwd ?? process.cwd(),
+      detached: true,
+      sandboxTransport: true,
+      stdio: "pipe",
+    },
+    initiateSpawn,
+  );
+  recordChildProcessSpawn(command, child, undefined, args, "broker");
+  const waitForCleanup = async () => {
+    await child.waitForClose();
+    if (!child.notStarted && !(await child.waitForNativeClose())) {
+      await broker.waitForCleanup();
+    }
+  };
+  try {
+    await child.ready();
+    const { stdin, stdout, stderr } = child;
+    if (!stdin || !stdout || !stderr) {
+      throw new Error("Detached stdio launcher did not hand off all pipes");
+    }
+    return Object.assign(child, {
+      stdin,
+      stdout,
+      stderr,
+      brokerGeneration: { pid, startTicks: parent.startedAt },
+      waitForCleanup,
+    });
+  } catch (error) {
+    child.kill("SIGKILL");
+    child.stdin?.destroy();
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    await waitForCleanup();
+    throw launchRefusal ? launchRefusal.error : error;
+  }
+}
+
 export function spawnProcess(
   command: string,
   args: string[],
-  options: SpawnOptions,
+  options: OomSpawnOptions,
   initiateSpawn?: SpawnInitiation,
   executionIntent: ProcessExecutionIntent = "gateway-internal",
   executionScopeKey?: string,
@@ -23,7 +116,6 @@ export function spawnProcess(
   assertAppContainerSpawnSupported(options.stdio);
   const broker = getSpawnBroker();
   const brokerable = broker && brokerSpawnOptions(options);
-  // Anonymous secret pipes and inherited numeric descriptors belong to this process.
   const child =
     broker && brokerable
       ? broker.spawn(
@@ -51,17 +143,6 @@ export function spawnProcess(
   return child;
 }
 
-/**
- * Spawn a shell that places itself in the agent exec cgroup before it runs the
- * command. The broker does this from outside, but it exists only where its command
- * transport is supported, and the Gateway also ships on runtimes that start none.
- *
- * The launcher reports its own startup, so this transport is opt-in at the caller
- * that can live with it — a shell that cannot start makes the capture or validation
- * fall back, which is what already happens when a snapshot cannot be produced.
- * `spawnProcess` keeps the native launch path, and with it ENOENT, EACCES and
- * missing-interpreter errors for every caller of the shared startup contract.
- */
 export function spawnPlacedAgentShell(
   command: string,
   args: string[],
@@ -75,8 +156,6 @@ export function spawnPlacedAgentShell(
   }
   const cgroupProcs = `${agentExecCgroup}/cgroup.procs`.replace(/'/g, `'\\''`);
   const launcher = [
-    // Placement is best effort: an unwritable cgroup must not fail the capture.
-    // The append keeps the write from asking the cgroup file to be truncated.
     `printf '%s\\n' "$$" >> '${cgroupProcs}' 2>/dev/null || true`,
     'exec "$@"',
   ].join("; ");
@@ -89,17 +168,15 @@ export function spawnPlacedAgentShell(
   );
 }
 
-/** Launch once and surface native spawn failures without changing the process topology. */
 export async function spawnAndWait(params: {
   assertCurrent?: () => void;
   initiateSpawn?: SpawnInitiation;
   executionIntent?: ProcessExecutionIntent;
   executionScopeKey?: string;
   argv: string[];
-  options: SpawnOptions;
+  options: OomSpawnOptions;
   spawnImpl?: typeof spawnProcess;
 }): Promise<ChildProcess> {
-  // Custom Windows transports can add launcher IPC even when the target inherits stdio.
   assertAppContainerSpawnSupported(params.spawnImpl ? undefined : params.options.stdio);
   const spawnImpl = params.spawnImpl ?? spawnProcess;
   params.assertCurrent?.();

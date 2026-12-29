@@ -102,14 +102,12 @@ function captureStalledErrorBodyDeadline() {
           };
           return timer;
         });
-      // This async reader installs its idle timer before returning; exclude socket timers.
       const pending = readBody(...args);
       timerSpy.mockRestore();
       return pending;
     });
   return {
     async fire(pending: ReturnType<typeof observe>) {
-      // Refresh precedes each reader.read(); this observes the next read, not its byte count.
       const readyFirst = await Promise.race([
         ready.promise.then(() => true),
         pending.result.then(() => false),
@@ -143,7 +141,6 @@ it.each(["message", "reaction", "preflight"] as const)(
           );
           expect(credential).not.toBe("undefined");
           response.writeHead(500, { "content-type": "text/plain" });
-          // Put a secret across the read cap: exposing a prefix defeats exact redaction.
           const body =
             mode === "oversized"
               ? `${"x".repeat(8192 - 16)}${credential}`
@@ -160,7 +157,6 @@ it.each(["message", "reaction", "preflight"] as const)(
             await deadline?.fire(pending);
             result = await pending.result;
           } finally {
-            // Keep the native deadline as fallback if readiness assertions fail.
             await pending.result;
             deadline?.restore();
           }

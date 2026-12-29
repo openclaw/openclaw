@@ -7,6 +7,7 @@ import {
   dismissSidebarAttention,
   isSidebarAttentionDismissed,
   loadDismissals,
+  markAutomationResultRead,
   reconcileSidebarAttentionDismissals,
   resolveSidebarAttentionKey,
   resolveUpdateAttentionDismissal,
@@ -53,6 +54,21 @@ it("does not re-arm an immutable recovery use while the owner history is absent"
       chip("openClawIdRecoveryUse", '["synthetic-claw",10]'),
     ),
   ).toBe(false);
+});
+
+it("keeps an existing saved record and one read mark per automation", () => {
+  const saved = { outbox: ["sent-1"], modelAuthExpired: ["agent:main\nopenai"] };
+  localStorage.setItem(ATTENTION_KEY, JSON.stringify(saved));
+  markAutomationResultRead(ATTENTION_KEY, "job-1", 1);
+  markAutomationResultRead(ATTENTION_KEY, "job-1", 2);
+  const expected = { ...saved, automationResult: ["job-1\n2"] };
+  expect(storedDismissals()).toEqual(expected);
+  expect(
+    reconcileSidebarAttentionDismissals({
+      key: ATTENTION_KEY,
+      active: [chip("outbox", "sent-1"), chip("modelAuthExpired", "agent:main\nopenai")],
+    }),
+  ).toEqual(expected);
 });
 
 it("merges with the persisted map so another tab's dismissal survives", () => {

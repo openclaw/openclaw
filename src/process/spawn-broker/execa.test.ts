@@ -233,7 +233,6 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())("broker command transpor
         });
         input.destroy(Object.assign(new Error("synthetic stdin failure"), { code }));
         await closed;
-        // The pipe acknowledgement precedes this signal on the broker's private channel.
         command.kill("SIGUSR2");
         const result = await command;
         outcomes.push({
@@ -263,9 +262,6 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())("broker command transpor
             encoding: "buffer",
             stdin: "ignore",
             stripFinalNewline: false,
-            // Children that honor SIGTERM must exit before execa's force-kill timer: a short
-            // timer that fires while the parent event loop stalls reports a SIGTERM exit as
-            // forcefully terminated on one side only. "forced cancel" opts back into 50 ms.
             forceKillAfterDelay: 5000,
             cancelSignal: controller.signal,
             ...options,
@@ -325,7 +321,6 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())("broker command transpor
     expect(result.exitCode).toBe(7);
     expect(result.stdout).toHaveLength(size);
     expect(result.stderr).toHaveLength(size);
-    // IPC capacity accounts for captured output once, plus bounded result metadata.
     expect(serialize(result).byteLength).toBeLessThan(2 * size + 16 * 1024);
   });
 

@@ -1,7 +1,3 @@
-/**
- * node --import ./scripts/tsx.mjs scripts/perf/session-held-list-measure.ts \
- *   --source-root <checkout> --mode capability --output <SSD-path>/owner.json
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";

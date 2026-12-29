@@ -5,8 +5,6 @@ import { normalizeSecretInputString, resolveSecretInputRef } from "../config/typ
 const GATEWAY_ENV_TOKEN = "OPENCLAW_GATEWAY_TOKEN";
 const GATEWAY_SERVICE_KIND = "gateway";
 
-// Doctor/startup warning shape for shells where OPENCLAW_GATEWAY_TOKEN would
-// make direct clients use a different token than the managed gateway service.
 export function resolveGatewayAuthTokenSourceConflict(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -24,8 +22,6 @@ export function resolveGatewayAuthTokenSourceConflict(params: {
   }
 
   if (params.env.OPENCLAW_SERVICE_KIND?.trim() === GATEWAY_SERVICE_KIND) {
-    // The managed gateway process intentionally uses its service env. The
-    // warning is for client shells where env precedence can surprise users.
     return null;
   }
 
@@ -71,7 +67,6 @@ export function resolveGatewayAuthTokenSourceConflict(params: {
     title,
     detail,
     remediation,
-    // "gateway.auth.token: Remove" would read as a key and value to output redaction.
     diagnostic: `${title}. ${remediation}`,
   };
 }

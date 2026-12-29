@@ -58,7 +58,6 @@ export function runSqliteWorkerClientOperation<Operations extends SqliteWorkerOp
       return isPromise(result) ? await result : result;
     } finally {
       scope.active = false;
-      // A callback can throw after dispatch or leave a command unawaited.
       await Promise.allSettled(scope.pending);
       client.scopes.delete(released.promise);
       untrack();
@@ -119,14 +118,12 @@ export function createSqliteWorkerClient<Operations extends SqliteWorkerOperatio
       let assertCurrent: (() => void) | undefined;
       const admission = scope?.assertCurrent;
       const createAdmission = scope?.createAdmission;
-      // Queued callbacks run from Worker replies, outside this command's async context.
       const inCaller = admission || createAdmission ? AsyncLocalStorage.snapshot() : undefined;
       try {
         const commandType = command.type;
         requestClass = classifyWorkerRequest(commandType, command.input);
         assertCurrent = admission && inCaller ? () => inCaller(admission, commandType) : undefined;
         assertCurrent?.();
-        // The queued guard and wire command must observe the same captured type.
         payload = v8.serialize({ type: commandType, input: command.input });
         if (options.transferredInput) {
           const buffers = [
@@ -186,7 +183,6 @@ export function createSqliteWorkerClient<Operations extends SqliteWorkerOperatio
     close: () => {
       if (!closed) {
         client.sealed = true;
-        // The idle owner seals synchronously; carry that close mode through settlement.
         const reclaimingIdle = reclaiming;
         closed = (async () => {
           await Promise.allSettled(client.scopes);

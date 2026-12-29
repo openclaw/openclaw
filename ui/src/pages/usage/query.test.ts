@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { createEmptyCostUsageTotals } from "../../../../src/infra/session-cost-usage-totals.js";
 import { extractQueryTerms } from "../../../../src/shared/usage-query.js";
 import {
+  applySuggestionToQuery,
   buildDailyCsv,
   buildQuerySuggestions,
   buildSessionsCsv,
@@ -42,6 +43,18 @@ it("matches the full catalog before capping suggestions and preserves raw spelli
   expect(suggest("has:err")).toEqual([{ label: "has:errors", value: "has:errors" }]);
 });
 
+it("omits the trailing space only for bare key-prefix suggestions", () => {
+  expect(applySuggestionToQuery("m", "model:")).toBe("model:");
+  expect(applySuggestionToQuery("", "minTokens:")).toBe("minTokens:");
+  expect(applySuggestionToQuery('"', "model:")).toBe("model:");
+  expect(applySuggestionToQuery("provider:openai m", "minTokens:")).toBe(
+    "provider:openai minTokens:",
+  );
+  expect(applySuggestionToQuery("model:", "model:gpt-5")).toBe("model:gpt-5 ");
+  expect(applySuggestionToQuery("h", "has:errors")).toBe("has:errors ");
+  expect(applySuggestionToQuery("model:", "model:foo:")).toBe("model:foo: ");
+});
+
 it("suggests values whose Greek sigma form differs from the query", () => {
   const options = buildUsageFilterOptions([
     { key: "session-greek", agentId: "ΕΛΕΓΧΟΣ", usage: null },
@@ -51,6 +64,17 @@ it("suggests values whose Greek sigma form differs from the query", () => {
       buildQuerySuggestions(query, extractQueryTerms(query), options).map((entry) => entry.value),
     ).toEqual(["agent:ΕΛΕΓΧΟΣ"]);
   }
+});
+
+it("pauses suggestions after a completed term and resumes on the next term", () => {
+  const options = { agent: [], channel: [], provider: [], model: [], tool: [] };
+  const suggest = (query: string) =>
+    buildQuerySuggestions(query, extractQueryTerms(query), options);
+  // No active token to replace after the space: offering suggestions here let
+  // the phone sheet replace the completed `billing` term with the pick.
+  expect(suggest("billing ")).toEqual([]);
+  expect(suggest("billing h").map((entry) => entry.value)).toContain("has:errors");
+  expect(applySuggestionToQuery("billing h", "has:errors")).toBe("billing has:errors ");
 });
 
 it.each([
@@ -64,7 +88,6 @@ it.each([
     { key: "provider", value: "local" },
     { key: "model", value: model },
   ]);
-  // Reselecting keeps the existing quoted term instead of appending a duplicate.
   expect(setQueryTokensForKey(query, "model", [model])).toBe(query);
 
   const options = buildUsageFilterOptions([{ key: "session-1", model, usage: null }]);
@@ -95,9 +118,27 @@ it("keeps daily headers aligned with numeric cells", () => {
     },
   ]);
   expect(csv).toBe(
-    "date,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,totalTokens,inputCost,outputCost,cacheReadCost,cacheWriteCost,totalCost\n" +
-      "2026-09-23,1,2,3,4,10,0,-2,3,4,-2",
+    "date,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,totalTokens,inputCost,outputCost,cacheReadCost,cacheWriteCost,totalCost,cacheUnmeasuredInput\n" +
+      "2026-09-23,1,2,3,4,10,0,-2,3,4,-2,0",
   );
+});
+
+it("exports the unmeasured prompt share separately from token and billing totals", () => {
+  const usage = {
+    ...createEmptyCostUsageTotals(),
+    input: 50,
+    output: 4,
+    cacheRead: 90,
+    cacheWrite: 60,
+    totalTokens: 204,
+    totalCost: 0.02,
+    cacheUnmeasuredInput: 100,
+  };
+  const sessions = csvForLabel("mixed", usage);
+  expect(sessions.split("\n")[0]).toMatch(/totalCost,cacheUnmeasuredInput$/u);
+  expect(sessions).toMatch(/,50,4,90,60,204,0\.02,100$/u);
+  expect(buildDailyCsv([{ date: "2026-09-23", ...usage }])).toMatch(/,0\.02,100$/u);
+  expect(csvForLabel("missing")).toMatch(/,$/u);
 });
 
 it.each([

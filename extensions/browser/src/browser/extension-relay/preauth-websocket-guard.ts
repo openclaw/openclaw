@@ -3,8 +3,6 @@ import { Duplex } from "node:stream";
 import type { RawData, WebSocket, WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 
 export const MAX_WEBSOCKET_AUTH_MESSAGE_BYTES = 16 * 1024;
-// A masked 16 KiB frame needs at most 8 bytes of framing. Keep a small bounded
-// allowance for a few fragments without approaching the 64 MiB app limit.
 const MAX_WEBSOCKET_PREAUTH_WIRE_BYTES = MAX_WEBSOCKET_AUTH_MESSAGE_BYTES + 1024;
 
 export function boundedRawDataByteLength(data: RawData, limit: number): number {
@@ -60,8 +58,6 @@ class PreAuthWebSocketTransport extends Duplex {
   override _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
     this.rawSocket.off("data", this.onRawData);
     this.rawSocket.off("end", this.onRawEnd);
-    // A failed write can destroy this wrapper before the raw error event runs.
-    // Keep terminal listeners until raw close, even when already destroyed.
     this.rawSocket.destroy();
     callback(error);
   }
@@ -87,7 +83,6 @@ class PreAuthWebSocketTransport extends Duplex {
   private readonly onRawError = (error: Error) => this.destroy(error);
 }
 
-/** Withhold pre-auth bytes from `ws`; successful proof makes the transport transparent. */
 export function handlePreAuthWebSocketUpgrade(params: {
   wss: WebSocketServer;
   req: IncomingMessage;

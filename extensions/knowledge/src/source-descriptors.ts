@@ -3,7 +3,6 @@ import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { Evidence } from "./model.js";
 
-/** Immutable, portable description of one retained source and its origin. */
 export const SourceDescriptor = Type.Object(
   {
     format: Type.Literal("knowledge-source-v1"),
@@ -13,7 +12,6 @@ export const SourceDescriptor = Type.Object(
 );
 export type SourceDescriptor = Static<typeof SourceDescriptor>;
 
-/** A precise citation; its source identity never grants access to another scope. */
 export const SourceCitation = Type.Object(
   {
     source: Type.String({ pattern: "^[a-f0-9]{64}$" }),
@@ -29,12 +27,10 @@ export const canonicalEvidenceJson = (value: SourceDescriptor | Evidence) =>
     Object.fromEntries(Object.entries(value).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
   ) + "\n";
 
-/** IDs come from our SHA-256 digest or the validated citation boundary. */
 function sourceDescriptorPath(id: string): string {
   return "artifacts/sources/" + id + ".json";
 }
 
-// Reject partial locators before compacting; source bytes are verified separately.
 function assertRange(evidence: Pick<Evidence, "start_line" | "end_line">): void {
   if (
     (evidence.start_line !== undefined || evidence.end_line !== undefined) &&
@@ -46,7 +42,6 @@ function assertRange(evidence: Pick<Evidence, "start_line" | "end_line">): void 
   }
 }
 
-/** Build a deterministic descriptor without conflating equal bytes from different origins. */
 export function describeSource(evidence: Evidence) {
   if (!Check(Evidence, evidence)) {
     throw new Error("Invalid source evidence.");
@@ -62,7 +57,6 @@ export function describeSource(evidence: Evidence) {
   return { id, path: sourceDescriptorPath(id), raw, descriptor };
 }
 
-/** Compact evidence against its origin, retaining any citation-specific attribution. */
 export function compactEvidence(
   evidence: Evidence,
   origin: Evidence = evidence,
@@ -75,13 +69,11 @@ export function compactEvidence(
     throw new Error("Invalid source evidence.");
   }
   assertRange(evidence);
-  // Attribution may differ by passage; file identity and descriptive fields may not.
   for (const key of ["path", "sha256", "filename", "mediaType", "size"] as const) {
     if (evidence[key] !== origin[key]) {
       throw new Error("Citation does not describe the same retained source.");
     }
   }
-  // Missing attribution cannot mean an override removing an origin's attribution.
   if (origin.attribution !== undefined && evidence.attribution === undefined) {
     throw new Error("Citation cannot erase source attribution.");
   }
@@ -97,15 +89,12 @@ export function compactEvidence(
   return { citation, source };
 }
 
-/** Resolve one citation through the caller's scoped reader, verifying descriptor identity. */
 export function expandEvidence(value: unknown, read: (path: string) => string): Evidence {
-  // Existing history remains readable during an explicit reversible migration.
   if (Check(Evidence, value)) {
     assertRange(value);
     if (!value.source) {
       return { ...value };
     }
-    // Full API readbacks are checked against their retained origin, not re-originated.
     const origin = expandEvidence({ source: value.source }, read);
     compactEvidence(value, origin);
     return { ...value };
@@ -131,7 +120,6 @@ export function expandEvidence(value: unknown, read: (path: string) => string): 
   return evidence;
 }
 
-// Visit only evidence-bearing schema fields; unrelated authored metadata is untouched.
 function mapBasis(value: unknown, map: (value: unknown) => unknown): unknown {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Invalid evidence basis.");
@@ -144,7 +132,6 @@ function mapBasis(value: unknown, map: (value: unknown) => unknown): unknown {
   return { ...basis, evidence: basis.evidence.map(map) };
 }
 
-/** Transform top-level and annotation citations without mutating domain or unknown fields. */
 export function mapMetadataEvidence(
   value: unknown,
   map: (value: unknown) => unknown,
@@ -169,7 +156,6 @@ export function mapMetadataEvidence(
     }
     metadata.continuity = metadata.continuity.map((entry) => mapBasis(entry, map));
   }
-  // Identity candidates contain evidence, whereas identity context is plain authored text.
   if (metadata.identity !== undefined) {
     if (
       !metadata.identity ||

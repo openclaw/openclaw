@@ -1,6 +1,9 @@
 import { Command } from "commander";
 import { beforeEach, expect, it, vi } from "vitest";
-import { encodePairingSetupCode } from "../../pairing/setup-code.js";
+import { StartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
+import { encodePairingSetupCode } from "../../pairing/setup-code-payload.js";
+import { createProgramContext } from "../program/context.js";
+import { setProgramContext } from "../program/program-context.js";
 import { registerNodeCli } from "./register.js";
 
 const pairPin = "ab".repeat(32),
@@ -31,7 +34,6 @@ vi.mock("../../node-host/worker.js", () => ({ runNodeHostWorker: mocks.runNodeHo
 vi.mock("../../runtime.js", () => ({ defaultRuntime: mocks.defaultRuntime }));
 const { defaultRuntime: runtime } = mocks;
 
-// Split only fixed command text; literal trailing arguments preserve blank values and setup codes.
 function run(args: string, ...tail: string[]) {
   const quiet = () => undefined;
   const program = new Command().exitOverride();
@@ -115,6 +117,20 @@ it.each([
   );
 });
 
+it("passes the shell's pre-.env CA to node install", async () => {
+  const program = new Command().exitOverride();
+  program.configureOutput({ writeErr: () => undefined, writeOut: () => undefined });
+  setProgramContext(
+    program,
+    createProgramContext({ runtimeRecoveryEnv: { NODE_EXTRA_CA_CERTS: "./shell-ca.pem" } }),
+  );
+  registerNodeCli(program);
+  await program.parseAsync(["node", "install"], { from: "user" });
+  expect(mocks.runNodeDaemonInstall).toHaveBeenLastCalledWith(
+    expect.objectContaining({ shellExtraCaCerts: "./shell-ca.pem" }),
+  );
+});
+
 it("rejects empty command ids instead of silently widening the surface", async () => {
   await expect(run("run --commands fixture.list,")).rejects.toThrow("non-empty command ids");
   expect(mocks.runNodeHost).not.toHaveBeenCalled();
@@ -180,12 +196,25 @@ it.each([
     "--no-tls cannot be combined with --tls-fingerprint",
   ],
   [["--tls-fingerprint", "sha256:abc123"], expect.stringContaining("Invalid TLS fingerprint")],
+  [["--pair", ""], "Invalid pairing setup code or URL."],
+  [["--pair-if-needed", ""], "Invalid pairing setup code or URL."],
   [["--pair", expiredCode], "Pairing setup code has expired."],
 ] as const)("rejects invalid connection flags %j before starting the host", async (args, error) => {
   await run("run", ...args);
   expect(mocks.runNodeHost).not.toHaveBeenCalled();
   expect(runtime.error).toHaveBeenCalledWith(error);
   expect(runtime.exit).toHaveBeenCalledWith(1);
+});
+
+it("propagates a newer schema from saved node settings to the CLI exit handler", async () => {
+  const error = new Error("Cannot load node settings", {
+    cause: new StartupMaintenanceRequiredError("newer-schema", "State schema is too new"),
+  });
+  mocks.loadNodeHostConfig.mockRejectedValueOnce(error);
+  await expect(run("run")).rejects.toBe(error);
+  expect(mocks.runNodeHost).not.toHaveBeenCalled();
+  expect(runtime.error).not.toHaveBeenCalled();
+  expect(runtime.exit).not.toHaveBeenCalled();
 });
 
 it.each([

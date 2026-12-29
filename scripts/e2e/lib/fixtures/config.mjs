@@ -1,4 +1,3 @@
-// Config fixture writer commands for E2E scenarios.
 import path from "node:path";
 import { readPositiveIntEnv, readTcpPortEnv } from "../env-limits.mjs";
 import { requireArg, writeJson } from "./common.mjs";

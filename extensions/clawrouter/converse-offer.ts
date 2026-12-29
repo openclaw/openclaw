@@ -1,8 +1,5 @@
 import type { ClawRouterCapabilityOffer } from "./capability-offers.js";
 
-// Frozen Nova V1 Lite is explicitly qualified for both Converse operations:
-// https://docs.aws.amazon.com/nova/latest/userguide/using-converse-api.html
-// This does not confer capability on Claude, regional aliases or inference profiles.
 export const CONVERSE_MODEL = "amazon.nova-lite-v1:0";
 const PATH = "/model/${model}/converse-stream";
 
@@ -28,7 +25,6 @@ export function selectConverseOffer(
       offer.responseFormat === "aws_bedrock.converse_eventstream" &&
       (offer.routeKind === "native" || offer.routeKind === "manifest"),
   );
-  // Prefer the exact native operation, never ordering among distinct endpoints.
   const native = eligible.filter((offer) => offer.routeKind === "native");
   const selected = native.length ? native : eligible;
   return selected.length === 1 ? selected[0] : undefined;

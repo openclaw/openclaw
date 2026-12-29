@@ -1,7 +1,3 @@
-/**
- * Public SDK foundation surface for memory host engine config, paths, and shared helpers.
- */
-
 export { isPathInside } from "../../packages/memory-host-sdk/src/host/fs-utils.js";
 export {
   resolveAgentContextLimits,

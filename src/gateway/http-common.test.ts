@@ -50,7 +50,7 @@ const errorBody = (message: string, type = "invalid_request_error") => ({
 });
 
 function mockDisconnect(
-  socket = new EventEmitter(),
+  socket: EventEmitter,
   resSocket: EventEmitter | null = socket,
   controller = new AbortController(),
 ) {

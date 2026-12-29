@@ -30,8 +30,11 @@ export function registerNodeWorkspaces(api: OpenClawPluginApi): void {
   if (api.registrationMode !== "full") {
     return;
   }
-  for (const { agentId } of readWorkspaces(api.pluginConfig)) {
-    declareAgentWorkspaceAccess(api.runtime.agent.resolveAgentWorkspaceDir(api.config, agentId));
+  for (const entry of readWorkspaces(api.pluginConfig)) {
+    declareAgentWorkspaceAccess(
+      api.runtime.agent.resolveAgentWorkspaceDir(api.config, entry.agentId),
+      { version: 1, id: JSON.stringify(["node", entry.nodeId, entry.remoteRoot]) },
+    );
   }
   let lifetime: AbortController | undefined;
   const releases: (() => void)[] = [];
@@ -66,7 +69,10 @@ export function registerNodeWorkspaces(api: OpenClawPluginApi): void {
         ),
       }));
       for (const entry of configured) {
-        declareAgentWorkspaceAccess(entry.workspaceDir);
+        declareAgentWorkspaceAccess(entry.workspaceDir, {
+          version: 1,
+          id: JSON.stringify(["node", entry.nodeId, entry.remoteRoot]),
+        });
       }
       if (configured.length === 0) {
         return;
@@ -100,6 +106,10 @@ export function registerNodeWorkspaces(api: OpenClawPluginApi): void {
           });
           releases.push(
             registerAgentWorkspaceAccess(entry.workspaceDir, {
+              memoryResource: {
+                version: 1,
+                id: JSON.stringify(["node", entry.nodeId, entry.remoteRoot]),
+              },
               ...(ctx.openNodeDuplex
                 ? {
                     ...createNodeWorkspaceSkills({

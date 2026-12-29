@@ -1,4 +1,5 @@
 import { coerceErrorMessage, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { parse as parseSemver } from "semver";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 
 export const CODEX_APP_SERVER_OVERLOADED_ERROR_CODE = -32_001;
@@ -9,7 +10,6 @@ export class CodexCatalogResponseTooLargeError extends Error {
     this.name = "CodexCatalogResponseTooLargeError";
   }
 
-  /** Transport and background reconciliation preserve the local rejection as a cause. */
   static fromError(error: unknown): CodexCatalogResponseTooLargeError | undefined {
     let current = error;
     for (let depth = 0; current instanceof Error && depth < 8; depth++, current = current.cause) {
@@ -21,7 +21,6 @@ export class CodexCatalogResponseTooLargeError extends Error {
   }
 }
 
-/** A scoped guard rejected the request before a physical write. */
 export class CodexAppServerScopedRequestRejectedError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -29,14 +28,12 @@ export class CodexAppServerScopedRequestRejectedError extends Error {
   }
 }
 
-/** Only definite pre-write rejection permits recovering the original startup cause. */
 export function codexPrewriteRejectionCause(error: unknown): unknown {
   return error instanceof CodexAppServerScopedRequestRejectedError && error.cause !== undefined
     ? error.cause
     : error;
 }
 
-/** RPC error wrapper that preserves app-server error code and data. */
 export class CodexAppServerRpcError extends Error {
   readonly code?: number;
   readonly data?: JsonValue;
@@ -54,8 +51,6 @@ export class CodexAppServerRpcError extends Error {
 }
 
 export function isCodexThreadReadMissingError(error: unknown, threadId: string): boolean {
-  // codex-rs read_thread_view uses this exact invalid_request for a gone thread.
-  // Other validation/storage errors cannot authorize unlinking or replacement.
   return (
     error instanceof CodexAppServerRpcError &&
     error.method === "thread/read" &&
@@ -64,11 +59,41 @@ export function isCodexThreadReadMissingError(error: unknown, threadId: string):
   );
 }
 
+const CODEX_RESUME_MISSING_REPLY_VERSION = "0.180.0";
+
+export function isCodexThreadMissingError(
+  error: unknown,
+  threadId: string,
+  serverVersion: string | undefined,
+): boolean {
+  const version = serverVersion ? parseSemver(serverVersion) : null;
+  const resumeReplyIsReliable = (version?.compare(CODEX_RESUME_MISSING_REPLY_VERSION) ?? -1) >= 0;
+  return (
+    isCodexThreadReadMissingError(error, threadId) ||
+    (resumeReplyIsReliable &&
+      error instanceof CodexAppServerRpcError &&
+      error.method === "thread/resume" &&
+      error.code === -32_600 &&
+      (error.message === `no rollout found for thread id ${threadId}` ||
+        (error.message.startsWith("failed to resolve rollout path `") &&
+          error.message.endsWith(`-${threadId}.jsonl\`: file does not exist`))))
+  );
+}
+
+export function isCodexThreadArchivedError(error: unknown, threadId: string): boolean {
+  return (
+    error instanceof CodexAppServerRpcError &&
+    error.method === "thread/resume" &&
+    error.code === -32_600 &&
+    error.message ===
+      `session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`
+  );
+}
+
 export function isCodexThreadClosingError(
   error: unknown,
   threadId: string,
 ): error is CodexAppServerRpcError {
-  // Native rejects this resume before acquiring its subscription while teardown is pending.
   return (
     error instanceof CodexAppServerRpcError &&
     error.method === "thread/resume" &&
@@ -107,7 +132,6 @@ export class CodexAppServerLocalRequestCancellationError extends Error {
   }
 }
 
-/** Codex rejects this exact code before enqueueing, including mutating requests. */
 export function isCodexAppServerOverloadError(error: unknown): error is CodexAppServerRpcError {
   return (
     error instanceof CodexAppServerRpcError && error.code === CODEX_APP_SERVER_OVERLOADED_ERROR_CODE

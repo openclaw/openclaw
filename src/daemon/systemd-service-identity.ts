@@ -1,4 +1,3 @@
-/** Capture and revalidate the native owner across a stopped-service repair. */
 import os from "node:os";
 import {
   withServiceInspectionBudget,
@@ -136,7 +135,6 @@ async function inspectIdentity(
     }
   } else if (target.scope === "system") {
     assertSystemdServiceAccount(serviceUser);
-    // The account assertion normalizes root/name/UID aliases against this process.
     if (expected) {
       assertSystemdServiceAccount(expected.serviceUser);
     }
@@ -161,7 +159,6 @@ export async function captureSystemdServiceIdentity(params: {
   env: GatewayServiceEnv;
   target: SystemdServiceReadTarget;
   managerUid?: number;
-  /** Only an explicitly adopted root-owned installation may select another account. */
   rootServiceAccount?: string;
   timeoutMs?: number;
 }): Promise<SystemdServiceIdentity> {

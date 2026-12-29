@@ -1,4 +1,3 @@
-/** Cron receipts own running work; history records only durable outcomes. */
 import { randomUUID } from "node:crypto";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
@@ -41,7 +40,6 @@ export function createCronRunHandle(params: {
   };
 }
 
-/** Join history persistence before settlement; a storage failure cannot strand a running receipt. */
 export async function finishCronRun(
   state: CronServiceState,
   result: {

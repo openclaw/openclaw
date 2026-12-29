@@ -277,7 +277,6 @@ describe("plugin doctor session identity evidence", () => {
         identity("gone", "absent"),
         identity("live", "current", sessionKey),
       ]);
-      // Discovery may be cached within a context; row evidence must be read anew.
       await putSession(env, sessionKey, "gone", storePath, 2);
       await expect(context.readSessionIdentityEvidenceBatch?.(requests)).resolves.toEqual([
         identity("live", "absent"),

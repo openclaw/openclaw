@@ -20,7 +20,6 @@ export type CompactHooksQueuedCompaction = (
   >,
 ) => ReturnType<typeof import("./compact.queued.js").compactQueuedEmbeddedAgentSession>;
 
-/** Entry points with the session model the real callers pass, plus a default source authority. */
 export function wrapCompactHooksEntryPoints(
   compactModule: typeof import("./compact.js"),
   compactQueuedModule: typeof import("./compact.queued.js"),

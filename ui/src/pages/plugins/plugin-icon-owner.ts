@@ -57,8 +57,6 @@ export class PluginIconOwner {
       ...extraUrls,
     ]);
     this.reconcileKeys(eligible);
-    // Retain artwork while its bounded catalog result is current, including the
-    // empty render between a card and its detail. Only visible entries start reads.
     for (const entry of entries) {
       if (
         entry.catalog.imageUrl &&
@@ -105,7 +103,6 @@ export class PluginIconOwner {
         this.host.onLoadingChange?.();
       }
     }
-    // Catalog keeps failures until reset and publishes pruning after cancellation notifications.
     if (this.host.kind === "catalog") {
       if (urlsChanged) {
         this.publish(nextUrls);

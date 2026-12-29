@@ -29,6 +29,13 @@ it.each<[string, Record<string, unknown>, string]>([
   ["x|num", { x: true }, "1"],
   ["x|fixed", { x: true }, "1.00"],
   ["x|dur", { x: true }, "0m"],
+  ["x|durms", { x: 0 }, "0ms"],
+  ["x|durms", { x: 999 }, "999ms"],
+  ["x|durms", { x: 1000 }, "1s"],
+  ["x|durms", { x: 12_300 }, "12.3s"],
+  ["x|durms", { x: 60_000 }, "1m"],
+  ["x|durms", { x: 65_000 }, "1m5s"],
+  ["x|durms", { x: 7_380_000 }, "2h3m"],
   ["x|pct", { x: true }, "1%"],
   ["x|inv", { x: true }, "99"],
   ["x|num|missing", { x: "nope" }, ""],
@@ -55,7 +62,7 @@ it.each<[string, Record<string, unknown>, string]>([
 });
 
 it("preserves an alias-produced empty string through numeric verbs", () => {
-  for (const verb of ["num", "fixed", "dur", "pct", "inv"]) {
+  for (const verb of ["num", "fixed", "dur", "durms", "pct", "inv"]) {
     const template = tpl([{ text: `{x|alias:numbers|${verb}}` }]);
     template.aliases = { numbers: { empty: "" } };
     expect(renderUsageBar(template, { surface: "discord", x: "empty" })).toBe("");

@@ -80,7 +80,6 @@ vi.mock("./prepared-model-catalog-worker.pool.js", () => ({
             } catch (failure) {
               reject(toErrorObject(failure, "Catalog validation failed"));
             } finally {
-              // Match WorkerTaskPoolCore.finish: dispatch before settled caller reactions run.
               this.active = false;
               this.dispatch();
             }
@@ -277,13 +276,13 @@ it("rejects a stale catalog before restoring its transferred profile bindings", 
     kind: "catalog",
     authCredentials: [],
     snapshot: { entries: [], routeVariants: [] },
-    // A restoration attempt would throw for this nonexistent source index.
     profileDefaultBindings: [{ target, sourceIndex: 9 }],
     runtimeModels: new Map(),
     providerExpiries: new Map(),
     pluginCatalogs: [],
     configuredRuntimeModels: [],
     providerAuthLabels: new Map(),
+    oauthRefreshProviders: [],
     credentials: {},
     authStore: { version: 1, profiles: {} },
     authModes: {},
@@ -351,6 +350,7 @@ it("keeps configured target bindings through auth refresh and metadata reuse", a
       pluginCatalogs: [],
       configuredRuntimeModels: [],
       providerAuthLabels: new Map(),
+      oauthRefreshProviders: [],
     });
     await worker.loadCatalog([]);
     const value = received[request + 1]!.value;
@@ -383,7 +383,6 @@ it("releases a failed catalog's retired owner while its shared worker stays warm
     retirement.abort();
     return ownerReference;
   })();
-  // Drop the mock's settled promise records; they are not production ownership roots.
   transport.run.mockReset();
   const control = new WeakRef({});
   await nextTurn();

@@ -1,5 +1,3 @@
-// MCP Apps conformance uses the locked official ext-apps App implementation over real browser,
-// Gateway WebSocket/HTTP, stdio MCP, and nested postMessage transports.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
@@ -57,7 +55,6 @@ let runtimeStartup: ReturnType<typeof getOrCreateSessionMcpRuntime> | undefined;
 let mcpScheduler: ReturnType<typeof createTestGatewayScheduler> | undefined;
 let gatewayPort: number;
 let sandboxPort: number;
-// Each claim is held until the listener bound to its port has closed.
 const portClaims: Partial<Record<"appAsset" | "gateway" | "sandbox", TestPortClaim>> = {};
 let tempRoot: string;
 let viewId: string;
@@ -109,7 +106,6 @@ async function expectTheme(app: Frame, theme: "light" | "dark") {
       ? ["#161920", "#d4d4d8", "rgb(22, 25, 32)", "rgb(212, 212, 216)"]
       : ["#ffffff", "#403c35", "rgb(255, 255, 255)", "rgb(64, 60, 53)"];
   await waitForText(app.locator("#host-theme"), theme);
-  // A light proxy between dark documents paints an opaque UA canvas.
   await expect
     .poll(() =>
       app.parentFrame()?.evaluate(() => getComputedStyle(document.documentElement).colorScheme),
@@ -176,7 +172,6 @@ const suite = createControlUiE2eSuite({
   resources: {
     retainedState: () => state?.root,
     run: async (signal) => {
-      // Both tests share retained reports even when screenshots and video are disabled.
       proofDir = createControlUiE2eArtifactDir("mcp-app-request-lifetime");
       signal.throwIfAborted();
       state = await testStateFixture.createOpenClawTestState({
@@ -201,7 +196,6 @@ const suite = createControlUiE2eSuite({
       await fs.writeFile(fixtureEventsPath, "");
       const bundledPluginsDir = state.path("empty-plugins");
       await fs.mkdir(bundledPluginsDir, { recursive: true });
-      // The state owner already captured this key; its value needs the allocated root.
       state.envVars.OPENCLAW_BUNDLED_PLUGINS_DIR = bundledPluginsDir;
       const appModuleSource = await readMcpAppModule();
       portClaims.appAsset = await acquireGatewayE2ePortBlock();
@@ -248,7 +242,6 @@ const suite = createControlUiE2eSuite({
       portClaims.gateway = await acquireGatewayE2ePortBlock();
       gatewayPort = portClaims.gateway.port;
       signal.throwIfAborted();
-      // A held claim keeps the sandbox block distinct from the Gateway block.
       portClaims.sandbox = await acquireGatewayE2ePortBlock();
       sandboxPort = portClaims.sandbox.port;
       const cfg: OpenClawConfig = {
@@ -264,7 +257,6 @@ const suite = createControlUiE2eSuite({
               args: [fixturePath],
               cwd: tempRoot,
               requestTimeoutMs: 10_000,
-              // This keyless fixture proves transport lifetime, not interactive approval.
               codex: { defaultToolsApprovalMode: "approve" },
             },
           },
@@ -277,7 +269,6 @@ const suite = createControlUiE2eSuite({
       mcpScheduler = createTestGatewayScheduler();
       await setSessionMcpRuntimeScheduler(mcpScheduler);
       signal.throwIfAborted();
-      // Keep rejected acquisitions: no returned handle does not prove cleanup succeeded.
       runtimeStartup = getOrCreateSessionMcpRuntime({
         sessionId: `mcp-app-conformance-${randomUUID()}`,
         sessionKey,
@@ -340,7 +331,6 @@ const suite = createControlUiE2eSuite({
               }),
           )
         : true;
-      // Incomplete cleanup can leave a listener bound; keep its port claimed.
       const releasable = [
         gatewayClosed && portClaims.gateway,
         gatewayClosed && mcpStartupSettled && mcpClosed && portClaims.sandbox,
@@ -357,7 +347,6 @@ const suite = createControlUiE2eSuite({
       expect(failures).toEqual([]);
     },
     release: async () => {
-      // The suite joins setup and cases, then all required closes, before releasing selectors.
       await settleCleanup("fixture temp root", async () => state?.cleanup());
       expect(failures).toEqual([]);
     },
@@ -371,7 +360,6 @@ async function newProofContext() {
       ? { recordVideo: { dir: proofDir, size: { width: 1280, height: 800 } } }
       : {}),
   });
-  // Preserve the original Playwright operation timeout, not the suite's shorter default.
   context.setDefaultTimeout(30_000);
   return context;
 }
@@ -490,8 +478,6 @@ suite.define(() => {
         const activeView = viewLease();
         activeView.authorizeAppInteraction = async () => false;
 
-        // The already-initialized App retains its capability snapshot, so the
-        // authoritative request-time check must still withhold the resource.
         await clickFor(app, "read-resource", "resource", "denied:");
         await waitForTextContaining(app.locator("#resource"), "resource-ok", false);
         await capture(standalonePage, "standalone-resource-revoked");
@@ -547,12 +533,10 @@ suite.define(() => {
             const requests = observeMcpAppRequests(standalonePage);
             await standalonePage.goto("http://127.0.0.1:" + gatewayPort + standaloneUrl);
             let app = await findAppFrame(standalonePage);
-            // A ready connection calls known tools while its eight-second refresh is pending.
             const timingSpec = { scenario: "list8-call8", callDelayMs: 8000 };
             await fixture.configure(timingSpec);
             await app.locator("#arm-refresh").click();
             await waitForText(app.locator("#arm-result"), "armed");
-            // The real notification owns this transition. No catalog field is assigned.
             await expect.poll(() => runtime.peekCatalog()).toBeNull();
             await app.locator("#call-app").click();
             await expect
@@ -606,11 +590,9 @@ suite.define(() => {
                   await waitForTextContaining(app.locator("#app-tool"), "denied:");
                 }
                 await waitForFixtureEvent(spec.scenario, "tool-cancellation-observed");
-                // Release noncooperative work only after cancellation really reached the SDK.
                 if (releasePath) {
                   await fs.writeFile(releasePath, "released");
                 }
-                // The SDK suppresses late replies even when a server ignores cancellation.
                 await waitForFixtureEvent(
                   spec.scenario,
                   spec.cooperative ? "tool-stopped" : "tool-complete",
@@ -629,8 +611,6 @@ suite.define(() => {
                 expect(events.filter((event) => event.event === "tool-complete")).toMatchObject(
                   spec.cooperative ? [] : [{ requestId: call.id, aborted: true }],
                 );
-                // Chromium may omit requestfailed when navigation destroys the old document.
-                // Observe the exact Gateway response, not an unrelated teardown/control POST.
                 await expect.poll(() => response.destroyed).toBe(true);
                 expect(response.writableFinished).toBe(false);
               } finally {
@@ -643,7 +623,6 @@ suite.define(() => {
                 const previousTimeOrigin = await standalonePage.evaluate(
                   () => performance.timeOrigin,
                 );
-                // Navigating to the same fragment URL need not replace a closed heap.
                 const response =
                   spec.action === "teardown"
                     ? await standalonePage.reload()
@@ -669,7 +648,6 @@ suite.define(() => {
               const controlEvents = await fixture.readEvents(spec.scenario + "-control");
               expect(companionEvents(controlEvents, "incoming")).toHaveLength(1);
               expect(companionEvents(controlEvents, "response-written")).toHaveLength(1);
-              // A subsequent real response is a causal barrier for the cancelled handler's late reply.
               const settledEvents = await fixture.readEvents(spec.scenario);
               expect(companionEvents(settledEvents, "response-written")).toEqual([]);
               expect(companionEvents(settledEvents, "incoming")).toHaveLength(1);
@@ -678,8 +656,6 @@ suite.define(() => {
               (await fixture.readEvents()).filter((event) => event.method === "initialize"),
             ).toHaveLength(initializations);
 
-            // Playwright does not support BFCache restoration; use its supported history flow.
-            // App documents stay uncached; the public versioned sandbox shell is immutable.
             const historyContext = await newProofContext();
             const historyPage = await historyContext.newPage();
             try {

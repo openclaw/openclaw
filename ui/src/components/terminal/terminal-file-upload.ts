@@ -37,7 +37,6 @@ function quotePosixUploadPath(filePath: string): string {
   return `'${filePath.replaceAll("'", "'\\''")}'`;
 }
 
-/** Uses the admitted receiver's path contract, keeping shell checks intact. */
 export function quoteTerminalUploadPath(
   filePath: string,
   shell: string,
@@ -51,13 +50,11 @@ export function quoteTerminalUploadPath(
       if (filePath.includes('"')) {
         throw new Error(t("terminal.uploadInvalidNativePath"));
       }
-      // Native CLI parsers recognize Windows paths before POSIX unescaping.
       return `"${filePath}"`;
     }
     if (!filePath.startsWith("/")) {
       throw new Error(t("terminal.uploadInvalidNativePath"));
     }
-    // Native path readers remove outer quotes and backslash escapes, not shell quote concatenation.
     return `"${filePath.replace(/[\\"$`]/gu, "\\$&")}"`;
   }
   const shellName = shell.split(/[\\/]/u).pop()?.toLowerCase() ?? "";

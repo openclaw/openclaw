@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import {
   isRecord,
   normalizeOptionalString as readNonEmptyString,
@@ -52,6 +53,20 @@ type GatewayLogSentinelRule = Omit<GatewayLogSentinelFinding, "line" | "text" | 
   test: (line: string) => boolean;
 };
 
+const FINAL_REPLY_FAILURE = /\bfinal reply failed\b/iu;
+const TELEGRAM_TEST_UPSTREAM_SEND_FAILURE =
+  /\bfinal reply failed: OutboundDeliveryError: Call to 'sendMessage' failed! \(undefined: Telegram Test Server proxy upstream sendMessage failed\.\)$/u;
+
+function isTelegramTestUpstreamSendFailure(line: string): boolean {
+  if (!FINAL_REPLY_FAILURE.test(line)) {
+    return false;
+  }
+  const text = stripVTControlCharacters(line).trim();
+  const record = text.startsWith("{") ? safeParseQaJson(text) : undefined;
+  const message = isRecord(record) ? readNonEmptyString(record.message) : undefined;
+  return TELEGRAM_TEST_UPSTREAM_SEND_FAILURE.test(message ?? text);
+}
+
 const GATEWAY_LOG_SENTINEL_RULES: GatewayLogSentinelRule[] = [
   {
     kind: "plugin-hook-failure",
@@ -74,14 +89,18 @@ const GATEWAY_LOG_SENTINEL_RULES: GatewayLogSentinelRule[] = [
       ),
   },
   {
-    // Channel reply dispatchers log `<channel> final reply failed: <error>` when
-    // the final answer never reached the chat; the channel may only show a
-    // generic notice, so the log line is the actionable evidence.
     kind: "final-reply-delivery-failure",
     verdict: "product-bug",
     owner: "openclaw-routing",
     productImpact: "P1",
-    test: (line) => /\bfinal reply failed\b/iu.test(line),
+    test: (line) => FINAL_REPLY_FAILURE.test(line) && !isTelegramTestUpstreamSendFailure(line),
+  },
+  {
+    kind: "final-reply-delivery-failure",
+    verdict: "environment-blocked",
+    owner: "environment",
+    productImpact: "P4",
+    test: isTelegramTestUpstreamSendFailure,
   },
   {
     kind: "codex-app-server-timeout",

@@ -1,6 +1,6 @@
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
-/** Typed Stop exercises the real chat.send pipeline and collector cancellation owners. */
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import path from "node:path";
@@ -128,7 +128,7 @@ function createGuardedStopFixture() {
     });
     return { ...scope, runId, start };
   };
-  return { cfg, context, parent, other, otherRun, seed, send, child };
+  return { context, parent, other, otherRun, seed, send, child };
 }
 
 function appendStopCanary(
@@ -238,7 +238,6 @@ it.each(["replacement", "branch"] as const)(
       expect(rpcSourceTesting.get("successor")).toBe(successor);
       expect(rpcSourceTesting.get("successor-queued")).toBe(successorQueue);
       const successorDescendant = await expectDefined(successorChild, "successor descendant");
-      // The child started before the Stop; the successor's child started after it.
       expect((await getSubagentRunByChildSessionKey(child.sessionKey))?.execution.status).toBe(
         "terminal",
       );
@@ -341,16 +340,13 @@ it("typed Stop cannot cancel a replacement collector after cancellation preparat
   const old = createActiveRun(collector.sessionKey, { ...collector, runId: "old-collector" });
   registerRpcSource("old-collector", old);
   test.context.chatRunState.getOrCreate("old-collector").buffer = "old collector partial";
-  const entered = createDeferred();
-  const resume = createDeferred();
+  const gate = createEnteredGate();
   const prepareSession = subagentControlSession.prepareSubagentKillSession;
-  // Stop no longer waits for display rows; retain the real cancellation read across replacement.
   const readiness = vi
     .spyOn(subagentControlSession, "prepareSubagentKillSession")
     .mockImplementationOnce(async (...args) => {
       const prepared = await prepareSession(...args);
-      entered.resolve();
-      await resume.promise;
+      await gate.hold();
       return prepared;
     });
   const pending = test.send(collector.sessionKey, {
@@ -359,7 +355,7 @@ it("typed Stop cannot cancel a replacement collector after cancellation preparat
   });
   try {
     await Promise.race([
-      entered.promise,
+      gate.entered,
       pending.then((respond) => {
         throw new Error(
           `Stop did not reach collector cancellation preparation: ${JSON.stringify(respond.mock.calls)}`,
@@ -384,7 +380,7 @@ it("typed Stop cannot cancel a replacement collector after cancellation preparat
     });
     registerRpcSource("successor-collector", successor);
     registerRpcSource("successor-queued", queued);
-    resume.resolve();
+    gate.release();
     const respond = await pending;
     expect(respond).toHaveBeenCalledWith(
       false,
@@ -411,7 +407,7 @@ it("typed Stop cannot cancel a replacement collector after cancellation preparat
       expect(descendant.start).toHaveBeenCalledOnce();
     });
   } finally {
-    resume.resolve();
+    gate.release();
     try {
       await pending;
     } finally {

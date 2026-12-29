@@ -1,13 +1,27 @@
-// Register shared worker mocks before modules that consume them.
 // oxfmt-ignore
 import { input, nativePosts, nativeWorkers, type NativeWorker } from "./session-transcript-worker-lanes.test-support.js";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement as waitFor } from "../../../test/helpers/promise.js";
 import type { UsageCostWorkerInput } from "../../infra/session-cost-usage-worker.types.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { runOpenClawAgentWriteAdmission as withWriter } from "../../state/openclaw-agent-write-admission.js";
 import { costRefreshLane } from "./session-transcript-worker-resources.js";
+
+it("keeps removed-path cleanup available under transcript worker mocks", async () => {
+  const { database } = input();
+  const { hasOpenClawAgentDatabaseAsyncResources } = await vi.importActual<
+    typeof import("../../state/openclaw-agent-db-resources.js")
+  >("../../state/openclaw-agent-db-resources.js");
+  const { closeOpenClawAgentDatabaseByPathAsync } = await vi.importActual<
+    typeof import("../../state/openclaw-agent-db-lifecycle.js")
+  >("../../state/openclaw-agent-db-lifecycle.js");
+
+  await expect(
+    closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId),
+  ).resolves.toBe(false);
+  expect(hasOpenClawAgentDatabaseAsyncResources(database)).toBe(false);
+});
 
 it("keeps usage refresh host writes out of writer-held reader compute capacity", async () => {
   const { database } = input();
@@ -84,7 +98,6 @@ it("keeps usage refresh host writes out of writer-held reader compute capacity",
     expect(hostWrites).toBe(0);
     startRead.resolve();
     await readSubmitted.promise;
-    // The old refresh permit strands this dispatch behind its own queued host write.
     const [readerWorker, read] = postedTask("origin-rows");
     readerWorker.emit("message", { status: "ok", taskId: read.taskId, value: "origin-rows" });
     await expect(writing).resolves.toBe("origin-rows");

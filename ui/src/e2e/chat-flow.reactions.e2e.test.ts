@@ -1,5 +1,6 @@
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
+import { createControlUiMockBootstrapConfig } from "../test-helpers/control-ui-e2e.ts";
 import {
   chatMessage,
   createChatFlowE2eSuite,
@@ -11,6 +12,73 @@ import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-su
 const suite = createChatFlowE2eSuite();
 
 suite.define(() => {
+  it("keeps a saved reaction without an empty assistant row", async () => {
+    await suite.withPage(
+      {
+        ...createControlUiE2eContextOptions(),
+        viewport: { width: 1000, height: 680 },
+        colorScheme: "dark",
+      },
+      async ({ page }) => {
+        const sessionKey = "agent:main:main";
+        const sessionId = "reaction-only-session";
+        const messageId = "release-checklist";
+        const runId = "reaction-only";
+        const toolCallId = "react-to-checklist";
+        const args = { action: "react", emoji: "👍", final: true };
+        const prompt =
+          "The release checklist is ready. Just give me a thumbs-up when you've seen it.";
+        await page.route("**/control-ui-config.json", (route) =>
+          route.fulfill({
+            json: { ...createControlUiMockBootstrapConfig(), chatBubblesEnabled: true },
+          }),
+        );
+        await installMockGateway(page, {
+          sessionKey,
+          sessions: [{ key: sessionKey, sessionId, kind: "group" }],
+          historyMessages: [
+            chatMessage("user", prompt, {
+              timestamp: 1_782_000_000_000,
+              __openclaw: { id: messageId, seq: 1, runId, senderName: "Avery" },
+            }),
+            {
+              role: "assistant",
+              timestamp: 1_782_000_000_010,
+              runId,
+              content: [{ type: "toolCall", id: toolCallId, name: "message", arguments: args }],
+              activity: [
+                {
+                  kind: "tool",
+                  itemId: "tool:react-to-checklist",
+                  toolCallId,
+                  name: "message",
+                  title: "React to message",
+                  phase: "end",
+                  status: "completed",
+                  hideFromChannelProgress: true,
+                },
+              ],
+            },
+          ],
+          sessionReactions: {
+            [sessionKey]: {
+              [messageId]: [
+                { emoji: "👍", count: 1, identities: [{ id: "agent:main", label: "Assistant" }] },
+              ],
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        const reaction = page
+          .locator(".chat-group.user", { hasText: prompt })
+          .locator(`.chat-message-reactions[data-message-id="${messageId}"]`)
+          .getByRole("button", { name: "👍 Assistant", exact: true });
+        await reaction.waitFor();
+        expect(await page.locator(".chat-group.assistant").count()).toBe(0);
+      },
+    );
+  });
+
   it.each([560, 1024])("keeps earlier own actions reachable by touch at %ipx", async (width) => {
     await suite.withPage(
       {
@@ -76,7 +144,6 @@ suite.define(() => {
       });
       await page.reload();
       await message.waitFor();
-      // Both authoritative reads are held: the message and its tab must share the saved paint.
       expect(await reactions.getByRole("button", { name: "👍 Peer", exact: true }).count()).toBe(1);
       await gateway.waitForRequest("session.reactions.list");
       await gateway.resolveDeferred("session.reactions.list", { sessionId, reactions: {} });
@@ -195,11 +262,8 @@ suite.define(() => {
         .toEqual(["msg:id:own-note-0:0"]);
       await page.setViewportSize(desktopViewport);
       await message.locator(".chat-bubble").filter({ hasText: prompt }).hover();
-      // The hover row keeps its picker; once reacted, the bubble's tab opens one too.
       const footerPicker = ownedActions.locator(".chat-reaction-action");
       const tabPicker = reactions.locator("openclaw-message-reaction-picker");
-      // Each picker owns its popover; an unscoped lookup can match a sibling
-      // popover that is still animating closed.
       const pick = async (picker: Locator, name: string) => {
         await picker.locator(".trigger").click();
         await exactButton(picker.locator(".chat-reaction-picker"), name).click();
@@ -225,7 +289,6 @@ suite.define(() => {
       await pick(footerPicker, "🎉");
       await expectSet(1, { emoji: "🎉" });
       await expect.poll(summary).toBe("🎉 You");
-      // A lone reaction shows no number, and the tab hangs off the message's own bubble.
       expect(await tab.textContent()).toBe("🎉");
       expect(await reactions.evaluate((element) => element.parentElement?.dataset.messageId)).toBe(
         `msg:id:${messageId}:0`,
@@ -233,12 +296,10 @@ suite.define(() => {
       expect(await footerPicker.count()).toBe(1);
 
       await pick(tabPicker, "More…");
-      // A complete emoji applies on input, so the OS picker needs no extra keystroke.
       await tabPicker.getByRole("searchbox", { name: "Search emoji…", exact: true }).fill("🦞");
       await expectSet(2, { emoji: "🦞" });
       await expect.poll(summary).toBe("🎉 You; 🦞 You");
       expect(await tab.textContent()).toBe("🎉🦞");
-      // The opened tab lists the existing reactions; pressing one's own removes it.
       await expect
         .poll(() => tabPicker.locator(".chat-reaction-picker").getAttribute("data-phase"))
         .toBe("hidden");
@@ -275,9 +336,7 @@ suite.define(() => {
         ],
       });
       await expect.poll(summary).toBe("👀 You, Riley; 👍 Assistant; 🎉 You");
-      // Avery counts once across both emoji, and the assistant doesn't count as a person.
       expect(await tab.textContent()).toBe("👀👍🎉2");
-      // Hovering the tab names who reacted.
       const who = reactions.locator(".chat-reaction-who");
       expect(await who.isVisible()).toBe(false);
       await tab.hover();
@@ -291,7 +350,6 @@ suite.define(() => {
       const replyBounds = await finalReply.boundingBox();
       await finalReply.hover();
       expect(await finalReply.boundingBox()).toEqual(replyBounds);
-      // An open picker keeps its row revealed, so moving into it cannot carry it sideways.
       const ownPicker = ownGroup.locator(":scope > .chat-group-footer .chat-reaction-action");
       await ownPicker.locator(".trigger").click();
       const palette = ownPicker.locator('.chat-reaction-picker[data-phase="open"]');

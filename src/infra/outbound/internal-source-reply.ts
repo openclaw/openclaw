@@ -1,4 +1,3 @@
-// Internal source-reply policy is shared by message execution and CLI delivery capture.
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -17,12 +16,11 @@ type InternalSourceReplySinkInput = {
   action: string;
   toolContext?: ChannelThreadingToolContext;
   sessionKey?: string;
-  sourceReplySessionKey?: string;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
 };
 
-function hasExternalRouteParam(
-  input: InternalSourceReplySinkInput,
+export function hasExternalRouteParam(
+  input: Pick<InternalSourceReplySinkInput, "toolContext" | "sessionKey">,
   params: Record<string, unknown>,
 ): boolean {
   if (
@@ -36,13 +34,11 @@ function hasExternalRouteParam(
   if (!channel && !targets.some(Boolean)) {
     return false;
   }
-  // Route hints may restate the admitted WebChat source, never select a new one.
-  const sourceKey = input.sourceReplySessionKey ?? input.sessionKey;
   return (
     normalizeMessageChannel(input.toolContext?.currentChannelProvider) !==
       INTERNAL_MESSAGE_CHANNEL ||
     (channel !== undefined && normalizeMessageChannel(channel) !== INTERNAL_MESSAGE_CHANNEL) ||
-    targets.some((target) => target !== undefined && target !== sourceKey) ||
+    targets.some((target) => target !== undefined && target !== input.sessionKey) ||
     ["accountId", "threadId", "replyTo"].some(
       (key) => readToolStringParam(params, key) !== undefined,
     )
@@ -55,11 +51,9 @@ function hasCurrentSourceReplyContext(input: InternalSourceReplySinkInput): bool
     return false;
   }
   if (provider === INTERNAL_MESSAGE_CHANNEL) {
-    // A WebChat ingress binding takes precedence over a route encoded in the session key.
     if (input.sessionKey && input.toolContext?.currentChannelId === input.sessionKey) {
       return true;
     }
-    // Only ambient WebChat context infers an external route from the key.
     const route = parseSessionDeliveryRoute(input.sessionKey);
     const channel = route ? normalizeMessageChannel(route.channel) : undefined;
     return !channel || channel === INTERNAL_MESSAGE_CHANNEL;
@@ -74,7 +68,6 @@ function hasCurrentSourceReplyContext(input: InternalSourceReplySinkInput): bool
   );
 }
 
-/** Return whether this send resolves to the private current-run source-reply sink. */
 export async function shouldUseInternalSourceReplySink(
   input: InternalSourceReplySinkInput,
   params: Record<string, unknown>,
@@ -94,8 +87,6 @@ export async function shouldUseInternalSourceReplySink(
   ) {
     return true;
   }
-  // Configured current-source channels can infer the target and deliver through
-  // the normal plugin path; the sink is only the private fallback.
   const provider = normalizeMessageChannel(input.toolContext?.currentChannelProvider);
   if (
     !provider ||

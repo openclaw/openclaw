@@ -1,15 +1,9 @@
 import type { DiffLine } from "./tool-call-diff.ts";
 
-/** Per-file render bound; the panel shows a truncation notice past this. */
 const MAX_SESSION_DIFF_FILE_LINES = 600;
 
 export type ParsedFilePatch = ReturnType<typeof parseSessionDiffPatch>;
 
-/**
- * Gaps between hunks become "skip" rows whose text carries the formatted
- * unmodified-line count supplied by the caller (kept out of this lib so the
- * parser stays i18n-free).
- */
 export function parseSessionDiffPatch(patch: string, formatGap: (count: number) => string) {
   const lines: DiffLine[] = [];
   let truncated = false;
@@ -23,7 +17,6 @@ export function parseSessionDiffPatch(patch: string, formatGap: (count: number) 
   for (const raw of rawLines) {
     const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(raw);
     if (!hunk && (!inHunk || raw.startsWith("\\"))) {
-      // Header lines before the first hunk and "\ No newline at end of file".
       continue;
     }
     if (lines.length >= MAX_SESSION_DIFF_FILE_LINES) {
@@ -31,7 +24,6 @@ export function parseSessionDiffPatch(patch: string, formatGap: (count: number) 
       break;
     }
     if (hunk) {
-      // Git anchors an empty range to the preceding line.
       const oldStart = Number(hunk[1]) + (hunk[2] === "0" ? 1 : 0);
       const newStart = Number(hunk[3]) + (hunk[4] === "0" ? 1 : 0);
       const gap = oldStart - oldNo;

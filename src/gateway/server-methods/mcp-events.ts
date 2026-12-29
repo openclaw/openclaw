@@ -16,8 +16,7 @@ function boundedString(value: unknown, maximum: number): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= maximum;
 }
 
-/** One bounded page, with an explicit cursor; never traverse unbounded remote catalogs. */
-function projectCatalog(value: unknown) {
+function projectCatalog(value: unknown, serverName: string) {
   if (
     !isRecord(value) ||
     !Array.isArray(value.events) ||
@@ -45,6 +44,11 @@ function projectCatalog(value: unknown) {
       delivery: event.delivery,
       inputSchema: event.inputSchema,
       payloadSchema: event.payloadSchema,
+      schedule: {
+        kind: "event",
+        source: "mcp-events",
+        options: { server: serverName, name: event.name, arguments: {} },
+      },
     };
   });
   return {
@@ -162,6 +166,7 @@ export const mcpEventsHandlers: GatewayRequestHandlers = {
             signal,
             assertCurrent: connection.assertCurrent,
           }),
+          serverName,
         );
         connection.assertCurrent();
         respond(true, { serverName, ...result }, undefined);
@@ -169,7 +174,6 @@ export const mcpEventsHandlers: GatewayRequestHandlers = {
         connection.release();
       }
     } catch {
-      // Resolver URLs, auth headers, and remote diagnostic bodies are not catalog data.
       respondError(
         respond,
         ErrorCodes.UNAVAILABLE,

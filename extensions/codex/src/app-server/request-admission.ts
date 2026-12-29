@@ -2,7 +2,6 @@ import { coerceErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/erro
 import type { CodexRequestAttempt } from "./request-attempt.js";
 import { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
 
-/** Consume authority once at the physical writer; waiter expiry never permits a late write. */
 export function dispatchCodexRequestAttempt(
   attempt: CodexRequestAttempt,
   options: { assertCurrent?: () => void; withCurrent?: (write: () => void) => Promise<void> },
@@ -29,8 +28,6 @@ export function dispatchCodexRequestAttempt(
     writeMessage();
   };
   const rejectAdmission = (cause: unknown) => {
-    // Only a failure before entering the wire callback proves an authority
-    // rejection. The attempt owns possible-write classification after entry.
     attempt.failLocal(
       !consumed && !(cause instanceof CodexAppServerScopedRequestRejectedError)
         ? new CodexAppServerScopedRequestRejectedError(coerceErrorMessage(cause), { cause })
@@ -39,8 +36,6 @@ export function dispatchCodexRequestAttempt(
   };
   try {
     if (options.withCurrent) {
-      // The waiter owns cancellation while preparation is pending. A late grant
-      // cannot write a cancelled attempt, and custody never waits for its response.
       void options
         .withCurrent(write)
         .then(() => {

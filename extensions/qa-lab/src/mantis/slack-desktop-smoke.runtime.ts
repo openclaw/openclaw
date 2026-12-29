@@ -5,6 +5,7 @@ import { ensureRepoBoundDirectory, resolveTimestampedQaOutputDir } from "../cli-
 import { toQaError } from "../errors.js";
 import { resolveLiveTransportQaScenarioIds } from "../live-transports/shared/scenario-selection.js";
 import { createPhaseTimer, type MantisPhaseTimings } from "../mantis-phase-timer.runtime.js";
+import { QA_PROVIDER_SECRET_ENV_VARS } from "../providers/env.js";
 import {
   copyCrabboxArtifacts,
   type CommandRunner,
@@ -211,8 +212,6 @@ export async function runMantisSlackDesktopSmoke(
         ].join(", ")}. Unsupported: ${unsupported.join(", ")}.`,
       );
     }
-    // Mirror the YAML catalog order used by the Slack runner so the watcher
-    // and runner cannot block on different approval checkpoints.
     scenarioIds = resolveLiveTransportQaScenarioIds({
       channelId: "slack",
       providerMode: "live-frontier",
@@ -280,14 +279,10 @@ export async function runMantisSlackDesktopSmoke(
       const codexScenarioCount = scenarioIds.filter((id) =>
         id.startsWith("slack-codex-approval-"),
       ).length;
-      // The watcher starts before gateway setup, then waits for pending and resolved
-      // sequentially. The resolved phase includes approval, agent, history, and Slack waits.
       const approvalCheckpointTimeoutMs =
         codexScenarioCount > 0
           ? CODEX_APPROVAL_POST_PENDING_BUDGET_MS
           : DEFAULT_APPROVAL_CHECKPOINT_TIMEOUT_MS;
-      // Preserve the existing hydration/startup budget, then add every selected
-      // Codex scenario's complete sequential approval budget.
       const remoteCommandTimeoutSeconds =
         DEFAULT_REMOTE_COMMAND_TIMEOUT_SECONDS +
         Math.ceil((codexScenarioCount * CODEX_APPROVAL_SCENARIO_BUDGET_MS) / 1_000);
@@ -858,7 +853,24 @@ if [ ! -s "$out/slack-desktop-smoke.png" ]; then
 fi
 exit 0
 `;
-      await session.runShell(remoteScript, ["--no-hydrate", ...freshPrArgs]);
+      await session.runShell(remoteScript, [
+        "--no-hydrate",
+        ...freshPrArgs,
+        ...[
+          ...QA_PROVIDER_SECRET_ENV_VARS.filter((key) => key.startsWith("OPENCLAW_LIVE_")),
+          "OPENCLAW_LIVE_SETUP_TOKEN",
+          "OPENCLAW_QA_LIVE_ANTHROPIC_SETUP_TOKEN",
+          credentialRole === "ci"
+            ? "OPENCLAW_QA_CONVEX_SECRET_CI"
+            : "OPENCLAW_QA_CONVEX_SECRET_MAINTAINER",
+          "OPENCLAW_MANTIS_SLACK_BROWSER_PROFILE_DIR",
+          "OPENCLAW_MANTIS_SLACK_BOT_TOKEN",
+          "OPENCLAW_MANTIS_SLACK_APP_TOKEN",
+          "OPENCLAW_QA_SLACK_DRIVER_BOT_TOKEN",
+          "OPENCLAW_QA_SLACK_SUT_BOT_TOKEN",
+          "OPENCLAW_QA_SLACK_SUT_APP_TOKEN",
+        ].flatMap((key) => (trimToValue(env[key]) ? ["--allow-env", key] : [])),
+      ]);
       timer.recordPhase("crabbox.remote_run", remoteRunStartedAt, "pass");
     } catch (error) {
       timer.recordPhase("crabbox.remote_run", remoteRunStartedAt, "fail");

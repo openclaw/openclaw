@@ -12,11 +12,12 @@ import { WorkerExecApprovalResponseFrameSchema } from "./schema/worker-exec-appr
 import {
   WorkerGatewayToolCancelResponseFrameSchema,
   WorkerGatewayToolResponseFrameSchema,
-} from "./schema/worker-gateway-tool.js";
+} from "./schema/worker-gateway-tool-schemas.js";
 import {
   WorkerInferenceCancelResponseFrameSchema,
   WorkerInferenceStartResponseFrameSchema,
 } from "./schema/worker-inference.js";
+import { WorkerToolAdmissionResponseFrameSchema } from "./schema/worker-tool-admission.js";
 import { WorkerTurnAdmissionResponseFrameSchema } from "./schema/worker-turn-admission.js";
 
 export const validateWorkerAdmissionResponseFrame = createProtocolValidator(
@@ -66,4 +67,8 @@ export const validateWorkerInferenceCancelResponseFrame = createProtocolValidato
 export const validateWorkerExecApprovalResponseFrame = createProtocolValidator(
   WorkerExecApprovalResponseFrameSchema,
   Checks.isWorkerExecApprovalResponseFrame,
+);
+export const validateWorkerToolAdmissionResponseFrame = createProtocolValidator(
+  WorkerToolAdmissionResponseFrameSchema,
+  Checks.isWorkerToolAdmissionResponseFrame,
 );

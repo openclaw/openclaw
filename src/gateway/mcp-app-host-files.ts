@@ -45,7 +45,6 @@ async function captureHostFileSession(
   target: { sessionKey: string; agentId: string },
   getConfig = getRuntimeConfig,
 ) {
-  // File handles outlive their opening RPC; each file effect owns its request authority.
   const authority = { assertCurrent() {}, authorize() {} };
   const memory = captureSessionActorStorageOwner(target, authority);
   const config = getConfig();
@@ -108,7 +107,6 @@ async function captureHostFileSession(
   };
 }
 
-/** Called only by the authenticated file entrypoint owner, never with an App-provided URI. */
 export async function prepareMcpAppHostFile(
   options: GatewayRequestHandlerOptions,
   target: { sessionKey: string; agentId: string; path: string },
@@ -200,7 +198,6 @@ async function withHostFile<T>(
   };
   try {
     await requireMcpAppInteraction(view);
-    // Admission for this request: the session file policy is read once, not at each commit.
     if (session.readRoot(options) !== file.rootDir) {
       throw new Error("MCP App file authority expired");
     }
@@ -384,12 +381,9 @@ export async function subscribeMcpAppHostFile(
         notifying = false;
       }
     };
-    // Watch the file: macOS FSEvents directory watches can drop events under load.
-    // Bridge rename gaps with stat polling bounded to absence and subscription lifetime.
     const filePath = path.join(file.rootDir, file.path);
     let polling = false;
     let pollTimer: ReturnType<typeof setTimeout> | undefined;
-    // A change-based poller's initial stat can miss the entire absence window.
     const poll = () => {
       stat(filePath, (error, current) => {
         if (closed || !polling) {

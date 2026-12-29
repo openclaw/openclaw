@@ -92,7 +92,6 @@ export async function editAndDeleteImportedSessions(
   scope: Awaited<ReturnType<typeof seedDeferredPluginSessionSource>>["scope"],
   keptLabel: string,
 ) {
-  // Retention of the fixture's old timestamps must not race its intended deletion.
   await expect(
     patchSessionEntryCore(
       { ...scope, sessionKey: "agent:main:kept" },
@@ -110,7 +109,6 @@ export async function editAndDeleteImportedSessions(
   ).resolves.toMatchObject({ deleted: true });
 }
 
-/** Inject competing work inside synchronous publication callbacks. */
 export function seedConcurrentDeferredPluginMigration(state: OpenClawTestState, pluginId: string) {
   const previous = readDeferredPluginMigrations({ env: state.env }).find(
     (pending) => pending.pluginId === pluginId,
@@ -141,7 +139,6 @@ export async function seedDeferredPluginSessionSource(
   pluginId = "fixture-plugin",
   missingTranscript?: "declared" | "metadata-only",
 ) {
-  // This fixture models active legacy stores with known deletion history.
   openOpenClawStateDatabase({ env: state.env });
   const sessionsDir =
     layout === "external"

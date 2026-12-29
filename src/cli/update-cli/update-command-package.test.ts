@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Console } from "node:console";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -25,6 +26,9 @@ import {
 } from "../../infra/update-run-step.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
+import { enableConsoleCapture } from "../../logging/console.js";
+import { flushLogger, setLoggerOverride } from "../../logging/logger.js";
+import { loggingState } from "../../logging/state.js";
 import {
   CommandProcessCleanupError,
   hasCommandProcessCleanupError,
@@ -38,14 +42,18 @@ import { withEnvAsync } from "../../test-utils/env.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { writeFixtureJson } from "../cli-fixtures.test-support.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
+import { getMockCallOutput } from "../test-runtime-capture.js";
+import { printResult } from "./progress.js";
 import * as shared from "./shared.js";
 import { reportPreMutationUpdateResult } from "./update-command-admission-report.js";
 import * as doctorChild from "./update-command-doctor-child.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
+import { activationFixture, resultFixture } from "./update-command-fixtures.test-support.js";
 import { createPackageUpdateActivationOptions } from "./update-command-package-activation.js";
 import { runPackageInstallUpdate, stagePackageInstallUpdate } from "./update-command-package.js";
 import { UpdateCommandFailure, UnreportedUpdateAdmissionOutcome } from "./update-command-result.js";
 import { resolvePackageRuntimePreflight } from "./update-command-runtime-preflight.js";
+import { maybeRestartService } from "./update-command-service.js";
 import { resolveUpdateResultNextAction } from "./update-recovery-guidance.js";
 
 let base: string;
@@ -191,7 +199,7 @@ async function packageFixture(
 it.each([
   [undefined, "global-install-failed"],
   ["EACCES", "global-install-permission-denied"],
-] as const)("classifies a package-update catch (%s) as %s", async (code, reason) => {
+] as const)("classifies a candidate validation exception (%s) as %s", async (code, reason) => {
   const { params, expectOriginal } = await packageFixture(base, "2.0.0");
   const result = await runPackageInstallUpdate({
     ...params,
@@ -203,7 +211,7 @@ it.each([
     status: "error",
     reason,
     failedStep: {
-      name: "package-update",
+      name: "package-verify",
       exitCode: 1,
       failureFacts: expect.arrayContaining([
         expect.objectContaining({
@@ -344,42 +352,25 @@ it.each(["guidance", "staging"])(
   },
 );
 
-it.each([
-  ["https://example.invalid/candidate.tgz", "package"],
-  ["openclaw@file:../candidate", "package"],
-  ["https://example.invalid/candidate.tgz", "git"],
-] as const)(
-  "honors artifact %s from %s without skipping method-switch validation",
-  async (tag, installKind) => {
-    // Swap bounds tests own deadline progression; artifact selection keeps real filesystem work.
+it.each(["https://example.invalid/candidate.tgz", "openclaw@file:../candidate"])(
+  "honors artifact %s without skipping candidate validation",
+  async (tag) => {
     vi.spyOn(Date, "now").mockReturnValue(Date.now());
-    const { params, root, launcher, expectOriginal } = await packageFixture(base, "1.0.0", {
-      buildId: installKind === "git" ? "same-build" : undefined,
-    });
+    const { params, root, launcher, expectOriginal } = await packageFixture(base, "1.0.0");
     const gate = activationGate(async (candidate) => {
       expect(candidate).not.toBe(root);
       expect(await fs.readFile(launcher, "utf8")).toBe("previous launcher\n");
-      return installKind === "git"
-        ? [{ name: "canary", command: "canary", cwd: base, durationMs: 0, exitCode: 1 }]
-        : [];
+      return [];
     });
     const update = runPackageInstallUpdate({
       ...params,
-      installKind,
       tag: tag.startsWith("openclaw@") ? "latest" : tag,
       installEnv: tag.startsWith("openclaw@") ? { OPENCLAW_UPDATE_PACKAGE_SPEC: tag } : {},
       invocationCwd: base,
       ...gate,
     });
-    if (installKind === "git") {
-      const result = await update;
-      expect(result).toMatchObject({ status: "error", reason: "unexpected-error" });
-      expect(result.steps).toContainEqual(expect.objectContaining({ name: "canary", exitCode: 1 }));
-      gate.expectCalls(1, 0);
-    } else {
-      await expect(update).rejects.toBe(gate.stopped);
-      gate.expectCalls(1, 1);
-    }
+    await expect(update).rejects.toBe(gate.stopped);
+    gate.expectCalls(1, 1);
     if (tag === "openclaw@file:../candidate") {
       const install = vi
         .mocked(processRunner.runCommandWithTimeout)
@@ -389,6 +380,69 @@ it.each([
     await expectOriginal();
   },
 );
+
+it("keeps node-only npm notices on stderr at WARN and recovery failures at ERROR", async ({
+  onTestFinished,
+}) => {
+  const file = path.join(base, "update.jsonl");
+  const { consolePatched, rawConsole, overrideSettings } = loggingState;
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+    setLoggerOverride(null);
+    Object.assign(loggingState, { consolePatched, rawConsole, overrideSettings });
+  });
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  vi.stubGlobal("console", new Console(process.stdout, process.stderr));
+  loggingState.consolePatched = false;
+  setLoggerOverride({ file, level: "info" });
+  enableConsoleCapture();
+
+  const assertCurrent = () => {};
+  const activation = createPackageUpdateActivationOptions({
+    run: { runId: randomUUID(), env: packageEnv(base), executorFence: { assertCurrent } },
+    runtime: activationFixture("node", process.execPath),
+    assertCurrent,
+  }).getActivation?.();
+  assert(activation);
+  activation.onPrepared("example status");
+  const skip = "Gateway restart skipped: no Gateway service or listener is running.";
+  const result = resultFixture(base);
+  const opts = { json: true };
+  await expect(
+    maybeRestartService({
+      result,
+      opts,
+      shouldRestart: false,
+      refreshServiceEnv: false,
+      gatewayPort: 18789,
+      timeoutMs: 1000,
+      serviceUpdateVerdict: { kind: "absent" },
+      serviceMutationSkipMessage: skip,
+    }),
+  ).resolves.toBe("ok");
+  await printResult(result, opts);
+  const failure = "Standalone package publication repair is unavailable";
+  activation.onUnavailable?.(failure);
+  await flushLogger();
+
+  const recovery = "Package publication recovery: example status";
+  expect(getMockCallOutput(stderr)).toContain(recovery);
+  expect(getMockCallOutput(stderr)).toContain(skip);
+  expect(JSON.parse(getMockCallOutput(stdout))).toMatchObject({
+    status: "ok",
+    steps: [{ name: "managed-service-reconciliation", exitCode: 0, advisory: { message: skip } }],
+  });
+  const records = (await fs.readFile(file, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(records).toMatchObject([
+    { 0: expect.stringContaining(recovery), _meta: { logLevelName: "WARN" } },
+    { 0: skip, _meta: { logLevelName: "WARN" } },
+    { 0: failure, _meta: { logLevelName: "ERROR" } },
+  ]);
+});
 
 it.skipIf(process.platform === "win32" || process.platform === "freebsd").each([
   { admission: "candidate", pauseBeforeVerification: true, runtime: "PATH" },
@@ -413,7 +467,7 @@ it.skipIf(process.platform === "win32" || process.platform === "freebsd").each([
       });
       const env = packageEnv(activationBase);
       mockDoctor(async () => createCommandResult());
-      vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      vi.spyOn(console, "warn").mockImplementation(() => {});
       const params = {
         ...defaults,
         installEnv: env,
@@ -630,7 +684,6 @@ it.each([
     for (const [argv, options] of commands.mock.calls) {
       if (argv[2] === "doctor" && expectedTimeout !== undefined) {
         assert(typeof options !== "number");
-        // Preparation spends the same allowance before the Doctor command is admitted.
         expect(options.timeoutMs).toBeGreaterThan(0);
         expect(options.timeoutMs).toBeLessThanOrEqual(expectedTimeout);
       } else {
@@ -657,8 +710,6 @@ it.each(["settlement", "database writes", "reporting failure"] as const)(
       exitCode: 0,
       advisory: { kind: "recoverable-maintenance", message: warning },
     };
-    // Native settlement has process-boundary coverage; this test owns the package
-    // verifier's auxiliary-step transport and its public warning consumer.
     vi.spyOn(doctorChild, "withUpdateDoctorChild").mockImplementation(
       async ({ context }, operation) => {
         const value = await operation(async (_argv, options) => {

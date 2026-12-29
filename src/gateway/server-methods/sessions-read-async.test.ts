@@ -77,7 +77,6 @@ it.each([
       const ready = projection.prepareSelection.bind(projection);
       vi.spyOn(projection, "prepareSelection").mockImplementationOnce(async (...args) => {
         await ready(...args);
-        // Resume the real request only after its current authority has changed.
         if (change === "config") {
           config = viewerConfig("none");
           setRuntimeConfigSnapshot(config);
@@ -96,7 +95,6 @@ it.each([
             } finally {
               external.close();
             }
-            // External writers publish committed changes through their owning bridge.
             sessionChanges.emit({ ...scope, factsInvalidated: true });
           } else if (membershipChange) {
             expect(removeSessionMember(scope, viewer)).not.toBeNull();

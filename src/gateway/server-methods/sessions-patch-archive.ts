@@ -36,7 +36,7 @@ import {
 } from "../worker-environments/session-placement-lifecycle.js";
 import {
   prepareSessionLifecycleDrain,
-  SessionLifecycleWorkspaceRecoveryError,
+  SessionLifecycleDrainError,
 } from "./sessions-lifecycle-drain.js";
 import type {
   SessionPatchArchivePreparation,
@@ -60,7 +60,6 @@ import {
 } from "./sessions-shared.js";
 import type { GatewayRequestContext } from "./types.js";
 
-/** Drain archive targets before entering a mutation lane; a failed target cannot undo another target's receipt. */
 export async function prepareSessionPatchArchives(
   params: Pick<
     SessionPatchArchiveParams,
@@ -116,16 +115,6 @@ export async function releaseSessionPatchArchive(
       `sessions.patch: archive drain release failed for ${preparation?.canonicalKey}: ${formatErrorMessage(error)}`,
     );
   }
-}
-
-function archiveUnavailableError(key: string, message: "active" | "stopping"): ErrorShape {
-  return errorShape(
-    ErrorCodes.UNAVAILABLE,
-    message === "active"
-      ? `Session ${key} is still active; retry the archive.`
-      : `Session ${key} did not finish stopping; retry the archive.`,
-    { retryable: true },
-  );
 }
 
 function archiveTargetChanged(params: {
@@ -204,8 +193,6 @@ async function prepareSessionPatchArchive(
     );
   }
   const selected = params.target.initialTarget;
-  // Planning is read-only. The source owner joins receipt publication without
-  // reserving the database writer; the mutation still rereads inside its FIFO.
   const source = await captureSessionEntrySourceAssertion({
     scope: {
       agentId: selected.agentId,
@@ -218,6 +205,9 @@ async function prepareSessionPatchArchive(
       ...archivePolicyFields,
       ...(params.target.fullPatch.expectedSidebarRoot !== undefined
         ? ["sidebarRoot" as const]
+        : []),
+      ...(params.target.fullPatch.expectedSidebarParentKey !== undefined
+        ? ["$sidebarParentKey" as const]
         : []),
       ...(params.target.fullPatch.expectedCategory !== undefined ? ["category" as const] : []),
     ],
@@ -335,6 +325,7 @@ async function prepareSessionPatchArchiveFromSource(
     cfg,
     context: params.context,
     entry: preview.entry,
+    previousEntry: entry,
     key: target.key,
     patch: target.fullPatch,
     sessionKey: canonicalKey,
@@ -367,6 +358,7 @@ async function prepareSessionPatchArchiveFromSource(
     ]),
   );
   let transferred = false;
+  let stoppingProcesses = false;
   try {
     const drain = await prepareSessionLifecycleDrain({
       action: "archive",
@@ -393,8 +385,8 @@ async function prepareSessionPatchArchiveFromSource(
         Boolean(identity),
       ),
     });
+    stoppingProcesses = true;
     try {
-      // An archived chat is hidden, so nothing would manage what it still runs.
       await stopSessionExecProcesses(
         entry?.sessionId ? [...sessionKeys, entry.sessionId] : sessionKeys,
         assertCurrent,
@@ -407,10 +399,7 @@ async function prepareSessionPatchArchiveFromSource(
       }
     } catch (error) {
       drain.release();
-      sessionLog.warn(
-        `sessions.patch: archive could not stop processes for ${target.canonicalKey}: ${formatErrorMessage(error)}`,
-      );
-      return err(archiveUnavailableError(target.key, "stopping"));
+      throw error;
     }
     transferred = true;
     return ok({
@@ -428,10 +417,16 @@ async function prepareSessionPatchArchiveFromSource(
       ...(planningEntry ? { entry: planningEntry } : {}),
     });
   } catch (error) {
-    if (error instanceof SessionLifecycleWorkspaceRecoveryError) {
-      return err(error.error);
+    const blocker = error instanceof AggregateError ? error.cause : error;
+    if (blocker instanceof SessionLifecycleDrainError) {
+      if (!blocker.error.details) {
+        sessionLog.warn(
+          `sessions.patch: archive drain failed for ${target.canonicalKey}: ${formatErrorMessage(error)}`,
+        );
+      }
+      return err(blocker.error);
     }
-    if (error instanceof WorkerInferenceSessionDrainBusyError) {
+    if (blocker instanceof WorkerInferenceSessionDrainBusyError) {
       return err(
         errorShape(
           ErrorCodes.UNAVAILABLE,
@@ -440,19 +435,27 @@ async function prepareSessionPatchArchiveFromSource(
         ),
       );
     }
-    if (error instanceof SessionWorkerPlacementStopError) {
-      return err(errorShape(ErrorCodes.UNAVAILABLE, error.message, { retryable: true }));
+    if (blocker instanceof SessionWorkerPlacementStopError) {
+      return err(errorShape(ErrorCodes.UNAVAILABLE, blocker.message, { retryable: true }));
     }
     if (
-      error instanceof SessionMutationAuthorizationChangedError ||
-      error instanceof ModelAccountConnectAuthorityError
+      blocker instanceof SessionMutationAuthorizationChangedError ||
+      blocker instanceof ModelAccountConnectAuthorityError
     ) {
-      return err(unexpectedPatchError(target.key, error));
+      return err(unexpectedPatchError(target.key, blocker));
     }
     sessionLog.warn(
       `sessions.patch: archive drain failed for ${target.canonicalKey}: ${formatErrorMessage(error)}`,
     );
-    return err(archiveUnavailableError(target.key, "stopping"));
+    return err(
+      errorShape(
+        ErrorCodes.UNAVAILABLE,
+        stoppingProcesses
+          ? "Archive couldn't confirm command or MCP server shutdown. Check the session's running processes and ask a Gateway administrator to inspect cleanup errors."
+          : `Archive couldn't confirm cleanup for session ${target.key}. Ask a Gateway administrator to check the logs for this session.`,
+        { retryable: false },
+      ),
+    );
   } finally {
     if (!transferred) {
       placementValidation.release();
@@ -470,7 +473,11 @@ export function validateSessionPatchArchiveProjection(params: {
   primaryKey: string;
 }): ErrorShape | undefined {
   if (params.preparation.drain.hasAuthoritativeWork()) {
-    return archiveUnavailableError(params.key, "active");
+    return errorShape(
+      ErrorCodes.UNAVAILABLE,
+      `Session ${params.key} is still active. Wait for its work to finish before archiving.`,
+      { retryable: true },
+    );
   }
   if (
     params.primaryKey !== params.preparation.canonicalKey ||
@@ -493,7 +500,6 @@ export function validateSessionPatchArchiveProjection(params: {
   );
 }
 
-/** Restore before opening admission; durable archive metadata delegates removal to GC. */
 export async function prepareSessionPatchArchiveTransition(params: {
   archived: boolean;
   existingCheckoutOnly: boolean;
@@ -533,7 +539,6 @@ export async function prepareSessionPatchArchiveTransition(params: {
           scope: params.scope,
           commitGuard,
           assertRestoreAllowed: (effect) => {
-            // The row writer consumes Undo after detached preparation. It cannot roll back Git.
             if (params.existingCheckoutOnly && effect === "recreate") {
               throw new SessionMutationAuthorizationChangedError(
                 errorShape(
@@ -556,7 +561,6 @@ export async function prepareSessionPatchArchiveTransition(params: {
   };
 }
 
-/** Times and prepares the checkout transition that Archive or Restore of this target needs. */
 export async function prepareTargetArchiveTransition(params: {
   target: PreparedPatchTarget;
   entry: SessionEntry | undefined;

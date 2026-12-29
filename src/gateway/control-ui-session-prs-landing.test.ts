@@ -128,6 +128,38 @@ describe("resolveBranchLanding", () => {
     },
   );
 
+  it.each(["ls-files", "--shortstat"])(
+    "omits branch statistics when Git truncates %s output",
+    async (command) => {
+      await fs.appendFile(path.join(root, "a.txt"), "tracked change\n");
+      await fs.writeFile(path.join(root, "untracked.txt"), "new file\n");
+      const runGit = worktreeGit.runGit;
+      let truncated = 0;
+      vi.spyOn(worktreeGit, "runGit").mockImplementation(async (cwd, args, options) => {
+        if (!args.includes(command)) {
+          return runGit(cwd, args, options);
+        }
+        const result = await runGit(cwd, args, { ...options, maxOutputBytes: { stdout: 5 } });
+        truncated = result.stdoutTruncatedBytes ?? 0;
+        return result;
+      });
+
+      const result = await readPullRequestBranchFacts({
+        root,
+        branch: "feature",
+        mergedHeads: [],
+        comparison: {
+          complete: true,
+          statsBase: "HEAD",
+          creatable: true,
+          equalPushedTips: false,
+        },
+      });
+      expect(truncated).toBeGreaterThan(0);
+      expect(result).toEqual({ creatable: true, stats: null });
+    },
+  );
+
   it.each(["unrelated descendant", "other base", "unavailable merged head"])(
     "resolves an unpublished branch with %s against captured revisions",
     async (scenario) => {
@@ -208,7 +240,6 @@ describe("resolveBranchLanding", () => {
       await git("checkout", "main");
       await commitFile("a.txt", "two\n", "squash land", true);
       const mergeCommit = await sha("HEAD");
-      // A reset of main can land the same head without incorporating the older merge.
       let otherMerge = mergeCommit;
       if (scenario === "distinct") {
         const tree = (await git("write-tree")).stdout.trim();
@@ -227,7 +258,6 @@ describe("resolveBranchLanding", () => {
 
       const landing = await land([landedHead, { ...landedHead, mergeCommitSha: otherMerge }]);
 
-      // The first squash remains the baseline even when another landing is missing.
       expect(landing).toMatchObject({
         provenNewPushedWork: scenario !== "distinct",
         statsBase: mergeCommit,
@@ -245,7 +275,6 @@ describe("resolveBranchLanding", () => {
   );
 
   it("selects the newest of three related baselines via the batched path", async () => {
-    // Linear chain: merge base -> head1 -> head2 -> HEAD.
     const base = await sha("HEAD");
     await git("checkout", "-b", "feature");
     await commitFile("a.txt", "two\n", "pr1 work", true);

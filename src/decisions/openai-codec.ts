@@ -4,7 +4,6 @@ import { validateDecisionBatchV2 } from "./input-validation.js";
 import type { ProviderDecisionOutcomeV2 } from "./provider-outcomes.js";
 import type { DecisionAnswerV2, DecisionBatchV2 } from "./types-v2.js";
 
-// Wire limits shared by native and router transports.
 const maxQuestions = 400;
 const maxChoiceAlternatives = 255;
 
@@ -75,7 +74,6 @@ export function decodeOpenAIDecisionResult(
     if (!isRecord(answer) || answer.name !== name) {
       return { status: "unavailable", reason: "invalid-response" };
     }
-    // Refusals belong to one question; preserve independent successful answers.
     if (answer.type === "refusal") {
       answers.push([name, { type: "error", code: "provider-error", providerCode: "refusal" }]);
       continue;
@@ -183,12 +181,11 @@ export function decodeOpenAIDecisionResult(
   };
 }
 
-/** Validate before transport or credential-scoped discovery. Malformed caller data still throws. */
 export function supportsOpenAIDecisionBatch(
   batch: DecisionBatchV2,
   reasoning: DecisionReasoning | undefined,
 ): batch is DecisionBatchV2 & {
-  state: Exclude<DecisionBatchV2["state"], { type: "list" }>;
+  state: Extract<DecisionBatchV2["state"], { type: "text" | "json" | "image" }>;
 } {
   if (!validateDecisionBatchV2(batch)) {
     return false;
@@ -209,7 +206,7 @@ export function supportsOpenAIDecisionBatch(
 
 export function encodeOpenAIDecisionRequest(
   batch: DecisionBatchV2 & {
-    state: Exclude<DecisionBatchV2["state"], { type: "list" }>;
+    state: Extract<DecisionBatchV2["state"], { type: "text" | "json" | "image" }>;
   },
   modelId: string,
 ) {

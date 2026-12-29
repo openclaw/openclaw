@@ -164,7 +164,6 @@ suite.define(() => {
             const heading = talk.getByRole("heading").first();
             await heading.waitFor();
             await expect.poll(() => talk.textContent()).toContain("Deepgram");
-            // Intentionally capture the old page too, before the redesign-only assertion.
             await proof(page, heading, `${mode}-${width}-initial`);
             expect(
               await talk.getByRole("heading", { name: "Conversation mode", exact: true }).count(),
@@ -292,7 +291,6 @@ suite.define(() => {
           await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
           const talkLink = page.getByRole("link", { name: "Talk", exact: true });
           await talkLink.waitFor({ state: "visible" });
-          // Boot normally, then hold the catalog deadline before entering Talk.
           await pauseVirtualClock(page);
           await talkLink.click();
           await gateway.waitForRequest("talk.catalog");

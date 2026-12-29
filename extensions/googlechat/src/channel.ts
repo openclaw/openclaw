@@ -183,12 +183,6 @@ export const googlechatPlugin = createChatChannelPlugin({
         ctx.log?.info?.(`[${account.accountId}] starting Google Chat webhook`);
         const { resolveGoogleChatWebhookPath, startGoogleChatMonitor } =
           await loadGoogleChatChannelRuntime();
-        // An unparseable webhookUrl resolves to no path, and the monitor bails before it
-        // creates ingress or registers the HTTP route. Reporting the default path instead
-        // would advertise a route nothing binds, and this channel never sets `connected`,
-        // so health evaluation would read "healthy" for the lifetime of the process.
-        // The status store patch-merges, so the blocked branch clears `webhookPath`
-        // explicitly: a restart with broken config must not keep the previous run's path.
         const webhookPath = resolveGoogleChatWebhookPath(account.config);
         statusSink({
           running: true,

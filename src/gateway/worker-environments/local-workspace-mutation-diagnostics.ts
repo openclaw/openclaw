@@ -31,7 +31,6 @@ export function warnOversizedMutation(
   const fields = Object.fromEntries(
     Object.entries(patch).map(([key, value]) => [key, bytes(value)]),
   );
-  // Inspect only the rate-limited diagnostic sample; never serialize the payload again.
   const document = (raw: unknown): Record<string, unknown> => {
     if (typeof raw === "string") {
       try {
@@ -39,9 +38,7 @@ export function warnOversizedMutation(
         if (isRecord(parsed)) {
           return parsed;
         }
-      } catch {
-        // Diagnostics must not change mutation or recovery behavior.
-      }
+      } catch {}
     }
     return {};
   };
@@ -57,7 +54,6 @@ export function warnOversizedMutation(
     (value) => typeof value === "string",
   );
   const count = (value: unknown) => (Array.isArray(value) ? value.length : 0);
-  // Recovery's producer already hashes these exact pack bytes; do not scan them again here.
   const packDigest =
     typeof journal.basePackSha256 === "string" && /^[a-f0-9]{64}$/u.test(journal.basePackSha256)
       ? journal.basePackSha256.slice(0, 16)
