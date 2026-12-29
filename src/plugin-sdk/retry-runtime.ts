@@ -47,6 +47,7 @@ export {
 export { createRateLimitRetryRunner } from "../infra/retry-policy.js";
 export {
   parseRetryAfterHeaderSeconds,
+  resolveHttpResponseRetryAdvice,
   resolveHttpResponseRetryFloorSeconds,
 } from "../infra/retry-after.js";
 export { isStateDatabaseAdmissionClosedError } from "../infra/sqlite-error-diagnostics.js";

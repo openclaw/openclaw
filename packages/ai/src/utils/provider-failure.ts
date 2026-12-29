@@ -542,11 +542,12 @@ function proxyFailure(payload: ErrorPayload, status: number, selected: ErrorPayl
 }
 
 export function timingDetails(details: unknown) {
-  const value =
-    typeof details === "string"
-      ? ((details.trimStart().startsWith("[") ? safeParseJson(details) : readDiagnostic(details)) ??
-        details)
-      : details;
+  let value = details;
+  if (typeof details === "string") {
+    const text = stripRetryTiming(details.trim());
+    const body = extractErrorHttpStatus(text, "rejection")?.rest ?? text;
+    value = (body.startsWith("[") ? safeParseJson(body) : readDiagnostic(body)) ?? details;
+  }
   return Array.isArray(value) && value.length === 1 ? ownDataValue(value, "0") : value;
 }
 

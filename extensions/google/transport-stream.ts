@@ -44,16 +44,12 @@ import {
   prepareSystemPrompt,
   transformTransportMessages,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
-import {
-  resolveHttpResponseRetryFloorSeconds,
-  sleepWithAbort,
-} from "openclaw/plugin-sdk/retry-runtime";
+import { resolveHttpResponseRetryAdvice, sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import {
   isRecord,
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import { parseGeminiAuth } from "./gemini-auth.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import { readGooglePlanAuthError } from "./plan-errors.js";
@@ -364,34 +360,6 @@ function createChildSignal(parent: AbortSignal | undefined, timeoutMs: number) {
   };
 }
 
-function rejectsVertexRequestParameter(body: string): boolean {
-  let value: unknown = safeParseJson(body);
-  for (let depth = 0; depth <= 4; depth++) {
-    if (typeof value === "string") {
-      value = safeParseJson(value);
-    }
-    const response: unknown = Array.isArray(value) && value.length === 1 ? value[0] : value;
-    if (!isRecord(response)) {
-      return false;
-    }
-    const error = isRecord(response.error) ? response.error : response;
-    const attempts = error.attempts ?? response.attempts;
-    if (attempts === undefined) {
-      return (
-        normalizeLowercaseStringOrEmpty(error.code) === "unknown_parameter" ||
-        (normalizeLowercaseStringOrEmpty(error.type) === "invalid_request_error" &&
-          Boolean(normalizeOptionalString(error.param)))
-      );
-    }
-    const selected: unknown = Array.isArray(attempts) ? attempts.at(-1) : undefined;
-    if (!isRecord(selected)) {
-      return false;
-    }
-    value = selected.details ?? selected;
-  }
-  return false;
-}
-
 async function resolveGoogleVertexStreamRetryDelayMs(
   response: Response,
   retryIndex: number,
@@ -404,14 +372,14 @@ async function resolveGoogleVertexStreamRetryDelayMs(
   } catch {
     signal?.throwIfAborted();
   }
-  if (bodyText && rejectsVertexRequestParameter(bodyText)) {
-    return undefined;
-  }
-  const floorSeconds = resolveHttpResponseRetryFloorSeconds({
+  const { floorSeconds, parameterRejected } = resolveHttpResponseRetryAdvice({
     headers: response.headers,
     status: response.status,
     bodyText,
   });
+  if (parameterRejected) {
+    return undefined;
+  }
   if (floorSeconds !== undefined) {
     const floorMs = Math.ceil(floorSeconds * 1_000);
     return floorMs > maxDelayMs ? undefined : floorMs;

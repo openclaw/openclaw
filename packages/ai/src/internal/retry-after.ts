@@ -1,5 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
+import {
   selectedTimingRecord,
   timingDetails,
   withoutRejectedInput,
@@ -427,16 +431,18 @@ export function resolveProviderErrorRetrySeconds(
   }
 }
 
-/**
- * Longest wait an HTTP error response asks for, across retry/rate-limit headers,
- * google.rpc.RetryInfo details, and "retry after"/"try again in" prose in the body.
- */
-export function resolveHttpResponseRetryFloorSeconds(params: {
+type HttpRetryInput = {
   headers: unknown;
   status?: number;
   bodyText?: string;
   nowMs?: number;
-}): number | undefined {
+};
+
+export function resolveHttpResponseRetryFloorSeconds(params: HttpRetryInput): number | undefined {
+  return resolveHttpResponseRetryAdvice(params).floorSeconds;
+}
+
+export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
   const nowMs = params.nowMs ?? Date.now();
   const headerTiming = parseRetryAfterHeadersTiming(params.headers, nowMs, params.status);
   let body: unknown;
@@ -447,7 +453,15 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
   }
   body = timingDetails(body);
   const envelope = asOptionalRecord(body);
-  const path = envelope ? [envelope, ...selectedTimingRecord(envelope).selectedPath] : [];
+  const selected = envelope && selectedTimingRecord(envelope);
+  const path = envelope && selected ? [envelope, ...selected.selectedPath] : [];
+  const labels = selected ? [selected.record, selected.payload, selected.selectedAttempt] : [];
+  const parameterRejected =
+    labels.some((entry) => normalizeLowercaseStringOrEmpty(entry?.code) === "unknown_parameter") ||
+    (labels.some(
+      (entry) => normalizeLowercaseStringOrEmpty(entry?.type) === "invalid_request_error",
+    ) &&
+      labels.some((entry) => normalizeOptionalString(entry?.param)));
   const records = path.flatMap((entry) => [entry, asOptionalRecord(entry.error)]);
   const messageDelay = (record?: Record<string, unknown>) => {
     if (typeof record?.message !== "string") {
@@ -462,13 +476,14 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
   const filter = (text: string) => withoutRejectedInput(text, { timing: true });
   const fallback =
     path.length <= 1 && !records.some((record) => typeof record?.message === "string");
-  return maxDefined(
+  const floorSeconds = maxDefined(
     headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
     nestedRetryInfoSeconds(body),
     ...records.map(messageDelay),
     fallback ? parseRetryTextFloorSeconds(filter(params.bodyText ?? ""), nowMs) : undefined,
     fallback ? parseGoogleRetryDelaySeconds(body ?? params.bodyText, filter) : undefined,
   );
+  return { floorSeconds, parameterRejected };
 }
 
 export function parseRetryAfterHttpDateMs(value: string, nowMs = Date.now()): number | undefined {

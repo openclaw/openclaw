@@ -373,6 +373,42 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
   it.each<{ body: unknown; header: string; expected: number; status?: number; rejected?: boolean }>(
     [
       {
+        body: {
+          attempts: [
+            {
+              code: "unknown_parameter",
+              details: { message: rejectedAttempt.details.error.message },
+            },
+          ],
+        },
+        status: 503,
+        header: "2",
+        expected: 2000,
+        rejected: true,
+      },
+      {
+        body: {
+          attempts: [
+            {
+              type: "invalid_request_error",
+              details: { error: { param: "mode", message: "Request rejected" } },
+            },
+          ],
+        },
+        status: 503,
+        header: "2",
+        expected: 2000,
+        rejected: true,
+      },
+      {
+        body: {
+          message: "Resource exhausted",
+          error: "429: " + JSON.stringify(attempt("12s").details),
+        },
+        header: "2",
+        expected: 12000,
+      },
+      {
         body: { error: { attempts: [busyAttempt, rejectedAttempt] } },
         status: 503,
         header: "2",

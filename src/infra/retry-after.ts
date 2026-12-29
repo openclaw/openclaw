@@ -4,7 +4,10 @@ import {
   parseStrictNonNegativeInteger,
 } from "../../packages/normalization-core/src/number-coercion.js";
 
-export { resolveHttpResponseRetryFloorSeconds } from "../../packages/ai/src/internal/retry-after.js";
+export {
+  resolveHttpResponseRetryAdvice,
+  resolveHttpResponseRetryFloorSeconds,
+} from "../../packages/ai/src/internal/retry-after.js";
 
 const RETRY_AFTER_HEADER_DELAY_RE = /^\d+$/;
 const MAX_SAFE_RETRY_AFTER_SECONDS = Number.MAX_SAFE_INTEGER / 1000;
