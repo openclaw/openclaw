@@ -157,7 +157,7 @@ const setQueryTokensForKey = (query: string, key: string, values: string[]): str
       normalizeLowercaseStringOrEmpty(term.key ?? "") !== normalizedKey ||
       remaining.delete(normalizeLowercaseStringOrEmpty(term.value))
     ) {
-      tokens.push(term.raw);
+      tokens.push(remaining.size > 0 && term.unclosed ? `${term.raw}"` : term.raw);
     }
   }
   const next = [

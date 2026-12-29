@@ -77,6 +77,75 @@ it("pauses suggestions after a completed term and resumes on the next term", () 
   expect(applySuggestionToQuery("billing h", "has:errors")).toBe("billing has:errors ");
 });
 
+it("keeps earlier filters intact while completing a partially quoted multiword value", () => {
+  const options = {
+    agent: [],
+    channel: [],
+    provider: ["local", "openai"],
+    model: ["Local Model", "Local Mini", 'Atlas "Mini Pro"', "gpt-5-mini"],
+    tool: [],
+  };
+  const suggest = (query: string) =>
+    buildQuerySuggestions(query, extractQueryTerms(query), options);
+
+  expect(suggest('provider:local model:"Local M').map((entry) => entry.value)).toEqual([
+    'model:"Local Model"',
+    'model:"Local Mini"',
+  ]);
+  expect(applySuggestionToQuery('provider:local model:"Local M', 'model:"Local Model"')).toBe(
+    'provider:local model:"Local Model" ',
+  );
+  expect(suggest('provider:local model:"').map((entry) => entry.value)).toEqual([
+    'model:"Local Model"',
+    'model:"Local Mini"',
+    'model:"Atlas ""Mini Pro"""',
+    "model:gpt-5-mini",
+  ]);
+  expect(applySuggestionToQuery('provider:local model:"', 'model:"Local Model"')).toBe(
+    'provider:local model:"Local Model" ',
+  );
+  expect(suggest('provider:local "model:Local M').map((entry) => entry.value)).toEqual([
+    'model:"Local Model"',
+    'model:"Local Mini"',
+  ]);
+  expect(applySuggestionToQuery('provider:local "model:Local M', 'model:"Local Model"')).toBe(
+    'provider:local model:"Local Model" ',
+  );
+  expect(suggest('provider:local model:"Atlas ""Mini').map((entry) => entry.value)).toEqual([
+    'model:"Atlas ""Mini Pro"""',
+  ]);
+  expect(
+    applySuggestionToQuery('provider:local model:"Atlas ""Mini', 'model:"Atlas ""Mini Pro"""'),
+  ).toBe('provider:local model:"Atlas ""Mini Pro""" ');
+  expect(
+    applySuggestionToQuery(
+      'provider:local model:"Local Model" model:"Local M',
+      'model:"Local Mini"',
+    ),
+  ).toBe('provider:local model:"Local Model" model:"Local Mini" ');
+  expect(suggest('provider:local "').map((entry) => entry.value)).toContain("model:");
+  expect(applySuggestionToQuery('provider:local "', "model:")).toBe("provider:local model:");
+  expect(suggest('provider:local model:"Local M ')).toEqual([]);
+  expect(suggest('provider:local model:"Local Model" ')).toEqual([]);
+  expect(removeQueryToken('provider:local model:"Local M', 'model:"Local M')).toBe(
+    "provider:local ",
+  );
+  expect(
+    setQueryTokensForKey('provider:local model:"Local M', "provider", ["local", "openai"]),
+  ).toBe('provider:local model:"Local M" provider:openai ');
+  expect(setQueryTokensForKey('provider:local model:"Local M', "model", ["Local Model"])).toBe(
+    'provider:local model:"Local Model" ',
+  );
+  expect(
+    setQueryTokensForKey('provider:local model:"Local M', "model", ["Local M", "Local Model"]),
+  ).toBe('provider:local model:"Local M" model:"Local Model" ');
+  expect(
+    setQueryTokensForKey('provider:local model:"Atlas ""Mini Pro"""', "model", [
+      'Atlas "Mini Pro"',
+    ]),
+  ).toBe('provider:local model:"Atlas ""Mini Pro""" ');
+});
+
 it.each([
   ["Local Model", 'model:"Local Model"'],
   ['Atlas "Mini Pro"', 'model:"Atlas ""Mini Pro"""'],
