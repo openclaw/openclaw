@@ -316,13 +316,24 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("A cacheless XDG lookup cannot find the registered scheme")
 
         expect_current_handler()
-        # A failed first registration can leave the command on disk before
-        # either the MIME index or the user's selection has been saved.
         preferences = Path(os.environ["XDG_CONFIG_HOME"]) / "mimeapps.list"
         single_default = preferences.read_bytes()
         cache = applications / "mimeinfo.cache"
         preferences.unlink()
         cache.unlink(missing_ok=True)
+        generated.unlink()
+        inactive = preferences.with_name("other-mimeapps.list")
+        inactive.write_text("[Default Applications]\nbroken\n")
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        if not generated.is_file() or preferences.exists():
+            raise RuntimeError("An unreadable inactive desktop should block only a global default")
+        inactive.unlink()
+        cache.unlink(missing_ok=True)
+        record("restart creates a launcher without overriding an unreadable desktop preference")
+
+        # An interrupted registration can leave only the command on disk.
         if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
             raise RuntimeError("GIO still found an unindexed handler with no preference")
         app = restart()

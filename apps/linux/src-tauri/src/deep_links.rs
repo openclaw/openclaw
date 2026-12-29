@@ -174,8 +174,13 @@ fn saved_registration(
                 let filename = item.file_name();
                 if filename.to_string_lossy().ends_with("-mimeapps.list") && item.path().is_file() {
                     let entry = KeyFile::new();
-                    entry.load_from_file(item.path(), KeyFileFlags::NONE)?;
-                    if entry.has_group(DEFAULTS) && entry.has_key(DEFAULTS, mime)? {
+                    // An unreadable inactive desktop may have a preference.
+                    // We can still install the launcher without setting a default.
+                    if entry
+                        .load_from_file(item.path(), KeyFileFlags::NONE)
+                        .is_err()
+                        || (entry.has_group(DEFAULTS) && entry.has_key(DEFAULTS, mime)?)
+                    {
                         assign = false;
                         break;
                     }
