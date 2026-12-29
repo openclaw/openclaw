@@ -131,6 +131,21 @@ function NoticeBody(props: { text: string }) {
   );
 }
 
+/** A quiet line under a message, in the transcript column rather than centered. */
+function UnansweredNotice(props: ChatNoticeProps) {
+  return (
+    <div
+      class="chat-group tool chat-group--unanswered"
+      data-chat-row-key={props.item.key}
+      data-ts={String(props.item.timestamp)}
+    >
+      <div ref={elementRef(registerChatSearchTextBlock)} class="chat-divider__description">
+        {props.item.text}
+      </div>
+    </div>
+  );
+}
+
 function InlineNotice(props: ChatNoticeProps) {
   return (
     <details
@@ -376,6 +391,9 @@ export function ChatNoticeDetails(props: ChatNoticeProps) {
             onRetry={props.onPermissionRetry}
           />
         </div>
+      </Match>
+      <Match when={props.item.unanswered}>
+        <UnansweredNotice item={props.item} />
       </Match>
       <Match when={props.item.collapsedBody && props.item.text}>
         <InlineNotice item={props.item} />

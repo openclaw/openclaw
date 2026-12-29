@@ -283,6 +283,8 @@ export type ChatItem =
       tone?: "danger";
       systemEvent?: "info";
       collapsedBody?: true;
+      /** Says that the message above got no response. */
+      unanswered?: true;
       showTimestamp?: true;
       handoffBoundary?: true;
       activityBoundary?: true;

@@ -262,6 +262,7 @@ export function addUnansweredNotice(
     kind: "notice",
     key,
     text: t("chat.systemNotice.readWithoutResponse"),
+    unanswered: true,
     timestamp: safeNormalizeMessage(message)?.timestamp ?? 0,
   });
 }
