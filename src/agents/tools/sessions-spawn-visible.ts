@@ -69,8 +69,10 @@ import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   callInProcessGatewayTool,
   callInProcessGatewayToolWithCreation,
+  hasInProcessGatewayToolContext,
   runWithGatewayToolCleanupContext,
   type InProcessGatewayCaller,
+  VISIBLE_LAUNCH_REQUIRES_GATEWAY,
 } from "./in-process-gateway.js";
 import { startVisibleCloudSession } from "./sessions-spawn-cloud.js";
 import type { VisibleSessionSpawnParams } from "./sessions-spawn-options.js";
@@ -406,6 +408,9 @@ export async function maybeSpawnVisibleSession(
   try {
     const limit = cfg.agents?.defaults?.subagents?.maxLaunchesPerTask;
     if (limit !== undefined && params.runtime === "subagent" && !independent) {
+      if (!params.options?.callGateway && !hasInProcessGatewayToolContext()) {
+        throw new Error(VISIBLE_LAUNCH_REQUIRES_GATEWAY);
+      }
       using effects = deferTaskLaunchEffects(params.options?.onSpawnEffectsStart);
       const { reserveTaskLaunch } = await import("../subagents/spawn/subagent-launch-budget.js");
       const hold = await reserveTaskLaunch({

@@ -13,6 +13,8 @@ import {
 } from "../../config/config.js";
 import * as sessions from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { GatewayRequestHandlerOptions } from "../../gateway/server-methods/types.js";
+import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../infra/agent-run-registry.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
@@ -25,6 +27,8 @@ import {
 import { isToolResultError } from "../tool-result-error.js";
 import { snapshotToolSearchTargetTranscriptResult } from "../tool-search-transcript.js";
 import { createToolTerminalObserver } from "../tool-terminal-outcome.js";
+import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
+import * as gateway from "./gateway.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
 
@@ -217,6 +221,85 @@ describe("sessions_spawn terminal effects", () => {
       });
     },
   );
+
+  it("refuses an RPC-only visible spawn without touching the budget or holding an active slot", async () => {
+    await withSpawnConfig(capped, async () => {
+      const runId = "root-turn";
+      const launches = [{ taskId: runId, updatedAt: 1, requests: [] }];
+      await sessions.upsertSessionEntryCore(parent, {
+        sessionId: parent.sessionId,
+        updatedAt: 1,
+        subagentTaskLaunches: launches,
+      });
+      const read = () => sessions.loadExactSessionEntryReadOnly(parent)?.entry;
+      const before = structuredClone(read());
+      expect(before?.subagentTaskLaunches).toEqual(launches);
+      const patch = vi.spyOn(sessions, "patchSessionEntryCore");
+      const rpc = vi
+        .spyOn(gateway, "callGatewayTool")
+        .mockRejectedValue(new Error("unexpected RPC"));
+      const create = vi.spyOn(inProcessGateway, "callInProcessGatewayToolWithCreation");
+      const registerRun = vi.fn();
+      const tool = createSessionsSpawnTool({
+        agentSessionKey: parent.sessionKey,
+        requesterTurnRunId: runId,
+        config: capped,
+        countActiveRuns: () => 1,
+        registerRun,
+      });
+      const refusal = await tool.execute("spawn", task).catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(Error);
+      expect(refusal).toMatchObject({
+        message: expect.stringContaining("requires in-process Gateway dispatch. Omit visible"),
+      });
+      expect(registerRun).not.toHaveBeenCalled();
+      expect(rpc).not.toHaveBeenCalled();
+      expect(sessions.listSessionEntriesReadOnly({ agentId: parent.agentId })).toHaveLength(1);
+      expect.soft(read()).toEqual(before);
+      expect.soft(patch.mock.calls).toHaveLength(0);
+      expect.soft(create.mock.calls).toHaveLength(0);
+
+      const target = { agentId: parent.agentId, sessionKey: child.key };
+      const context = createContext(
+        [
+          [
+            "sessions.create",
+            "operator.write",
+            "sessions",
+            async ({ client, respond }: GatewayRequestHandlerOptions) => {
+              const creation = client?.internal?.sessionCreation;
+              await sessions.upsertSessionEntryCore(target, {
+                sessionId: child.sessionId,
+                updatedAt: 1,
+              });
+              await creation?.bindSubagentLaunch?.({
+                ...target,
+                sessionId: child.sessionId,
+                runId: child.runId,
+              });
+              creation?.onSubagentDispatch?.();
+              respond(true, child);
+            },
+          ],
+        ],
+        () => capped,
+      );
+      const accepted = await withGatewayToolCallerIdentity(
+        { ...parent, gatewayContextResolver: () => context },
+        () => tool.execute("spawn", task),
+      );
+      expect(accepted.details).toMatchObject({ status: "accepted", runId: child.runId });
+      expect(registerRun).toHaveBeenCalledOnce();
+      expect(rpc).not.toHaveBeenCalled();
+      expect(read()?.subagentTaskLaunches?.[0]?.requests).toHaveLength(1);
+      expect(
+        sessions.loadExactSessionEntryReadOnly(target)?.entry.subagentLaunchTurns,
+      ).toMatchObject([
+        { runId: child.runId, origin: { taskId: runId, sessionKey: parent.sessionKey } },
+      ]);
+      observeRecoveredSpawn(refusal, false);
+    });
+  });
 
   it("keeps an unresolved task owner conservative", async () => {
     await withSpawnConfig(capped, async () => {

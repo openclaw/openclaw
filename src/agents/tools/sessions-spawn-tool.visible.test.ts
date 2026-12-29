@@ -7,7 +7,9 @@ import {
 } from "../../channels/message-access/child-session-publication.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import type { TrustedSessionCreation } from "../../gateway/session-creation-provenance.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   prepareDelegatedToolDenyFloor,
@@ -23,6 +25,15 @@ import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
 const { hoisted } = await import("./sessions-spawn-tool.mocks.test-support.js");
 let createSessionsSpawnTool: typeof import("./sessions-spawn-tool.js").createSessionsSpawnTool;
+
+function createVisibleGatewaySpawn(options: Parameters<typeof createSessionsSpawnTool>[0]) {
+  const tool = createSessionsSpawnTool(options);
+  const context = createContext();
+  return (callId: string, task: string) =>
+    withPluginRuntimeGatewayRequestScope({ context, isWebchatConnect: () => false }, () =>
+      tool.execute(callId, { task, visible: true }),
+    );
+}
 
 describe("sessions_spawn visible work receipts", () => {
   beforeAll(async () => {
@@ -303,14 +314,14 @@ describe("sessions_spawn visible work receipts", () => {
         },
       );
       const launch = async (agentSessionKey: string, requesterTurnRunId: string) => {
-        const tool = createSessionsSpawnTool({
+        const spawn = createVisibleGatewaySpawn({
           agentSessionKey,
           requesterTurnRunId,
           config,
           registerRun,
           countActiveRuns: () => 0,
         });
-        return (await tool.execute("same-call", { task: "review", visible: true })).details;
+        return (await spawn("same-call", "review")).details;
       };
       const setupFailure = createSessionsSpawnTool({
         agentSessionKey: parent,
@@ -448,12 +459,10 @@ describe("sessions_spawn visible work receipts", () => {
           runStarted: true,
           runId: "retry",
         });
-        const retry = createSessionsSpawnTool(options);
-        const result = await retry.execute("next", { task: "review", visible: true });
+        const retry = createVisibleGatewaySpawn(options);
+        const result = await retry("next", "review");
         expect(result.details).toMatchObject({ status: lost ? "forbidden" : "accepted" });
-        expect(
-          (await retry.execute("extra", { task: "review", visible: true })).details,
-        ).toMatchObject({ status: "forbidden" });
+        expect((await retry("extra", "review")).details).toMatchObject({ status: "forbidden" });
         expect(hoisted.inProcessCreationMock).toHaveBeenCalledTimes(lost ? 0 : 1);
       });
     },
@@ -610,13 +619,13 @@ describe("sessions_spawn visible work receipts", () => {
         },
       );
       const invoke = (agentSessionKey: string, requesterTurnRunId: string) =>
-        createSessionsSpawnTool({
+        createVisibleGatewaySpawn({
           agentSessionKey,
           requesterTurnRunId,
           config,
           countActiveRuns: () => 0,
           registerRun: vi.fn(),
-        }).execute("launch", { task: "check", visible: true });
+        })("launch", "check");
       expect((await invoke(parent, source.turnClaim.runId)).details).toMatchObject({
         status: "accepted",
       });

@@ -110,6 +110,8 @@ export type AgentToolGatewayRequestCaller = <T = Record<string, unknown>>(
 ) => Promise<T>;
 
 const DEFAULT_IN_PROCESS_GATEWAY_REQUEST_TIMEOUT_MS = 10_000;
+export const VISIBLE_LAUNCH_REQUIRES_GATEWAY =
+  "A visible child with a task launch limit requires in-process Gateway dispatch. Omit visible or start the task from a Gateway session.";
 
 function callerGatewayContextResolver(
   explicit?: GatewayContextResolver,
@@ -484,9 +486,7 @@ async function callInProcessGatewayToolBound<T>(
           throw new Error("Creating sessions as the user requires the live in-process Gateway.");
         }
         if (creation?.bindSubagentLaunch || creation?.onSubagentDispatch) {
-          throw new Error(
-            "A visible child with a task launch limit requires in-process Gateway dispatch. Omit visible or start the task from a Gateway session.",
-          );
+          throw new Error(VISIBLE_LAUNCH_REQUIRES_GATEWAY);
         }
         if (creation?.childSessionPublication) {
           throw new Error("Automatic public work sessions require the live in-process Gateway.");
