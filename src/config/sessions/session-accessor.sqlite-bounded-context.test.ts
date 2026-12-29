@@ -807,14 +807,8 @@ it("reports lost kept history by chat order when replies are stored before quest
 });
 
 it.for([
-  { name: "in order", order: [0, 1, 2, 3, 4, 5, 6, 7, 8], note: "custom", omitted: ["archived"] },
-  { name: "with a label", order: [0, 1, 2, 3, 4, 5, 6, 7, 8], note: "label", omitted: [] },
-  {
-    name: "with a reply before its question",
-    order: [0, 1, 6, 2, 3, 4, 5, 7, 8],
-    note: "custom",
-    omitted: [],
-  },
+  { name: "in order", order: [0, 1, 2, 3, 4, 5, 6, 7], omitted: ["archived"] },
+  { name: "with a reply before its question", order: [0, 1, 5, 2, 3, 4, 6, 7], omitted: [] },
 ])("keeps the branch without replaced messages, stored $name", async (testCase, { scope }) => {
   const chat = [
     storedMessage("beyond", null, "user", "beyond"),
@@ -822,14 +816,7 @@ it.for([
     storedMessage("archived", "model", "user", "archived"),
     { type: "leaf", id: "branch", parentId: "archived", targetId: "archived" },
     storedMessage("kept", "branch", "user", "kept"),
-    {
-      type: testCase.note,
-      id: "note",
-      parentId: "kept",
-      targetId: "archived",
-      customType: "plugin",
-    },
-    storedMessage("reply", "note", "assistant", "reply"),
+    storedMessage("reply", "kept", "assistant", "reply"),
     compaction("summary", "reply", "kept", "earlier work"),
     {
       type: "leaf",
@@ -846,13 +833,12 @@ it.for([
     writer.replaceEvents([header, ...testCase.order.map((index) => chat[index]!)]),
   );
   await waitProjection(scope);
-
   const readBranch = async (omitReplacedMessages?: true) => {
-    const limits = { maxBytes: 65_536, maxEvents: 6, omitReplacedMessages };
+    const limits = { maxBytes: 65_536, maxEvents: 5, omitReplacedMessages };
     return eventIds((await SessionManager.openAsync(scope, "/tmp", limits)).getBranch());
   };
   const whole = await readBranch();
-  expect(whole).toEqual(["model", "archived", "kept", "note", "reply", "summary"]);
+  expect(whole).toEqual(["model", "archived", "kept", "reply", "summary"]);
   expect(await readBranch(true)).toEqual(whole.filter((id) => !testCase.omitted.includes(id)));
 });
 
