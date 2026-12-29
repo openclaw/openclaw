@@ -9,6 +9,7 @@ import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { observeState } from "../lib/reactive/observe-state.ts";
 import "./modal-dialog.tsx";
 import { LazyWizardStepControls } from "./lazy-wizard-step-controls.tsx";
+import { Icon } from "./solid/icon.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
 import { SettingsSection } from "./solid/settings-ui.tsx";
 
@@ -261,7 +262,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
         }}
       </Show>
       <Show when={(desktop() && current()?.reading) || (current()?.busy && !current()?.step)}>
-        <div class="muted" role="status">
+        <div class={current()?.reading && !props.onContinue ? "sr-only" : "muted"} role="status">
           {t("connection.computer.working")}
         </div>
       </Show>
@@ -304,10 +305,12 @@ export function ComputerControl(props: { onContinue?: () => void }) {
             >
               <button
                 type="button"
-                class="btn btn--ghost"
+                class="btn btn--ghost refresh-button"
+                aria-busy={current()?.reading ? "true" : undefined}
                 disabled={!current() || current()?.reading}
                 onClick={() => void current()?.refresh()}
               >
+                <Icon name={current()?.reading ? "loaderCircle" : "refresh"} />
                 {t("connection.computer.refresh")}
               </button>
             </Show>

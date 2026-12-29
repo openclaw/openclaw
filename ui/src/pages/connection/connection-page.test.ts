@@ -221,7 +221,7 @@ it.each(receiptStates)(
             lastTest: { outcome: "passed", atMs: 1000 },
           },
         })
-        .mockResolvedValueOnce({ desktop: { ...desktopStatus.desktop, selection: "off" } });
+        .mockReturnValueOnce(pending.promise);
     }
     if (state === "off") {
       readStatus.mockResolvedValueOnce({ desktop: { ...desktopStatus.desktop, selection: "off" } });
@@ -304,7 +304,13 @@ it.each(receiptStates)(
       await waitForPage(() => expect(page.textContent).toContain("Passed"));
       expect(page.textContent).toContain("restart the Gateway");
       expect(button("Cancel")).toBeUndefined();
-      button("Refresh Computer Control")!.click();
+      const refresh = button("Refresh Computer Control")!;
+      refresh.click();
+      await waitForPage(() => expect(refresh.getAttribute("aria-busy")).toBe("true"));
+      expect(refresh.disabled).toBe(true);
+      expect(page.textContent).toContain("Passed");
+      expect(page.textContent).toContain("Waiting for the Gateway…");
+      pending.resolve({ desktop: { ...desktopStatus.desktop, selection: "off" } });
       await waitForPage(() =>
         expect(page.textContent).toContain("Gateway desktop control is off."),
       );
