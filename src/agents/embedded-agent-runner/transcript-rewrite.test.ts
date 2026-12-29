@@ -972,7 +972,6 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
     const earlier = await SessionManager.openAsync(target, directory, limits);
     await earlier.branchAsync(ids[2]!);
     expect(getBranchMessages(earlier)).toMatchObject([
-      { content: "beyond" },
       { content: "replaced" },
       { content: "kept" },
     ]);

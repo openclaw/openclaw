@@ -16,7 +16,6 @@ import {
   untrack,
   type Accessor,
 } from "solid-js";
-import { messageSubagentCompletions } from "../../../../../src/shared/subagent-completion.js";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
 import { extractChatSourcePreviews } from "../../../lib/chat/source-previews.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
@@ -25,12 +24,8 @@ import {
   chatItemGroups,
   type AgentRunFrameRenderItem,
 } from "../chat-agent-run-grouping.ts";
-import { readHandoffDisplay } from "../chat-sessions-yield.ts";
+import { agentRunFrameResumes, type PartResume } from "../chat-agent-run-resumes.ts";
 import { rawMessageTimestamp } from "../chat-thread-items.ts";
-import {
-  readProjectedContinuation,
-  type ProjectedContinuationSource,
-} from "../chat-turn-boundary.ts";
 import { collectRenderableActivityGroup } from "./chat-activity-projection.ts";
 import { ChatContinuationActivity } from "./chat-handoff-sessions.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
@@ -69,11 +64,6 @@ type FrameProps = { frame: AgentRunFrameRenderItem; options: AgentRunFrameOption
 type BodyPart =
   | Exclude<AgentRunFrameRenderItem["parts"][number], { kind: "stream-run" }>
   | StreamGroupPart;
-type PartResume = {
-  elapsed: number;
-  source: ProjectedContinuationSource;
-  receipt?: { key: string; elapsed: number };
-};
 type PartInput = { part: BodyPart; options: AgentRunFrameOptions; resume?: PartResume };
 type PartRange = {
   dependencies: readonly unknown[];
@@ -291,37 +281,6 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
         sessionPublicOrigin: opts.sessionPublicOrigin,
       })
     : [];
-  const resumes = new Map<string, PartResume>();
-  let stopped: unknown;
-  const runParts = fragment
-    ? fragment.source.parts.flatMap<BodyPart>((part) =>
-        part.kind === "stream-run" ? part.parts : [part],
-      )
-    : bodyParts;
-  for (const part of runParts) {
-    const partGroups = chatItemGroups(part);
-    const firstItem = partGroups[0]?.messages[0];
-    const first = firstItem?.message;
-    const wokenBy = readProjectedContinuation(first);
-    const resumedAt = rawMessageTimestamp(first);
-    const yieldedAt = rawMessageTimestamp(stopped);
-    if (
-      firstItem &&
-      wokenBy &&
-      resumedAt &&
-      yieldedAt &&
-      yieldedAt < resumedAt &&
-      !readHandoffDisplay(stopped)
-    ) {
-      const elapsed = resumedAt - yieldedAt;
-      const receipt =
-        wokenBy === "subagent" && messageSubagentCompletions(first).length > 0
-          ? { key: firstItem.key, elapsed }
-          : undefined;
-      resumes.set(`${part.kind}:${part.key}`, { elapsed, source: wokenBy, receipt });
-    }
-    stopped = partGroups.at(-1)?.messages.at(-1)?.message ?? stopped;
-  }
   return {
     shell,
     actionOwner,
@@ -330,7 +289,7 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     firstBubbleKey,
     sourcePreviews,
     replyGroups,
-    resumes,
+    resumes: agentRunFrameResumes(source),
   };
 }
 

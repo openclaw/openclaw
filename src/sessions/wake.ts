@@ -436,7 +436,7 @@ function withdraw(waiting: Waiting[], part: Part): boolean {
   }
   part.withdrawn = true;
   // A shared turn still has the other results to report.
-  if (!item.parts.every((other) => other.withdrawn)) {
+  if (!isWithdrawn(item)) {
     return false;
   }
   if (item.taken) {
@@ -451,9 +451,10 @@ function withdraw(waiting: Waiting[], part: Part): boolean {
 const ownersOf = ({ standIn, options }: Waiting): readonly ExecRequestOwner[] =>
   standIn ? [standIn] : (readExecRequestOwners(options ?? {}) ?? []);
 
+const isWithdrawn = (item: Waiting) => item.parts.every((part) => part.withdrawn);
+
 const isStopped = (item: Waiting) =>
-  item.parts.every((part) => part.withdrawn) ||
-  ownersOf(item).some((owner) => owner.signal.aborted);
+  isWithdrawn(item) || ownersOf(item).some((owner) => owner.signal.aborted);
 
 const stopCause = (owners: readonly ExecRequestOwner[]) =>
   resolveStoppedResultEndCause(owners.find((owner) => owner.signal.aborted)?.signal.reason) ??
@@ -465,7 +466,14 @@ async function end(
   cause: SessionPendingInputEndCause,
   disposition?: "interrupted",
 ) {
-  await withhold(item.owed, cause, disposition);
+  try {
+    await withhold(item.owed, cause, disposition);
+  } catch (error) {
+    if (!item.taken || cause !== "user-stop" || !isWithdrawn(item)) {
+      throw error;
+    }
+    await withhold(item.owed, cause, disposition);
+  }
   if (cause === "user-stop") {
     log.info(`result ${item.owed.id} was withheld (${cause})`);
   } else {

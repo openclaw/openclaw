@@ -102,8 +102,7 @@ If a browser loses its saved keys, open the claw's address in it, choose
 **Use your recovery kit**, and sign in:
 
 - The browser keeps its name and its place under **Your devices**.
-- Its old keys, any replies in progress and the subagents they started stop. Its other
-  background work, schedules and saved publishing continue.
+- Its old keys stop working. Work it started continues, including replies in progress.
 - If you cleared its website data, it's added as a new device instead. Remove the old one.
   At your device limit, remove it first.
 
@@ -113,6 +112,25 @@ works. Open **Remote access → Something wrong?** for the steps, or:
 - **Members:** get a new kit or turn yours off, then remove the device, or ask the owner to do
   both.
 - **Owners:** [reset all remote access](#reset-all-remote-access).
+
+## After you remove a device
+
+On a v2 claw, a removed device can no longer connect, send, approve or stop anything. Work it
+already started continues under the person's account until it ends, someone stops it, or that
+person is removed. The same applies when a device expires or a kit replaces its keys. If the claw
+ran tools on the removed computer, work that's using it may fail.
+
+If you don't trust what the device started, check these from another device:
+
+1. **Replies:** in **Sessions**, a spinning ring marks a chat that's working. Open each one and
+   press the red stop button.
+2. **Schedules:** open **Automations**, open each one you don't recognize, and switch **Active** off.
+   This also stops its current run, but not background commands the run started. On a phone, open
+   the menu to see the list.
+3. **Commands:** follow the steps under
+   [Check commands that are still running](#check-commands-that-are-still-running).
+
+Work isn't labelled with the device that started it, so check all recent work.
 
 ## Reset all remote access
 

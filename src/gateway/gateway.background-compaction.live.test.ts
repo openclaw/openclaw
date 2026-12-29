@@ -167,7 +167,7 @@ const stored = (sessionKey: string) =>
   });
 const size = (sessionKey: string) => stored(sessionKey)?.totalTokens ?? 0;
 const compactions = (sessionKey: string) => stored(sessionKey)?.compactionCount ?? 0;
-const early = () => promptCacheKeepWarmState.early;
+const early = () => promptCacheKeepWarmState.summaries;
 const until = (check: () => void, timeout = 180_000) =>
   vi.waitFor(check, { timeout, interval: 100 });
 const ready = async (key: string) => {

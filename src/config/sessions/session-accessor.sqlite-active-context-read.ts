@@ -688,7 +688,6 @@ export function createSessionTranscriptActiveContextReader(
       fitted.rows.some(isReplaced) &&
       !hasActiveLabels(projection) &&
       !hasForkRowsStoredBeforeParents(projection);
-    // Fit first, so the omission leaves every other row as the full selection has it.
     const contextRows = omitsReplaced ? fitted.rows.filter((row) => !isReplaced(row)) : fitted.rows;
     const contextSequences = contextRows.map((row) => row.seq);
     const serializedBytes = contextRows.reduce(
