@@ -1,6 +1,10 @@
 import { readBooleanParam } from "openclaw/plugin-sdk/boolean-param";
 import { jsonResult } from "openclaw/plugin-sdk/channel-actions";
-import { canonicalizeBase64, estimateBase64DecodedBytes } from "openclaw/plugin-sdk/media-runtime";
+import {
+  canonicalizeBase64,
+  estimateBase64DecodedBytes,
+  type OutboundMediaAccess,
+} from "openclaw/plugin-sdk/media-runtime";
 import {
   isWhatsAppGroupJid,
   resolveAuthorizedWhatsAppOutboundTarget,
@@ -9,7 +13,6 @@ import {
   resolveReactionMessageId,
   handleWhatsAppAction,
   normalizeWhatsAppTarget,
-  readStringOrNumberParam,
   readStringParam,
   sendMessageWhatsApp,
   type OpenClawConfig,
@@ -23,10 +26,7 @@ type WhatsAppMessageActionParams = {
   cfg: OpenClawConfig;
   accountId?: string | null;
   requesterSenderId?: string | null;
-  mediaAccess?: {
-    localRoots?: readonly string[];
-    readFile?: (filePath: string) => Promise<Buffer>;
-  };
+  mediaAccess?: OutboundMediaAccess;
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
   toolContext?: {
@@ -99,8 +99,6 @@ async function handleWhatsAppUploadFileAction(params: WhatsAppMessageActionParam
     const maxBytes = resolveWhatsAppMediaMaxBytes(account);
     const dataUrl = /^data:([^;]+);base64,(.*)$/is.exec(encodedPayload.trim());
     const payload = dataUrl?.[2] ?? encodedPayload;
-    // Enforce the budget before canonicalization and decode so hostile input cannot force an
-    // oversized Buffer allocation before rejection.
     const estimatedBytes = estimateBase64DecodedBytes(payload);
     if (estimatedBytes > maxBytes) {
       throw new Error(
@@ -182,15 +180,13 @@ export async function handleWhatsAppMessageAction(params: WhatsAppMessageActionP
     readStringParam(params.params, "messageId", { required: true });
   }
   const messageId = String(messageIdRaw);
-  const explicitMessageId = readStringOrNumberParam(params.params, "messageId");
+  const targetsCurrentMessage =
+    scopedContext?.currentMessageId != null && messageId === String(scopedContext.currentMessageId);
   const emoji = readStringParam(params.params, "emoji", { allowEmpty: true });
-  const remove = typeof params.params.remove === "boolean" ? params.params.remove : undefined;
   const explicitParticipant = readStringParam(params.params, "participant");
   const inferredParticipant =
     explicitParticipant ||
-    explicitMessageId != null ||
-    !isWhatsAppSource ||
-    isCrossChat ||
+    !targetsCurrentMessage ||
     !isWhatsAppGroupJid(explicitTarget ?? params.toolContext?.currentChannelId ?? "")
       ? undefined
       : typeof params.requesterSenderId === "string" && params.requesterSenderId.trim().length > 0
@@ -204,10 +200,10 @@ export async function handleWhatsAppMessageAction(params: WhatsAppMessageActionP
         readStringParam(params.params, "to", { required: true }),
       messageId,
       emoji,
-      remove,
+      remove: params.params.remove,
       participant: explicitParticipant ?? inferredParticipant,
       accountId: params.accountId ?? undefined,
-      fromMe: typeof params.params.fromMe === "boolean" ? params.params.fromMe : undefined,
+      fromMe: params.params.fromMe,
     },
     params.cfg,
   );

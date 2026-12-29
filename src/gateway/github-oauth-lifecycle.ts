@@ -62,9 +62,11 @@ import {
   configuredOAuthIdentities,
   captureGitHubOAuthAuthorizationIdentity,
   createGitHubOAuthInventoryReader,
+  scheduleGitHubOAuthMaintenance,
   identityStillSelected,
   MAINTENANCE_INTERVAL_MS,
   nextGitHubOAuthMaintenanceAtMs,
+  maintainNativeGitHubConfig,
   pendingInitialOAuthIdentitySelected,
   REFRESH_SKEW_MS,
   SHUTDOWN_DRAIN_TIMEOUT_MS,
@@ -129,12 +131,7 @@ export function createGitHubOAuthLifecycle(params: {
   });
   function scheduleMaintenance(atMs: number) {
     if (!stopping && Number.isFinite(atMs)) {
-      maintenanceScope?.schedule({
-        id: "maintenance:github-oauth",
-        atMs,
-        mode: "earliest",
-        run: maintain,
-      });
+      scheduleGitHubOAuthMaintenance(maintenanceScope, atMs, maintain);
     }
   }
   const warnMaintenanceError = (error: unknown) =>
@@ -153,9 +150,7 @@ export function createGitHubOAuthLifecycle(params: {
     clearNativeGitHubTokenCache();
     try {
       await deleteGitHubOAuthRecord(profileId);
-    } catch {
-      // The failed deletion invalidates inventory for the next retry.
-    }
+    } catch {}
   };
 
   const status = (agentId: string, selectedScope: GitHubIdentityScope) =>
@@ -286,8 +281,6 @@ export function createGitHubOAuthLifecycle(params: {
             return await completeAuthorization(persistedConfig);
           }
         } catch {
-          // The commit outcome is unknown. Preserve the profile and refresh
-          // record so lifecycle reconciliation can decide from durable config.
           await queueDeviceCleanup(record.requestId);
           return { status: "failed", reason: "setup_failed" };
         }
@@ -532,11 +525,10 @@ export function createGitHubOAuthLifecycle(params: {
         await settleGitHubOAuthRefreshRecord(pending.record, pending.expected);
         pendingRefreshes.delete(profileId);
         await applyPendingGitHubOAuthRefresh(params.getConfig, pending.record, pending.accessToken);
-      } catch {
-        // Retain the rotated refresh token in memory for the next maintenance pass.
-      }
+      } catch {}
     }
     await reconcileRecords();
+    nextMaintenanceAtMs = await maintainNativeGitHubConfig(params.getConfig(), nextMaintenanceAtMs);
     for (const configured of configuredOAuthIdentities(params.getConfig())) {
       if (stopping) {
         break;
@@ -573,8 +565,8 @@ export function createGitHubOAuthLifecycle(params: {
       if (stopping) {
         throw new Error("GitHub authorization lifecycle is stopping.");
       }
-      assertGitHubCliAvailable();
       const expectedIdentity = captureGitHubOAuthAuthorizationIdentity(params.getConfig(), input);
+      await assertGitHubCliAvailable();
       const agentLifecycleBinding =
         input.scope === "agent"
           ? await captureAgentLifecycleBinding(params.getConfig, input.agentId)
@@ -659,9 +651,7 @@ export function createGitHubOAuthLifecycle(params: {
       clearNativeGitHubTokenCache();
       try {
         deleteGitHubOAuthRecordNative(profileId);
-      } catch {
-        // Orphan cleanup retries on its next scheduled scan.
-      }
+      } catch {}
     },
     retireProfileAsync: queueOAuthCleanup,
     refreshEffectiveIdentity: async (agentId: string): Promise<void> => {
@@ -688,7 +678,6 @@ export function createGitHubOAuthLifecycle(params: {
         return;
       }
       maintenanceScope = params.scheduler.scope();
-      // Personal file cleanup must not delay System/agent refresh.
       scheduleMaintenance(Date.now());
       maintenanceScope.schedule({
         id: "maintenance:github-personal-oauth",

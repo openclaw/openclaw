@@ -78,7 +78,6 @@ function clickWithoutNavigation(anchor: HTMLAnchorElement, init: MouseEventInit 
     defaultPrevented = event.defaultPrevented;
     event.preventDefault();
   };
-  // Observe after the native router, then suppress jsdom's default navigation.
   window.addEventListener("click", preventNavigation, { once: true });
   try {
     click(anchor, init);
@@ -195,7 +194,6 @@ it("does not install native behavior without the WebKit bridge", async () => {
 });
 
 it("routes an active hovercard after duplicate bootstrap", async () => {
-  // Reevaluate only bootstrap; the scheduler and custom-element registry remain shared.
   const module = "../components/link-reader-hovercard-registration.ts?duplicate-bootstrap";
   await import(module);
   const bridge = installBridge();
@@ -253,6 +251,18 @@ it("offers inline, external, and copy actions for an external link", async () =>
   await openMenu(anchor);
   await selectMenuItem("Copy link");
   await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(url));
+});
+
+it("opens a new tab for the native command only when the panel can be shown", () => {
+  let available = false;
+  const bridge = installBridge({ canPresentBrowserPanel: () => available });
+  const open = () => window.dispatchEvent(new Event("openclaw:native-new-browser-tab"));
+  open();
+  expect(bridge.browserRequests).toEqual([]);
+  available = true;
+  open();
+  expect(bridge.browserRequests).toEqual([{ open: true, newTab: true }]);
+  expect(bridge.messages).toEqual([]);
 });
 
 it("opens the panel menu action externally during Settings takeover and restores it afterward", async () => {

@@ -16,9 +16,6 @@ type ToolArgumentValidator = {
 
 const validatorCache = new WeakMap<object, WeakMap<object, ToolArgumentValidator>>();
 
-/** Maximum string length accepted for schema-gated JSON coercion. */
-const MAX_JSON_COERCE_LENGTH = 64 * 1024;
-
 interface JsonSchemaObject {
   $ref?: string;
   $defs?: Record<string, JsonSchemaObject>;
@@ -62,7 +59,6 @@ function resolveRootSchemaRef(
   }
   const table = tableName === "$defs" ? root.$defs : root.definitions;
   const target = table && Object.hasOwn(table, name) ? table[name] : undefined;
-  // Scoped documents stay on their existing path; never reinterpret their refs at the tool root.
   return isJsonSchemaObject(target) && !hasSchemaScope(target) ? target : undefined;
 }
 
@@ -160,19 +156,13 @@ function coercePrimitiveByType(value: unknown, type: string): unknown {
     }
     case "array":
     case "object": {
-      if (
-        typeof value === "string" &&
-        value.trim() !== "" &&
-        value.length <= MAX_JSON_COERCE_LENGTH
-      ) {
+      if (typeof value === "string" && value.trim() !== "") {
         try {
           const parsed: unknown = JSON.parse(value);
           if (matchesJsonType(parsed, type)) {
             return parsed;
           }
-        } catch {
-          // Not valid JSON; leave as-is for the validator to reject.
-        }
+        } catch {}
       }
       return value;
     }
@@ -193,7 +183,6 @@ function coerceWithUnionSchema(
   root: JsonSchemaObject | undefined,
   refs: ReadonlySet<JsonSchemaObject> | undefined,
 ): unknown {
-  // Preserve accepted values before trying a conversion to another union branch.
   for (const schema of schemas) {
     if (getSubSchemaValidator(schema, root)?.Check(value)) {
       return value;
@@ -201,8 +190,6 @@ function coerceWithUnionSchema(
   }
   for (const schema of schemas) {
     const types = getSchemaTypes(schema, root);
-    // A nullable alternative represents absence, not a fallback for invalid
-    // non-null values such as zero below an integer branch's minimum.
     if (value !== null && types.length === 1 && types[0] === "null") {
       continue;
     }
@@ -232,8 +219,6 @@ function coerceWithJsonSchema(
   let nextValue = value;
   const target = resolveRootSchemaRef(schema, root);
   if (target && !refs?.has(target)) {
-    // Keep the guard through compositions at this value, but reset it when descending into data.
-    // A recursive definition can legitimately occur again at each child object or array item.
     const nextRefs = new Set(refs);
     nextRefs.add(target);
     nextValue = coerceWithJsonSchema(nextValue, target, root, nextRefs);
@@ -317,7 +302,6 @@ function getValidator(schema: Tool["parameters"], root?: JsonSchemaObject): Tool
   if (cached) {
     return cached;
   }
-  // Keep root refs and non-enumerable TypeBox refinements when checking union candidates.
   const scopedSchema =
     root && root !== schema
       ? { $defs: root.$defs, definitions: root.definitions, allOf: [schema] }
@@ -326,7 +310,6 @@ function getValidator(schema: Tool["parameters"], root?: JsonSchemaObject): Tool
   if (getRuntimeExecutionProfile() === "embedded-aot") {
     const stack = Stack({}, scopedSchema);
     validator = {
-      // Evaluated properties and items belong to one input, including failed union branches.
       Check: (value) => CheckSchema(stack, new CheckContext(), scopedSchema, value),
       Convert: (value) => Convert(scopedSchema, value),
       Errors: (value) => Errors(scopedSchema, value),
@@ -354,13 +337,59 @@ function formatValidationPath(error: TLocalizedValidationError): string {
   return path || "root";
 }
 
-/** Finds the target tool and validates/coerces a model-emitted tool call. */
 export function validateToolCall(tools: Tool[], toolCall: ToolCall): unknown {
   const tool = tools.find((t) => t.name === toolCall.name);
   if (!tool) {
     throw new Error(`Tool "${toolCall.name}" not found`);
   }
   return validateToolArguments(tool, toolCall);
+}
+
+function describeStringForContainer(args: unknown, error: TLocalizedValidationError): string {
+  if (error.keyword !== "type") {
+    return "";
+  }
+  const expected = error.params.type;
+  const expectedTypes = Array.isArray(expected) ? expected : [expected];
+  if (!expectedTypes.some((type) => type === "object" || type === "array")) {
+    return "";
+  }
+  const value: unknown = Pointer.Get(args, error.instancePath);
+  if (typeof value !== "string") {
+    return "";
+  }
+  try {
+    JSON.parse(value);
+    return " (received a JSON string; pass the value itself, not a string)";
+  } catch (parseError) {
+    return ` (received a string that is not valid JSON: ${String(parseError)}; pass the value itself, not a string)`;
+  }
+}
+
+function describeEnumChoices(schema: unknown, error: TLocalizedValidationError): string {
+  if (error.keyword !== "enum") {
+    return "";
+  }
+  const field: unknown = Pointer.Get(schema, error.schemaPath.replace(/^#/u, ""));
+  const description =
+    isObjectBackedRecord(field) && typeof field.description === "string"
+      ? ` ${field.description}`
+      : "";
+  return ` (${error.params.allowedValues.map((value) => JSON.stringify(value)).join(", ")}).${description}`;
+}
+
+export function formatToolArgumentErrors(
+  errors: Iterable<TLocalizedValidationError>,
+  args: unknown,
+  schema: unknown,
+): string {
+  return (
+    Array.from(
+      errors,
+      (error) =>
+        `  - ${formatValidationPath(error)}: ${error.message}${describeStringForContainer(args, error)}${describeEnumChoices(schema, error)}`,
+    ).join("\n") || "Unknown validation error"
+  );
 }
 
 function introducesNullValue(previous: unknown, converted: unknown): boolean {
@@ -375,14 +404,11 @@ function introducesNullValue(previous: unknown, converted: unknown): boolean {
   );
 }
 
-/** Validates tool arguments against TypeBox or plain JSON-schema parameters. */
 export function validateToolArguments(tool: Tool, toolCall: ToolCall): unknown {
   const args = structuredClone(toolCall.arguments);
   const validator = getValidator(tool.parameters);
 
   if (isJsonSchemaObject(tool.parameters)) {
-    // Apply nullable-union policy before TypeBox's more permissive conversion
-    // can replace invalid non-null values with null.
     const coerced = coerceWithJsonSchema(args, tool.parameters, tool.parameters);
     if (coerced !== args) {
       if (isObjectBackedRecord(args) && isObjectBackedRecord(coerced)) {
@@ -400,20 +426,12 @@ export function validateToolArguments(tool: Tool, toolCall: ToolCall): unknown {
     return args;
   }
 
-  // Retain TypeBox-specific recovery (for example numeric enums and records),
-  // but never turn a rejected value into a nullable placeholder to pass validation.
   const converted = validator.Convert(structuredClone(args));
   if (!introducesNullValue(args, converted) && validator.Check(converted)) {
     return converted;
   }
 
-  const errors =
-    validator
-      .Errors(args)
-      .map((error) => `  - ${formatValidationPath(error)}: ${error.message}`)
-      .join("\n") || "Unknown validation error";
+  const errors = formatToolArgumentErrors(validator.Errors(args), args, tool.parameters);
 
-  throw new Error(
-    `Validation failed for tool "${toolCall.name}":\n${errors}\n\nReceived arguments:\n${JSON.stringify(toolCall.arguments, null, 2)}`,
-  );
+  throw new Error(`Validation failed for tool "${toolCall.name}":\n${errors}`);
 }

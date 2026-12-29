@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { generateWAMessageFromContent, type proto } from "baileys";
 import { expect, it } from "vitest";
 import {
@@ -39,6 +42,42 @@ it.each<[proto.IMessage | undefined, string[] | undefined]>([
 ])("extracts only direct, unique mentions: %j", (message, expected) => {
   expect(extractMentionedJids(message)).toEqual(expected);
 });
+it("keeps nested context searches bounded while preserving replies and mentions", () => {
+  const nest = (inner: proto.IMessage, levels: number): proto.IMessage => {
+    let nested = inner;
+    for (let level = 0; level < levels; level += 1) {
+      nested =
+        level % 2
+          ? { botInvokeMessage: { message: nested } }
+          : { groupMentionedMessage: { message: nested } };
+    }
+    return { conversation: "hi", ...nested };
+  };
+  let visits = 0;
+  const leaf = Object.defineProperty<proto.IMessage>({}, "conversation", {
+    enumerable: true,
+    get: () => {
+      visits += 1;
+      return "original";
+    },
+  });
+  expect(extractMentionedJids(nest(leaf, 16))).toBeUndefined();
+  expect(visits).toBeLessThanOrEqual(4);
+  expect(describeReplyContext(nest({ conversation: "original" }, 45))).toBeNull();
+  const context = {
+    mentionedJid: [BOT],
+    stanzaId: "original-message",
+    participant: SENDER,
+    quotedMessage: { conversation: "original" },
+  };
+  const wrapped = nest(ephemeral(extended(context)), 45);
+  expect(extractMentionedJids(wrapped)).toEqual([BOT]);
+  expect(describeReplyContext(wrapped)).toMatchObject({
+    id: "original-message",
+    body: "original",
+    sender: { jid: SENDER },
+  });
+});
 it("preserves unavailable reply references without inventing a sender", () => {
   expect(describeReplyContext(extended({ stanzaId: "original-message" }, "yes"))).toMatchObject({
     id: "original-message",
@@ -48,6 +87,42 @@ it("preserves unavailable reply references without inventing a sender", () => {
 });
 it("does not invent replies from unrelated context metadata", () => {
   expect(describeReplyContext(extended({ participant: SENDER }))).toBeNull();
+});
+it("resolves quoted LID sender to phone number via authDir mapping", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-wa-lid-test-"));
+  try {
+    fs.writeFileSync(
+      path.join(tempDir, "lid-mapping-1234567890_reverse.json"),
+      JSON.stringify("15555550123"),
+    );
+    const reply = describeReplyContext(
+      extended({
+        stanzaId: "q1",
+        participant: "1234567890@lid",
+        quotedMessage: { conversation: "hello" },
+      }),
+      { authDir: tempDir },
+    );
+    expect(reply?.sender).toMatchObject({
+      lid: "1234567890@lid",
+      e164: "+15555550123",
+      label: "+15555550123",
+    });
+    const deviceScoped = describeReplyContext(
+      extended({
+        stanzaId: "q2",
+        participant: "15555550123:2@s.whatsapp.net",
+        quotedMessage: { conversation: "hello device" },
+      }),
+    );
+    expect(deviceScoped?.sender).toMatchObject({
+      jid: "15555550123@s.whatsapp.net",
+      e164: "+15555550123",
+      label: "+15555550123",
+    });
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });
 it("reads quoted polls encoded by Baileys", () => {
   const generated = generateWAMessageFromContent(GROUP, extended({}, "Choose pizza"), {
@@ -71,6 +146,7 @@ it.each<[proto.IMessage, string]>([
   [{ templateButtonReplyMessage: { selectedId: "button-1" } }, "button-1"],
   [nativeFlow("{}", "Continue"), "Continue"],
   [nativeFlow('{"id":"shipping-express","title":"Express shipping"}'), "Express shipping"],
+  [nativeFlow('{"id":"shipping-express","title":"   "}'), "shipping-express"],
   [{ pollCreationMessageV4: { message: poll } }, "Lunch?\n- Pizza\n- Sushi"],
   [{ ptvMessage: { caption: "Watch this", mimetype: "video/mp4" } }, "Watch this"],
 ])("extracts text from %j", (message, expected) => {

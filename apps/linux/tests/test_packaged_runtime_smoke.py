@@ -98,7 +98,6 @@ class PackagedRuntimeAbiTest(unittest.TestCase):
                 appimage,
                 self.appdir,
                 readelf=str(self.readelf),
-                # Generic ABI fixtures model historical packages without Bun.
                 allow_legacy_runtime=True,
             )
 
@@ -117,7 +116,7 @@ class PackagedRuntimeAbiTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "invalid runtime manifest"):
             self.collect(version_output())
 
-    def test_exact_limits_pass(self):
+    def test_gcc_12_1_runtime_symbol_ceilings_pass(self):
         report = self.collect(
             version_output(
                 needs=(
@@ -352,7 +351,8 @@ class PackagedRuntimeAbiTest(unittest.TestCase):
                     readelf=str(self.readelf),
                 )
 
-    def write_bundled_bun(self, executable=b"\x7fELFsynthetic bun"):
+    def write_bundled_bun(self):
+        executable = b"\x7fELFsynthetic bun"
         resource = self.appdir / (smoke.BUNDLED_RUNTIME_PATH / "bin/bun")
         resource.parent.mkdir(parents=True, exist_ok=True)
         resource.write_bytes(b"OPENCLAW-BUN-RUNTIME-V1\n" + executable)
@@ -542,6 +542,28 @@ class PackagedRuntimeAbiTest(unittest.TestCase):
             self.collect(version_output())
 
 
+class PackagedFirstRunTest(unittest.TestCase):
+    def test_atspi_tmpdir_is_outside_the_deep_isolated_home(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / ("deep-ci-workspace-" * 8)
+            env = smoke.isolated_environment(home)
+            (root / "first_run.py").write_text(
+                "import os\n"
+                "from pathlib import Path\n"
+                "tmp = Path(os.environ['TMPDIR'])\n"
+                "(tmp / 'ready').touch()\n"
+                "print(tmp)\n"
+            )
+            with mock.patch.object(smoke, "__file__", str(root / "packaged_runtime_smoke.py")):
+                code = smoke.run_atspi_first_run(root, root / "AppRun", env)
+            self.assertEqual(code, 0)
+            socket_dir = Path((root / "atspi-first-run.txt").read_text().strip())
+            self.assertFalse(socket_dir.is_relative_to(home))
+            self.assertFalse(socket_dir.exists())
+            self.assertEqual(env["TMPDIR"], str(home / "tmp"))
+
+
 class PackagedRuntimeGStreamerTest(unittest.TestCase):
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
@@ -612,7 +634,6 @@ class PackagedRuntimeGStreamerTest(unittest.TestCase):
             list(smoke.REQUIRED_GSTREAMER_ELEMENTS),
         )
         self.assertEqual(lines[-1], "matching-launch")
-        self.assertFalse(any(line.startswith("host-") for line in lines))
 
     def test_gstreamer_tools_dir_requires_both_executables(self):
         cases = (

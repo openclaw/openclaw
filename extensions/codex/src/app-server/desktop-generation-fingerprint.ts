@@ -7,7 +7,6 @@ import {
   type MacOSDesktopCodexAppPathCandidate,
 } from "./desktop-app-paths.js";
 
-/** Fingerprints every desktop candidate that can own a managed fallback artifact. */
 export async function readMacOSDesktopGenerationFingerprint(
   candidates: readonly MacOSDesktopCodexAppPathCandidate[] = resolveMacOSDesktopCodexAppPathCandidates(
     "darwin",
@@ -18,7 +17,6 @@ export async function readMacOSDesktopGenerationFingerprint(
   for (const candidate of candidates) {
     const command = await statFingerprint(candidate.appServerCommandPath);
     entries.push(`candidate:${candidate.appName}:${candidate.appServerCommandPath}:${command}`);
-    // Executable layouts share one bundle's Computer Use assets.
     if (bundles.has(candidate.appBundlePath)) {
       continue;
     }
@@ -30,8 +28,6 @@ export async function readMacOSDesktopGenerationFingerprint(
 
 async function statFingerprint(filePath: string): Promise<string> {
   try {
-    // Ordinary desktop replacement changes these identities. Manual nested edits
-    // are best effort; explicit Computer Use install refreshes generated copies.
     return statTuple(await fs.stat(filePath, { bigint: true }));
   } catch (error) {
     return missingFingerprint(error);

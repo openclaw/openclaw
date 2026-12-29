@@ -1,6 +1,5 @@
 import { logVerbose } from "../../globals.js";
 
-/** Waits for asynchronous tool tasks before final reply delivery. */
 const DEFAULT_PENDING_TOOL_DRAIN_IDLE_TIMEOUT_MS = 30_000;
 
 type DrainOptions = {
@@ -10,13 +9,10 @@ type DrainOptions = {
 type PendingTaskObserver = { settled?: (task: Promise<void>) => void };
 
 function observePendingTask(task: Promise<void>, observer: PendingTaskObserver): void {
-  // Stuck tasks retain only this detachable observer, never the active drain's
-  // task set and callbacks after its idle deadline has ended the wait.
   const settled = () => observer.settled?.(task);
   void task.then(settled, settled);
 }
 
-/** Waits for pending tool tasks to settle or times out to avoid session deadlock. */
 export async function drainPendingToolTasks({ tasks }: DrainOptions): Promise<void> {
   if (tasks.size === 0) {
     return;

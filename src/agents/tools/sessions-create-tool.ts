@@ -1,23 +1,50 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readAdmittedUnlinkedChannelRequester } from "../../auto-reply/requester-profile.js";
+import { bindAgentToolAvailability } from "../agent-tool-availability.js";
+import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import { jsonResult, readToolStringParam, ToolInputError, type AnyAgentTool } from "./common.js";
-import { SessionsCreateToolSchema } from "./sessions-create-tool-schema.js";
+import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
+import {
+  callInProcessGatewayToolWithCreation,
+  getInProcessGatewayToolContext,
+} from "./in-process-gateway.js";
+import {
+  asUserRefusal,
+  captureOrchestratorGrant,
+  withOrchestratorOwner,
+} from "./session-orchestrator-grant.js";
+import {
+  IdleWorkerCreateSchema,
+  SessionsCreateToolSchema,
+  WorkerCreateSchema,
+} from "./sessions-create-tool-schema.js";
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
+import { summarizeVisibleSessionSpawnError } from "./sessions-spawn-visible-cleanup.js";
 
-/**
- * Independent sessions are created by the visible-spawn owner, so the caller
- * attribution, admission, and containment inheritance match
- * sessions_spawn(visible: true). Only supervision differs: no run registration,
- * completion event, or yield expectation.
- */
+function sessionCreated(sessionKey: unknown, created: Record<string, unknown>) {
+  return jsonResult({
+    sessionKey,
+    sessionId: created.sessionId,
+    runStarted: created.runStarted,
+    ...(created.runId ? { runId: created.runId } : {}),
+    ...(created.runError ? { runError: summarizeVisibleSessionSpawnError(created.runError) } : {}),
+  });
+}
+
 export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAgentTool {
   const spawn = createSessionsSpawnTool({ ...opts, independent: true });
-  return {
+  const agentId = opts?.requesterAgentIdOverride;
+  const gateway = agentId ? getInProcessGatewayToolContext() : undefined;
+  const orchestrator = agentId && gateway?.startupRequiredAgentId === agentId;
+  const workerDescription =
+    "Start a top-level worker session as the owner with the worker's own permissions. Include the brief in message.";
+  const tool: AnyAgentTool = {
     label: "New session",
     name: "sessions_create",
-    description:
-      "Use only when the user explicitly requests a new independent session or task. Ordinary helper delegation and unrequested follow-ups do not authorize independent creation. Create a normal independent persistent visible session, optionally starting work with message. Omit message for an idle session. Inherits this conversation's sandbox, tool, and permission limits; not a supervised child or transcript fork. Returns sessionKey, sessionId, and runStarted, plus runId or runError when available. Creation and initial-run acceptance are separate; a startup failure leaves the session available. No child completion event or yield expectation.",
-    parameters: SessionsCreateToolSchema,
+    description: orchestrator ? workerDescription : spawn.description,
+    parameters: orchestrator ? WorkerCreateSchema : SessionsCreateToolSchema,
     execute: async (toolCallId, rawArgs, signal) => {
       const params = asOptionalRecord(rawArgs);
       if (!params) {
@@ -29,13 +56,11 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       if (unknown.length) {
         throw new ToolInputError("sessions_create does not accept: " + unknown.join(", "));
       }
-      // Spawn treats non-string destination values as absent; reject them like sessions.create.
-      for (const key of ["label", "agentId", "cwd", "group", "model"]) {
+      for (const key of ["label", "agentId", "projectId", "group", "model"]) {
         if (params[key] !== undefined) {
           readToolStringParam(params, key, { required: true });
         }
       }
-      const { message: _message, ...destination } = params;
       const message =
         params.message === undefined
           ? undefined
@@ -43,22 +68,102 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       if (message !== undefined && !message.trim()) {
         throw new ToolInputError("message must not be blank");
       }
+      const project = params.projectId ? { projectId: params.projectId, worktree: true } : {};
+      const caller = getGatewayToolCallerIdentity();
+      if (orchestrator) {
+        const run = caller?.operationalRunInstance;
+        const requesterSessionKey = opts?.agentSessionKey;
+        if (!run || !requesterSessionKey || params.user !== undefined) {
+          return jsonResult({ status: "forbidden", error: asUserRefusal });
+        }
+        return await withOrchestratorOwner(
+          { agentId, sessionId: opts.expectedParentSessionId, signal },
+          async () => {
+            const grant = captureOrchestratorGrant(
+              {
+                agentId,
+                sessionKey: requesterSessionKey,
+                sandboxed: opts.sandboxed,
+                assertActive: opts.assertActive,
+              },
+              gateway,
+            );
+            if (!grant) {
+              return jsonResult({ status: "forbidden", error: asUserRefusal });
+            }
+            const assertActive = grant.commitGuard(
+              signal && opts.signal
+                ? AbortSignal.any([signal, opts.signal])
+                : (signal ?? opts.signal),
+            );
+            const created = await runWithAgentToolSourceExecutionScope(assertActive, () =>
+              callInProcessGatewayToolWithCreation(
+                "sessions.create",
+                {
+                  idempotencyKey: sha256Hex(JSON.stringify([run.instanceId, toolCallId])),
+                  agentId: params.agentId ?? agentId,
+                  ...(params.label ? { label: params.label } : {}),
+                  ...(params.group ? { category: params.group } : {}),
+                  ...(params.model ? { model: params.model } : {}),
+                  ...project,
+                  ...(message ? { message } : {}),
+                },
+                {
+                  via: "operator",
+                  actor: { type: "human", source: "profile", id: grant.profileId },
+                  requesterSessionKey,
+                  applyAgentPermissionDefault: true,
+                },
+                { requesterCommitGuard: assertActive },
+              ),
+            );
+            return sessionCreated(created.key, created);
+          },
+        );
+      }
+      const { message: _message, ...destination } = params;
+      const unlinkedRequester = readAdmittedUnlinkedChannelRequester(
+        caller?.operationalRunInstance,
+      );
+      if (
+        readToolStringParam(params, "user") !== undefined &&
+        !caller?.operatorAuthority &&
+        unlinkedRequester
+      ) {
+        unlinkedRequester();
+        delete destination.user;
+      }
       const result = await spawn.execute(
         toolCallId,
-        { ...destination, visible: true, ...(message !== undefined ? { task: message } : {}) },
+        {
+          ...destination,
+          ...project,
+          visible: true,
+          ...(message !== undefined ? { task: message } : {}),
+        },
         signal,
       );
       const created = asOptionalRecord(result.details);
       if (created?.status !== "created") {
         return result;
       }
-      return jsonResult({
-        sessionKey: created.childSessionKey,
-        sessionId: created.sessionId,
-        runStarted: created.runStarted,
-        ...(created.runId ? { runId: created.runId } : {}),
-        ...(message !== undefined && !created.runStarted ? { runError: created.runError } : {}),
-      });
+      return sessionCreated(created.childSessionKey, created);
     },
   };
+  if (!orchestrator) {
+    return tool;
+  }
+  return bindAgentToolAvailability(tool, {
+    prepareBeforeNormalization: true,
+    prepare(current, callableTools) {
+      const includeBrief = !callableTools.has("sessions_send");
+      const fields = asOptionalRecord(asOptionalRecord(current.parameters)?.properties);
+      if (includeBrief !== Boolean(fields?.message)) {
+        current.parameters = includeBrief ? WorkerCreateSchema : IdleWorkerCreateSchema;
+      }
+      current.description = includeBrief
+        ? workerDescription
+        : "Create an idle top-level worker session as the owner with the worker's own permissions. Send the brief with sessions_send using the returned sessionKey.";
+    },
+  });
 }

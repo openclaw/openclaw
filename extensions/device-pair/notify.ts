@@ -24,14 +24,12 @@ import {
 
 const NOTIFY_POLL_INTERVAL_MS = 10_000;
 
-// Gateway services and workspace command registries have distinct APIs but share these stores.
 let wakeNotifier: (() => void) | undefined;
 
 async function writeNotifyState<T>(write: () => Promise<T>): Promise<T> {
   try {
     return await write();
   } finally {
-    // Failed replies can follow durable writes; wake the owner to reconcile either outcome.
     wakeNotifier?.();
   }
 }
@@ -136,7 +134,6 @@ function shouldNotifySubscriberForRequest(
     return true;
   }
   const ts = requestTimestampMs(request);
-  // One-shot subscriptions should only notify for new requests created after arming.
   if (ts == null) {
     return false;
   }
@@ -240,7 +237,6 @@ async function notifyPendingPairingRequests(params: { api: OpenClawPluginApi }):
         delivered = true;
         if (subscriber.mode === "once") {
           deliveredOneShots.add(entry.key);
-          // A changed row belongs to its writer; never recapture it after delivery.
           await writeNotifyState(() =>
             subscriberStore.compareAndApply(entry.key, observation.comparison, {
               operation: "delete",
@@ -420,6 +416,5 @@ export function startPairingNotifier(
     },
     { once: true },
   );
-  // Keep the first scan off Gateway readiness; retirement joins delivery and its receipt.
   scheduleNext();
 }

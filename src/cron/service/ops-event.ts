@@ -14,7 +14,6 @@ import { list } from "./ops-read.js";
 import { enqueueRun } from "./ops-run.js";
 import type { CronServiceState } from "./state.js";
 
-/** Detached snapshots only; the service capability fixes source to its own plugin ID. */
 export async function readEventSources(
   state: CronServiceState,
   source: string,
@@ -26,8 +25,6 @@ export async function readEventSources(
           {
             jobId: job.id,
             sourceIdentity: job.state.sourceIdentity,
-            // A global pause suspends admission, not this source incarnation.
-            // Reporting it as disabled would revoke queued immutable events.
             enabled: isJobEnabled(job) && !job.state.autoDisabled,
             options: structuredClone(job.schedule.options),
           },
@@ -36,13 +33,11 @@ export async function readEventSources(
   );
 }
 
-/** Transfer one immutable ingress claim, never queue a second copy of its event. */
 export async function runEvent(
   state: CronServiceState,
   id: string,
   opts: CronEventRunOptions,
 ): Promise<CronEventRunResult> {
-  // JSON snapshots use the ingress owner's serialization contract, not caller-owned objects.
   const input = {
     jobId: id,
     sourceIdentity: opts.sourceIdentity,
@@ -119,7 +114,6 @@ export async function runEvent(
     }
     return { kind: "invalidated" };
   } catch (error) {
-    // A committed activation is authoritative even if its local continuation fails.
     if (transferred.receiptId) {
       return { kind: "transferred", receiptId: transferred.receiptId, runId };
     }
@@ -132,7 +126,6 @@ export async function runEvent(
     if (error === invalidated || error instanceof CronEventClaimInvalidatedError) {
       return { kind: "invalidated" };
     }
-    // Unknown writes retain their existing settlement owner; never replay them here.
     throw error;
   }
 }

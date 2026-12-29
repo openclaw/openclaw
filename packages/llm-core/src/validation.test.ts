@@ -187,7 +187,6 @@ describe.each(profiles)("validateToolArguments (%s)", (profile) => {
     const input = { counts: { first: "1" }, choice: "2", value: "00123", limit: null };
     const expected = { ...input, counts: { first: 1 }, choice: 2 };
     expect(validate(input)).toEqual(expected);
-    // A TypeBox root retains its fractional integer conversion contract.
     expect(validate({ ...input, limit: 1.5 })).toEqual({ ...expected, limit: 1 });
     const invalid = { ...input, limit: 0 };
     expect(() => validate(invalid)).toThrow(/Validation failed for tool "typed-record"/);
@@ -292,7 +291,7 @@ describe.each(profiles)("validateToolArguments (%s)", (profile) => {
     validate.accepts({ text: "[1]", free: "[2]" }, { text: "[1]", free: "[2]" });
   });
 
-  it("keeps invalid and oversized strings out of referenced containers", () => {
+  it("keeps invalid strings out of referenced containers", () => {
     for (const [definition, kind] of [
       [{ type: "array", items: integer }, "array"],
       [requiredObject({ count: integer }), "object"],
@@ -303,10 +302,23 @@ describe.each(profiles)("validateToolArguments (%s)", (profile) => {
         "false",
         "null",
         kind === "array" ? '{"not":"array"}' : "[]",
-        " ".repeat(64 * 1024) + (kind === "array" ? "[1]" : '{"count":1}'),
       ]) {
         validate.rejects(invalid);
       }
     }
+  });
+
+  it("coerces stringified objects larger than 64 KiB", () => {
+    const value = { html: "x".repeat(70_000) };
+    valueValidator({ type: "object" }).accepts(JSON.stringify(value), value);
+  });
+
+  it("reports the JSON parse error for a malformed stringified object", () => {
+    const validate = valueValidator({ type: "object" });
+    validate.rejects(
+      '{"title":"x"}}',
+      /value: must be object \(received a string that is not valid JSON: .+; pass the value itself, not a string\)/,
+    );
+    validate.rejects('["x"]', /must be object \(received a JSON string; pass the value itself/);
   });
 });

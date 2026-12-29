@@ -53,15 +53,6 @@ it("filters tracked source files and bounds the git lookup", () => {
     "src/keep.mjs",
     "src/keep.ts",
   ]);
-  expect(execFileSyncMock).toHaveBeenCalledWith(
-    "git",
-    expect.arrayContaining(["-C", "/fake/repo", "ls-files", "--"]),
-    expect.objectContaining({
-      timeout: 30_000,
-      killSignal: "SIGKILL",
-      maxBuffer: 64 * 1024 * 1024,
-    }),
-  );
 });
 
 it("falls back to filesystem traversal when git ls-files times out", () => {

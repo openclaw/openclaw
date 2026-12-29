@@ -16,7 +16,6 @@ export function buildPlatformRuntimeLogHints(params: {
   const env = { ...process.env, ...params.env };
   if (platform === "darwin") {
     const logs = resolveGatewaySupervisorLogPaths(env);
-    // Keep path spelling intact apart from terminal-control escaping.
     return [
       terminalText`Launchd stdout and stderr (if installed): ${logs.stdoutPath}`,
       terminalText`Restart attempts: ${resolveGatewayRestartLogPath(env)}`,
@@ -39,7 +38,6 @@ export function buildPlatformRuntimeLogHints(params: {
   return [];
 }
 
-/** Build recovery details after the caller selects its applicable runtime state. */
 export function buildGatewayRuntimeRecoveryHints(params: {
   kind: "gui-session" | "stopped" | "disabled-task";
   restartCommand: string;
@@ -89,8 +87,6 @@ export function buildPlatformServiceStartHints(params: {
   windowsTaskName: string;
 }): string[] {
   const base = [params.installHint, params.startCommand];
-  // Install guidance and the OpenClaw start command stay first; native manager
-  // commands are supplemental because they do not resolve profile/env paths.
   switch (process.platform) {
     case "darwin":
       return [...base, `launchctl bootstrap gui/$UID ${params.launchAgentPlistPath}`];

@@ -10,7 +10,6 @@ export function createWorkerBootstrapArtifactTransferService() {
     ...transfer,
     prepare(params: {
       artifact: TransferArtifact;
-      /** Total bytes downloaded concurrently through the same Gateway uplink. */
       transferBytes?: number;
       isAuthorized: () => boolean;
       signal?: AbortSignal;
@@ -21,8 +20,6 @@ export function createWorkerBootstrapArtifactTransferService() {
         ttlMs: workerBootstrapOperationTimeoutMs({
           tarballBytes: params.transferBytes ?? params.artifact.tarballBytes,
         }),
-        // Allow frequent ranged resumes without granting unlimited artifact replays.
-        // The size-derived lifetime and live owner still bound every serial serve.
         maxServes: 256,
       });
     },

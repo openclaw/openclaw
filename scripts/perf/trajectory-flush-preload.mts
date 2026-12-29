@@ -1,17 +1,3 @@
-/**
- * Synthetic built-Gateway timing only. Add to transcript-broadcast-measure.ts:
- * --scenario memory-soak --stress-tools --stress-subagents --diagnostics
- * --gateway-preload scripts/perf/trajectory-flush-preload.mts
- * Run identical untraced instrumentation on both arms. On normal Gateway exit,
- * writes <OPENCLAW_STATE_DIR>/trajectory-flush-measurement.json (must not exist).
- * Require valid=true, then join samples[].streamStart.subagent.childRunId to
- * records[].runId. Keep every matching invocation, distinguish hasRecorder=false,
- * and report missing joins; an absent record is never zero flush cost. Filter
- * by the measured child run IDs to exclude warmup/shutdown activity.
- * This times the existing cleanup helper, including its timeout/admission wait;
- * it does not time the whole subagent or instrument background threshold flushes.
- * No payloads or arguments are collected. Forced SIGKILL produces no artifact.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -43,7 +29,6 @@ const records: FlushRecord[] = [];
 let failure: string | undefined;
 const targets: Array<{ path: string; sha256: string }> = [];
 
-/** The built helper calls this synchronously from its existing async frame. */
 export function recordTrajectoryFlush(
   runId: string,
   sessionId: string,
@@ -62,7 +47,6 @@ export function recordTrajectoryFlush(
   records.push({ runId, sessionId, startedAtEpochMs, durationMs, hasRecorder });
 }
 
-/** Exact checked transformation used by the loader hook below. */
 function instrumentTrajectoryFlushSource(source: string): string {
   const bounds = findBundledModuleRegion(source, sourceOwner);
   assert(bounds, "Trajectory flush source marker changed");

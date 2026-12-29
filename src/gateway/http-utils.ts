@@ -9,6 +9,7 @@ import {
   listAgentIds,
   resolveDefaultAgentId,
 } from "../agents/agent-scope.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { modelKey, parseModelRef, resolveDefaultModelForAgent } from "../agents/model-selection.js";
 import { createModelVisibilityPolicy } from "../agents/model-visibility-policy.js";
 import { getRuntimeConfig } from "../config/io.js";
@@ -49,8 +50,6 @@ export {
   authorizeOpenAiCompatibleHttpModelOverride,
   authorizeGatewayHttpRequestOrReply,
   authorizeScopedGatewayHttpRequestOrReply,
-  checkGatewayHttpRequestAuth,
-  getBearerToken,
   getHeader,
   resolveOpenAiCompatibleHttpSenderIsOwner,
   resolveSharedSecretHttpOperatorScopes,
@@ -59,7 +58,6 @@ export {
 } from "./http-auth-utils.js";
 
 export const OPENCLAW_MODEL_ID = "openclaw";
-/** Default OpenAI-compatible model alias that targets the default OpenClaw agent. */
 export const OPENCLAW_DEFAULT_MODEL_ID = "openclaw/default";
 const AGENT_MODEL_PATTERN = /^(?:openclaw[:/]|agent:)(?<agentId>[a-z0-9][a-z0-9_-]{0,63})$/i;
 
@@ -130,7 +128,6 @@ function resolveAgentIdFromModel(
   return normalizeAgentId(agentId);
 }
 
-/** Maps accepted OpenClaw routing-model spellings to the canonical id listed by `/v1/models`. */
 export function canonicalizeOpenClawAgentModelId(model: string | undefined): string | undefined {
   const raw = model?.trim();
   if (!raw) {
@@ -144,12 +141,10 @@ export function canonicalizeOpenClawAgentModelId(model: string | undefined): str
   return agentId ? `openclaw/${normalizeAgentId(agentId)}` : undefined;
 }
 
-/** Checks OpenClaw routing-model syntax without resolving fleet ownership. */
 export function isOpenClawAgentModelId(model: string | undefined): boolean {
   return canonicalizeOpenClawAgentModelId(model) !== undefined;
 }
 
-/** Validates and resolves the `x-openclaw-model` override for OpenAI-compatible requests. */
 export async function resolveOpenAiCompatModelOverride(params: {
   req: IncomingMessage;
   agentId: string;
@@ -169,7 +164,7 @@ export async function resolveOpenAiCompatModelOverride(params: {
 
   const cfg = getRuntimeConfig();
   const defaultModelRef = resolveDefaultModelForAgent({ cfg, agentId: params.agentId });
-  const defaultProvider = defaultModelRef.provider;
+  const defaultProvider = defaultModelRef?.provider ?? DEFAULT_PROVIDER;
   const workspaceDir = getActivePluginRegistryWorkspaceDirFromState();
   const manifestMetadataSnapshot = getCurrentPluginMetadataSnapshot({
     config: cfg,
@@ -188,8 +183,6 @@ export async function resolveOpenAiCompatModelOverride(params: {
     return { errorMessage: "Invalid `x-openclaw-model`." };
   }
 
-  // Overrides must pass the same visibility policy as model picker surfaces;
-  // otherwise API clients could target hidden plugin/provider models by header.
   const catalog = await loadGatewayModelCatalog({ agentId: params.agentId });
   const policy = createModelVisibilityPolicy({
     cfg,
@@ -210,7 +203,6 @@ export async function resolveOpenAiCompatModelOverride(params: {
   return { modelOverride: raw };
 }
 
-/** Resolves the request agent from headers, model alias, or the configured default. */
 export function resolveAgentIdForRequest(params: {
   req: IncomingMessage;
   model: string | undefined;
@@ -294,21 +286,26 @@ export async function resolveGatewayRequestContext(params: {
   return { agentId, sessionKey, messageChannel };
 }
 
+type OpenAiSessionAccess =
+  | { allowed: true; sessionKey: string }
+  | { allowed: false; message: string };
+
 export async function authorizeOpenAiCompatibleHttpSession(params: {
   agentId: string;
   sessionKey: string;
   requestAuth: AuthorizedGatewayHttpRequest;
   senderIsOwner: boolean;
-}): Promise<{ allowed: true } | { allowed: false; message: string }> {
+}): Promise<OpenAiSessionAccess> {
   const authenticatedUserProfile = params.requestAuth.authenticatedUserProfile;
   const client = createSyntheticPluginRuntimeClient({
     ...(authenticatedUserProfile ? { authenticatedUserProfile } : {}),
     operatorRoleActor: params.requestAuth.operatorRoleActor,
+    openclawIdPrincipal: params.requestAuth.openclawIdPrincipal,
     operatorAccessAuthority: params.requestAuth.operatorAccessAuthority,
     scopes: params.senderIsOwner ? [ADMIN_SCOPE] : [],
   });
   const profiles = await prepareSessionSharingProfiles(client);
-  return withSessionSharingTarget<{ allowed: true } | { allowed: false; message: string }>(
+  return withSessionSharingTarget<OpenAiSessionAccess>(
     {
       cfg: getRuntimeConfig(),
       sessionKey: params.sessionKey,
@@ -347,7 +344,12 @@ export async function authorizeOpenAiCompatibleHttpSession(params: {
       ) {
         return { allowed: false, message: `missing scope: ${ADMIN_SCOPE}` };
       }
-      return { allowed: true };
+      // A retired main store can still contain the requested key. Never
+      // redirect that history to another agent when resolving a main alias.
+      if (read.storageTarget.agentId !== params.agentId) {
+        return { allowed: false, message: "Select a session for the requested agent." };
+      }
+      return { allowed: true, sessionKey: read.storageTarget.canonicalKey };
     },
   );
 }

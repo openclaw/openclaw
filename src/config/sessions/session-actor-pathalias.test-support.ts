@@ -32,7 +32,6 @@ export async function createAliasedSessionStateRoot(
   return alias;
 }
 
-/** Exercise the same admitted-alias contract against SQLite and PostgreSQL owners. */
 export async function assertSessionActorPathAliasReuse(
   database: OpenClawAgentDatabase,
   otherDatabase: OpenClawAgentDatabase,
@@ -65,7 +64,7 @@ export async function assertSessionActorPathAliasReuse(
 
   const authority = { assertCurrent() {}, assertReadable() {}, authorize() {} };
   const actorDatabase = { agentId: database.agentId, path: database.path, env };
-  const actor = captureDurableSessionActor({
+  const actor = await captureDurableSessionActor({
     database: actorDatabase,
     target: {
       sessionKey,

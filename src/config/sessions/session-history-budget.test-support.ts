@@ -8,7 +8,6 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
-import type { TrajectoryEvent } from "../../trajectory/types.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import {
   getSessionKysely,
@@ -56,15 +55,12 @@ export async function joinSessionHistoryBudgetSweeps(
     failures.push(
       ...outcomes.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason] : [])),
     );
-    // A settled sweep may enqueue its existing pending-force continuation.
-    // A single queue barrier can return before that follow-up pass completes.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
   }
 }
 
-/** Join the background producer owned by a synthetic mutation before its fixture can close. */
 export async function withSessionHistoryBudgetSweepsForTest<T>(run: () => Promise<T>): Promise<T> {
   const queueSpy = vi.spyOn(storeWriterQueue, "runQueuedStoreWrite");
   try {
@@ -110,7 +106,6 @@ export function createSessionHistoryBudgetFixture(
       sessionKey: params.sessionKey,
       storePath: readScope().storePath,
     });
-    // Seed through the canonical writers without lifecycle publication or maintenance kicks.
     runOpenClawAgentWriteTransaction((owner) => {
       writeSessionEntry(owner, resolved.sessionKey, {
         sessionId: params.sessionId,
@@ -198,26 +193,11 @@ export function createSessionHistoryBudgetFixture(
   }
   return {
     createHistoricalTranscript,
-    createTrajectoryEvent,
     database,
     settlePhysicalUsage,
     setSessionUpdatedAt,
     addRouteReference,
     sessionExists,
     readArchiveNames,
-  };
-}
-
-function createTrajectoryEvent(sessionId: string, sessionKey: string): TrajectoryEvent {
-  return {
-    traceSchema: "openclaw-trajectory",
-    schemaVersion: 1,
-    traceId: sessionId,
-    source: "runtime",
-    type: "history.test",
-    ts: "2026-07-18T00:00:00.000Z",
-    seq: 1,
-    sessionId,
-    sessionKey,
   };
 }

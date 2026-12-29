@@ -33,7 +33,6 @@ async function expectImages(images: Locator, count: number) {
 function expectExactImageBytes(actual: string[] | null, expected: string[]) {
   assert(actual, "Expected attachment bytes");
   expect(actual).toHaveLength(expected.length);
-  // Compare every byte without sending multi-megabyte Base64 diffs to the reporter.
   expected.forEach((bytes, index) => {
     expect(actual[index] === bytes, `Attachment ${index + 1} exact bytes`).toBe(true);
   });
@@ -62,8 +61,6 @@ async function observeMockSends(page: Page) {
       [];
     // oxlint-disable-next-line typescript/unbound-method -- Preserve the mock method for call(this, raw) and restore it on teardown.
     const send = WebSocket.prototype.send;
-    // Observe the existing mock transport synchronously; storage and admission
-    // remain native. Reading after chat.send alone cannot prove admission order.
     WebSocket.prototype.send = function (raw) {
       if (typeof raw === "string") {
         const frame = JSON.parse(raw) as {

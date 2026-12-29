@@ -1,8 +1,3 @@
-/**
- * Checks that a completed liveness join releases its caller while delivery is
- * still pending. Run with:
- * pnpm leak:embedded-run:liveness
- */
 import { mkdirSync } from "node:fs";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { writeHeapSnapshot } from "node:v8";
@@ -35,7 +30,6 @@ function joinPendingDelivery(
     releases.push(resolve);
   });
   tracked.push(new WeakRef(attempt));
-  // The two callbacks share a lexical scope, as they do in stream settlement.
   return joinWithRunLivenessDeadline({
     joinWork: () => {
       if (mode === "abort") {
@@ -56,7 +50,6 @@ if (!global.gc) {
 }
 mkdirSync(snapshotDirectory, { recursive: true });
 let failed = false;
-// The production liveness timers are unref'd; keep their deadlines observable.
 const keepAlive = setInterval(() => {}, 1_000);
 try {
   for (const mode of ["timeout", "abort"] as const) {

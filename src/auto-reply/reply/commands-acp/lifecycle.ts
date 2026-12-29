@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { getAcpSessionManager } from "../../../acp/control-plane/manager.js";
-import { resolveAcpSessionResolutionError } from "../../../acp/control-plane/manager.utils.js";
+import {
+  resolveAcpSessionResolutionError,
+  resolveAcpSessionTarget,
+} from "../../../acp/control-plane/manager.utils.js";
 import { cleanupFailedAcpSpawn } from "../../../acp/control-plane/spawn.js";
 import {
   isAcpEnabledByPolicy,
@@ -11,20 +14,42 @@ import {
   resolveAcpDispatchPolicyMessage,
 } from "../../../acp/policy.js";
 import { resolveSessionStorePathForAcp } from "../../../acp/runtime/session-meta.js";
-import { closeAdmittedRunDelegatedAuthority } from "../../../agents/admitted-run-context.js";
+import { createAcpTurnApprovals } from "../../../acp/turn-approvals.js";
+import { createAcpTurnToolLoopback } from "../../../acp/turn-tool-loopback.js";
+import {
+  closeAdmittedRunDelegatedAuthority,
+  getAdmittedRunDelegatedAuthority,
+} from "../../../agents/admitted-run-context.js";
 import { listAgentIds } from "../../../agents/agent-roster.js";
+import { resolveConversationCapabilityPolicy } from "../../../agents/conversation-capability-profile.js";
+import { resolveConversationToolPolicies } from "../../../agents/conversation-tool-policy-pipeline.js";
+import {
+  findAcpUnsupportedInheritedToolAllow,
+  findAcpUnsupportedInheritedToolDeny,
+  formatAcpInheritedToolAllowError,
+  formatAcpInheritedToolDenyError,
+} from "../../../agents/inherited-tool-deny.js";
 import { resolveSpawnedWorkspaceInheritance } from "../../../agents/spawned-context.js";
-import { resolveAcpSpawnRuntimePolicyError } from "../../../agents/subagents/spawn/acp-spawn-policy.js";
+import {
+  resolveAcpSenderSpawnError,
+  resolveAcpSpawnRuntimePolicyError,
+} from "../../../agents/subagents/spawn/acp-spawn-policy.js";
 import { resolveRuntimeCwdForAcpSpawn } from "../../../agents/subagents/spawn/acp-spawn-runtime.js";
+import { withPreparedSessionCapabilityRead } from "../../../agents/subagents/spawn/subagent-session-store.js";
+import { resolveStoredSessionPermissionPolicy } from "../../../agents/tool-fs-policy.js";
 import {
   readChannelContextAdmissionEvidence,
   readChannelContextGatewayContextResolver,
 } from "../../../channels/message-access/admission-evidence.js";
 import { updateSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { getGatewayLocalUserIngress } from "../../../gateway/local-user-ingress.js";
+import { admitOperatorAgent } from "../../../gateway/operator-admission.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { getSessionBindingService } from "../../../infra/outbound/session-binding-service.js";
-import { getPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
+import {
+  bindGatewayContextResolver,
+  getPluginRuntimeGatewayRequestScope,
+} from "../../../plugins/runtime/gateway-request-scope.js";
 import {
   captureSessionTarget,
   runSessionMutation,
@@ -34,10 +59,18 @@ import {
   stopSession,
 } from "../../../sessions/session-controller.stop.js";
 import { stopSubagentsForRequester } from "../abort-operation.js";
-import { formatAbortReplyText } from "../abort.js";
+import { formatAbortReplyText, resolveAbortReplyOutcome } from "../abort.js";
+import {
+  isChatBoundToTargetSession,
+  resolveChatOperatorAuthority,
+} from "../acp-same-chat-authority.js";
 import { prepareChannelRunAdmission } from "../channel-run-admission.js";
 import { commandReply } from "../command-gates.js";
 import type { CommandHandlerResult, HandleCommandsParams } from "../commands-types.js";
+import {
+  captureInboundRequesterOrigin,
+  inboundRequesterRestrictsTools,
+} from "../reply-tool-authority-inbound.js";
 import {
   bindSpawnedAcpSession,
   resolveBoundReplyPayload,
@@ -64,16 +97,12 @@ async function persistSpawnedSessionLabel(params: {
   }
 
   const now = Date.now();
-  // Cross-agent ACP keys belong to the target agent's store, which can differ
-  // from the requester's store during spawn.
   const { storePath, agentId } = resolveSessionStorePathForAcp({
     cfg: params.commandParams.cfg,
     sessionKey: params.sessionKey,
     agentId: params.agentId,
   });
 
-  // Only the requester store has an in-memory snapshot to keep coherent.
-  params.commandParams.command.assertOwnerCurrent?.();
   if (params.commandParams.sessionStore && params.commandParams.storePath === storePath) {
     const existing = params.commandParams.sessionStore[params.sessionKey];
     if (existing) {
@@ -90,11 +119,60 @@ async function persistSpawnedSessionLabel(params: {
       agentId,
       sessionKey: params.sessionKey,
     },
-    () => {
-      params.commandParams.command.assertOwnerCurrent?.();
-      return { label, updatedAt: now };
-    },
+    () => ({ label, updatedAt: now }),
   );
+}
+
+async function resolveCommandSpawnRestriction(
+  params: HandleCommandsParams,
+  targetAgentId: string,
+  cwd?: string,
+): Promise<string | undefined> {
+  const entry = params.sessionEntry;
+  const policy = await withPreparedSessionCapabilityRead(() =>
+    resolveConversationCapabilityPolicy({
+      config: params.cfg,
+      agentId: params.agentId,
+      sessionKey: params.sessionKey,
+      preparedSessionEntry: entry ? { sessionKey: params.sessionKey, entry } : undefined,
+      modelProvider: params.provider,
+      modelId: params.model,
+      requesterOrigin: captureInboundRequesterOrigin(
+        params.ctx,
+        params.sessionKey,
+        params.command.senderId,
+      ),
+      conversationToolPolicy: params.ctx.ConversationToolPolicy,
+      messageProvider: params.ctx.Provider,
+      senderIsOwner: params.command.senderIsOwner,
+    }),
+  );
+  const denied = findAcpUnsupportedInheritedToolDeny([
+    ...policy.explicitToolDenylist,
+    ...(entry?.inheritedToolDeny ?? []),
+  ]);
+  if (denied) {
+    return formatAcpInheritedToolDenyError(denied);
+  }
+  const effective = resolveConversationToolPolicies({ capabilityProfile: { policy } });
+  for (const restriction of [
+    ...Object.values(effective),
+    policy.inheritedToolPolicyForSpawn,
+    { allow: entry?.inheritedToolAllow },
+  ]) {
+    const missing = findAcpUnsupportedInheritedToolAllow(restriction?.allow);
+    if (missing) {
+      return formatAcpInheritedToolAllowError(missing);
+    }
+  }
+  return resolveAcpSenderSpawnError({
+    requesterAgentId: params.agentId,
+    targetAgentId,
+    cwd,
+    workspaceDir: params.workspaceDir,
+    inheritedToolPolicySource: entry?.inheritedToolPolicySource ?? policy.inheritedToolPolicySource,
+    sessionPermissionPolicy: resolveStoredSessionPermissionPolicy(entry, params.workspaceDir),
+  });
 }
 
 export async function handleAcpSpawnAction(
@@ -128,12 +206,20 @@ export async function handleAcpSpawnAction(
     );
   }
 
-  const acpManager = getAcpSessionManager();
-  // Raw harness ids select a backend, not a new OpenClaw owner. Keep configured
-  // targets in their existing namespace; otherwise mirror sessions_spawn ownership.
+  const restriction = await resolveCommandSpawnRestriction(params, spawn.agentId, spawn.cwd);
+  if (restriction) {
+    return commandReply(`⚠️ ${restriction}`);
+  }
+
   const ownerAgentId = listAgentIds(params.cfg).includes(spawn.agentId)
     ? spawn.agentId
     : params.agentId;
+  try {
+    admitOperatorAgent(params.opts?.operatorAuthority, ownerAgentId);
+  } catch (error) {
+    return commandReply(`⚠️ ${formatErrorMessage(error)}`);
+  }
+  const acpManager = getAcpSessionManager();
   const sessionKey = `agent:${ownerAgentId}:acp:${randomUUID()}`;
   const resolvedCwd = resolveSpawnedWorkspaceInheritance({
     config: params.cfg,
@@ -158,7 +244,6 @@ export async function handleAcpSpawnAction(
   let initialized: Awaited<ReturnType<typeof acpManager.initializeSession>>;
   try {
     initialized = await acpManager.initializeSession({
-      assertActive: params.command.assertOwnerCurrent,
       cfg: params.cfg,
       sessionKey,
       agentId: ownerAgentId,
@@ -273,9 +358,7 @@ async function withResolvedAcpSessionTarget(params: {
   const resolved = await acpManager.resolveSessionAsync({
     cfg: params.commandParams.cfg,
     ...target,
-    assertCurrent: params.commandParams.command.assertOwnerCurrent,
   });
-  params.commandParams.command.assertOwnerCurrent?.();
   const error = resolveAcpSessionResolutionError(resolved);
   if (error) {
     return acpCommandErrorReply(error, error.message, "ACP_SESSION_INIT_FAILED");
@@ -286,10 +369,6 @@ async function withResolvedAcpSessionTarget(params: {
   });
 }
 
-/**
- * Stops the target's controller turns with source `client-session`. When Stop finds no
- * turn or waiting input, it sends ACP cancel to a backend that may still be running.
- */
 export async function handleAcpCancelAction(
   params: HandleCommandsParams,
   restTokens: string[],
@@ -300,7 +379,6 @@ export async function handleAcpCancelAction(
     run: async ({ acpManager, sessionKey, agentId }) =>
       await withAcpCommandErrorBoundary({
         run: async () => {
-          const assertCurrent = params.command.assertOwnerCurrent;
           const { storePath } = resolveSessionStorePathForAcp({
             cfg: params.cfg,
             sessionKey,
@@ -310,7 +388,6 @@ export async function handleAcpCancelAction(
           return await runSessionMutation({
             target,
             policy: "allow-live",
-            assertCurrent,
             run: async () => {
               const stop = stopSession({
                 source: "client-session",
@@ -320,7 +397,6 @@ export async function handleAcpCancelAction(
                     readChannelContextGatewayContextResolver(params.rootCtx ?? params.ctx) ??
                     getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
                 }),
-                assertCurrent,
                 hookContext: {
                   sessionKey,
                   commandSource: params.command.surface,
@@ -331,7 +407,6 @@ export async function handleAcpCancelAction(
                     cfg: params.cfg,
                     requesterSessionKey: sessionKey,
                     requesterAgentId: agentId,
-                    assertCurrent,
                     beforeKill: async (sealRootSelection) => {
                       sealRootSelection();
                       return await applyParentStop();
@@ -340,11 +415,10 @@ export async function handleAcpCancelAction(
               });
               const outcome = await stop.completed;
               if (outcome.alreadyFinalizing && !outcome.aborted) {
-                return commandReply(formatAbortReplyText(outcome.childrenStopped, "finalizing"));
+                return commandReply(formatAbortReplyText(resolveAbortReplyOutcome(outcome)));
               }
               if (!outcome.aborted && outcome.queuedCancelled === 0) {
                 await acpManager.cancelSession({
-                  assertActive: assertCurrent,
                   cfg: params.cfg,
                   sessionKey,
                   agentId,
@@ -387,19 +461,79 @@ export async function handleAcpSteerAction(
           const requestId = `${resolveCommandRequestId(params)}:steer`;
           const steeringManager = getAcpSessionManager();
           let output = "";
+          const ctx = params.rootCtx ?? params.ctx;
+          const sameChatTarget =
+            parsed.value.sessionToken === undefined &&
+            isChatBoundToTargetSession(ctx, (bound, boundAgentId) => {
+              const target = resolveAcpSessionTarget({
+                cfg: params.cfg,
+                sessionKey: bound,
+                agentId: boundAgentId,
+              });
+              return target.agentId === agentId && target.sessionKey === sessionKey;
+            });
           const admittedRunContext = await prepareChannelRunAdmission({
-            assertSourceCurrent: params.command.assertOwnerCurrent,
             cfg: params.cfg,
             runId: requestId,
             agentId,
             ingressKind: "acp",
             boundary: "acp.command.steer",
-            evidence: readChannelContextAdmissionEvidence(params.rootCtx ?? params.ctx),
-            gatewayLocalUserIngress: getGatewayLocalUserIngress(params.rootCtx ?? params.ctx),
+            evidence: readChannelContextAdmissionEvidence(ctx),
+            gatewayLocalUserIngress: getGatewayLocalUserIngress(ctx),
+            operatorAuthority: sameChatTarget
+              ? resolveChatOperatorAuthority(ctx, params.opts?.operatorAuthority)
+              : undefined,
+            onAdmitted: (context) =>
+              bindGatewayContextResolver(
+                context,
+                readChannelContextGatewayContextResolver(ctx) ??
+                  getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
+              ),
           }).admit("acp");
+          const approvals = createAcpTurnApprovals({
+            admittedRunContext,
+            agentId,
+            sessionKey,
+            turnSource: {
+              channel: ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider,
+              to: ctx.OriginatingTo ?? ctx.To,
+              accountId: normalizeOptionalString(ctx.AccountId),
+              threadId: ctx.MessageThreadId,
+            },
+            isActive: () => getAdmittedRunDelegatedAuthority(admittedRunContext) !== undefined,
+            chatGrants: sameChatTarget,
+          });
+          const toolsDisabled =
+            params.opts?.disableTools === true ||
+            inboundRequesterRestrictsTools({
+              ctx,
+              config: params.cfg,
+              sessionKey: params.sessionKey,
+            });
+          const toolLoopback = toolsDisabled
+            ? undefined
+            : createAcpTurnToolLoopback({
+                admittedRunContext,
+                runId: requestId,
+                config: params.cfg,
+                agentId,
+                sessionKey,
+                toolsAllow: params.opts?.toolsAllow,
+                inputProvenance: ctx.InputProvenance,
+                requester: {
+                  channel: ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider,
+                  accountId: normalizeOptionalString(ctx.AccountId),
+                  to: ctx.OriginatingTo ?? ctx.To,
+                  threadId: ctx.MessageThreadId,
+                  senderId: ctx.SenderId,
+                },
+                isActive: () => getAdmittedRunDelegatedAuthority(admittedRunContext) !== undefined,
+              });
           try {
             await steeringManager.runTurn({
               admittedRunContext,
+              approvals,
+              toolLoopback,
               cfg: params.cfg,
               sessionKey,
               agentId,
@@ -443,7 +577,6 @@ export async function handleAcpCloseAction(
       let runtimeNotice;
       try {
         const closed = await acpManager.closeSession({
-          assertActive: params.command.assertOwnerCurrent,
           cfg: params.cfg,
           sessionKey,
           agentId,

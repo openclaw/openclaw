@@ -111,11 +111,13 @@ it.each(ownerChanges)(
     const context = { ...fixture.context, gateway, runtimeConfig };
     const page = createPage(context);
     page.routeData = { firstRun: true };
+    page.discoveryOpen = true;
     document.body.append(page);
     mountModelSetupPage(page);
     try {
       await waitForFast(() => expect(authButton(page, "selected-provider")).not.toBeNull());
       authButton(page, "selected-provider")!.click();
+      await import("../../components/wizard-step-controls.tsx");
       await waitForElement(page, "#model-setup-wizard-text-input");
       await answerWizard(page, "synthetic-provider-key");
       await answerStarted.promise;
@@ -134,7 +136,6 @@ it.each(ownerChanges)(
         replacementReceipt = pendingReceipt();
         expect(replacementReceipt).not.toBe(receipt);
       }
-      // Real reconnect callbacks own revision and authority changes.
       if (change.startsWith("same-client")) {
         original.testOptions.onClose?.({
           code: 1006,
@@ -183,11 +184,15 @@ it.each(ownerChanges)(
         expect(sent("wizard.next").map(([, params]) => params)).toEqual([{ sessionId }]);
         expect(callsFor(original.request, "wizard.cancel")).toHaveLength(0);
       } else {
-        await waitForFast(() => expect(page.querySelector("openclaw-modal-dialog")).toBeNull());
+        await waitForFast(() =>
+          expect(page.querySelector(".model-setup__dialogs openclaw-modal-dialog")).toBeNull(),
+        );
         expect(sent(/^wizard\./u)).toHaveLength(0);
         expect(pendingReceipt()).toBe(replacementReceipt);
         if (authorityLost) {
-          expect(page.textContent).toContain("You need admin access to set up models.");
+          expect(page.textContent).toContain(
+            "You need admin access to set up models. Ask an admin to set one up.",
+          );
           expect(sent(/^openclaw\.setup\./u)).toHaveLength(0);
         }
       }
@@ -198,10 +203,9 @@ it.each(ownerChanges)(
         ).toHaveLength(0),
       );
       if (authorityLost) {
-        // Reauthorization must not revive a discarded wizard or replay its answer.
         replacement.testOptions.onHello?.(hello());
         await waitForElement(page, ".model-setup__recovery");
-        expect(page.querySelector("openclaw-modal-dialog")).toBeNull();
+        expect(page.querySelector(".model-setup__dialogs openclaw-modal-dialog")).toBeNull();
         expect(sent(/^wizard\./u)).toHaveLength(0);
       }
       if (change !== "same target") {

@@ -52,7 +52,7 @@ function expectProxy(args: string[], expected: "default" | "bypass") {
 describe("command-path-policy", () => {
   it("keeps config-only agent commands on config-only startup", () => {
     const agentPolicy = resolveCliCommandPathPolicy(["agent"]);
-    expect(agentPolicy.pluginRegistry).toEqual({ scope: "all" });
+    expect(agentPolicy.pluginRegistry).toEqual({ scope: "local-agent" });
     expectLoadPluginsResolver(agentPolicy);
     expectConfigGuardResolver(agentPolicy);
     expect(agentPolicy.loadPlugins(commandContext(["agent"]))).toBe(false);
@@ -148,7 +148,6 @@ describe("command-path-policy", () => {
     expectResolvedPolicy("gateway auth-token", {
       ...skip,
       loadPlugins: "never",
-      // Exec SecretRefs resolve through the CLI PATH.
       ensureCliPath: true,
     });
   });

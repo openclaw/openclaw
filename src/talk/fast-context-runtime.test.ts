@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 
 const mocks = vi.hoisted(() => ({
   authorizeActiveMemorySearchHits: vi.fn(),
@@ -79,10 +80,7 @@ describe("resolveRealtimeVoiceFastContextConsult", () => {
     mocks.isActiveMemoryProviderNative.mockReset().mockReturnValue(true);
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
 
   it("preserves the fast-context timeout error and clears the timer", async () => {
     vi.useFakeTimers();
@@ -211,7 +209,6 @@ describe("resolveRealtimeVoiceFastContextConsult", () => {
 
     expect(result).toEqual({ handled: false });
   });
-  // The voice-call plugin released in v2026.9.7 calls the host helper without `liveness`.
   it("never reads native providers for released callers without liveness and respects fallback", async () => {
     const releasedVoiceCallConsult = (fallbackToConsult: boolean) =>
       consult(

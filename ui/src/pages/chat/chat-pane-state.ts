@@ -1,75 +1,82 @@
-import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { isChatControlCommand, isModelIndependentChatCommand } from "../../lib/chat/commands.ts";
 import {
   resolveControlUiFollowUpMode,
   resolveControlUiServerQueueMode,
+  type ControlUiFollowUpMode,
 } from "../../lib/chat/follow-up-mode.ts";
 import { currentDisplayRuntimeConfig } from "../../lib/config/config-state-model.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import type {
+  SessionCapability,
+  SessionRowObservation,
+} from "../../lib/sessions/session-capability.ts";
+import { chatGoalResumeBusy } from "./chat-goals.ts";
+import { getChatHistoryLoadState, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
+import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
-import type { ChatState } from "./chat-state-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatProps } from "./chat-view.tsx";
-import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
+import { hasDirectSessionRun } from "./run-lifecycle.ts";
 
 registerChatSessionEnglish();
+registerChatComposerEnglish();
 
-export function createChatPaneRunRecoveryActions(
-  state: Pick<
-    ChatPageHost,
-    | "sessionKey"
-    | "connected"
-    | "chatRunId"
-    | "chatSending"
-    | "handleSendChat"
-    | "chatMessages"
-    | "chatMessage"
-    | "chatAttachments"
-    | "chatMentions"
-    | "chatReplyTarget"
-    | "chatGoalDraftMode"
-  >,
-  options: {
-    canSend: boolean;
-    isCurrent: () => boolean;
-    latestFailedRunId: () => string | undefined;
-    onRewindMessage?: ChatProps["onRewindMessage"];
-  },
-): Pick<ChatProps, "onRetryRun" | "failedMessageEditSource"> {
-  const sessionKey = state.sessionKey;
-  const ownsFailure = (runId: string) =>
-    options.isCurrent() &&
-    state.sessionKey === sessionKey &&
-    state.connected &&
-    !state.chatRunId &&
-    !state.chatSending &&
-    options.latestFailedRunId() === runId;
-  const failedRunId = options.latestFailedRunId();
-  const rewind = options.onRewindMessage;
-  return {
-    failedMessageEditSource:
-      rewind && failedRunId
-        ? {
-            state,
-            runId: failedRunId,
-            isCurrent: () => ownsFailure(failedRunId),
-            readIdentity: readSessionMessageIdentity,
-            rewind,
-          }
-        : undefined,
-    onRetryRun: options.canSend
-      ? (runId) => {
-          if (ownsFailure(runId)) {
-            // Continue with the existing history, rather than replaying a prompt
-            // whose tools may already have completed side effects.
-            void state.handleSendChat(t("chat.recovery.continuePrompt"));
-          }
+export function createSessionObservationRefresh(
+  sessions: Pick<SessionCapability, "describe" | "canonicalListRevision">,
+  target: { key: string; agentId: string },
+  client: GatewayBrowserClient,
+  current: () => boolean,
+  observation: () => SessionRowObservation | null,
+  retryAfterList = false,
+) {
+  let reading: Promise<void> | null = null;
+  let pending = false;
+  let failedListRevision: number | undefined;
+  const refresh = () => {
+    if (!current()) {
+      return;
+    }
+    pending = true;
+    const selected = observation();
+    if (reading || !selected?.isCurrent()) {
+      return;
+    }
+    pending = false;
+    failedListRevision = undefined;
+    const reconcile = selected.captureReconcile();
+    reading = sessions
+      .describe(target, { client })
+      .then(({ session }) => {
+        if (current()) {
+          reconcile(session ?? undefined);
         }
-      : undefined,
+      })
+      .catch(() => {
+        failedListRevision = sessions.canonicalListRevision;
+      })
+      .finally(() => {
+        reading = null;
+        if (pending) {
+          refresh();
+        }
+      });
+  };
+  return {
+    refresh,
+    retryFailedRead: () => {
+      if (
+        failedListRevision !== undefined &&
+        (!retryAfterList || sessions.canonicalListRevision > failedListRevision)
+      ) {
+        refresh();
+      }
+    },
   };
 }
 
@@ -77,6 +84,7 @@ export function createChatPaneSendActions(
   state: Pick<ChatPageHost, "chatAttachments" | "chatMessage" | "handleSendChat">,
   options: {
     canSend: boolean;
+    followUpMode?: ControlUiFollowUpMode;
     modelRequiredReason?: string | null;
     continueSession?: () => ReturnType<ChatProps["onSend"]>;
     addSuggestion?: () => ReturnType<ChatProps["onSend"]>;
@@ -101,9 +109,10 @@ export function createChatPaneSendActions(
       if (options.addSuggestion) {
         return options.addSuggestion();
       }
+      const followUpMode = followUpModeOverride ?? options.followUpMode;
       return state.handleSendChat(
         undefined,
-        followUpModeOverride ? { followUpMode: followUpModeOverride } : undefined,
+        followUpMode ? { followUpMode } : undefined,
         submissionAction,
       );
     },
@@ -142,18 +151,13 @@ export class SessionParticipationTracker {
     catalog: boolean;
     listLoading: boolean;
     sessionKey: string;
-    session: Pick<GatewaySessionRow, "sharingRole" | "visibility"> | undefined;
+    session: Pick<GatewaySessionRow, "sharingRole" | "visibility" | "invitedAccess"> | undefined;
   }): boolean {
     if (params.catalog) {
       return false;
     }
     if (params.session) {
-      const blocked =
-        params.session.visibility === "draft"
-          ? params.session.sharingRole !== "admin" && params.session.sharingRole !== "owner"
-          : params.session.visibility !== undefined &&
-            params.session.visibility !== "shared" &&
-            params.session.sharingRole === "viewer";
+      const blocked = sessionParticipationBlocked(params.session);
       this.lastBlocked.delete(params.sessionKey);
       this.lastBlocked.set(params.sessionKey, blocked);
       if (this.lastBlocked.size > MAX_TRACKED_SESSION_ROWS) {
@@ -164,14 +168,6 @@ export class SessionParticipationTracker {
       }
       return blocked;
     }
-    // The selected session has no row. Absence is NOT a revocation signal:
-    // filtering, search, pagination, and deletion all remove a row the caller
-    // can still write to, so inferring a block would wrongly disable a valid
-    // session. Block only on a positively observed restricted state above.
-    // During an in-flight refresh, hold the last known block so a restricted
-    // session does not flicker enabled; a completed absence never blocks. The
-    // redaction case (a session hidden from a non-owner) is handled once the
-    // explicit revocation signal lands (openclaw/openclaw#112760).
     return params.listLoading && this.lastBlocked.get(params.sessionKey) === true;
   }
 }
@@ -182,9 +178,10 @@ export function dismissChatError(state: { chatError?: string | null; lastError: 
 }
 
 export function chatSubmitState(
-  state: ChatState & Pick<ChatPageHost, "handleChatDraftChange" | "sessionsResult">,
+  state: ChatPageHost,
   unavailable: boolean,
   nativeChat: boolean,
+  session?: GatewaySessionRow,
 ) {
   const historyLoad = getChatHistoryLoadState(state);
   const failure = unavailable && historyLoad.phase === "failed" ? historyLoad.message : null;
@@ -194,11 +191,24 @@ export function chatSubmitState(
     : null;
   const controlCommand = isChatControlCommand(state.chatMessage);
   const routePending = state.isRouteSessionPending?.() === true;
+  const workspaceUnavailable = session?.worktreeState === "unavailable";
   return {
-    goalResumeBusy: isChatBusy(state) || hasDirectSessionRun(state),
-    ...(routePending || (connectionPendingReason && !controlCommand) ? { canSend: false } : {}),
-    submitDisabledReason:
-      pendingReason ?? (routePending || unavailable ? (failure ?? t("chat.thread.loading")) : null),
+    initialSubmission:
+      nativeChat &&
+      state.chatMessages.length === 1 &&
+      Boolean(
+        state.chatSubmissions?.readInitial(state.sessionKey, state.client, state.currentSessionId),
+      ),
+    goalResumeBusy:
+      (session?.goal?.status === "active" && (!nativeChat || unavailable)) ||
+      chatGoalResumeBusy(state, session),
+    ...(workspaceUnavailable || routePending || (connectionPendingReason && !controlCommand)
+      ? { canSend: false }
+      : {}),
+    submitDisabledReason: workspaceUnavailable
+      ? t("chat.composer.workspaceRemoved")
+      : (pendingReason ??
+        (routePending || unavailable ? (failure ?? t("chat.thread.loading")) : null)),
     submitPending:
       routePending || pendingReason !== null || (unavailable && historyLoad.phase !== "failed"),
     onDraftChange: (...args: Parameters<ChatPageHost["handleChatDraftChange"]>) => {
@@ -208,11 +218,11 @@ export function chatSubmitState(
 }
 
 export function resolveChatPaneFollowUpMode(
-  state: Pick<ChatPageHost, "settings" | "chatEffectiveQueueMode" | "chatQueueModeOverride">,
+  state: ChatPageHost,
   session: GatewaySessionRow | undefined,
   runtimeConfig: ApplicationContext["runtimeConfig"]["state"],
 ) {
-  return resolveControlUiFollowUpMode(
+  const mode = resolveControlUiFollowUpMode(
     state.settings.chatFollowUpMode,
     resolveControlUiServerQueueMode(currentDisplayRuntimeConfig(runtimeConfig), {
       configNeedsApply: runtimeConfig.configNeedsApply,
@@ -220,5 +230,29 @@ export function resolveChatPaneFollowUpMode(
       sessionMetadataLoaded: session !== undefined || state.chatEffectiveQueueMode !== undefined,
       sessionMode: state.chatQueueModeOverride,
     }),
+  );
+  if (mode !== "steer" || state.settings.chatFollowUpMode) {
+    return mode;
+  }
+  if (isInitialChatHistoryUnavailable(state) && !hasDirectSessionRun(state)) {
+    return undefined;
+  }
+  return state.chatQueue.some((item) => item.sendState !== "failed") ||
+    getChatPendingInputs(state)?.queuedCount
+    ? "followup"
+    : mode;
+}
+
+export function waitsBehindQuestion(
+  mode: ControlUiFollowUpMode | undefined,
+  questions: ChatProps["gatewayQuestionPrompts"],
+  runId: string | undefined,
+): boolean {
+  return (
+    mode !== undefined &&
+    mode !== "steer" &&
+    mode !== "interrupt" &&
+    runId !== undefined &&
+    questions?.some((prompt) => prompt.status === "pending" && prompt.runId === runId) === true
   );
 }

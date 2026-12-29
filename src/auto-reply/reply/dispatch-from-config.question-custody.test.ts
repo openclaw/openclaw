@@ -218,8 +218,6 @@ describe("question custody", () => {
   }
 
   describe("dispatch input custody after a question response", () => {
-    // Real question/receipt classification is covered by the wire regression. Here
-    // the real dispatch owner must preserve that recorded fact through source faults.
     it.each([
       { outcome: "confirmed", failure: "settlement-error" },
       { outcome: "indeterminate", failure: "source-abort" },
@@ -252,8 +250,6 @@ describe("question custody", () => {
         }
         await admitFollowupRunLifecycle(input).catch(() => {});
         completeFollowupRunLifecycle(input, "consumed");
-        // The full source receipt also owns this still-running resolver. Join
-        // the adapter cleanup here, not the enclosing invocation itself.
         await source.custody.settling;
         return undefined;
       });
@@ -394,7 +390,11 @@ describe("question custody", () => {
         };
         expect(broker.get({ id: questionId }).question).toMatchObject(answered);
         await resumed;
-        expect(onResolved).toHaveBeenCalledExactlyOnceWith({ id: questionId, ...answered });
+        expect(onResolved).toHaveBeenCalledExactlyOnceWith({
+          id: questionId,
+          ...answered,
+          resolvedBy: "plain-text",
+        });
         expect(onResumed).toHaveBeenCalledOnce();
         expect(replyResolver).toHaveBeenCalledTimes(2);
         expect(dispatcher.sendFinalReply).toHaveBeenCalledOnce();
@@ -597,13 +597,10 @@ describe("dispatchReplyFromConfig pre-run directive rejection", () => {
         }),
         dispatcher,
       });
-      // Capture must never hold completion open for a pending delivery: the gate
-      // stays closed until finally, so a regression never settles and times out.
       await pending;
       expect(processedEvents).toEqual([
         expect.objectContaining({ outcome: "completed", reason: "before_dispatch_handled" }),
       ]);
-      // A hook-authored reply is not model output.
       expect(diagnosticMocks.logMessageProcessed).toHaveBeenCalledWith(
         expect.not.objectContaining({ finalResponse: expect.anything() }),
       );
@@ -712,7 +709,6 @@ describe("dispatchReplyFromConfig pre-run directive rejection", () => {
       };
       await dispatch(
         async (_ctx, opts) => {
-          // Queue and question owners publish their decisions after outer operation admission.
           Object.assign(runState, state);
           if (failed) {
             opts?.onAgentRunTerminalOutcome?.("failed");

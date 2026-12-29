@@ -1,13 +1,14 @@
 import { spawnSync, type ChildProcess } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { performance } from "node:perf_hooks";
 import { expectDefined } from "../../packages/normalization-core/src/expect.ts";
 import { asFiniteNumber } from "../../packages/normalization-core/src/number-coercion.ts";
+import { readProcessCgroupV2Snapshot } from "./process-memory.mts";
 
 export type GatewayRpc = <T>(method: string, params: unknown, timeoutMs?: number) => Promise<T>;
 
-/** Gateway status observations; the existing Mb fields use MiB (1024 * 1024 bytes). */
 export type GatewayMemorySample = {
   atMs: number;
   heapTotalMb: number;
@@ -18,6 +19,37 @@ export type GatewayMemorySample = {
 };
 
 const PROBE_REQUEST_TIMEOUT_MS = 100;
+
+export function readGatewayBenchHostCounters() {
+  const read = (file: string) => {
+    try {
+      return readFileSync(file, "utf8");
+    } catch {
+      return null;
+    }
+  };
+  const cgroups = readProcessCgroupV2Snapshot();
+  for (const snapshot of cgroups ?? []) {
+    snapshot.counters["memory.stat"] = read(`${snapshot.directory}/memory.stat`);
+  }
+  return {
+    atEpochMs: performance.timeOrigin + performance.now(),
+    atMonotonicMicros: Number(process.hrtime.bigint() / 1_000n),
+    platform: process.platform,
+    counters: Object.fromEntries(
+      [
+        "stat",
+        "loadavg",
+        "meminfo",
+        "vmstat",
+        "pressure/cpu",
+        "pressure/memory",
+        "pressure/io",
+      ].map((name) => [name, process.platform === "linux" ? read(`/proc/${name}`) : null]),
+    ),
+    cgroups,
+  };
+}
 
 export async function readGatewayMemory(
   rpc: GatewayRpc,
@@ -131,10 +163,14 @@ export function startGatewayRssSampling(child: Pick<ChildProcess, "pid">) {
     }
     return maxRssMb;
   };
-  sample();
-  const timer = setInterval(sample, 100);
-  timer.unref?.();
-  return { sample, stop: () => clearInterval(timer) };
+  let timer: ReturnType<typeof setTimeout>;
+  const tick = () => {
+    sample();
+    timer = setTimeout(tick, 100);
+    timer.unref?.();
+  };
+  tick();
+  return { sample, stop: () => clearTimeout(timer) };
 }
 
 export function parseProcessRssKb(raw: string): number | null {
@@ -245,11 +281,9 @@ function requestStatus(port: number, pathname: string): Promise<number> {
     };
     const req = request({ host: "127.0.0.1", method: "HEAD", path: pathname, port }, (res) => {
       const status = res.statusCode ?? 0;
-      // Gateway probe HEAD responses carry the same status without a body to drain.
       settle(() => resolve(status));
     });
     req.on("error", (error) => settle(() => reject(error)));
-    // Socket timeouts reset on activity, so enforce the attempt budget as wall-clock time.
     const timer = setTimeout(() => {
       const error = new Error("probe timeout");
       settle(() => reject(error));

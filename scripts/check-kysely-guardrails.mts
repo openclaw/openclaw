@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Enforces Kysely and SQLite guardrails in infrastructure code.
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import * as ts from "typescript/ast";
 import type { Expression, ImportDeclaration, Node, SourceFile } from "typescript/ast";
@@ -22,10 +22,8 @@ const additionalSqliteBoundaryRoots = [
 ];
 
 const nodeSqliteConstructorOwnerPaths = new Set([
-  // Native conformance must observe raw driver close on disposable probe databases.
   "src/infra/bun-sqlite-close-probe.worker.ts",
   "src/infra/node-sqlite.ts",
-  // The native library probe opens only a disposable in-memory database.
   "src/infra/sqlite-native-runtime.ts",
   "src/infra/sqlite-runtime-version.ts",
 ]);
@@ -37,6 +35,7 @@ const compiledRawAllowPaths = new Set(["src/infra/kysely-node-sqlite.ts"]);
 const rawSqliteAllowPathGroups = {
   "offline canonical port preserves native cell bytes and 64-bit allocation state": [
     "src/infra/database-engine/port.worker.ts",
+    "src/infra/database-engine/port-allocation-fact.ts",
   ],
   "native close conformance on disposable probe databases": [
     "src/infra/bun-sqlite-close-probe.worker.ts",
@@ -61,7 +60,6 @@ const rawSqliteAllowPathGroups = {
   ],
   "SQLite database lifecycle, schema, transactions, and pragmas": [
     "src/daemon/runtime-pin-store.ts",
-    // Engine admission owns anchor metadata and schema bootstrap, not application queries.
     "src/infra/database-engine/adapters.ts",
     "src/infra/database-engine/open.ts",
     "src/infra/node-sqlite.ts",
@@ -70,14 +68,12 @@ const rawSqliteAllowPathGroups = {
     "src/infra/sqlite-pragma.test-support.ts",
     "src/infra/sqlite-schema-catalog.ts",
     "src/infra/sqlite-schema-contract.ts",
-    // Cross-store reservations own native BEGIN/ROLLBACK, without application queries.
     "src/infra/sqlite-source-fence.ts",
     "src/infra/sqlite-staging-token.ts",
     "src/infra/sqlite-strict.ts",
     "src/infra/sqlite-transaction.ts",
     "src/infra/sqlite-user-version.ts",
     "src/infra/sqlite-wal.ts",
-    // Historical structural migrations extracted from the admitted schema owner.
     "src/state/openclaw-agent-storage-migration.ts",
     "src/state/openclaw-agent-canonical-validation-migration.ts",
     "src/state/openclaw-agent-db-legacy-schema.ts",
@@ -85,7 +81,6 @@ const rawSqliteAllowPathGroups = {
     "src/state/openclaw-agent-db-registry.ts",
     "src/state/openclaw-agent-db-registry-listing.ts",
     "src/state/openclaw-agent-db-schema-helpers.ts",
-    // Existing schema ownership/version preflight, split from schema-helpers for readers.
     "src/state/openclaw-agent-db-schema-read.ts",
     "src/state/openclaw-agent-db-metadata.ts",
     "src/state/openclaw-agent-db-schema.ts",
@@ -93,14 +88,10 @@ const rawSqliteAllowPathGroups = {
     "src/state/openclaw-agent-db-session-migrations.ts",
     "src/state/openclaw-agent-db-session-provenance.ts",
     "src/state/openclaw-agent-db.ts",
-    // The outbox rebuild preserves historical rowids and stored schema-object SQL.
     "src/state/openclaw-agent-outbox-sequence-migration.ts",
-    // Versioned payload rebuild preserves native bytes and 64-bit physical rowids.
     "src/state/openclaw-agent-transcript-payload-migration.ts",
-    // Versioned trajectory storage owns payload columns and its retention index.
     "src/state/openclaw-agent-trajectory-storage-migration.ts",
     "src/state/openclaw-agent-transcript-fts-schema.ts",
-    // Versioned physical-layout migrations own captured schema and table reconstruction.
     "src/state/openclaw-agent-write-layout-migration.ts",
     "src/state/sqlite-table-layout-migration.ts",
     "src/state/openclaw-state-db-audit-migration.ts",
@@ -114,6 +105,7 @@ const rawSqliteAllowPathGroups = {
     "src/state/openclaw-state-db-schema-repair.ts",
     "src/state/openclaw-state-db-schema-v12-foldin.ts",
     "src/state/openclaw-state-db-schema-v13-widerow.ts",
+    "src/state/openclaw-state-db-schema-v40-worker-provision-source.ts",
     "src/state/openclaw-state-db-startup-checkpoint.ts",
     "src/state/openclaw-state-db-table-retirements.ts",
     "src/state/openclaw-state-db-fast-path.ts",
@@ -128,11 +120,11 @@ const rawSqliteAllowPathGroups = {
   "backup snapshot maintenance": [
     "src/commands/backup-verify.ts",
     "src/infra/backup-create.ts",
-    // The scoped archive preserves native cell types, rowids, and SQLite schema SQL.
     "src/infra/sqlite-migration-scoped-snapshot.ts",
     "src/snapshot/git-backup-codec.ts",
     "src/snapshot/local-repository.ts",
   ],
+  "startup in-place migration and restore preimage maintenance": ["src/state/state-upgrade.ts"],
   "read-only shared state database access": [
     "src/state/openclaw-agent-db-readonly.ts",
     "src/state/openclaw-state-db-readonly.ts",
@@ -141,7 +133,6 @@ const rawSqliteAllowPathGroups = {
     "src/agents/harness/native-hook-relay-client-read.ts",
   ],
   "read-only schema preflight and integrity verification access": [
-    // Legacy-table presence was split from the migration so readers avoid its codecs.
     "src/infra/state-legacy-cron-presence.ts",
     "src/state/openclaw-database-preflight.ts",
     "src/state/openclaw-database-verify.worker.ts",
@@ -158,14 +149,12 @@ const rawSqliteAllowPathGroups = {
     "src/infra/state-migrations.daemon-runtime-pins.ts",
     "src/commands/doctor-agent-memory-schema.ts",
     "src/commands/doctor-sqlite-compact.ts",
-    // Exclusive Doctor maintenance reads auto-vacuum and page-size PRAGMAs.
     "src/commands/doctor-sqlite-reclamation.ts",
     "src/commands/doctor-session-sqlite.ts",
     "src/infra/session-sqlite-migration-readers.ts",
     "src/commands/doctor-session-sqlite-transcript-readers.ts",
     "src/commands/doctor-session-sqlite-recover-report.ts",
     "src/commands/doctor-state-sqlite-compact.ts",
-    // Disposable import planning only; canonical session tables still use Kysely.
     "src/config/sessions/session-accessor.sqlite-import-stage.ts",
     "src/infra/state-migrations.storage.ts",
     "src/infra/state-migrations.cron-run-logs.ts",
@@ -173,11 +162,9 @@ const rawSqliteAllowPathGroups = {
     "src/infra/state-migrations.meeting-transcripts-detection.ts",
     "src/infra/state-migrations.meeting-transcripts-files.ts",
     "src/infra/state-migrations.media-persistence.ts",
-    // Doctor FK PRAGMAs classify repair eligibility; row operations still use Kysely.
-    "src/infra/state-migrations.session-window-repair.ts",
+    "src/state/openclaw-agent-session-window-repair.ts",
     "src/infra/state-migrations.transcript-directives-archives.ts",
     "src/infra/state-migrations.transcript-directives.ts",
-    // Doctor integrity PRAGMAs and lossless native 64-bit orphan-row preservation.
     "src/state/openclaw-state-db-task-delivery-recovery-preservation.ts",
   ],
   "session entry cache connection-local validity counters": [
@@ -332,8 +319,9 @@ function collectNodeSqliteBoundaryViolations(sourceFile: SourceFile, relativePat
     return [];
   }
   const constructorNames = new Set<string>();
+  const constructors: ts.NewExpression[] = [];
 
-  function collectConstructorNames(node: Node) {
+  function collectConstructors(node: Node) {
     if (ts.isImportDeclaration(node) && importSource(node) === "node:sqlite") {
       const namedBindings = node.importClause?.namedBindings;
       if (namedBindings && ts.isNamedImports(namedBindings)) {
@@ -357,30 +345,29 @@ function collectNodeSqliteBoundaryViolations(sourceFile: SourceFile, relativePat
         }
       }
     }
-    node.forEachChild(collectConstructorNames);
+    if (ts.isNewExpression(node)) {
+      constructors.push(node);
+    }
+    node.forEachChild(collectConstructors);
   }
 
-  collectConstructorNames(sourceFile);
+  collectConstructors(sourceFile);
   const violations: GuardViolation[] = [];
-  function visit(node: Node) {
-    if (ts.isNewExpression(node)) {
-      const expression = unwrapExpression(node.expression);
-      const isRawConstructor =
-        (ts.isIdentifier(expression) && constructorNames.has(expression.text)) ||
-        (ts.isPropertyAccessExpression(expression) &&
-          getPropertyNameText(expression.name) === "DatabaseSync");
-      if (isRawConstructor) {
-        addViolation(
-          violations,
-          sourceFile,
-          node,
-          "production node:sqlite connections must use openNodeSqliteDatabase",
-        );
-      }
+  for (const node of constructors) {
+    const expression = unwrapExpression(node.expression);
+    const isRawConstructor =
+      (ts.isIdentifier(expression) && constructorNames.has(expression.text)) ||
+      (ts.isPropertyAccessExpression(expression) &&
+        getPropertyNameText(expression.name) === "DatabaseSync");
+    if (isRawConstructor) {
+      addViolation(
+        violations,
+        sourceFile,
+        node,
+        "production node:sqlite connections must use openNodeSqliteDatabase",
+      );
     }
-    node.forEachChild(visit);
   }
-  visit(sourceFile);
   return violations;
 }
 
@@ -410,6 +397,9 @@ function isPersistedStringCastType(typeText: string) {
 
 function collectKyselyGuardrailViolations(sourceFile: SourceFile, relativePath: string) {
   const imports = collectImports(sourceFile);
+  if (!imports.hasKyselyContext && !imports.hasSqliteContext && !isSqliteStorePath(relativePath)) {
+    return [];
+  }
   const violations: GuardViolation[] = [];
 
   function visit(node: Node) {
@@ -534,11 +524,19 @@ async function collectKyselyGuardrails() {
     repoRoot,
     sourceRoots,
     includeTests: true,
+    skipFile: (filePath) => {
+      if (isSqliteStorePath(filePath)) {
+        return false;
+      }
+      const content = readFileSync(filePath, "utf8");
+      return !["kysely", "sqlite", "openclaw-state-db.js", "DatabaseSync", "\\"].some((text) =>
+        content.includes(text),
+      );
+    },
     findViolations: (_content, filePath, sourceFile) => {
       const relativePath = path.relative(repoRoot, filePath).split(path.sep).join("/");
       const found = collectKyselyGuardrailViolations(sourceFile, relativePath);
       if (!isTestLikeTypeScriptFile(filePath)) {
-        // Keep the original diagnostic groups without retaining ASTs across parser batches.
         for (const violation of collectNodeSqliteBoundaryViolations(sourceFile, relativePath)) {
           sourceBoundaryViolations.push({ path: relativePath, ...violation });
         }
@@ -550,6 +548,10 @@ async function collectKyselyGuardrails() {
     repoRoot,
     sourceRoots: additionalSqliteBoundaryRoots,
     includeTests: false,
+    skipFile: (filePath) => {
+      const content = readFileSync(filePath, "utf8");
+      return !content.includes("DatabaseSync") && !content.includes("\\");
+    },
     findViolations: (_content, filePath, sourceFile) =>
       collectNodeSqliteBoundaryViolations(
         sourceFile,

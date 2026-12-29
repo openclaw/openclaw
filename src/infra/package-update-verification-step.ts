@@ -153,7 +153,6 @@ export async function deferPackageStateVerification(
   },
   error: unknown,
 ): Promise<UpdateStepResult> {
-  // Snapshot discovery wraps admission errors; typed outer refusals retain their meaning.
   const cause =
     error instanceof Error && error.constructor === Error ? (error.cause ?? error) : error;
   const candidateOwnsVerification =
@@ -203,18 +202,15 @@ export function failedPackageVerificationStep(
         ? [recorded.stderrTail, errorFact.message].filter(Boolean).join("\n")
         : recorded.stderrTail,
     ),
-    // Keep the thrown cause before applying the receipt fact bound.
     failureFacts: normalizeUpdateFailureFacts([
       errorFact,
       ...(recorded.failureFacts ?? []).filter((fact) => !isDeepStrictEqual(fact, errorFact)),
     ]),
   };
-  // A callback can fail after recording success or an advisory, including during attribution.
   delete failedStep.advisory;
   return failedStep;
 }
 
-/** The swap must retain a failed verification result while it restores the original package. */
 export async function runPackagePostInstallVerification(
   root: string,
   verify: PackagePostInstallVerifier,

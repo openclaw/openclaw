@@ -8,7 +8,9 @@ import { createBoardWidget } from "../../lib/board/widget.test-support.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
 import { createSessionOwnerMenuHarness } from "../../test-helpers/session-owner-menu.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import * as mcp from "./board-mcp-app-lifecycle.ts";
 import { callbacks, cleanupCells, mountCell } from "./board-widget-cell.test-support.ts";
+import * as frameOwner from "./board-widget-frame.tsx";
 import "./board-widget-cell.solid.tsx";
 
 const reportLoad = vi.hoisted(() => ({
@@ -31,35 +33,21 @@ vi.mock("../../lib/board/widgets/report.tsx", async (importOriginal) => {
   };
 });
 
-const resourceAcquisitions = vi.hoisted(() => ({ frame: vi.fn(), mcp: vi.fn() }));
-const acquisitionCounts = () =>
-  Object.values(resourceAcquisitions).map((fn) => fn.mock.calls.length);
-vi.mock("./board-widget-frame.tsx", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./board-widget-frame.tsx")>();
+function trackNativeWidgetResources() {
+  const frame = vi.spyOn(frameOwner, "createBoardWidgetFrame");
+  const app = vi.spyOn(mcp, "createBoardMcpAppLifecycle");
+  onTestFinished(() => {
+    frame.mockRestore();
+    app.mockRestore();
+  });
   return {
-    ...actual,
-    createBoardWidgetFrame: (...args: Parameters<typeof actual.createBoardWidgetFrame>) => {
-      resourceAcquisitions.frame();
-      return actual.createBoardWidgetFrame(...args);
-    },
+    native: createBoardWidget({ contentKind: "plugin", pluginKind: "fixture:native" }),
+    acquisitionCounts: () => [frame.mock.calls.length, app.mock.calls.length],
   };
-});
-vi.mock("./board-mcp-app-lifecycle.ts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./board-mcp-app-lifecycle.ts")>();
-  return {
-    ...actual,
-    createBoardMcpAppLifecycle: (...args: Parameters<typeof actual.createBoardMcpAppLifecycle>) => {
-      resourceAcquisitions.mcp();
-      return actual.createBoardMcpAppLifecycle(...args);
-    },
-  };
-});
+}
 
 afterEach(cleanupCells);
 
-// The session progress element arrives via a lazy chunk; a cold transform can
-// exceed vi.waitFor's 1s default on loaded machines, so these waits get a
-// real budget instead of flaking.
 const CHUNK_LOAD_WAIT = { timeout: 10_000 };
 type Cell = ReturnType<typeof mountCell>;
 const progressError = (cell: Cell) => cell.querySelector('[data-test-id="session-progress-error"]');
@@ -136,12 +124,7 @@ describe("plugin board widget cells", () => {
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    resourceAcquisitions.frame.mockClear();
-    resourceAcquisitions.mcp.mockClear();
-    const native = createBoardWidget({
-      contentKind: "plugin",
-      pluginKind: "fixture:native",
-    });
+    const { native, acquisitionCounts } = trackNativeWidgetResources();
     const refreshFrame = vi.fn(async () => undefined);
     const presentationReady = vi.fn();
     const cell = mountCell(native, {
@@ -171,12 +154,7 @@ describe("plugin board widget cells", () => {
   });
 
   it("acquires the external owner pair only once after a native cell needs a frame", async () => {
-    resourceAcquisitions.frame.mockClear();
-    resourceAcquisitions.mcp.mockClear();
-    const native = createBoardWidget({
-      contentKind: "plugin",
-      pluginKind: "fixture:native",
-    });
+    const { native, acquisitionCounts } = trackNativeWidgetResources();
     const cell = mountCell(native, {
       active: false,
       widgetFrameUrl: () => "/synthetic-frame",
@@ -704,7 +682,6 @@ describe("plugin board widget cells", () => {
       CHUNK_LOAD_WAIT,
     );
     expect(element?.querySelector(".session-progress-card__step--paused")).toBeNull();
-    // Liveness must not depend on dashboard gallery membership.
     expect(request).toHaveBeenCalledWith("sessions.describe", {
       key: boardlessTargetKey,
       agentId: "main",

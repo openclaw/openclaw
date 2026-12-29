@@ -96,7 +96,6 @@ export function registerGatewayCronQueueTests(h: GatewayCronQueueTestHarness) {
         )
         .all(storeKey, job.id);
     expect(receipts()).toEqual([]);
-    // The scheduler commits the receipt and running state together.
     database.exec(`
           CREATE TRIGGER fail_gateway_cron_activation
           AFTER UPDATE OF state_json ON cron_jobs

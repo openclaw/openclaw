@@ -75,20 +75,21 @@ describe("web logout", () => {
   });
 
   it.each([
-    { kind: "auth-directory", suffix: "" },
-    { kind: "intermediate", suffix: "default" },
-  ])("does not delete through $kind symlinks inside the auth root", async ({ suffix }) => {
-    const externalRoot = await createAuthCase(
+    { kind: "a symlink to an external auth directory", suffix: "", external: true },
+    { kind: "a symlink to an external parent", suffix: "default", external: true },
+    { kind: "a symlink to another managed parent", suffix: "default", external: false },
+  ])("skips cleanup through $kind", async ({ suffix, external }) => {
+    const targetRoot = await createAuthCase(
       {
         [path.join(suffix, "creds.json")]: "{}",
         [path.join(suffix, "notes.txt")]: "keep",
       },
-      true,
+      external,
     );
     const link = path.join(fixtureRoot, "oauth", "whatsapp", `linked-${caseId++}`);
     await fsPromises.mkdir(path.dirname(link), { recursive: true });
-    await fsPromises.symlink(externalRoot, link, "dir");
-    await expectPreserved(path.join(link, suffix), path.join(externalRoot, suffix), [
+    await fsPromises.symlink(targetRoot, link, "dir");
+    await expectPreserved(path.join(link, suffix), path.join(targetRoot, suffix), [
       "creds.json",
       "notes.txt",
     ]);

@@ -1,7 +1,6 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import { createPortaledHovercard, createPortaledHovercardOwner } from "./portaled-hovercard.ts";
 
-// Root test shards also collect browser files under jsdom, which has no layout or hit-testing.
 const hasPopoverApi = typeof HTMLElement.prototype.showPopover === "function";
 
 function placementCase(
@@ -65,7 +64,6 @@ describe.skipIf(!hasPopoverApi)("portaled hovercard placement", () => {
     const row = trigger.getBoundingClientRect();
     const box = card.getBoundingClientRect();
     const hit = document.elementFromPoint(row.x + row.width / 2, row.y + row.height / 2);
-    // Oversized cards retain the existing clamp; this repair promises clearance only when it fits.
     expect(hit).toBe(expected.overlaps ? card : trigger);
     expect(
       box.left < row.right && box.right > row.left && box.top < row.bottom && box.bottom > row.top,

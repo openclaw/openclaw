@@ -33,7 +33,7 @@ function fields(container: ParentNode) {
       "Where trigger",
     ),
     search: expectDefined(
-      container.querySelector<HTMLButtonElement>(".header-search__toggle"),
+      container.querySelector<HTMLInputElement>(".header-search__input"),
       "environment search",
     ),
   };
@@ -86,7 +86,7 @@ describe("Where chip", () => {
     expect(document.activeElement).toBe(search);
     picker?.hide();
     picker?.show();
-    expect(container.querySelector(".header-search__toggle")).toBe(search);
+    expect(container.querySelector(".header-search__input")).toBe(search);
     expect(container.querySelector("#new-session-where-trigger")).toBe(trigger);
   });
 
@@ -153,7 +153,7 @@ describe("Where chip", () => {
       ),
     );
     expect(container.querySelector("#new-session-where-trigger")).toBe(trigger);
-    expect(container.querySelector(".header-search__toggle")).toBe(search);
+    expect(container.querySelector(".header-search__input")).toBe(search);
     expect(document.activeElement).toBe(search);
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
@@ -253,7 +253,6 @@ describe("Where chip", () => {
 
     expect(capacityCaption(option(container, "device:runner"))).toBe("1 of 2 session slots in use");
 
-    container.querySelector<HTMLButtonElement>(".header-search__toggle")!.click();
     await waitForSolid(() =>
       expect(container.querySelector('input[type="search"]')).not.toBeNull(),
     );
@@ -300,6 +299,9 @@ describe("Where chip", () => {
     expect(container.querySelector(".new-session-page__trigger-summary")?.textContent).toBe(
       "Windows (WSL2) · Tiny Windows",
     );
+    expect(container.querySelector("#new-session-where-trigger")?.getAttribute("aria-label")).toBe(
+      "Where: aws, Windows (WSL2) · Tiny Windows",
+    );
     expect(container.querySelector("openclaw-select-picker")).toBeNull();
   });
 
@@ -323,15 +325,14 @@ describe("Where chip", () => {
     const container = await renderPicker(true, undefined, {
       environments: [device("macbook", "MacBook", { workerSlots: { total: 1, available: 1 } })],
       cloudProfiles: [],
-      deviceDisabledReason: "This runtime doesn’t support paired devices",
+      deviceDisabledReason: "This harness doesn’t support paired devices.",
     });
 
     const row = option(container, "device:macbook");
     expect(row?.matches(':disabled, [aria-disabled="true"]')).toBe(true);
     expect(row?.querySelector(".session-menu__description")).toBeNull();
-    // Unavailable cards show only the actionable reason.
     expect(capacityCaption(row)).toBeUndefined();
-    expect(hoverDetails(row)).toContain("This runtime doesn’t support paired devices");
+    expect(hoverDetails(row)).toContain("This harness doesn’t support paired devices.");
   });
 
   it.each<[DraftEnvironment["issues"], RegExp]>([
@@ -345,7 +346,7 @@ describe("Where chip", () => {
           headlessReconnectCommand: "openclaw node restart",
         },
       ],
-      /openclaw update.*openclaw node restart/i,
+      /stop its node, run openclaw update, then start the node again/i,
     ],
   ])("disables automatic selection with actionable remediation for %j", async (issues, reason) => {
     const container = await renderPicker(false, undefined, {

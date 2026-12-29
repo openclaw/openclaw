@@ -448,6 +448,7 @@ class VoiceNoteRecorderControllerTest {
       val replacementAttempt = async { controller.start("replacement") { released += "replacement" } }
       runCurrent()
 
+      assertTrue(cancelledAttempt.isCompleted)
       firstPermission.complete(true)
       runCurrent()
 

@@ -3,7 +3,6 @@ import { normalizeOptionalString as normalizeText } from "@openclaw/normalizatio
 import type { SessionAcpIdentity, SessionAcpIdentitySource, SessionAcpMeta } from "../types.js";
 import type { AcpRuntimeHandle, AcpRuntimeStatus } from "./types.js";
 
-/** Normalize an identity object and infer pending/resolved state from stable ids. */
 function normalizeIdentity(
   identity: SessionAcpIdentity | undefined,
 ): SessionAcpIdentity | undefined {
@@ -24,8 +23,8 @@ function normalizeIdentity(
   if (!state && !source && !hasAnyId && lastUpdatedAt === undefined) {
     return undefined;
   }
-  const resolved = Boolean(acpxSessionId || agentSessionId);
-  const normalizedState = state ?? (resolved ? "resolved" : "pending");
+  const hasStableSessionId = Boolean(acpxSessionId || agentSessionId);
+  const normalizedState = state ?? (hasStableSessionId ? "resolved" : "pending");
   return {
     state: normalizedState,
     ...(acpxRecordId ? { acpxRecordId } : {}),
@@ -46,7 +45,6 @@ function readIdentityIdsFromHandle(handle: AcpRuntimeHandle): IdentityIds {
   };
 }
 
-/** Build an identity only when at least one stable id is known. */
 function buildSessionIdentity(params: {
   ids: IdentityIds;
   state: SessionAcpIdentity["state"];
@@ -77,7 +75,6 @@ export function identityHasStableSessionId(identity: SessionAcpIdentity | undefi
   return Boolean(identity?.acpxSessionId || identity?.agentSessionId);
 }
 
-/** Resolve the runtime resume id, preferring agent session id over ACP backend id. */
 export function resolveRuntimeResumeSessionId(
   identity: SessionAcpIdentity | undefined,
 ): string | undefined {
@@ -88,7 +85,6 @@ export function isSessionIdentityPending(identity: SessionAcpIdentity | undefine
   return !identity || identity.state === "pending";
 }
 
-/** Compare identities ignoring lastUpdatedAt timestamp churn. */
 export function identityEquals(
   left: SessionAcpIdentity | undefined,
   right: SessionAcpIdentity | undefined,
@@ -107,7 +103,6 @@ export function identityEquals(
   );
 }
 
-/** Merge current and incoming identity observations without downgrading resolved ids. */
 export function mergeSessionIdentity(params: {
   current: SessionAcpIdentity | undefined;
   incoming: SessionAcpIdentity | undefined;
@@ -150,7 +145,6 @@ export function mergeSessionIdentity(params: {
   };
 }
 
-/** Create a pending identity from an ensure-session handle. */
 export function createIdentityFromEnsure(params: {
   handle: AcpRuntimeHandle;
   now: number;

@@ -1,16 +1,39 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
 import {
   createCoreGatewayMethodDescriptors,
   STARTUP_UNAVAILABLE_GATEWAY_METHODS,
 } from "./methods/core-method-policy.js";
 import { listGatewayMethods } from "./server-methods-list.js";
 import { LEGACY_ADVERTISED_GATEWAY_METHODS } from "./server-methods-list.test-fixtures.js";
+import { sendAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { coreGatewayHandlers } from "./server-methods.js";
 
 const descriptors = createCoreGatewayMethodDescriptors(coreGatewayHandlers);
 const descriptor = (name: string) => descriptors.find((entry) => entry.name === name);
 
 it.each([
+  [
+    "chat.toolTitles",
+    "operator.write",
+    {
+      since: "<=2026.7",
+      description: expect.stringContaining("empty titles map with disabled=true"),
+    },
+  ],
+  ["health.ping", "operator.read", { since: "2026.12" }],
+  ["usage.account", "operator.admin", { since: "2026.12", lifetime: "observation" }],
+  ["skills.categories mcp.authStatus", "operator.read", { since: "2026.11" }],
+  ["projects.rename", "operator.admin", { since: "2026.11" }],
+  ["session.members.setAccess", "operator.write", { since: "2026.11" }],
+  ["toolUsage.status", "operator.admin", { since: "2026.11" }],
+  ["openclaw.setup.options", "operator.admin", { since: "2026.11" }],
+  ["models.authProfileRename", "operator.admin", { since: "2026.11", controlPlaneWrite: true }],
+  [
+    "toolUsage.import toolUsage.reset",
+    "operator.admin",
+    { since: "2026.11", controlPlaneWrite: true },
+  ],
   ["agents.avatar.generate", "operator.admin", { since: "2026.10", controlPlaneWrite: true }],
   [
     "models.authSetApiKey plugins.reload plugins.refresh cron.add cron.update cron.remove cron.run",
@@ -18,11 +41,19 @@ it.each([
     { controlPlaneWrite: true },
   ],
   ["sessions.title.prepare projects.add", "operator.write", { controlPlaneWrite: true }],
-  ["projects.searchRemote", "operator.read", {}],
+  ["projects.searchRemote", "operator.write", {}],
   ["node.runnerInventory.update", "node", { advertise: false }],
   ["mcp.events.list", "operator.read", { since: "2026.10" }],
   ["sessions.groups.create", "operator.write", { since: "2026.10" }],
-  ["gateway.restart.preflight", "operator.read", { since: "<=2026.7" }],
+  [
+    "gateway.restart.preflight",
+    "operator.read",
+    {
+      since: "<=2026.7",
+      description: expect.stringMatching(/read-only preview.*gateway\.restart\.request/),
+    },
+  ],
+  ["gateway.restart.request", "operator.admin", { since: "<=2026.7", controlPlaneWrite: true }],
   [
     "environments.create environments.destroy environments.prepare",
     "operator.admin",
@@ -49,6 +80,20 @@ it.each([
   }
 });
 
+it("acknowledges authorized pings without reading or refreshing health", async () => {
+  const context = { getHealthCache: vi.fn(), refreshHealthSnapshot: vi.fn() };
+  const ping = (scopes: string[]) =>
+    sendAuthorizationRequest("health.ping", {}, { scopes, context });
+  expect(await ping(["operator.read"])).toHaveBeenCalledExactlyOnceWith(true);
+  expect(await ping([])).toHaveBeenCalledExactlyOnceWith(
+    false,
+    undefined,
+    expect.objectContaining({ code: "FORBIDDEN", message: "missing scope: operator.read" }),
+  );
+  expect(context.getHealthCache).not.toHaveBeenCalled();
+  expect(context.refreshHealthSnapshot).not.toHaveBeenCalled();
+});
+
 it("keeps read-only methods outside the control-plane write budget", () => {
   for (const name of [
     "gateway.restart.preflight",
@@ -64,14 +109,16 @@ it("keeps read-only methods outside the control-plane write budget", () => {
   }
 });
 
-it("preserves the legacy advertised prefix and appends the MCP catalog", () => {
+it("preserves the legacy advertised prefix and appends new methods", () => {
   const methods = listGatewayMethods();
   expect(methods.slice(0, LEGACY_ADVERTISED_GATEWAY_METHODS.length)).toEqual(
     LEGACY_ADVERTISED_GATEWAY_METHODS,
   );
-  expect(methods.indexOf("mcp.events.list")).toBeGreaterThanOrEqual(
-    LEGACY_ADVERTISED_GATEWAY_METHODS.length,
-  );
+  for (const method of ["mcp.events.list", "session.members.setAccess"]) {
+    expect(methods.indexOf(method)).toBeGreaterThanOrEqual(
+      LEGACY_ADVERTISED_GATEWAY_METHODS.length,
+    );
+  }
 });
 
 it.each([
@@ -89,3 +136,19 @@ it.each([
   expect(listGatewayMethods()).toContain(name);
   expect(coreGatewayHandlers[name]).toBeTypeOf("function");
 });
+
+it.each(["toolUsage.status", "toolUsage.import", "toolUsage.reset", "usage.account"])(
+  "requires admin authority for %s, including inspection",
+  (method) => {
+    expect(authorizeOperatorScopesForMethod(method, ["operator.admin"]).allowed).toBe(true);
+    expect(
+      authorizeOperatorScopesForMethod(method, ["operator.read", "operator.write"]).allowed,
+    ).toBe(false);
+    expect(
+      authorizeOperatorScopesForMethod(method, [
+        "operator.sessions.read",
+        "operator.sessions.write",
+      ]).allowed,
+    ).toBe(false);
+  },
+);

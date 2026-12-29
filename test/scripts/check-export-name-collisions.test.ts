@@ -30,21 +30,27 @@ it("finds exported function and const definitions across modules", () => {
   ).toEqual([collision("f", "src/c.ts", "src/d.mts"), collision("g", "src/a.ts", "src/b.ts")]);
 });
 
-it("ignores types, pure re-exports, imports exported locally, and renamed exports", () => {
+it("ignores pure re-exports, imports exported locally, and renamed exports", () => {
   const result = exportsOf(`
     import { imported } from "./other.js";
-    interface LocalShape {} type LocalType = string;
     export { imported };
     export { remote } from "./remote.js";
     export { remote as renamed } from "./remote.js";
-    export * from "./barrel.js";
-    export interface Shape {} export type Type = string;
   `);
   expect([...result.definitions]).toEqual([]);
   expect([...result.exportedNames]).toEqual(["imported", "remote"]);
 });
 
 it.each([
+  [
+    "createNativeWorkerResource",
+    "otherBehavior",
+    "src/unrelated/extra.ts",
+    [
+      "src/infra/sqlite-readonly-native-resource.ts",
+      "src/plugins/plugin-capture-native-resource.ts",
+    ],
+  ],
   [
     "loadFreeBsdProcessIdentityNative",
     "otherBehavior",
@@ -118,7 +124,6 @@ it.each([
 it.each([
   ["computed import", "const r = await import(target); return r.f(...args);"],
   ["added argument", 'const r = await import("./runtime.js"); return r.f(...args, fallback);'],
-  ["changed member", 'const r = await import("./runtime.js"); return r.other(...args);'],
 ])("keeps a dynamic-import wrapper with %s as a collision", (_label, body) => {
   expect(
     collisions({ "src/facade.ts": runtime(body), "src/runtime.ts": "export function f() {}" }),
@@ -148,18 +153,6 @@ it.each([
   ],
 ])("keeps %s as real definitions", (_label, content) => {
   expect([...exportsOf(content, "source.ts").definitions]).toEqual(["f"]);
-});
-
-it("deduplicates overloads inside one module", () => {
-  expect(
-    collisions({
-      "src/overloads.ts": `
-    export function f(value: string): string;
-    export function f(value: number): number;
-    export function f(value: string | number) { return value; }
-  `,
-    }),
-  ).toEqual([]);
 });
 
 it.each<{

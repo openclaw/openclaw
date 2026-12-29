@@ -1,10 +1,8 @@
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import {
-  createControlUiMockSameOriginGatewayScript,
-  installMockGateway,
-} from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiMockSameOriginGatewayScript } from "../test-helpers/control-ui-e2e.ts";
+import { installNativePluginMockGateway } from "../test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../test-helpers/control-ui-workboard-fixture.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -73,7 +71,7 @@ suite.define(() => {
       async ({ page }) => {
         await page.addInitScript(createControlUiMockSameOriginGatewayScript());
         const config = { plugins: { entries: { workboard: { enabled: true } } } };
-        const gateway = await installMockGateway(page, {
+        const gateway = await installNativePluginMockGateway(page, {
           ...workboardUi,
           methodResponses: {
             "config.get": {
@@ -103,7 +101,6 @@ suite.define(() => {
           await expect
             .poll(() => dialog.evaluate((element) => getComputedStyle(element).opacity))
             .toBe("1");
-          // Before scrolling, the card body must absorb overflow, not the shell.
           const placement = await dialog.evaluate((element) => {
             const bounds = element.getBoundingClientRect();
             const form = element.querySelector<HTMLFormElement>("form.workboard-card-draft")!;
@@ -139,7 +136,9 @@ suite.define(() => {
       { viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce" },
       async ({ page }) => {
         const available = { channel: "stable", currentVersion: "1.0.0", latestVersion: "2.0.0" };
-        const gateway = await installMockGateway(page, { deferredMethods: ["update.run"] });
+        const gateway = await installNativePluginMockGateway(page, {
+          deferredMethods: ["update.run"],
+        });
         await page.goto(suite.server.baseUrl + "chat");
         await gateway.waitForRequest("sessions.messages.subscribe");
         await gateway.setMethodResponse("update.status", { updateAvailable: available });

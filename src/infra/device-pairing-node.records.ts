@@ -12,19 +12,16 @@ type NodeDeclaredSurface = Omit<
   "requestId" | "revision" | "silent" | "ts"
 > & { nodeId: string };
 
-/** Node-declared pairing surface before approval. */
 export type NodePairingRequestInput = NodeDeclaredSurface & {
   silent?: boolean;
 };
 
-/** Pending node pairing request awaiting operator approval. */
 export type NodePairingPendingRequest = NodePairingRequestInput & {
   requestId: string;
   requiredApproveScopes: NodeApprovalScope[];
   ts: number;
 };
 
-/** Opaque claim preventing approval while a reconnect resolves stale pending state. */
 export type NodePairingCleanupClaim = {
   baseDir: string | undefined;
   generation: number;
@@ -32,10 +29,8 @@ export type NodePairingCleanupClaim = {
   observed: NodePairingPendingSnapshot;
 };
 
-/** Pending request summary returned when a new approval surface supersedes older requests. */
 export type NodePairingSupersededRequest = Pick<NodePairingPendingRequest, "requestId" | "nodeId">;
 
-/** Result for creating or refreshing a pending node pairing request. */
 export type RequestNodePairingResult = {
   status: "pending";
   request: NodePairingPendingRequest;
@@ -43,7 +38,6 @@ export type RequestNodePairingResult = {
   superseded?: NodePairingSupersededRequest[];
 };
 
-/** Approved node record projected from the device's node surface (no auth material). */
 export type PairedDeviceNode = NodeDeclaredSurface & {
   bins?: string[];
   sessionHost?: boolean;
@@ -91,7 +85,7 @@ export function toPublicPendingRequest(
     nodeId: device.deviceId,
     clientId: pending.clientId ?? device.clientId,
     clientMode: pending.clientMode ?? device.clientMode,
-    displayName: pending.displayName ?? device.displayName,
+    displayName: device.nodeSurface?.displayName ?? pending.displayName ?? device.displayName,
     platform: pending.platform ?? device.platform,
     version: pending.version,
     coreVersion: pending.coreVersion,
@@ -134,8 +128,6 @@ export function toPairedNode(
     nodeId: device.deviceId,
     clientId: device.clientId,
     clientMode: device.clientMode,
-    // The surface name is the operator-facing node name (approval snapshot or
-    // node.rename); reconnect metadata refreshes only touch the device name.
     displayName: surface.displayName ?? device.displayName,
     platform: device.platform,
     version: surface.version,
@@ -206,7 +198,6 @@ export function refreshPendingNodeSurface(
     commands: normalizeArrayBackedTrimmedStringList(incoming.commands) ?? existing.commands,
     permissions: incoming.permissions ?? existing.permissions,
     remoteIp: incoming.remoteIp ?? existing.remoteIp,
-    // Preserve interactive visibility if either request needs attention.
     silent: Boolean(existing.silent && incoming.silent),
     ts: nowMs,
   };
@@ -217,7 +208,6 @@ export function samePendingApprovalSurface(
   incoming: NodePairingRequestInput,
 ): boolean {
   return (
-    // Metadata-only reconnects may refresh one pending request; approval-surface changes supersede.
     (!Array.isArray(incoming.caps) || sameNodeApprovalSurfaceSet(existing.caps, incoming.caps)) &&
     (!Array.isArray(incoming.commands) ||
       sameNodeApprovalSurfaceSet(existing.commands, incoming.commands)) &&
@@ -244,7 +234,6 @@ export function samePendingReconnectMetadata(
   );
 }
 
-/** Project node pairing state from an already-loaded device pairing snapshot. */
 export function projectNodePairing(
   pairedDevices: readonly PairedDevice[],
   options?: { includePairingGeneration?: boolean },

@@ -188,7 +188,6 @@ it("does not publish a rejected old migration into a replacement identity scope"
   expect(first.gateway.readPreference("main")).toMatchObject({ worktreeName: "replacement-task" });
   release.resolve();
   await Promise.allSettled(first.request.mock.results.map((result) => result.value));
-  // Let the rejected request's loader continuations finish before checking the replacement view.
   await new Promise<void>((resolve) => {
     setTimeout(resolve, 0);
   });

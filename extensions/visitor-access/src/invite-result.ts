@@ -3,11 +3,6 @@ import type { VisitorTarget } from "./cloudflare.js";
 import type { ActiveVisitorInvitation } from "./grant-record.js";
 import type { VisitorAccountSeats, VisitorInviteDetails } from "./tool-results.js";
 
-/**
- * Where a visitor signs in: the operator-declared public Gateway origin plus the Control UI base
- * path, as for other external Control UI links. Undefined when the Control UI is disabled or no
- * usable gateway.publicOrigin is configured; callers must not substitute a guessed address.
- */
 export function resolveVisitorSignInUrl({
   gateway,
 }: {
@@ -21,7 +16,6 @@ export function resolveVisitorSignInUrl({
     return undefined;
   }
   const url = new URL(origin);
-  // The pathname setter keeps the configured host, even for an unusual base path.
   url.pathname = gateway?.controlUi?.basePath?.trim() || "/";
   return url.pathname === "/" ? origin : url.href;
 }
@@ -45,7 +39,6 @@ export function accountSeatsText(seats: VisitorAccountSeats): string {
   return [observed, advice, ...seats.diagnostics].join(" ");
 }
 
-/** Tool result for a committed invite or renewal; the note appears only in the invitation text. */
 export function visitorInviteResult({
   renewed,
   target,

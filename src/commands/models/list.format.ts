@@ -9,7 +9,6 @@ export const formatTokenK = (value?: number | null) => {
   if (!value || !Number.isFinite(value)) {
     return "-";
   }
-  // Provider context windows use decimal K, so 200000 must stay "200k".
   if (value < 1000) {
     return `${Math.round(value)}`;
   }

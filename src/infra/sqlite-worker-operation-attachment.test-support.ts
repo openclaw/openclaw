@@ -7,7 +7,6 @@ import type { AttachmentFixtureOperations } from "./sqlite-worker-operation-atta
 import type { SqliteWorkerOperationSettlement } from "./sqlite-worker-operation-settlement.js";
 import { openSqliteWorkerStore, runSqliteWorkerStoreOperation } from "./sqlite-worker-store.js";
 
-/** Exercise attachment transfer through the same broker and framing as production commands. */
 export async function runSqliteWorkerAttachmentFramingProof(databasePath: string) {
   assert.equal(existsSync(databasePath), false);
   const store = await openSqliteWorkerStore<AttachmentFixtureOperations>({
