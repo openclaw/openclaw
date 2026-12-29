@@ -83,6 +83,19 @@ export function hasRetainedManagedNpmInstallMarker(packageDir: string): boolean 
   return info ? fs.existsSync(info.markerPath) : false;
 }
 
+export function hasRetainedManagedNpmKeepFilesMarker(packageDir: string): boolean {
+  const info = resolveRetainedManagedNpmInstallPackageInfo(packageDir);
+  if (!info || !fs.existsSync(info.markerPath)) {
+    return false;
+  }
+  try {
+    return markerPreservesPackageFiles(info.markerPath);
+  } catch {
+    // An unreadable marker cannot prove the files may be deleted.
+    return true;
+  }
+}
+
 export async function clearRetainedManagedNpmInstallMarker(
   packageDir: string,
   assertCurrent?: () => void | Promise<void>,

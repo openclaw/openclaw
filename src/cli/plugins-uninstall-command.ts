@@ -45,6 +45,12 @@ export async function runPluginUninstallCommand(
     const labels = formatUninstallActionLabels(preview.plan.actions, { channelConfigKeys });
     if (preview.plan.directoryRemoval) {
       labels.push(`directory: ${shortenHomePath(preview.plan.directoryRemoval.target)}`);
+      for (const target of preview.plan.directoryRemoval.additionalTargets ?? []) {
+        labels.push(`directory: ${shortenHomePath(target)}`);
+      }
+      for (const target of preview.plan.directoryRemoval.retainedTargets ?? []) {
+        labels.push(`directory retained: ${shortenHomePath(target)}`);
+      }
     }
     const pluginId = terminalText`${preview.pluginId}`;
     runtime.log(

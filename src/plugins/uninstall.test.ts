@@ -12,6 +12,8 @@ import {
   resolvePluginNpmProjectDir,
   resolvePluginInstallDir,
 } from "./install-paths.js";
+import { RETAINED_MANAGED_NPM_KEEP_FILES_REASON } from "./managed-npm-retention-contract.js";
+import { markRetainedManagedNpmInstall } from "./managed-npm-retention.js";
 import {
   cleanupTrackedTempDirsAsync,
   makeTrackedTempDirAsync,
@@ -866,6 +868,119 @@ describe("uninstallPlugin", () => {
       expect(runCommandWithTimeoutMock).not.toHaveBeenCalled();
       await expectPathAccessState(npmRoot, "missing");
     }
+  });
+
+  async function createKitchenSinkProject(npmRoot: string) {
+    const pluginDir = path.join(npmRoot, "node_modules", "@openclaw", "kitchen-sink");
+    await fs.mkdir(pluginDir, { recursive: true });
+    await writePackageJson(npmRoot, {
+      private: true,
+      dependencies: {
+        "@openclaw/kitchen-sink": "1.0.0",
+      },
+    });
+    await fs.writeFile(path.join(pluginDir, "package.json"), "{}");
+    return pluginDir;
+  }
+
+  async function createForceReinstallProjects() {
+    const npmBaseDir = path.join(stateDir, "npm");
+    const plainRoot = resolvePluginNpmProjectDir({
+      npmDir: npmBaseDir,
+      packageName: "@openclaw/kitchen-sink",
+    });
+    const generationRoot = resolvePluginNpmGenerationProjectDir({
+      npmDir: npmBaseDir,
+      packageName: "@openclaw/kitchen-sink",
+      generationKey: "force-reinstall",
+    });
+    const plainPluginDir = await createKitchenSinkProject(plainRoot);
+    const generationPluginDir = await createKitchenSinkProject(generationRoot);
+    return { plainRoot, generationRoot, plainPluginDir, generationPluginDir };
+  }
+
+  it("removes the plain project folder left behind by a force reinstall", async () => {
+    const { plainRoot, generationRoot, generationPluginDir } =
+      await createForceReinstallProjects();
+
+    const removal = planKitchenSinkRemoval(
+      generationPluginDir,
+      stateExtensionsDir,
+      createSinglePluginEntries("openclaw-kitchen-sink-fixture"),
+    );
+    expect(removal.target).toBe(generationRoot);
+    expect(removal.additionalTargets).toEqual([plainRoot]);
+    expect(removal.retainedTargets).toBeUndefined();
+
+    const applied = await applyPluginUninstallDirectoryRemoval(removal);
+
+    expect(applied).toEqual({ directoryRemoved: true, warnings: [] });
+    await expectPathAccessState(generationRoot, "missing");
+    await expectPathAccessState(plainRoot, "missing");
+  });
+
+  it("retains a leftover project folder still referenced by a load path", async () => {
+    const { plainRoot, generationRoot, plainPluginDir, generationPluginDir } =
+      await createForceReinstallProjects();
+
+    const plan = planTestUninstall({
+      config: createPluginConfig({
+        entries: createSinglePluginEntries("openclaw-kitchen-sink-fixture"),
+        installs: {
+          "openclaw-kitchen-sink-fixture": {
+            source: "npm",
+            spec: "@openclaw/kitchen-sink@1.0.0",
+            installPath: generationPluginDir,
+          },
+        },
+        loadPaths: [plainPluginDir],
+      }),
+      pluginId: "openclaw-kitchen-sink-fixture",
+      deleteFiles: true,
+      extensionsDir: stateExtensionsDir,
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok || !plan.directoryRemoval) {
+      throw new Error(plan.ok ? "missing removal" : plan.error);
+    }
+    expect(plan.directoryRemoval.additionalTargets).toBeUndefined();
+    expect(plan.directoryRemoval.retainedTargets).toEqual([plainRoot]);
+
+    const applied = await applyPluginUninstallDirectoryRemoval(plan.directoryRemoval);
+
+    expect(applied.directoryRemoved).toBe(true);
+    expect(applied.warnings).toEqual([
+      expect.stringContaining("Retained leftover plugin directory"),
+    ]);
+    await expectPathAccessState(generationRoot, "missing");
+    await expectPathAccessState(plainRoot, "exists");
+  });
+
+  it("retains a leftover project folder marked to keep its files", async () => {
+    const { plainRoot, generationRoot, plainPluginDir, generationPluginDir } =
+      await createForceReinstallProjects();
+    await markRetainedManagedNpmInstall({
+      packageDir: plainPluginDir,
+      pluginId: "openclaw-kitchen-sink-fixture",
+      reason: RETAINED_MANAGED_NPM_KEEP_FILES_REASON,
+    });
+
+    const removal = planKitchenSinkRemoval(
+      generationPluginDir,
+      stateExtensionsDir,
+      createSinglePluginEntries("openclaw-kitchen-sink-fixture"),
+    );
+    expect(removal.additionalTargets).toBeUndefined();
+    expect(removal.retainedTargets).toEqual([plainRoot]);
+
+    const applied = await applyPluginUninstallDirectoryRemoval(removal);
+
+    expect(applied.directoryRemoved).toBe(true);
+    expect(applied.warnings).toEqual([
+      expect.stringContaining("Retained leftover plugin directory"),
+    ]);
+    await expectPathAccessState(generationRoot, "missing");
+    await expectPathAccessState(plainRoot, "exists");
   });
 
   const ordinaryProjectName = path.basename(
