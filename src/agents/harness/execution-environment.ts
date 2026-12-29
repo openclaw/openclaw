@@ -488,6 +488,7 @@ export type ResolvedPluginHarnessToolPolicies = {
   toolPolicyScope: "conversation" | "turn";
   sessionEventSteerEligible: boolean;
   toolPolicyRestricted: boolean;
+  senderToolPolicyRestricted: boolean;
   requesterIsSubagent: boolean;
 };
 
@@ -846,6 +847,10 @@ export function resolvePluginHarnessToolPolicies(
       currentRestricted ||
       (!helperLimitsFollowConversation &&
         toolPolicyRestrictsHarnessNativeTools(policy.inheritedToolPolicy, safeDenyToolNameSet)),
+    senderToolPolicyRestricted: toolPolicyRestrictsHarnessNativeTools(
+      policy.senderPolicy,
+      safeDenyToolNameSet,
+    ),
     requesterIsSubagent: policy.subagentPolicy !== undefined,
   };
 }

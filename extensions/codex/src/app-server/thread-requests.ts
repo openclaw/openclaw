@@ -40,6 +40,7 @@ import {
   type JsonValue,
 } from "./protocol.js";
 import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
+import { resolveScheduledCodexAppGrant } from "./scheduled-app-grant.js";
 import type { CodexThreadConfigurationOptions } from "./thread-configuration-options.js";
 import { fingerprintJsonObject } from "./thread-fingerprints.js";
 import {
@@ -151,6 +152,7 @@ export type CodexThreadConfigurationContext = CodexThreadPromptContext &
   Pick<
     AgentHarnessSessionRuntimeParamsV1,
     | "pluginHarnessToolPolicyRestricted"
+    | "pluginHarnessSenderToolPolicyRestricted"
     | "pluginHarnessToolPolicySafeDeniedTools"
     | "authoredContextTokenCap"
     | "bootstrapContextMode"
@@ -504,7 +506,7 @@ export function buildCodexRuntimeThreadConfigForRun(
         params.requireWorkspaceOnly === true
         ? buildCodexRestrictedToolConfigPatch(
             restrictedToolSurfaceMcpServerNames,
-            Boolean(params.scheduledRuntimeAuthority) &&
+            Boolean(resolveScheduledCodexAppGrant(params)) &&
               !isCodexResponsesOAuthRun(params) &&
               params.requireWorkspaceOnly !== true,
           )

@@ -91,6 +91,27 @@ it.each([
 );
 
 it.each([
+  ["the owner's own limits", { toolsBySender: { "id:alice": { deny: ["exec"] } } }, true],
+  ["another person's limits", { toolsBySender: { "id:bob": { deny: ["exec"] } } }, false],
+  ["a Gateway-wide deny", { deny: ["exec"] }, false],
+] satisfies Array<[string, NonNullable<OpenClawConfig["tools"]>, boolean]>)(
+  "attributes a scheduled restriction to its owner for %s",
+  async (_name, tools, senderRestricted) => {
+    const policies = await prepare(
+      scheduled(["*"], {
+        config: { tools },
+        scheduledToolPolicy: {
+          version: 1,
+          mode: "trusted",
+          ownerSender: { messageProvider: "webchat", senderId: "alice" },
+        },
+      }),
+    );
+    expect(policies.senderToolPolicyRestricted).toBe(senderRestricted);
+  },
+);
+
+it.each([
   ["an ordinary conversation", {}, true],
   ["a conversation-wide deny", { config: denyExec }, true],
   ["a wildcard request allowlist", { toolsAllow: ["*"] }, true],
