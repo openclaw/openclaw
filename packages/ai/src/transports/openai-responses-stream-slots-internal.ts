@@ -283,7 +283,11 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     const indexed = after[index];
     const sameKind = part.refusal === indexed?.refusal;
     const exact = sameKind && indexed?.text === part.text && part.text.length > 0;
-    if (embedded !== undefined && exact && sourceOffset + embedded !== target && raw !== final) {
+    if (
+      embedded !== undefined &&
+      exact &&
+      (target < embedded || target + part.text.length > embedded + raw.length)
+    ) {
       embedded = undefined;
     }
     const position = {
@@ -429,9 +433,12 @@ function alignTextSnapshots(
       !sameIdentity(part.itemId, itemId) ||
       !Number.isSafeInteger(part.index) ||
       part.index < 0 ||
-      part.index > settled.length
+      (part.index > settled.length && part.index >= parts.length)
     ) {
       continue;
+    }
+    while (settled.length < part.index) {
+      settled.push(sourcePart(undefined, settled.length));
     }
     const prior = settled[part.index];
     if (prior) {

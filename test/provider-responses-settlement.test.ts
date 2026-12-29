@@ -9333,6 +9333,7 @@ const displacedSnapshots: Array<{
   later?: string;
   trailing?: string;
   revised?: string;
+  revisionIndex?: number;
   revision?: "output_text" | "content_part";
 }> = [
   ...["", "."].flatMap((ending) =>
@@ -9740,6 +9741,34 @@ const displacedSnapshots: Array<{
       bound: remove ? undefined : 20,
     })),
   ),
+  ...(["output_text", "content_part"] as const).flatMap((revision) =>
+    [1, 2].map((revisionIndex) => ({
+      name: revision + " sparse completion " + String(revisionIndex),
+      seed: "",
+      delta: "",
+      revision,
+      revisionIndex,
+      revised: "answer",
+      raw: revisionIndex === 1 ? ["header", "answer"] : ["head", "er", "answer"],
+      from: "header",
+      visible: "answer",
+      bound: 60,
+    })),
+  ),
+  ...["", "."].flatMap((ending) =>
+    [true, false].map((remove) => ({
+      name:
+        "compacted repeated sibling extra=" + String(ending.length) + " remove=" + String(remove),
+      prefix: "hide:",
+      seed: "OK",
+      delta: "",
+      later: "OK",
+      raw: ["hide:OK", "OK", ending],
+      from: remove ? "hide:OK" : "hide:",
+      visible: (remove ? "OK" : "OKOK") + ending,
+      bound: remove ? 80 : 20,
+    })),
+  ),
   {
     name: "near duplicate sibling grows",
     seed: "AB",
@@ -9954,7 +9983,7 @@ it.each(
       clock.mockReturnValue(start + 20);
       yield {
         type: "response.output_item.added",
-        item: item([...(prefix ? [prefix] : []), ...(part ? [] : [seed])]),
+        item: item([...(prefix ? [prefix] : []), ...(part || !seed ? [] : [seed])]),
         output_index: 0,
       };
       if (part) {
@@ -9982,7 +10011,7 @@ it.each(
         yield {
           output_index: 0,
           item_id: "m",
-          content_index: 0,
+          content_index: example.revisionIndex ?? 0,
           ...(revision === "output_text"
             ? { type: "response.output_text.done", text }
             : { type: "response.content_part.done", part: block(text) }),
