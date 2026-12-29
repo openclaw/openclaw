@@ -8,7 +8,7 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
   it.each([true, false])(
-    "respects CLI and ACP runtime availability in replace mode (enabled=%s)",
+    "keeps models of enabled provider, CLI and ACP plugins in replace mode (enabled=%s)",
     (enabled) => {
       const cliRefs = ["anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-5-5@work"];
       const cli = { agentRuntime: { id: "claude-cli" } };
@@ -55,11 +55,13 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
       expect(result.warnings).toEqual([]);
       expect(result.config.agents?.defaults?.model).toEqual({
         primary: "custom/kept",
-        fallbacks: enabled ? [...cliRefs, "acp-antigravity/gemini-pro"] : [],
+        fallbacks: enabled
+          ? [...cliRefs, "anthropic/worker-only", "acp-antigravity/gemini-pro"]
+          : [],
       });
       expect(result.config.agents?.defaults?.models).toEqual({
         "custom/kept": {},
-        ...(enabled ? { "anthropic/claude-sonnet-5-5": cli } : {}),
+        ...(enabled ? { "anthropic/claude-sonnet-5-5": cli, "anthropic/api": {} } : {}),
       });
       expect(result.config.agents?.entries?.worker?.model).toEqual({
         ...(enabled ? { primary: "anthropic/claude-haiku-4-5" } : {}),
@@ -70,6 +72,67 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
       );
     },
   );
+
+  it.each(["enabled", "disabled", "not allowed"] as const)(
+    "keeps saved models in replace mode only while their provider plugin can load (%s)",
+    (scenario) => {
+      const ref = "openai/gpt-6.1-sol";
+      const model = () => ({ primary: ref, fallbacks: ["ollama/llama3", "deleted/model"] });
+      const kept = { primary: ref, fallbacks: ["ollama/llama3"] };
+      const options = {
+        env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-doctor-replace-mode-") },
+      };
+      const first = repairStaleAgentModelRefs(
+        {
+          models: {
+            mode: "replace",
+            providers: { ollama: { baseUrl: "http://127.0.0.1:11434", models: [] } },
+          },
+          plugins: {
+            ...(scenario === "not allowed" ? { allow: ["ollama"] } : {}),
+            entries: { openai: { enabled: scenario !== "disabled" } },
+          },
+          agents: {
+            defaults: { model: model() },
+            entries: { main: {}, worker: { model: model() } },
+          },
+        },
+        options,
+      );
+
+      expect(first.config.agents?.defaults?.model).toEqual(
+        scenario === "enabled" ? kept : { primary: "ollama/llama3" },
+      );
+      expect(first.config.agents?.entries?.worker?.model).toEqual(
+        scenario === "enabled" ? kept : undefined,
+      );
+      expect(repairStaleAgentModelRefs(first.config, options).changes).toEqual([]);
+    },
+  );
+
+  it("prefers a configured provider over a plugin-only fallback as the new primary", () => {
+    const result = repairStaleAgentModelRefs(
+      {
+        models: {
+          mode: "replace",
+          providers: { custom: { baseUrl: "http://127.0.0.1:9/v1", models: [] } },
+        },
+        plugins: { entries: { openai: { enabled: true } } },
+        agents: {
+          defaults: {
+            model: { primary: "deleted/main", fallbacks: ["openai/gpt-6.1-sol", "custom/kept"] },
+          },
+          entries: { main: {} },
+        },
+      },
+      { env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-doctor-replace-primary-") } },
+    );
+
+    expect(result.config.agents?.defaults?.model).toEqual({
+      primary: "custom/kept",
+      fallbacks: ["openai/gpt-6.1-sol"],
+    });
+  });
 
   it.each(["enabled", "auto", "default", "AUTO", "disabled", "not allowed"] as const)(
     "keeps an agent runtime's own models only while its plugin can load (%s)",
