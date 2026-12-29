@@ -1,6 +1,7 @@
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { FILE_LOCK_TIMEOUT_ERROR_CODE } from "../../infra/file-lock.js";
 import { setLoggerOverride } from "../../logging/logger.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
@@ -9,9 +10,11 @@ import {
 } from "./credential-fixtures.test-support.js";
 import {
   markOAuthRefreshFailureSettled,
+  OAuthManagerRefreshError,
   OAuthRefreshFailureError,
   OAuthRefreshOwnerError,
 } from "./oauth-refresh-failure.js";
+import { buildRefreshContentionError } from "./oauth-refresh-lock-errors.js";
 import { createFailedOAuthRefreshFence, createOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import * as oauth from "./oauth.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
@@ -479,6 +482,8 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
   it.each([
     ["invalid_grant", 1],
     ["owned by another process", 1],
+    ["pre-claim refresh lock timeout", 1],
+    ["settled refresh contention", 1],
     ["unchanged", 1],
     ["403", 0],
     ["replaced before refresh", 0],
@@ -501,12 +506,36 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
         resolveApiKeyForProfileMock.mockRejectedValueOnce(
           new OAuthRefreshOwnerError({ provider: "openai", profileId: codexId, message: outcome }),
         );
+      } else if (
+        outcome === "pre-claim refresh lock timeout" ||
+        outcome === "settled refresh contention"
+      ) {
+        const profile = { provider: "openai", profileId: codexId };
+        const cause = new OAuthManagerRefreshError({
+          profileId: codexId,
+          credential: oauthProfile(store),
+          refreshedStore: store,
+          cause: buildRefreshContentionError({
+            ...profile,
+            cause: Object.assign(new Error(outcome), {
+              code: FILE_LOCK_TIMEOUT_ERROR_CODE,
+              lockPath: "oauth-refresh.lock",
+            }),
+          }),
+        });
+        const failure = new OAuthRefreshFailureError({ ...profile, message: cause.message, cause });
+        if (outcome === "settled refresh contention") {
+          markOAuthRefreshFailureSettled(failure);
+        }
+        resolveApiKeyForProfileMock.mockRejectedValueOnce(failure);
       } else if (outcome === "unchanged") {
         resolveApiKeyForProfileMock.mockResolvedValueOnce(resolvedCredential(oauthProfile(store)));
       }
       const result = await reprobe(store, { now: testNow });
       expect(result).toEqual(
-        outcome === "invalid_grant" ? { requiresAuthPreparation: true } : undefined,
+        outcome === "invalid_grant" || outcome === "settled refresh contention"
+          ? { requiresAuthPreparation: true }
+          : undefined,
       );
       await reprobe(store, { now: testNow + 299_999 });
       expect(fetchMock).toHaveBeenCalledOnce();

@@ -28,7 +28,12 @@ import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { readProviderJsonResponse } from "../provider-http-errors.js";
 import { resolveProviderRequestHeaders } from "../provider-request-config.js";
 import { persistInlineAuthFailure } from "./inline-usage.js";
-import { isSettledOAuthRefreshFailure, OAuthRefreshOwnerError } from "./oauth-refresh-failure.js";
+import {
+  isSettledOAuthRefreshFailure,
+  OAuthManagerRefreshError,
+  OAuthRefreshFailureError,
+  OAuthRefreshOwnerError,
+} from "./oauth-refresh-failure.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
 import { serializeAuthProfileCredential } from "./persisted-credential.js";
@@ -432,7 +437,6 @@ async function runWhamHalfOpenReprobe(params: {
   let probedProfile = expectedProfile;
   let result = await probeWhamForCooldown(probedProfile, params.profileId);
   if (result.cooldownClassification === "wham_token_expired") {
-    // Don't refresh again after local expiry recovery or an in-flight credential rotation.
     if (
       alreadyRefreshed ||
       !isSameWhamCredential(expectedProfile, params.store.profiles[params.profileId])
@@ -443,8 +447,13 @@ async function runWhamHalfOpenReprobe(params: {
     try {
       refreshed = await resolveProbeCredential(true);
     } catch (error) {
-      // Only the owning process may refresh; keep the block and let fallback continue.
-      if (error instanceof OAuthRefreshOwnerError) {
+      if (
+        error instanceof OAuthRefreshOwnerError ||
+        (error instanceof OAuthRefreshFailureError &&
+          error.cause instanceof OAuthManagerRefreshError &&
+          error.cause.code === "refresh_contention" &&
+          !isSettledOAuthRefreshFailure(error))
+      ) {
         return undefined;
       }
       throw error;
