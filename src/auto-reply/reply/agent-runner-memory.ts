@@ -134,22 +134,17 @@ export async function runMemoryFlushIfNeeded(
     storePath: params.storePath,
     abortSignal,
   };
-  const { contextBoundary, unavailable } = await readSessionLogSnapshot({
+  const { contextBoundary } = await readSessionLogSnapshot({
     ...transcriptSource,
     includeByteSize: false,
     includeContextBoundary: true,
     includeUsage: false,
   });
-  const boundary = unavailable ? flushRunId : contextBoundary;
-  if (boundary) {
-    const cycle = sha256HexPrefixCore(`${boundary}\0${compactionCount}`, 12);
+  if (contextBoundary) {
+    const cycle = sha256HexPrefixCore(`${contextBoundary}\0${compactionCount}`, 12);
     compactionCount = Number.parseInt(cycle, 16);
   }
-  if (
-    !entry ||
-    params.attemptedCycles?.has(compactionCount) ||
-    entry.memoryFlush?.compactionCount === compactionCount
-  ) {
+  if (!entry || entry.memoryFlush?.compactionCount === compactionCount) {
     assertMemoryFlushCurrent();
     return { sessionEntry: entry, outcome: "skipped" };
   }
@@ -221,7 +216,6 @@ export async function runMemoryFlushIfNeeded(
   if (!shouldFlushMemory) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
-  params.attemptedCycles?.add(compactionCount);
   await params.beforeFlush?.();
   assertMemoryFlushCurrent();
 

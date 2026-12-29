@@ -631,30 +631,6 @@ describe("runMemoryFlushIfNeeded", () => {
     expect(await chat.checkpoint()).toBe("completed");
   });
 
-  it("tries a failing checkpoint once per compaction cycle in a turn and again in the next turn", async () => {
-    const storePath = path.join(rootDir, "sessions.json");
-    await writeTestSessionStore(storePath, "main", createFlushSessionEntry());
-    const checkpoint = async (attemptedCycles: Set<number>) =>
-      (
-        await runDefaultMemoryFlush(loadMainSessionEntry(storePath), {
-          storePath,
-          recoveryContextTokenBudget: 8_192,
-          attemptedCycles,
-        })
-      ).outcome;
-    const turn = new Set<number>();
-    runWithModelFallbackMock.mockRejectedValueOnce(new Error("model unavailable"));
-    expect(await checkpoint(turn)).toBe("failed");
-    expect(await checkpoint(turn)).toBe("skipped");
-    expect(runWithModelFallbackMock).toHaveBeenCalledOnce();
-    expect(await checkpoint(new Set())).toBe("completed");
-    await writeTestSessionStore(storePath, "main", {
-      ...loadMainSessionEntry(storePath),
-      compactionCount: 2,
-    });
-    expect(await checkpoint(turn)).toBe("completed");
-  });
-
   it.each(["initial plan resolution", "target validation"])(
     "records a failed %s attempt, cleans up, and retries",
     async (stage) => {

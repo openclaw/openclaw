@@ -14,6 +14,10 @@ import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/sessio
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import {
   SESSION_TOTAL_TOKENS_VERSION,
   type InternalSessionEntry as SessionEntry,
 } from "../../config/sessions.js";
@@ -76,18 +80,20 @@ type FlushOverrides = Required<
 
 async function runDefaultMemoryFlush(sessionEntry: SessionEntry, overrides: FlushOverrides) {
   const defaultModel = "anthropic/claude-opus-4-6";
+  const cfg = withTestModelContextTokens({
+    cfg: overrides.cfg ?? {},
+    followupRun: overrides.followupRun,
+    defaultModel,
+    contextTokens: 100_000,
+  });
+  setRuntimeConfigSnapshot(cfg);
   return await runMemoryFlushIfNeeded({
     defaultModel,
     resolvedVerboseLevel: "off",
     sessionEntry,
     sessionStore: { [overrides.sessionKey]: sessionEntry },
     ...overrides,
-    cfg: withTestModelContextTokens({
-      cfg: overrides.cfg ?? {},
-      followupRun: overrides.followupRun,
-      defaultModel,
-      contextTokens: 100_000,
-    }),
+    cfg,
   });
 }
 
@@ -109,6 +115,7 @@ describe("provider-owned memory flush", () => {
   });
 
   afterEach(() => {
+    clearRuntimeConfigSnapshot();
     setActivePluginRegistry(createEmptyPluginRegistry());
     clearMemoryPluginState();
   });

@@ -106,7 +106,7 @@ export async function readSessionLogSnapshot(params: {
     return snapshot;
   } catch {
     params.abortSignal?.throwIfAborted();
-    return params.includeTurnTaint ? { turnTainted: true } : { unavailable: true };
+    return params.includeTurnTaint ? { turnTainted: true } : { contextBoundary: "unavailable" };
   }
 }
 

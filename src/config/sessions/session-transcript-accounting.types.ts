@@ -26,7 +26,6 @@ export type SessionTranscriptUsageSnapshot = {
 export type SessionTranscriptAccountingSnapshot = {
   byteSize?: number;
   contextBoundary?: string;
-  unavailable?: boolean;
   eventCount?: number;
   turnTainted?: boolean;
   usage?: SessionTranscriptUsageSnapshot;

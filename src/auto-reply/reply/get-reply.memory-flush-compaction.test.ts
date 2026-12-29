@@ -245,7 +245,7 @@ function recordsNeverOfferedToNotes(sent: readonly Sent[]): number[][] {
 
 const untilAborted = (signal: AbortSignal) =>
   new Promise<never>((_resolve, reject) => {
-    const fail = () => reject(signal.reason);
+    const fail = () => reject(new Error("request aborted", { cause: signal.reason }));
     if (signal.aborted) {
       fail();
     } else {
@@ -269,7 +269,7 @@ it(
 );
 
 it(
-  "finishes the turn when the memory flush fails before each of several compactions",
+  "tries a failing memory flush once in a turn with several compactions",
   { timeout: 180_000 },
   () =>
     withLedgerChat(
@@ -287,9 +287,7 @@ it(
         expect(foreground.flatMap(({ kind }) => (kind === "ordinary" ? [] : [kind]))).toEqual([
           "flush",
           "summary",
-          "flush",
           "summary",
-          "flush",
           "summary",
         ]);
       },

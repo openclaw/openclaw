@@ -267,10 +267,13 @@ async function runCommandAttempts(
     abortSignal: params.opts.abortSignal,
   });
   const logicalTurnOpts = { ...params.opts, abortSignal: deferredLifecycle.signal };
-  const boundaryFlushCycles = new Set<number>();
+  let boundaryMemoryFlushFailed = false;
   const beforeRecoveryCompaction: AgentAttemptParams["beforeRecoveryCompaction"] = async (
     recovery,
   ) => {
+    if (boundaryMemoryFlushFailed) {
+      return "skipped: already failed this turn";
+    }
     assertTrajectoryCurrent();
     const [{ createCommandMaintenanceFollowup, readCommandMemoryCheckpointSessionEntry }, memory] =
       await Promise.all([import("./maintenance.js"), loadAgentRunnerMemoryRuntime()]);
@@ -287,6 +290,7 @@ async function runCommandAttempts(
       return "skipped: source session changed";
     }
     assertTrajectoryCurrent();
+    boundaryMemoryFlushFailed = true;
     const flushed = await memory.runMemoryFlushIfNeeded({
       cfg,
       followupRun: createCommandMaintenanceFollowup({
@@ -306,7 +310,6 @@ async function runCommandAttempts(
         operatorAuthority: params.opts.operatorAuthority,
       }),
       recoveryContextTokenBudget: recovery.contextTokenBudget,
-      attemptedCycles: boundaryFlushCycles,
       defaultModel: recovery.model,
       resolvedVerboseLevel: resolvedVerboseLevel ?? "off",
       sessionEntry: entry,
@@ -318,6 +321,7 @@ async function runCommandAttempts(
       attemptSignal: recovery.signal,
       opts: { runId },
     });
+    boundaryMemoryFlushFailed = ["failed", "exhausted"].includes(flushed.outcome);
     return flushed.outcome;
   };
   let liveSwitchMediaTaskIds: ReadonlySet<string> = new Set();

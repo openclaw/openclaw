@@ -135,6 +135,9 @@ export async function runEmbeddedFallbackCandidate(
       const embeddedRunParams: SourceReplyRunParams = {
         ...runBaseParams,
         beforeRecoveryCompaction: async (recovery) => {
+          if (turn.recoveryMemoryFlushFailed) {
+            return "skipped: already failed this turn";
+          }
           const entry =
             turn.sessionKey && turn.storePath
               ? await readSessionEntryInWorker({
@@ -145,6 +148,7 @@ export async function runEmbeddedFallbackCandidate(
           if (entry?.sessionId !== recovery.sessionId) {
             return "skipped: source session changed";
           }
+          turn.recoveryMemoryFlushFailed = true;
           const flushed = await runMemoryFlushIfNeeded({
             cfg: params.runtimeConfig,
             followupRun: {
@@ -153,7 +157,6 @@ export async function runEmbeddedFallbackCandidate(
               run: { ...candidateRun, ...recovery },
             },
             recoveryContextTokenBudget: recovery.contextTokenBudget,
-            attemptedCycles: (turn.recoveryFlushCycles ??= new Set()),
             defaultModel: recovery.model,
             resolvedVerboseLevel: turn.resolvedVerboseLevel,
             sessionEntry: entry,
@@ -166,6 +169,7 @@ export async function runEmbeddedFallbackCandidate(
             attemptSignal: recovery.signal,
             opts: { runId: params.runId },
           });
+          turn.recoveryMemoryFlushFailed = ["failed", "exhausted"].includes(flushed.outcome);
           return flushed.outcome;
         },
         lifecycleGeneration: params.getLifecycleGeneration(),
