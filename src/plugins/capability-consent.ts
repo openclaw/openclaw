@@ -363,7 +363,8 @@ export function createManagedPluginArtifactConsentHandler(params: {
         const priorAcceptanceCurrent =
           previousRecord !== undefined &&
           (resolveAcceptedSurfaceCurrent(previousRecord, previousDeclared) ||
-            (previous?.manifest?.format === "bundle" &&
+            (enabled &&
+              previous?.manifest?.format === "bundle" &&
               Date.parse(previousRecord.acceptedSurfaceAt ?? "") <
                 FIRST_RELEASE_LISTING_BUNDLE_MCP_SERVERS &&
               resolveAcceptedSurfaceCurrent(previousRecord, {

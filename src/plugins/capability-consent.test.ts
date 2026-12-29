@@ -449,6 +449,28 @@ it.each<[string, object, Partial<PluginInstallRecord>, object | undefined]>([
   },
 );
 
+it("leaves the review for later when a disabled bundle with unapproved MCP servers updates", async () => {
+  const files = { ".claude-plugin/plugin.json": { name: "bundle", ...bundleMcpServers } };
+  const previousDir = createArtifactFixture(files);
+  const consent = createConsent({
+    config: { plugins: { entries: { bundle: { enabled: false } } } },
+    updatingPluginIds: ["bundle"],
+    previousRecords: {
+      bundle: {
+        ...acceptedRecord(previousDir, "sha512-previous"),
+        ...approval(createDeclaredSurface()),
+        acceptedSurfaceAt: "2026-12-07T10:00:00.000Z",
+      },
+    },
+  });
+  await consent.onBeforePluginArtifactCommit(
+    makeArtifact(createArtifactFixture(files), "bundle", "update"),
+  );
+  expect(
+    consent.applyAcceptedSurface<PluginInstallRecord>("bundle", { source: "npm" }),
+  ).not.toHaveProperty("acceptedSurface");
+});
+
 it.each([
   ["a native plugin", pluginFiles("plugin", bundleMcpServers)],
   ["a bundle", { ".claude-plugin/plugin.json": { name: "plugin", ...bundleMcpServers } }],
