@@ -1557,14 +1557,23 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     },
   );
 
-  it.each([false, true])(
-    "authorizes private fork branch write before contributor fork failure unless checkout (checkout=%s)",
-    async (checkout) => {
+  it.each(
+    [false, true].flatMap((checkout) =>
+      (["owner", "collaborator"] as const).map((branchWriteVia) => ({
+        checkout,
+        branchWriteVia,
+      })),
+    ),
+  )(
+    "authorizes private fork branch write before contributor fork failure unless checkout (checkout=$checkout, branchWriteVia=$branchWriteVia)",
+    async ({ checkout, branchWriteVia }) => {
       const f = await fixture();
       f.baseRepo.private = true;
       f.fork.private = true;
       f.pr.user = { id: 42, login: "publisher" };
-      Object.assign(f.fork, { owner: { type: "User", id: 202 } });
+      Object.assign(f.fork, {
+        owner: { type: "User", id: branchWriteVia === "owner" ? 202 : 999 },
+      });
       overrideCommands((argv) => {
         const endpoint = argv.at(-1)!;
         if (argv.includes("graphql")) {
@@ -1602,6 +1611,99 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
         expect(error).toMatchObject({ malformed: false });
         expect((error as Error).message).toContain(readUnavailableMessage);
       }
+      expect(f.externalWrites).toEqual([]);
+    },
+  );
+
+  it.each(["matched fork 429", "later commit accepted", "all candidates denied"] as const)(
+    "preserves contributor evidence across missing author pages (%s)",
+    async (scenario) => {
+      const f = await fixture();
+      f.baseRepo.private = true;
+      f.fork.private = true;
+      f.pr.user = { id: 42, login: "publisher" };
+      const fork101 = scenario === "matched fork 429" ? "429" : "none";
+      const fork202 = scenario === "later commit accepted" ? "read" : "none";
+      let authorPageReads = 0;
+      overrideCommands((argv, input) => {
+        const endpoint = argv.at(-1)!;
+        if (argv.includes("graphql")) {
+          const variables = JSON.parse(String(input)).variables as { id?: string };
+          if (variables.id === "commit-1") {
+            authorPageReads++;
+            return commandResult(JSON.stringify({ data: { node: null } }));
+          }
+          const page = (id: string, ids: number[], nextAuthor: string | null = null) => ({
+            commit: {
+              id,
+              authors: {
+                nodes: ids.map((databaseId) => ({ user: { databaseId } })),
+                pageInfo: { hasNextPage: nextAuthor !== null, endCursor: nextAuthor },
+              },
+              committer: { user: { databaseId: 999 } },
+            },
+          });
+          return commandResult(
+            JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    headRefOid: HEAD,
+                    commits: {
+                      nodes: [
+                        page("commit-0", [101]),
+                        page("commit-1", [999], "authors-2"),
+                        ...(scenario === "later commit accepted" ? [page("commit-2", [202])] : []),
+                      ],
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                  },
+                },
+              },
+            }),
+          );
+        }
+        if (endpoint === "user/101") {
+          return commandResult(JSON.stringify({ id: 101, login: "contributor" }));
+        }
+        if (endpoint === "user/202") {
+          return commandResult(JSON.stringify({ id: 202, login: "secondary" }));
+        }
+        if (endpoint === "repos/example/repository/collaborators/contributor/permission") {
+          return commandResult(JSON.stringify({ permission: "read", user: { id: 101 } }));
+        }
+        if (endpoint === "repos/example/repository/collaborators/secondary/permission") {
+          return commandResult(JSON.stringify({ permission: "read", user: { id: 202 } }));
+        }
+        if (endpoint === "repos/contributor/repository/collaborators/contributor/permission") {
+          return fork101 === "429"
+            ? httpFailure("gh: API rate limit exceeded (HTTP 429)")
+            : commandResult(JSON.stringify({ permission: fork101, user: { id: 101 } }));
+        }
+        if (endpoint === "repos/contributor/repository/collaborators/secondary/permission") {
+          return commandResult(JSON.stringify({ permission: fork202, user: { id: 202 } }));
+        }
+        return undefined;
+      });
+      const run = f.inspectOwn({ accountIds: [101, 202], namedUpdate: "checkout" });
+      if (scenario === "later commit accepted") {
+        await expect(run).resolves.toMatchObject({ result: { author: { accountId: 42 } } });
+      } else {
+        const error = await run.catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(Error);
+        if (scenario === "matched fork 429") {
+          expect(error).toBeInstanceOf(GitHubPublicationReadUnavailableError);
+          expect((error as Error).message).toContain(readUnavailableMessage);
+          expect((error as Error).message).not.toContain(
+            "This publisher's PR has no verified publication by your profile.",
+          );
+        } else {
+          expect(error).not.toBeInstanceOf(GitHubPublicationReadUnavailableError);
+          expect((error as Error).message).toContain(unavailableMessage);
+          expect((error as Error).message).not.toContain(readUnavailableMessage);
+        }
+      }
+      expect(authorPageReads).toBe(1);
       expect(f.externalWrites).toEqual([]);
     },
   );

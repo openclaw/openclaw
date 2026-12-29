@@ -92,6 +92,7 @@ export async function findGitHubPullRequestContributor(params: {
     return false;
   };
   let after: string | null = null;
+  let incompleteError: GitHubPublicationReadUnavailableError | undefined;
   do {
     const response = await readGraphql(
       `query($owner: String!, $name: String!, $number: Int!, $after: String, $authorCursor: String) {
@@ -107,15 +108,17 @@ export async function findGitHubPullRequestContributor(params: {
       }`,
       { owner, name, number: params.number, after, authorCursor: null },
     );
-    if (response === undefined) {
-      return undefined;
-    }
     if (
-      isRecord(response) &&
-      isRecord(response.data) &&
-      (response.data.repository === null ||
-        (isRecord(response.data.repository) && response.data.repository.pullRequest === null))
+      response === undefined ||
+      (isRecord(response) &&
+        isRecord(response.data) &&
+        (response.data.repository === null ||
+          (isRecord(response.data.repository) && response.data.repository.pullRequest === null)))
     ) {
+      if (after !== null) {
+        incompleteError ??= unavailableError();
+        break;
+      }
       return undefined;
     }
     const parsed = pullRequestResponse.safeParse(response);
@@ -155,15 +158,12 @@ export async function findGitHubPullRequestContributor(params: {
           }`,
           { id: commit.id, authorCursor },
         );
-        if (moreResponse === undefined) {
-          return undefined;
-        }
         if (
-          isRecord(moreResponse) &&
-          isRecord(moreResponse.data) &&
-          moreResponse.data.node === null
+          moreResponse === undefined ||
+          (isRecord(moreResponse) && isRecord(moreResponse.data) && moreResponse.data.node === null)
         ) {
-          return undefined;
+          incompleteError ??= unavailableError();
+          break;
         }
         const more = authorsResponse.safeParse(moreResponse);
         if (!more.success) {
@@ -178,6 +178,9 @@ export async function findGitHubPullRequestContributor(params: {
     }
     after = next;
   } while (after);
+  if (incompleteError) {
+    throw incompleteError;
+  }
   return verifiedAccountIds.length > 0 || matchedUnverifiedIds.length > 0
     ? { verifiedAccountIds, unverifiedAccountIds: matchedUnverifiedIds }
     : undefined;
