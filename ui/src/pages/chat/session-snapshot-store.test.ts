@@ -10,7 +10,9 @@ import {
   requestResult,
   transactionComplete as transactionDone,
 } from "../../lib/chat/control-ui-database.runtime.ts";
+import { storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
 import { chatThumbnailWeight } from "../../lib/chat/row-display-facts.ts";
+import { createStorageMock } from "../../test-helpers/storage.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
 import { prewarmChatSnapshot } from "./chat-snapshot-prewarm.ts";
 import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
@@ -453,7 +455,13 @@ describe("persistent chat session snapshots", () => {
     expect(store.readReady(otherKey)).toBeUndefined();
     await prewarmChatSnapshot(firstKey);
     const pending = store.read(firstKey);
+    const queues = [snapshotHost, other, second].map(
+      (host) => `openclaw.control.chatOutbox.v1:tab:${storageTargetForComposer(host).key}`,
+    );
+    vi.stubGlobal("localStorage", createStorageMock());
+    queues.forEach((queue) => localStorage.setItem(queue, "{}"));
     await clearWarmBootState(snapshotHost.settings.gatewayUrl, snapshotHost.client);
+    expect(queues.map((queue) => localStorage.getItem(queue))).toEqual([null, "{}", "{}"]);
     expect(await pending).toBeNull();
     expect(store.readReady(firstKey)).toBeUndefined();
     expect(memory.has(firstKey)).toBe(false);

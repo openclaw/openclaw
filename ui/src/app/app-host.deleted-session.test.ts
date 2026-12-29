@@ -548,6 +548,10 @@ describe("OpenClaw shell deleted-session recovery", () => {
     vi.stubGlobal("sessionStorage", storage);
     const drafts = outbox(storage);
     drafts.write("retire me");
+    const closedTab = `openclaw.control.chatOutbox.v1:tab:${storageTargetForGateway(gatewayUrl, recoveryOwner.recoveryScope).key}`;
+    const local = createStorageMock();
+    vi.stubGlobal("localStorage", local);
+    local.setItem(closedTab, JSON.stringify({ [scopeKey]: { queue: [], updatedAt: 1 } }));
     const { shell, publishSessions } = recoveryShell({
       sessionKeys: [],
       deletedSessionKeys: [deletedKey],
@@ -570,6 +574,7 @@ describe("OpenClaw shell deleted-session recovery", () => {
         storage.getItem(`openclaw.control.chatComposer.v2:${encodeURIComponent(gatewayUrl)}`),
       ).toBeNull();
       drafts.expectRetired(state.deletedSessions[0]!.retireBeforeRevision);
+      expect(local.getItem(closedTab)).toBe("{}");
       expect(toast.textContent).toContain(cleanupWarning);
     });
     expect(toast.querySelectorAll(".app-toast")).toHaveLength(1);

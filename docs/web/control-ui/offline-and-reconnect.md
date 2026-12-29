@@ -131,7 +131,8 @@ attachment messages queue in the tab and send automatically after reconnect.
 
 If you close the tab or browser first, reopen the chat in the same browser. The
 queued messages return to their conversations and send once the Gateway is back.
-Over plain HTTP or in an incognito chat, closing the tab still discards them.
+This needs HTTPS or localhost. Over plain HTTP, in an OpenClaw incognito chat, or
+after **Forget this browser**, closing the tab discards them.
 
 | State                     | Meaning                                                                                    |
 | ------------------------- | ------------------------------------------------------------------------------------------ |

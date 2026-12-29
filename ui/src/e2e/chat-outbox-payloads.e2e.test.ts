@@ -183,6 +183,7 @@ suite.define(() => {
       await expectRequestCountStable(reopenedGateway, "chat.send", 1);
       await reopenedGateway.resolveDeferred("chat.send");
       await expect.poll(() => payloadCount(reopened)).toBe(0);
+      await expectRequestCountStable(reopenedGateway, "chat.send", 1);
     }));
 
   it("retains an attachment when its recovery module cannot load without replacing the chat view", () =>

@@ -1,3 +1,4 @@
+import { clearOutboxMirrors } from "../lib/chat/outbox-mirror.ts";
 import { clearStoredChatSnapshots } from "../pages/chat/session-snapshot-invalidation.ts";
 import { clearBootRecords, retirePendingBootRecord, type BootRecordOwner } from "./boot-record.ts";
 
@@ -11,6 +12,7 @@ export function clearWarmBootState(gatewayScope: string, owner: BootRecordOwner)
   if (!recoveryScope) {
     return Promise.resolve();
   }
+  clearOutboxMirrors(gatewayScope, recoveryScope);
   return clearStoredChatSnapshots(snapshotPrefix(gatewayScope, recoveryScope));
 }
 

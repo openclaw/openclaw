@@ -162,9 +162,11 @@ export async function removeOutboxPayloads(references: readonly PayloadReference
 }
 
 export async function transferOutboxPayloads(
-  references: readonly PayloadReference[],
+  keys: readonly string[],
+  from: string,
+  to: string,
 ): Promise<void> {
-  if (!references.length) {
+  if (!keys.length) {
     return;
   }
   const database = await openControlUiDatabase();
@@ -174,10 +176,10 @@ export async function transferOutboxPayloads(
   const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
   await Promise.all([
     transactionComplete(transaction),
-    ...references.map(async ({ key, tabId }) => {
+    ...keys.map(async (key) => {
       const row: unknown = await requestResult(store.get(key));
-      if (isRecord(row) && isRecord(row.owner)) {
-        store.put({ ...row, owner: { ...row.owner, tabId } });
+      if (isRecord(row) && isRecord(row.owner) && row.owner.tabId === from) {
+        store.put({ ...row, owner: { ...row.owner, tabId: to } });
       }
     }),
   ]);

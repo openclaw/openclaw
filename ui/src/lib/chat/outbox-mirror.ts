@@ -1,9 +1,10 @@
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { getSafeLocalStorage } from "../../local-storage.ts";
 import { outboxPayloadTab } from "./outbox-payload-store.runtime.ts";
 import type { StoredComposerSession } from "./outbox-store-codec.ts";
 
 const MIRROR_KEY_PREFIX = "openclaw.control.chatOutbox.v1:";
-const lastMirrored = new Map<string, string>();
+const mirrored = new Map<string, { payload: string; saved: Promise<boolean> }>();
 
 export function listOutboxMirrors(
   storage: Storage,
@@ -34,20 +35,53 @@ export function mirrorOutboxes(
       )
     : "";
   const previous =
-    lastMirrored.get(targetKey) ?? (listOutboxMirrors(storage, targetKey).length ? undefined : "");
+    mirrored.get(targetKey)?.payload ??
+    (listOutboxMirrors(storage, targetKey).length ? undefined : "");
   if (payload === previous) {
     return;
   }
-  lastMirrored.set(targetKey, payload);
-  void outboxPayloadTab()
+  const saved = outboxPayloadTab()
     .then((tabId) => {
       const key = `${MIRROR_KEY_PREFIX}${tabId}:${targetKey}`;
-      storage.removeItem(key);
       if (payload) {
         storage.setItem(key, payload);
+      } else {
+        storage.removeItem(key);
       }
+      return true;
     })
     .catch(() => {
-      lastMirrored.delete(targetKey);
+      mirrored.delete(targetKey);
+      return false;
     });
+  mirrored.set(targetKey, { payload, saved });
+}
+
+export async function outboxMirrorSaved(targetKey: string): Promise<boolean> {
+  return (await mirrored.get(targetKey)?.saved) ?? false;
+}
+
+export function retireMirroredSession(targetKey: string, sessionKey: string, before: number): void {
+  const storage = getSafeLocalStorage();
+  for (const { key } of storage ? listOutboxMirrors(storage, targetKey) : []) {
+    const { [sessionKey]: retired, ...kept } = JSON.parse(storage?.getItem(key) ?? "{}") as Record<
+      string,
+      StoredComposerSession
+    >;
+    if (retired && retired.updatedAt < before) {
+      storage?.setItem(key, JSON.stringify(kept));
+    }
+  }
+}
+
+export function clearOutboxMirrors(gatewayScope: string, recoveryScope: string): void {
+  const storage = getSafeLocalStorage();
+  const account = `account:${encodeURIComponent(recoveryScope)}`;
+  for (const { key, tabId } of storage ? listOutboxMirrors(storage, account) : []) {
+    const gatewayUrl = decodeURIComponent(tabId.slice(tabId.lastIndexOf(":") + 1));
+    if (gatewayCredentialScope(gatewayUrl) === gatewayScope) {
+      storage?.removeItem(key);
+    }
+  }
+  mirrored.clear();
 }

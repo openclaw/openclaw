@@ -1,12 +1,16 @@
 import { getSafeLocalStorage, getSafeSessionStorage } from "../../local-storage.ts";
-import { listOutboxMirrors } from "./outbox-mirror.ts";
+import { listOutboxMirrors, outboxMirrorSaved } from "./outbox-mirror.ts";
 import {
   outboxPayloadTab,
   outboxTabLockName,
   removeOutboxPayloads,
   transferOutboxPayloads,
 } from "./outbox-payload-store.runtime.ts";
-import { normalizeStoredSession } from "./outbox-store-codec.ts";
+import {
+  MAX_RETAINED_QUEUE_ITEMS,
+  MAX_STORED_SESSIONS,
+  normalizeStoredSession,
+} from "./outbox-store-codec.ts";
 import type { ComposerStorageTarget } from "./outbox-store-scope.ts";
 import {
   notifyStoredChatOutboxChanges,
@@ -23,10 +27,10 @@ async function adoptMirror(
   local: Storage,
   session: Storage,
   target: ComposerStorageTarget,
-  mirrorKey: string,
+  mirror: { key: string; tabId: string },
   tabId: string,
 ): Promise<void> {
-  const raw = local.getItem(mirrorKey);
+  const raw = local.getItem(mirror.key);
   if (!raw) {
     return;
   }
@@ -39,34 +43,52 @@ async function adoptMirror(
   const payloads = new Map(
     closed.flatMap(({ queue }) =>
       queue.flatMap(({ attachmentPayload }) =>
-        attachmentPayload
+        attachmentPayload?.tabId === mirror.tabId
           ? [[attachmentPayload.key, { ...attachmentPayload, tabId }] as const]
           : [],
       ),
     ),
   );
-  await transferOutboxPayloads([...payloads.values()]);
-  const store = readStoredOutboxStore(session, target);
-  const unused = new Map(payloads);
-  for (const { key, row, queue } of closed) {
-    const current = store.sessions[key];
-    const known = new Set(current?.queue?.map((item) => item.id));
-    const merged = [...(current?.queue ?? []), ...queue.filter((item) => !known.has(item.id))];
-    store.sessions[key] = {
-      ...(current ?? row),
-      queue: merged.map((item) => {
-        const payload = item.attachmentPayload && payloads.get(item.attachmentPayload.key);
-        if (!payload) {
-          return item;
-        }
-        unused.delete(payload.key);
-        return Object.assign({}, item, { attachmentPayload: payload });
-      }),
-    };
+  const merge = () => {
+    const store = readStoredOutboxStore(session, target);
+    const unused = new Map(payloads);
+    for (const { key, row, queue } of closed) {
+      const current = store.sessions[key];
+      const known = new Set(current?.queue?.map((item) => item.id));
+      const merged = [...(current?.queue ?? []), ...queue.filter((item) => !known.has(item.id))];
+      store.sessions[key] = {
+        ...(current ?? row),
+        queue: merged.map((item) => {
+          const payload = item.attachmentPayload && payloads.get(item.attachmentPayload.key);
+          if (!payload) {
+            return item;
+          }
+          unused.delete(payload.key);
+          return Object.assign({}, item, { attachmentPayload: payload });
+        }),
+      };
+    }
+    return { store, unused };
+  };
+  const queues = Object.values(merge().store.sessions).filter((row) => row.queue?.length);
+  if (
+    queues.length > MAX_STORED_SESSIONS ||
+    queues.some((row) => (row.queue?.length ?? 0) > MAX_RETAINED_QUEUE_ITEMS)
+  ) {
+    return;
   }
-  writeStoredOutboxStore(session, target, store);
-  local.removeItem(mirrorKey);
+  await transferOutboxPayloads([...payloads.keys()], mirror.tabId, tabId);
+  const { store, unused } = merge();
+  try {
+    writeStoredOutboxStore(session, target, store);
+  } catch (error) {
+    await transferOutboxPayloads([...payloads.keys()], tabId, mirror.tabId);
+    throw error;
+  }
   notifyStoredChatOutboxChanges();
+  if (await outboxMirrorSaved(target.key)) {
+    local.removeItem(mirror.key);
+  }
   await removeOutboxPayloads([...unused.values()]);
 }
 
@@ -91,7 +113,7 @@ export function adoptClosedTabOutboxes(state: ChatComposerScope): Promise<void> 
       if (mirror.tabId !== tabId) {
         await locks
           .request(outboxTabLockName(mirror.tabId), { ifAvailable: true }, (lock) =>
-            lock ? adoptMirror(local, session, target, mirror.key, tabId) : undefined,
+            lock ? adoptMirror(local, session, target, mirror, tabId) : undefined,
           )
           .catch(() => {});
       }
