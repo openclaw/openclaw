@@ -255,8 +255,9 @@ it("previews only jobs owned by OpenClaw ID people without starting the schedule
     const owner = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
     const person = await ensureCanonicalUserProfileForEmail("local@example.test");
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-    const saver = (profileId: string) => ({ saver: { profileId } });
-    const current = saver(owner.id);
+    const current = {
+      saver: { profileId: owner.id, accessSource: { kind: "openclaw-id" as const } },
+    };
     const timer: CronJobCreate = {
       name: claw.clawId,
       agentId: "main",
@@ -272,7 +273,8 @@ it("previews only jobs owned by OpenClaw ID people without starting the schedule
       expect(await impact()).toMatchObject({ scheduledWork: null });
       expect(cron.getLoadedJobs()).toBeUndefined();
       await cron.add(timer);
-      await cron.add(timer, saver(person.id));
+      await cron.add(timer, { saver: { profileId: person.id } });
+      await cron.add(timer, { saver: { profileId: owner.id } });
       expect(await impact()).toMatchObject({ scheduledWork: { enabled: 0, disabled: 0 } });
       const affected = await cron.add({ ...timer, name: "unrelated" }, current);
       await cron.add({ ...stream, enabled: false }, current);
@@ -361,7 +363,10 @@ it("suspends only OpenClaw ID people's jobs, revokes grants and requires fresh a
       payload: { kind: "agentTurn", message: "keep", toolsAllow: [] },
       delivery: { mode: "none" },
     };
-    const saver = { profileId: profile.id };
+    const saver = {
+      profileId: profile.id,
+      accessSource: { kind: "openclaw-id" as const, lineage },
+    };
     const person = await ensureCanonicalUserProfileForEmail("local@example.test");
     const stream: CronJobCreate = { ...timer, schedule: { kind: "stream", command: ["echo"] } };
     const mint = async (id: string) => {
@@ -392,7 +397,7 @@ it("suspends only OpenClaw ID people's jobs, revokes grants and requires fresh a
     try {
       const local = await cron.add(timer);
       const other = await cron.add(timer, {
-        saver: { ...saver, profileId: person.id },
+        saver: { profileId: person.id },
       });
       const job = await cron.add({ ...timer, declarationKey: "reset-test" }, { saver });
       const disabled = await cron.add({ ...timer, enabled: false }, { saver });
@@ -682,7 +687,7 @@ it.each(["reset", "unlink"])("stops a forced run on %s and keeps history", async
           delivery: { mode: "none" },
         },
         {
-          saver: { profileId },
+          saver: { profileId, accessSource: { kind: "openclaw-id", lineage } },
         },
       );
       const run = cron.run(job.id, "force");

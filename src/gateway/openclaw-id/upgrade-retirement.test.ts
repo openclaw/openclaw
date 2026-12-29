@@ -315,11 +315,12 @@ it("pauses only the OpenClaw ID owner's jobs across retries and restores for its
     updatedAtMs: 1,
     state: {},
     ownerProfileId: "profile-ada",
+    accessSource: { kind: "openclaw-id", lineage },
   };
   const other = {
     ...timer,
     id: "other",
-    ownerProfileId: "profile-bob",
+    accessSource: { kind: "gateway" as const },
   };
   let jobs = [timer, { ...timer, id: "disabled", enabled: false }, other];
   const snapshot = { nowMs: 10, defaultAgentId: "main" };
@@ -370,6 +371,10 @@ it("pauses only the OpenClaw ID owner's jobs across retries and restores for its
     restored: [{ id: job.id, enabled: true }],
     skipped: [],
   });
-  expect(restored.next.jobs[0]).toMatchObject({ enabled: true });
+  expect(restored.next.jobs[0]).toMatchObject({
+    enabled: true,
+    accessSource: { kind: "gateway" },
+  });
+  expect(restored.next.jobs[0]?.accessSource?.lineage).toBeUndefined();
   expect(restored.next.jobs[0]?.openClawIdSuspension).toBeUndefined();
 });

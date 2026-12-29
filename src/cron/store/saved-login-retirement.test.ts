@@ -89,7 +89,7 @@ it("does not limit an owner's job", () => {
       ...job,
       operatorSource: login({ profileId: "alice", scopes: ["operator.admin"] }),
     }).config,
-  ).toEqual({ ...job, ownerProfileId: "alice" });
+  ).toEqual({ ...job, ownerProfileId: "alice", accessSource: { kind: "gateway" } });
 });
 
 it("keeps a chat owner's stream on, with the sender counting for the watcher only", () => {
