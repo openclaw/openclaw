@@ -103,7 +103,7 @@ it("keeps a chat owner's stream on, with the sender counting for the watcher onl
       ...job,
       accessSource: {
         kind: "gateway",
-        watcher: { channel: "telegram", accountId: "default", senderId: "42" },
+        watcher: { version: 1, channel: "telegram", accountId: "default", senderId: "42" },
       },
     },
   });

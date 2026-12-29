@@ -59,7 +59,7 @@ function savedAccessSource(
       ? {
           watcher:
             channel && senderId && accountId
-              ? { channel, accountId, senderId }
+              ? { version: 1 as const, channel, accountId, senderId }
               : ("owner" as const),
         }
       : {}),
