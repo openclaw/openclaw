@@ -304,27 +304,6 @@ describe("resolveHttpResponseRetryAdvice", () => {
       JSON.stringify({ error: { attempts: [{ details: JSON.parse(retryInfo("75s")) }, {}] } }),
       2,
     ],
-    ...[
-      ["Retry after 2s", 2],
-      ["Resource exhausted", 75],
-    ].map(
-      ([message, expected]) =>
-        [
-          `intermediate headline with final ${message}`,
-          { "retry-after": "2" },
-          JSON.stringify({
-            error: {
-              attempts: [
-                {
-                  message: "Retry after 75s",
-                  details: { attempts: [{ details: { error: { message } } }] },
-                },
-              ],
-            },
-          }),
-          expected,
-        ] as const,
-    ),
     ["Retry-After header", { "retry-after": "1" }, "", 1],
     ["RetryInfo body", {}, retryInfo("1.2s"), 1.2],
     ["error.message prose", {}, JSON.stringify({ error: { message: "Retry after 3s" } }), 3],
@@ -360,6 +339,26 @@ describe("resolveHttpResponseRetryAdvice", () => {
   ])("reads %s", (_label, headers, bodyText, expected) => {
     expect(
       resolveHttpResponseRetryAdvice({ headers: new Headers(headers), status: 429, bodyText })
+        .floorSeconds,
+    ).toBe(expected);
+  });
+
+  it.each([
+    ["Retry after 2s", 2],
+    ["Resource exhausted", 75],
+  ])("bounds the intermediate wait when the final headline says %s", (message, expected) => {
+    const bodyText = JSON.stringify({
+      error: {
+        attempts: [
+          {
+            message: "Retry after 75s",
+            details: { attempts: [{ details: { error: { message } } }] },
+          },
+        ],
+      },
+    });
+    expect(
+      resolveHttpResponseRetryAdvice({ status: 503, headers: { "retry-after": "2" }, bodyText })
         .floorSeconds,
     ).toBe(expected);
   });

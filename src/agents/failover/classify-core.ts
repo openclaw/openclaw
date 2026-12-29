@@ -454,7 +454,7 @@ export function classifyFailoverSignalCore(
   classifyProviderError?: ProviderErrorClassifier,
 ): FailoverClassification | null {
   const { signal, rejectedInput } = classificationSignal(input);
-  const prepared = input.message && readProviderFailure(input, input.message);
+  const prepared = input.message ? readProviderFailure(input, input.message) : undefined;
   if (signal.code === LOCAL_SERVICE_ERROR_CODE) {
     return { kind: "reason", reason: "route_unavailable", sameModelRetry: false };
   }
