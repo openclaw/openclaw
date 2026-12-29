@@ -1461,6 +1461,9 @@ describe("qa mock openai server", () => {
       expect(await openAiReply(server, [result], afterSummary)).not.toBe(marker);
       findToolCall(await respondOpenAi(server, running, afterSummary), "wait");
       const wait = findToolCall(await respondOpenAi(server, running, options("waiting")), "wait");
+      expect(
+        findToolCall(await respondOpenAi(server, [rootAgain], options("waiting")), "wait"),
+      ).toEqual(wait);
       const resumed = toolResult(callIdOf(wait, "wait"), result.output);
       for (const [index, alias] of [
         { tool_call_id: call_id },
@@ -1606,6 +1609,10 @@ describe("qa mock openai server", () => {
       expectNoTool(await respondOpenAi(server, chain, options("waiting")));
       const polling = options("polling");
       const second = findToolCall(await respondOpenAi(server, chain, polling), "wait");
+      expect(callIdOf(second, "wait")).not.toBe(callIdOf(wait, "wait"));
+      const retry = { ...stillPending, call_id: `${stillPending.call_id}|${String(wait.id)}` };
+      expect(findToolCall(await respondOpenAi(server, [retry], polling), "wait")).toEqual(second);
+      expect(findToolCall(await respondOpenAi(server, [pending], polling), "wait")).toEqual(wait);
       const done = toolResult(callIdOf(second, "wait"), result.output);
       const plain = { ...functionCall("write", compactionWriteArgs, call_id), id: exec.id };
       const direct = toolResult(
@@ -2322,7 +2329,10 @@ describe("qa mock openai server", () => {
     const closed = [...running, first, done];
     expectNoTool(await respondOpenAi(server, [...closed, second, next], options("closed")));
     const chain = [...running, first, waiting(first), second, next];
-    findToolCall(await respondOpenAi(server, chain, options("live")), "wait");
+    const live = options("live");
+    const third = findToolCall(await respondOpenAi(server, chain, live), "wait");
+    expect(findToolCall(await respondOpenAi(server, [next], live), "wait")).toEqual(third);
+    expect(findToolCall(await respondOpenAi(server, [pending], live), "wait")).toEqual(first);
   });
 
   it("binds result-only read retries to the first wait target", async () => {
@@ -2336,7 +2346,9 @@ describe("qa mock openai server", () => {
     const pending = receipt(`${id}|${String(exec.id)}`, "first");
     const wait = findToolCall(await respondOpenAi(server, [pending], options), "wait");
     expectNoTool(await respondOpenAi(server, [receipt(id, "other")], options));
-    findToolCall(await respondOpenAi(server, [receipt(id, "first")], options), "wait");
+    expect(
+      findToolCall(await respondOpenAi(server, [receipt(id, "first")], options), "wait"),
+    ).toEqual(wait);
     const poll = receipt(callIdOf(wait, "wait"), "first");
     findToolCall(await respondOpenAi(server, [poll], options), "wait");
   });
@@ -2473,7 +2485,7 @@ describe("qa mock openai server", () => {
         );
         expectNoTool(late);
         expect(outputText(late)).toBe("");
-        findToolCall(await respondOpenAi(server, [pending], session), "wait");
+        expect(findToolCall(await respondOpenAi(server, [pending], session), "wait")).toEqual(wait);
       }
     },
   );
@@ -4055,9 +4067,12 @@ describe("qa mock openai server", () => {
     const id = callIdOf(exec, "exec");
     await send(1);
     const pending = toolResult(id, JSON.stringify({ status: "waiting", runId: "rotated" }));
-    const wait = findToolCall(await respondOpenAi(server, [pending], options), "wait");
-    const duplicate = findToolCall(await respondOpenAi(server, [pending], options), "wait");
-    expect(callIdOf(duplicate, "wait")).not.toBe(callIdOf(wait, "wait"));
+    const [firstReply, retryReply] = await Promise.all([
+      respondOpenAi(server, [pending], options),
+      respondOpenAi(server, [pending], options),
+    ]);
+    const wait = findToolCall(firstReply, "wait");
+    expect(findToolCall(retryReply, "wait")).toEqual(wait);
     const yieldOptions = {
       tools: [SESSIONS_YIELD_TOOL],
       client_metadata: { session_id: "rotated-yield" },
@@ -4162,8 +4177,9 @@ describe("qa mock openai server", () => {
       }
       expectNoTool(await respondOpenAi(server, history, opts));
     }
+    expect(findToolCall(await respondOpenAi(server, [pending], options), "wait")).toEqual(wait);
     const resumed = toolResult(callIdOf(wait, "wait"), receipt);
-    const second = toolResult(callIdOf(duplicate, "wait"), receipt);
+    const second = { ...resumed, call_id: `${resumed.call_id}|${String(wait.id)}` };
     for (const input of [
       [resumed],
       [second],

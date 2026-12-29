@@ -201,6 +201,7 @@ import {
   buildPendingCodeModeWait,
   buildFailedReadScenarioEvents,
   readScenarioToolCompletion,
+  replayCodeModeWait,
   resolveCurrentToolDeclarationSurface,
   selectReplacementTaskInput,
   readRestartCheckpointProgress,
@@ -1904,8 +1905,6 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       ((prior.write !== undefined && !compactionTask) ||
         (prior.promptDigest !== undefined && prior.promptDigest !== promptDigest));
     const attachedWrite = compactionTask && (matchesWrite || isCompactionRetryWrite(completion));
-    // A terminal receipt can arrive after the next kickoff. Whether the old
-    // write succeeded or failed, keep that receipt with its original task.
     const newWriteAfterResult =
       compactionRequested &&
       activeTask.startsTask &&
@@ -1970,6 +1969,12 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       ) {
         task.write = echoedPlan;
         task.compactionRetry = canonicalWrite ? "idle" : "active";
+      } else if (
+        echoedPlan.plannedWireToolName === "exec" &&
+        codeModeControlJson?.status === "waiting" &&
+        !compactionTask
+      ) {
+        task.exec = echoedPlan;
       }
     }
     const completedToolCallId = recovering
@@ -1977,8 +1982,6 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       : completion.completedToolCallId;
     const currentCompactionWrite =
       completedToolCallId !== undefined && completedToolCallId === task.write?.plannedToolCallId;
-    // A failed write ends every wait on that exec. Preserve the binding so
-    // a redelivered pending receipt cannot restart the run or claim success.
     if (
       currentCompactionWrite &&
       task.compactionRetry === "active" &&
@@ -2129,7 +2132,15 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     if (request.route === "anthropic-messages") {
       events = adaptAnthropicToolCallIds(events);
     }
-    const plannedTool = extractScenarioPlannedTool(events);
+    let plannedTool = extractScenarioPlannedTool(events);
+    const replay =
+      plannedTool.name === "wait" && root
+        ? replayCodeModeWait(task, root, toolOutputCallId, plannedTool.args)
+        : undefined;
+    if (replay) {
+      events = replay;
+      plannedTool = extractScenarioPlannedTool(events);
+    }
     const terminalRequesterCase =
       subagentTurn?.kind === "kickoff" ? subagentTurn.caseName : undefined;
     const runtime = /\bRuntime:\s*([^\n]+)/u.exec(extractAllRequestTexts(input, body))?.[1];
@@ -2198,7 +2209,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         task.write = plan;
       } else if (plan.plannedWireToolName === "exec") {
         task.exec = plan;
-      } else if (plan.plannedToolName === "wait" && root) {
+      } else if (plan.plannedToolName === "wait" && root && !replay) {
         if (task.waits.length === MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {
           task.waits.shift();
         }

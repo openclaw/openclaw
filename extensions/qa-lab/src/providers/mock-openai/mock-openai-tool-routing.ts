@@ -5,6 +5,7 @@ import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   type MockOpenAiCodeModeExecSurface,
   type FindMockToolPlan,
+  type MockScenarioState,
   type MockToolPlan,
   MOCK_OPENAI_DEBUG_REQUEST_LIMIT,
   matchesMockCall,
@@ -43,6 +44,7 @@ import {
   readToolOutputCallId,
 } from "./mock-openai-input.js";
 import { missingReadError } from "./mock-openai-scenario-task.js";
+import { MockResponseStream } from "./mock-openai-stream.js";
 import {
   buildCustomToolCallEventsWithInput,
   buildToolCallEventsWithArgs as buildRawToolCallEventsWithArgs,
@@ -395,6 +397,35 @@ export function buildPendingCodeModeWait(
     : undefined;
 }
 
+export function replayCodeModeWait(
+  task: MockScenarioState["task"],
+  root: MockToolPlan,
+  receipt: string,
+  args: Record<string, unknown> | undefined,
+) {
+  const parentId = baseCallId(receipt);
+  const last = task.waits.findLast((wait) => wait.root === root);
+  if ((last ?? root).plannedToolCallId === parentId) {
+    return undefined;
+  }
+  const prior = task.waits.findLast(
+    (wait) =>
+      wait.root === root && wait.toolOutputCallId && baseCallId(wait.toolOutputCallId) === parentId,
+  );
+  if (!args || !prior?.plannedToolCallId || !isDeepStrictEqual(prior.plannedToolArgs, args)) {
+    return buildAssistantEvents("");
+  }
+  const stream = new MockResponseStream(`resp_${prior.plannedToolCallId}`);
+  stream.tool({
+    type: "function_call",
+    name: "wait",
+    arguments: JSON.stringify(args),
+    call_id: prior.plannedToolCallId,
+    id: prior.plannedToolItemId ?? `fc_${prior.plannedToolCallId}`,
+  });
+  return stream.complete(16);
+}
+
 function conflictsWithToolPlan(
   input: ResponsesInputItem[],
   plan: NonNullable<ReturnType<FindMockToolPlan>>,
@@ -535,8 +566,6 @@ function readEchoedWaits(
   const seen = new Set([chain.root.call_id]);
   let parent = chain.root;
   let pendingId: string | undefined;
-  // The mock issues one wait per pending result. A restart can recover the
-  // serial chain, but a replayed receipt cannot authorize another child.
   for (let i = first + 1; i < end; i++) {
     const item = input[i];
     if (!item) {

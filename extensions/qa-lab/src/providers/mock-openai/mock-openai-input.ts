@@ -572,8 +572,6 @@ export function extractLatestToolOutput(input: ResponsesInputItem[]) {
   return stringifyFunctionCallOutput(input.findLast(isResponsesToolCallOutput)?.output);
 }
 
-// Tool diagnostics can quote earlier success text. Classify the enclosing
-// result before either matching prose or unwrapping its value.
 export function readToolOutputState(item: ResponsesInputItem | undefined, text: string) {
   const output = parseCodeModeOutput(text);
   if (
