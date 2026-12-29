@@ -197,13 +197,20 @@ export async function saveAgentIdentityEdit(
   if (!assertCurrent) {
     return "The name in IDENTITY.md differs from agent settings. Only the owner can save the new name in settings.";
   }
-  const failed = "The identity file changed, but I couldn’t confirm the name in agent settings.";
+  const failed =
+    "I couldn’t confirm the name in agent settings. Check the saved name before confirming the rename.";
   const pending =
     "The name was saved in settings. Restart the Gateway to apply it before confirming the live name.";
-  if (edit.before === undefined || parseIdentityMarkdown(edit.before)?.name === updated) {
-    return "The file edit did not verify a name change. Check the live agent name before confirming a rename.";
-  }
   const name = sanitizeAgentIdentityLine(updated);
+  const checkSavedName = async () => {
+    const saved = await readConfigFileSnapshot();
+    return saved.valid && resolveAgentConfig(saved.sourceConfig, agentId)?.identity?.name === name
+      ? pending
+      : failed;
+  };
+  if (edit.before === undefined || parseIdentityMarkdown(edit.before)?.name === updated) {
+    return checkSavedName();
+  }
   const file = await readWorkspaceFileWithGuards({
     workspaceDir: dir,
     filePath: edit.filePath,
@@ -246,10 +253,7 @@ export async function saveAgentIdentityEdit(
     throw new Error(failed, { cause: error });
   }
   if (!application.claimed || (await application.result) !== "applied") {
-    const saved = await readConfigFileSnapshot();
-    return saved.valid && resolveAgentConfig(saved.sourceConfig, agentId)?.identity?.name === name
-      ? pending
-      : failed;
+    return checkSavedName();
   }
   return "OpenClaw saved the new name in agent settings.";
 }

@@ -1,8 +1,13 @@
 import { stat as fsStat } from "node:fs/promises";
 import { AsyncContext } from "../../../shared/async-context.js";
 
+type FileWriteObserver = {
+  readBefore: () => Promise<string | undefined>;
+  record: (before: string | undefined, content: string) => void;
+};
+
 export const fileWriteObserver = new AsyncContext<
-  (filePath: string, before: string | undefined, content: string) => void
+  (filePath: string) => FileWriteObserver | undefined
 >(Symbol("fileWriteObserver"));
 
 export type PersistedFileStat = {

@@ -30,7 +30,7 @@ export function isFileMemoryStarter(name: string, content: string): boolean {
   return Boolean(hash) && sha256Hex(content) === hash;
 }
 
-const OTHER_GENERATED_TEMPLATE_SHA256: Readonly<Record<string, readonly string[]>> = {
+const RETIRED_GENERATED_TEMPLATE_SHA256: Readonly<Record<string, readonly string[]>> = {
   [DEFAULT_AGENTS_FILENAME]: [
     "1e17784e422c0e47e44c5214d0b37092f7b378bb2d3746976032be3075203c88",
     "490fc2b32865dd310a3af1225a409ac5c942d89ba456167feb0fd95e2807aaff",
@@ -51,8 +51,6 @@ const OTHER_GENERATED_TEMPLATE_SHA256: Readonly<Record<string, readonly string[]
     "f1ca0312afae15dee389671c566cb25c11290ccc344f4a97d306f7d9af85a438",
   ],
   [DEFAULT_IDENTITY_FILENAME]: [
-    "fe4a7a862704349ce981ebe4ace775c3577d0a6c65a08b042e27069e0d95ee0f",
-    "5c977a0c110524e5e852a778cdf84de1f1fbd9cfd416ec055d0a9fb4b317ea92",
     "59b223766c8dd978162044e333a684c72e22af753d1ba3dc3bff4b2d915c54e2",
     "d1b9cea71ba4214fdd266b2b2a28adcada0489b2845858aaaae23eb4aaf4c981",
   ],
@@ -97,7 +95,7 @@ export async function isGeneratedTemplateHash(fileName: string, hash: string): P
   const current = await loadOptionalWorkspaceTemplate(fileName);
   return (
     (current !== undefined && hash === sha256Hex(current)) ||
-    OTHER_GENERATED_TEMPLATE_SHA256[fileName]?.includes(hash) === true
+    RETIRED_GENERATED_TEMPLATE_SHA256[fileName]?.includes(hash) === true
   );
 }
 

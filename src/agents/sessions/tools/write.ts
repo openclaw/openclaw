@@ -165,7 +165,9 @@ export function createWriteTool(
         async () => {
           const precheck = await readOriginalWriteState(absolutePath, content, ops, signal);
           assertFileToolNotAborted(signal);
+          const observer = fileWriteObserver.getStore()?.(absolutePath);
           if (precheck.state === "same") {
+            observer?.record(content, content);
             return textResult(
               `No changes made to ${path}. The file already has identical content.`,
               {
@@ -209,6 +211,9 @@ export function createWriteTool(
               : await planFileWriteDiff({ path, content, beforeText }, signal);
             details = { changed: true, ...(created === undefined ? {} : { created }), ...receipt };
           }
+          if (observer && beforeText === undefined) {
+            beforeText = await observer.readBefore();
+          }
           assertFileToolNotAborted(signal);
           try {
             await ops.mkdir?.(dir);
@@ -220,7 +225,7 @@ export function createWriteTool(
                 `Write verification failed for ${path}: the persisted regular file does not match the requested content. Inspect the target and retry.`,
               );
             }
-            fileWriteObserver.getStore()?.(absolutePath, beforeText, content);
+            observer?.record(beforeText, content);
             return successfulWriteResult(path, content, details);
           } catch (error: unknown) {
             if (isWriteRecoveryCandidate(error, signal)) {
@@ -230,7 +235,7 @@ export function createWriteTool(
                 (precheck.state === "unknown" &&
                   (await didWriteMetadataChange(absolutePath, precheck.beforeStat, ops, signal)));
               if (verified && changed) {
-                fileWriteObserver.getStore()?.(absolutePath, beforeText, content);
+                observer?.record(beforeText, content);
                 return successfulWriteResult(path, content, details);
               }
             }

@@ -176,7 +176,7 @@ export function createEditTool(
               );
             }
 
-            fileWriteObserver.getStore()?.(absolutePath, rawContent, plan.content);
+            fileWriteObserver.getStore()?.(absolutePath)?.record(rawContent, plan.content);
             return textResult<EditToolDetails>(
               `Successfully replaced ${editCount} block(s) in ${path}.`,
               { changed: true, ...plan.receipt },
@@ -188,7 +188,7 @@ export function createEditTool(
               recoveryContent !== undefined &&
               (await verifyPersistedUtf8File(absolutePath, recoveryContent, ops, signal))
             ) {
-              fileWriteObserver.getStore()?.(absolutePath, rawContent, recoveryContent);
+              fileWriteObserver.getStore()?.(absolutePath)?.record(rawContent, recoveryContent);
               return textResult<EditToolDetails>(
                 `Successfully replaced ${editCount} block(s) in ${path}.`,
                 { changed: true, diff: "" },

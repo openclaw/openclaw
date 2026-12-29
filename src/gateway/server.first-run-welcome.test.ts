@@ -6,6 +6,7 @@ import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/inde
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { finalizeAgentTools } from "../agents/agent-tools.finalize.js";
 import { createHostWorkspaceEditTool } from "../agents/agent-tools.read.js";
+import { createApplyPatchTool } from "../agents/apply-patch.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { registerRuntimeConfigWriteListener } from "../config/runtime-snapshot.js";
@@ -106,8 +107,8 @@ test("fresh setup waits for the first chat and saves the chosen name from the wo
             return result;
           };
         }
-        const [edit] = finalizeAgentTools({
-          tools: [tool],
+        const [edit, patch] = finalizeAgentTools({
+          tools: [tool, createApplyPatchTool({ cwd: workspace })],
           wrapBeforeToolCallHook: chat === sessionKey,
           hookContext: {
             agentId: "main",
@@ -124,11 +125,27 @@ test("fresh setup waits for the first chat and saves the chosen name from the wo
             operatorAuthority: opts?.operatorAuthority,
             receiptAuthority: () => signal.throwIfAborted(),
           },
-          () =>
-            edit.execute(`edit-${name}`, {
+          async () => {
+            const edited = await edit.execute(`edit-${name}`, {
               path: name === "Nova" ? `${workspace}/./IDENTITY.md` : "IDENTITY.md",
               edits: [{ oldText: `- Name: ${before}`, newText: `- Name: ${name}` }],
-            }),
+            });
+            if (superseded) {
+              assert.isDefined(patch);
+              await patch.execute("reformat", {
+                input: [
+                  "*** Begin Patch",
+                  "*** Delete File: IDENTITY.md",
+                  "*** Add File: IDENTITY.md",
+                  "+# Identity",
+                  "+- Name: Pip",
+                  "+- Vibe: Friendly",
+                  "*** End Patch",
+                ].join("\n"),
+              });
+            }
+            return edited;
+          },
         );
         receipt = result.content;
         return { text: "Done." };
@@ -146,7 +163,7 @@ test("fresh setup waits for the first chat and saves the chosen name from the wo
         payload: { status: "ok" },
       });
       const saved = await fs.readFile(file, "utf8");
-      expect(saved).toContain(`- Name: ${superseded ? "Pip" : name}`);
+      expect(saved).toContain(superseded ? "# Identity\n- Name: Pip" : `- Name: ${name}`);
       expect(saved).toContain("- Vibe: Friendly");
       expect.soft(receipt).toContainEqual({
         type: "text",

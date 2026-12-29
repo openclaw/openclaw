@@ -152,7 +152,8 @@ function bindIdentityEdit(tool: AnyAgentTool, ctx: HookContext): AnyAgentTool {
   ) {
     return tool;
   }
-  const identity = path.resolve(ctx.workspaceDir, DEFAULT_IDENTITY_FILENAME);
+  const workspaceDir = ctx.workspaceDir;
+  const identity = path.resolve(workspaceDir, DEFAULT_IDENTITY_FILENAME);
   const execute: AnyAgentTool["execute"] = async (...args) => {
     const [, params, signal] = args;
     if (tool.name === "exec" || tool.name === "bash") {
@@ -181,12 +182,22 @@ function bindIdentityEdit(tool: AnyAgentTool, ctx: HookContext): AnyAgentTool {
     }
     const cfg = gateway.getRuntimeConfig();
     let change: { before?: string; content: string } | undefined;
-    const result = await fileWriteObserver.run(
-      (filePath, before, content) => {
-        if (path.resolve(filePath) === identity) {
-          change = { before: change ? change.before : before, content };
-        }
+    const observer = {
+      async readBefore() {
+        const { readWorkspaceFileWithGuards } = await import("./workspace-file-read.js");
+        const file = await readWorkspaceFileWithGuards({
+          workspaceDir,
+          filePath: identity,
+          rejectAliases: true,
+        });
+        return file.ok ? file.content : undefined;
       },
+      record(before: string | undefined, content: string) {
+        change = { before: change ? change.before : before, content };
+      },
+    };
+    const result = await fileWriteObserver.run(
+      (filePath) => (path.resolve(filePath) === identity ? observer : undefined),
       () => tool.execute(...args),
     );
     if (change) {
