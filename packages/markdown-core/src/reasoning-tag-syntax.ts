@@ -1,5 +1,5 @@
 export type ReasoningTagTextDelta =
-  | { kind: "text"; text: string; bufferedPrefixLength?: number }
+  | { kind: "text"; text: string }
   | { kind: "thinking"; text: string };
 
 export const REASONING_TAG_NAMES = [
@@ -227,7 +227,6 @@ export function reduceReasoningText(
     mode: "hide" | "visible" | "static-strict" | "static-preserve";
     scope: "all" | "leading";
     start?: number;
-    onText?: (output: readonly ReasoningTagTextDelta[], offset: number, length: number) => void;
     checkpoint?: ReductionCheckpoint;
   },
 ): ReasoningTagTextDelta[] {
@@ -248,7 +247,7 @@ export function reduceReasoningText(
       state.visibleEver = true;
     }
   };
-  const append = (value: string, offset: number) => {
+  const append = (value: string) => {
     if (!value) {
       return;
     }
@@ -257,7 +256,6 @@ export function reduceReasoningText(
       state.pending.protectedClose ||= scanReasoningTags(value).tags.some((tag) => tag.isClose);
     } else {
       emit("text", value);
-      options.onText?.(output, offset, value.length);
     }
   };
 
@@ -283,17 +281,17 @@ export function reduceReasoningText(
 
   for (const [tagIndex, tag] of tags.entries()) {
     const beforeTag = text.slice(cursor, tag.index);
-    append(beforeTag, cursor);
+    append(beforeTag);
     const tagEnd = tag.index + tag.text.length;
     if (checkpoint && tag.index < checkpoint.boundary && tagEnd > checkpoint.boundary) {
       checkpoint.holdStart = Math.min(checkpoint.holdStart, tag.index);
     }
 
     if (tag.isSelfClosing) {
+      if (checkpoint && state.depth === 0 && options.scope === "leading" && state.visibleEver) {
+        checkpoint.terminalLiteral = true;
+      }
       if (state.depth === 0 && options.scope === "leading" && state.visibleEver) {
-        if (checkpoint) {
-          checkpoint.terminalLiteral = true;
-        }
         emit("text", text.slice(tag.index));
         cursor = text.length;
         break;
@@ -357,7 +355,7 @@ export function reduceReasoningText(
     }
 
     if (options.mode === "visible") {
-      append(tag.text, tag.index);
+      append(tag.text);
     } else {
       const after = text.slice(tagEnd);
       const rawBefore = Boolean(beforeTag.trim()) || (cursor === start && checkpoint?.rawBefore);
@@ -377,7 +375,7 @@ export function reduceReasoningText(
     cursor = tagEnd;
   }
 
-  append(text.slice(cursor), cursor);
+  append(text.slice(cursor));
   if (checkpoint) {
     checkpoint.rawBefore =
       Boolean(text.slice(cursor).trim()) || (cursor === start && checkpoint.rawBefore);

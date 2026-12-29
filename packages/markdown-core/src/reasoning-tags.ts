@@ -6,7 +6,7 @@ import {
   parseReasoningTagName,
   reduceReasoningText,
   scanReasoningTags,
-  type ReasoningTagTextDelta,
+  type ReasoningTagTextDelta as ParsedDelta,
   type ReductionState,
 } from "./reasoning-tag-parser.js";
 
@@ -15,7 +15,7 @@ export {
   parseMarkdownOwnership,
   scanReasoningTags,
 } from "./reasoning-tag-parser.js";
-export type { ReasoningTagTextDelta } from "./reasoning-tag-parser.js";
+export type ReasoningTagTextDelta = ParsedDelta & { bufferedPrefixLength?: number };
 
 const MARKDOWN_CONTAINER_LINE_RE = /^(?: {0,3}(?:>|[-+*][\t ]|\d{1,9}[.)][\t ]))/mu;
 
@@ -69,19 +69,6 @@ export interface ReasoningTagTextPartitioner {
   isInsideReasoning(): boolean;
 }
 
-function trackBufferedText(boundary: number) {
-  if (boundary <= 0) {
-    return undefined;
-  }
-  return (output: readonly ReasoningTagTextDelta[], offset: number, length: number) => {
-    const delta = output.at(-1);
-    if (delta?.kind === "text" && offset < boundary) {
-      delta.bufferedPrefixLength =
-        (delta.bufferedPrefixLength ?? 0) + Math.min(length, boundary - offset);
-    }
-  };
-}
-
 export function createReasoningTagTextPartitioner(settings?: {
   markBufferedText?: boolean;
 }): ReasoningTagTextPartitioner {
@@ -127,31 +114,67 @@ export function createReasoningTagTextPartitioner(settings?: {
     nonFinalCloseReparseUsed = false;
   };
 
-  const merge = (target: ReasoningTagTextDelta[], additions: ReasoningTagTextDelta[]) => {
+  const merge = (target: ReasoningTagTextDelta[], additions: ParsedDelta[], held: number) => {
+    let remaining = Math.max(0, held);
     for (const addition of additions) {
       const previous = target.at(-1);
+      const buffered = addition.kind === "text" ? Math.min(remaining, addition.text.length) : 0;
       if (previous?.kind === addition.kind) {
-        if (previous.kind === "text" && addition.kind === "text" && addition.bufferedPrefixLength) {
-          previous.bufferedPrefixLength =
-            (previous.bufferedPrefixLength ?? 0) + addition.bufferedPrefixLength;
-        }
         previous.text += addition.text;
+        if (buffered > 0) {
+          previous.bufferedPrefixLength = (previous.bufferedPrefixLength ?? 0) + buffered;
+        }
       } else {
-        target.push({ ...addition });
+        target.push(buffered > 0 ? { ...addition, bufferedPrefixLength: buffered } : addition);
       }
+      remaining -= buffered;
     }
   };
 
   const mergeVisible = (output: ReasoningTagTextDelta[], text: string) => {
-    merge(output, [
-      {
-        kind: "text",
-        text,
-        ...(emitted < bufferedBefore
-          ? { bufferedPrefixLength: Math.min(text.length, bufferedBefore - emitted) }
-          : {}),
-      },
-    ]);
+    merge(output, [{ kind: "text", text }], bufferedBefore - emitted);
+  };
+
+  const reduceStream = (
+    output: ReasoningTagTextDelta[],
+    start: number,
+    end: number,
+    codeSpans: Array<[number, number]>,
+    tags: ReturnType<typeof scanReasoningTags>["tags"],
+    final: boolean,
+    recoverUnclosed = true,
+  ) => {
+    let cursor = start;
+    const reduceThrough = (limit: number) => {
+      if (limit <= cursor) {
+        return;
+      }
+      merge(
+        output,
+        reduceReasoningText(source.slice(0, limit), codeSpans, reduction, {
+          start: cursor,
+          final,
+          recoverUnclosed,
+          mode: strictMode ? "hide" : "visible",
+          scope: "all",
+        }),
+        final ? bufferedBefore : bufferedBefore - cursor,
+      );
+      cursor = limit;
+    };
+    if (start < bufferedBefore && bufferedBefore < end) {
+      const boundary = bufferedBefore - start;
+      const crossing = tags.find(
+        (tag) => tag.index < boundary && tag.index + tag.text.length > boundary,
+      );
+      if (crossing) {
+        reduceThrough(start + crossing.index);
+        reduceThrough(start + crossing.index + crossing.text.length);
+      } else {
+        reduceThrough(bufferedBefore);
+      }
+    }
+    reduceThrough(end);
   };
 
   const reduceSafePrefix = (
@@ -162,15 +185,7 @@ export function createReasoningTagTextPartitioner(settings?: {
   ) => {
     const scan = scanReasoningTags(source.slice(start, end), false);
     const reduceEnd = scan.pendingStart === undefined ? end : start + scan.pendingStart;
-    merge(
-      output,
-      reduceReasoningText(source.slice(start, reduceEnd), [], reduction, {
-        final: false,
-        onText: trackBufferedText(bufferedBefore - start),
-        mode: "visible",
-        scope: "all",
-      }),
-    );
+    reduceStream(output, start, reduceEnd, [], scan.tags, false);
     emitted = reduceEnd;
     fastPathCheckedThrough = reduceEnd;
     if (scan.pendingStart !== undefined) {
@@ -307,6 +322,7 @@ export function createReasoningTagTextPartitioner(settings?: {
           mode: strictMode ? "hide" : "visible",
           scope: "all",
         }),
+        bufferedBefore,
       );
     };
     if (end <= blockStart) {
@@ -321,13 +337,15 @@ export function createReasoningTagTextPartitioner(settings?: {
     }
     emitSafePrefix(end, output);
     if (holdStart !== undefined && holdStart < end) {
-      const held = source.slice(holdStart, end);
+      let tags: ReturnType<typeof scanReasoningTags>["tags"] = [];
       if (!final) {
         if (pendingTagProbe && !pendingTagProbe.resolved) {
           return;
         }
         pendingTagProbe = undefined;
-        const pendingStart = scanReasoningTags(held, false).pendingStart;
+        const scan = scanReasoningTags(source.slice(holdStart, end), false);
+        tags = scan.tags;
+        const pendingStart = scan.pendingStart;
         if (pendingStart !== undefined) {
           startPendingTagProbe(holdStart + pendingStart, end);
           return;
@@ -340,17 +358,7 @@ export function createReasoningTagTextPartitioner(settings?: {
         blockCodeSpans = ownership.codeSpans;
         blockRetainStart = ownership.retainStart;
       }
-      merge(
-        output,
-        reduceReasoningText(block, blockCodeSpans, reduction, {
-          final,
-          onText: trackBufferedText(bufferedBefore),
-          recoverUnclosed,
-          mode: strictMode ? "hide" : "visible",
-          scope: "all",
-          start,
-        }),
-      );
+      reduceStream(output, start, end, blockCodeSpans, tags, final, recoverUnclosed);
       emitted = end;
     } else if (emitted < end) {
       const text = source.slice(emitted, end);
