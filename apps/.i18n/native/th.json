@@ -1432,6 +1432,7 @@
     "native.android.b6a850f75a8ff0d7": "วางโทเค็น Gateway ที่ใช้ร่วมกันหรือโทเค็นที่ออกโดยผู้ดูแลระบบ",
     "native.android.b6b59c587196816e": "ก่อน",
     "native.android.b6cbb8ccb07243d6": "${thousands}k",
+    "native.android.b6d478bc81620948": "นี่คือส่วนต้นของคำตอบ %1$s",
     "native.android.b6d4a2bc10e2a8e9": "รีเฟรชแชท",
     "native.android.b6fe88c88e3b6e43": "Gateway ไม่ได้ระบุผู้ให้บริการ ${issue.target.title} ที่ใช้งานอยู่",
     "native.android.b703bcf5f901c629": "บันทึกวิดีโอ",

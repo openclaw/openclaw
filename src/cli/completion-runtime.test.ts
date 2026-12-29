@@ -429,6 +429,23 @@ it.each([
   }
 });
 
+it.for([
+  ["work", undefined, "openclaw", "openclaw --profile work"],
+  ["dev", undefined, "openclaw", "openclaw --profile dev"],
+  [undefined, "demo", "openclaw", "openclaw --container demo"],
+  [undefined, undefined, "openclaw", "openclaw"],
+  ["work", undefined, "myclaw", "myclaw"],
+] as const)(
+  "suggests the missing-cache command for %s, %s, %s",
+  async ([profile, container, binName, command]) => {
+    vi.stubEnv("OPENCLAW_PROFILE", profile);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+    await expect(installCompletion("bash", false, binName)).rejects.toThrow(
+      `Run \`${command} completion --write-state\` first.`,
+    );
+  },
+);
+
 it("rejects missing-cache installation and leaves an empty home untouched by removal dry-run", async ({
   homeDir,
   stateDir,
