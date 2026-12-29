@@ -65,6 +65,7 @@ import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { findCodeRegions, isInsideCode } from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
@@ -136,6 +137,30 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "process",
 ];
 const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
+const AGY_COMPLETION_MARKER = "<!-- GOAL_COMPLETE -->";
+
+function stripAgyCompletionMarker(text: string, streaming = false): string {
+  const lastLineStart = text.lastIndexOf("\n") + 1;
+  if (
+    !text.includes(AGY_COMPLETION_MARKER) &&
+    !(streaming && text.slice(lastLineStart).trimStart().startsWith("<"))
+  ) {
+    return text;
+  }
+  let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
+  const visible = text.replace(/^[ \t]*<[^\r\n]*(?:\r?\n|$)/gmu, (raw: string, offset: number) => {
+    const line = raw.trim();
+    if (
+      line !== AGY_COMPLETION_MARKER &&
+      !(streaming && offset === lastLineStart && AGY_COMPLETION_MARKER.startsWith(line))
+    ) {
+      return raw;
+    }
+    codeRegions ??= findCodeRegions(text);
+    return isInsideCode(offset + raw.indexOf("<"), codeRegions) ? raw : "";
+  });
+  return visible === text ? text : visible.trimEnd();
+}
 const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
@@ -624,7 +649,7 @@ export async function runAcpHarnessAttempt(params: {
     if (!antigravity) {
       return joinedText();
     }
-    const joined = joinedText().trimEnd();
+    const joined = stripAgyCompletionMarker(joinedText(), true).trimEnd();
     const notice = AGY_NOTICE.exec(joined);
     if (!notice) {
       return joined;
@@ -1926,7 +1951,11 @@ export async function runAcpHarnessAttempt(params: {
     } satisfies Parameters<typeof consumeAcpTurnStream>[0];
     let requestToolStart = 0;
     const takeBackendError = (mayRetry: boolean) => {
-      const notice = antigravity ? AGY_NOTICE.exec(text) : null;
+      if (!antigravity) {
+        return undefined;
+      }
+      text = stripAgyCompletionMarker(text);
+      const notice = AGY_NOTICE.exec(text);
       const body = notice?.[1] ?? "";
       const backend = AGY_BACKEND_ERROR.exec(body);
       if (
@@ -2022,6 +2051,9 @@ export async function runAcpHarnessAttempt(params: {
     if (!text && preToolFallbackText) {
       text = preToolFallbackText;
       pendingNewAssistantStream = false;
+    }
+    if (antigravity) {
+      text = stripAgyCompletionMarker(text);
     }
     if (!text && sawSilentSegment) {
       text = SILENT_REPLY_TOKEN;

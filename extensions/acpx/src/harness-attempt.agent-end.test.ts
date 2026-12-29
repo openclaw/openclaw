@@ -1923,6 +1923,22 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "First line.\nSecond line.",
     },
     {
+      name: "a standalone control comment split across reply chunks",
+      agent: "antigravity",
+      advertisesAntigravity: true,
+      events: [chunk("Done."), chunk("\n\n<!"), chunk("-- GOAL_"), chunk("COMPLETE -->")],
+      text: "Done.",
+      visible: "Done.",
+    },
+    {
+      name: "a literal control comment in a code example",
+      agent: "antigravity",
+      advertisesAntigravity: true,
+      events: [chunk("Example:\n\n```html\n<!-- GOAL_COMPLETE -->\n```")],
+      text: "Example:\n\n```html\n<!-- GOAL_COMPLETE -->\n```",
+      visible: "Example:\n\n```html\n<!-- GOAL_COMPLETE -->\n```",
+    },
+    {
       name: "a usage update inside another agent's anonymous message",
       events: [chunk("Fir"), usage, chunk("st.")],
       text: "First.",
