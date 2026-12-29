@@ -586,6 +586,19 @@ async function runGuidedOnboardingFlow(
     ? resolveOnboardingAgentTarget(persistedConfig, handoffAgentId).workspaceDir
     : appliedWorkspace;
   if (skippedInference) {
+    const { resolveConfiguredSetupModelForAgent } = await import("../agents/utility-model.js");
+    // Skipping the provider prompt on a working install leaves its model in place.
+    const keptModel = alreadyConfigured
+      ? resolveConfiguredSetupModelForAgent({
+          cfg: persistedConfig,
+          agentId: handoffAgentId ?? resolveSystemAgentOnboardingTarget(persistedConfig).agentId,
+          modelTarget: "primary",
+        })?.modelRef
+      : undefined;
+    if (keptModel) {
+      await prompter.outro(t("wizard.guided.completeModelKept", { model: keptModel }));
+      return null;
+    }
     await prompter.note(
       t("wizard.guided.nextStepsWithoutAi", {
         workspace: agentWorkspace,

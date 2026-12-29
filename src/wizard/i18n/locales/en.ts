@@ -381,6 +381,7 @@ export const en = {
       workspaceSetupFailed: "Workspace setup failed",
       gatewaySetupFailed: "Gateway setup failed",
       complete: "OpenClaw is ready.",
+      completeModelKept: "OpenClaw setup is saved. Your current model, {model}, was kept.",
       completeWithoutAi: "OpenClaw setup is saved. Connect AI before opening chat.",
       detected: "AI detection complete.",
       detectedCandidate: "{label} — {detail}{recommended}",

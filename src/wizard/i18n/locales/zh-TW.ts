@@ -369,6 +369,7 @@ export const zh_TW = {
       appliedTitle: "推理已就緒",
       localSetupTitle: "本機設定",
       complete: "OpenClaw 已準備就緒。",
+      completeModelKept: "OpenClaw 設定已儲存。目前模型 {model} 保持不變。",
       completeWithoutAi: "OpenClaw 設定已儲存。連接 AI 後再開啟聊天。",
       detected: "AI 偵測完成。",
       detectedCandidate: "{label} — {detail}{recommended}",

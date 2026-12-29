@@ -136,3 +136,49 @@ it.each(["interrupted", "replaced"] as const)(
     );
   },
 );
+
+it.each(["full", "guarded"])("says the current model is kept when skipping: %s", async (access) => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-onboard-skip-"));
+  const workspace = path.join(root, "workspace");
+  const configPath = path.join(root, "openclaw.json");
+  await fs.writeFile(
+    configPath,
+    JSON.stringify({
+      agents: { defaults: { workspace, model: { primary: "openai/test-model" } } },
+      gateway: { mode: "local" },
+    }),
+  );
+  vi.stubEnv("OPENCLAW_STATE_DIR", root);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+  vi.stubEnv("HOME", root);
+  vi.stubEnv("USERPROFILE", root);
+  const { runGuidedOnboardingWithFixtures: runGuidedOnboarding } =
+    await import("./onboard-guided-runtime.test-support.js");
+  const prompter = createWizardPrompter(
+    {},
+    { selectValues: access === "full" ? ["full", "full"] : ["guarded", "manual", "skip"] },
+  );
+
+  await runGuidedOnboarding(
+    { acceptRisk: true, workspace, tui: true, skipHooks: true },
+    { log: vi.fn(), error: vi.fn(), exit: vi.fn() as never },
+    {
+      createPrompter: () => prompter,
+      activate: vi.fn(),
+      launchHatchTui: vi.fn(),
+      detect: async () => ({
+        candidates: [],
+        unavailableCandidates: [],
+        manualProviders: [],
+        authOptions: [],
+        recommendedInstalls: [],
+        workspace,
+        setupComplete: true,
+      }),
+    },
+  );
+
+  expect(prompter.outro).toHaveBeenCalledWith(
+    "OpenClaw setup is saved. Your current model, openai/test-model, was kept.",
+  );
+});
