@@ -291,7 +291,11 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   invalidate(resetSelection = false) {
-    if (!resetSelection && this.metadataClient) {
+    if (
+      !resetSelection &&
+      this.metadataClient &&
+      (this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length)
+    ) {
       invalidateModelCatalogCache(this.metadataClient, this.metadataScope);
     }
     this.clearDraftAccount();

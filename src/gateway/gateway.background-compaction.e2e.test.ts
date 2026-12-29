@@ -429,10 +429,14 @@ it.each([
   ["removed", "while it was written"],
   ["removed", "once it was ready"],
   ["tagged", "before a restart"],
+  ["tagged", "once it was ready after a restart"],
 ] as const)(
   "applies the summary after a later message was %s %s",
   async (edit, moment) => {
     await start();
+    if (moment === "once it was ready after a restart") {
+      await chat.restart();
+    }
     const key = `agent:main:later-${edit}-${moment.replaceAll(" ", "-")}`;
     const editLatest = async () => {
       const { sessionId, idleSummary } = stored(key)!;

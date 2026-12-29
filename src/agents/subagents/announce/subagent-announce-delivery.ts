@@ -1,15 +1,11 @@
 import { completionRequiresMessageToolDelivery } from "../../../auto-reply/reply/completion-delivery-policy.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
-import type { SessionEntry } from "../../../config/sessions/types.js";
 import { scheduleSessionDelivery } from "../../../infra/session-delivery-queue-runtime.js";
 import {
   enqueueClaimedSessionDelivery,
   releaseSessionDeliveryClaim,
 } from "../../../infra/session-delivery-queue-storage.js";
-import {
-  SessionDeliveryDeadLetteredError,
-  type SessionDeliveryRequesterBinding,
-} from "../../../infra/session-delivery-queue.records.js";
+import { SessionDeliveryDeadLetteredError } from "../../../infra/session-delivery-queue.records.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { defaultRuntime } from "../../../runtime.js";
 import {
@@ -85,7 +81,10 @@ function collectExpectedMediaFromInternalEvents(events: AgentInternalEvent[] | u
 export async function deliverSubagentAnnouncement(
   params: Omit<SubagentAnnounceDirectParams, "createUserTurnTranscriptRecorder"> & {
     sourceRunId?: string;
-    preparedRequester?: { binding: SessionDeliveryRequesterBinding; entry: SessionEntry };
+    runTurn?: (
+      run: () => Promise<SubagentAnnounceDeliveryResult>,
+      filesSent: boolean,
+    ) => Promise<SubagentAnnounceDeliveryResult>;
   },
 ): Promise<SubagentAnnounceDeliveryResult> {
   return withSubagentRequesterDelivery(
@@ -106,6 +105,7 @@ async function deliverSubagentAnnouncementBound(
   }
   const expectedMedia = collectExpectedMediaFromInternalEvents(params.internalEvents);
   let internalEvents = params.internalEvents;
+  let filesSent = false;
   const durableGeneratedMediaHandoff =
     expectedMedia.expectedMediaUrls.length > 0 &&
     params.expectsCompletionMessage &&
@@ -192,6 +192,7 @@ async function deliverSubagentAnnouncementBound(
       if (queued.status !== "completed") {
         durableQueue = { id: queued.id, claimed: queued.claimed, context: queueContext };
       } else {
+        filesSent = true;
         const deliveredMediaContext = formatGeneratedMediaDeliveredForPrompt(
           expectedMedia.expectedMediaUrls,
         );
@@ -297,15 +298,17 @@ async function deliverSubagentAnnouncementBound(
     return { delivered: false, path: "none", error: summarizeDeliveryError(params.signal.reason) };
   }
   let directError: unknown;
-  const delivery = await sendSubagentAnnounceDirectly({
-    ...params,
-    internalEvents,
-    createUserTurnTranscriptRecorder: createCompletionUserTurnTranscriptRecorder,
-    onDeliveryError: (error) => {
-      directError = error;
-      params.onDeliveryError?.(error);
-    },
-  });
+  const announce = () =>
+    sendSubagentAnnounceDirectly({
+      ...params,
+      internalEvents,
+      createUserTurnTranscriptRecorder: createCompletionUserTurnTranscriptRecorder,
+      onDeliveryError: (error) => {
+        directError = error;
+        params.onDeliveryError?.(error);
+      },
+    });
+  const delivery = await (params.runTurn ? params.runTurn(announce, filesSent) : announce());
   if (
     delivery.error &&
     !delivery.delivered &&
