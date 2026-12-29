@@ -61,7 +61,7 @@ const setupFunction = (name, next) => {
   assert(start >= 0 && end > start);
   return setupSource.slice(start, end);
 };
-const dotenvFunctions = `${setupFunction("read_setup_env_value", "sync_gateway_config")}\n${setupFunction("write_setup_env_value", "upsert_env")}`;
+const dotenvFunctions = `${setupFunction("read_saved_gateway_token", "sync_gateway_config")}\n${setupFunction("write_setup_env_value", "upsert_env")}`;
 const dotenvCases = [
   "plain",
   "interior=equals",
@@ -87,10 +87,13 @@ try {
         `set -euo pipefail
 ${dotenvFunctions}
 write_setup_env_value OPENCLAW_GATEWAY_TOKEN "$1" >"$2"
-read_setup_env_value "$2" OPENCLAW_GATEWAY_TOKEN`,
+ENV_FILE="$2"
+IMAGE_NAME="$3"
+read_saved_gateway_token`,
         "compose-token-table",
         value,
         join(tableRoot, ".env"),
+        image,
       ],
       {
         cwd: tableRoot,
@@ -136,6 +139,12 @@ const cases = [
   ["restored empty auth", 0, {}, "generate"],
   ["readable config token", process.getuid(), { token: randomUUID() }, "reuse"],
   ["restored config token", 0, { token: randomUUID() }, "reuse"],
+  [
+    "setup token reference",
+    1000,
+    { token: { source: "env", provider: "default", id: "OPENCLAW_GATEWAY_TOKEN" } },
+    "saved",
+  ],
   ["included config token", 1000, { token: randomUUID() }, "reuse"],
   ["quoted config token", 1000, { token: '\"quoted fixture\"' }, "reuse"],
   ["comment-like config token", 1000, { token: "fixture #literal" }, "reuse"],
@@ -189,7 +198,9 @@ for (const [label, uid, auth, outcome, remote] of cases) {
       stdio: ["pipe", "pipe", "pipe"],
     });
   const compose = ["compose", "-p", project, "-f", composeFile];
-  const marker = "RESTORE_FIXTURE=1\n";
+  const savedToken = randomUUID();
+  const marker =
+    "RESTORE_FIXTURE=1\n" + (outcome === "saved" ? `OPENCLAW_GATEWAY_TOKEN=${savedToken}\n` : "");
   const previousOverlay = "services: {}\n";
   let seed;
   try {
@@ -317,6 +328,9 @@ for (const [label, uid, auth, outcome, remote] of cases) {
         if (outcome === "reuse") {
           assert.ok(token === auth.token, label);
         }
+        if (outcome === "saved") {
+          assert.ok(token === savedToken, label);
+        }
         if (outcome === "password") {
           assert.ok(token === "", label);
         }
@@ -358,6 +372,11 @@ for (const [label, uid, auth, outcome, remote] of cases) {
         );
         assert.ok(readFileSync(dotenv, "utf8") === marker, label + " replaced .env");
         assert.ok(readFileSync(overlay, "utf8") === previousOverlay, label + " replaced overlay");
+        assert.equal(
+          existsSync(join(config, "state", "openclaw.sqlite")),
+          false,
+          label + " wrote health/audit state",
+        );
         assert.equal(docker([...compose, "ps", "--status", "running", "-q"]).trim(), "");
       }
       docker([...compose, "down", "--remove-orphans", "--timeout", "2"]);

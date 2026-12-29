@@ -81,15 +81,18 @@ if [[ "\${1:-}" == "run" ]]; then
   done
   exit 0
 fi
-if [[ "\${1:-}" == "compose" && "$*" == *" config --environment" ]]; then
+if [[ "\${1:-}" == "compose" && "$*" == *" config --format json" ]]; then
   echo "compose dotenv" >>"$log"
-  exec "$DOCKER_STUB_NODE" -e 'const fs = require("node:fs"); const {parseEnv} = require("node:util"); for (const [key, value] of Object.entries(parseEnv(fs.readFileSync(process.argv[1], "utf8")))) process.stdout.write(key + "=" + value + "\\n");' "$3"
+  exec "$DOCKER_STUB_NODE" -e 'const fs = require("node:fs"); const {parseEnv} = require("node:util"); const token = parseEnv(fs.readFileSync(process.argv[1], "utf8")).OPENCLAW_GATEWAY_TOKEN ?? ""; process.stdout.write(JSON.stringify({services:{token:{environment:{OPENCLAW_GATEWAY_TOKEN:token}}}}));' "$3"
 fi
 if [[ "\${1:-}" == "compose" ]]; then
   echo "compose $*" >>"$log"
   if [[ -n "\${DOCKER_STUB_HEALTH_PROBE_STDIN_LOG:-}" &&
     "$*" == *" exec -T openclaw-gateway node dist/docker-healthcheck.js" ]]; then
     exec cat >"$DOCKER_STUB_HEALTH_PROBE_STDIN_LOG"
+  fi
+  if [[ "$*" == *"--user root --entrypoint sh openclaw-gateway"* && -n "\${DOCKER_STUB_REPAIR_MODE:-}" ]]; then
+    "$DOCKER_STUB_NODE" -e 'require("node:fs").chmodSync(process.argv[1], parseInt(process.argv[2], 8))' "$OPENCLAW_CONFIG_DIR/openclaw.json" "$DOCKER_STUB_REPAIR_MODE"
   fi
   empty_json='{}'
   case "$*" in
@@ -772,7 +775,7 @@ describe("scripts/docker/setup.sh", () => {
       const rerun = await runLoggedSetup(host, ["--offline"]);
       expect(rerun.result.status, rerun.result.stderr).toBe(0);
       expect(parseEnv(await read(".env")).OPENCLAW_GATEWAY_TOKEN).toBe("saved-fixture");
-      expect(rerun.result.stdout).toContain("Reusing gateway token from");
+      expect(rerun.result.stdout).toContain("Loaded saved gateway token from");
       expect(rerun.log).not.toContain("/run/openclaw-setup-config.json");
     },
   );
@@ -831,7 +834,9 @@ describe("scripts/docker/setup.sh", () => {
           expect(result.stdout).toContain("Using password authentication");
           expect(result.stdout).not.toContain("gateway health --token");
         }
-        expect(await read("docker-compose.extra.yml")).toBe(proposedOverlay);
+        expect(proposedOverlay).toContain("driver: none");
+        expect(await read("docker-compose.extra.yml")).not.toContain("logging:");
+        expect(await read("docker-compose.extra.yml")).toContain("upgraded-home:/home/node");
       } else {
         expect(result.status).not.toBe(0);
         expect(result.stderr).toContain("Cannot confirm authentication");
@@ -873,6 +878,30 @@ describe("scripts/docker/setup.sh", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each(["", "1"])(
+    "retains admitted file bytes when permission repair removes host read access (skip=%j)",
+    async (skip) => {
+      const host = await dockerOnlyHost();
+      await mkdir(path("config"));
+      const bytes = JSON.stringify({ gateway: { auth: { token: "retained-fixture" } } });
+      await writeFile(path("config", "openclaw.json"), bytes);
+      await writeFile(path("mounted-copy.json"), bytes);
+      const { result, log } = await runLoggedSetup(
+        {
+          ...host,
+          OPENCLAW_SKIP_ONBOARDING: skip,
+          DOCKER_STUB_REPAIR_MODE: "000",
+          DOCKER_STUB_BIND_CONFIG: path("mounted-copy.json"),
+        },
+        ["--offline"],
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect((await stat(path("config", "openclaw.json"))).mode & 0o777).toBe(0);
+      expect(parseEnv(await read(".env")).OPENCLAW_GATEWAY_TOKEN).toBe("retained-fixture");
+      expect(log.includes("dist/index.js onboard --mode")).toBe(!skip);
+    },
+  );
+
   it.each(["different bind", "unavailable checksum"])("preserves dotenv on %s", async (reason) => {
     const host = {
       ...(await dockerOnlyHost()),
@@ -900,7 +929,11 @@ describe("scripts/docker/setup.sh", () => {
     expect(parseEnv(saved).OPENCLAW_GATEWAY_TOKEN).toBe("explicit-fixture");
     const refused = await runLoggedSetup(host, ["--offline"]);
     expect(refused.result.status).not.toBe(0);
-    expect(refused.result.stderr).toContain("Could not read the existing gateway config");
+    expect(refused.result.stderr).toContain(
+      reason === "unavailable checksum"
+        ? "Could not verify the existing gateway config"
+        : "Could not read the existing gateway config",
+    );
     expect((await read(".env")) === saved).toBe(true);
     expect(refused.lines.some(isGatewayStartLine)).toBe(false);
   });
