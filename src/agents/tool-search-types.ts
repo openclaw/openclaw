@@ -104,6 +104,7 @@ export type ToolSearchCatalogRef = {
     required: (tool: AnyAgentTool) => boolean,
   ) => (extra: readonly string[]) => ReadonlyMap<string, readonly string[]>;
   directClientToolNames?: ReadonlySet<string>;
+  displacedPluginNames?: ReadonlySet<string>;
   hasSessionToolListing?: boolean;
   loadOnDemandTool?: (name: string) => void;
   directOnlyToolNames?: ReadonlySet<string>;

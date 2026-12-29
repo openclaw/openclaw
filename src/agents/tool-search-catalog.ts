@@ -12,6 +12,7 @@ import {
   finalizeAgentToolAvailability,
   getAgentToolAvailabilityBinding,
   isAgentToolExecutionAvailable,
+  isAgentToolRunPolicyDenied,
 } from "./agent-tool-availability.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import {
@@ -365,8 +366,12 @@ function finalizeCatalogAvailability(
   directTools: readonly AnyAgentTool[] = [],
   directClientTools: readonly CatalogTool[] = [],
   pinnedMcpAliases?: ReadonlySet<string>,
-  clientNames?: ReadonlySet<string>,
+  owner?: ToolSearchCatalogRef,
 ): ToolSearchCatalogEntry[] {
+  const clientNames =
+    owner?.directClientToolNames && directClientTools.length
+      ? new Set(directClientTools.map((t) => normalizeToolPolicyName(t.name)))
+      : undefined;
   const orderedEntries = entries.toSorted((a, b) => a.id.localeCompare(b.id));
   const directNames = new Set(
     [...directTools.filter(shouldCatalogTool), ...directClientTools].map((tool) => tool.name),
@@ -383,8 +388,10 @@ function finalizeCatalogAvailability(
     const requiresExactId =
       directNames.has(entry.name) ||
       pinnedMcpAliases?.has(entry.name) === true ||
-      (getPluginToolMeta(entry.tool)?.alwaysLoadedRank !== undefined &&
-        clientNames?.has(normalizeToolPolicyName(entry.name)) === true);
+      (clientNames?.has(normalizeToolPolicyName(entry.name)) === true &&
+        (owner?.hasSessionToolListing
+          ? owner.displacedPluginNames?.has(entry.name) === true
+          : getPluginToolMeta(entry.tool)?.alwaysLoadedRank !== undefined));
     if (
       entry.parameters !== entry.tool.parameters ||
       entry.description !== entry.tool.description ||
@@ -431,7 +438,7 @@ function registerToolSearchCatalog(params: {
     directTools,
     directClientTools,
     metadata?.pinnedMcpAliases,
-    params.catalogRef.directClientToolNames,
+    params.catalogRef,
   );
   const publication = prepareToolSearchCatalogDescriptors(entries);
   const sameRunCatalog =
@@ -524,7 +531,7 @@ export function restrictToolSearchCatalog(params: {
     metadata?.directTools?.filter((tool) => allowedDirectToolNames.has(tool.name)),
     metadata?.directClientTools?.filter((tool) => allowedDirectToolNames.has(tool.name)),
     metadata?.pinnedMcpAliases,
-    owner.directClientToolNames,
+    owner,
   );
   if (
     entries.length === current.entries.length &&
@@ -751,10 +758,7 @@ export function applyToolCatalogCompaction(
       const project = catalogRef.resolvePluginNames?.(tools, required);
       const published = project?.(marked.filter((t) => !required(t)).map((t) => t.name));
       const eligible = marked.filter((tool) => {
-        if (
-          catalogRef.directClientToolNames?.has(normalizeToolPolicyName(tool.name)) ||
-          published?.get(tool.name)?.length === 0
-        ) {
+        if (published?.get(tool.name)?.length === 0) {
           return false;
         }
         if (required(tool)) {
@@ -763,7 +767,8 @@ export function applyToolCatalogCompaction(
         }
         return (
           unique.has(tool.name) &&
-          isAgentToolExecutionAvailable(tool) &&
+          !catalogRef.directClientToolNames?.has(normalizeToolPolicyName(tool.name)) &&
+          (isAgentToolExecutionAvailable(tool) || isAgentToolRunPolicyDenied(tool)) &&
           (!allowed || toolPolicyNames(tool).some(allowed))
         );
       });

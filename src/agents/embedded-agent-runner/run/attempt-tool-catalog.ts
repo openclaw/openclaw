@@ -106,6 +106,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       snapshot?.pin ?? input.attempt.memoryFlushPin ?? input.attempt.sessionForkRequest?.pin;
     const unresolved = pin?.unresolvedToolNames && new Set(pin.unresolvedToolNames);
     let refusals: Set<string> | undefined;
+    let displacedPlugins: Set<string> | undefined;
     let names: Set<string> | undefined;
     legacyRefusalAliases = readReservations?.(tools);
     let aliases = legacyRefusalAliases && new Set(legacyRefusalAliases);
@@ -175,7 +176,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
             ) {
               names.add(name);
             } else if (displaced) {
-              (aliases ??= new Set()).add(displaced.name);
+              (displacedPlugins ??= new Set()).add(displaced.name);
             }
           }
         } else {
@@ -197,6 +198,9 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           input.bundleTools.clientTools,
         );
       }
+    }
+    if (catalogRef) {
+      catalogRef.displacedPluginNames = displacedPlugins;
     }
     legacyRefusalAliases = refusals ?? legacyRefusalAliases;
     return {
