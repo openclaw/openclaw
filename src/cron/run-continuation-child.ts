@@ -60,17 +60,23 @@ async function prepareWorkerChecks(runs: Run[], resources: DisposableStack) {
     await import("../gateway/session-worker-placement-context.js");
   const store = resolveSessionWorkerPlacementContext().workerSessionPlacementService;
   const placements =
-    runs.length > 1 ? await store?.getManyAsync?.(runs.map((run) => run.sessionId)) : undefined;
+    runs.length > 1
+      ? await store?.getManyAsync?.(runs.map((run) => run.sessionId)).catch(() => undefined)
+      : undefined;
   for (const { sessionId, sessionKey } of runs) {
     if (placements && !placements.has(sessionId)) {
       continue;
     }
-    const read = await store?.prepareSessionPlacement?.(sessionId);
+    const read = await store?.prepareSessionPlacement?.(sessionId).catch(() => undefined);
     if (!read) {
       continue;
     }
     resources.defer(() => read.release());
-    await read.prepareRead();
+    try {
+      await read.prepareRead();
+    } catch {
+      continue;
+    }
     checks.set(sessionKey, () => {
       try {
         const placement = read.current();
@@ -87,24 +93,29 @@ export async function prepareCronRunChildGuard(store: RunStore, runs: Run[]) {
   using resources = new DisposableStack();
   const keys = runs.map((run) => run.sessionKey);
   const candidates = new Set(keys);
-  let changed = false;
+  const changed = new Set<string>();
+  let invalidated = false;
   const unsubscribe = sessionChanges.subscribeFacts((change) => {
-    if (changed || !sessionChangeScopeAffectsStoredRows(change)) {
+    if (invalidated || !sessionChangeScopeAffectsStoredRows(change)) {
       return;
     }
     if ("all" in change || change.factsInvalidated === true) {
-      changed = true;
+      invalidated = true;
       return;
     }
     const kind = change.facts?.kind;
     if (kind === "entry" || kind === "replacement") {
       const entry = readPreparedSessionEntryChange(change, change.sessionKey)?.entry;
-      changed = !entry || (entry.spawnedBy !== undefined && candidates.has(entry.spawnedBy));
+      if (!entry) {
+        invalidated = true;
+      } else if (entry.spawnedBy && candidates.has(entry.spawnedBy)) {
+        changed.add(entry.spawnedBy);
+      }
     }
   });
   resources.defer(unsubscribe);
   const parents = await findOpenParents(store, keys).catch(() => candidates);
-  const hasChild = (key: string) => changed || parents.has(key);
+  const hasChild = (key: string) => invalidated || changed.has(key) || parents.has(key);
   const workers = await prepareWorkerChecks(
     runs.filter((run) => hasChild(run.sessionKey)),
     resources,

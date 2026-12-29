@@ -259,6 +259,7 @@ export async function sweepCronRunSessions(params: {
         env: context.environment,
         storePath,
         removals,
+        skipMaintenance: true,
         commitGuard: () => {
           assertCurrent();
           for (const removal of removals) {

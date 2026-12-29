@@ -343,8 +343,9 @@ describe("sweepCronRunSessions", () => {
     const scope = { agentId: "research", sessionKey: "agent:research:dashboard:worker" };
     const worker = { sessionId: "worker", updatedAt: now, spawnedBy: parentKey };
     await replaceSessionEntry(scope, worker);
-    await expectSweep(now + 10 * 60_000);
-    expect(readSessionEntries(storePath)[parentKey]).toEqual(parent);
+    await writeEntry("agent:main:cron:job1:run:idle", continuation("idle"));
+    await expectSweep(now + 10 * 60_000, 1);
+    expect(readSessionEntries(storePath)).toEqual({ [parentKey]: parent });
 
     await replaceSessionEntry(scope, { ...worker, archivedAt: now });
     await expectSweep(now + 15 * 60_000, 1);
