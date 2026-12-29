@@ -1899,6 +1899,20 @@ prepend_path_dir() {
     refresh_shell_command_cache
 }
 
+bash_login_rc_path() {
+    if [[ -r "$HOME/.bash_profile" ]]; then
+        echo "$HOME/.bash_profile"
+    elif [[ -r "$HOME/.bash_login" ]]; then
+        echo "$HOME/.bash_login"
+    else
+        echo "$HOME/.profile"
+    fi
+}
+
+fish_config_dir() {
+    echo "${XDG_CONFIG_HOME:-$HOME/.config}/fish"
+}
+
 persist_shell_path_prepend() {
     local dir="${1%/}"
     if [[ -z "$dir" ]]; then
@@ -1908,16 +1922,13 @@ persist_shell_path_prepend() {
     local path_expr="${2:-$dir}"
     local shell_name="${SHELL:-}"
     shell_name="${shell_name##*/}"
-    local bash_login_rc="$HOME/.profile"
-    if [[ -r "$HOME/.bash_profile" ]]; then
-        bash_login_rc="$HOME/.bash_profile"
-    elif [[ -r "$HOME/.bash_login" ]]; then
-        bash_login_rc="$HOME/.bash_login"
-    fi
+    local bash_login_rc
+    bash_login_rc="$(bash_login_rc_path)"
 
     local zsh_rc_dir="${ZDOTDIR:-$HOME}"
     local targets=()
-    local fish_rc="$HOME/.config/fish/conf.d/openclaw.fish"
+    local fish_rc
+    fish_rc="$(fish_config_dir)/conf.d/openclaw.fish"
     case "$shell_name" in
         bash)
             targets+=("bash:$HOME/.bashrc" "bash:$bash_login_rc")
@@ -2970,18 +2981,17 @@ warn_shell_path_missing_dir() {
     fi
 
     local zsh_rc_dir="${ZDOTDIR:-$HOME}"
-    local bash_login_rc=".profile"
-    if [[ -r "$HOME/.bash_profile" ]]; then
-        bash_login_rc=".bash_profile"
-    elif [[ -r "$HOME/.bash_login" ]]; then
-        bash_login_rc=".bash_login"
-    fi
+    local bash_login_rc
+    bash_login_rc="$(bash_login_rc_path)"
+    local fish_root
+    fish_root="$(fish_config_dir)"
+    local -a fish_files=("$fish_root/config.fish" "$fish_root/conf.d/openclaw.fish")
     local -a startup_files
     case "$shell_name" in
-        bash) startup_files=("$HOME/.bashrc" "$HOME/$bash_login_rc") ;;
+        bash) startup_files=("$HOME/.bashrc" "$bash_login_rc") ;;
         zsh) startup_files=("$zsh_rc_dir/.zshrc" "$zsh_rc_dir/.zprofile") ;;
-        fish) startup_files=("$HOME/.config/fish/conf.d/openclaw.fish") ;;
-        *) startup_files=("$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" "$zsh_rc_dir/.zshrc" "$zsh_rc_dir/.zprofile" "$HOME/.config/fish/conf.d/openclaw.fish") ;;
+        fish) startup_files=("${fish_files[@]}") ;;
+        *) startup_files=("$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" "$zsh_rc_dir/.zshrc" "$zsh_rc_dir/.zprofile" "${fish_files[@]}") ;;
     esac
     local rc
     for rc in "${startup_files[@]}"; do
@@ -3000,10 +3010,14 @@ warn_shell_path_missing_dir() {
             echo "  For future shells, add the same line to ~/.zshrc (or \$ZDOTDIR/.zshrc if you set ZDOTDIR)."
             ;;
         bash)
-            echo "  For future shells, add the same line to ~/.bashrc and ~/${bash_login_rc}."
+            echo "  For future shells, add the same line to ~/.bashrc and ~/${bash_login_rc##*/}."
             ;;
         fish)
-            echo "  For future shells, add the same line to ~/.config/fish/config.fish (or \$XDG_CONFIG_HOME/fish/config.fish if you set XDG_CONFIG_HOME)."
+            if [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
+                echo "  For future shells, add the same line to ${fish_root}/config.fish."
+            else
+                echo "  For future shells, add the same line to ~/.config/fish/config.fish."
+            fi
             ;;
         *)
             echo "  For future shells, check your shell startup file."

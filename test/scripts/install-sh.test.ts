@@ -2740,9 +2740,15 @@ EOF
       absent: [".zshrc", ".zprofile", ".bashrc", ".profile"],
     },
     { shell: "fish", profiles: [".config/fish/conf.d/openclaw.fish"], absent: [".bashrc"] },
+    {
+      shell: "fish",
+      xdgConfig: "xdg",
+      profiles: ["xdg/fish/conf.d/openclaw.fish"],
+      absent: [".bashrc", ".config/fish/conf.d/openclaw.fish"],
+    },
   ] as const)(
-    "persists a fresh Git install for $shell (ZDOTDIR=$zdotdir)",
-    ({ shell, profiles, absent, zdotdir }) => {
+    "persists a fresh Git install for $shell (ZDOTDIR=$zdotdir, XDG_CONFIG_HOME=$xdgConfig)",
+    ({ shell, profiles, absent, zdotdir, xdgConfig }) => {
       const home = join(tempDirs.make("openclaw-install-shell-path-"), "home");
       const bin = join(home, ".local", "bin");
       const profileDir = zdotdir ? join(home, zdotdir) : home;
@@ -2751,6 +2757,7 @@ EOF
       const env = {
         HOME: home,
         ZDOTDIR: zdotdir ? profileDir : undefined,
+        XDG_CONFIG_HOME: xdgConfig ? join(home, xdgConfig) : undefined,
         PATH: "/usr/bin:/bin",
         SHELL: `/bin/${shell}`,
         BASH_ENV: "",
@@ -4454,7 +4461,13 @@ SH
     chmodSync(join(bin, "openclaw"), 0o755);
     const result = runSuccessfulInstall(
       `source "${SCRIPT_PATH}"; warn_shell_path_missing_dir "$HOME/.local/bin" "user-local bin dir"`,
-      { HOME: home, PATH: "/usr/bin:/bin", SHELL: `/bin/${shell}`, NVM_DIR: "" },
+      {
+        HOME: home,
+        PATH: "/usr/bin:/bin",
+        SHELL: `/bin/${shell}`,
+        NVM_DIR: "",
+        XDG_CONFIG_HOME: undefined,
+      },
     );
     expect(result.stdout).toContain("PATH missing user-local bin dir");
     expect(result.stdout).not.toContain("source ");
@@ -4463,7 +4476,7 @@ SH
     expect(command).toMatch(shell === "fish" ? /^set -gx PATH / : /^export PATH=/);
     expect(result.stdout).toContain(
       shell === "fish"
-        ? "  For future shells, add the same line to ~/.config/fish/config.fish (or $XDG_CONFIG_HOME/fish/config.fish if you set XDG_CONFIG_HOME)."
+        ? "  For future shells, add the same line to ~/.config/fish/config.fish."
         : "  For future shells, add the same line to ~/.zshrc (or $ZDOTDIR/.zshrc if you set ZDOTDIR).",
     );
     const executable = runInstallShell(`command -v ${shell}`);
@@ -4496,6 +4509,29 @@ SH
       "  For future shells, add the same line to ~/.zshrc (or $ZDOTDIR/.zshrc if you set ZDOTDIR).",
     );
     expect(result.stdout).not.toContain("reloading it may help");
+  });
+
+  it.each([
+    ["ignores a stale default fish file", ".config/fish/conf.d/openclaw.fish", false],
+    ["finds the active fish config", "xdg/fish/config.fish", true],
+  ])("uses the active fish config directory: %s", (_name, file, found) => {
+    const result = runSuccessfulInstall(
+      [
+        `source "${SCRIPT_PATH}"`,
+        'mkdir -p "$HOME/.local/bin" "$(dirname "$HOME/$PROFILE_FILE")"',
+        'printf \'fish_add_path -- "%s"\\n\' "$HOME/.local/bin" > "$HOME/$PROFILE_FILE"',
+        'XDG_CONFIG_HOME="$HOME/xdg" warn_shell_path_missing_dir "$HOME/.local/bin" "user-local bin dir"',
+      ].join("\n"),
+      { PATH: "/usr/bin:/bin", SHELL: "/bin/fish", NVM_DIR: "", PROFILE_FILE: file },
+    );
+    const xdgConfig = result.stdout.match(/If your shell reads (.+) and it adds/)?.[1];
+    if (found) {
+      expect(xdgConfig?.endsWith("/xdg/fish/config.fish")).toBe(true);
+      expect(result.stdout).not.toContain("add the same line");
+    } else {
+      expect(result.stdout).not.toContain("reloading it may help");
+      expect(result.stdout).toMatch(/add the same line to \/.+\/xdg\/fish\/config\.fish\.\n/);
+    }
   });
 
   it("keeps empty and original PATH warnings quiet and preserves nvm guidance", () => {
