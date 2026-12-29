@@ -28,6 +28,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { resolveRememberAcrossConversations } from "../memory-host-sdk/host/config-utils.js";
 import { hasConfiguredMemorySecretInput } from "../memory-host-sdk/secret.js";
 import { getMissingLocalMemoryEmbeddingProviderMessage } from "../plugin-sdk/memory-core-bundled-runtime.js";
+import { normalizePluginsConfigWithResolverCore } from "../plugins/config-normalization-shared.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import {
   OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
@@ -43,6 +44,7 @@ import {
   resolveActiveMemoryBackendConfig,
 } from "../plugins/memory-runtime.js";
 import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
+import { createPluginManifestIdNormalizer } from "../plugins/plugin-manifest-id-normalizer.js";
 import { loadPluginRegistrySnapshot } from "../plugins/plugin-registry-snapshot.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../plugins/plugin-registry.js";
 import {
@@ -139,16 +141,21 @@ export function usesWorkspaceMemorySystem(
   if (!memorySlot || memorySlot === defaultSlotIdForKey("memory")) {
     return true;
   }
-  const plugin = loadPluginManifestRegistryForPluginRegistry({
+  const registry = loadPluginManifestRegistryForPluginRegistry({
     config: cfg,
     workspaceDir,
     env,
     includeDisabled: true,
-  }).plugins.find((entry) => entry.id === memorySlot);
+  });
+  const plugin = registry.plugins.find((entry) => entry.id === memorySlot);
   if (!plugin || !hasKind(plugin.kind, "memory")) {
     return true;
   }
-  return !isActivatedManifestOwner({ plugin, normalizedConfig: plugins, rootConfig: cfg });
+  const normalizedConfig = normalizePluginsConfigWithResolverCore(
+    cfg.plugins,
+    createPluginManifestIdNormalizer(registry),
+  );
+  return !isActivatedManifestOwner({ plugin, normalizedConfig, rootConfig: cfg });
 }
 
 function resolveActiveMemoryConversationRecallSupport(

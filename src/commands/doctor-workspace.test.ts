@@ -406,6 +406,7 @@ describe("root memory repair", () => {
       path.join(dir, "openclaw.plugin.json"),
       JSON.stringify({
         id: "Basic-Memory",
+        legacyPluginIds: ["old-memory"],
         ...(kind ? { kind } : {}),
         configSchema: { type: "object" },
       }),
@@ -430,6 +431,7 @@ describe("root memory repair", () => {
     ["an enabled entry", { entries: { "Basic-Memory": { enabled: true } } }, false],
     ["a disabled entry", { entries: { "basic-memory": { enabled: false } } }, true],
     ["a deny entry", { deny: ["basic-memory"] }, true],
+    ["a deny entry under its former ID", { deny: ["old-memory"] }, true],
   ])("follows a slot-selected memory plugin with %s", async (_label, policy, expected) => {
     const pluginDir = path.join(tmpDir, "installed", "basic-memory");
     await writeMemoryPlugin(pluginDir);
