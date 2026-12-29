@@ -28,6 +28,12 @@ function validActivity(updatedAt: number | undefined): updatedAt is number {
   return updatedAt !== undefined && Number.isSafeInteger(updatedAt) && updatedAt >= 0;
 }
 
+function previousIsoDate(isoDate: string): string {
+  const [year, month, day] = isoDate.split("-").map(Number);
+  const previous = new Date(Date.UTC(year!, month! - 1, day! - 1));
+  return `${previous.getUTCFullYear()}-${String(previous.getUTCMonth() + 1).padStart(2, "0")}-${String(previous.getUTCDate()).padStart(2, "0")}`;
+}
+
 function outstanding(window: ConversationWindow) {
   return window.state === "pending" || (window.state === "incomplete" && !window.exhausted);
 }
@@ -94,6 +100,8 @@ export class ConversationScribeWork {
         })
       : undefined;
     const today = day?.format(now);
+    const scheduled = /^Scheduled run of the Knowledge scribe /m.test(prompt);
+    const earliestDay = today ? (scheduled ? previousIsoDate(today) : today) : undefined;
     return new ConversationScribeWork(
       sessionKey,
       Number(/^- Each run: learn up to (\d+) pending conversations\.$/m.exec(prompt)?.[1] ?? 0),
@@ -110,7 +118,7 @@ export class ConversationScribeWork {
         }
         return earliest !== undefined
           ? row.updatedAt >= earliest
-          : day?.format(row.updatedAt) === today;
+          : earliestDay !== undefined && day!.format(row.updatedAt) >= earliestDay;
       },
     );
   }
