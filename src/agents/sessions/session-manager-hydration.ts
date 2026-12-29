@@ -292,9 +292,9 @@ export class SessionManagerHydration extends SessionManagerCore {
     }
   }
 
-  async [sessionManagerLoadRewriteHistory](): Promise<void> {
+  async [sessionManagerLoadRewriteHistory](needed: () => boolean): Promise<void> {
     const target = this.persistenceTarget;
-    if (target && this.replacedMessagesOmitted) {
+    if (target && this.replacedMessagesOmitted && needed()) {
       await withoutSessionTranscriptReadFence(() => this.hydrateSessionTarget(target, "rewrite"));
     }
   }
