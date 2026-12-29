@@ -7,6 +7,7 @@ import {
   readDurableComposerDraft,
 } from "../../../lib/chat/composer-draft-store.ts";
 import { nextDraftRevision } from "../../../lib/chat/outbox-store-draft-state.ts";
+import { CHAT_DRAFT_PREFIX } from "../../../lib/chat/outbox-store-scope.ts";
 import type { AsyncQuestionDraft } from "./chat-async-question.types.ts";
 
 export type AsyncQuestionDraftSession = {
@@ -50,13 +51,30 @@ function snapshot(session: AsyncQuestionDraftSession): DurableQuestionDraft[] {
   );
 }
 
+const QUESTION_PREFIX = "questions:v1:chat:v3:";
+const SPLIT_PREFIX = QUESTION_PREFIX + CHAT_DRAFT_PREFIX;
+
 export function restoreAsyncQuestionDrafts(session: AsyncQuestionDraftSession): void {
   if (session.load) {
     return;
   }
+  const { scopeKey } = session.scope;
+  const split = scopeKey.startsWith(SPLIT_PREFIX);
+  if (split && !session.drafts.size) {
+    return;
+  }
   session.load = (async () => {
     const result = await readDurableComposerDraft(session.scope);
-    if (result.status === "storage-failed") {
+    // A legacy record may contain answers from both threads. Only read it before the
+    // first thread-specific write or deletion, and never use its revision for writes.
+    const legacy =
+      split && result.status === "not-found" && result.revision === undefined
+        ? await readDurableComposerDraft({
+            ...session.scope,
+            scopeKey: QUESTION_PREFIX + scopeKey.slice(SPLIT_PREFIX.length).toLowerCase(),
+          })
+        : undefined;
+    if (result.status === "storage-failed" || legacy?.status === "storage-failed") {
       session.error = "storage";
       session.onChange();
       return;
@@ -70,7 +88,12 @@ export function restoreAsyncQuestionDrafts(session: AsyncQuestionDraftSession): 
     ) {
       session.drafts.clear();
     }
-    const stored = result.status === "found" ? (result.draft.questionDrafts ?? []) : [];
+    let stored = result.status === "found" ? (result.draft.questionDrafts ?? []) : [];
+    if (legacy?.status === "found") {
+      stored = (legacy.draft.questionDrafts ?? []).filter(
+        (draft) => session.drafts.get(draft.itemId)?.signature === draft.signature,
+      );
+    }
     session.saved = JSON.stringify(stored);
     for (const draft of stored) {
       const current = session.drafts.get(draft.itemId);

@@ -23,11 +23,7 @@ import {
 } from "./control-ui-database.runtime.ts";
 import { restoreGoalDraft, storeGoalDraft } from "./goal-draft.ts";
 import type { FoldedDraftSources } from "./outbox-recovery.ts";
-import {
-  CHAT_DRAFT_PREFIX,
-  needsSeparateDraftKey,
-  storedQuestionDraftScopeKey,
-} from "./outbox-store-scope.ts";
+import { CHAT_DRAFT_PREFIX, needsSeparateDraftKey } from "./outbox-store-scope.ts";
 import {
   hasStoredComposerDraftInput,
   parseStoredChatOutboxScope,
@@ -783,7 +779,7 @@ async function retireDurableDraftInStore(
   if (scope.scopeKey.startsWith(CHAT_SCOPE_PREFIX)) {
     await retireDurableDraftInStore(
       store,
-      { ...scope, scopeKey: storedQuestionDraftScopeKey(scope.scopeKey) },
+      { ...scope, scopeKey: `questions:v1:${scope.scopeKey}` },
       minimumRevision,
       retireBeforeRevision,
       now,

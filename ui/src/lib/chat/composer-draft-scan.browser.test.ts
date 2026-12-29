@@ -11,7 +11,9 @@ import {
   writeDurableComposerDraft,
 } from "./composer-draft-store.runtime.ts";
 import { requestResult, transactionComplete } from "./control-ui-database.runtime.ts";
+import { readChatOutboxRecovery } from "./outbox-recovery.ts";
 import { storedChatDraftScopeKey } from "./outbox-store-scope.ts";
+import { storageTargetForComposer } from "./outbox-store.ts";
 
 const state = vi.hoisted(() => ({ database: undefined as IDBDatabase | undefined }));
 vi.mock("./control-ui-database.runtime.ts", async (importOriginal) => ({
@@ -468,6 +470,43 @@ it("honors a newer revision-only Matrix retirement after a failed write", async 
   expect(await prepare()).toEqual({ status: "ready", entries: [] });
   expect(await prepare()).toEqual({ status: "ready", entries: [] });
   expect(await stored(original.scopeKey)).toMatchObject({ revision: 2, text: "", attachments: [] });
+});
+
+it("keeps a held Matrix message when a newer tab revision retires an old file", async () => {
+  const host = {
+    settings: { gatewayUrl: owner.gatewayOwner },
+    client: { recoveryScope: owner.recoveryScope, recoveryScopeReady: true },
+  };
+  const sessionKey = "agent:main:matrix:direct:@alice:example.org:thread:$ab";
+  const source = sessionKey + "\u0000agent:main";
+  const original = record("chat:v3:" + source, { text: "", attachments: [attachment(true)] });
+  const storageKey = storageTargetForComposer(host).key;
+  const queue = [
+    { id: "held", text: "pending", createdAt: 1, sendState: "held", sendRunId: "original" },
+  ];
+  const sessions = { [source]: { draftRevision: 2, updatedAt: 2, queue } };
+  const raw = JSON.stringify({
+    version: 4,
+    gatewayOwner: owner.gatewayOwner,
+    sessions,
+    recovery: {},
+  });
+  sessionStorage.setItem(storageKey, raw);
+  onTestFinished(() => sessionStorage.removeItem(storageKey));
+  const prepare = () =>
+    prepareDurableComposerRecovery(owner, {
+      folded: readChatOutboxRecovery(host).folded ?? new Map(),
+      isCurrent: () => true,
+    });
+  for (const revision of [3, 2]) {
+    await seed([{ ...original, revision }]);
+    expect(await prepare()).toMatchObject({ status: "ready", entries: [{ revision }] });
+  }
+  await seed([original]);
+  expect(await prepare()).toEqual({ status: "ready", entries: [] });
+  expect(await prepare()).toEqual({ status: "ready", entries: [] });
+  expect(await stored(original.scopeKey)).toMatchObject({ revision: 2, attachments: [] });
+  expect(sessionStorage.getItem(storageKey)).toBe(raw);
 });
 
 it("retires only older Matrix tab text after a clear reached IndexedDB alone", async () => {

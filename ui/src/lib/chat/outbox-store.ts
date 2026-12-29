@@ -722,7 +722,7 @@ function retainActiveDrafts(
   drafts: [string, StoredComposerSession][],
   sessions: StoredComposerState["sessions"],
   slots: number,
-  previous?: string | null,
+  previous?: string | StoredComposerState["sessions"] | null,
 ) {
   if (drafts.length <= slots) {
     return drafts;
@@ -753,13 +753,15 @@ function retainActiveDrafts(
     }
   }
   if (previous && siblings.size && drafts.length > slots + paired.size) {
-    const prior: StoredComposerState = JSON.parse(previous);
-    const active = Object.values(prior.sessions).filter(
+    const prior =
+      typeof previous === "string"
+        ? (JSON.parse(previous) as StoredComposerState).sessions
+        : previous;
+    const active = Object.values(prior).filter(
       (session) => session.queue?.length || hasStoredComposerDraftInput(session),
     );
     const coexisted = (outboxKey: string, key: string) =>
-      prior.sessions[outboxKey]?.queue?.length &&
-      hasStoredComposerDraftInput(prior.sessions[key] ?? {});
+      prior[outboxKey]?.queue?.length && hasStoredComposerDraftInput(prior[key] ?? {});
     let remainingPairs = active.length - MAX_STORED_SESSIONS;
     for (const [outboxKey, key] of paired) {
       if (coexisted(outboxKey, key)) {
@@ -784,7 +786,7 @@ function retainActiveDrafts(
 export function planRetainedOutboxSessions(
   sessions: StoredComposerState["sessions"],
   requiredSessionKey?: string,
-  previous?: string | null,
+  previous?: string | StoredComposerState["sessions"] | null,
 ) {
   const entries = Object.entries(sessions);
   const outboxes = entries.filter(([, session]) => session.queue?.length);
@@ -817,12 +819,7 @@ export function planRetainedOutboxSessions(
   const slots = MAX_STORED_SESSIONS - outboxes.length;
   const retained = [
     ...outboxes.toSorted(byNewest),
-    ...retainActiveDrafts(
-      activeDrafts,
-      sessions,
-      slots,
-      requiredSessionKey === undefined ? previous : null,
-    ),
+    ...retainActiveDrafts(activeDrafts, sessions, slots, previous),
     ...protectedDrafts,
   ];
   if (requiredSessionKey !== undefined) {

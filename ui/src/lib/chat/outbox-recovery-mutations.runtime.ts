@@ -129,7 +129,11 @@ export function captureChatOutboxRecoveryDestination(
     };
     if (
       hasStoredComposerDraftInput(draft) &&
-      !planRetainedOutboxSessions({ ...store.sessions, [draftKey]: draft }, draftKey)
+      !planRetainedOutboxSessions(
+        { ...store.sessions, [draftKey]: draft },
+        draftKey,
+        store.sessions,
+      )
     ) {
       return null;
     }

@@ -761,7 +761,9 @@ it("keeps question drafts scoped, bounded, and retired with their conversation",
     recoveryScope: "person-a",
     scopeKey: `chat:v3:${scopes.storedChatDraftScopeKey({ sessionKey: "agent:main:main:thread:$Ab" })}`,
   };
-  const scope = {
+  const scope = { ...parent, scopeKey: `questions:v1:${parent.scopeKey}` };
+  const sibling = { ...scope, scopeKey: scope.scopeKey.replace("$Ab", "$ab") };
+  const legacy = {
     ...parent,
     scopeKey: "questions:v1:chat:v3:agent:main:main:thread:$ab\u0000agent:main",
   };
@@ -777,11 +779,19 @@ it("keeps question drafts scoped, bounded, and retired with their conversation",
       },
     ],
   };
-  await store.write(scope, { ...payload, revision: 1 }, { expectedRevision: 0, writeId: "first" });
+  for (const draft of [scope, sibling, legacy]) {
+    await store.write(
+      draft,
+      { ...payload, revision: 1 },
+      { expectedRevision: 0, writeId: "first" },
+    );
+  }
   const recovery = await store.prepare(parent);
   const read = await store.read(scope);
   const other = await store.read({ ...scope, recoveryScope: "person-b" });
   await store.retire(parent);
+  expect((await store.read(legacy)).status).toBe("found");
+  expect((await store.read(sibling)).status).toBe("found");
   const retired = await store.read(scope);
   const stale = await store.write(
     scope,

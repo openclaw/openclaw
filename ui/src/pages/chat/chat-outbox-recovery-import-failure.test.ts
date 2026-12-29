@@ -2,7 +2,10 @@
 import { expect, it, vi } from "vitest";
 import { t } from "../../i18n/index.ts";
 import { readChatOutboxRecovery } from "../../lib/chat/outbox-recovery.ts";
-import { storageTargetForGateway } from "../../lib/chat/outbox-store.ts";
+import {
+  notifyStoredChatOutboxChanges,
+  storageTargetForGateway,
+} from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -25,7 +28,7 @@ vi.mock("../../lib/chat/composer-draft-store.runtime.ts", () => ({
 }));
 
 it.each(["retirement import", "outbox read"] as const)(
-  "renders durable drafts when %s fails",
+  "shows only independently verifiable drafts when %s fails",
   async (failure) => {
     vi.stubGlobal("sessionStorage", createStorageMock());
     const host: Parameters<typeof PaneOutboxRecovery>[0]["state"] = {
@@ -72,6 +75,15 @@ it.each(["retirement import", "outbox read"] as const)(
       entries: [
         {
           owner,
+          scopeKey: "chat:v3:agent:main:main:thread:$ab\u0000agent:main",
+          revision: 1,
+          writeId: "old",
+          updatedAt: 1,
+          text: "",
+          attachmentNames: ["old.png"],
+        },
+        {
+          owner,
           scopeKey: "recovery:draft",
           revision: 1,
           writeId: "saved-draft",
@@ -91,6 +103,7 @@ it.each(["retirement import", "outbox read"] as const)(
     try {
       await waitForSolid(() => {
         expect(view.container.textContent).toContain("Independent saved draft");
+        expect(view.container.textContent?.includes("old.png")).toBe(failure !== "outbox read");
         if (failure === "retirement import") {
           expect(view.container.textContent).toContain("Saved queued input");
         }
@@ -105,6 +118,15 @@ it.each(["retirement import", "outbox read"] as const)(
         expect(readChatOutboxRecovery(host)).toEqual(before);
       } else {
         expect(() => readChatOutboxRecovery(host)).toThrow();
+        const unreadable = sessionStorage.getItem(target.key)!;
+        sessionStorage.removeItem(target.key);
+        notifyStoredChatOutboxChanges();
+        await waitForSolid(() => expect(view.container.textContent).toContain("old.png"));
+        sessionStorage.setItem(target.key, unreadable);
+        recoveryIo.prepare.mockResolvedValue({ status: "storage-failed" });
+        notifyStoredChatOutboxChanges();
+        await waitForSolid(() => expect(view.container.textContent).not.toContain("old.png"));
+        expect(view.container.textContent).toContain("Independent saved draft");
       }
       expect(host.chatMessage).toBe("Current composer");
     } finally {

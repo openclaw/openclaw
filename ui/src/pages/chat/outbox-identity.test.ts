@@ -364,6 +364,9 @@ it.each([
   const before = readRecovery(state);
   expect(before.entries).toHaveLength(80);
   expect(before.blocked).toBe(true);
+  expect([...before.folded!.values()].filter((entry) => entry === "deferred")).toHaveLength(
+    deferred,
+  );
   const item = queueItem();
   admit(state, item);
   for (const entry of before.entries.slice(0, deferred)) {
@@ -376,27 +379,28 @@ it.each([
   expect(listOutboxes(state)).toEqual([expectedOutbox(item)]);
 });
 
-it("distinguishes a Matrix retirement from a queue with a draft revision", () => {
+it.each([false, true])("keeps Matrix revisions and staged drafts with a queue (%s)", (queued) => {
   const retired = "agent:main:main:thread:$ab\u0000agent:main";
-  const queued = "agent:main:main:thread:$cd\u0000agent:main";
-  const drained = "agent:main:main:thread:$ef\u0000agent:main";
+  const unmarked = "agent:main:main:thread:$cd\u0000agent:main";
+  const staged = "agent:main:main:thread:$ef\u0000agent:main";
+  const pending = queued ? { queue: [queueItem()] } : {};
   const marker = { draftRevision: 2, updatedAt: 2 };
   const held = { ...marker, draft: "Pending caption", draftAttachmentVersion: "file" };
   seed(
     4,
     {
-      [retired]: marker,
-      [queued]: { ...marker, queue: [queueItem()] },
-      [drained]: marker,
+      [retired]: { ...marker, ...pending },
+      [unmarked]: { updatedAt: 2, queue: [queueItem()] },
+      [staged]: { ...marker, ...pending },
     },
     storageTargetForComposer(state).key,
-    { "draft:held": { sourceVersion: 4, sourceScopeKey: drained, session: held } },
+    { "draft:held": { sourceVersion: 4, sourceScopeKey: staged, session: held } },
   );
 
   const folded = readRecovery(state).folded;
-  expect(folded?.get(retired)).toEqual(marker);
-  expect(folded?.has(queued)).toBe(false);
-  expect(folded?.get(drained)).toEqual(held);
+  expect(folded?.get(retired)).toMatchObject(marker);
+  expect(folded?.has(unmarked)).toBe(false);
+  expect(folded?.get(staged)).toEqual(held);
 });
 
 function otherDrafts(count: number) {
@@ -488,9 +492,11 @@ it.each([
 );
 
 it.each([
-  ["$Ab", "$ab"],
-  ["$ab", "$Ab"],
-])("keeps all drafts when a sibling remains queued after settling %s", (id, sibling) => {
+  ["$Ab", "$ab", "edit"],
+  ["$ab", "$Ab", "edit"],
+  ["$Ab", "$ab", "restore"],
+  ["$ab", "$Ab", "restore"],
+])("keeps drafts after settling %s with %s queued on %s", (id, sibling, action) => {
   const target = storageTargetForComposer(state);
   const kept = otherDrafts(18);
   const destination = matrixThreadKey(id);
@@ -501,12 +507,18 @@ it.each([
     {
       ...kept,
       [key]: { queue: submitted, draft: "Legacy caption", updatedAt: 21 },
-      [threadStoreKey("$Cd")]: { queue: [pendingThreadMessage("$Cd")], updatedAt: 1 },
+      [threadStoreKey("$Cd")]: {
+        queue: [pendingThreadMessage("$Cd")],
+        draft: action === "restore" ? "Follow up" : undefined,
+        updatedAt: 1,
+      },
     },
     target.key,
     {},
   );
-  const entry = readRecovery(state).entries[0]!;
+  const entry = readRecovery(state).entries.find(
+    (item) => item.session.draft === "Legacy caption",
+  )!;
   expect(restoreRecovery(state, entry, destinationFor(destination, "main"))).toBe("restored");
   const before = listOutboxes(state);
   const [first, second] = before.find((box) => box.sessionKey === matrixThreadKey("$ab"))!.queue;
@@ -517,10 +529,27 @@ it.each([
   expect(readStoredOutboxStore(sessionStorage, target).sessions).toMatchObject(kept);
   expect(persistComposer(state, destination, { draft: "Edited" })).toBe(true);
   expect(readStoredOutboxStore(sessionStorage, target).sessions).toMatchObject(kept);
-  expect(persistComposer(state, matrixThreadKey("$Cd"), { draft: "Follow up" })).toBe(true);
+  const next = matrixThreadKey("$Cd");
+  if (action === "restore") {
+    const nextEntry = readRecovery(state).entries[0]!;
+    const incoming = { text: "Follow up" };
+    const siblingScope = { sessionKey: matrixThreadKey("$cd"), agentId: "main" };
+    expect(captureDestination(state, siblingScope, incoming)).toBeNull();
+    expect(restoreRecovery(state, nextEntry, captureDestination(state, siblingScope)!)).toBe(
+      "storage-failed",
+    );
+    expect(readRecovery(state).entries).toContainEqual(nextEntry);
+    const scope = { sessionKey: next, agentId: "main" };
+    const captured = captureDestination(state, scope);
+    expect(captureDestination(state, scope, incoming)).toEqual(captured);
+    expect(restoreRecovery(state, nextEntry, captured!)).toBe("restored");
+    expect(readRecovery(state).entries).toEqual([]);
+  } else {
+    expect(persistComposer(state, next, { draft: "Follow up" })).toBe(true);
+  }
   expect(readStoredOutboxStore(sessionStorage, target).sessions).toMatchObject(kept);
   expect(loadComposer(state, destination).snapshot?.draft).toBe("Edited");
-  expect(loadComposer(state, matrixThreadKey("$Cd")).snapshot?.draft).toBe("Follow up");
+  expect(loadComposer(state, next).snapshot?.draft).toBe("Follow up");
   const remaining = listOutboxes(state).flatMap((box) => box.queue);
   expect(remaining).toHaveLength(2);
   expect(remaining).toEqual(expect.arrayContaining([second, pendingThreadMessage("$Cd")]));

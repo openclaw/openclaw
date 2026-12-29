@@ -112,20 +112,50 @@ it("preserves an edited draft across reconnect and session navigation without re
   );
 });
 
-it("keeps the saved answer to a Matrix question when the composer gets a new draft key", async () => {
-  const sessionKey = "agent:main:main:thread:$Ab";
+const matrixScope = (id: string) => {
+  const sessionKey = `agent:main:main:thread:${id}`;
   const scopeKey = `chat:v3:${storedChatDraftScopeKey({ sessionKey })}`;
+  return { sessionKey, asyncQuestionStorage: { ...owner, scopeKey } };
+};
+const legacyQuestions = "questions:v1:chat:v3:agent:main:main:thread:$ab\u0000agent:main";
+
+it("reads a matching legacy Matrix answer but saves edits only in its exact thread", async () => {
   storage.read.mockImplementation(async (scope) =>
-    scope.scopeKey === "questions:v1:chat:v3:agent:main:main:thread:$ab\u0000agent:main"
-      ? foundDraft(saved)
+    scope.scopeKey === legacyQuestions
+      ? foundDraft(saved, { ...saved, itemId: "unrelated" })
       : { status: "not-found" },
   );
   const current = state();
-  present(current, { sessionKey, asyncQuestionStorage: { ...owner, scopeKey } });
+  const upper = matrixScope("$Ab");
+  present(current, { ...upper, messages: [] });
   await settled(current);
-  expect(current.asyncQuestionDrafts.get(question.itemId)?.answers.get("0")?.freeText).toBe(
-    "Saved answer",
+  const presentation = present(current, upper);
+  await settled(current);
+  expect(presentation.drafts.get(question.itemId)?.answers.get("0")?.freeText).toBe("Saved answer");
+  expect(presentation.drafts.has("unrelated")).toBe(false);
+  edit(presentation, "Edited");
+  await settled(current);
+  expect(storage.write).toHaveBeenCalledWith(
+    { ...owner, scopeKey: `questions:v1:${upper.asyncQuestionStorage.scopeKey}` },
+    expect.objectContaining({
+      questionDrafts: [expect.objectContaining({ itemId: question.itemId })],
+    }),
+    expect.objectContaining({ expectedRevision: 0 }),
   );
+  const sibling = present(current, matrixScope("$ab"));
+  expect(sibling.drafts.get(question.itemId)?.answers.get("0")?.freeText).toBe("");
+  await settled(current);
+});
+
+it("does not revive a legacy answer after deleting its exact Matrix thread", async () => {
+  storage.read.mockImplementation(async (scope) =>
+    scope.scopeKey === legacyQuestions ? foundDraft(saved) : { status: "not-found", revision: 12 },
+  );
+  const current = state();
+  present(current, matrixScope("$Ab"));
+  await settled(current);
+  expect(storage.read).toHaveBeenCalledTimes(1);
+  expect(current.asyncQuestionDrafts.has(question.itemId)).toBe(false);
 });
 
 it.each([saved, { ...saved, edited: false, reopenedAfterBoundary: "earlier-completion" }])(

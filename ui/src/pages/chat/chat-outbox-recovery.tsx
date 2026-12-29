@@ -149,12 +149,16 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
             (blocked && !blocked.has(`chat:v3:${entry.sourceScopeKey}`)),
         ),
       );
+    // Folded chat drafts need the tab revision to rule out an older file in IndexedDB.
+    const canShowDraft = (draft: DurableComposerRecoveryEntry) =>
+      recovery !== null || !draft.scopeKey.startsWith("chat:v3:");
     try {
       recovery = host ? readChatOutboxRecovery(host) : null;
-      publishEntries();
     } catch {
       storageFailed = true;
+      setDrafts((current) => current.filter(canShowDraft));
     }
+    publishEntries();
     const preparingDrafts = (async () => {
       try {
         const store = await loadExistingComposerStore();
@@ -182,7 +186,9 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
           }
           blocked = unavailable;
           publishEntries();
-          setDrafts(stored.filter((draft) => !unavailable.has(draft.scopeKey)));
+          setDrafts(
+            stored.filter((draft) => canShowDraft(draft) && !unavailable.has(draft.scopeKey)),
+          );
         }
       } catch {
         storageFailed = true;
@@ -237,6 +243,7 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
       props.host === host &&
       props.identity === identity &&
       host.client === client &&
+      ("id" in entry || drafts().some((draft) => draft.scopeKey === entry.scopeKey)) &&
       (!restoring || host.currentSessionId === sessionId) &&
       host.connectionEpoch === connectionEpoch &&
       JSON.stringify(readOwner()) === JSON.stringify(owner) &&

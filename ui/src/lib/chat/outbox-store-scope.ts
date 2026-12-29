@@ -64,13 +64,6 @@ export function storedChatDraftScopeKey(scope: StoredChatOutboxScope): string {
   return needsSeparateDraftKey(scope.sessionKey) ? CHAT_DRAFT_PREFIX + key : key;
 }
 
-export function storedQuestionDraftScopeKey(scopeKey: string): string {
-  const prefix = `chat:v3:${CHAT_DRAFT_PREFIX}`;
-  return scopeKey.startsWith(prefix)
-    ? `questions:v1:chat:v3:${scopeKey.slice(prefix.length).toLowerCase()}`
-    : `questions:v1:${scopeKey}`;
-}
-
 type RecoveryHost = {
   client?: OfflineStorageClient | null;
   connected?: boolean;

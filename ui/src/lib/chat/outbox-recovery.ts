@@ -119,7 +119,7 @@ export function readChatOutboxRecovery(state: ChatComposerScope): {
         folded.set(key, "deferred");
       } else if (
         session.draftAttachmentVersion !== undefined ||
-        (!session.queue?.length && !folded.has(key))
+        (session.draftRevision !== undefined && !folded.has(key))
       ) {
         folded.set(key, session);
       }
