@@ -460,6 +460,31 @@ type HttpResponseClassification = {
   attemptLabels?: { code?: string; type?: string };
 };
 
+function normalizeAttemptDetails(value: unknown, remaining: number): unknown {
+  const details = timingDetails(value);
+  if (!Array.isArray(details)) {
+    return normalizeHttpRetryRecord(details, remaining) ?? details;
+  }
+  const entries = details.map(timingDetails);
+  const hasType = (entry: unknown) => typeof ownDataValue(entry, "@type") === "string";
+  const isProviderList = entries.some(hasType);
+  // A typed detail can be accompanied by a plain explanation. Without a
+  // typed detail, a list of message objects can be competing responses.
+  return entries.every((entry) => {
+    const description = asOptionalRecord(entry);
+    return (
+      typeof entry === "string" ||
+      hasType(entry) ||
+      (isProviderList &&
+        description &&
+        Object.keys(description).length === 1 &&
+        typeof description.message === "string")
+    );
+  })
+    ? entries
+    : undefined;
+}
+
 function normalizeHttpRetryRecord(
   value: unknown,
   remaining: number,
@@ -479,22 +504,8 @@ function normalizeHttpRetryRecord(
   }
   if (Array.isArray(record.attempts)) {
     const attempt = normalizeHttpRetryRecord(lastProviderAttempt(record.attempts), remaining - 1);
-    const details = attempt && timingDetails(attempt.details);
     normalized.attempts = attempt
-      ? [
-          {
-            ...attempt,
-            details: Array.isArray(details)
-              ? details.every(
-                  (entry) =>
-                    typeof timingDetails(entry) === "string" ||
-                    typeof ownDataValue(entry, "@type") === "string",
-                )
-                ? details
-                : undefined
-              : (normalizeHttpRetryRecord(details, remaining - 1) ?? details),
-          },
-        ]
+      ? [{ ...attempt, details: normalizeAttemptDetails(attempt.details, remaining - 1) }]
       : [];
   }
   return normalized;
@@ -520,25 +531,32 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
         records.push(error);
       }
     }
-    const activeError = asOptionalRecord(payload.error);
-    const hasActiveLabels = Boolean(
-      normalizeOptionalString(activeError?.code) ?? normalizeOptionalString(activeError?.type),
-    );
-    const collectChildren = (record: Record<string, unknown> | undefined) =>
+    const payloadError = asOptionalRecord(payload.error);
+    const attemptError = asOptionalRecord(selectedAttempt?.error);
+    const hasLabels = (error: Record<string, unknown> | undefined) =>
+      Boolean(normalizeOptionalString(error?.code) ?? normalizeOptionalString(error?.type));
+    const hasPayloadLabels = hasLabels(payloadError);
+    const collectChildren = (
+      record: Record<string, unknown> | undefined,
+      discardPreview: boolean,
+    ) =>
       HTTP_DIAGNOSTIC_FIELDS.map((key) =>
-        hasActiveLabels && (key === "message" || key === "error_description")
+        discardPreview && (key === "message" || key === "error_description")
           ? undefined
           : collect(record?.[key], depth + 1),
       );
-    const nested = [...collectChildren(payload), ...collectChildren(selectedAttempt)];
+    const nested = [
+      ...collectChildren(payload, hasPayloadLabels),
+      ...collectChildren(selectedAttempt, hasPayloadLabels || hasLabels(attemptError)),
+    ];
     const selectedNested = nested.find((entry) => entry?.attemptLabels !== undefined);
     if (selectedNested) {
       return selectedNested;
     }
     const labels = [
-      activeError,
+      payloadError,
       payload,
-      hasActiveLabels ? undefined : asOptionalRecord(selectedAttempt?.error),
+      hasPayloadLabels ? undefined : attemptError,
       selectedAttempt,
     ];
     const parameterRejected =

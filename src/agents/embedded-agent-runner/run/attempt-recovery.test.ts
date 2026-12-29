@@ -756,6 +756,36 @@ describe("recoverEmbeddedRunAttempt", () => {
       "invalid_value",
     ],
     [
+      "final attempt's active typed error beats its stale message",
+      JSON.stringify({
+        attempts: [
+          {
+            status: 503,
+            error: { code: "service_unavailable" },
+            message: JSON.stringify(rejectedParameter),
+          },
+        ],
+      }),
+      true,
+    ],
+    [
+      "typed wait with an explanatory object on the final attempt",
+      JSON.stringify({
+        attempts: [
+          {
+            status: 503,
+            details: [
+              { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" },
+              { message: "Try again in 12s" },
+            ],
+          },
+        ],
+      }),
+      true,
+      503,
+      12000,
+    ],
+    [
       "decoded final attempt message carries a wait",
       JSON.stringify({
         attempts: [{ status: 503, message: JSON.stringify({ message: "Try again in 12s" }) }],

@@ -4,6 +4,7 @@ import type { AssistantMessage, Context, SimpleStreamOptions } from "@openclaw/l
 import { afterEach, expect, it, vi } from "vitest";
 import { projectProviderError } from "../../packages/ai/src/utils/provider-error.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
+import { createProviderHttpError } from "../agents/provider-http-errors.js";
 import * as providerHttp from "../agents/provider-transport-dispatcher-pool.js";
 import { buildGuardedModelFetch } from "../agents/provider-transport-fetch.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
@@ -481,6 +482,22 @@ it("does not install an account gate from unselected provider retry advice", asy
   const observer = request().observe;
   expect(observer).toBeDefined();
   observer?.(decided);
+  expect(getProviderRateLimitState(model, options)).toBeUndefined();
+  await expect(request().wait()).resolves.toBeUndefined();
+  const rejection = await createProviderHttpError(
+    Response.json(
+      { error: { code: "unknown_parameter", param: "mode", message: "Invalid value for mode" } },
+      { status: 429, headers: { "retry-after": "75" } },
+    ),
+    "Google Vertex AI API error",
+    { includeRetryFloor: true },
+  );
+  const rejected = makeAgentAssistantMessage({
+    content: [],
+    ...projectProviderError(rejection, undefined, rejection.retryAfterMs ?? null),
+  });
+  expect(rejected.retryAfterMs).toBe(75_000);
+  observer?.(rejected);
   expect(getProviderRateLimitState(model, options)).toBeUndefined();
   await expect(request().wait()).resolves.toBeUndefined();
   observer?.({ ...decided, retryAfterMs: 75_000 });

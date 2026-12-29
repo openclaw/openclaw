@@ -477,6 +477,10 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   if (message.stopReason !== "error" || message.retryAfterMs === null) {
     return;
   }
+  const failure = message.errorMessage && readProviderFailure(message, message.errorMessage);
+  if (failure && failure.parameterRejected) {
+    return;
+  }
   const sharedTpm = hasOrganizationTpmRateLimitEvidence(message.errorMessage);
   if (!sharedTpm && !isRateLimitErrorMessage(message.errorMessage ?? "")) {
     return;
@@ -488,10 +492,9 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   } else if (existing?.probe === "checking") {
     existing.probe = "superseded";
   }
-  const timing = message.errorMessage && readProviderFailure(message, message.errorMessage);
   const delay =
     message.retryAfterMs ??
-    (timing && timing.retryTimingResolved
+    (failure && failure.retryTimingResolved
       ? undefined
       : resolveRetryAfterMs(message.errorMessage, Date.now(), message.errorBody)) ??
     1_000;

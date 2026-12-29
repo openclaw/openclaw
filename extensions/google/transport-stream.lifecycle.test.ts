@@ -377,6 +377,36 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
   it.each<{ body: unknown; header: string; expected: number; status?: number; rejected?: boolean }>(
     [
       {
+        body: {
+          attempts: [
+            {
+              status: 503,
+              error: { code: "service_unavailable" },
+              message: JSON.stringify(rejectedAttempt.details.error),
+            },
+          ],
+        },
+        status: 503,
+        header: "2",
+        expected: 2000,
+      },
+      {
+        body: {
+          attempts: [
+            {
+              status: 503,
+              details: [
+                { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" },
+                { message: "Try again in 12s" },
+              ],
+            },
+          ],
+        },
+        status: 503,
+        header: "2",
+        expected: 12000,
+      },
+      {
         body: rawRejection,
         status: 503,
         header: "2",
