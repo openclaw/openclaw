@@ -53,16 +53,36 @@ function tabCursor(line: string) {
   const [key, stamp, activity, requestId, refreshId] = line.split("\t", 5);
   const through = Date.parse(stamp ?? "");
   if (!key || /\s/u.test(key) || !Number.isFinite(through)) {
-    return;
+    return undefined;
   }
   return {
     key,
-    legacyAlias: !activity && !requestId && !refreshId,
+    activity,
     through,
     listedAt: activity && Number.isSafeInteger(Number(activity)) ? Number(activity) : undefined,
     requestId,
     refreshId,
   };
+}
+
+function legacyKeys(line: string) {
+  return tokens(line)
+    .filter(Boolean)
+    .flatMap((token) => (/[:.]$/u.test(token) ? [token, token.slice(0, -1)] : [token]));
+}
+
+function tabAliases(tab: NonNullable<ReturnType<typeof tabCursor>>) {
+  if (tab.listedAt !== undefined || tab.refreshId || (tab.requestId && tab.activity)) {
+    return [];
+  }
+  const names = legacyKeys(tab.key);
+  if (!tab.requestId && !names.some((name) => name.startsWith("agent:"))) {
+    const [mention, extra] = tokens(tab.activity ?? "").filter(Boolean);
+    if (mention?.startsWith("agent:") && !extra) {
+      names.push(...legacyKeys(mention));
+    }
+  }
+  return names;
 }
 
 function skipEvidence(lines: string[], index: number, remaining: string) {
@@ -75,7 +95,11 @@ function skipEvidence(lines: string[], index: number, remaining: string) {
       separated = true;
       continue;
     }
-    if ((separated && !/^\s/u.test(next)) || tokens(next).some((t) => t.startsWith("agent:"))) {
+    const explicitContinuation = /^(?:[-*+] )?(?:through|cursor)\s*[:=]/iu.test(next);
+    if (
+      (separated && !/^\s/u.test(next) && !explicitContinuation) ||
+      tokens(next).some((t) => t.startsWith("agent:"))
+    ) {
       break;
     }
     separated = false;
@@ -93,7 +117,13 @@ function skipEvidence(lines: string[], index: number, remaining: string) {
   return { dates, annotated };
 }
 
-function readPage({ lines }: Page, key: string, positions: number[], hasExact: boolean) {
+function readPage(
+  { lines }: Page,
+  key: string,
+  positions: number[],
+  hasExact: boolean,
+  receipts: Receipts,
+) {
   const entries: Entry[] = [];
   const rows: number[] = [];
   let uncertain = false;
@@ -106,9 +136,11 @@ function readPage({ lines }: Page, key: string, positions: number[], hasExact: b
         const { through, listedAt, requestId, refreshId } = tab;
         entries.push({ through, listedAt, requestId, refreshId });
         rows.push(index);
-      } else if (!hasExact) {
-        // A legacy alias supplies a boundary, but its row may belong to a distinct key.
-        entries.push({ through: tab.through });
+      } else if (
+        !hasExact &&
+        (!tab.requestId || tab.requestId === receipts.windowId(key, tab.through))
+      ) {
+        entries.push({ through: tab.through, requestId: tab.requestId });
       }
       continue;
     }
@@ -203,7 +235,7 @@ function replaceOrAppend({ page: { note, lines }, rows }: Location, row: string)
     body = note.body + (note.body && !note.body.endsWith("\n") ? "\n" : "") + row + "\n";
   }
   if (body.length > 10_000 && body.length > note.body.length) {
-    return;
+    return undefined;
   }
   return {
     id: note.id,
@@ -224,22 +256,11 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     last ??= page;
     nextPart = Math.max(nextPart, part + 1);
     for (const [n, line] of page.lines.entries()) {
-      const keys = new Set<string>();
       const exact = tabCursor(line);
       if (exact) {
         exactKeys.add(exact.key);
-        keys.add(exact.key);
       }
-      // Marker- or receipt-bearing rows always belong to their exact session.
-      const legacyTokens = !exact || exact.legacyAlias ? tokens(exact?.key ?? line) : [];
-      for (const token of legacyTokens) {
-        if (token) {
-          keys.add(token);
-          if (/[:.]$/u.test(token)) {
-            keys.add(token.slice(0, -1));
-          }
-        }
-      }
+      const keys = new Set(exact ? [exact.key, ...tabAliases(exact)] : legacyKeys(line));
       for (const key of keys) {
         const pages = index.get(key) ?? new Map<Page, number[]>();
         const positions = pages.get(page) ?? [];
@@ -256,7 +277,7 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     let legacyListedAt: number | undefined;
     const entries: Entry[] = [];
     for (const [page, positions] of index.get(key) ?? []) {
-      const parsed = readPage(page, key, positions, exactKeys.has(key));
+      const parsed = readPage(page, key, positions, exactKeys.has(key), receipts);
       skippedAt = Math.max(skippedAt, parsed.skippedAt);
       if (parsed.through === undefined) {
         continue;

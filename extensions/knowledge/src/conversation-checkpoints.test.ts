@@ -61,6 +61,36 @@ it("does not borrow a cursor from a neighboring structured key", () => {
   expect(find(neighbor).cursor?.through).toBe(through);
 });
 
+it.each([
+  ["`KEY`", "2 lessons saved", ""],
+  ["**KEY**", "2 lessons saved", ""],
+  ['"KEY"', "2 lessons saved", ""],
+  ["KEY:", "2 lessons saved", ""],
+  ["KEY.", "2 lessons saved", ""],
+  ["Chat", "KEY", ""],
+  ["`KEY`", "", "original"],
+])("reads the legacy tab row %s / %s / %s without replacing it", (label, activity, receipt) => {
+  const row = [label.replace("KEY", key), iso, activity.replace("KEY", key), receipt].join("\t");
+  const pages = new Map([[1, note(1, row + "\n")]]);
+  const saved = conversationCheckpoints(pages, receipts)(key);
+  expect(saved.cursor).toEqual({ through, requestId: receipt || undefined, listedAt: undefined });
+  const result = saved.write(through + 1, through + 5, "next");
+  expect(result.body.split("\n")[0]).toBe(row);
+  pages.set(1, note(1, result.body));
+  expect(conversationCheckpoints(pages, receipts)(key).cursor?.through).toBe(through + 1);
+});
+
+it.each([
+  [key + ".", "", "unrelated"],
+  [key + ":child", key, ""],
+])(
+  "does not use a neighboring row's receipt or remark as evidence for another key",
+  (label, activity, receipt) => {
+    const page = note(1, [label, iso, activity, receipt].join("\t"));
+    expect(conversationCheckpoints(new Map([[1, page]]), receipts)(key).cursor).toBeUndefined();
+  },
+);
+
 it("uses a verified observation only for its own window and marker, regardless of part order", () => {
   for (const [id, marker, refresh, verified] of [
     ["original", 5, "verified", true],
@@ -87,10 +117,10 @@ it("uses a verified observation only for its own window and marker, regardless o
   }
 });
 
-it.each(["  through: ", "through:\t", "- through: ", "    cursor = "])(
+it.each(["  through: ", "through:\t", "through: ", "- through: ", "    cursor = "])(
   "reads the entire skip entry up to the next chat (%j)",
   (field) => {
-    const skip = `- ${key} — skipped\n  reason: empty\n\n  details: unavailable\n`;
+    const skip = `- ${key} — skipped\n  reason: empty\n\n  details: unavailable\n\n`;
     const resolve = (body: string) =>
       conversationCheckpoints(new Map([[1, note(1, skip + body + "\n" + other)]]), receipts)(key);
     expect(() => resolve(field + iso)).toThrow("is ambiguous");
