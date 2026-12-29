@@ -72,6 +72,7 @@ export async function requestChatSend(
     replyToId?: string;
     expectedLeafEntryId?: string | null;
     settingsPrepared?: boolean;
+    onReviewedSend?: (leaf: string | null | undefined) => void;
     widgetPrompt?: true;
   },
   pickerScope: "live" | "stored" = "live",
@@ -212,7 +213,16 @@ export async function requestChatSend(
       {
         timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
         signal: request.signal,
-        ...(onSent ? { onSent } : {}),
+        ...(params.onReviewedSend
+          ? {
+              onSent: () => {
+                params.onReviewedSend?.(expectedLeafEntryId);
+                onSent?.();
+              },
+            }
+          : onSent
+            ? { onSent }
+            : {}),
         ...(params.detachedCommand
           ? { detachedCommand: true }
           : params.resentOnReconnect

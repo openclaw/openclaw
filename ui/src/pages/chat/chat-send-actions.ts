@@ -247,7 +247,7 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
   ) {
     return;
   }
-  if (needsDeliveryCheck(item)) {
+  if (needsDeliveryCheck(item) && !chatOutboxOwner(host).savedInputs.has(id)) {
     const located = chatOutboxOwner(host).locate(host, id);
     const current = captureChatConnectionOwner(host);
     if (
