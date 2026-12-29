@@ -464,6 +464,42 @@ describe("runNodeDaemonInstall", () => {
     await expect(findNodeServiceConfigMismatch()).resolves.toBeUndefined();
   });
 
+  it.each([
+    ["/home/pi", "OPENCLAW_CONFIG_PATH=/home/pi/node.json"],
+    [undefined, undefined],
+  ])(
+    "names the service config file in the pairing tip with working directory %s",
+    async (workingDirectory, configSelector) => {
+      vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+      const environment = {
+        OPENCLAW_STATE_DIR: "/srv/node-state",
+        OPENCLAW_CONFIG_PATH: "./node.json",
+      };
+      const definition = { programArguments: directLaunch, environment, workingDirectory };
+      mocks.service.isLoaded.mockResolvedValue(true);
+      mocks.service.readCommand.mockResolvedValue({
+        ...definition,
+        managedDefinition: definition,
+      });
+      await runNodeDaemonInstall({ force: true });
+      expect(mocks.service.install).not.toHaveBeenCalled();
+      const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join(
+        "\n",
+      );
+      expect(output).toContain(
+        "To keep the current pairing, reinstall the node with OPENCLAW_STATE_DIR=/srv/node-state set",
+      );
+      expect(output).not.toContain(path.resolve("node.json"));
+      if (configSelector) {
+        expect(output).toContain(`${configSelector} set`);
+      } else {
+        expect(output).not.toContain("OPENCLAW_CONFIG_PATH=");
+        expect(output).toContain("verify the config file it reads before reinstalling");
+      }
+    },
+  );
+
   it("names the service-only settings a fresh install would drop", async () => {
     vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
     mocks.service.isLoaded.mockResolvedValue(true);

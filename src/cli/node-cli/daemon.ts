@@ -187,13 +187,14 @@ function readInstalledGatewayEndpoint(installed: readonly string[] | undefined) 
 function formatNodeStateSelectors(
   env: Record<string, string | undefined>,
   stateDir: string,
-  configPath: string,
+  configPath: string | undefined,
   defaultConfigPath = resolveConfigPath({}, stateDir),
 ): string[] {
   return [
     ...(env.OPENCLAW_HOME ? [`OPENCLAW_HOME=${quoteCliArg(env.OPENCLAW_HOME)}`] : []),
     ...(env.OPENCLAW_STATE_DIR ? [`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)}`] : []),
-    ...(normalizePathForComparison(configPath) !== normalizePathForComparison(defaultConfigPath)
+    ...(configPath &&
+    normalizePathForComparison(configPath) !== normalizePathForComparison(defaultConfigPath)
       ? [`OPENCLAW_CONFIG_PATH=${quoteCliArg(configPath)}`]
       : []),
   ];
@@ -215,6 +216,29 @@ function relativeConfigPath(env: NodeJS.ProcessEnv): string | undefined {
   return selector && !path.isAbsolute(selector) && !selector.startsWith("~") ? selector : undefined;
 }
 
+function resolveServiceConfigPath(
+  serviceEnv: NodeJS.ProcessEnv,
+  managed: GatewayServiceCommandSnapshot,
+  effective: Pick<
+    GatewayServiceCommandConfig,
+    "programArguments" | "workingDirectory" | "managedOverrides" | "environment"
+  > | null,
+): string | undefined {
+  const startupEnv = resolveStartupEnv(serviceEnv);
+  const relative = relativeConfigPath(startupEnv);
+  if (!relative) {
+    return resolveConfigPath(startupEnv);
+  }
+  if (
+    !managed.workingDirectory ||
+    effective?.managedOverrides?.launcher ||
+    effective?.workingDirectory !== managed.workingDirectory
+  ) {
+    return undefined;
+  }
+  return path.resolve(managed.workingDirectory, relative);
+}
+
 function checkNodeServiceConfig(
   serviceEnv: NodeJS.ProcessEnv,
   managed: GatewayServiceCommandSnapshot,
@@ -223,7 +247,6 @@ function checkNodeServiceConfig(
     "programArguments" | "workingDirectory" | "managedOverrides" | "environment"
   > | null,
 ): "unknown" | "same" | { message: string; hints: string[] } {
-  const effectiveWorkingDirectory = effective?.workingDirectory;
   const launchOverride = effective?.managedOverrides?.launcher;
   const launcher = classifyNodeRunLauncher(effective?.programArguments ?? managed.programArguments);
   if (
@@ -233,20 +256,10 @@ function checkNodeServiceConfig(
   ) {
     return "unknown";
   }
-  const startupEnv = resolveStartupEnv(serviceEnv);
-  const relative = relativeConfigPath(startupEnv);
-  if (
-    relative &&
-    (!managed.workingDirectory ||
-      launchOverride ||
-      effectiveWorkingDirectory !== managed.workingDirectory)
-  ) {
+  const serviceConfig = resolveServiceConfigPath(serviceEnv, managed, effective);
+  if (!serviceConfig) {
     return "unknown";
   }
-  const serviceConfig =
-    relative && managed.workingDirectory
-      ? path.resolve(managed.workingDirectory, relative)
-      : resolveConfigPath(startupEnv);
   const shellConfig = resolveConfigPath(process.env);
   const canonical = (file: string) => {
     const real = normalizePathForComparison(file);
@@ -535,8 +548,13 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     existingManagedCommand &&
     normalizePathForComparison(serviceState) !== normalizePathForComparison(shellState)
   ) {
+    const serviceConfig = resolveServiceConfigPath(
+      serviceEnv,
+      existingManagedCommand,
+      existingServiceCommand,
+    );
     const keep = [
-      ...formatNodeStateSelectors(serviceEnv, serviceState, resolveConfigPath(serviceEnv)).map(
+      ...formatNodeStateSelectors(serviceEnv, serviceState, serviceConfig).map(
         (value) => `${value} set`,
       ),
       ...["OPENCLAW_HOME", "OPENCLAW_STATE_DIR"]
@@ -548,6 +566,11 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       [
         ...(keep.length
           ? [`To keep the current pairing, reinstall the node with ${keep.join(" and ")}.`]
+          : []),
+        ...(!serviceConfig
+          ? [
+              "The service's OPENCLAW_CONFIG_PATH is relative and its working directory could not be confirmed, so verify the config file it reads before reinstalling.",
+            ]
           : []),
         `To use ${shellState} instead, pair a node from this shell if it has none. If the Gateway uses Cloudflare Access, set its variables in this shell. Then run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
       ],
