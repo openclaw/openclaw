@@ -692,12 +692,15 @@ export async function streamAgentResponse(
           let commitAnswer: ((answer: AssistantMessage) => Promise<AssistantMessage>) | undefined;
           const hold = shouldHoldForSettlement(result.content);
           const canFinish = hold && hasFinalAnswerAfterToolCalls(finalMessage);
-          if (
-            canFinish &&
+          const pendingTools =
+            recoveryEnabled &&
             finalMessage.content.some(
               (item) => item.type === "toolCall" && !executedIds.has(item.id),
-            )
-          ) {
+            );
+          if (pendingTools && !canFinish && partialIndex === undefined && !signal?.aborted) {
+            await startFragment(finalMessage);
+          }
+          if (pendingTools && (canFinish || signal?.aborted)) {
             const original = finalMessage;
             commitAnswer = commitFragment;
             enqueueTools(original, async (hasDenial) => {
