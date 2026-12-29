@@ -1904,7 +1904,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       activeTask.beforeUnanchoredReceipt &&
       ((prior.write !== undefined && !compactionTask) ||
         (prior.promptDigest !== undefined && prior.promptDigest !== promptDigest));
-    const attachedWrite = compactionTask && (matchesWrite || isCompactionRetryWrite(completion));
+    const compactionWrite = isCompactionRetryWrite(completion);
+    const attachedWrite = compactionTask && (matchesWrite || compactionWrite);
     const newWriteAfterResult =
       compactionRequested &&
       activeTask.startsTask &&
@@ -1964,7 +1965,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       } else if (
         (canonicalWrite && (compactionTask || activeTask.prompt === undefined)) ||
         (compactionTask &&
-          isCompactionRetryWrite(completion) &&
+          compactionWrite &&
           (completion.writeState === "failed" || codeModeControlJson?.status === "waiting"))
       ) {
         task.write = echoedPlan;
@@ -1972,7 +1973,10 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       } else if (
         echoedPlan.plannedWireToolName === "exec" &&
         codeModeControlJson?.status === "waiting" &&
-        !compactionTask
+        !compactionTask &&
+        // A pending write without its checkpoint must not claim an ordinary
+        // exec slot and prevent recovery when that checkpoint arrives.
+        !compactionWrite
       ) {
         task.exec = echoedPlan;
       }
@@ -2121,8 +2125,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           allowCodeModeWait:
             !toolOutputStructuredError &&
             (currentCompactionWrite
-              ? task.compactionRetry === "active" && isCompactionRetryWrite(completion)
-              : task.compactionRetry !== "active" && !isCompactionRetryWrite(completion)) &&
+              ? task.compactionRetry === "active" && compactionWrite
+              : task.compactionRetry !== "active" && !compactionWrite) &&
             (completion.completedToolName !== "sessions_yield" || Boolean(currentYield)),
         });
       }

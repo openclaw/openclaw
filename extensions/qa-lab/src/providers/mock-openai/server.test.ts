@@ -1443,6 +1443,12 @@ describe("qa mock openai server", () => {
       expect(await openAiReply(server, [result], options("direct"))).toBe(marker);
 
       const durable = userInputs("Retain QA-COMPACTION-DURABLE-MARKER.", exec, pending);
+      const resumedContext = options("delayed-checkpoint");
+      expectNoTool(await respondOpenAi(server, [exec, pending], resumedContext));
+      const recovered = findToolCall(await respondOpenAi(server, durable, resumedContext), "wait");
+      expect(findToolCall(await respondOpenAi(server, [pending], resumedContext), "wait")).toEqual(
+        recovered,
+      );
       findToolCall(await respondOpenAi(server, durable, options("durable-wait")), "wait");
       const running = userInputs(compactionPrompt, exec, pending);
       const afterSummary = options("after-summary");
