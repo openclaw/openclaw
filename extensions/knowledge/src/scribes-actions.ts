@@ -29,7 +29,12 @@ type ScribeHost = Pick<ControlUiHost, "request" | "sessions">;
 
 export class ScribeActionError extends Error {}
 
-async function conversation(host: ScribeHost, snapshot: ScribeSnapshot, agentId: string) {
+type ScribeDeclarationTarget = Pick<ScribeSnapshot, "session" | "jobs"> & {
+  scribe: { title: string; id: Parameters<typeof scribeDeclarationKey>[0] };
+  idempotencyKey?: string;
+};
+
+async function conversation(host: ScribeHost, snapshot: ScribeDeclarationTarget, agentId: string) {
   const existing = snapshot.session;
   if (existing) {
     if (existing.archived) {
@@ -42,11 +47,19 @@ async function conversation(host: ScribeHost, snapshot: ScribeSnapshot, agentId:
     }
     return existing.key;
   }
-  const key = await host.sessions.create({
+  const params = {
     agentId,
     displayName: scribeLabel(snapshot.scribe),
-    surface: "plugin-dock",
-  });
+    surface: "plugin-dock" as const,
+  };
+  const key = snapshot.idempotencyKey
+    ? (
+        await host.request<{ key: string }>("sessions.create", {
+          ...params,
+          idempotencyKey: snapshot.idempotencyKey,
+        })
+      ).key
+    : await host.sessions.create(params);
   if (!key) {
     throw new ScribeActionError(t("knowledge.scribes.sessionNotCreated"));
   }
@@ -68,9 +81,9 @@ type Declaration = {
   enabled?: boolean;
 };
 
-async function declareScribe(
+export async function declareScribe(
   host: ScribeHost,
-  snapshot: ScribeSnapshot,
+  snapshot: ScribeDeclarationTarget,
   agentId: string,
   declaration: Declaration,
 ): Promise<ScribeJob | undefined> {
@@ -148,16 +161,18 @@ export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Pa
   });
   const options = defaultOptions(id);
   const setup = scribeSetup(id, "ongoing", options);
-  await declareScribe(
-    host,
-    { scribe, status: "available", jobs: [], session: { key, displayName } },
-    agent,
-    {
-      schedule: { kind: "cron", expr: options.schedule, tz: setup.timezone },
-      runMessage: ongoingPrompt(setup),
-      saved: { job: {}, payload: { toolsAllow: ["skills_read", "knowledge_*"] } },
-    },
-  );
+  await declareScribe(host, { scribe, jobs: [], session: { key, displayName } }, agent, {
+    schedule: { kind: "cron", expr: options.schedule, tz: setup.timezone },
+    runMessage: ongoingPrompt(setup),
+    saved: { job: {}, payload: { toolsAllow: ["skills_read", "knowledge_*"] } },
+  });
+}
+
+export async function checkScribeTools(base: Page["base"], agent: string, scribe: string) {
+  const { missing } = await base.invoke("scribe_preflight", { agent, scribe });
+  if (missing.length) {
+    throw new ScribeActionError(t("knowledge.scribes.missingTools", { tools: missing.join(", ") }));
+  }
 }
 
 export async function startScribe(
@@ -170,15 +185,7 @@ export async function startScribe(
   attempt: string,
 ) {
   if (snapshot.scribe.requiredTools) {
-    const { missing } = await base.invoke("scribe_preflight", {
-      agent: agentId,
-      scribe: snapshot.scribe.id,
-    });
-    if (missing.length) {
-      throw new ScribeActionError(
-        t("knowledge.scribes.missingTools", { tools: missing.join(", ") }),
-      );
-    }
+    await checkScribeTools(base, agentId, snapshot.scribe.id);
   }
   if (setup.mode === "once") {
     const sessionKey = await conversation(host, snapshot, agentId);

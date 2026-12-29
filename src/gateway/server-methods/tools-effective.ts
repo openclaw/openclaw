@@ -21,6 +21,7 @@ import { applyFinalEffectiveToolPolicy } from "../../agents/embedded-agent-runne
 import { readGitHubPublicationConfiguration } from "../../agents/github-tool-identity-config.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import { agentHarnessExposesOpenClawTools } from "../../agents/harness/tool-surface.js";
+import { operatorMcpOAuthIdentity } from "../../agents/mcp-oauth-identity.js";
 import { isSessionProjectMoveEligible } from "../../agents/session-project-guidance.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { readToolAllowlistIntersection } from "../../agents/tool-policy-shared.js";
@@ -49,6 +50,8 @@ import { toErrorObject } from "../../infra/errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { logDebug, logWarn } from "../../logger.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
+import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
+import { resolveOperatorMcpOAuthConnection } from "../../plugins/mcp-auth-status.js";
 import {
   getActivePluginChannelRegistryVersion,
   getActivePluginRegistryVersion,
@@ -425,6 +428,39 @@ async function projectMcpCatalog(params: {
   if (filteredMcpTools.length === 0) {
     return base;
   }
+  const connections = new Map<string, string>();
+  if (params.context.canAdmin && params.pluginIdsByServer?.size) {
+    const { readMcpConnectionTag } = await import("../../agents/mcp-oauth.js");
+    const metadata = getGatewayPluginMetadataSnapshot();
+    const readers = new Set(
+      filteredMcpTools.flatMap((tool) => {
+        const mcp = getPluginToolMeta(tool)?.mcp;
+        return mcp?.operation === "tool" &&
+          params.pluginIdsByServer?.has(mcp.serverName) &&
+          mcp.codexApproval?.annotations?.readOnlyHint === true &&
+          !mcp.codexApproval.annotations.destructiveHint
+          ? [mcp.serverName]
+          : [];
+      }),
+    );
+    await Promise.all(
+      [...readers].map(async (serverName) => {
+        const server = resolveOperatorMcpOAuthConnection({
+          config: params.context.cfg,
+          metadata,
+          serverName,
+        });
+        if (server) {
+          const tag = await readMcpConnectionTag(
+            operatorMcpOAuthIdentity(serverName, server.config.url),
+          ).catch(() => undefined);
+          if (tag) {
+            connections.set(serverName, tag);
+          }
+        }
+      }),
+    );
+  }
   const acquired = await acquireEffectiveToolInventoryRuntimeModelContext({
     ...params.context,
     agentDir: resolveAgentDir(params.context.cfg, params.context.agentId),
@@ -456,6 +492,12 @@ async function projectMcpCatalog(params: {
                 ? {
                     mcpServer: mcp.serverName,
                     mcpToolName: mcp.toolName,
+                    ...(mcp.operation === "tool" &&
+                      connections.has(mcp.serverName) &&
+                      mcp.codexApproval?.annotations?.readOnlyHint === true &&
+                      !mcp.codexApproval.annotations.destructiveHint && {
+                        tags: [`mcp:read-only:${connections.get(mcp.serverName)}`],
+                      }),
                     ...(mcp.deniedBySession ? { deniedBySession: true } : {}),
                   }
                 : {}),
@@ -554,6 +596,7 @@ async function resolveTrustedToolsEffectiveContext(
     resolveAgentWorkspaceDir(loaded.cfg, sessionAgentId);
   const context = {
     cfg: loaded.cfg,
+    canAdmin: params.client?.connect.scopes?.includes("operator.admin"),
     agentId: sessionAgentId,
     sessionKey: params.sessionKey,
     sessionId: entry?.sessionId,

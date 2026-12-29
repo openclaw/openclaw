@@ -52,6 +52,7 @@ export const supportsLearning = (job: ScribeJob) =>
 
 export type ScribeJob = {
   id: string;
+  name?: string;
   declarationKey?: string;
   agentId?: string;
   effectiveAgentId?: string | null;
@@ -80,6 +81,8 @@ export type ScribeJob = {
     autoDisabled?: { reason: string };
   };
 };
+
+export type PluginScribe = { job: ScribeJob; status: ScribeStatus };
 
 export type ScribeRun = {
   report?: ScribeResult;
@@ -386,7 +389,7 @@ async function pairScribe(
   return { session, job };
 }
 
-async function findJobs(host: ScribeReader, agentId?: string) {
+export async function findJobs(host: ScribeReader, agentId?: string) {
   const jobs = new Map<string, ScribeJob[]>();
   let offset: number | null = 0;
   for (let page = 0; offset !== null && page < 10; page++) {
@@ -617,10 +620,10 @@ export async function loadScribes(
   agentId: string,
   target?: Pick<Page, "s" | "feature"> | "count",
   previous?: readonly ScribeSnapshot[],
-): Promise<ScribeSnapshot[]> {
-  const { jobs } = await findJobs(host, agentId);
+) {
+  const { jobs, complete } = await findJobs(host, agentId);
   const view = target === "count" ? undefined : target;
-  return Promise.all(
+  const snapshots = await Promise.all(
     SCRIBES.map(async (scribe) => {
       const keyed = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
       const unchanged = !keyed.length && previous?.find((row) => row.scribe === scribe && !row.job);
@@ -712,6 +715,28 @@ export async function loadScribes(
       return snapshot;
     }),
   );
+  const connected = [...jobs].flatMap(([key, entries]) =>
+    key.startsWith("knowledge:scribe:plugin-") ? entries : [],
+  );
+  const pluginJobs = await Promise.all(
+    connected.map(async (job) => {
+      const [session] = await describeTargets(host, [job]);
+      const loaded =
+        target !== "count" && !view?.s.scribe && job.state.lastRunAtMs !== undefined
+          ? await loadRuns(host, job, agentId, false, session, []).catch(() => undefined)
+          : undefined;
+      const latest = loaded?.latest;
+      const status = deriveStatus({
+        job,
+        session,
+        latest,
+        result: latest?.report,
+        setupSent: true,
+      });
+      return { job, status };
+    }),
+  );
+  return { snapshots, pluginJobs, complete };
 }
 
 async function loadRuns(

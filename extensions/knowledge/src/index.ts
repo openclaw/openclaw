@@ -21,7 +21,7 @@ import { ClaimInput, requestId } from "./mutation-contract.js";
 import { toolRequestId } from "./publication-request-id.js";
 import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
-import { leanToolResults } from "./tool-results.js";
+import { leanToolResults, pluginCorrections, trackPluginCorrection } from "./tool-results.js";
 
 const claimTool = contract.operations.create_claim.tool.name;
 const claimToolInput = Type.Object(
@@ -106,8 +106,18 @@ const entry = definePluginEntry({
             !Array.isArray(registered) &&
             registered.name === contract.operations.correct.tool.name
           ) {
-            // The agent rejects a malformed ID before execute, where the scoped recovery advice would be too late.
+            const run = pluginCorrections(context.toolBindings);
+            if (run) {
+              const execute = registered.execute;
+              registered.execute = (callId, args, ...rest) => {
+                trackPluginCorrection(run, args);
+                return execute(callId, args, ...rest);
+              };
+            }
             registered.prepareArguments = (args) => {
+              if (run) {
+                trackPluginCorrection(run, args);
+              }
               if (isRecord(args) && typeof args.id === "string" && !Check(recordId, args.id)) {
                 throw new ToolArgumentValidationError(
                   "Nothing was corrected. Find one current claim or relationship for this subject and task. Copy its correctionRef alone, or supply id, expectedRevision and expectedHash from the hit plus expectedVaultId and expectedOntologyFingerprint from the same result’s writeFences. If you cannot verify one match, ask which record to change.",

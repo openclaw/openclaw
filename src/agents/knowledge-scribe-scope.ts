@@ -115,12 +115,42 @@ export function isKnowledgeScribeScope(
   return value === "conversations" || value === "memory" || isMemoryScribeSelection(value);
 }
 
-export const scheduledScribe = new AsyncContext<boolean>(Symbol.for("openclaw.scheduledScribe"));
+type PluginScribe = {
+  pluginId: string;
+  connections: string[];
+  reading?: boolean;
+  readings: Set<string>;
+  pending: Set<string>;
+};
+
+export const scheduledScribe = new AsyncContext<{ plugin?: PluginScribe }>(
+  Symbol.for("openclaw.scheduledScribe"),
+);
 
 export function scheduledKnowledgeScribeBindings(
   job?: Pick<CronStoredJob, "declarationKey" | "payload"> & { createdAtMs?: number },
 ) {
-  return job?.declarationKey === KNOWLEDGE_CONVERSATION_SCRIBE && job.payload.kind === "agentTurn"
+  if (job?.payload.kind !== "agentTurn") {
+    return undefined;
+  }
+  const prefix = "knowledge:scribe:plugin-";
+  if (job.declarationKey?.startsWith(prefix)) {
+    const [pluginId = "", connections = "", ...store] = job.declarationKey
+      .slice(prefix.length)
+      .split(":");
+    return {
+      knowledge_plugin_corrections: {
+        pluginId,
+        connections: connections.split(","),
+        binding: store.join(":"),
+        readings: new Set<string>(),
+        pages: new Map<string, { sha256: string; attribution: string; source?: string }>(),
+        refs: new Map<string, string>(),
+        pending: new Set<string>(),
+      },
+    };
+  }
+  return job.declarationKey === KNOWLEDGE_CONVERSATION_SCRIBE
     ? {
         knowledge_scribe: "conversations" as const,
         ...(keepsLearning(job) ? { knowledge_adaptive_read: true } : {}),

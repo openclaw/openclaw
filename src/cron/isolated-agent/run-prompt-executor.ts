@@ -111,6 +111,7 @@ export function createCronPromptExecutor(
       ? "lightweight"
       : undefined;
   const { sourceDelivery, runId, job, agentPayload } = params;
+  const toolBindings = scheduledKnowledgeScribeBindings(job);
   const scheduledToolPolicy = resolveCronJobToolPolicyContext(job, agentPayload?.toolsAllow);
   const messageChannel = sourceDelivery.target.channel ?? params.resolvedDelivery.channel;
   if (scheduledToolPolicy?.mode === "account") {
@@ -412,7 +413,7 @@ export function createCronPromptExecutor(
             agentId: params.agentId,
             trigger,
             jobId: params.job.id,
-            toolBindings: scheduledKnowledgeScribeBindings(job),
+            toolBindings,
             ...cronAdmission.scheduledSender,
             messageActionTurnCapability: cronAdmission.messageActionTurnCapability,
             config: params.cfgWithAgentDefaults,
@@ -655,9 +656,12 @@ export function createCronPromptExecutor(
         return result;
       },
     };
+    const plugin = toolBindings?.knowledge_plugin_corrections;
+    const pending = plugin?.pending;
     const runEntry = () =>
-      scheduledScribe.run(job.declarationKey?.startsWith("knowledge:scribe:"), () =>
-        runEmbeddedAgentEntry(entryParams),
+      scheduledScribe.run(
+        job.declarationKey?.startsWith("knowledge:scribe:") ? { plugin } : undefined,
+        () => runEmbeddedAgentEntry(entryParams),
       );
     const fallbackResult = await runEntry()
       .catch((error: unknown) => {
@@ -680,6 +684,19 @@ export function createCronPromptExecutor(
         throw error;
       })
       .finally(() => cronRunExecSource.dispose());
+    if (
+      pending?.size &&
+      !fallbackResult.result.meta.error &&
+      fallbackResult.outcome !== "exhausted"
+    ) {
+      const message = pending.has("store")
+        ? "The Knowledge store changed. Set up this Scribe again for the new store."
+        : pending.has("reader")
+          ? "This app’s access changed. Check the connected account and set up this Scribe again."
+          : "The Scribe could not replace a saved fact. Review the original and try again.";
+      fallbackResult.result.payloads = [{ text: message, isError: true }];
+      fallbackResult.result.meta.error = { kind: "incomplete_turn", message, fallbackSafe: false };
+    }
     const executionFailed = Boolean(
       fallbackResult.result.meta.error || fallbackResult.outcome === "exhausted",
     );

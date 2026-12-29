@@ -173,7 +173,19 @@ it("passive discovery, including operator provider reads, never creates storage"
 
 it("concurrent first uses converge on one store identity", async () => {
   const f = await fixture();
-  await Promise.all([f.save("main", "One"), f.save("main", "Two"), f.save("main", "Three")]);
+  const destination = { agent: "main", binding: "agent:main" };
+  await expect(f.service.scribe_destination(destination, f.reader)).rejects.toThrow();
+  await expect(
+    f.service.scribe_destination({ ...destination, binding: "named:team" }, f.admin),
+  ).rejects.toThrow(/store changed/);
+  expect(await f.storesDir()).toStrictEqual([]);
+  const [vault] = await Promise.all([
+    f.service.scribe_destination(destination, f.admin),
+    f.save("main", "One"),
+    f.save("main", "Two"),
+    f.save("main", "Three"),
+  ]);
+  expect(vault).toBe((await f.service.status({}, f.as("main"))).vault);
   expect((await f.storesDir()).length).toBe(1);
   expect(await f.titles("main")).toStrictEqual(["One", "Three", "Two"]);
 });
@@ -272,6 +284,7 @@ it("share existing: same identity and records; members read and update through o
 it("use own after sharing: joiner resumes its old store; originating sharer gets a fresh lazy default", async () => {
   const f = await fixture();
   await f.save("main", "Shared seed");
+  const { vault } = await f.service.status({}, f.as("main"));
   await f.save("research", "Research own");
   expect((await f.share("main", ["research"])).result.outcome).toBe("applied");
   expect(await f.titles("research")).toStrictEqual(["Shared seed"]);
@@ -281,12 +294,42 @@ it("use own after sharing: joiner resumes its old store; originating sharer gets
   const own = await f.change("main", { kind: "use_own" });
   expect(own.result.outcome).toBe("applied");
   expect(entry(own.result.snapshot, "agent:main").state).toBe("unprovisioned");
+  const original = { agent: "main", binding: "agent:main", vault };
+  await expect(f.service.scribe_destination(original, f.admin)).rejects.toThrow(/store changed/);
+  for (const binding of ["named:team", "agent:main", `agent:main:${vault}`]) {
+    const stale = f.as("main");
+    const source = { attribution: "P-108", text: "Due October 22." };
+    stale.tool.toolBindings = {
+      knowledge_plugin_corrections: {
+        binding,
+        readings: new Set([JSON.stringify(source)]),
+        pages: new Map(),
+        refs: new Map(),
+        pending: new Set(),
+      },
+    };
+    await expect(
+      f.service.save_page(
+        {
+          requestId: randomUUID(),
+          title: "Later import",
+          type: "note",
+          body: "Schedule",
+          source,
+        },
+        stale,
+      ),
+    ).rejects.toThrow(/store changed/);
+  }
+  expect(entry(await f.snapshot(), "agent:main").state).toBe("unprovisioned");
   const team = entry(own.result.snapshot, "named:team");
   expect(team.members).toStrictEqual([]);
   expect(team.state).toBe("ready");
   expect(await f.titles("main")).toStrictEqual([]);
   expect(await f.outcome("ops", { kind: "use_named", store: "team" })).toBe("applied");
   expect(await f.titles("ops")).toStrictEqual(["Shared seed"]);
+  await f.save("main", "Private note");
+  await expect(f.service.scribe_destination(original, f.admin)).rejects.toThrow(/store changed/);
 });
 
 it("switching named stores leaves one assignment and the former store untouched", async () => {

@@ -3,6 +3,7 @@ import { closeSync, fstatSync, type Stats } from "node:fs";
 import path from "node:path";
 import { readFileWindowFullySync } from "@openclaw/fs-safe/advanced";
 import type { FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
 import { attachmentWorkspace } from "./access.js";
 import {
@@ -14,7 +15,11 @@ import {
 import { evidencePassageReader, inspectEvidence } from "./evidence-files.js";
 import { Evidence } from "./model.js";
 import { publicationRequestId } from "./publication-request-id.js";
-import { REMEMBER_EXCERPT_MAX_BYTES, type RememberInput } from "./remember-contract.js";
+import {
+  REMEMBER_ATTRIBUTION_MAX_CHARS,
+  REMEMBER_EXCERPT_MAX_BYTES,
+  type RememberInput,
+} from "./remember-contract.js";
 import { expandEvidence } from "./source-descriptors.js";
 import { readSourceDescriptor } from "./source-records.js";
 
@@ -143,7 +148,10 @@ export async function retainRememberDocument(
     evidence: {
       ...original,
       ...range,
-      attribution: `Document: ${original.filename ?? path.basename(original.path)}`,
+      attribution: truncateUtf16Safe(
+        `Document: ${original.filename ?? original.attribution ?? path.basename(original.path)}`,
+        REMEMBER_ATTRIBUTION_MAX_CHARS,
+      ),
       ...(Check(Evidence.properties.quote, quote) ? { quote } : {}),
     },
     passage: passage.excerptTruncated ? undefined : passage.excerpt,

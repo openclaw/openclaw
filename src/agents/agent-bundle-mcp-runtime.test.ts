@@ -543,6 +543,25 @@ async function expiryRuntime(stateful: boolean, invalidSession = false) {
 }
 
 describe("session MCP runtime", () => {
+  it("stops an OAuth Scribe before the reader reaches a replacement HTTP connection", async () => {
+    const { runtime, state } = await expiryRuntime(true);
+    await runtime.getCatalog();
+    const read = () => runtime.callTool("stateful", "probe", {});
+    const pending = new Set<string>();
+    const plugin = {
+      pluginId: "notes",
+      connections: ["original"],
+      readings: new Set<string>(),
+      pending,
+      reading: true,
+    };
+    await expect(scheduledScribe.run({ plugin }, read)).rejects.toThrow(/connection changed/);
+    expect(pending.has("reader")).toBe(true);
+    expect(state.callAttempts).toHaveLength(0);
+    await read();
+    expect(state.callAttempts).toHaveLength(1);
+  });
+
   it("lists the reader on the first scheduled turn after another chat saw no tools", async () => {
     const server = await startSessionExpiryServer(false);
     cleanupTasks.push(server.close);
@@ -552,7 +571,7 @@ describe("session MCP runtime", () => {
     expectToolNames(await chat.getCatalog(), []);
     server.tools.push(...readers);
     const prepare = () => materializeStaticMcpToolsForHarnessRunCore(sessionParams("scribe", cfg));
-    const job = await scheduledScribe.run(true, prepare);
+    const job = await scheduledScribe.run({}, prepare);
     onTestFinished(() => job.dispose());
     expect(job.tools.map((tool) => tool.name)).toContain("notes__probe");
   });

@@ -663,6 +663,32 @@ export const contract = defineFeatureContract({
       input: empty,
       output: DiagnosticsOutput,
     },
+    scribe_assess: {
+      kind: "action",
+      description:
+        "Identify records a connected plugin could contribute without reading user data.",
+      input: Type.Object(
+        {
+          name: text(120),
+          description: Type.String({ maxLength: 600 }),
+          tools: Type.Array(
+            Type.Object({ id: text(160), description: Type.String({ maxLength: 400 }) }),
+            { minItems: 1, maxItems: 32 },
+          ),
+        },
+        { additionalProperties: false },
+      ),
+      output: Type.Union([Type.Null(), text(160)]),
+    },
+    scribe_destination: {
+      kind: "action",
+      description: "Open the confirmed store for a connected Scribe and return its vault ID.",
+      input: Type.Object(
+        { agent: text(64), binding: text(120), vault: Type.Optional(text(96)) },
+        { additionalProperties: false },
+      ),
+      output: text(96),
+    },
     scribe_preflight: {
       kind: "query",
       description:

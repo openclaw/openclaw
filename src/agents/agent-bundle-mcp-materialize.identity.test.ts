@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createMcpAppStandaloneTicket } from "../gateway/mcp-app-standalone.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { fixtureCatalog, fixtureRuntime } from "./agent-bundle-mcp-fixture.test-support.js";
 import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
@@ -7,6 +8,14 @@ import {
   createAgentQuestionAnswerAuthority,
   withAgentQuestionAnswerAuthority,
 } from "./harness/host-private-capabilities.js";
+import { scheduledKnowledgeScribeBindings, scheduledScribe } from "./knowledge-scribe-scope.js";
+import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
+import {
+  clearMcpOAuthServer,
+  readMcpConnectionTag,
+  resolveMcpOAuthAccessToken,
+} from "./mcp-oauth.js";
+import { saveMcpOAuthAccessTokenForTest } from "./mcp-oauth.test-support.js";
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   release: vi.fn(),
@@ -106,6 +115,59 @@ async function execute(
     await tools.dispose();
   }
 }
+it("refuses a scheduled reader that lost read-only status before calling the app", async () => {
+  const callTool = vi.fn();
+  const notes = fixtureCatalog("notes", [{ toolName: "read" }]);
+  notes.servers.notes!.pluginId = "notebook";
+  const prepare = () =>
+    materializeBundleMcpToolsForRun({
+      runtime: fixtureRuntime(() => notes, { callTool }),
+    });
+  const plugin = {
+    pluginId: "notebook",
+    connections: ["original"],
+    readings: new Set<string>(),
+    pending: new Set<string>(),
+  };
+  const prepared = await scheduledScribe.run({ plugin }, prepare);
+  try {
+    await expect(prepared.tools[0]!.execute("call", {})).rejects.toThrow(/only read/);
+    expect(callTool).not.toHaveBeenCalled();
+  } finally {
+    await prepared.dispose();
+  }
+});
+
+it("allows refresh but stops a scheduled reader after a replacement sign-in", async () => {
+  vi.restoreAllMocks();
+  await withOpenClawTestState({ label: "scribe-connection" }, async () => {
+    const identity = operatorMcpOAuthIdentity("notes", "https://example.test/notes");
+    await saveMcpOAuthAccessTokenForTest(identity, "original");
+    const connection = await readMcpConnectionTag(identity);
+    const scope = scheduledKnowledgeScribeBindings({
+      declarationKey: `knowledge:scribe:plugin-notebook:${connection}:agent:main`,
+      payload: { kind: "agentTurn", message: "Read notes" },
+    })!.knowledge_plugin_corrections!;
+    const notes = fixtureCatalog("notes", [
+      { toolName: "read", codexAnnotations: { readOnlyHint: true } },
+    ]);
+    notes.servers.notes!.pluginId = "notebook";
+    const source = fixtureRuntime(() => notes, {
+      async callTool() {
+        await resolveMcpOAuthAccessToken({ identity });
+        return { content: [] };
+      },
+    });
+    const read = () => scheduledScribe.run({ plugin: scope }, () => execute(source));
+    await saveMcpOAuthAccessTokenForTest(identity, "refreshed");
+    await read();
+    await clearMcpOAuthServer(identity);
+    await saveMcpOAuthAccessTokenForTest(identity, "replacement");
+    await expect(read()).rejects.toThrow(/sign-in changed/);
+    expect(scope.pending.has("reader")).toBe(true);
+  });
+});
+
 async function standaloneTicket() {
   return createMcpAppStandaloneTicket({
     sessionKey: "agent:main:channel",

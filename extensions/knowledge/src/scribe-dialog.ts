@@ -43,7 +43,7 @@ export type StartDialogInput = {
   start: (setup: ScribeSetup, text: string) => Promise<void>;
 };
 
-export function scribeTile(scribe: ScribeDefinition, size = 36) {
+export function scribeTile(scribe: Pick<ScribeDefinition, "icon" | "tone">, size = 36) {
   const tile = el("span", undefined, `knowledge-tile knowledge-tone-${scribe.tone}`);
   tile.style.setProperty("--tile-size", `${size}px`);
   tile.append(icon(scribe.icon, size >= 36 ? 18 : 15));

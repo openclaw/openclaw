@@ -837,6 +837,17 @@ function createServerMcpRuntime(
       lastUsedAt = Date.now();
     },
     async callTool(requestedServer, toolName, input, options) {
+      const scribe = scheduledScribe.getStore()?.plugin;
+      if (scribe?.reading) {
+        const { resolveOperatorMcpOAuthConfig } = await import("../plugins/mcp-auth-status.js");
+        if (
+          params.connectionOverrides?.has(serverName) ||
+          !resolveOperatorMcpOAuthConfig(serverName, loaded.mcpServers[serverName])
+        ) {
+          scribe.pending.add("reader");
+          throw new Error("The app connection changed. Set up this Scribe again.");
+        }
+      }
       const session = await getActiveSession(requestedServer);
       const validateResult = session.toolMetadata?.validatorForCall(toolName);
       const toolDefinition: Pick<Tool, "name" | "inputSchema"> = {

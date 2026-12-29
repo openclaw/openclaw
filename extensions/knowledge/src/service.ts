@@ -9,7 +9,14 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
-import { attachmentWorkspace, featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
+import {
+  assertCallerCurrent,
+  attachmentWorkspace,
+  canChangeAssignments,
+  featurePrincipal,
+  toolGrant,
+  type VaultAccess,
+} from "./access.js";
 import { chronicle, chronicleDay, chronicleSince, chronicleLastSeen } from "./chronicle.js";
 import { contract, type FullOutputContract } from "./contract.js";
 import { knowledgeLearnContribution } from "./learn-guidance.js";
@@ -58,7 +65,14 @@ import {
   REMEMBER_ATTRIBUTION_MAX_CHARS,
   RememberInput,
 } from "./remember-contract.js";
-import { previousMemorySources, scribeById, scribeSetup, setupPrompt } from "./scribes-catalog.js";
+import { assessSource } from "./scribe-assess.js";
+import {
+  CONNECTED_SCRIBE_TOOLS,
+  previousMemorySources,
+  scribeById,
+  scribeSetup,
+  setupPrompt,
+} from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
@@ -66,6 +80,7 @@ import type { StoreRuntime } from "./store-runtime.js";
 import { parsePolicy } from "./stores-config.js";
 import type { StoreState } from "./stores-contract.js";
 import { Stores } from "./stores.js";
+import { pluginCorrections } from "./tool-results.js";
 
 type Handlers = FeatureHandlers<FullOutputContract>;
 type StorageCall<Op extends keyof StorageOperations> = (
@@ -82,6 +97,8 @@ type StoreHandlers = Omit<
   | "agent_query"
   | "agent_action"
   | "maintenance_status"
+  | "scribe_destination"
+  | "scribe_assess"
   | "scribe_preflight"
 >;
 const WRITE_TOOLS = new Set([
@@ -106,6 +123,59 @@ const operatorOnly = () =>
   new Error(
     "Selecting an agent's store is an operator inspection; it is not available to agent tools.",
   );
+
+function checkScribeSource(readings: Set<string>, source?: { text: string; attribution: string }) {
+  if (!source || !readings.size) {
+    throw new Error("Read the app record first, then provide source.text and source.attribution.");
+  }
+  let found = false;
+  for (const reading of readings) {
+    let value: unknown;
+    try {
+      value = JSON.parse(reading);
+    } catch {
+      for (const line of reading.split(/[\r\n]/u)) {
+        if (!line.split(/\s+/u).includes(source.attribution)) {
+          continue;
+        }
+        found = true;
+        if (line.includes(source.text)) {
+          return;
+        }
+      }
+      continue;
+    }
+    const records: { item: unknown; cited: boolean }[] = [{ item: value, cited: false }];
+    while (records.length) {
+      const { item, cited } = records.pop()!;
+      if (!item || typeof item !== "object") {
+        continue;
+      }
+      const fields: [string, unknown][] = Object.entries(item);
+      const identifiers = fields.flatMap(([name, field]) =>
+        /^(?:id|key|url|uri|webUrl|permalink|attribution)$/iu.test(name) &&
+        (typeof field === "string" || typeof field === "number")
+          ? [String(field)]
+          : [],
+      );
+      const matches = identifiers.length ? identifiers.includes(source.attribution) : cited;
+      found ||= matches;
+      for (const [, field] of fields) {
+        if (matches && typeof field === "string" && field.includes(source.text)) {
+          return;
+        }
+        if (field && typeof field === "object") {
+          records.push({ item: field, cited: matches });
+        }
+      }
+    }
+  }
+  throw new Error(
+    found
+      ? "The item was found but source.text did not match. Copy a shorter exact passage containing the changed fact from one field. For plain text quote one line containing the item ID or URL."
+      : "No item matched source.attribution. Read the record and copy only its URL or ID into source.attribution.",
+  );
+}
 
 export function createKnowledgeService(
   api: OpenClawPluginApi,
@@ -200,7 +270,9 @@ export function createKnowledgeService(
           stores.grantFor,
           options?.requiredVisibility,
         ),
-        { provision: context.source === "tool" },
+        context.source === "tool"
+          ? { provision: true, scribe: pluginCorrections(context.tool.toolBindings) }
+          : { provision: false },
         stores.incarnation,
       );
       if (opened.kind !== "ready") {
@@ -304,6 +376,13 @@ export function createKnowledgeService(
       attachment: call("attachment"),
       evidence_read: call("evidenceRead"),
       save_page: (input, context) => {
+        const run = context.source === "tool" && pluginCorrections(context.tool.toolBindings);
+        if (run) {
+          if (input.id !== undefined) {
+            throw new Error("Create a new evidence page. Use knowledge_correct to replace a fact.");
+          }
+          checkScribeSource(run.readings, input.source);
+        }
         const flushId = context.source === "tool" ? context.tool.memoryFlush?.flushId : undefined;
         if (input.requestId === undefined && !flushId) {
           return Promise.reject(
@@ -907,7 +986,11 @@ export function createKnowledgeService(
             agent ?? stores.defaultAgent(),
             stores.grantFor,
           ),
-          { provision: false },
+          {
+            provision: false,
+            scribe:
+              context.source === "tool" ? pluginCorrections(context.tool.toolBindings) : undefined,
+          },
           stores.incarnation,
         );
         const base = {
@@ -1098,6 +1181,50 @@ export function createKnowledgeService(
     agent_query: proxy("query"),
     agent_action: proxy("action"),
     maintenance_status,
+    scribe_assess: async (source, context) => {
+      if (context.source !== "session-action") {
+        throw operatorOnly();
+      }
+      const { agentId, client } = context.action;
+      if (
+        !agentId ||
+        !client?.scopes.includes("operator.admin") ||
+        client.allowsAgent?.(agentId) === false ||
+        !stores.agents().includes(agentId) ||
+        !policy.writesEnabled
+      ) {
+        throw operatorOnly();
+      }
+      client.assertCurrent?.();
+      return assessSource(api.runtime.llm, agentId, source);
+    },
+    scribe_destination: async ({ agent, binding, vault }, context) => {
+      if (
+        !policy.writesEnabled ||
+        !canChangeAssignments(context) ||
+        !stores.agents().includes(agent)
+      ) {
+        throw operatorOnly();
+      }
+      const principal = featurePrincipal(
+        context,
+        policy.operatorRead,
+        true,
+        agent,
+        stores.grantFor,
+      );
+      const opened = await stores.open(
+        () => {
+          assertCallerCurrent(context);
+          return principal();
+        },
+        { provision: true, expectedBinding: binding, expectedVault: vault },
+      );
+      if (opened.kind !== "ready") {
+        throw new Error(opened.message);
+      }
+      return opened.runtime.vaultId;
+    },
     scribe_preflight: async (input, context) => {
       if (context.source !== "session-action") {
         throw operatorOnly();
@@ -1108,13 +1235,18 @@ export function createKnowledgeService(
       ) {
         throw new Error("Scribe tool checks are unavailable for this agent.");
       }
-      const required = scribeById(input.scribe)?.requiredTools;
+      const required =
+        input.scribe === "connected"
+          ? { core: [], knowledge: CONNECTED_SCRIBE_TOOLS }
+          : scribeById(input.scribe)?.requiredTools;
       if (!required) {
         throw new Error("Unknown Scribe preflight.");
       }
       const target = { agentId: input.agent };
       const reports = await Promise.all([
-        api.runtime.agent.explainToolAvailability({ ...target, toolNames: required.core }),
+        required.core.length
+          ? api.runtime.agent.explainToolAvailability({ ...target, toolNames: required.core })
+          : { tools: [] },
         api.runtime.agent.explainToolAvailability({
           ...target,
           toolNames: required.knowledge,

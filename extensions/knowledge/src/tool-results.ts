@@ -1,4 +1,5 @@
 import type { FeatureHandlers, FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Static } from "typebox";
 import type { ChronicleOutput, LastSeenOutput } from "./chronicle-contract.js";
 import type { contract, FullOutputContract } from "./contract.js";
@@ -11,6 +12,8 @@ import { COMPACT_SNIPPET_CHARS, COMPACT_SNIPPET_LEAD_IN } from "./limits.js";
 import type { Receipt } from "./mutation-contract.js";
 import type { RememberOutput } from "./remember-contract.js";
 import type { FullHit, LookupOutput, SearchOutput, WorkerSearchHit } from "./retrieval-contract.js";
+import { digest } from "./scan-primitives.js";
+import { canonicalJson } from "./store-revisions.js";
 import { snippetBounds, splitsPair } from "./text-window.js";
 import type {
   LeanChronicleItem,
@@ -284,10 +287,23 @@ function leanHit(
   };
 }
 
-const leanSearch = (o: SearchOutput): Static<typeof LeanSearchOutput> => ({
+const leanSearch = (
+  o: SearchOutput,
+  refs?: Map<string, string>,
+): Static<typeof LeanSearchOutput> => ({
   ...(o.writeFences ? { writeFences: o.writeFences } : {}),
   ...(o.queryMode === "any" ? { queryMode: o.queryMode } : {}),
-  hits: o.hits.map((h) => leanHit(h, true, o.writeFences)),
+  hits: o.hits.map((h) => {
+    const hit = leanHit(h, true, o.writeFences);
+    if (refs && hit.correctionRef) {
+      const key = hashPrefix(digest(hit.correctionRef));
+      if (!refs.has(key) || refs.get(key) === hit.correctionRef) {
+        refs.set(key, hit.correctionRef);
+        hit.correctionRef = key;
+      }
+    }
+    return hit;
+  }),
   resultCount: o.resultCount,
   total: o.total,
   ...paging(o.nextOffset, o.offset, o.index.snapshot),
@@ -491,13 +507,79 @@ const isRow = (row: Connection): row is Exclude<Connection, { record: unknown }>
 
 type Handler<I, O> = (input: I, context: FeatureInvocationContext) => O | Promise<O>;
 
+type PluginCorrections = {
+  binding: string;
+  readings: Set<string>;
+  pages: Map<string, { sha256: string; attribution: string; source?: string }>;
+  refs: Map<string, string>;
+  pending: Set<string>;
+};
+
+export function pluginCorrections(
+  bindings?: Readonly<Record<string, unknown>>,
+): PluginCorrections | undefined {
+  const run = bindings?.knowledge_plugin_corrections;
+  if (!isRecord(run)) {
+    return undefined;
+  }
+  const { refs, pending, binding, readings, pages } = run;
+  if (
+    refs instanceof Map &&
+    pending instanceof Set &&
+    typeof binding === "string" &&
+    readings instanceof Set &&
+    pages instanceof Map
+  ) {
+    return { refs, pending, binding, readings, pages };
+  }
+  return undefined;
+}
+
+function requireScribeEvidence(run: PluginCorrections, citations: unknown) {
+  const current = new Set([...run.pages.values()].flatMap((page) => page.source ?? []));
+  if (
+    !Array.isArray(citations) ||
+    !citations.length ||
+    !citations.every(
+      (item: unknown) =>
+        isRecord(item) && typeof item.source === "string" && current.has(item.source),
+    )
+  ) {
+    throw new Error(
+      "Cite evidence from this run. Use knowledge_record with includeEvidence=true on the page you just saved and copy its source ID.",
+    );
+  }
+}
+
+const replacementKey = (replacement: unknown) =>
+  `replacement:${digest(canonicalJson(replacement))}`;
+
+export function trackPluginCorrection(run: PluginCorrections, input: unknown) {
+  const args = isRecord(input) ? input : {};
+  const reference = typeof args.correctionRef === "string" ? args.correctionRef : args.id;
+  const refValue = typeof reference === "string" ? reference : "";
+  const full = run.refs.get(refValue);
+  if (
+    !full &&
+    typeof args.correctionRef === "string" &&
+    args.id === undefined &&
+    !refValue.includes(":") &&
+    isRecord(args.replacement)
+  ) {
+    run.pending.add(replacementKey(args.replacement));
+    return;
+  }
+  const target = (full ?? refValue).split(":")[0];
+  run.pending.add(target || "unknown");
+}
+
 function project<I, O, L>(
   handler: Handler<I, O>,
-  lean: (output: O, input: I) => L,
+  lean: (output: O, input: I, context: Extract<FeatureInvocationContext, { source: "tool" }>) => L,
 ): Handler<I, O | L> {
   return async (input, context) => {
     const output = await handler(input, context);
-    return context.source === "tool" ? lean(output, input) : output;
+    return context.source === "tool" ? lean(output, input, context) : output;
   };
 }
 
@@ -522,14 +604,36 @@ export function leanToolResults(
   };
   return {
     ...h,
-    record: async (input, context) => leanRecord(await h.record_detail(input, context), input),
+    record: async (input, context) => {
+      const output = await h.record_detail(input, context);
+      const page =
+        context.source === "tool" &&
+        pluginCorrections(context.tool.toolBindings)?.pages.get(input.id);
+      if (page) {
+        for (const citation of output.evidence ?? []) {
+          if (
+            citation.verified &&
+            citation.sha256 === page.sha256 &&
+            citation.attribution === page.attribution &&
+            citation.source
+          ) {
+            page.source = citation.source;
+          }
+        }
+      }
+      return leanRecord(output, input);
+    },
     connections: async (input, context) => {
       const { endpoints: _endpoints, ...output } = await h.connections_detail(input, context);
       return { ...output, connections: output.connections.filter(isRow) };
     },
     records: async (input, context) =>
       leanRecords(await h.records_detail({ ...input, includeCards: true }, context)),
-    grep: agentLimit(project(grep, leanSearch)),
+    grep: agentLimit(
+      project(grep, (output, _, context) =>
+        leanSearch(output, pluginCorrections(context.tool.toolBindings)?.refs),
+      ),
+    ),
     lookup: agentLimit(project(h.lookup, leanLookup)),
     timeline: project(h.timeline, leanChronicle),
     chronicle_day: project(h.chronicle_day, leanChronicle),
@@ -540,16 +644,52 @@ export function leanToolResults(
     verify: project(h.verify, leanVerify),
     evidence_read: project(h.evidence_read, leanEvidenceRead),
     source_check: project(h.source_check, leanSourceCheck),
-    remember: project(h.remember, leanRemember),
+    remember: project((input: Parameters<typeof h.remember>[0], context) => {
+      const run = context.source === "tool" && pluginCorrections(context.tool.toolBindings);
+      if (run && run.pending.size) {
+        throw new Error(
+          "Finish the pending correction before saving new facts. Retry knowledge_correct with the same replacement and the current claim’s correctionRef or report that the Scribe needs attention.",
+        );
+      }
+      if (run) {
+        requireScribeEvidence(run, [input.attribution]);
+      }
+      return h.remember(input, context);
+    }, leanRemember),
     reconcile_evidence: project(h.reconcile_evidence, leanReconcileEvidence),
     publish_batch: receipt(h.publish_batch),
     annotate: receipt(h.annotate),
     edit_body: receipt(h.edit_body),
     extract_section: receipt(h.extract_section),
-    save_page: receipt(h.save_page),
+    save_page: project(h.save_page, (published, input, context) => {
+      const run = pluginCorrections(context.tool.toolBindings);
+      if (run && published.state === "published" && published.id && input.source) {
+        run.pages.set(published.id, {
+          sha256: digest(input.source.text),
+          attribution: input.source.attribution,
+        });
+      }
+      return leanReceipt(published);
+    }),
     create_claim: receipt(h.create_claim),
     create_relationship: receipt(h.create_relationship),
-    correct: project(h.correct, (o) => leanReceipt(o, true)),
+    correct: async (input, context) => {
+      if (context.source !== "tool") {
+        return h.correct(input, context);
+      }
+      const run = pluginCorrections(context.tool.toolBindings);
+      if (run) {
+        const replacement: unknown = input.replacement;
+        requireScribeEvidence(run, isRecord(replacement) && replacement.evidence);
+      }
+      const full = input.correctionRef && run?.refs.get(input.correctionRef);
+      const published = await h.correct(full ? { ...input, correctionRef: full } : input, context);
+      if (run && published.state === "published" && published.targetId) {
+        run.pending.delete(published.targetId);
+        run.pending.delete(replacementKey(input.replacement));
+      }
+      return leanReceipt(published, true);
+    },
     withdraw: receipt(h.withdraw),
     supersede: receipt(h.supersede),
     merge: receipt(h.merge),

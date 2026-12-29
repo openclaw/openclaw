@@ -11,6 +11,7 @@ import {
   runCheckText,
   scribeTile,
 } from "./scribe-dialog.js";
+import { offerPluginScribes } from "./scribe-offers.js";
 import {
   plural,
   renderScribeRunHistory,
@@ -43,6 +44,7 @@ import {
   isOn,
   loadScribes,
   neededPluginState,
+  type PluginScribe,
   type ScribeDetection,
   type ScribeJob,
   type ScribeSnapshot,
@@ -212,11 +214,11 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
     loadScribes(host, agentId, ui),
     detectSources(host, agentId, selected).catch(() => ({})),
   ]);
-  let snapshots = loaded;
+  let { snapshots, pluginJobs, complete } = loaded;
   if (host.connection.canAdmin) {
     const wrote = await Promise.all(snapshots.map((snapshot) => update(ui, snapshot, agentId)));
     if (wrote.some(Boolean)) {
-      snapshots = await loadScribes(host, agentId, ui, loaded);
+      ({ snapshots, pluginJobs, complete } = await loadScribes(host, agentId, ui, snapshots));
     }
   }
   const snapshot = selected && snapshots.find((entry) => entry.scribe.id === selected.id);
@@ -234,15 +236,21 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
       });
     }
   }
-  renderScribesTab(ui.scribesTab, snapshots.filter((entry) => isOn(entry.status)).length);
+  renderScribesTab(
+    ui.scribesTab,
+    pluginJobs.length + snapshots.filter((entry) => isOn(entry.status)).length,
+  );
   s.scribesCountAgent = agentId;
   target.replaceChildren(
-    snapshot ? detail(ui, snapshot, detection) : list(ui, snapshots, detection),
+    snapshot
+      ? detail(ui, snapshot, detection)
+      : list(ui, snapshots, detection, pluginJobs, complete, n),
   );
 }
 
 export async function countScribesOn(host: Parameters<typeof loadScribes>[0], agentId: string) {
-  return (await loadScribes(host, agentId, "count")).filter((entry) => isOn(entry.status)).length;
+  const { snapshots, pluginJobs } = await loadScribes(host, agentId, "count");
+  return pluginJobs.length + snapshots.filter((entry) => isOn(entry.status)).length;
 }
 
 export function renderScribesTab(tab: HTMLButtonElement, on: number) {
@@ -289,16 +297,28 @@ function openScribe(ui: Page, id: string) {
   void ui.load();
 }
 
-function list(ui: Page, snapshots: ScribeSnapshot[], detection: ScribeDetection) {
+function list(
+  ui: Page,
+  snapshots: ScribeSnapshot[],
+  detection: ScribeDetection,
+  pluginJobs: PluginScribe[],
+  complete: boolean,
+  generation: number,
+) {
   const { agentName, storeName } = pageNames(ui);
   const root = el("div", undefined, "scribes");
   root.append(el("p", t("knowledge.scribes.intro", { store: storeName }), "scribes-intro"));
   const on = snapshots.filter((entry) => isOn(entry.status)),
     rest = snapshots.filter((entry) => !isOn(entry.status));
+  const offers = el("div", undefined, "scribe-offers");
   for (const [heading, group] of [
-    ["on", on],
+    ["on", [...on, ...pluginJobs]],
     ["available", rest],
   ] as const) {
+    if (heading === "available" && complete && ui.s.context.host.connection.canAdmin) {
+      root.append(offers);
+      void offerPluginScribes(ui, generation, offers, pluginJobs).catch(() => {});
+    }
     if (!group.length) {
       continue;
     }
@@ -312,9 +332,11 @@ function list(ui: Page, snapshots: ScribeSnapshot[], detection: ScribeDetection)
     const surface = el("div", undefined, "knowledge-surface");
     for (const snapshot of group) {
       surface.append(
-        isOn(snapshot.status)
-          ? activeRow(ui, snapshot)
-          : availableRow(ui, snapshot, detection, agentName),
+        !("scribe" in snapshot)
+          ? pluginScribeRow(ui, snapshot)
+          : isOn(snapshot.status)
+            ? activeRow(ui, snapshot)
+            : availableRow(ui, snapshot, detection, agentName),
       );
     }
     root.append(surface);
@@ -329,6 +351,48 @@ function list(ui: Page, snapshots: ScribeSnapshot[], detection: ScribeDetection)
     ),
   );
   return root;
+}
+
+function pluginScribeRow(ui: Page, { job, status }: PluginScribe) {
+  const row = el("div", undefined, "scribe-row");
+  const copy = el("span", undefined, "scribe-copy");
+  copy.append(
+    el("span", job.name?.replace(/^Knowledge scribe · /u, ""), "scribe-title"),
+    el("span", scheduleText(job.schedule), "scribe-meta"),
+  );
+  const buttons = el("span", undefined, "scribe-actions");
+  buttons.append(statusChip(status));
+  const key = job.sessionKey;
+  if (key) {
+    buttons.append(
+      button(
+        t("knowledge.scribes.openSession"),
+        () => ui.s.context.host.sessions.open({ sessionKey: key, agentId: ui.viewedAgent() }),
+        "knowledge-quiet knowledge-small",
+      ),
+    );
+  }
+  if (ui.s.context.host.connection.canAdmin) {
+    const toggle = button(
+      t(job.enabled ? "knowledge.scribes.disable" : "knowledge.scribes.enable"),
+      () => void changeSchedule(),
+      "knowledge-button knowledge-small",
+    );
+    async function changeSchedule() {
+      toggle.disabled = true;
+      try {
+        await setScribePaused(ui.s.context.host, job, job.enabled);
+        await ui.load();
+      } catch {
+        ui.announce(t("knowledge.scribes.offer.changeFailed"));
+      } finally {
+        toggle.disabled = false;
+      }
+    }
+    buttons.append(toggle);
+  }
+  row.append(scribeTile({ icon: "box", tone: "teal" }), copy, buttons);
+  return row;
 }
 
 function activeRow(ui: Page, snapshot: ScribeSnapshot) {

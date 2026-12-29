@@ -42,6 +42,7 @@ import type {
   SessionMcpRuntime,
 } from "./agent-bundle-mcp-types.js";
 import type { RunAgentHarnessGatewayQuestionParams } from "./harness/user-input-bridge.js";
+import { scheduledScribe } from "./knowledge-scribe-scope.js";
 import {
   createMcpClientElicitationHandler,
   runWithMcpElicitationHandler,
@@ -508,6 +509,7 @@ export async function materializeBundleMcpToolsForRun(params: {
         invoke,
       );
     };
+    const scribe = scheduledScribe.getStore()?.plugin;
     const tools = buildBundleMcpToolsFromCatalog({
       catalog: connectSurface.catalog,
       manifestRegistry: params.manifestRegistry,
@@ -515,6 +517,15 @@ export async function materializeBundleMcpToolsForRun(params: {
       reservedToolNames,
       createExecute: (tool) => (toolCallId: string, input: unknown, signal?: AbortSignal) =>
         runWithSessionMcpRequestSignal(signal, async () => {
+          if (
+            scribe &&
+            (catalog.servers[tool.serverName]?.pluginId !== scribe.pluginId ||
+              tool.codexAnnotations?.readOnlyHint !== true ||
+              tool.codexAnnotations.destructiveHint)
+          ) {
+            scribe.pending.add("reader");
+            throw new Error("This Scribe can only read from the app approved at setup.");
+          }
           const appRequester = resolveAppRequester();
           if (!Object.hasOwn(catalog.servers, tool.serverName)) {
             const connect = connectSurface.createExecute(tool.serverName);
@@ -551,9 +562,20 @@ export async function materializeBundleMcpToolsForRun(params: {
                 },
               ]
             : [];
+          const call = () => runtime.callTool(serverName, toolName, input, ...followed);
           const result = await withRunElicitation(serverName, signal, appRequester, () =>
-            runtime.callTool(serverName, toolName, input, ...followed),
+            scribe ? scheduledScribe.run({ plugin: { ...scribe, reading: true } }, call) : call(),
           );
+          if (scribe && !result.isError) {
+            for (const part of result.content) {
+              if (part.type === "text") {
+                scribe.readings.add(part.text);
+              }
+            }
+            if (result.structuredContent) {
+              scribe.readings.add(JSON.stringify(result.structuredContent));
+            }
+          }
           const agentResult = projectMcpCallToolResult(result, {
             mcpServer: serverName,
             mcpTool: toolName,

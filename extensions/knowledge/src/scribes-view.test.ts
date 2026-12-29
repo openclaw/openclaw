@@ -1483,16 +1483,13 @@ it.each([
     "OpenClaw couldn’t start the run with this automation’s current settings. Review its settings in Automations.",
   ],
 ])("shows recovery guidance for a %s Run now refusal", async (reason, copy) => {
-  const { render, ui, request, load } = fixture({
+  const { render, ui, load } = fixture({
     sessions: reviewSession,
     jobs: [reviewJob],
+    runRefusal: reason,
   });
   ui.s.scribe = "claim-consolidation";
   const view = await render();
-  const answer = request.getMockImplementation()!;
-  request.mockImplementation(async (method: string, params?: Record<string, unknown>) =>
-    method === "cron.run" ? { ok: true, ran: false, reason } : answer(method, params),
-  );
   buttonNamed(view, "Run now").click();
   await vi.waitFor(() => expect(view.querySelector(".knowledge-error")?.textContent).toBe(copy));
   expect(ui.announce).not.toHaveBeenCalledWith("Run requested for Knowledge Consolidation.");
@@ -1973,4 +1970,214 @@ it.each([
   expect(create).not.toHaveBeenCalled();
   expect(dialog.open).toBe(true);
   expect(dialog.textContent).toContain(missing);
+});
+
+it("offers a connected source and schedules only its readers after confirmation", async () => {
+  const session = { key: "agent:main:dock:new", displayName: "Boards", archived: false };
+  const base = { source: "mcp", pluginId: "boards", mcpServer: "boards" };
+  const jobs: unknown[] = [];
+  const statusTools = Array.from({ length: 32 }, (_, i) => ({
+    ...base,
+    id: `boards__status_${i}`,
+    description: "Check service status",
+    tags: ["mcp:read-only:original"],
+  }));
+  const { ui, page, calls, render, create, preflight } = fixture({
+    jobs,
+    sessions: { Boards: session },
+    runRefusal: "ownerless",
+    sourceSession: "agent:main:dashboard:planning",
+    runs: [{ runAtMs: 10, status: "ok", summary: "Scribe status: needs attention — No evidence" }],
+    sourceTools: [
+      ...statusTools,
+      { ...base, id: "boards__read", description: "Read cards", tags: ["mcp:read-only:original"] },
+      { ...base, id: "boards__delete", description: "Delete cards" },
+    ],
+  });
+  const assess = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("timeout"))
+    .mockResolvedValueOnce(null)
+    .mockResolvedValue("boards__read");
+  Object.assign(ui.base, {
+    invoke: (action: string, ...args: unknown[]) => {
+      if (action === "scribe_destination") {
+        return Promise.resolve("original-vault");
+      }
+      return action === "scribe_preflight" ? preflight() : assess(action, ...args);
+    },
+  });
+  await render();
+  await flush();
+  expect(page.textContent).not.toContain("Learn from Boards?");
+  await render();
+  await vi.waitFor(() => expect(page.textContent).toContain("Learn from Boards?"));
+  expect(assess).toHaveBeenCalledWith(
+    "scribe_assess",
+    expect.objectContaining({
+      name: "Boards",
+      tools: [{ id: "boards__read", description: "Read cards" }],
+    }),
+    {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:planning",
+    },
+  );
+  expect(create).not.toHaveBeenCalled();
+  buttonNamed(page.querySelector(".scribe-offers")!, "Set up…").click();
+  buttonNamed(page, "Start daily Scribe").click();
+  await vi.waitFor(() => expect(calls.some(([method]) => method === "cron.run")).toBe(true));
+  expect(ui.announce).toHaveBeenCalledWith(
+    expect.stringContaining("Open Automations and select an agent"),
+  );
+  const job = calls.find(([method]) => method === "cron.add")?.[1];
+  expect(job).toMatchObject({
+    declarationKey: "knowledge:scribe:plugin-boards:original:agent:main:original-vault",
+    agentId: "main",
+    payload: {
+      toolsAllow: [
+        ...statusTools.map((tool) => tool.id),
+        "boards__read",
+        "knowledge_status",
+        "knowledge_grep",
+        "knowledge_ontology",
+        "knowledge_save_page",
+        "knowledge_record",
+        "knowledge_remember",
+        "knowledge_correct",
+      ],
+    },
+  });
+  jobs.push({ ...job, id: "boards", state: { lastRunAtMs: 10, lastRunStatus: "ok" } });
+  await render();
+  await flush();
+  expect(page.textContent).toContain("Needs attention");
+  expect(page.textContent).not.toContain("Learn from Boards?");
+  ui.s.expectedVault = "fresh-vault";
+  session.archived = true;
+  await render();
+  await vi.waitFor(() => expect(page.textContent).toContain("Learn from Boards?"));
+  expect(page.textContent).toContain("Session unavailable");
+});
+
+function boardReader(server = "boards", tag = "original") {
+  return {
+    source: "mcp",
+    pluginId: "boards",
+    mcpServer: server,
+    id: `${server}__read`,
+    description: "Read cards",
+    tags: [`mcp:read-only:${tag}`],
+  };
+}
+
+async function openBoardSetup(world: Parameters<typeof fixture>[0]) {
+  const view = fixture({ sourceTools: [boardReader()], ...world });
+  const { ui, render, page, preflight } = view;
+  ui.s.expectedVault = "boards-vault";
+  Object.assign(ui.base, {
+    invoke: async (action: string, input: { vault?: string }) => {
+      if (action === "scribe_destination") {
+        if (input.vault !== ui.s.expectedVault) {
+          throw new Error("The Knowledge store changed.");
+        }
+        return ui.s.expectedVault;
+      }
+      return action === "scribe_preflight" ? preflight() : "boards__read";
+    },
+  });
+  await render();
+  await vi.waitFor(() => expect(page.textContent).toContain("Learn from Boards?"));
+  buttonNamed(page.querySelector(".scribe-offers")!, "Set up…").click();
+  return { ...view, start: buttonNamed(page, "Start daily Scribe") };
+}
+
+it.each([
+  { world: { missingTools: ["knowledge_correct"] }, message: "knowledge_correct" },
+  {
+    world: {
+      sourceTools: [
+        boardReader("boards", "a".repeat(32)),
+        ...[1, 2, 3, 4].map((n) => boardReader(`boards${n}`, String(n).repeat(32))),
+      ],
+    },
+    message: "Can’t schedule Boards",
+  },
+])("stops connected setup before creating a session for $message", async ({ world, message }) => {
+  const { start, create, page, calls } = await openBoardSetup(world);
+  start.click();
+  await flush();
+  expect(page.textContent).toContain(message);
+  expect(create).not.toHaveBeenCalled();
+  expect(calls.some(([method]) => method === "cron.add")).toBe(false);
+});
+
+it("stops connected setup if the store changes while confirmation is open", async () => {
+  const { start, ui, create, calls, page } = await openBoardSetup({});
+  ui.s.expectedVault = "replacement";
+  start.click();
+  await flush();
+  expect(create).not.toHaveBeenCalled();
+  expect(calls.some(([method]) => method === "cron.add")).toBe(false);
+  expect(page.textContent).toContain("reopen Scribes");
+});
+
+it("retries a lost session creation response with the same request key", async () => {
+  const { start, create, calls } = await openBoardSetup({});
+  create.mockRejectedValueOnce(new Error("Response lost"));
+  start.click();
+  await vi.waitFor(() => expect(start.disabled).toBe(false));
+  start.click();
+  await flush();
+  const keys = calls
+    .filter(([method]) => method === "sessions.create")
+    .map(([, params]) => params?.idempotencyKey);
+  expect(keys).toEqual([expect.any(String), keys[0]]);
+  expect(calls.filter(([method]) => method === "cron.add")).toHaveLength(1);
+});
+
+it.each([false, true])("recovers a lost setup response (job saved: %s)", async (saved) => {
+  const jobs: unknown[] = [];
+  const { start, create, request, calls } = await openBoardSetup({ jobs });
+  let first = true;
+  const send = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) => {
+    const result = await send(method, params);
+    if (method === "cron.add") {
+      if (saved || !first) {
+        jobs.push({ ...params, id: "job-new", state: {} });
+      }
+      if (first) {
+        first = false;
+        throw new Error("Response lost");
+      }
+    }
+    return result;
+  });
+  start.click();
+  await vi.waitFor(() => expect(start.disabled).toBe(false));
+  start.click();
+  await flush();
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(jobs).toHaveLength(1);
+  expect(calls.filter(([method]) => method === "cron.run")).toEqual([
+    ["cron.run", { id: "job-new", mode: "force" }],
+  ]);
+});
+
+it("skips action-only plugins without calling the model", async () => {
+  const tool = {
+    source: "mcp",
+    pluginId: "boards",
+    mcpServer: "boards",
+    id: "boards__send",
+    description: "Send a card",
+  };
+  const { ui, render, page } = fixture({ sourceTools: [tool] });
+  const assess = vi.fn(async () => "boards__send");
+  Object.assign(ui.base, { invoke: assess });
+  await render();
+  await flush();
+  expect(assess).not.toHaveBeenCalled();
+  expect(page.textContent).not.toContain("Learn from Boards?");
 });
