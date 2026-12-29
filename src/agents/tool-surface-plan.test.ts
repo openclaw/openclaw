@@ -665,53 +665,75 @@ describe("applyAgentToolSurfaceCatalog", () => {
   });
 
   const budgeted = ["zeta_second", "zeta_first", "alpha_second", "alpha_first"];
+  const overflow = ["alpha_third", "beta_big", "plugin_default"];
+  const without = (name: string) => overflow.filter((entry) => entry !== name);
   it.each([
-    { toolSearch: undefined, direct: budgeted },
-    { toolSearch: { exclude: [] }, direct: budgeted },
+    { toolSearch: undefined, direct: budgeted, deferred: overflow },
+    { toolSearch: { exclude: [] }, direct: budgeted, deferred: overflow },
     {
       toolSearch: { exclude: [{ name: "plugin_default" }] },
       direct: [...budgeted, "plugin_default"],
+      deferred: without("plugin_default"),
     },
-    { toolSearch: { include: [{ name: "*" }] }, direct: [] },
-  ])("splits the always-loaded budget fairly across plugins with %j", ({ toolSearch, direct }) => {
-    const pluginTool = (pluginId: string, name: string, descriptionChars: number, rank = 0) => {
-      const tool = { ...createStubTool(name), description: "x".repeat(descriptionChars) };
-      setPluginToolMeta(tool, { pluginId, optional: false, alwaysLoadedRank: rank });
-      return tool;
-    };
-    const config: OpenClawConfig = toolSearch ? { tools: { toolSearch } } : {};
-    const plan = resolveAgentToolSurfacePlan({
-      ...basePlanParams,
-      config,
-      codeModeOverride: false,
-    });
-    const catalogRef = createToolSearchCatalogRef();
-    const result = applyAgentToolSurfaceCatalog({
-      tools: [
-        ...createToolSearchTools({ config, catalogRef, executeTool }),
-        pluginTool("zeta", "zeta_second", 500, 1),
-        pluginTool("zeta", "zeta_first", 500, 0),
-        pluginTool("alpha", "alpha_third", 5_000, 2),
-        pluginTool("alpha", "alpha_second", 2_600, 1),
-        pluginTool("alpha", "alpha_first", 6_500, 0),
-        pluginTool("beta", "beta_big", 6_200),
-        createStubTool("plugin_default"),
-      ],
-      config,
-      ...plan,
-      catalogRef,
-    });
+    {
+      toolSearch: { exclude: [{ name: "beta_big" }] },
+      direct: [...budgeted, "beta_big"],
+      deferred: without("beta_big"),
+    },
+    {
+      toolSearch: { include: [{ name: "*" }] },
+      direct: [],
+      deferred: [...budgeted, ...overflow],
+    },
+    {
+      toolSearch: { include: [{ name: "*" }], exclude: [{ name: "plugin_default" }] },
+      dispatchDenied: true,
+      direct: ["plugin_default"],
+      deferred: [...budgeted, ...without("plugin_default")],
+    },
+  ])(
+    "splits the always-loaded budget fairly across plugins with %j",
+    ({ toolSearch, dispatchDenied, direct, deferred }) => {
+      const pluginTool = (pluginId: string, name: string, descriptionChars: number, rank = 0) => {
+        const tool = { ...createStubTool(name), description: "x".repeat(descriptionChars) };
+        setPluginToolMeta(tool, { pluginId, optional: false, alwaysLoadedRank: rank });
+        return tool;
+      };
+      const config: OpenClawConfig = toolSearch ? { tools: { toolSearch } } : {};
+      const plan = resolveAgentToolSurfacePlan({
+        ...basePlanParams,
+        config,
+        codeModeOverride: false,
+      });
+      const catalogRef = createToolSearchCatalogRef();
+      const controls = createToolSearchTools({ config, catalogRef, executeTool }).filter(
+        (tool) => !dispatchDenied || tool.name !== "dispatch_action",
+      );
+      const result = applyAgentToolSurfaceCatalog({
+        tools: [
+          ...controls,
+          pluginTool("zeta", "zeta_second", 500, 1),
+          pluginTool("zeta", "zeta_first", 500, 0),
+          pluginTool("alpha", "alpha_third", 5_000, 2),
+          pluginTool("alpha", "alpha_second", 2_600, 1),
+          pluginTool("alpha", "alpha_first", 6_500, 0),
+          pluginTool("beta", "beta_big", 6_200),
+          createStubTool("plugin_default"),
+        ],
+        config,
+        ...plan,
+        catalogRef,
+      });
 
-    expect(result.tools.map((tool) => tool.name)).toEqual([
-      "tool_search",
-      "tool_describe",
-      "dispatch_action",
-      ...direct,
-    ]);
-    expect(catalogRef.current?.entries.map((entry) => entry.name)).toEqual(
-      expect.arrayContaining(["alpha_third", "beta_big"]),
-    );
-  });
+      expect(result.tools.map((tool) => tool.name)).toEqual([
+        ...controls.map((tool) => tool.name),
+        ...direct,
+      ]);
+      expect(catalogRef.current?.entries.map((entry) => entry.name).toSorted()).toEqual(
+        expect.arrayContaining(deferred.toSorted()),
+      );
+    },
+  );
 
   it("keeps progress_card inside Code Mode so work cells can update the card", () => {
     const harness = createCodeModeHarness();
