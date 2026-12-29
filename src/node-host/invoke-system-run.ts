@@ -19,6 +19,7 @@ import {
   analyzeArgvCommand,
   commitExecAuthorizationLocked,
   createExecApprovalPolicySnapshot,
+  execApprovalRenewalHint,
   hasDurableExecApproval,
   isExecApprovalPolicySnapshotCurrent,
   maxAsk,
@@ -560,7 +561,11 @@ async function evaluateSystemRunPolicyPhase(
   }
 
   if (!policy.allowed) {
-    const message = autoReviewDeferredMessage ?? policy.errorMessage;
+    const message =
+      (autoReviewDeferredMessage ?? policy.errorMessage) +
+      (security === "allowlist" && !allowlistSatisfied && !durableApprovalSatisfied
+        ? execApprovalRenewalHint(approvals.allowlist)
+        : "");
     if (
       policy.eventReason === "allowlist-miss" &&
       segments.some((segment) => segment.resolution?.shellLaunch?.loginTransport)

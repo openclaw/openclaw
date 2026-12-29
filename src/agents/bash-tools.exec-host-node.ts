@@ -130,6 +130,7 @@ async function reviewNodeHostCommand(
     remoteAllowlistSatisfied,
     durableApprovalSatisfied,
     nodeApprovalPolicyKnown,
+    renewalHint = "",
     nodeSecurity,
     nodeAsk,
     inlineEvalHit,
@@ -175,7 +176,9 @@ async function reviewNodeHostCommand(
     effectiveSecurity === "allowlist" &&
     !(durableApprovalSatisfied || (analysisOk && nodeAllowlistSatisfied))
   ) {
-    throw execHostShared.execDeniedError("exec denied: host=node allowlist miss (ask=off)");
+    throw execHostShared.execDeniedError(
+      "exec denied: host=node allowlist miss (ask=off)" + renewalHint,
+    );
   }
   if (requiresAsk && approvalAnalysis.unboundExecutableLookup) {
     throw execHostShared.execDeniedError(
@@ -184,7 +187,7 @@ async function reviewNodeHostCommand(
   }
   const denyNonInteractiveApproval = () =>
     buildExecApprovalDeniedToolResult(
-      buildNonInteractiveApprovalDeniedText(params.command),
+      buildNonInteractiveApprovalDeniedText(params.command) + renewalHint,
       prepared.cwd,
       "approval_required",
     );

@@ -1461,6 +1461,25 @@ it.each(["exact-command", "patterns"] as const)(
   },
 );
 
+it("explains how to renew a saved node approval before an unattended run", async () => {
+  const argv = ["/usr/bin/printf", "node-policy-proof"];
+  const current = buildCwdBoundHashedArgPattern(argv, request.workdir, "darwin");
+  saveRules([
+    {
+      pattern: printfRealPath,
+      source: "allow-always",
+      argPattern: current.replace(":v2:", ":v1:"),
+    },
+  ]);
+  const result = await executeWithApproval({ nonInteractiveApproval: true });
+  expect(result.details).toMatchObject({
+    failureKind: "approval_required",
+    aggregated: expect.stringContaining("Always allow here"),
+  });
+  expect(invokeCount).toBe(0);
+  expect(calledRpc("exec.approval.request")).toBe(false);
+});
+
 it.each([true, false])("preserves snapshot-absent legacy policy access=%s", async (readable) => {
   legacyPrepare = true;
   rawPolicyReadable = readable;

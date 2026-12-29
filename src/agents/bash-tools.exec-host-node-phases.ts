@@ -27,6 +27,8 @@ import {
   type SystemRunApprovalPlan,
   countObsoleteGeneratedExecApprovalRules,
   evaluateShellAllowlistWithAuthorization,
+  execApprovalRenewalHint,
+  requiresExecApprovalRenewal,
   hasDurableExecApproval,
   hasNodeCommandAllowAlwaysMarker,
   resolveExecApprovalsFromFile,
@@ -94,6 +96,7 @@ type NodeApprovalAnalysis = {
   remoteAllowlistSatisfied: boolean;
   durableApprovalSatisfied: boolean;
   nodeApprovalPolicyKnown: boolean;
+  renewalHint?: string;
   nodeSecurity?: ExecSecurity;
   nodeAsk?: ExecAsk;
   inlineEvalHit: InterpreterInlineEvalHit | null;
@@ -556,6 +559,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   let durableApprovalSatisfied = false;
   let nodeApprovalsFileKnown = false;
   let obsoleteGeneratedApprovalCount = 0;
+  let renewalHint: string | undefined;
   const inlineEvalHit =
     params.request.strictInlineEval === true
       ? (policyCommandEvals
@@ -635,7 +639,10 @@ export async function analyzeNodeApprovalRequirement(params: {
             ) {
               const matchingEntries = new Set<string>();
               for (const rule of allowlist) {
-                if (rule.source !== "allow-always") {
+                if (
+                  rule.source !== "allow-always" ||
+                  requiresExecApprovalRenewal(rule, params.target.platform)
+                ) {
                   continue;
                 }
                 matchingEntries.add(`${rule.pattern}\x00${rule.argPattern ?? ""}`);
@@ -683,6 +690,9 @@ export async function analyzeNodeApprovalRequirement(params: {
         );
         remoteAllowlistSatisfied = allowlistEvals.some((entry) => entry.remoteMatch);
         analysisOk = allowlistEvals.some((entry) => entry.allowlistEval.analysisOk);
+        if (!allowlistSatisfied && !remoteAllowlistSatisfied && !durableApprovalSatisfied) {
+          renewalHint = execApprovalRenewalHint(allowlist, params.target.platform);
+        }
       }
     } catch {}
   }
@@ -735,6 +745,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     allowlistSatisfied,
     remoteAllowlistSatisfied,
     durableApprovalSatisfied,
+    renewalHint,
     nodeApprovalPolicyKnown: nodeApprovalsFileKnown && params.prepared.execPolicy !== undefined,
     nodeSecurity: params.prepared.execPolicy?.security,
     nodeAsk: params.prepared.execPolicy?.ask,

@@ -312,13 +312,13 @@ Use `^` and `$` for an exact match.
 
 Replace path-only `python3` rules (all arguments) to allow only `python3 safe.py`.
 
-**Always allow here** binds arguments and working directory. Reapprove inactive pre-2026.8.1 entries;
-`openclaw update` or `openclaw doctor --fix` removes them.
+**Always allow here** binds arguments and working directory. Update the Gateway and nodes together.
+On macOS and Linux, OpenClaw keeps generated `cwd-argv:v1` entries but asks again if only they
+allow a command. Unattended runs can fail. Pause affected jobs. With the same host, agent and
+directory, review a planned run interactively (`ask: "on-miss"`, `allowAlways: true`).
+Choosing **Always allow here** runs the command. Verify before resuming.
 
-**POSIX directories containing backslashes:** Older approvals may still match the slash spelling.
-Pause affected jobs. In Devices, remove the old generated entry for the enforcing host and agent, then save.
-With prompts off, retries can fail. Use a session permitting `ask: "on-miss"` and `allowAlways: true`.
-Rerun in the original directory, select **Always allow here**, and verify before resuming.
+`openclaw update` and `openclaw doctor --fix` remove inactive pre-2026.8.1 entries.
 
 | Field              | Meaning                                                              |
 | ------------------ | -------------------------------------------------------------------- |
