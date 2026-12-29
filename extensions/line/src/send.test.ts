@@ -564,10 +564,14 @@ describe("LINE send helpers", () => {
   ])("rejects invalid recipient %s with Unicode-safe diagnostics (#81628)", async (to, prefix) => {
     await expect(
       send.pushMessagesLine(to, [{ type: "text", text: "hello" }], options),
-    ).rejects.toThrow(
-      `Recipient is not a valid LINE id (case-sensitive; expected leading capital C/U/R): ${prefix}…`,
-    );
+    ).rejects.toMatchObject({
+      message: `Recipient is not a valid LINE id (case-sensitive; expected leading capital C/U/R): ${prefix}…`,
+      code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+      retryable: false,
+    });
     expect(client.pushMessage).not.toHaveBeenCalled();
+    await send.pushMessagesLine("U123", [{ type: "text", text: "later" }], options);
+    expect(client.pushMessage).toHaveBeenCalledOnce();
   });
 
   it("bounds profile cache entries across distinct users", async () => {

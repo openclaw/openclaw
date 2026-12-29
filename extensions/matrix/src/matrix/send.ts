@@ -1,3 +1,4 @@
+import { MatrixError } from "matrix-js-sdk/lib/matrix.js";
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { isVoiceMessageCompatibleAudio } from "openclaw/plugin-sdk/media-runtime";
@@ -93,6 +94,13 @@ async function resolvePreviousEditMentions(params: {
   });
 }
 
+function rethrowMatrixRoomPreparationError(error: unknown): never {
+  if (error instanceof MatrixError && error.httpStatus === 403 && error.errcode === "M_FORBIDDEN") {
+    throw new PlatformMessageNotDispatchedError(error.message, { cause: error, retryable: false });
+  }
+  throw error;
+}
+
 export async function sendMessageMatrix(
   to: string,
   message: string | undefined,
@@ -118,7 +126,9 @@ export async function sendMessageMatrix(
     },
     async (client) => {
       const roomId = await resolveMatrixRoomId(client, to);
-      const wireEventType = await client.prepareRoomForMessageSend(roomId);
+      const wireEventType = await client
+        .prepareRoomForMessageSend(roomId)
+        .catch(rethrowMatrixRoomPreparationError);
       const cfg = requireRuntimeConfig(opts.cfg, "Matrix send") as CoreConfig;
       const threadId = normalizeThreadId(opts.threadId);
       const transactionScopeId = durableIdentity ? await client.getTransactionScopeId() : undefined;
@@ -241,7 +251,9 @@ export async function sendMessageMatrix(
       }
 
       if (opts.mediaUrl) {
-        await client.prepareRoomForMessageSend(roomId, plannedEvents[0]?.content);
+        await client
+          .prepareRoomForMessageSend(roomId, plannedEvents[0]?.content)
+          .catch(rethrowMatrixRoomPreparationError);
       }
       const acceptedEvents: MatrixReceiptEvent[] = [];
       const acceptedContents: string[] = [];

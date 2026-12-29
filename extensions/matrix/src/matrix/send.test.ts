@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
+import { MatrixError, MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
 import type * as TableRuntime from "openclaw/plugin-sdk/markdown-table-runtime";
 import type * as ChunkRuntime from "openclaw/plugin-sdk/reply-chunking";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
@@ -214,6 +214,39 @@ function chunksFor(text: string, limit: number) {
   chunkMarkdownTextWithModeMock.mockImplementation(splitTextAtLimit);
   return chunkMatrixText(text, { cfg: {}, tableMode: "block" }).chunks;
 }
+
+it.each([403, 503])(
+  "classifies Matrix room preparation refusal %s before message dispatch",
+  async (status) => {
+    const refusal = new MatrixError(
+      { errcode: "M_FORBIDDEN", error: "Provider wording changed" },
+      status,
+    );
+    vi.spyOn(client, "prepareRoomForMessageSend").mockRejectedValueOnce(refusal);
+    const failure = await send("first").catch((error: unknown) => error);
+    if (status === 403) {
+      expect(failure).toMatchObject({
+        code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+        retryable: false,
+        cause: refusal,
+      });
+    } else {
+      expect(failure).toBe(refusal);
+    }
+    expect(sendMessage).not.toHaveBeenCalled();
+    await send("later");
+    expect(sendMessage).toHaveBeenCalledOnce();
+  },
+);
+
+it("does not label a Matrix message creation refusal as a preparation rejection", async () => {
+  const refusal = new MatrixError(
+    { errcode: "M_FORBIDDEN", error: "Provider wording changed" },
+    403,
+  );
+  sendMessage.mockRejectedValueOnce(refusal);
+  await expect(send("first")).rejects.toBe(refusal);
+});
 
 describe("Matrix formatted chunk boundaries", () => {
   it("closes and reopens spoilers without exposing chunked secret text", () => {

@@ -1164,20 +1164,40 @@ describe("delivery-queue recovery", () => {
       }
     },
   );
-  it("terminalizes permanent provider errors without backoff", async () => {
-    const id = await enqueue({ channel: "msteams", to: "user:user-aad" });
-    deliver = vi
-      .fn()
-      .mockRejectedValue(
-        new PlatformMessageNotDispatchedError(
-          "No conversation reference found for user:user-aad. The bot must receive a message from this conversation before it can send proactively.",
-          { cause: undefined, retryable: false },
-        ),
-      );
-    expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
-    expect(deliver).toHaveBeenCalledOnce();
-    await expectRemoved(id);
-  });
+  it.each([
+    ["msteams", "user:user-aad", "No conversation reference found for user:user-aad"],
+    ["matrix", "!room:example", "MatrixError: [403] User @bot:example not in room !room:example"],
+    ["telegram", "123", "400: Bad Request: chat not found"],
+    ["line", "cabcdef0123456789abcdef0123456789", "Recipient is not a valid LINE id"],
+  ])(
+    "retires a permanent %s refusal once and releases the next delivery to the same destination",
+    async (channel, to, message) => {
+      const first = await enqueue({ channel, to, payloads: [{ text: "first" }] });
+      const later = await enqueue({ channel, to, payloads: [{ text: "later" }] });
+      const refusal = new PlatformMessageNotDispatchedError(message, {
+        cause: undefined,
+        retryable: false,
+      });
+      deliver = vi
+        .fn()
+        .mockRejectedValueOnce(
+          channel === "telegram" ? new Error(message, { cause: refusal }) : refusal,
+        )
+        .mockResolvedValue([{ channel, messageId: "later-message" }]);
+      const { result } = await recover({ deliver });
+      expect(result).toMatchObject({ failed: 1, recovered: 1 });
+      expect(deliver).toHaveBeenCalledTimes(2);
+      expect(deliver.mock.calls.map(([params]) => params.payloads)).toEqual([
+        [{ text: "first" }],
+        [{ text: "later" }],
+      ]);
+      await expectRemoved(first);
+      expect(readOutboundQueueStatus(tmpDir(), later)).toBeUndefined();
+      await closeStateDatabaseForTest();
+      await recover({ deliver });
+      expect(deliver).toHaveBeenCalledTimes(2);
+    },
+  );
   it("persists a nested channel rejection as the only terminal across recovery restart", async () => {
     const operationId = "operation-channel-permanent-rejection";
     const scope = await conversation(operationId);

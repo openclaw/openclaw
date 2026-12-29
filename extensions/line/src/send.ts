@@ -6,6 +6,7 @@ import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-i
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { createStaleWhileRevalidateCache } from "openclaw/plugin-sdk/collection-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
@@ -100,8 +101,9 @@ function normalizeTarget(to: string): string {
   }
 
   if (normalized.length >= 33 && !/^[CUR]/.test(normalized)) {
-    throw new Error(
+    throw new PlatformMessageNotDispatchedError(
       `Recipient is not a valid LINE id (case-sensitive; expected leading capital C/U/R): ${truncateUtf16Safe(normalized, 4)}…`,
+      { cause: undefined, retryable: false },
     );
   }
 

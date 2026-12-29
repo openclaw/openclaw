@@ -221,7 +221,7 @@ describe("rethrowTelegramSendError", () => {
   });
 
   it.each(["chat not found", "message thread not found"])(
-    "preserves retryable no-send proof for an exact %s rejection",
+    "preserves exact %s rejection retryability",
     (reason) => {
       const error = Object.assign(new Error(`400: Bad Request: ${reason}`), {
         error_code: 400,
@@ -230,7 +230,7 @@ describe("rethrowTelegramSendError", () => {
       expect(captureTelegramSendError(error)).toMatchObject({
         name: "PlatformMessageNotDispatchedError",
         message: error.message,
-        retryable: true,
+        retryable: reason !== "chat not found",
         cause: error,
       });
     },
