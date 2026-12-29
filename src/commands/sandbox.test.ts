@@ -180,6 +180,30 @@ describe("sandboxRecreateCommand", () => {
       "--original-docker-daemon requires --runtime",
       undefined,
     ],
+    [
+      { all: true, originalPodmanStore: "/original/store" },
+      "--original-podman-store requires --runtime",
+      undefined,
+    ],
+    [
+      { runtime: "previous-shared", originalPodmanStore: "relative" },
+      "--original-podman-store requires --runtime",
+      undefined,
+    ],
+    [
+      { runtime: "previous-shared", originalPodmanStore: "/original/store", browser: true },
+      "Use it without --browser or --original-docker-daemon.",
+      undefined,
+    ],
+    [
+      {
+        runtime: "previous-shared",
+        originalPodmanStore: "/original/store",
+        originalDockerDaemon: "original",
+      },
+      "Use it without --browser or --original-docker-daemon.",
+      undefined,
+    ],
   ] as const)("rejects invalid scopes: %j", async (options, message, advice) => {
     await recreate(options);
     expectOutput("error", message);
@@ -205,22 +229,21 @@ describe("sandboxRecreateCommand", () => {
     expect(mocks.listSandboxBrowsers).not.toHaveBeenCalled();
   });
 
-  it("removes one named runtime when several use the shared scope", async () => {
-    const containers = ["previous-shared", "current-shared"].map((containerName) =>
-      createContainer({ containerName, sessionKey: "shared" }),
-    );
-    mocks.listSandboxContainers.mockImplementation(async ({ matches }) =>
-      containers.filter(matches),
-    );
-    await recreate({ runtime: "previous-shared", originalDockerDaemon: "original", force: true });
-    expect(mocks.removeSandboxContainer.mock.calls).toEqual([
-      [
-        "previous-shared",
-        expect.any(Function),
-        { signal: undefined, originalDockerDaemon: "original" },
-      ],
-    ]);
-  });
+  it.each([{ originalDockerDaemon: "original" }, { originalPodmanStore: "/original/store" }])(
+    "removes one named runtime when several use the shared scope (%j)",
+    async (confirmation) => {
+      const containers = ["previous-shared", "current-shared"].map((containerName) =>
+        createContainer({ containerName, sessionKey: "shared" }),
+      );
+      mocks.listSandboxContainers.mockImplementation(async ({ matches }) =>
+        containers.filter(matches),
+      );
+      await recreate({ runtime: "previous-shared", ...confirmation, force: true });
+      expect(mocks.removeSandboxContainer.mock.calls).toEqual([
+        ["previous-shared", expect.any(Function), { signal: undefined, ...confirmation }],
+      ]);
+    },
+  );
 
   it.each(scopes)(
     "handles redirected confirmation and missing input (browser=$browser)",

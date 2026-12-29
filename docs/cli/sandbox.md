@@ -37,15 +37,16 @@ openclaw sandbox recreate --browser --all      # only browser containers
 
 Stop the Gateway first. Pass exactly one of `--all`, `--runtime`, `--session`, or `--agent`.
 
-| Flag                            | Effect                                                                |
-| ------------------------------- | --------------------------------------------------------------------- |
-| `--all`                         | Recreate every sandbox.                                               |
-| `--runtime <name>`              | Recreate one runtime by its `containerName` in `sandbox list --json`. |
-| `--original-docker-daemon <id>` | Confirm the original Docker daemon when using `--runtime`.            |
-| `--session <key>`               | Recreate one, by the exact key that `sandbox list` shows.             |
-| `--agent <id>`                  | Recreate all sandboxes of one agent.                                  |
-| `--browser`                     | Only browser containers.                                              |
-| `--force`                       | Skip the confirmation.                                                |
+| Flag                             | Effect                                                                |
+| -------------------------------- | --------------------------------------------------------------------- |
+| `--all`                          | Recreate every sandbox.                                               |
+| `--runtime <name>`               | Recreate one runtime by its `containerName` in `sandbox list --json`. |
+| `--original-docker-daemon <id>`  | Confirm the original Docker daemon when using `--runtime`.            |
+| `--original-podman-store <path>` | Confirm the original local Podman account and storage configuration.  |
+| `--session <key>`                | Recreate one, by the exact key that `sandbox list` shows.             |
+| `--agent <id>`                   | Recreate all sandboxes of one agent.                                  |
+| `--browser`                      | Only browser containers.                                              |
+| `--force`                        | Skip the confirmation.                                                |
 
 Without `--force`, recreate asks for confirmation. Scripts can pipe an answer (`y` or `n`) or use
 `--force` after checking the selected runtimes. Ctrl-C cancels removal. A missing or unrecognized
@@ -70,6 +71,13 @@ the daemon and the registered container labels and removes the matching containe
 daemon confirms that the container is gone, the command clears the stale registration. For previous shared
 runtimes without a recorded daemon, bulk and live recreation leave the registrations in place and direct you
 to the named command.
+
+If a previous shared local Podman runtime is missing, restore the original Podman account and
+storage configuration before clearing its registration. Verify the graph-root path with
+`podman info --format '{{.Store.GraphRoot}}'`. Pass that path with `--original-podman-store` and
+the runtime name with `--runtime`. This confirms that you restored the original account and complete
+storage configuration. OpenClaw checks the active graph-root path before clearing the registration.
+Bulk recreation leaves these missing runtimes for named recovery.
 
 #### Recreate while the Gateway runs
 

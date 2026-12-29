@@ -855,6 +855,21 @@ it.each([
 
 it("requires recovery when the original registered shared Podman runtime is missing", async () => {
   listed = false;
+  const originalStore = path.join(state.root, "original store");
+  const alternateStore = path.join(state.root, "alternate store");
+  let activeStore = alternateStore;
+  let changeAfterLookup = false;
+  const original = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (engine.id === "podman" && args[2] === "{{json .Store.GraphRoot}}") {
+      expect(options?.signal).toBeDefined();
+      return result(JSON.stringify(activeStore));
+    }
+    if (changeAfterLookup && engine.id === "podman" && args[0] === "ps") {
+      activeStore = alternateStore;
+    }
+    return original(engine, args, options);
+  });
   await updateRegistry({
     ...legacy(),
     backendId: "podman",
@@ -862,9 +877,25 @@ it("requires recovery when the original registered shared Podman runtime is miss
   });
   await expectSandboxWorkspaceRecovery(
     prepare(),
-    /old-shared needs recovery.*original engine.*Podman account and storage configuration/u,
+    /old-shared needs recovery.*original engine.*--original-podman-store <path>.*Podman account and storage configuration/u,
   );
+  await expect(removeSandboxContainer(name)).rejects.toThrow(/--original-podman-store/u);
+  await expect(removeSandboxContainer(name, undefined, {})).rejects.toThrow(
+    /original Podman.*stor/iu,
+  );
+  const confirm = () =>
+    removeSandboxContainer(name, undefined, { originalPodmanStore: originalStore });
+  await expect(confirm()).rejects.toThrow(/does not match --original-podman-store/u);
+  activeStore = originalStore;
+  changeAfterLookup = true;
+  await expect(confirm()).rejects.toThrow(/does not match --original-podman-store/u);
+  expect(await readRegistryEntry(name)).toMatchObject({ containerName: name });
   expect(await fs.readdir(root)).toEqual([]);
+  changeAfterLookup = false;
+  activeStore = originalStore;
+  await confirm();
+  expect(await readRegistryEntry(name)).toBeNull();
+  await expect(prepare()).resolves.toBeDefined();
 });
 
 it.each([

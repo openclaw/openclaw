@@ -31,6 +31,7 @@ import {
   type SandboxRegistryEntry,
 } from "./registry.js";
 import { sameSandboxRegistryGeneration } from "./registry.kernel.js";
+import type { SandboxRecoveryConfirmation } from "./shared-workspace-retirement.js";
 import { resolveSandboxAgentId } from "./shared.js";
 
 type ListedRuntime<T> = T & { running: boolean | null; imageMatch: boolean | null };
@@ -41,7 +42,7 @@ type ListOptions = {
   matches?: (entry: SandboxRegistryEntry) => boolean;
   liveStatus?: "required" | "skip";
 };
-type NamedRecovery = { signal?: AbortSignal; originalDockerDaemon?: string };
+type NamedRecovery = SandboxRecoveryConfirmation & { signal?: AbortSignal };
 type RegisteredRuntime =
   | { kind: "container"; entry: SandboxRegistryEntry }
   | { kind: "browser"; entry: SandboxBrowserRegistryEntry };
@@ -220,7 +221,7 @@ async function prepareNativeRecovery(
     runtime,
     assertCurrent,
     named?.signal ?? new AbortController().signal,
-    named?.originalDockerDaemon,
+    named,
   );
   const context = captureOpenClawStateWorkerContext();
   return (current: RegisteredRuntime, retainRegistration?: true) => {
@@ -275,6 +276,11 @@ export async function removeSandboxContainer(
     assertCurrent?.();
     if (named?.originalDockerDaemon && backendId !== "docker") {
       throw new Error("--original-docker-daemon applies only to Docker runtimes.");
+    }
+    if (named?.originalPodmanStore !== undefined && backendId !== "podman") {
+      throw new Error(
+        "--original-podman-store applies only to previous shared local Podman runtimes.",
+      );
     }
     const removeGeneration =
       (named || previousShared(entry)) && (backendId === "docker" || backendId === "podman")

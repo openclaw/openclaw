@@ -78,6 +78,10 @@ export function registerSandboxCli(program: Command) {
       "--original-docker-daemon <id>",
       "Confirm the original daemon for a shared Docker runtime",
     )
+    .option(
+      "--original-podman-store <path>",
+      "Confirm the original local Podman account and storage configuration by graph-root path",
+    )
     .option("--session <key>", "Recreate container for specific session")
     .option("--agent <id>", "Recreate containers for specific agent")
     .option("--browser", "Only recreate browser containers", false)

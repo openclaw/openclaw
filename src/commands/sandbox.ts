@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Key } from "node:readline";
 import { confirm as clackConfirm, isCancel } from "@clack/prompts";
 import {
@@ -175,6 +176,7 @@ export async function sandboxRecreateCommand(
     all: boolean;
     runtime?: string;
     originalDockerDaemon?: string;
+    originalPodmanStore?: string;
     session?: string;
     agent?: string;
     browser: boolean;
@@ -192,6 +194,19 @@ export async function sandboxRecreateCommand(
     (!opts.runtime || !/^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,255}$/u.test(opts.originalDockerDaemon))
   ) {
     runtime.error("--original-docker-daemon requires --runtime and a valid Docker daemon ID.");
+    runtime.exit(1);
+    return;
+  }
+  if (
+    opts.originalPodmanStore !== undefined &&
+    (!opts.runtime ||
+      !path.isAbsolute(opts.originalPodmanStore) ||
+      opts.browser ||
+      opts.originalDockerDaemon !== undefined)
+  ) {
+    runtime.error(
+      "--original-podman-store requires --runtime and an absolute Podman graph-root path. Use it without --browser or --original-docker-daemon.",
+    );
     runtime.exit(1);
     return;
   }
@@ -276,6 +291,7 @@ export async function sandboxRecreateCommand(
             await remove(containerName, assertCurrent, {
               signal,
               originalDockerDaemon: selected.originalDockerDaemon,
+              originalPodmanStore: selected.originalPodmanStore,
             });
           } else {
             await remove(containerName);

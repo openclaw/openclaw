@@ -47,6 +47,10 @@ type Engine = {
   target: SandboxContainerEngineTarget;
   owners: Map<string, Runtime>;
 };
+export type SandboxRecoveryConfirmation = {
+  originalDockerDaemon?: string;
+  originalPodmanStore?: string;
+};
 
 const log = createSubsystemLogger("sandbox");
 const deadline = (signal: AbortSignal) =>
@@ -70,14 +74,24 @@ function recordedEngine(runtime: Runtime): Omit<Engine, "owners"> | undefined {
     : undefined;
 }
 
-function recovery(runtime: Runtime, cause: unknown): Error {
+function recovery(runtime: Runtime, cause: unknown, confirmPodmanStore = false): Error {
   const { containerName } = runtime.entry;
   const confirmDocker =
     backendFor(runtime) === "docker" &&
     (runtime.kind === "browser" || !runtime.entry.backendTarget);
   return new Error(
-    `Shared sandbox ${containerName} needs recovery. Stop the Gateway and restore the original engine. Verify that the runtime belongs to this installation and save any files you need. Then run openclaw sandbox recreate --runtime ${containerName}${runtime.kind === "browser" ? " --browser" : ""}${confirmDocker ? " --original-docker-daemon <id>" : ""}. ${cause instanceof Error ? cause.message : String(cause)}`,
+    `Shared sandbox ${containerName} needs recovery. Stop the Gateway and restore the original engine. Verify that the runtime belongs to this installation and save any files you need. Then run openclaw sandbox recreate --runtime ${containerName}${runtime.kind === "browser" ? " --browser" : ""}${confirmDocker ? " --original-docker-daemon <id>" : ""}${confirmPodmanStore ? " --original-podman-store <path>" : ""}. ${cause instanceof Error ? cause.message : String(cause)}`,
     { cause },
+  );
+}
+
+function missingLocalPodman(runtime: Runtime): Error {
+  return recovery(
+    runtime,
+    new Error(
+      "Check the original Podman account and storage configuration. Confirm the original graph root from podman info --format '{{.Store.GraphRoot}}' only after restoring that configuration.",
+    ),
+    true,
   );
 }
 
@@ -181,7 +195,7 @@ export async function captureSandboxRecoveryGeneration(
   runtime: Runtime,
   assertCurrent: () => void,
   signal: AbortSignal,
-  originalDockerDaemon?: string,
+  { originalDockerDaemon, originalPodmanStore }: SandboxRecoveryConfirmation = {},
 ) {
   const recorded = recordedEngine(runtime);
   if (!recorded && runtime.entry.sessionKey === "shared" && !originalDockerDaemon) {
@@ -197,8 +211,33 @@ export async function captureSandboxRecoveryGeneration(
       "The selected Docker daemon does not match --original-docker-daemon. The registration was retained.",
     );
   }
+  const previousLocalPodman =
+    selected.engine.id === "podman" &&
+    selected.target.key === "local" &&
+    runtime.entry.sessionKey === "shared" &&
+    !runtime.entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX);
+  if (originalPodmanStore !== undefined && !previousLocalPodman) {
+    throw new Error(
+      "--original-podman-store applies only to previous shared local Podman runtimes.",
+    );
+  }
   const validate = async (validationSignal = signal) => {
     await validateEngine(selected, validationSignal);
+    if (originalPodmanStore !== undefined) {
+      const info = await execContainer(
+        selected.engine,
+        ["info", "--format", "{{json .Store.GraphRoot}}"],
+        {
+          signal: deadline(validationSignal),
+        },
+      );
+      const graphRoot: unknown = JSON.parse(info.stdout);
+      if (graphRoot !== originalPodmanStore) {
+        throw new Error(
+          "The active Podman graph root does not match --original-podman-store. The registration was retained.",
+        );
+      }
+    }
     assertCurrent();
   };
   await validate();
@@ -217,6 +256,9 @@ export async function captureSandboxRecoveryGeneration(
     throw new Error(
       "The runtime does not match its registered owner. Resolve the name conflict on the original engine before retrying.",
     );
+  }
+  if (!row && previousLocalPodman && originalPodmanStore === undefined) {
+    throw missingLocalPodman(runtime);
   }
   if (
     row &&
@@ -619,6 +661,9 @@ export async function retireLegacySharedSandboxes(
         (selected.engine.id === "podman" &&
           !owner.entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX))
       ) {
+        if (!state.exists && selected.engine.id === "podman" && selected.target.key === "local") {
+          throw missingLocalPodman(owner);
+        }
         const detail =
           selected.engine.id === "podman"
             ? "Check the original Podman account and storage configuration."
