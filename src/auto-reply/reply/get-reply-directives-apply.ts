@@ -350,6 +350,9 @@ export async function applyInlineDirectiveOverrides(params: {
         const runtime = resolveModelRuntimeDirective({
           rawRuntime: directives.rawModelRuntime,
           provider: modelSelection.provider,
+          previousProvider: provider,
+          model: modelSelection.model,
+          previousModel: model,
           cfg,
           sessionEntry,
         });

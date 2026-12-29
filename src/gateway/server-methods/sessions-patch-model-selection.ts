@@ -408,6 +408,8 @@ export async function prepareSessionPatchRuntimeSelection(params: {
         agentId: params.agentId,
         workspaceDir: params.entry.spawnedWorkspaceDir,
         ...model,
+        previousProvider: previousModel?.provider,
+        previousModel: previousModel?.model,
         catalog: params.catalog ?? [],
         hydrateThinkingCatalog: params.hydrateThinkingCatalog,
         prepareNativeCatalog: params.prepareNativeCatalog,

@@ -689,6 +689,55 @@ describe("explicit session model runtimes", () => {
   );
 
   it.each([
+    { source: undefined, expectCleared: true },
+    { source: "user" as const, expectCleared: false },
+  ])(
+    "clears inferred same-provider runtime on model-only patch while keeping explicit user pins (source=$source)",
+    async ({ source, expectCleared }) => {
+      const key = `agent:main:same-provider-switch-${source ?? "inferred"}`;
+      cfg.agents!.defaults!.models = {
+        "openai/gpt-5.6-sol": {},
+        "openai/gpt-4o": { agentRuntime: { id: "openclaw" } },
+      };
+      await seedSession(key, {
+        ...selectedModel,
+        agentRuntimeOverride: "codex",
+        ...(source ? { agentRuntimeOverrideSource: source } : {}),
+      });
+      runtimeChoice.prepare.mockImplementation(async ({ runtimeId }) =>
+        runtimeId === "codex"
+          ? {
+              kind: "unavailable",
+              message: 'Runtime "codex" is not available for openai/gpt-4o.',
+            }
+          : { kind: "ready", runtimeId: runtimeId ?? "openclaw", validate: () => undefined },
+      );
+
+      const response = await patchSession({ key, model: "openai/gpt-4o" });
+      if (expectCleared) {
+        expect(response[0], response[2]?.message).toBe(true);
+        expect(response[1]).toMatchObject({ resolved: { agentRuntime: { id: "openclaw" } } });
+        expect(readSession(key)).toMatchObject({
+          providerOverride: "openai",
+          modelOverride: "gpt-4o",
+        });
+        expect(readSession(key)?.agentRuntimeOverride).toBeUndefined();
+      } else {
+        expect(response[0]).toBe(false);
+        expect(response[2]?.message).toContain(
+          'Runtime "codex" is not available for openai/gpt-4o',
+        );
+        expect(readSession(key)).toMatchObject({
+          providerOverride: "openai",
+          modelOverride: "gpt-5.6-sol",
+          agentRuntimeOverride: "codex",
+          agentRuntimeOverrideSource: "user",
+        });
+      }
+    },
+  );
+
+  it.each([
     { model: undefined, agentRuntime: "codex" },
     { model: "gpt-5.6-sol", agentRuntime: "codex" },
     { model: "openai/gpt-5.6-sol", agentRuntime: "default" },

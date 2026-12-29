@@ -17,8 +17,10 @@ export function resolveModelRuntimeDirective(params: {
   rawRuntime?: string;
   provider: string;
   previousProvider?: string;
+  model?: string;
+  previousModel?: string;
   cfg: OpenClawConfig;
-  sessionEntry?: Pick<SessionEntry, "agentRuntimeOverride">;
+  sessionEntry?: Pick<SessionEntry, "agentRuntimeOverride" | "agentRuntimeOverrideSource">;
 }): ModelRuntimeDirectiveResolution {
   const requestedRuntime = params.rawRuntime?.trim();
   const rawRuntime = requestedRuntime || params.sessionEntry?.agentRuntimeOverride?.trim();
@@ -32,10 +34,16 @@ export function resolveModelRuntimeDirective(params: {
   }
 
   const provider = normalizeProviderId(params.provider);
+  const providerChanged = Boolean(
+    params.previousProvider && normalizeProviderId(params.previousProvider) !== provider,
+  );
+  const modelChanged = Boolean(
+    params.previousModel && params.model && params.previousModel.trim() !== params.model.trim(),
+  );
   if (
     !requestedRuntime &&
-    params.previousProvider &&
-    normalizeProviderId(params.previousProvider) !== provider
+    (providerChanged ||
+      (modelChanged && params.sessionEntry?.agentRuntimeOverrideSource !== "user"))
   ) {
     return { kind: "clear" };
   }

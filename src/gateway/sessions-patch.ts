@@ -601,6 +601,8 @@ function* projectSessionPatchSteps(
         cfg,
         provider: selection.provider,
         previousProvider: previousModel?.provider,
+        model: selection.model,
+        previousModel: previousModel?.model,
         rawRuntime: patch.agentRuntime ?? undefined,
         sessionEntry: next,
       });
