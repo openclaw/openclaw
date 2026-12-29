@@ -288,11 +288,13 @@ describe("openrouter video generation provider", () => {
   });
 
   it.each([
-    { input: "image", enabled: true },
-    { input: "text", enabled: false },
-  ])("maps zero-frame $input models from input modalities", async ({ input, enabled }) => {
+    { name: "image", inputModalities: [{ type: "image" }], enabled: true },
+    { name: "text", inputModalities: [{ type: "text" }], enabled: false },
+    { name: "missing", inputModalities: undefined, enabled: true },
+    { name: "empty", inputModalities: [], enabled: true },
+  ])("maps zero-frame $name models from input modalities", async ({ inputModalities, enabled }) => {
     mockCatalog([
-      { id: "test/zero-frames", supported_frame_images: [], input_modalities: [{ type: input }] },
+      { id: "test/zero-frames", supported_frame_images: [], input_modalities: inputModalities },
     ]);
 
     const rows = await listOpenRouterVideoModelCatalog(catalogContext(customConfig()));
@@ -323,6 +325,25 @@ describe("openrouter video generation provider", () => {
     ).toBeGreaterThanOrEqual(3);
     expect(await limit(["first_frame", "reference_image"])).toBe(1);
     expect(await limit(["first_frame", "last_frame"])).toBe(1);
+  });
+
+  it("refuses tagged references when the catalog excludes image input", async () => {
+    const provider = buildOpenRouterVideoGenerationProvider();
+    mockCatalog([
+      {
+        id: provider.defaultModel,
+        supported_frame_images: [],
+        input_modalities: [{ type: "text" }],
+      },
+    ]);
+    mockDownload();
+
+    await expect(
+      generateWithImageRoles(provider, [
+        { url: "https://example.test/reference.png", role: "reference_image" },
+      ]),
+    ).rejects.toThrow(/does not support reference images/u);
+    expect(postMock).not.toHaveBeenCalled();
   });
 
   it("submits reference images without requiring frame support", async () => {
