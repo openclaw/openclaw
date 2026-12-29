@@ -162,7 +162,18 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
               aria-description={props.disabledReason}
               title={inactive() ? inactiveReason() : (props.disabledReason ?? view().triggerTitle)}
             >
-              {inactive() ? undefined : view().showReasoning ? (
+              {inactive() ? (
+                loading() ? undefined : (
+                  <span
+                    class="chat-controls__effort-gauge chat-controls__effort-gauge--off"
+                    aria-hidden="true"
+                  >
+                    <StrokeIcon>
+                      <path class="chat-controls__effort-gauge-dial" d={EFFORT_GAUGE_PATH} />
+                    </StrokeIcon>
+                  </span>
+                )
+              ) : view().showReasoning ? (
                 <span
                   class={[
                     "chat-controls__effort-gauge",

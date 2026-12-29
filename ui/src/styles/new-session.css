@@ -1888,6 +1888,11 @@ span.new-session-page__select {
     width: 8.5rem;
   }
 
+  .chat-controls__effort-trigger[aria-disabled="true"] {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
   .chat-controls__model-trigger .chat-controls__inline-select-label,
   .chat-controls__effort-trigger .chat-controls__inline-select-label {
     flex: 1;
