@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../../config/gateway-env-selection.js";
 import { resolveConfigPath, resolveIncludeRoots, resolveStateDir } from "../../config/paths.js";
 import { resolveEffectiveHomeDir, resolveOsHomeDir } from "../../infra/home-dir.js";
 import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
@@ -8,7 +7,11 @@ import { getWindowsPowerShellExePath } from "../../infra/windows-install-roots.j
 import { buildEncodedPowerShellArgs } from "../../infra/windows-powershell-spawn.js";
 import { isWindowsProcessDefinitelyExited } from "../../infra/windows-process-start.js";
 import { runExec } from "../../process/exec.js";
-import type { NativeComputerLaunch, PreparedComputerLaunch } from "./computer-launch.js";
+import {
+  computerWorkerProfileEnv,
+  type NativeComputerLaunch,
+  type PreparedComputerLaunch,
+} from "./computer-launch.js";
 
 const consoleProbe = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -255,21 +258,6 @@ $source = $sink = $pipe
   [Console]::WriteLine('{"type":"relayStopped"}')
 } finally { $pipe.Dispose() }
 `;
-
-export function computerWorkerProfileEnv(env: NodeJS.ProcessEnv) {
-  return Object.fromEntries(
-    [
-      "HOME",
-      "OPENCLAW_HOME",
-      "OPENCLAW_STATE_DIR",
-      "OPENCLAW_CONFIG_PATH",
-      "OPENCLAW_PROFILE",
-      "OPENCLAW_INCLUDE_ROOTS",
-    ]
-      .filter((key) => GATEWAY_CONFIG_SELECTION_ENV_KEYS.has(key) && env[key])
-      .map((key) => [key, env[key]]),
-  );
-}
 
 const incomplete = new Set<() => Promise<void>>();
 

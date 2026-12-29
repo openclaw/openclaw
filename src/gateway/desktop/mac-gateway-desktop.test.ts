@@ -162,6 +162,7 @@ beforeEach(() => {
   mac.run.mockImplementation(async () => ({ stdout: mac.version }));
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
@@ -172,11 +173,20 @@ it.each([
 ])(
   "requests only missing %s once, rechecks and retires the private endpoint on exit",
   async (grant, guidance) => {
+    vi.stubEnv("OPENCLAW_PROFILE", "example");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/fixture/profile/openclaw.json");
+    vi.stubEnv("FIXTURE_PROVIDER_TOKEN", "provider-sentinel");
+    vi.stubEnv("FIXTURE_MISSING_DATABASE", "database-sentinel");
     const { options, children } = fixture(grant, grant, JSON.stringify(endpoint));
     const lease = await acquireMacGatewayDesktop(options);
     expect(mac.spawn.mock.calls.map(([, args]) => args[1])).toEqual(["check", grant, "check"]);
     expect(options.onStep).toHaveBeenCalledWith(grant, expect.stringContaining(guidance));
     expect(lease.env.OPENCLAW_CUA_DRIVER_ENDPOINT).toBe(JSON.stringify(endpoint));
+    expect(lease.env.OPENCLAW_PROFILE).toBe("example");
+    expect(lease.env.OPENCLAW_CONFIG_PATH).toBe("/fixture/profile/openclaw.json");
+    expect(lease.env.PATH).toBe(process.env.PATH);
+    expect(lease.env.FIXTURE_PROVIDER_TOKEN).toBeUndefined();
+    expect(lease.env.FIXTURE_MISSING_DATABASE).toBeUndefined();
     expect(lease.isCurrent()).toBe(true);
     children.at(-1)?.emit("close");
     expect(lease.isCurrent()).toBe(false);

@@ -1,9 +1,12 @@
 import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
 import { runExec } from "../../process/exec.js";
-import type { NativeComputerLaunch, PreparedComputerLaunch } from "./computer-launch.js";
+import {
+  computerWorkerProfileEnv,
+  type NativeComputerLaunch,
+  type PreparedComputerLaunch,
+} from "./computer-launch.js";
 import {
   assertWindowsComputerSession,
-  computerWorkerProfileEnv,
   prepareWindowsComputerLaunch,
 } from "./windows-computer-launch.js";
 

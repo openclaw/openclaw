@@ -7,8 +7,10 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { exchangePaths } from "../../infra/path-exchange.js";
+import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { VERSION } from "../../version.js";
+import { computerWorkerProfileEnv } from "./computer-launch.js";
 import {
   downloadMacGatewayRelease,
   MacArchiveDeferredError,
@@ -418,7 +420,11 @@ function start(app: string, home: string, request: string, options: Options) {
       }
       leased = true;
       return {
-        env: { ...process.env, OPENCLAW_CUA_DRIVER_ENDPOINT: value },
+        env: {
+          ...resolveDiagnosticProcessEnv(),
+          ...computerWorkerProfileEnv(process.env),
+          OPENCLAW_CUA_DRIVER_ENDPOINT: value,
+        },
         isCurrent: () => !stopping && !finished,
         release,
       };
