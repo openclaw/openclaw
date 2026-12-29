@@ -143,6 +143,7 @@ import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import ai.openclaw.wear.shared.WearReplyText
 import ai.openclaw.wear.shared.WearReplyTextPage
 import ai.openclaw.wear.shared.WearReplyTextStatus
+import ai.openclaw.wear.shared.WearRpcMethod
 import ai.openclaw.wear.shared.isWearNotificationReplyTerminal
 import ai.openclaw.wear.shared.wearSha256Hex
 import android.Manifest
@@ -1753,9 +1754,8 @@ class NodeRuntime internal constructor(
     val refreshing: Boolean,
   )
 
-  // The mic and the watch can follow a session other than the phone's open chat.
   private val micLiveText = liveTextSubscription("android-voice")
-  private val wearLiveText = liveTextSubscription("android-wear")
+  private val wearLiveText = ConcurrentHashMap<String, ChatSessionMessageSubscription>()
 
   private fun liveTextSubscription(subscriptionId: String) =
     ChatSessionMessageSubscription(
@@ -1770,7 +1770,15 @@ class NodeRuntime internal constructor(
   internal suspend fun handleWearProxyRequest(
     sourceNodeId: String,
     request: WearMessage.Request,
-  ): WearMessage.Response = wearProxyController(operatorSession.captureRequestLease()).handle(request, sourceNodeId)
+  ): WearMessage.Response {
+    val lease = operatorSession.captureRequestLease()
+    val sessionKey = (request.params["sessionKey"] as? JsonPrimitive)?.contentOrNull
+    if (request.method == WearRpcMethod.ChatHistory && lease != null && sessionKey != null) {
+      val liveText = wearLiveText.getOrPut(sourceNodeId) { liveTextSubscription("android-wear-$sourceNodeId") }
+      scope.launch(start = CoroutineStart.UNDISPATCHED) { liveText.ensure(lease.endpointStableId, sessionKey, agentId = null) }
+    }
+    return wearProxyController(lease).handle(request, sourceNodeId)
+  }
 
   private suspend fun requestWearGateway(
     focused: GatewaySession.RequestLease?,
@@ -1790,9 +1798,6 @@ class NodeRuntime internal constructor(
     val response =
       try {
         if (lease == null) throw GatewayRequestNotEnqueued("No connected Gateway")
-        if (method == "chat.history") {
-          (params["sessionKey"] as? JsonPrimitive)?.contentOrNull?.let { wearLiveText.ensure(lease.endpointStableId, it, agentId = null) }
-        }
         lease.request(method, params.toString())
       } catch (err: GatewayRequestRejected) {
         val error = err.gatewayError
@@ -1824,7 +1829,7 @@ class NodeRuntime internal constructor(
   private fun clearOperatorGatewayState(retirePendingCronRuns: Boolean) {
     invalidateNodeCapabilityApprovalState()
     micLiveText.reset()
-    wearLiveText.reset()
+    wearLiveText.values.forEach { it.reset() }
     _serverName.value = null
     _remoteAddress.value = null
     _gatewayVersion.value = null
@@ -2236,9 +2241,11 @@ class NodeRuntime internal constructor(
         // Notify MicCaptureManager of the idempotency key *before* the network
         // call so pendingRunId is set before any chat events can arrive.
         onRunIdKnown(idempotencyKey)
+        val sessionKey = resolveMainSessionKey()
+        micLiveText.ensure(gatewayId, sessionKey, agentId = null)
         val params =
           buildJsonObject {
-            put("sessionKey", JsonPrimitive(resolveMainSessionKey()))
+            put("sessionKey", JsonPrimitive(sessionKey))
             put("message", JsonPrimitive(message))
             put("thinking", JsonPrimitive(chat.thinkingLevel.value))
             put("timeoutMs", JsonPrimitive(30_000))
@@ -2259,9 +2266,7 @@ class NodeRuntime internal constructor(
       },
     ).also { mic ->
       scope.launch {
-        mic.isSending.collect { sending ->
-          if (sending) micLiveText.ensure(connectedEndpoint?.stableId, resolveMainSessionKey(), agentId = null) else micLiveText.release()
-        }
+        mic.isSending.collect { sending -> if (!sending) micLiveText.release() }
       }
     }
   }

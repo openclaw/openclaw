@@ -29,8 +29,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -301,9 +303,23 @@ class NodeRuntimeWearProxyTest {
         )
         gateway.releaseNodeHellos()
         awaitPhoneSessionsReady(runtime, gateway.endpoint)
-        val watchHistory =
-          request(WearRpcMethod.ChatHistory).copy(params = buildJsonObject { put("sessionKey", "agent:main:watch-catalog") })
-        assertTrue(runtime.handleWearProxyRequest("watch-1", watchHistory).ok)
+
+        suspend fun openOnWatch(
+          node: String,
+          key: String,
+        ) = assertTrue(runtime.handleWearProxyRequest(node, request(WearRpcMethod.ChatHistory).copy(params = buildJsonObject { put("sessionKey", key) })).ok)
+        val expected = mutableListOf<String>()
+
+        suspend fun awaitLiveText(vararg calls: String) {
+          expected += calls
+          withTimeoutOrNull(WEAR_GATEWAY_READY_TIMEOUT_MS) { while (gateway.liveText.size < expected.size) delay(10) }
+          assertEquals(expected, gateway.liveText.toList())
+        }
+        gateway.liveTextGate = CompletableDeferred()
+        openOnWatch("watch-1", "agent:main:a")
+        awaitLiveText()
+        gateway.liveTextGate?.complete(Unit)
+        awaitLiveText("subscribe android-wear-watch-1 agent:main:a")
 
         gateway.holdOperatorHellos()
         gateway.holdNodeHellos()
@@ -349,16 +365,21 @@ class NodeRuntimeWearProxyTest {
         )
         assertEquals(2, gateway.wearSessionsRequests.get())
 
-        assertTrue(runtime.handleWearProxyRequest("watch-1", watchHistory).ok)
-        val watchLiveText = List(2) { "subscribe android-wear agent:main:watch-catalog" }
-        assertEquals(watchLiveText, gateway.liveText.toList())
-        ReflectionHelpers.getField<Lazy<MicCaptureManager>>(runtime, "micCapture\$delegate").value.submitTranscribedMessage("Hello")
-        withTimeout(WEAR_GATEWAY_READY_TIMEOUT_MS) { while (gateway.wearSends.isEmpty() || gateway.liveText.size < 3) delay(10) }
+        openOnWatch("watch-1", "agent:main:a")
+        awaitLiveText("subscribe android-wear-watch-1 agent:main:a")
+        openOnWatch("watch-2", "agent:main:b")
+        awaitLiveText("subscribe android-wear-watch-2 agent:main:b")
+        val mic = ReflectionHelpers.getField<Lazy<MicCaptureManager>>(runtime, "micCapture\$delegate").value
+        mic.submitTranscribedMessage("Hello")
+        withTimeout(WEAR_GATEWAY_READY_TIMEOUT_MS) { while (gateway.wearSends.isEmpty()) delay(10) }
         val sent = gateway.wearSends.single()
         val micSession = sent.getValue("sessionKey").jsonPrimitive.content
-        gateway.publishChat("""{"state":"aborted","sessionKey":"$micSession","runId":${sent["idempotencyKey"]}}""")
-        withTimeout(WEAR_GATEWAY_READY_TIMEOUT_MS) { while (gateway.liveText.size < 4) delay(10) }
-        assertEquals(watchLiveText + listOf("subscribe android-voice $micSession", "unsubscribe android-voice $micSession"), gateway.liveText.toList())
+        awaitLiveText("subscribe android-voice $micSession", "send $micSession")
+        val run = """"sessionKey":"$micSession","runId":${sent["idempotencyKey"]}"""
+        gateway.publishChat("""{"state":"delta",$run,"message":{"role":"assistant","content":"Hi"}}""")
+        withTimeout(WEAR_GATEWAY_READY_TIMEOUT_MS) { mic.conversation.first { entries -> entries.any { it.text == "Hi" && it.isStreaming } } }
+        gateway.publishChat("""{"state":"aborted",$run}""")
+        awaitLiveText("unsubscribe android-voice $micSession")
       } finally {
         gateway.releaseOperatorHellos()
         gateway.releaseNodeHellos()
@@ -559,8 +580,9 @@ private class NodeRuntimeWearGateway(
 
   fun publishChat(payload: String) = check(operatorRequest.get().socket.send("""{"type":"event","event":"chat","payload":$payload}"""))
 
-  /** Live-text subscriptions other than the phone's open chat. */
   val liveText = CopyOnWriteArrayList<String>()
+
+  @Volatile var liveTextGate: CompletableDeferred<Unit>? = null
 
   /** Watch-originated roster calls, identified by the Watch search or a selection lookup. */
   val wearCalls = CopyOnWriteArrayList<Pair<String, JsonObject>>()
@@ -597,8 +619,13 @@ private class NodeRuntimeWearGateway(
     }
     if (method.startsWith("sessions.messages.")) {
       val (key, owner) = listOf("key", "subscriptionId").map { params.getValue(it).jsonPrimitive.content }
-      if (owner != "android-chat") liveText += "${method.removePrefix("sessions.messages.")} $owner $key"
-      return { request.reply("{}") }
+      return {
+        if (owner != "android-chat") {
+          liveTextGate?.await()
+          liveText += "${method.removePrefix("sessions.messages.")} $owner $key"
+        }
+        request.reply("{}")
+      }
     }
     if (params["key"]?.jsonPrimitive?.content?.contains(":wear-") == true || params["search"]?.jsonPrimitive?.content == WEAR_SESSIONS_SEARCH) wearCalls += method to params
     val payload =
@@ -609,6 +636,7 @@ private class NodeRuntimeWearGateway(
           put("agents", buildJsonArray { agentIds.forEach { add(buildJsonObject { put("id", it) }) } })
         }.toString()
       } else if (method == "chat.send") {
+        liveText += "send ${params.getValue("sessionKey").jsonPrimitive.content}"
         wearSends += params
         wearSendError?.let { error -> return { request.reject(error) } }
         "{}"
