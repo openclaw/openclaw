@@ -7,6 +7,7 @@ import { createGroupedMessageHarness } from "./chat-message-native.test-support.
 import baseCss from "../../../styles/base.css?inline";
 import layoutCss from "../../../styles/chat/layout.css?inline";
 import messageCss from "../../../styles/chat/message-layout.css?inline";
+import startupLayoutCss from "../../../styles/chat/startup-layout.css?inline";
 import textCss from "../../../styles/chat/text.css?inline";
 
 const views = new Map<HTMLElement, ReturnType<typeof createGroupedMessageHarness>>();
@@ -62,7 +63,7 @@ function mount(width: number, theme: string) {
   const container = document.body.appendChild(document.createElement("section"));
   container.style.width = `${width}px`;
   const stylesheet = document.createElement("style");
-  stylesheet.textContent = baseCss + layoutCss + messageCss + textCss;
+  stylesheet.textContent = baseCss + startupLayoutCss + layoutCss + messageCss + textCss;
   const group = document.createElement("div");
   container.append(stylesheet, group);
   const view = createGroupedMessageHarness(group);
@@ -90,7 +91,13 @@ function expectRhythm(container: HTMLElement, count: number) {
   const rendered = blocks(container);
   expect(rendered).toHaveLength(count);
   const paragraph = container.querySelector(".chat-text > p");
-  const expected = Number.parseFloat(getComputedStyle(paragraph ?? rendered[0]!).fontSize);
+  const probe = paragraph ? null : document.body.appendChild(document.createElement("div"));
+  if (probe) {
+    probe.className = "chat-text";
+    probe.textContent = "x";
+  }
+  const expected = Number.parseFloat(getComputedStyle(paragraph ?? probe!).fontSize);
+  probe?.remove();
   const rects = rendered.map(rect);
   for (let index = 1; index < rects.length; index += 1) {
     expect(rects[index]!.top - rects[index - 1]!.bottom).toBeCloseTo(expected, 1);
