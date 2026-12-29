@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import type { Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -12,7 +13,7 @@ import {
   SESSION_UUID_SUFFIX_RE,
   SHORT_SESSION_ID_RE,
 } from "../../packages/session-url-contract/src/index.js";
-import { listAgentIds } from "../agents/agent-scope.js";
+import { listAgentIds, resolveConfiguredAgentIdSelector } from "../agents/agent-scope.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { resolveSessionPublicShare } from "../config/sessions/session-public-share.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -59,6 +60,19 @@ class SessionResolvePreparationRequired extends Error {
   constructor(readonly queries: SessionResolveLookup[]) {
     super("Session metadata must be prepared before resolution");
   }
+}
+
+function resolveAgentSelectorScope(
+  cfg: OpenClawConfig,
+  agentId: string | undefined,
+): Result<string | undefined, ErrorShape> {
+  if (!agentId?.trim()) {
+    return { ok: true, value: agentId };
+  }
+  const value = resolveConfiguredAgentIdSelector(cfg, agentId);
+  return value === undefined
+    ? invalidSessionRequest(`Unknown agent id "${agentId}"`)
+    : { ok: true, value };
 }
 
 function resolveSessionVisibilityFilterOptions(p: SessionsResolveParams) {
@@ -124,9 +138,14 @@ export async function withPreparedSessionResolve<T>(
   params: Parameters<typeof resolveSessionKeyFromResolveParams>[0] & { isCurrent?: () => boolean },
   consume: (result: SessionsResolveResult) => T,
 ): Promise<T> {
-  const { projection, p } = params;
-  const key = normalizeOptionalString(p.key);
+  const { projection } = params;
   const startCfg = projection.getPolicyConfig();
+  const scoped = resolveAgentSelectorScope(startCfg, params.p.agentId);
+  if (!scoped.ok) {
+    return consume(scoped);
+  }
+  const p = { ...params.p, agentId: scoped.value };
+  const key = normalizeOptionalString(p.key);
   const keyAgent = key && resolveRequestedSessionAgentId(startCfg, key, p.agentId, "read");
   let keyAccess: SessionFactsRead<PreparedSessionSourceFacts> | undefined;
   const prepare = async () => {
@@ -268,10 +287,15 @@ export function resolveSessionKeyFromResolveParams(params: {
   preparedRead?: SessionRowReadView;
   keyFacts?: () => { target: SessionSharingTarget | null; membership: ReadonlySet<string> };
 }): SessionsResolveResult {
-  const { client, p, projection } = params;
+  const { client, projection } = params;
+  const { cfg, policyConfig } = projection.state;
+  const scoped = resolveAgentSelectorScope(cfg, params.p.agentId);
+  if (!scoped.ok) {
+    return scoped;
+  }
+  const p = { ...params.p, agentId: scoped.value };
   const noSessionFoundResult = (message: string): SessionsResolveResult =>
     p.allowMissing ? { ok: true, missing: true } : invalidSessionRequest(message);
-  const { cfg, policyConfig } = projection.state;
   const readAdmission = prepareAgentDatabaseReadAdmissions();
   const keyFacts = params.keyFacts?.();
   const sharing = prepareProjectedSessionSharing({

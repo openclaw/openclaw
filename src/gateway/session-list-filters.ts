@@ -5,6 +5,7 @@ import type {
   SessionsListParams,
 } from "../../packages/gateway-protocol/src/index.js";
 import { SessionRunStatusSchema } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
+import { resolveConfiguredAgentIdSelector } from "../agents/agent-scope.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveSessionModelIdentityRef } from "../agents/session-model-ref.js";
 import {
@@ -388,8 +389,18 @@ export function filterSessionEntries(
   const spawnedBy = typeof opts.spawnedBy === "string" ? opts.spawnedBy : "";
   const label = normalizeOptionalString(opts.label) ?? "";
   const boardFace = opts.boardFace;
-  const agentFilter =
-    !params.agentScoped && typeof opts.agentId === "string" && normalizeAgentId(opts.agentId);
+  let agentFilter: string | false = false;
+  if (!params.agentScoped && typeof opts.agentId === "string") {
+    if (opts.agentId.trim()) {
+      const resolved = resolveConfiguredAgentIdSelector(cfg, opts.agentId);
+      if (resolved === undefined) {
+        throw new Error(`Unknown agent id "${opts.agentId}"`);
+      }
+      agentFilter = resolved;
+    } else {
+      agentFilter = normalizeAgentId(opts.agentId);
+    }
+  }
   const titleSearch = search && normalizeSessionSearchTitleFromLiteral(search);
   const titlesOnly = opts.searchTitlesOnly === true;
   const modelSeparator = titlesOnly ? -1 : search.indexOf("/");
