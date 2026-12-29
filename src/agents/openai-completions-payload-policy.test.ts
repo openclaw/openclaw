@@ -120,3 +120,59 @@ it("keeps native Qwen budgets mutually exclusive with effort", async () => {
   });
   expect(await send((body) => ({ ...body }))).not.toHaveProperty("reasoning_effort");
 });
+
+it.each(["extra_body", "chat_template_kwargs", "chatTemplateKwargs"])(
+  "isolates nested Qwen settings via %s",
+  async (source) => {
+    for (const effort of [{}, { reasoning_effort: null }]) {
+      const template = { enable_thinking: true, options: [{ language: "en" }] };
+      const settings =
+        source === "extra_body"
+          ? {
+              extra_body: { ...effort, chat_template_kwargs: template },
+              chat_template_kwargs: { enable_thinking: false },
+            }
+          : { extra_body: effort, [source]: template };
+      const send = capture("qwen", "qwen3.8-flash", settings);
+      const direct = await send();
+      const edited = await send((body) => {
+        const local = body.chat_template_kwargs as typeof template;
+        local.enable_thinking = false;
+        local.options[0].language = "fr";
+      });
+      expect(edited).toMatchObject({
+        chat_template_kwargs: { enable_thinking: false, options: [{ language: "fr" }] },
+      });
+      expect(template).toEqual({ enable_thinking: true, options: [{ language: "en" }] });
+      expect(await send()).toEqual(direct);
+    }
+  },
+);
+
+it.each([
+  ["xiaomi", "mimo-v2.5"],
+  ["zai", "glm-5.2"],
+])("isolates nested %s/%s settings across opposite thinking choices", async (provider, id) => {
+  for (const effort of [{}, { reasoning_effort: null }]) {
+    const thinking = { type: "enabled", options: { note: "original" } };
+    const reasoning = { exclude: false };
+    const send = capture(provider, id, { extra_body: { ...effort, thinking, reasoning } });
+    const direct = await send();
+    for (const copy of [false, true]) {
+      const edited = await send((body) => {
+        const local = body.thinking as typeof thinking;
+        local.type = "disabled";
+        local.options.note = "edited";
+        (body.reasoning as typeof reasoning).exclude = true;
+        return copy ? { ...body } : undefined;
+      });
+      expect(edited).toMatchObject({
+        thinking: { type: "disabled", options: { note: "edited" } },
+        reasoning: { exclude: true },
+      });
+      expect(thinking).toEqual({ type: "enabled", options: { note: "original" } });
+      expect(reasoning.exclude).toBe(false);
+      expect(await send()).toEqual(direct);
+    }
+  }
+});

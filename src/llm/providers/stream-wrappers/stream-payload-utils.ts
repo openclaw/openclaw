@@ -37,6 +37,7 @@ export function streamWithPayloadPatch(
 }
 
 // Request-local handoff across bundled wrappers, including separately loaded providers.
+export const requestThinking = Symbol.for("openclaw.requestThinking");
 const copiedEffortClears = Symbol.for("openclaw.copiedEffortClears");
 type CopyObserver = {
   copies: WeakMap<object, object>;
@@ -54,9 +55,12 @@ export function streamWithPayloadPolicy(
 ): ReturnType<StreamFn> {
   const originalOnPayload = options?.onPayload;
   const observer = observe && hasMutableModelPayloadHook(originalOnPayload) ? observe() : undefined;
-  const incoming = (
-    options as typeof options & { [copiedEffortClears]?: WeakMap<object, object> }
-  )?.[copiedEffortClears];
+  const patchOptions = options as typeof options & {
+    [copiedEffortClears]?: WeakMap<object, object>;
+    [requestThinking]?: unknown;
+  };
+  const incoming = patchOptions?.[copiedEffortClears];
+  const localThinking = patchOptions?.[requestThinking];
   return underlying(model, context, {
     ...options,
     ...(observer && { [copiedEffortClears]: observer.copies }),
@@ -86,7 +90,14 @@ export function streamWithPayloadPolicy(
                     .map((key) => [key, replacement[key]]),
                 )
               : undefined;
+            // Provider wrappers reapply defaults on replacements. Retain only the
+            // configured object owned by this request, including in-place hook edits.
+            const keepThinking =
+              localThinking !== undefined && replacement.thinking === localThinking;
             patchPayload(replacement);
+            if (keepThinking) {
+              replacement.thinking = localThinking;
+            }
             if (copied) {
               Object.assign(replacement, configured, { reasoning_effort: null });
             }

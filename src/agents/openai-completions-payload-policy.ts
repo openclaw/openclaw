@@ -2,7 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import { isProxy } from "node:util/types";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { streamWithPayloadPolicy } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
+import {
+  requestThinking,
+  streamWithPayloadPolicy,
+} from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { isPlainData } from "../shared/immutable-data.js";
 import { log } from "./embedded-agent-runner/logger.js";
 import { resolveAliasedParamValue, sanitizeExtraParamsRecord } from "./model-extra-params.js";
@@ -149,7 +152,7 @@ function matchesReasoningInput(original: string, payload: Record<string, unknown
   );
 }
 
-function copyTemplate(template: Record<string, unknown>) {
+function copySettings(template: Record<string, unknown>) {
   const copy = { ...template };
   const copies = new Map<object, object>([[template, copy]]);
   for (const target of copies.values()) {
@@ -214,18 +217,26 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     ) {
       return streamFn(model, context, options);
     }
-    const clearBody = extraBody?.reasoning_effort === null ? { ...extraBody } : undefined;
-    const bodyOwnsTemplate = clearBody && Object.hasOwn(clearBody, "chat_template_kwargs");
-    const template = bodyOwnsTemplate
-      ? asOptionalRecord(clearBody.chat_template_kwargs)
-      : configuredChatTemplateKwargs;
-    const requestTemplate =
-      clearBody && template && isPlainData(template) ? copyTemplate(template) : template;
-    if (bodyOwnsTemplate && requestTemplate) {
-      clearBody.chat_template_kwargs = requestTemplate;
+    const clearsEffort = extraBody?.reasoning_effort === null;
+    const bodyOwnsTemplate = extraBody && Object.hasOwn(extraBody, "chat_template_kwargs");
+    const requestBody = extraBody ? { ...extraBody } : undefined;
+    if (requestBody) {
+      for (const key of ["thinking", "reasoning", "chat_template_kwargs"]) {
+        const setting = asOptionalRecord(requestBody[key]);
+        if (setting && isPlainData(setting)) {
+          requestBody[key] = copySettings(setting);
+        }
+      }
     }
+    const template = bodyOwnsTemplate ? undefined : configuredChatTemplateKwargs;
+    const requestTemplate = template && isPlainData(template) ? copySettings(template) : template;
+    const localThinking = requestBody?.thinking;
+    const requestOptions =
+      localThinking !== extraBody?.thinking
+        ? { ...options, [requestThinking]: localThinking }
+        : options;
     const applyConfig = (payload: Record<string, unknown>) => {
-      if (!bodyOwnsTemplate && requestTemplate) {
+      if (requestTemplate) {
         const existing = payload.chat_template_kwargs;
         payload.chat_template_kwargs =
           existing && typeof existing === "object" && !Array.isArray(existing)
@@ -241,7 +252,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
             `extra_body overrides framework-managed request keys: ${clobberedManagedKeys.join(", ")}`,
           );
         }
-        Object.assign(payload, clearBody ?? extraBody);
+        Object.assign(payload, requestBody);
         // Model-wide tool choices cannot select a tool on tool-free requests.
         if (
           Object.hasOwn(extraBody, "tool_choice") &&
@@ -258,9 +269,9 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       streamFn,
       model,
       context,
-      options,
+      requestOptions,
       applyConfig,
-      clearBody ? trackEffortCopies : undefined,
+      clearsEffort ? trackEffortCopies : undefined,
     );
   };
 }
