@@ -14,6 +14,8 @@ import {
   isJobEnabled,
   resolveFirstTriggerCheckAtMs,
   resolveJobLastRunStatus,
+  pendingCronRetry,
+  setCronOccurrence,
 } from "./jobs-scheduling.js";
 import {
   pendingOneShotFollowUpAtMs,
@@ -144,7 +146,7 @@ export function finalizeUpdatedJob(params: {
     computeJobNextRunAtMs({ ...nextJob, enabled: true }, now);
   }
 
-  delete nextJob.state.pendingRetry;
+  const retainedRetry = schedulingInputsChanged ? undefined : pendingCronRetry(nextJob);
   nextJob.updatedAtMs = now;
   const stoppingRun =
     !isJobEnabled(nextJob) &&
@@ -244,6 +246,7 @@ export function finalizeUpdatedJob(params: {
     }
     nextJob.state.scheduleActivatedAtMs = Math.max(...fenceCandidates);
   }
+  setCronOccurrence(nextJob, nextJob.state.nextRunAtMs, retainedRetry);
   if (nextJob.state.runningAtMs !== job.state.runningAtMs) {
     delete nextJob.state.runningReceiptId;
   }

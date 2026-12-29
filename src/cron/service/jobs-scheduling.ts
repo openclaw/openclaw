@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { firstCronActiveTimeInRange, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
@@ -145,6 +146,48 @@ export function pendingCronRetry(job: CronJob) {
     retry.occurrenceAtMs < retry.retryAtMs
     ? retry
     : undefined;
+}
+
+type Retry = NonNullable<CronJob["state"]["pendingRetry"]>;
+
+export function setCronOccurrence(
+  job: CronJob,
+  at: number | undefined,
+  retry?: Omit<Retry, "recordedAtMs">,
+) {
+  job.state.nextRunAtMs = at;
+  if (
+    retry &&
+    retry.retryAtMs === at &&
+    isJobEnabled(job) &&
+    isRecurringTimeSchedule(job.schedule)
+  ) {
+    job.state.pendingRetry = { ...retry, recordedAtMs: job.updatedAtMs };
+  } else {
+    delete job.state.pendingRetry;
+  }
+}
+
+export function settleManualCronOccurrence(
+  job: CronJob,
+  previous: Pick<CronJob["state"], "nextRunAtMs" | "pacedNextRunAtMs" | "pendingRetry">,
+  completed: boolean,
+  computeNext: () => number | undefined,
+) {
+  const retry = previous.pendingRetry;
+  if (!retry || !completed) {
+    setCronOccurrence(job, previous.nextRunAtMs, retry);
+    job.state.pacedNextRunAtMs = previous.pacedNextRunAtMs;
+    job.state.forcePreservedNextRunAtMs = previous.nextRunAtMs;
+    return;
+  }
+  const next = retry.normalNextAtMs > job.updatedAtMs ? retry.normalNextAtMs : computeNext();
+  setCronOccurrence(
+    job,
+    next !== undefined && job.trigger
+      ? Math.max(next, job.updatedAtMs + resolveCronTriggerMinIntervalMs())
+      : next,
+  );
 }
 
 function lastRunAtMsForSchedule(job: CronJob): number | undefined {
@@ -315,6 +358,7 @@ function isStaleFutureCronSlot(job: CronJob, nowMs: number): boolean {
   if (
     job.schedule.kind !== "cron" ||
     job.state.restartRetryConsumed ||
+    pendingCronRetry(job) ||
     !hasScheduledNextRunAtMs(nextRun) ||
     nowMs >= nextRun ||
     typeof job.state.queuedAtMs === "number" ||
@@ -492,7 +536,7 @@ export function recordScheduleComputeError(params: {
   const errText = formatErrorMessageWithCode(err);
 
   job.state.scheduleErrorCount = errorCount;
-  job.state.nextRunAtMs = undefined;
+  setCronOccurrence(job, undefined);
   job.state.lastError = `schedule error: ${errText}`;
 
   if (errorCount >= MAX_SCHEDULE_ERRORS) {
@@ -587,6 +631,10 @@ export function recomputeJobNextRunAtMs(params: {
   deferredNotifications: DeferredCronNotifications;
   skipScheduleErrorHandling?: boolean;
 }) {
+  const retry = pendingCronRetry(params.job);
+  if (retry && retry.retryAtMs > params.nowMs) {
+    return false;
+  }
   let changed = false;
   try {
     let newNext = computeJobNextRunAtMs(params.job, params.nowMs);
@@ -607,7 +655,7 @@ export function recomputeJobNextRunAtMs(params: {
       if (isRecurringTimeSchedule(params.job.schedule)) {
         delete params.job.state.restartRetryConsumed;
       }
-      params.job.state.nextRunAtMs = newNext;
+      setCronOccurrence(params.job, newNext);
       changed = true;
     }
     if (params.job.state.scheduleErrorCount) {

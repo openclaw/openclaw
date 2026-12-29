@@ -36,6 +36,7 @@ import {
   normalizeStreamScheduleBounds,
   resolveFirstTriggerCheckAtMs,
   resolveEveryAnchorMs,
+  setCronOccurrence,
 } from "./jobs-scheduling.js";
 import { reconcileToolsAllowAuthority } from "./jobs-tool-policy.js";
 import {
@@ -515,7 +516,7 @@ export function applyJobPatch(
     delete statePatch.streamSourceIdentity;
     assertCronJobStateTimestamps(statePatch);
     if (Object.hasOwn(statePatch, "nextRunAtMs")) {
-      delete job.state.pendingRetry;
+      setCronOccurrence(job, statePatch.nextRunAtMs);
       statePatch.forcePreservedNextRunAtMs = statePatch.nextRunAtMs;
     }
     job.state = { ...job.state, ...statePatch };

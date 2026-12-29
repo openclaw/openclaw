@@ -15,6 +15,8 @@ import {
   isRecurringTimeSchedule,
   isTimeScheduledJob,
   needsCronTimerMaintenance,
+  pendingCronRetry,
+  setCronOccurrence,
   recomputeJobNextRunAtMs,
   resolveJobErrorBackoffUntilMs,
   resolveNextRunAtMsOrDisable,
@@ -341,7 +343,7 @@ function boundedCatchup(
           hasMissedCronSlotSinceLastRun(job, nowMs) &&
           job.state.nextRunAtMs !== backoff
         ) {
-          job.state.nextRunAtMs = backoff;
+          setCronOccurrence(job, backoff);
           changed.push(job);
           continue;
         }
@@ -390,7 +392,7 @@ function boundedCatchup(
         });
         if (
           wakeAtMs !== undefined &&
-          (job.state.restartRetryConsumed || job.schedule.kind === "at")
+          (job.state.restartRetryConsumed || pendingCronRetry(job) || job.schedule.kind === "at")
         ) {
           job.state.admissionDeferred = {
             reason: "Waiting after restart",
@@ -596,7 +598,7 @@ export function runCronSchedulerInWorker(
       currentJobs();
       for (const job of owned) {
         if (job.state.nextRunAtMs !== undefined && job.state.nextRunAtMs > nowMs) {
-          job.state.nextRunAtMs = computeJobPreviousRunAtOrBeforeMs(job, nowMs);
+          setCronOccurrence(job, computeJobPreviousRunAtOrBeforeMs(job, nowMs));
         }
       }
       const requested = requestAndDrainCronRunsInWorker(
