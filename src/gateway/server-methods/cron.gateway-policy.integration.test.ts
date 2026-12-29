@@ -1005,7 +1005,7 @@ const profileWriter = (profileName: string) =>
   createOperatorClient({ profileName, scopes: ["operator.write"] });
 const ownedBy = (id: string) => ({
   createdActor: profileActor(id),
-  saver: { profileId: id },
+  saver: { profileId: id, accessSource: { kind: "openclaw-id" as const } },
 });
 
 async function withSharedOwner(
