@@ -178,6 +178,40 @@ it("offers Computer Control once after local activation, before the greeting", a
   expect(request.mock.calls.some(([method]) => method === "wizard.start")).toBe(false);
 });
 
+it.each(["pending", "disconnected", "revoked"])(
+  "keeps first-run Skip available with desktop status %s",
+  async (state) => {
+    const status = createDeferred<unknown>();
+    const request = setupRequest(() => result(), { "computer.status": () => status.promise });
+    const { context, setGatewaySnapshot } = createContext(request, methods, {
+      agentsList,
+      gatewayCapabilities: ["computer-desktop-setup-v1"],
+    });
+    window["__OPENCLAW_NATIVE_SETUP__"] = { currentGateway: { kind: "local", name: "Studio" } };
+    const { page } = await mountPage(context);
+    await waitForFast(() =>
+      expect(request.mock.calls.map(([method]) => method)).toContain("computer.status"),
+    );
+    const snapshot = context.gateway.snapshot;
+    if (state === "disconnected") {
+      setGatewaySnapshot({ phase: "reconnecting", client: null, hello: null });
+    } else if (state === "revoked" && snapshot.hello) {
+      setGatewaySnapshot({ hello: { ...snapshot.hello, auth: { role: "operator", scopes: [] } } });
+    }
+    await page.updateComplete;
+    findButton(page, "Skip for now").click();
+    status.resolve({ desktop: { hostName: "Late host", selection: "unset", actions: ["setup"] } });
+    await status.promise;
+    if (state !== "pending") {
+      setGatewaySnapshot(snapshot);
+    }
+    await waitForSolid(() => text(page).toContain(reply.reply));
+    text(page).not.toContain("Late host");
+    expect(request.mock.calls.filter(([method]) => method === "computer.status")).toHaveLength(1);
+    expect(request.mock.calls.some(([method]) => method.startsWith("wizard."))).toBe(false);
+  },
+);
+
 it("retires a held activation when the visible store is replaced", async () => {
   const activation = createDeferred<{ ok: boolean; error: string }>();
   const request = setupRequest(() => result(), {

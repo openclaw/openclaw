@@ -3,6 +3,13 @@
   gap: 8px;
   overflow-wrap: anywhere;
 }
+.computer-control-offer .computer-control {
+  min-block-size: min(17rem, 45dvh);
+  align-content: start;
+}
+.computer-control-offer .oc-dialog__footer > .btn:first-child {
+  margin-inline-end: auto;
+}
 .computer-control p {
   margin: 0;
   color: var(--muted);

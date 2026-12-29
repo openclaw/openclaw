@@ -149,7 +149,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
           </>
         )}
       </Show>
-      <Show when={current() && !current()?.reading && !desktop()}>
+      <Show when={!current()?.reading && !desktop()}>
         <p role="alert">{t("connection.computer.result.readFailed")}</p>
       </Show>
       <Show when={message()}>
@@ -178,7 +178,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
           );
         }}
       </Show>
-      <Show when={!current() || current()?.reading || (current()?.busy && !current()?.step)}>
+      <Show when={current()?.reading || (current()?.busy && !current()?.step)}>
         <p role="status">{t("connection.computer.working")}</p>
       </Show>
     </div>
@@ -209,7 +209,11 @@ export function ComputerControl(props: { onContinue?: () => void }) {
                 )}
               </button>
             </Show>
-            <Show when={(!props.onContinue && !saved()) || !desktop()}>
+            <Show
+              when={
+                (!props.onContinue && !saved()) || (current() && !current()?.reading && !desktop())
+              }
+            >
               <button
                 type="button"
                 class="btn btn--ghost"
@@ -263,28 +267,26 @@ export function ComputerControl(props: { onContinue?: () => void }) {
         </Show>
       }
     >
-      <Show when={loaded()}>
-        <openclaw-modal-dialog
-          label={t("connection.computer.title")}
-          prop:initialFocus={() => skip ?? null}
-          onModal-cancel={(event: Event) => {
-            event.preventDefault();
-            if (running()) {
-              void current()?.cancel();
-            } else {
-              props.onContinue?.();
-            }
-          }}
-        >
-          <section class="oc-dialog">
-            <div class="oc-dialog__header">
-              <h2 class="oc-dialog__title">{t("connection.computer.title")}</h2>
-            </div>
-            <div class="oc-dialog__body">{controls()}</div>
-            <openclaw-modal-actions class="oc-dialog__footer">{buttons()}</openclaw-modal-actions>
-          </section>
-        </openclaw-modal-dialog>
-      </Show>
+      <openclaw-modal-dialog
+        label={t("connection.computer.title")}
+        prop:initialFocus={() => skip ?? null}
+        onModal-cancel={(event: Event) => {
+          event.preventDefault();
+          if (running()) {
+            void current()?.cancel();
+          } else {
+            props.onContinue?.();
+          }
+        }}
+      >
+        <section class="oc-dialog computer-control-offer">
+          <div class="oc-dialog__header">
+            <h2 class="oc-dialog__title">{t("connection.computer.title")}</h2>
+          </div>
+          <div class="oc-dialog__body">{controls()}</div>
+          <openclaw-modal-actions class="oc-dialog__footer">{buttons()}</openclaw-modal-actions>
+        </section>
+      </openclaw-modal-dialog>
     </Show>
   );
 }

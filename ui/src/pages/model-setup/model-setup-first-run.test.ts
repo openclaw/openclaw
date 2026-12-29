@@ -131,6 +131,39 @@ describe("ModelSetupPage first-run inference", () => {
     ]);
   });
 
+  it("can skip the first-run desktop offer before the passive reply", async () => {
+    const { context, client, request, snapshot } = createFirstRunContext();
+    Object.assign(snapshot.hello.features, { capabilities: ["computer-desktop-setup-v1"] });
+    Object.assign(context.gateway.connection, { gatewayUrl: "ws://localhost:18789" });
+    const status = createDeferred<unknown>();
+    mockRequests(request, {
+      "openclaw.setup.verify": () => ({ ok: true, modelRef: "openai/existing" }),
+      "config.get": () => sourceConfigSnapshot(),
+      "computer.status": () => status.promise,
+      "openclaw.setup.welcome": () => ({
+        sessionKey: "agent:main:dashboard:welcome",
+        agentId: "main",
+      }),
+    });
+    const { page } = await mountDetection(context, client, {
+      configuredModel: "openai/existing",
+      setupComplete: true,
+    });
+    for (const label of ["Check model", "Continue setup", "Skip for now"]) {
+      await waitForText(page, label);
+      const button = [...page.querySelectorAll("button")].find(
+        (item) => item.textContent?.trim() === label,
+      );
+      expect(button).toBeDefined();
+      button?.click();
+    }
+    await waitForFast(() => expect(context.navigate).toHaveBeenCalledOnce());
+    status.resolve({ desktop: { hostName: "Late host", actions: ["setup"], selection: "unset" } });
+    await page.updateComplete;
+    expect(context.navigate).toHaveBeenCalledOnce();
+    expect(request.mock.calls.some(([method]) => method.startsWith("wizard."))).toBe(false);
+  });
+
   it("does not offer verification when the Gateway does not advertise it", async () => {
     const { context, client, request, snapshot } = createFirstRunContext();
     snapshot.hello.features.methods = snapshot.hello.features.methods.filter(
