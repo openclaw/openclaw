@@ -319,7 +319,8 @@ export async function sendPreparedChatQueueItem(
           );
       const sendingItem = updateQueuedSendItem(host, storageMode, id, (item) => ({
         ...item,
-        ...(!item.intent &&
+        ...(item.retryLifecycleRevision === undefined &&
+        !item.intent &&
         !item.offlineTarget &&
         !item.localCommandName &&
         !item.queueMode &&
@@ -415,6 +416,25 @@ export async function sendPreparedChatQueueItem(
           sendingItem.localCommandName !== "reset" &&
           (sendingItem.sessionId || sendingItem.localCommandName || sendingItem.intent)
             ? { resentOnReconnect: true }
+            : {}),
+          ...(sendingItem.retryLifecycleRevision !== undefined &&
+          !sendingItem.intent &&
+          !sendingItem.queueMode &&
+          !sendingItem.offlineTarget &&
+          !sendingItem.localCommandName &&
+          sendingItem.sessionId
+            ? {
+                onReviewedSend: (leaf: string | null | undefined) => {
+                  if (!leaf || !requestConnectionIsCurrent()) {
+                    return;
+                  }
+                  updateQueuedSendItem(host, storageMode, id, (item) =>
+                    item.sendRunId === runId && item.sendState === "sending"
+                      ? { ...item, expectedLeafEntryId: leaf }
+                      : item,
+                  );
+                },
+              }
             : {}),
           retryLifecycleRevision: sendingItem.retryLifecycleRevision,
           settingsPrepared,

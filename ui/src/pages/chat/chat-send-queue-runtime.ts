@@ -89,6 +89,12 @@ export function settleQueuedChatSendFailure(
       chatOfflineQueueStorageError(),
       { routingSessionKey, presentationSessionKey },
     );
+  const echo = chatOutboxOwner(host).savedInputs.get(id);
+  if (echo && echo.item.sendRunId === prepared.sendRunId) {
+    finishSending();
+    scheduleRetry(CHAT_OUTBOX_RETRY_DEFAULT_MS);
+    return "pending";
+  }
   if (readQueuedMessageById(host, id)?.sendState === "held") {
     return "pending";
   }

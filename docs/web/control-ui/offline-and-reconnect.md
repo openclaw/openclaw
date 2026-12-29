@@ -129,12 +129,14 @@ Personal sidebar pins work offline.
 During the first connection, your draft stays in the composer. After that, text and
 attachment messages queue in the tab and send automatically after reconnect.
 
-| State                     | Meaning                                                                                    |
-| ------------------------- | ------------------------------------------------------------------------------------------ |
-| **Waiting for reconnect** | Not yet acknowledged; resends automatically                                                |
-| **Needs review**          | Its conversation is unknown, or an earlier send could not be verified; **Retry** to decide |
-| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                                      |
+| State                     | Meaning                                                             |
+| ------------------------- | ------------------------------------------------------------------- |
+| **Waiting for reconnect** | The browser will resume eligible queued messages after reconnecting |
+| **Needs review**          | Check the conversation and use the action shown beside the message  |
+| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**               |
 
+- **Check delivery** looks for the original message in the same conversation without sending it again. If the Gateway cannot confirm delivery, the text or recording stays in place. A missing confirmation does not mean the message was rejected.
+- **Retry** after a confirmed rejection starts a new attempt on the branch you reviewed. If the browser knows the message never left, return to the original branch to retry it.
 - **Retry** on a message with an unknown conversation sends it to the conversation
   you are viewing.
 - If the chat was reset, check the current chat before you choose **Retry**.
