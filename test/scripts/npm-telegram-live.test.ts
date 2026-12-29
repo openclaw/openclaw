@@ -110,6 +110,7 @@ function runHotpathCandidate({
   writeFileSync(
     path.join(root, "openclaw"),
     `#!/usr/bin/env bash
+if [[ "$0" == */npm ]]; then set -- npm "$@"; fi
 { printf '%s\\0' "$@"; printf '\\n'; } >> "$ARGV_LOG"
 if [[ "$#" == 3 && "$1" == plugins && "$2" == install && "$3" == --help && "$CONSENT_SUPPORTED" == 1 ]]; then
   printf '  --accept-capabilities  Accept reviewed plugin capabilities\\n'
@@ -117,6 +118,7 @@ fi
 `,
     { mode: 0o755 },
   );
+  symlinkSync("openclaw", path.join(root, "npm"));
   const result = spawnSync(
     "bash",
     [
@@ -126,7 +128,6 @@ source scripts/lib/openclaw-e2e-instance.sh
 openclaw_e2e_run_command() { "$@"; }
 export PATH="$FIXTURE_ROOT:$PATH"
 (
-  npm() { printf '%s\\0' npm "$@" >> "$ARGV_LOG"; printf '\\n' >> "$ARGV_LOG"; }
   install_source="$OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC"
   OPENCLAW_E2E_NPM_INSTALL_TIMEOUT=0
   OPENCLAW_NPM_TELEGRAM_INSTALL_PUBLISHED_BASELINE=0
