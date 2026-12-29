@@ -74,7 +74,7 @@ it("reports an unavailable cancellation binding reader without claiming descenda
     kind: "set",
     binding: { threadId: "owned-thread", clientId: "owned-client", cwd: "/repo" },
   });
-  vi.spyOn(bindingStore, "prepareThreadOwnerGuard").mockResolvedValueOnce(undefined);
+  vi.spyOn(bindingStore, "prepareGuard").mockResolvedValueOnce(undefined);
   const signalParent = vi.fn(async () => "stopped");
 
   await expect(
@@ -146,9 +146,11 @@ it.each([
         { ...session, assertCurrent: () => {}, acceptsRequest: () => true },
         signalParent,
       ).catch((error: unknown) => String(error));
-      await Promise.race([stop, gate.entered.then(() => sleep(250))]);
-      gate.release();
-      expect(await stop).toBe(outcome);
+      const settled = await Promise.race([
+        stop,
+        gate.entered.then(() => sleep(5_000, "still waiting for the binding write")),
+      ]);
+      expect(settled).toBe(outcome);
       expect(signalParent).toHaveBeenCalledTimes(outcome === "stopped" ? 1 : 0);
     } finally {
       gate.release();

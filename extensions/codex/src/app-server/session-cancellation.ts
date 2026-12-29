@@ -4,6 +4,7 @@ import type { NativeDescendantCancellationResult } from "./native-subagent-monit
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import type { CodexAppServerBindingStore } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client.js";
+import { isSameCodexAppServerThreadOwner } from "./thread-ownership.js";
 
 export async function withCodexSessionDescendantCancellation<T>(
   bindingStore: CodexAppServerBindingStore,
@@ -22,7 +23,11 @@ export async function withCodexSessionDescendantCancellation<T>(
   if (!binding?.clientId) {
     return run(async () => ({ killed: 0, cancelledRequesters: [] }));
   }
-  const guard = await bindingStore.prepareThreadOwnerGuard(identity, binding);
+  const guard = await bindingStore.prepareGuard(identity, (current) => {
+    if (!current || !isSameCodexAppServerThreadOwner(current, binding)) {
+      throw new Error("Codex descendant cancellation binding changed");
+    }
+  });
   if (!guard) {
     throw new Error("Codex descendant cancellation binding reader is unavailable");
   }

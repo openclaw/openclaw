@@ -193,18 +193,15 @@ export function prepareCodexNativeSubagentBindingGuard(
   });
 }
 
-export function prepareCodexThreadOwnerGuard(
+export function prepareCodexBindingGuard(
   state: Pick<CodexBindingStateStore, "prepareGuard">,
   identity: CodexAppServerBindingIdentity,
-  owner: Pick<CodexAppServerThreadBinding, "threadId" | "clientId">,
+  assertBinding: (binding: CodexAppServerThreadBinding | undefined) => void,
 ) {
   const key = bindingStoreKey(identity);
-  return state.prepareGuard(key, (raw) => {
-    const binding = decodeCurrentCodexAppServerBinding(key, raw, identity);
-    if (binding?.threadId !== owner.threadId || binding.clientId !== owner.clientId) {
-      throw new Error("Codex descendant cancellation binding changed");
-    }
-  });
+  return state.prepareGuard(key, (raw) =>
+    assertBinding(decodeCurrentCodexAppServerBinding(key, raw, identity)),
+  );
 }
 
 export async function* readCurrentCodexAppServerBindings(
