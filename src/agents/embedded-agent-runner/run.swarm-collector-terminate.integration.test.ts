@@ -1,6 +1,7 @@
 import "../test-helpers/fast-coding-tools.js";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -32,6 +33,7 @@ import {
   installEmbeddedRunnerBaseE2eMocks,
   installEmbeddedRunnerFastRunE2eMocks,
 } from "../test-helpers/embedded-agent-runner-e2e-mocks.js";
+import { extractStoredAssistantText } from "../tools/chat-history-text.js";
 import type { EmbeddedRunAttemptResult } from "./run/types.js";
 
 const providerStream = vi.fn<StreamFn>();
@@ -119,10 +121,14 @@ async function prepareChild(shape: string, tools?: OpenClawConfig["tools"]) {
   return { identity, scope, config };
 }
 
-it.each(["toolUse", "stop"] as const)(
-  "publishes a child answer after a terminal-only repeat denial (%s)",
-  async (reason) => {
-    const { identity, scope, config } = await prepareChild("repeat-" + reason, {
+it.each([
+  { reason: "toolUse", commentary: false },
+  { reason: "stop", commentary: false },
+  { reason: "toolUse", commentary: true },
+] as const)(
+  "publishes a child answer after a terminal-only repeat denial ($reason, commentary=$commentary)",
+  async ({ reason, commentary }) => {
+    const { identity, scope, config } = await prepareChild("repeat-" + reason + "-" + commentary, {
       loopDetection: { recoveryAttempts: 1 },
     });
     await writeFile(path.join(state.workspaceDir, "counter.txt"), "Use counter B.");
@@ -149,10 +155,27 @@ it.each(["toolUse", "stop"] as const)(
             : [
                 { type: "text", text: "Checking again." },
                 { ...readCall(19), ...(reason === "stop" ? { async: true as const } : {}) },
+                ...(commentary
+                  ? [
+                      {
+                        type: "text" as const,
+                        text: "I checked the previous result.",
+                        textSignature: JSON.stringify({
+                          v: 1,
+                          id: "msg_note",
+                          phase: "commentary",
+                        }),
+                      },
+                    ]
+                  : []),
                 {
                   type: "text",
                   text: answer,
-                  textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
+                  textSignature: JSON.stringify({
+                    v: 1,
+                    id: "msg_answer",
+                    phase: commentary ? undefined : "final_answer",
+                  }),
                 },
               ],
       });
@@ -199,9 +222,13 @@ it.each(["toolUse", "stop"] as const)(
           message: {
             role: "assistant",
             stopReason: "stop",
-            content: [{ type: "text", text: answer }],
+            content: [
+              ...(commentary ? [{ type: "text", text: "I checked the previous result." }] : []),
+              { type: "text", text: answer },
+            ],
           },
         });
+        expect(extractStoredAssistantText(asOptionalRecord(found?.event)?.message)).toBe(answer);
       } finally {
         reopened[sessionManagerReleaseTranscript]();
       }

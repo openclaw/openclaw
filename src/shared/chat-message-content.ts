@@ -73,6 +73,18 @@ export function parseAssistantTextSignature(
   return result;
 }
 
+function assistantBlockPhase(
+  message: Record<string, unknown>,
+  block: Record<string, unknown>,
+): AssistantPhase | undefined {
+  return (
+    parseAssistantTextSignature(block)?.phase ??
+    (message.openclawSplitAnswer === true && typeof block.text === "string" && block.text.trim()
+      ? "final_answer"
+      : undefined)
+  );
+}
+
 export function resolveAssistantMessagePhase(message: unknown): AssistantPhase | undefined {
   const entry = asOptionalObjectRecord(message);
   if (!entry) {
@@ -91,7 +103,7 @@ export function resolveAssistantMessagePhase(message: unknown): AssistantPhase |
     if (!record || !isAssistantTextContentBlockType(record.type)) {
       continue;
     }
-    const phase = parseAssistantTextSignature(record)?.phase;
+    const phase = assistantBlockPhase(entry, record);
     if (phase) {
       if (explicitPhase && explicitPhase !== phase) {
         return undefined;
@@ -127,9 +139,7 @@ export function readAssistantTextBlocksForPhase(
   const hasExplicitPhases = entry.content.some((value) => {
     const block = asOptionalRecord(value);
     return Boolean(
-      block &&
-      isAssistantTextContentBlockType(block.type) &&
-      parseAssistantTextSignature(block)?.phase,
+      block && isAssistantTextContentBlockType(block.type) && assistantBlockPhase(entry, block),
     );
   });
   if (!phase && hasExplicitPhases) {
@@ -142,7 +152,7 @@ export function readAssistantTextBlocksForPhase(
       block &&
       isAssistantTextContentBlockType(block.type) &&
       typeof block.text === "string" &&
-      (parseAssistantTextSignature(block)?.phase ?? messagePhase) === phase,
+      (assistantBlockPhase(entry, block) ?? messagePhase) === phase,
     );
   });
 }

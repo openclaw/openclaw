@@ -1,5 +1,6 @@
 import type { RuntimeContextDataRange } from "@openclaw/llm-core/types";
 import { isRuntimeContextCarrier } from "../../packages/agent-core/src/harness/messages.js";
+import { currentTurnInstructionText } from "../../packages/agent-core/src/operator-messages.js";
 import {
   RUNTIME_CONTEXT_HEADER,
   RUNTIME_CONTEXT_FOOTER,
@@ -44,7 +45,7 @@ export function buildCurrentTurnInstructions(
     kind: "runtime-instruction",
     text: bounded
       ? `${TURN_INSTRUCTIONS_START}\n${text}\n${TURN_INSTRUCTIONS_END}`
-      : `Current turn instructions (apply only to this turn):\n\n${text}`,
+      : currentTurnInstructionText(text),
   };
 }
 

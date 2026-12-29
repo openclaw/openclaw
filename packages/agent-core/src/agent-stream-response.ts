@@ -340,12 +340,24 @@ export async function streamAgentResponse(
         let partialIndex: number | undefined;
         let committedContentCount = 0;
         let streamedTurnId: string | undefined;
+        let independentTool: PromiseWithResolvers<false> | undefined;
+        const observeAdmission = async (blocked: boolean) => {
+          if (!blocked) {
+            independentTool?.resolve(false);
+          }
+        };
+        const onlyRepeatBlocks = (pending: Promise<void>) => {
+          const settled = pending.then(
+            () => !executionFailure && batches.every((batch) => batch.repeatStop),
+          );
+          return independentTool ? Promise.race([independentTool.promise, settled]) : settled;
+        };
 
         const remainingFragment = (message: AssistantMessage) =>
           committedContentCount === 0
             ? message
             : { ...message, content: message.content.slice(committedContentCount) };
-        const commitFragment = async (message: AssistantMessage) => {
+        const commitFragment = async (message: AssistantMessage, responseContinues?: true) => {
           if (partialIndex === undefined) {
             context.messages.push(message);
             await emit({ type: "message_start", message: { ...message } });
@@ -355,7 +367,11 @@ export async function streamAgentResponse(
           }
           partialIndex = undefined;
           newMessages.push(message);
-          await emit({ type: "message_end", message });
+          await emit({
+            type: "message_end",
+            message,
+            ...(responseContinues ? { responseContinues } : {}),
+          });
         };
 
         function projectEvent(
@@ -506,7 +522,10 @@ export async function streamAgentResponse(
                   streamedTurnId ??= prefix.turnId;
                   await commitFragment(prefix);
                   committedContentCount = event.contentIndex + 1;
-                  enqueueTools(prefix);
+                  if (config.toolRepeatRecoveryAttempts && config.toolRepeatGuard !== false) {
+                    independentTool ??= Promise.withResolvers<false>();
+                  }
+                  enqueueTools(prefix, independentTool ? observeAdmission : undefined);
                 }
               }
               break;
@@ -562,31 +581,33 @@ export async function streamAgentResponse(
               }),
             ),
           );
-          const splitAnswer =
+          const canFinish =
             config.toolRepeatRecoveryAttempts &&
             config.toolRepeatGuard !== false &&
+            hasFinalAnswerAfterToolCalls(finalMessage);
+          if (
+            canFinish &&
             finalMessage.content.some(
               (item) => item.type === "toolCall" && !executedIds.has(item.id),
-            ) &&
-            hasFinalAnswerAfterToolCalls(finalMessage);
-          if (splitAnswer) {
+            )
+          ) {
             const previousExecutions = executions;
             const original = finalMessage;
             enqueueTools(original, async (blocked) => {
-              if (blocked) {
-                await previousExecutions;
-              }
-              if (!blocked || executionFailure || !batches.every((batch) => batch.repeatStop)) {
+              if (!blocked || !(await onlyRepeatBlocks(previousExecutions))) {
                 return commitFragment(original);
               }
               const boundary =
                 original.content.findLastIndex((block) => block.type === "toolCall") + 1;
-              await commitFragment({
-                ...original,
-                stopReason: "toolUse",
-                content: original.content.slice(0, boundary),
-                usage: createEmptyTransportUsage(),
-              });
+              await commitFragment(
+                {
+                  ...original,
+                  stopReason: "toolUse",
+                  content: original.content.slice(0, boundary),
+                  usage: createEmptyTransportUsage(),
+                },
+                true,
+              );
               finalMessage = {
                 ...original,
                 content: original.content.slice(boundary),
@@ -599,6 +620,9 @@ export async function streamAgentResponse(
               await commitFragment(finalMessage);
             }
           } else {
+            if (canFinish && committedContentCount > 0 && (await onlyRepeatBlocks(executions))) {
+              finalMessage = { ...finalMessage, openclawSplitAnswer: true };
+            }
             await commitFragment(finalMessage);
             if (executedIds.size > 0) {
               enqueueTools(finalMessage);

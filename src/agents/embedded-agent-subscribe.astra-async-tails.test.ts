@@ -61,7 +61,11 @@ type WireItem = typeof lookupCall | typeof reasoning | ReturnType<typeof finalAn
 type Request =
   | string
   | readonly WireItem[]
-  | { readonly items: readonly WireItem[]; readonly endTurn?: boolean };
+  | {
+      readonly items: readonly WireItem[];
+      readonly endTurn?: boolean;
+      readonly terminalOnly?: boolean;
+    };
 function responsesStream(id: string, request: Request) {
   const items: readonly WireItem[] =
     typeof request === "string"
@@ -70,8 +74,12 @@ function responsesStream(id: string, request: Request) {
         ? request.items
         : request;
   const endTurn = typeof request === "object" && "items" in request ? request.endTurn : true;
+  const terminalOnly = typeof request === "object" && "items" in request && request.terminalOnly;
   async function* wire() {
     for (const [outputIndex, item] of items.entries()) {
+      if (terminalOnly) {
+        break;
+      }
       yield {
         type: "response.output_item.added",
         output_index: outputIndex,
@@ -96,6 +104,9 @@ function responsesStream(id: string, request: Request) {
         id,
         status: "completed",
         output: items,
+        usage: terminalOnly
+          ? { input_tokens: 100, output_tokens: 20, total_tokens: 120 }
+          : { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
         ...(endTurn === undefined ? {} : { end_turn: endTurn }),
       },
     };
@@ -172,6 +183,33 @@ it.each([
         },
       ),
     ),
+  ),
+  scenario("only the answer owns usage recovered at response.completed", {
+    repeatRecovery: true,
+    requests: [
+      Array.from({ length: 19 }, (_, i) => syncLookup(i)),
+      { items: [syncLookup(19), finalAnswer("msg_recovered", answer)], terminalOnly: true },
+    ],
+  }),
+  ...[false, true].flatMap((asyncCall) =>
+    [false, true].map((after) => {
+      const note = finalAnswer("msg_note", "I checked the previous result.", "commentary");
+      const result = finalAnswer("msg_result", answer, null);
+      return scenario(
+        "an unphased reply survives commentary " +
+          (after ? "after" : "before") +
+          " the answer (async=" +
+          asyncCall +
+          ")",
+        {
+          repeatRecovery: true,
+          requests: [
+            Array.from({ length: 19 }, (_, i) => syncLookup(i)),
+            [{ ...syncLookup(19), async: asyncCall }, ...(after ? [result, note] : [note, result])],
+          ],
+        },
+      );
+    }),
   ),
   scenario("a later NO_REPLY keeps the completed answer"),
   scenario("a tool outcome hook can replace details without changing answer replay order", {
@@ -382,7 +420,10 @@ it.each([
         ? { redacted: true }
         : { deniedReason: "tool_repeat_limit" },
     });
-    if (row.replaceDenialDetails) {
+    const wire = requests.at(-1);
+    const replayItems = typeof wire === "object" && !("items" in wire) ? wire : [];
+    const replayText = replayItems.filter((item) => item.type === "message");
+    if (row.replaceDenialDetails || replayText.some((item) => item.phase === "commentary")) {
       const saved = messages.filter(
         (message): message is Message =>
           message.role === "assistant" || message.role === "toolResult" || message.role === "user",
@@ -392,26 +433,39 @@ it.each([
         { messages: structuredClone(saved) },
         new Set(["openai"]),
       );
-      expect(replay.slice(-3).map((item) => item.type)).toEqual([
-        "function_call",
-        "message",
-        "function_call_output",
+      expect(replay.slice(-replayItems.length - 1)).toMatchObject([
+        { type: "function_call" },
+        ...replayText.map((item) => ({
+          type: "message",
+          content: item.content,
+          phase: item.phase,
+        })),
+        { type: "function_call_output" },
       ]);
     }
-    const wire = requests.at(-1);
     const original = messages.at(-3);
     const settled = messages.at(-1);
     if (original?.role !== "assistant" || settled?.role !== "assistant") {
       throw new Error("missing tool or answer fragment");
     }
+    if (typeof wire === "object" && "items" in wire && wire.terminalOnly) {
+      expect(subscription.getUsageTotals()).toMatchObject({ input: 110, output: 22, total: 132 });
+      expect(settled.usage.totalTokens).toBe(120);
+    }
     expect(original.content.at(-1)).toMatchObject({ type: "toolCall", name: "read" });
     expect(original.usage.totalTokens).toBe(0);
-    expect(settled.responseId).toBe(original.responseId);
     expect(settled.stopReason).toBe("stop");
     expect(original.stopReason).toBe("toolUse");
-    expect(original?.endTurn).toBe(
-      typeof wire === "object" && "items" in wire ? wire.endTurn : true,
-    );
+    const last = original.content.at(-1);
+    if (last?.type === "toolCall" && last.async) {
+      expect(original.turnId).toBeTruthy();
+      expect(settled.turnId).toBe(original.turnId);
+    } else {
+      expect(settled.responseId).toBe(original.responseId);
+      expect(original.endTurn).toBe(
+        typeof wire === "object" && "items" in wire ? wire.endTurn : true,
+      );
+    }
   }
   const completed = subscription.getCurrentAttemptAssistant();
   if (row.repeatRecovery) {

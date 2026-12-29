@@ -1,7 +1,10 @@
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { prepareDispatchArguments, readDispatchCall } from "./dispatch-call.js";
 import { copyInternalToolResultState, getInternalToolRepeatArguments } from "./internal-hooks.js";
-import { SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE } from "./operator-messages.js";
+import {
+  currentTurnInstructionText,
+  SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
+} from "./operator-messages.js";
 import type {
   AgentTool,
   AgentToolCall,
@@ -144,10 +147,11 @@ export function createToolRepeatRecoveryGuidance(attempt: number): CustomMessage
     customType: SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
     display: false,
     details: { kind: "runtime-context", turnScoped: true, replay: "append" },
-    content:
+    content: currentTurnInstructionText(
       attempt === 1
         ? "The repeated call stays blocked. Check what already completed. Use a different approach or answer with what you have."
         : "Finish now without calling tools. Answer from the results you have or explain what is missing.",
+    ),
     timestamp: Date.now(),
   };
 }

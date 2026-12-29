@@ -279,6 +279,8 @@ describe("agent loop repeat guard", () => {
         [makeCall("wait", "poll"), makeCall("check", "duplicate")],
         [makeCall("check", "again")],
         answer,
+        [makeCall("check", "new-input")],
+        answer,
       ],
     );
     setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 2 });
@@ -304,6 +306,27 @@ describe("agent loop repeat guard", () => {
     expect(requests[22]?.at(-1)).toMatchObject(guidance("without calling tools"));
     expect(agent.state.messages.filter((message) => message.role === "user")).toHaveLength(1);
     expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
+
+    await agent.prompt("Check again");
+    const next = requests[23] ?? [];
+    expect(next.at(-1)).toMatchObject({
+      role: "user",
+      content: [{ type: "text", text: "Check again" }],
+    });
+    expect(next.slice(0, requests[22]?.length)).toEqual(requests[22]);
+    expect(next.filter((row) => row.role === "user" && row.operatorMessage)).toMatchObject([
+      {
+        content: expect.stringMatching(
+          /^Current turn instructions \(apply only to this turn\):\n\n.*different approach/,
+        ),
+      },
+      {
+        content: expect.stringMatching(
+          /^Current turn instructions \(apply only to this turn\):\n\n.*without calling tools/,
+        ),
+      },
+    ]);
+    expect(executed).toEqual([...Array<string>(19).fill("check"), "wait", "check"]);
   });
 
   it("keeps only genuine terminal IDs beside a repeat denial", async () => {

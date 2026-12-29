@@ -3,6 +3,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
 export const SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE = "openclaw.system-update";
 
+export function currentTurnInstructionText(text: string): string {
+  return `Current turn instructions (apply only to this turn):\n\n${text}`;
+}
+
 export const SYSTEM_PROMPT_UPDATE_HEADER =
   "System prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.";
 
