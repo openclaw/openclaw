@@ -83,6 +83,12 @@ const RECENT_FINAL_USER_TRANSCRIPT_TTL_MS = 2_000;
 const BARGE_IN_REQUIRED_LOUD_CHUNKS = 2;
 const CALLER_SPEECH_RMS_THRESHOLD = 0.035;
 
+function hasResultError(result: unknown): result is { error: unknown } {
+  return (
+    result !== null && typeof result === "object" && !Array.isArray(result) && "error" in result
+  );
+}
+
 function withFallbackConsultQuestion(args: unknown, fallback: string | undefined): unknown {
   const providerQuestion = readRealtimeVoiceConsultQuestion(args);
   const question = fallback?.trim();
@@ -1011,6 +1017,9 @@ export class RealtimeCallHandler {
                 if (sessionClosed || !this.isActiveBridgeOwner(callId, owner)) {
                   throw new Error("Realtime call delegation owner is no longer active");
                 }
+                if (hasResultError(result)) {
+                  throw new Error("Agent consultation failed");
+                }
                 const text = readSpeakableRealtimeVoiceToolResult(result, {
                   keys: ["text", "output"],
                   maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
@@ -1600,11 +1609,6 @@ export class RealtimeCallHandler {
     }
     const handler = this.toolHandlers.get(name);
     const startedAt = Date.now();
-    const hasResultError = (result: unknown): result is { error: unknown } => {
-      return (
-        result !== null && typeof result === "object" && !Array.isArray(result) && "error" in result
-      );
-    };
     const submitFinalToolResult = async (result: unknown): Promise<unknown> => {
       if (!delegation) {
         await bridge.submitToolResult(bridgeCallId, result);
