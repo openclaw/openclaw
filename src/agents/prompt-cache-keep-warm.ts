@@ -144,7 +144,7 @@ const MAX_SERIES_MS = 12 * 60 * 60_000;
 const MAX_PINGS = 24;
 const UNPRICED_PINGS = 3;
 const PROVIDER_BACKOFF_MS = 15 * 60_000;
-const RECOVERY_RETRY_MS = 30_000;
+const RECOVERY_RETRY_MS = 10_000;
 const EGRESS_MARGIN_MS = 10_000;
 const PING_TIMEOUT_MS = 60_000;
 const PREWARM_PROMPT = ".";
@@ -218,8 +218,8 @@ async function recoverCandidates(cfg: OpenClawConfig, now: number): Promise<void
     return;
   }
   const errors: unknown[] = [];
-  const targets = state.unreadStores ?? (await resolveAllAgentSessionStoreTargetsAsync(cfg));
-  const unread: { agentId: string; storePath: string }[] = [];
+  const unread = state.unreadStores;
+  const targets = unread.size ? [...unread] : await resolveAllAgentSessionStoreTargetsAsync(cfg);
   for (const target of targets) {
     try {
       const since = state.recoverUntilMs - 2 * MAX_WARM_TTL_MS;
@@ -235,12 +235,12 @@ async function recoverCandidates(cfg: OpenClawConfig, now: number): Promise<void
           });
         }
       }
+      unread.delete(target);
     } catch (error) {
       errors.push(error);
-      unread.push(target);
+      unread.add(target);
     }
   }
-  state.unreadStores = unread;
   if (errors.length > 0) {
     throw new Error(errors.map(formatErrorMessage).join("; "));
   }
@@ -1777,7 +1777,7 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
     const level = state.recoverAtMs === 0 ? "warn" : "debug";
     if (state.recoverAtMs === 0) {
       state.recoverUntilMs = Date.now() + MAX_WARM_TTL_MS;
-      state.unreadStores = undefined;
+      state.unreadStores.clear();
     }
     state.recoverAtMs = await runWithGatewayIndependentRootWorkAdmission(
       () => recoverCandidates(cfg, Date.now()),

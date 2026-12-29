@@ -304,7 +304,7 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     notedSkips: new Map<string, string>(),
     recoverAtMs: 0,
     recoverUntilMs: 0,
-    unreadStores: undefined as readonly { agentId: string; storePath: string }[] | undefined,
+    unreadStores: new Set<{ agentId: string; storePath: string }>(),
   }),
 );
 

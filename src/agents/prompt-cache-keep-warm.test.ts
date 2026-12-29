@@ -1477,7 +1477,7 @@ describe("keep-warm eligibility", () => {
           return settle(forkSuccess());
         });
         try {
-          await expect(pass()).resolves.toBe(dueNow + 30_000);
+          await expect(pass()).resolves.toBe(dueNow + 10_000);
           expect(sent).toEqual([keyOf("before-restart")]);
           resetGatewayWorkAdmission();
           await pass();
@@ -1488,19 +1488,19 @@ describe("keep-warm eligibility", () => {
       });
     });
 
-    it("retries 30 seconds after the session databases could not be listed", async () => {
+    it("retries 10 seconds after the session databases could not be listed", async () => {
       await withRecoverableChat("unlisted", async ({ now, targets }) => {
         targets.mockRejectedValueOnce(new Error("database is locked"));
         const sent = mockPing();
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.recoverAtMs = 0;
 
-        await expect(pass()).resolves.toBe(dueNow + 30_000);
-        await expect(pass()).resolves.toBe(dueNow + 30_000);
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
         expect(targets).toHaveBeenCalledTimes(1);
         expect(sent).not.toHaveBeenCalled();
 
-        now.mockReturnValue(dueNow + 30_000);
+        now.mockReturnValue(dueNow + 10_000);
         await pass();
         await pass();
         expect(targets).toHaveBeenCalledTimes(2);
@@ -1523,7 +1523,7 @@ describe("keep-warm eligibility", () => {
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.recoverAtMs = 0;
 
-        await expect(pass()).resolves.toBe(dueNow + 30_000);
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
         expect(sent.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
           keyOf("healthy"),
         ]);
@@ -1548,10 +1548,10 @@ describe("keep-warm eligibility", () => {
           dueAtMs: dueNow,
         });
 
-        await expect(pass()).resolves.toBe(dueNow + 30_000);
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
         expect(read).toHaveBeenCalled();
         expect(sent).not.toHaveBeenCalled();
-        now.mockReturnValue(dueNow + 30_000);
+        now.mockReturnValue(dueNow + 10_000);
         await pass();
         expect(sent).toHaveBeenCalledTimes(1);
       });
@@ -1564,9 +1564,9 @@ describe("keep-warm eligibility", () => {
         const read = vi
           .spyOn(sessionEntryRead, "withSessionEntryReadOnlyInWorker")
           .mockRejectedValue(new Error("database disk image is malformed"));
-        await expect(pass()).resolves.toBe(dueNow + 30_000);
-        now.mockReturnValue(dueNow + 30_000);
-        await expect(pass()).resolves.toBe(dueNow + 60_000);
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
+        now.mockReturnValue(dueNow + 10_000);
+        await expect(pass()).resolves.toBe(dueNow + 20_000);
         expect(read).toHaveBeenCalledTimes(2);
         now.mockReturnValue(dueNow + 3_600_000);
         await expect(pass()).resolves.toBe(Infinity);
@@ -1584,7 +1584,7 @@ describe("keep-warm eligibility", () => {
           await pass();
           expect(sent).not.toHaveBeenCalled();
           resetGatewayWorkAdmission();
-          now.mockReturnValue(dueNow + 30_000);
+          now.mockReturnValue(dueNow + 10_000);
           await pass();
           expect(sent).toHaveBeenCalledTimes(1);
         } finally {
@@ -1616,9 +1616,9 @@ describe("keep-warm eligibility", () => {
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.recoverAtMs = 0;
 
-        await expect(pass()).resolves.toBe(dueNow + 30_000);
-        now.mockReturnValue(dueNow + 30_000);
-        await expect(pass()).resolves.toBe(dueNow + 60_000);
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
+        now.mockReturnValue(dueNow + 10_000);
+        await expect(pass()).resolves.toBe(dueNow + 20_000);
         expect(promptCacheKeepWarmState.candidates.size).toBe(1);
         now.mockReturnValue(dueNow + 3_600_000);
         await expect(pass()).resolves.toBe(Infinity);
@@ -1655,8 +1655,8 @@ describe("keep-warm eligibility", () => {
         promptCacheKeepWarmState.recoverAtMs = 0;
 
         await pass();
-        now.mockReturnValue(dueNow + 10_000);
-        await expect(pass()).resolves.toBe(dueNow + 30_000);
+        now.mockReturnValue(dueNow + 5_000);
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
         expect(sent.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
           keyOf("readable"),
         ]);
@@ -1669,7 +1669,7 @@ describe("keep-warm eligibility", () => {
         };
         promptCacheKeepWarmState.candidates.set(`broken\u0000${brokenKey}`, newer);
         unreadable = false;
-        now.mockReturnValue(dueNow + 30_000);
+        now.mockReturnValue(dueNow + 10_000);
         await expect(pass()).resolves.toBe(newer.dueAtMs);
         expect(reads).toEqual(["broken", "main", "broken"]);
         expect(promptCacheKeepWarmState.candidates.get(`broken\u0000${brokenKey}`)).toBe(newer);
@@ -1945,6 +1945,57 @@ describe("keep-warm eligibility", () => {
         await runPromptCacheKeepWarm(new AbortController().signal);
         expect(sent).toEqual(["agent:main:dashboard:ping"]);
         expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+      } finally {
+        promptCacheKeepWarmState.held.clear();
+      }
+    });
+  });
+
+  it("still summarizes a five-minute cache after one failed read", async () => {
+    await withWarmSession("keep-warm-short-retry", async ({ seed, workspaceDir }) => {
+      promptCacheKeepWarmState.held.clear();
+      try {
+        await seed("short", { promptTokens: 160_000, agentHarnessId: "openclaw", pings: 2 });
+        const dueAt = replyTs + 4 * 60_000;
+        for (const candidate of promptCacheKeepWarmState.candidates.values()) {
+          candidate.dueAtMs = dueAt;
+        }
+        const resolved = resolvedTestModel(400_000);
+        const now = await mockWorker(workspaceDir, { at: dueAt + 5_000, keepRecentTokens: 100 });
+        const modelResolver = await import("./embedded-agent-runner/model.js");
+        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue({
+          ...resolved,
+          model: {
+            ...resolved.model,
+            api: "openai-completions",
+            baseUrl: "https://api.moonshot.ai/v1",
+          },
+        });
+        vi.spyOn(providerRuntime, "resolveProviderPromptCacheLifetimeMs").mockReturnValue(
+          5 * 60_000,
+        );
+        mockForkPin();
+        vi.spyOn(sessionEntryRead, "withSessionEntryReadOnlyInWorker").mockRejectedValueOnce(
+          new Error("database is locked"),
+        );
+        const summaries: boolean[] = [];
+        vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (params, settle) => {
+          params.assertCallerCurrent?.();
+          summaries.push(Boolean(params.cachedReply));
+          return settle(
+            forkSuccess({
+              cacheRead: 159_990,
+              output: 5,
+              text: checkpointText({ Goal: "Answer the greeting." }),
+            }),
+          );
+        });
+
+        const retryAt = await runPromptCacheKeepWarm(new AbortController().signal);
+        expect(summaries).toEqual([]);
+        now.mockReturnValue(retryAt);
+        await runPromptCacheKeepWarm(new AbortController().signal);
+        expect(summaries).toEqual([true]);
       } finally {
         promptCacheKeepWarmState.held.clear();
       }
