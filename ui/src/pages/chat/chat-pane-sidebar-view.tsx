@@ -96,9 +96,7 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
       props.presentation !== "mobile" &&
       props.layout.open === true &&
       props.layout.expanded !== true &&
-      sidebarDock(props.layout) !== "bottom" &&
-      !props.narrow &&
-      !(props.availableWidth > 0 && props.availableWidth < SIDEBAR_NARROW_BREAKPOINT_PX);
+      sidebarDock(props.layout) !== "bottom";
     const width = primary.offsetWidth;
     reserveChatPanel(
       primary,
@@ -107,14 +105,7 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
   };
   createEffect(
     () =>
-      [
-        props.presentation,
-        props.layout.open,
-        props.layout.expanded,
-        props.layout.dock,
-        props.narrow,
-        props.availableWidth,
-      ] as const,
+      [props.presentation, props.layout.open, props.layout.expanded, props.layout.dock] as const,
     measurePanel,
   );
   onSettled(() => {
