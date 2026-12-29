@@ -100,7 +100,8 @@ so and names the `wiki compile` command to run. A batch that stops or cannot com
 exits non-zero, and with `--json` it lists each write under `results`, so a page two
 files share appears twice. A batch
 that has held the vault for 30 seconds releases it between two files, so that other
-writers can take a turn.
+writers can take a turn. Ctrl+C stops the batch: the files already written stay, and
+`openclaw wiki compile` indexes them.
 
 ### `wiki okf import <path>`
 

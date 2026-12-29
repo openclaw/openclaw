@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
+import { AsyncWorkScope } from "openclaw/plugin-sdk/concurrency-runtime";
 import { withFileLock } from "openclaw/plugin-sdk/file-lock";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as boundedWalkModule from "./bounded-walk.js";
@@ -423,11 +424,12 @@ describe("ingestMemoryWikiSources", () => {
   it("parses batch lists, skipping blanks and comments", () => {
     expect(
       parseMemoryWikiIngestBatch(
-        "\uFEFF/a/one.md\tOne Title\n# comment\n\n/b/two.md\r\n  # indented comment\n/c/three.md \tTitle\twith tab\n",
+        "\uFEFF/a/one.md\tOne Title\n# comment\n\n/b/two.md\r\n  #chapter.md\n/c/three.md \tTitle\twith tab\n",
       ),
     ).toEqual([
       { inputPath: "/a/one.md", title: "One Title" },
       { inputPath: "/b/two.md" },
+      { inputPath: "  #chapter.md" },
       { inputPath: "/c/three.md ", title: "Title\twith tab" },
     ]);
     expect(() => parseMemoryWikiIngestBatch("\tonly title")).toThrow(/no path/);
@@ -551,6 +553,24 @@ describe("wiki ingest --batch", () => {
         `${firstLine}\nSaved 1 of 2 listed sources, but the vault was not recompiled.\nAfter fixing the error, run \`openclaw wiki compile\`.`,
       ),
     );
+  });
+
+  it("stops writing and does not compile once the invocation is aborted", async () => {
+    const { config, list } = await setUp(["one", "two"]);
+    const work = new AsyncWorkScope();
+    const append = logModule.appendMemoryWikiLog;
+    vi.spyOn(logModule, "appendMemoryWikiLog").mockImplementation(async (vaultRoot, entry) => {
+      await append(vaultRoot, entry);
+      if (entry.type === "ingest") {
+        work.beginClose();
+      }
+    });
+    const compileSpy = vi.spyOn(compileModule, "compileMemoryWikiVault");
+
+    await expect(work.run(() => runWikiIngest(config, ["--batch", list]))).rejects.toThrow();
+
+    await expectNoPage(config, "two");
+    expect(compileSpy).not.toHaveBeenCalled();
   });
 
   async function expectNoPage(config: ResolvedMemoryWikiConfig, name: string) {

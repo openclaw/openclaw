@@ -297,7 +297,7 @@ export function parseMemoryWikiIngestBatch(text: string): IngestMemoryWikiSource
     .replace(/^\uFEFF/, "")
     .split(/\r?\n/)
     .entries()) {
-    if (!line.trim() || line.trimStart().startsWith("#")) {
+    if (!line.trim() || line.startsWith("#")) {
       continue;
     }
     const [inputPath, ...titleParts] = line.split("\t");
