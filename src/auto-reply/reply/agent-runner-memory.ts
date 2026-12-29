@@ -106,7 +106,26 @@ export async function runMemoryFlushIfNeeded(
 
   const flushRunId = crypto.randomUUID();
   let flushRunRegistered = false;
+  const transcriptSource = {
+    agentId: params.followupRun.run.agentId,
+    sessionId: params.followupRun.run.sessionId,
+    sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
+    storePath: params.storePath,
+    abortSignal,
+  };
   let compactionCount = entry?.compactionCount ?? 0;
+  const resolveCycle = async () => {
+    const { contextBoundary } = await readSessionLogSnapshot({
+      ...transcriptSource,
+      includeByteSize: false,
+      includeContextBoundary: true,
+      includeUsage: false,
+    });
+    if (contextBoundary) {
+      const cycle = sha256HexPrefixCore(`${contextBoundary}\0${compactionCount}`, 12);
+      compactionCount = 2 ** 48 + Number.parseInt(cycle, 16);
+    }
+  };
   const recordFailure = (error: unknown) =>
     recordMemoryFlushFailure(error, params, compactionCount, entry);
   const contextWindowTokens = Math.min(
@@ -117,6 +136,7 @@ export async function runMemoryFlushIfNeeded(
   try {
     memoryFlushResolution = resolveMemoryFlushPlanForRun({ cfg: params.cfg, contextWindowTokens });
   } catch (error) {
+    await resolveCycle();
     return await recordFailure(error);
   }
   if (!memoryFlushResolution) {
@@ -127,23 +147,7 @@ export async function runMemoryFlushIfNeeded(
     return { sessionEntry: entry, outcome: "skipped" };
   }
 
-  const transcriptSource = {
-    agentId: params.followupRun.run.agentId,
-    sessionId: params.followupRun.run.sessionId,
-    sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
-    storePath: params.storePath,
-    abortSignal,
-  };
-  const { contextBoundary } = await readSessionLogSnapshot({
-    ...transcriptSource,
-    includeByteSize: false,
-    includeContextBoundary: true,
-    includeUsage: false,
-  });
-  if (contextBoundary) {
-    const cycle = sha256HexPrefixCore(`${contextBoundary}\0${compactionCount}`, 12);
-    compactionCount = 2 ** 48 + Number.parseInt(cycle, 16);
-  }
+  await resolveCycle();
   if (!entry || entry.memoryFlush?.compactionCount === compactionCount) {
     assertMemoryFlushCurrent();
     return { sessionEntry: entry, outcome: "skipped" };

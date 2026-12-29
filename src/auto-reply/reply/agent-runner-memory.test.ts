@@ -621,6 +621,25 @@ describe("runMemoryFlushIfNeeded", () => {
     }
   });
 
+  it("gives up on the current cycle when planning keeps failing", async () => {
+    const chat = await createCheckpointChat(1, 1, 1);
+    const plan = vi.fn<MemoryFlushPlanResolver>(createMemoryFlushPlan);
+    for (let failure = 0; failure < 3; failure += 1) {
+      plan.mockImplementationOnce(() => {
+        throw new Error("plan resolution failed");
+      });
+    }
+    registerMemoryFlushPlanResolverForTest(plan);
+    expect(await chat.checkpoint()).toBe("failed");
+    expect(await chat.checkpoint()).toBe("failed");
+    expect(await chat.checkpoint()).toBe("exhausted");
+    expect(await chat.checkpoint()).toBe("skipped");
+    expect(await chat.checkpoint()).toBe("skipped");
+    expect(runWithModelFallbackMock).not.toHaveBeenCalled();
+    chat.summarize();
+    expect(await chat.checkpoint()).toBe("completed");
+  });
+
   it("follows the saved count when the engine writes no summaries", async () => {
     const chat = await createCheckpointChat(3, 2, 0);
     expect(await chat.checkpoint()).toBe("completed");

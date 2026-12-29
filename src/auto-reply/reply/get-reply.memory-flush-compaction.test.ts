@@ -295,6 +295,35 @@ it(
 );
 
 it(
+  "saves at most once more after a compaction that fails behind its flush",
+  { timeout: 180_000 },
+  () =>
+    withLedgerChat("flush-repeat", async (chat) => {
+      const { sent, compactions, finishAfter, respondWith, send } = chat;
+      finishAfter(2);
+      let turn = 1;
+      respondWith(async ({ kind }) => {
+        if (turn === 1 && kind === "summary" && compactions() === 1) {
+          finishAfter(1);
+          return Response.json({ error: { message: "summary rejected" } }, { status: 400 });
+        }
+        return undefined;
+      });
+      const flushes: number[] = [];
+      for (; turn <= 4; turn += 1) {
+        const start = sent.length;
+        await send();
+        await waitForSessionMaintenance(sessionKey);
+        const kinds = sent.slice(start).map(({ kind }) => kind);
+        flushes.push(
+          kinds.filter((kind, index) => kind === "flush" && kinds[index - 1] !== "flush").length,
+        );
+      }
+      expect(flushes).toEqual([2, 1, 0, 0]);
+    }),
+);
+
+it(
   "flushes the next compaction cycle after a crash between a summary and its count",
   { timeout: 180_000 },
   () =>
