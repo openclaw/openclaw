@@ -427,9 +427,11 @@ export function readModelContextNavigationPages(params: {
       collect(readRows(after, end));
     }
     const tree = scanSessionTranscriptTree(Array.from(rows.values(), (row) => row.entry));
-    const branch = selectSessionTranscriptTreePathNodes(tree, anchorId ?? tree.leafId).map(
-      ({ entry, parentId }) => (entry.parentId === parentId ? entry : { ...entry, parentId }),
-    );
+    const branch: ContextEntry[] = [];
+    const path = selectSessionTranscriptTreePathNodes(tree, anchorId ?? tree.leafId);
+    for (const { entry, parentId } of path) {
+      branch.push(entry.parentId === parentId ? entry : { ...entry, parentId });
+    }
     return {
       rows,
       entries: normalizeSessionContextEntryBoundaries(branch, tree.nodes),
