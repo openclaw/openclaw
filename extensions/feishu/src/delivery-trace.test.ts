@@ -230,6 +230,15 @@ function createRecordingLarkClient() {
           });
           return Promise.resolve(response);
         },
+        patch: (args: { path: { message_id: string }; data: { content: string } }) => {
+          traceState.recordWireCall({
+            method: "im.message.patch",
+            target: args.path.message_id,
+            payload: parseJsonRecord(args.data.content),
+            result: { code: 0 },
+          });
+          return Promise.resolve({ code: 0 });
+        },
         delete: (args: { path: { message_id: string } }) => {
           traceState.recordWireCall({
             method: "im.message.delete",
@@ -667,6 +676,68 @@ describe("feishu delivery trace goldens", () => {
       expect(events.filter((event) => event.kind === "im.message.create")).toHaveLength(1);
     },
   );
+
+  it("edits one progress card and returns only the separate reply receipt", async () => {
+    const events = await runDeliveryTraceScenario({
+      scenario: { name: "feishu-progress", steps: [{ kind: "final" }] },
+      setup: (recorder) => {
+        setupFeishuTrace(recorder, "final-only");
+        traceState.account = {
+          ...makeTraceAccount("final-only"),
+          config: FeishuConfigSchema.parse({
+            typingIndicator: false,
+            streaming: { mode: "progress" },
+          }),
+        };
+        const plan = createTraceDispatcher("om-inbound", { log: vi.fn(), error: vi.fn() });
+        const { replyOptions, dispatcherOptions, delivery } = plan;
+        return async () => {
+          await dispatcherOptions.onReplyStart?.();
+          for (const progressText of [
+            "Checked all 48 responses.",
+            "Counted 36 votes for Saturday.",
+          ]) {
+            await replyOptions.onItemEvent?.({ kind: "preamble", phase: "end", progressText });
+          }
+          replyOptions.onAgentRunTerminalOutcome?.("completed");
+          const payload = { text: "Saturday won with 75%." };
+          const result = await delivery.deliver(payload, { kind: "final" });
+          expect(result?.receipt?.primaryPlatformMessageId).toBe("om-2");
+          expect(result?.messageIds).toEqual(["om-2"]);
+          await delivery.onDelivered?.(payload, { kind: "final" }, result);
+          await dispatcherOptions.onIdle?.();
+          dispatcherOptions.onCleanup?.();
+        };
+      },
+    });
+    const first = "💬 Checked all 48 responses.";
+    const both = first + "\n💬 Counted 36 votes for Saturday.";
+    const card = (content: string) => ({
+      config: { update_multi: true },
+      body: { elements: [{ tag: "markdown", content }] },
+    });
+    expect(events.filter((event) => event.kind.startsWith("im.message."))).toMatchObject([
+      {
+        kind: "im.message.reply",
+        data: { target: "om-inbound", payload: { msg_type: "interactive", content: card(first) } },
+      },
+      { kind: "im.message.patch", data: { target: "om-1", payload: card(both) } },
+      {
+        kind: "im.message.reply",
+        data: {
+          target: "om-inbound",
+          payload: {
+            msg_type: "post",
+            content: { zh_cn: { content: [[{ tag: "md", text: "Saturday won with 75%." }]] } },
+          },
+        },
+      },
+      {
+        kind: "im.message.patch",
+        data: { target: "om-1", payload: card(both + "\n\n✅ Reply sent separately.") },
+      },
+    ]);
+  });
 
   it("replaces cumulative finals within the same streaming card", async () => {
     const text = "First paragraph. Second paragraph.";

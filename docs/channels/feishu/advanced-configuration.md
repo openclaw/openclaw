@@ -80,6 +80,7 @@ By default, the bot streams its reply into an interactive card and updates the c
 }
 ```
 
+- `streaming.mode: "progress"` keeps up to eight recent public updates in one card and sends the answer separately so you can forward it on its own. The card appears only when the agent shares a progress update. The bot skips previews when a reply must mention someone or a plugin can change outgoing messages. If a card update fails, normal reply delivery continues.
 - `streaming.mode: "off"` sends only the completed reply.
 - `renderMode: "raw"` sends plain text instead of cards, which also disables streaming cards.
 - `streaming.block.enabled` (default `false`) sends completed blocks before the final reply.

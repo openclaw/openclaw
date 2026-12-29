@@ -29,6 +29,29 @@ describe("feishu normalizeCompatibilityConfig streaming aliases", () => {
     }
   });
 
+  it("keeps progress opt-in scoped to one account through repeated normalization", () => {
+    const { config, changes } = normalize({
+      streaming: { mode: "partial" },
+      accounts: {
+        main: {},
+        reports: { streaming: { mode: "progress" } },
+        quiet: { streaming: { mode: "off" } },
+      },
+    });
+    expect(changes).toEqual([]);
+    const second = normalizeCompatibilityConfig({ cfg: config });
+    expect(second.changes).toEqual([]);
+    for (const [accountId, mode] of Object.entries({
+      main: "partial",
+      reports: "progress",
+      quiet: "off",
+    })) {
+      expect(resolveFeishuAccount({ cfg: second.config, accountId }).config.streaming?.mode).toBe(
+        mode,
+      );
+    }
+  });
+
   it("moves tools.base to tools.bitable at root and account scope", () => {
     const { feishu, accounts } = normalize({
       tools: { base: false, doc: true },
