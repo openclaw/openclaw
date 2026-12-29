@@ -326,7 +326,7 @@ while (!existsSync(${JSON.stringify(release)})) await new Promise((done) => setT
                     senderId,
                   },
                 }
-              : {};
+              : undefined;
             return (
               await cron.add(
                 {
@@ -359,7 +359,7 @@ while (!existsSync(${JSON.stringify(release)})) await new Promise((done) => setT
                 },
                 {
                   saver: { profileId: owner.id, ...sender },
-                  ...(turn
+                  ...(turn && sender
                     ? {
                         scheduledToolPolicy: {
                           version: 1,
