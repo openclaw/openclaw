@@ -41,6 +41,10 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModelProvider
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Status
+import com.google.android.gms.wearable.WearableStatusCodes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -2303,6 +2307,36 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  fun aCopyThatNeverReachedThePhoneKeepsTheUnconfirmedOriginal() {
+    for (refusal in listOf(WearableStatusCodes.TARGET_NODE_NOT_CONNECTED, CommonStatusCodes.INTERNAL_ERROR)) {
+      withFlow { flow ->
+        val target = checkNotNull(flow.state.draftTarget)
+        flow.sendFails = true
+        flow.send()
+        val original = flow.runId
+        flow.vm.editDraft(target, "Edited message")
+        flow.sendFails = false
+        flow.transportRefusal = refusal
+        val edited = checkNotNull(flow.vm.drafts.value[target])
+        flow.vm.sendReply(target, edited.text, edited)
+        flow.idle()
+
+        val kept = checkNotNull(flow.vm.drafts.value[target])
+        assertEquals("Edited message", kept.text)
+        val notSent = refusal == WearableStatusCodes.TARGET_NODE_NOT_CONNECTED
+        val retryKey = checkNotNull(kept.attempt).idempotencyKey
+        assertEquals("refusal=$refusal", notSent, retryKey == original)
+        val retryMessage = if (notSent) "Hello" else "Edited message"
+        val received = flow.sentRunIds.size
+        assertTrue(flow.vm.sendReply(target, retryMessage, kept))
+        flow.idle()
+        assertEquals("refusal=$refusal", listOf(retryKey), flow.sentRunIds.drop(received))
+        assertEquals("refusal=$refusal", listOf(retryMessage), flow.sentMessages.drop(received))
+      }
+    }
+  }
+
+  @Test
   @Config(qualifiers = "w400dp-h800dp-mdpi")
   fun confirmingTheOriginalLeavesItsPrefilledCopyOpen() =
     withFlow { flow ->
@@ -4060,9 +4094,8 @@ class WearChatEventFlowTest {
       flow.observeMainActivity(WearLaunchTarget.Chat)
       flow.scrollAppTo(3)
       flow.clickAppAction("Type")
-      flow.changeReachablePhone(null)
+      flow.transportRefusal = CommonStatusCodes.INTERNAL_ERROR
       flow.completeInput(dictate = false, text = "Original")
-      flow.changeReachablePhone("phone-a")
       val original = checkNotNull((flow.state.draftNotice as WearDraftNotice.Unconfirmed).attempt)
       flow.clickAppAction("Edit as a new message", inDialog = true)
       val field = checkNotNull(flow.editableDraft(inDialog = true))
@@ -4304,6 +4337,7 @@ class WearChatEventFlowTest {
     val rpcs = mutableListOf<WearRpcMethod>()
     var sendRequests = 0
     var sendFails = false
+    var transportRefusal: Int? = null
     var dropSendAck = false
     var failedSendRunId: String? = null
     var sendErrorCode = "internal_error"
@@ -4353,7 +4387,16 @@ class WearChatEventFlowTest {
             discoveryGate?.await()
             reachablePhone
           },
-        transport = WearMessageTransport { nodeId, _, bytes -> respond(nodeId, bytes) },
+        transport =
+          WearMessageTransport { nodeId, _, bytes ->
+            val refusal = transportRefusal
+            val request = (WearProtocolCodec.decode(bytes) as? WearDecodeResult.Success)?.message as? WearMessage.Request
+            if (refusal != null && request?.method == WearRpcMethod.ChatSend) {
+              transportRefusal = null
+              throw ApiException(Status(refusal))
+            }
+            respond(nodeId, bytes)
+          },
       )
 
     var vm: WearViewModel
