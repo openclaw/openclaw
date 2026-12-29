@@ -285,11 +285,12 @@ extension GatewayProcessManager {
         await self.waitForPendingLaunchAgentDisable()
         try await self.checkHostingChange(change, requiresActive: true)
         try admission()
-        try self.stop(
+        let stop = try self.stop(
             preservingActivationIntent: true,
             expectedServiceAuthority: change.expectedService.serviceAuthority(),
             mutationCheck: { try await self.checkHostingChange(change, requiresActive: true) })
         change.generation = self.gatewayStartGeneration
+        let failure = await stop.value
         await self.waitForPendingLaunchAgentDisable()
         guard !self.isTerminating, self.gatewayStartGeneration == change.generation,
               self.desiredActive, !AppStateStore.shared.isPaused else { throw CancellationError() }
@@ -301,7 +302,7 @@ extension GatewayProcessManager {
                 message: "Gateway service changed while stopping; the newer service was preserved.")
         }
         change.expectedService = current
-        if let failure = self.lastFailureReason { throw GatewayHostingError(message: failure) }
+        if let failure { throw failure }
         guard current.definition.plist == nil || current.runtimePin?.status == .migrationPending
         else { throw GatewayHostingError(message: "The previous Gateway service was not removed.") }
     }
