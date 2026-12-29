@@ -16,6 +16,7 @@ export type RecordHeicConversion = (
 ) => void;
 
 type ImageResolution = {
+  nativeOnlyHeic?: Map<number, string>;
   images: ImageContent[];
   imageFactIndexes: (number | null)[];
   failedMediaCount: number;
@@ -23,6 +24,7 @@ type ImageResolution = {
   failedMediaReasons?: PromptImageFailureReason[];
 };
 type ImageDecision = {
+  nativeOnlyHeic?: Map<number, string>;
   media: Map<number, MediaFact>;
   hashes: Map<number | null, Set<string>>;
   converted: Set<string>;
@@ -50,11 +52,12 @@ export function promptImageSessionKey(params: {
   ]);
 }
 
-function imageHash(image: ImageContent): string {
+export function imageHash(image: ImageContent): string {
   return sha256Hex(`${image.mimeType}\0${image.data}`);
 }
 
 export async function resolvePromptImageDecisions(params: {
+  responsesRoute?: boolean;
   responsesProjection?: boolean;
   sessionKey: string;
   message: UserMessage;
@@ -84,6 +87,7 @@ export async function resolvePromptImageDecisions(params: {
     }
   }
   const previous = decisions.get(key);
+  const nativeOnly = params.responsesRoute ? undefined : previous?.nativeOnlyHeic;
   const sources = new Map<ImageContent, { hash: string; verified: boolean; resized: boolean }>();
   const result = await params.load(
     previous
@@ -92,7 +96,8 @@ export async function resolvePromptImageDecisions(params: {
             ? {
                 ...(previous.media.get(index) ?? fact),
                 hydrationSuppressed:
-                  fact.hydrationSuppressed === true || !previous.hashes.has(index),
+                  fact.hydrationSuppressed === true ||
+                  (!previous.hashes.has(index) && !nativeOnly?.has(index)),
               }
             : fact,
         )
@@ -137,10 +142,13 @@ export async function resolvePromptImageDecisions(params: {
     });
     const media = new Map(
       params.media.flatMap((fact, index) =>
-        isImageMediaFact(fact) && hashes.has(index) ? [[index, fact] as const] : [],
+        isImageMediaFact(fact) && (hashes.has(index) || result.nativeOnlyHeic?.has(index))
+          ? [[index, fact] as const]
+          : [],
       ),
     );
     decisions.set(key, {
+      nativeOnlyHeic: result.nativeOnlyHeic,
       media,
       hashes,
       converted,
@@ -169,7 +177,7 @@ export async function resolvePromptImageDecisions(params: {
         previous.resized.add(`${part}:${hash}`);
       }
     }
-    if (allowed?.has(hash)) {
+    if (allowed?.has(hash) || (part !== null && nativeOnly?.get(part) === hash)) {
       images.push(image);
       imageFactIndexes.push(part);
     }
@@ -194,7 +202,9 @@ export async function resolvePromptImageDecisions(params: {
     imageFactIndexes,
     failedMediaReasons:
       failed?.failedMediaReasons ?? previous.failedMediaReasons ?? result.failedMediaReasons,
-    failedMediaCount:
-      previous.failedMediaCount + Math.max(0, previous.includedCount - images.length),
+    failedMediaCount: Math.max(
+      0,
+      previous.failedMediaCount + previous.includedCount - images.length,
+    ),
   };
 }

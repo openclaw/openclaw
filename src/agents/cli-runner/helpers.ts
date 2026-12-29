@@ -401,21 +401,31 @@ async function hydrateCliPromptImages(params: CliPromptImageInput) {
           : getAgentScopedMediaLocalRoots(params.config ?? {}, params.agentId),
       })
     : undefined;
+  const optional = imageResult?.incompletePromptHeicCount ?? 0;
+  const failedMediaCount = imageResult?.failedMediaCount ?? 0;
+  const required = failedMediaCount - optional;
   return {
     images: imageResult?.images ?? params.images ?? [],
-    failedMediaCount: imageResult?.failedMediaCount ?? 0,
-    failureDescription: imageResult?.failedMediaCount
-      ? formatPromptImageHydrationError(imageResult, "CLI")
+    failedMediaCount,
+    notice: optional
+      ? buildPromptImageFailureNotice(optional, imageResult?.failedMediaReasons)
       : undefined,
+    failureDescription:
+      required > 0
+        ? formatPromptImageHydrationError(
+            { failedMediaCount: required, failedMediaReasons: imageResult?.failedMediaReasons },
+            "CLI",
+          )
+        : undefined,
   };
 }
 
-export async function loadCliPromptImages(params: CliPromptImageInput): Promise<ImageContent[]> {
+export async function loadCliPromptImages(params: CliPromptImageInput) {
   const loaded = await hydrateCliPromptImages(params);
   if (loaded.failureDescription) {
     throw new Error(loaded.failureDescription);
   }
-  return loaded.images;
+  return { images: loaded.images, notice: loaded.notice };
 }
 
 export async function loadCliPromptImagesOrDegrade(params: CliPromptImageInput) {

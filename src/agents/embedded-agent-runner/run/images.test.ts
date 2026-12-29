@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { RastermillUnavailableError } from "rastermill";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createSolidPngBuffer,
@@ -1000,6 +1001,44 @@ describe("persisted image replay", () => {
       ]);
     }
     expect(await replay()).toEqual(original);
+  });
+  it("keeps only the readable HEIC for native replay when the first Responses decode fails", async () => {
+    setTestEnvValue("OPENCLAW_STATE_DIR", workspaceDir);
+    const dir = path.join(workspaceDir, "media", "inbound");
+    const data = await fs.readFile(
+      new URL("../../../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+    );
+    await writeImage(dir, "first.heic", data);
+    const decode = vi
+      .spyOn(imageOps, "convertHeicToJpeg")
+      .mockRejectedValue(new RastermillUnavailableError("encode", "missing"));
+    const message = persistedMessage(
+      [],
+      ["first.heic", "late.png"].map((name) => ({ url: "media://inbound/" + name })),
+    );
+    const replay = async (api: string) => {
+      const session = { ...options(), imageSessionKey: workspaceDir, maxDimensionPx: 509 };
+      const hydrated = await hydratePromptMediaMessages([structuredClone(message)], {
+        ...session,
+        model: { input: ["text", "image"], api },
+      });
+      const request = await materializeProviderContext({
+        ...session,
+        modelApi: api,
+        context: { messages: convertToLlm(hydrated) },
+      });
+      const content = request.messages[0]?.content;
+      return Array.isArray(content) ? content.filter((item) => item.type === "image") : [];
+    };
+    expect(await replay("openai-responses")).toEqual([]);
+    expect(decode).toHaveBeenCalledWith(data);
+    await writeImage(dir, "late.png");
+    const original = [{ ...image(data.toString("base64")), mimeType: "image/heic" }];
+    expect(await replay("google-generative-ai")).toEqual(original);
+    expect(await replay("openai-responses")).toEqual([]);
+    expect(await replay("google-generative-ai")).toEqual(original);
+    await writeImage(dir, "first.heic", tinyPng);
+    expect(await replay("google-generative-ai")).toEqual([]);
   });
   it.each(["google-generative-ai", "openai-responses"])(
     "handles a legacy managed HEIC derivative on %s",

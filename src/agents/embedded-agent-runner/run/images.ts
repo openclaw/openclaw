@@ -70,6 +70,7 @@ import {
   type ImageAdmission,
   type PromptImageFailureReason,
   type RecordHeicConversion,
+  imageHash,
   resolvePromptImageDecisions,
 } from "./prompt-image-decisions.js";
 import {
@@ -347,6 +348,7 @@ export async function detectAndLoadPromptImages(
   failedMediaCount: number;
   failedMediaReasons?: PromptImageFailureReason[];
   failedHeicParts?: ImageFactIndex[];
+  nativeOnlyHeic?: Map<number, string>;
   incompletePromptHeicCount?: number;
   loadedCount: number;
   skippedCount: number;
@@ -617,6 +619,7 @@ export async function detectAndLoadPromptImages(
   };
   const sanitized: PromptImageEntry[] = [];
   const failedHeicParts: ImageFactIndex[] = [];
+  let nativeOnlyHeic: Map<number, string> | undefined;
   let incompletePromptHeicCount = 0;
   let dropped = 0;
   for (const entry of promptImages) {
@@ -646,6 +649,15 @@ export async function detectAndLoadPromptImages(
         : result.images[0];
     if (convertHeic && heic && !image && entry.factIndex !== null) {
       failedMediaReasons.add("HEIC conversion failed");
+      if (
+        entry.managedId &&
+        !params.previouslyIncluded &&
+        params.onHeicConversion &&
+        result.images[0] &&
+        isHeic(result.images[0].mimeType)
+      ) {
+        (nativeOnlyHeic ??= new Map()).set(entry.factIndex, imageHash(entry.image));
+      }
     }
     if (image) {
       const output: ImageContent = { type: "image", data: image.data, mimeType: image.mimeType };
@@ -688,6 +700,7 @@ export async function detectAndLoadPromptImages(
 
   return {
     ...finalizeRuntimePromptImages(sanitized),
+    ...(nativeOnlyHeic ? { nativeOnlyHeic } : {}),
     ...(incompletePromptHeicCount ? { incompletePromptHeicCount } : {}),
     ...(failedHeicParts.length ? { failedHeicParts } : {}),
     ...(failedMediaReasons.size ? { failedMediaReasons: [...failedMediaReasons] } : {}),
@@ -915,6 +928,7 @@ async function materializePromptMediaMessages(
           (existingImages.length > 0 || resolvedMedia.some(isImageMediaFact))
         ? await resolvePromptImageDecisions({
             sessionKey: options.imageSessionKey,
+            responsesRoute: usesResponsesImages(options.model.api),
             responsesProjection: options.provider && usesResponsesImages(options.model.api),
             message,
             messageIndex: index,
