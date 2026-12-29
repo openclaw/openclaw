@@ -13,7 +13,7 @@ import {
   MANIFEST_REF,
   type PlacementStore,
   REQUEST,
-  seedActivePlacement,
+  seedAttachedActivePlacement,
   seedProvisioningPlacement,
   seedStartingPlacement,
 } from "./placement-dispatch-test-fixtures.js";
@@ -198,12 +198,11 @@ export async function createHarness(
     writePlacementEnvironmentFixture(database, environment);
   };
   const seedActive = (ownerEpoch: number, executionMode?: "worker-turn" | "remote-exec") => {
-    seedAttachedPlacementEnvironment(database, {
+    return seedAttachedActivePlacement(database, placementStore, {
       environmentId,
-      sessionId: REQUEST.sessionId,
       ownerEpoch,
+      executionMode,
     });
-    return seedActivePlacement(placementStore, { environmentId, ownerEpoch, executionMode });
   };
   const tunnelHandle = (ownerEpoch: number): WorkerTunnelHandle => ({
     environmentId: ready.environmentId,

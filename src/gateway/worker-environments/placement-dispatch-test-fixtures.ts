@@ -7,12 +7,14 @@ import {
 import { WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
 import { WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import type { WorkerProfile, WorkerSshEndpoint } from "../../plugins/types.js";
+import type { OpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import type { WorkerDispatchEnvironmentService } from "./placement-dispatch-failure.js";
 import type { createWorkerPlacementDispatchService } from "./placement-dispatch.js";
 import type {
   createWorkerSessionPlacementStore,
   WorkerSessionPlacementRecord,
 } from "./placement-store.js";
+import { seedAttachedPlacementEnvironment } from "./placement-test-fixtures.js";
 import { deriveEnvironmentIntent } from "./service-contract.js";
 
 type WorkerDispatchRequest = Parameters<
@@ -108,6 +110,20 @@ export async function seedActivePlacement(
     expectedGeneration: current.generation,
     patch: { activeOwnerEpoch: params.ownerEpoch },
   });
+}
+
+export function seedAttachedActivePlacement(
+  database: OpenClawStateDatabase,
+  store: PlacementStore,
+  params: Parameters<typeof seedActivePlacement>[1],
+) {
+  const { environmentId, ownerEpoch } = params;
+  seedAttachedPlacementEnvironment(database, {
+    environmentId,
+    sessionId: REQUEST.sessionId,
+    ownerEpoch,
+  });
+  return seedActivePlacement(store, params);
 }
 
 export function createDispatchEnvironmentFixtures(generation = 1) {

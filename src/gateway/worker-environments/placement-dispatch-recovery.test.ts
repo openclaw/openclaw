@@ -16,6 +16,7 @@ import {
   createDispatchEnvironmentFixtures,
   REQUEST,
   seedActivePlacement,
+  seedAttachedActivePlacement,
 } from "./placement-dispatch-test-fixtures.js";
 import { createHarness, createRecoveryService } from "./placement-dispatch-test-harness.js";
 import {
@@ -25,7 +26,6 @@ import {
 } from "./placement-lifecycle.test-support.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import { placementTransition } from "./placement-suite.test-support.js";
-import { seedAttachedPlacementEnvironment } from "./placement-test-fixtures.js";
 import * as support from "./service.test-support.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 import type { WorkerTunnelManager } from "./tunnel.js";
@@ -57,9 +57,11 @@ function seedBeforeRestart(
   executionMode = REMOTE_EXEC_REQUEST.executionMode,
 ) {
   const { environmentId, ownerEpoch } = createDispatchEnvironmentFixtures().attached;
-  const owner = { environmentId, sessionId: REQUEST.sessionId, ownerEpoch };
-  seedAttachedPlacementEnvironment(support.testState.stateDb, owner);
-  return seedActivePlacement(placements, { environmentId, ownerEpoch, executionMode });
+  return seedAttachedActivePlacement(support.testState.stateDb, placements, {
+    environmentId,
+    ownerEpoch,
+    executionMode,
+  });
 }
 
 async function failStoppedPlacement(

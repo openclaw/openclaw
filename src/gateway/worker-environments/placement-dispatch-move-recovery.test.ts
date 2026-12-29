@@ -18,6 +18,7 @@ import {
   createDispatchEnvironmentFixtures,
   REQUEST,
   seedActivePlacement,
+  seedAttachedActivePlacement,
 } from "./placement-dispatch-test-fixtures.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
 import type { createWorkerPlacementDispatchService } from "./placement-dispatch.js";
@@ -25,7 +26,6 @@ import { makeClaimInput } from "./placement-lifecycle.test-support.js";
 import { projectWorkerPlacementMove } from "./placement-projector.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import { placementSource } from "./placement-suite.test-support.js";
-import { seedAttachedPlacementEnvironment } from "./placement-test-fixtures.js";
 import * as support from "./service.test-support.js";
 import { workerWorkspaceResultRef } from "./workspace-result-staging.js";
 
@@ -98,12 +98,10 @@ describe("worker Gateway move recovery", () => {
     const database = support.testState.stateDb;
     const placements = createWorkerSessionPlacementStore({ database });
     const { environmentId } = createDispatchEnvironmentFixtures();
-    seedAttachedPlacementEnvironment(database, {
+    const active = await seedAttachedActivePlacement(database, placements, {
       environmentId,
-      sessionId: REQUEST.sessionId,
       ownerEpoch: 2,
     });
-    const active = await seedActivePlacement(placements, { environmentId, ownerEpoch: 2 });
     if (active.state !== "active") {
       throw new Error("Move source was not active");
     }
