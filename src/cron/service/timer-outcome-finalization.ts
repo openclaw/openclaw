@@ -5,6 +5,7 @@ import {
   classifyGatewayStorageFailure,
   hasStorageWorkerMemoryFailure,
 } from "../../infra/sqlite-error-diagnostics.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-error.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
@@ -52,7 +53,7 @@ async function retryContendedFinalization<T>(
       if (
         classifyGatewayStorageFailure(error) === undefined ||
         !canRetry() ||
-        hasStorageWorkerMemoryFailure(error)
+        (hasSqliteWorkerOutcomeUnknown(error) && hasStorageWorkerMemoryFailure(error))
       ) {
         throw error;
       }

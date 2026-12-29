@@ -126,6 +126,16 @@ it.each([
     ),
   },
   {
+    failure: "a worker memory failure before dispatch",
+    error: wrapSqliteWorkerError(
+      "SQLite worker stopped before its result was received",
+      "unavailable",
+      Object.assign(new Error("Worker terminated due to reaching memory limit"), {
+        code: "ERR_WORKER_OUT_OF_MEMORY",
+      }),
+    ),
+  },
+  {
     failure: "a transient owner read failure",
     error: new StateDatabaseAccessError("State ownership could not be verified", {
       cause: Object.assign(new Error("Too many open files in system"), { code: "ENFILE" }),
@@ -190,7 +200,7 @@ it.each([
   });
 });
 
-it("fails finalization once when the storage worker runs out of memory", async () => {
+it("fails finalization once when the storage worker runs out of memory during the save", async () => {
   await withOpenClawTestState({ label: "cron-finalization-worker-memory" }, async (fixture) => {
     const now = Date.now();
     const storePath = fixture.statePath("cron", "jobs.json");
