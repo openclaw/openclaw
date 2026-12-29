@@ -1420,6 +1420,31 @@ DatabaseSync.prototype.exec=function(sql){if(sql.includes('BEGIN EXCLUSIVE'))loc
       expect(existsSync(join(mirrors, healthy!, "stage"))).toBe(true);
     }));
 
+  it("stops freeing dead slots at the cleanup deadline and resumes on the next run", async () =>
+    withFixture("empty", async (f) => {
+      const stopped = await f.program(`${seedMirror}
+for(const name of ['one','two','three']){
+  const repo=join(ctx.root,name);fs.mkdirSync(repo);
+  if(cp.spawnSync('git',['init','--quiet','--template=',repo]).status!==0)throw new Error('fixture Git init failed');
+  const owner=createMirrorStaging(ctx.staging,repo);const source=seed(owner);
+  owner.staging.admitted(captureClaimNamespace(source));owner.finish();
+}`);
+      expect(stopped.status, stopped.stderr).toBe(0);
+      const trim = `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`;
+      const slots = () =>
+        readdirSync(join(f.staging, "mirrors")).filter((name) => name !== ".allocation.lock");
+      const limited = await f.program(
+        trim,
+        `const rename=fs.renameSync,now=performance.now.bind(performance);let late=0;performance.now=()=>now()+late;
+fs.renameSync=(from,to)=>{rename(from,to);if(basename(to)==='staging.json')late=6000;};`,
+      );
+      expect(limited.status, limited.stderr).toBe(0);
+      expect(slots()).toHaveLength(2);
+      const resumed = await f.program(trim);
+      expect(resumed.status, resumed.stderr).toBe(0);
+      expect(slots()).toHaveLength(0);
+    }));
+
   it("keeps another warm slot available while a dead slot is being freed", async ({ signal }) =>
     withFixture("empty", async (f) => {
       const other = f.createRepository("other-repository");
@@ -1610,6 +1635,29 @@ describe.skipIf(process.platform === "win32")(
           expect(existsSync(stage.root)).toBe(false);
         }),
     );
+
+    it("locks a slot that still names a copy after its release was interrupted", async () =>
+      withFixture("committed", async (f) => {
+        const stopped = await f.prepare("", { reuseMirror: true });
+        const slot = join(f.staging, "mirrors", stagedSlotKey(f.staging));
+        const receipt = join(stopped.root, "staging.json");
+        const interrupted = await f.program(
+          `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`,
+          `const rename=fs.renameSync;fs.renameSync=(from,to)=>{rename(from,to);if(to===${JSON.stringify(receipt)})process.kill(process.pid,'SIGKILL');};`,
+        );
+        expect(interrupted.signal, interrupted.stderr).toBe("SIGKILL");
+        expect(JSON.parse(readFileSync(receipt, "utf8")).mirror.detached).toBe(true);
+        expect(existsSync(join(slot, "stage"))).toBe(true);
+        const unlock = holdDatabase(join(slot, "lock"));
+        try {
+          expect((await f.recover(stopped)).report.recovered).toBe(false);
+          expect(existsSync(stopped.source)).toBe(true);
+        } finally {
+          unlock();
+        }
+        const { report } = await f.recover(stopped);
+        expect(report.recovered, report.reason).toBe(true);
+      }));
 
     it("recovers a copy that gave up its slot while a new copy holds that slot", async () =>
       withFixture("committed", async (f) => {
