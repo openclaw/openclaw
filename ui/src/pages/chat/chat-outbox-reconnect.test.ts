@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { GatewayPayloadLimitError } from "@openclaw/gateway-client/browser";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
@@ -23,6 +23,7 @@ import {
   createStagedAttachment,
   reloadChatDocumentStorage,
 } from "./chat-delivery-attachments.test-support.ts";
+import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
@@ -36,8 +37,10 @@ import {
   admitHostQueueItems,
   createQueuedLocalCommand,
   idleChatHistory,
+  row as sessionRow,
 } from "./chat-outbox-recovery.test-support.ts";
 import { admitAndSubscribe } from "./chat-outbox-subscription.test-support.ts";
+import { createTestPageState } from "./chat-page-state.test-support.ts";
 import { shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
@@ -74,6 +77,7 @@ import {
   getPendingStoredChatPickerPatch,
   patchChatSessionSettings,
 } from "./chat-settings-patches.ts";
+import { handlePageGatewayEvent } from "./chat-state-events.ts";
 import { queued } from "./chat-thread-fixtures.test-support.ts";
 import {
   admitStoredChatComposerQueueItemResult,
@@ -2182,12 +2186,20 @@ describe("Matrix threads sharing an outbox", () => {
   const held = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
   const ready = "agent:main:matrix:direct:@alice:example.org:thread:$ab";
   const note = { role: "assistant", model: "gateway-injected" };
-  const update = { sessionKey: held, hasActiveRun: false, lastRunId: "previous" };
+  const idle = { hasActiveRun: false, lastRunId: "previous" };
+  const update = { sessionKey: held, ...idle };
   const entry = { ...update, messageId: "entry" };
-  const reply = { ...note, __openclaw: { runId: "command" } };
+  const deduplicated = { ...note, idempotencyKey: "assistant-message:note" };
+  const reply = { ...note, idempotencyKey: "command", __openclaw: { runId: "command" } };
+  const queue = () => [
+    queued("held-a", "A one stays held", 1, "held", { routingSessionKey: held }),
+    queued("later-a", "A two must wait", 2, "waiting-idle", { routingSessionKey: held }),
+    queued("ready-b", "B may send", 3, "waiting-idle", { routingSessionKey: ready }),
+  ];
 
   it.each([
     ["injected note", 0, "session.message", { ...entry, message: note }],
+    ["deduplicated note", 0, "session.message", { ...entry, message: deduplicated }],
     ["omitted body", 0, "session.message", entry],
     ["collapsed update", 0, "sessions.changed", { ...update, phase: "message" }],
     ["idle session", 1, "sessions.changed", { sessionKey: ready, hasActiveRun: false }],
@@ -2200,11 +2212,7 @@ describe("Matrix threads sharing an outbox", () => {
     async (_, sends, event, payload) => {
       const host = makeChatHost({
         sessionKey: ready,
-        chatQueue: [
-          queued("held-a", "A one stays held", 1, "held", { routingSessionKey: held }),
-          queued("later-a", "A two must wait", 2, "waiting-idle", { routingSessionKey: held }),
-          queued("ready-b", "B may send", 3, "waiting-idle", { routingSessionKey: ready }),
-        ],
+        chatQueue: queue(),
         requestHandlers: { "chat.send": ack("ok"), "chat.history": idleChatHistory(ready) },
       });
       admitAndSubscribe(host);
@@ -2218,6 +2226,41 @@ describe("Matrix threads sharing an outbox", () => {
         { id: "held-a", sendState: "held" },
         { id: "later-a", sendState: "waiting-idle" },
       ]);
+    },
+  );
+
+  it.each(["active run", "failed read"])(
+    "keeps the sibling queued when an injected note prompts a history check (%s)",
+    async (outcome) => {
+      const session = sessionRow(held, { ...idle, sessionId: "current", status: "done" });
+      const history = ({ sessionKey }: { sessionKey: string }) => {
+        if (sessionKey === ready) {
+          return idleChatHistory(ready);
+        }
+        if (outcome === "failed read") {
+          throw new Error("history unavailable");
+        }
+        const active = { hasActiveRun: true, activeRunIds: ["live"], status: "running" };
+        return { messages: [], sessionInfo: { ...session, ...active } };
+      };
+      const host = createTestPageState(
+        makeChatHost({
+          sessionKey: held,
+          currentSessionId: session.sessionId,
+          chatRunId: "live",
+          chatQueue: queue(),
+          requestHandlers: { "chat.history": history, "chat.send": ack("ok") },
+        }),
+      );
+      admitAndSubscribe(host);
+      const frame = gatewayEventFrame("session.message", { ...entry, session, message: note });
+      handlePageGatewayEvent(host, frame, () => true, { applied: true, row: session });
+      const load = getChatHistoryLoadState(host);
+      assert(load.phase === "in-flight");
+      await load.promise;
+      await vi.dynamicImportSettled();
+      expect(host.chatRunId).toBe("live");
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
     },
   );
 });

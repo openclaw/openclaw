@@ -1,4 +1,8 @@
-import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
+import {
+  normalizeSessionProjectionRunId,
+  readSessionMessageIdentity,
+} from "@openclaw/gateway-client/browser";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
@@ -124,8 +128,12 @@ function isTranscriptOnlyUpdate(
   if (!transcriptUpdate || scope.runId || scope.clientRunId) {
     return false;
   }
-  const message = readSessionMessageIdentity(payload.message);
-  return message?.role !== "user" && !message?.runId;
+  const message = asNullableRecord(payload.message);
+  const metadata = asNullableRecord(message?.["__openclaw"]);
+  return (
+    readSessionMessageIdentity(message)?.role !== "user" &&
+    !normalizeSessionProjectionRunId(metadata?.runId)
+  );
 }
 
 export function collectChatOutboxes(host: ChatHost, event?: GatewayEventFrame): StoredChatOutbox[] {

@@ -109,6 +109,7 @@ function globalSessionEventMatchesChat(
 
 function finishSessionMessageRunReconcile(
   state: ChatPageHost,
+  frame: GatewayEventFrame,
   sessionKey: string,
   runId: string | null,
   row: SessionChangedRowResult["row"] | undefined,
@@ -136,7 +137,7 @@ function finishSessionMessageRunReconcile(
       if (!areUiSessionKeysEquivalent(state.sessionKey, sessionKey)) {
         return;
       }
-      void flushChatQueueForEvent(state);
+      void flushChatQueueForEvent(state, frame);
     })
     .catch(() => undefined);
   return true;
@@ -220,10 +221,11 @@ function reconcileProjectedInput(
 
 function handleSessionMessageEvent(
   state: ChatPageHost,
-  payload: unknown,
+  frame: GatewayEventFrame,
   presentation: ChatPanePresentation,
   result: SessionChangedRowResult,
 ) {
+  const { payload } = frame;
   const event = readSessionChangedEvent(payload);
   if (!event || !globalSessionEventMatchesChat(state, event)) {
     return false;
@@ -290,7 +292,9 @@ function handleSessionMessageEvent(
       }
       return true;
     }
-    if (finishSessionMessageRunReconcile(state, event.key, runId, result.row, presentation)) {
+    if (
+      finishSessionMessageRunReconcile(state, frame, event.key, runId, result.row, presentation)
+    ) {
       state.pendingSessionMessageReloadSessionKey = null;
       return true;
     }
@@ -301,6 +305,7 @@ function handleSessionMessageEvent(
       if (
         finishSessionMessageRunReconcile(
           state,
+          frame,
           state.pendingSessionMessageReloadSessionKey,
           runId,
           undefined,
@@ -340,10 +345,11 @@ function handleSessionMessageEvent(
 
 function handleSessionsChangedEvent(
   state: ChatPageHost,
-  payload: unknown,
+  frame: GatewayEventFrame,
   presentation: ChatPanePresentation,
   result: SessionChangedRowResult,
 ) {
+  const { payload } = frame;
   const presented = presentation();
   const runIdBeforeApply = state.chatRunId;
   const event = readSessionChangedEvent(payload);
@@ -445,6 +451,7 @@ function handleSessionsChangedEvent(
   if (result.applied && event && runIdBeforeApply && matchesChat) {
     finishSessionMessageRunReconcile(
       state,
+      frame,
       event.key,
       event.clientRunId ?? event.runId ?? runIdBeforeApply,
       result.row,
@@ -481,7 +488,7 @@ export function handlePageGatewayEvent(
           event.event === "session.message"
             ? handleSessionMessageEvent
             : handleSessionsChangedEvent;
-        const scopedChange = handle(state, event.payload, isPresented, sessionResult);
+        const scopedChange = handle(state, event, isPresented, sessionResult);
         void resumeStoredChatOutboxes(state, event);
         if (scopedChange) {
           chatRunPresentation(state).publish("animation-frame");

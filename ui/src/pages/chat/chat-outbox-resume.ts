@@ -17,11 +17,10 @@ export async function resumeStoredChatOutboxes(host: ChatHost, event?: GatewayEv
   }
 }
 
-export async function flushChatQueueForEvent(host: ChatHost) {
+export async function flushChatQueueForEvent(host: ChatHost, event?: GatewayEventFrame) {
+  const outboxes = event ? collectChatOutboxes(host, event) : listStoredChatOutboxes(host);
   if (
-    !listStoredChatOutboxes(host).some((outbox) =>
-      visibleStoredSessionMatches(host, outbox.sessionKey, outbox.agentId),
-    )
+    !outboxes.some((outbox) => visibleStoredSessionMatches(host, outbox.sessionKey, outbox.agentId))
   ) {
     return;
   }
