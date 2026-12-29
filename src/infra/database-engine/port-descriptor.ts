@@ -9,7 +9,11 @@ import { assertSqliteIntegrity } from "../sqlite-integrity.js";
 import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../sqlite-schema-facts.js";
 import { normalizeSchemaSql } from "../sqlite-schema-sql.js";
 import type { PortDescriptor, PortEndpoint } from "./port-types.js";
-import { postgresCatalogQuery, readPostgresCatalog } from "./postgres-catalog.js";
+import {
+  hasPostgresCatalogColumn,
+  postgresCatalogQuery,
+  readPostgresCatalog,
+} from "./postgres-catalog.js";
 import { DatabasePortDataError } from "./postgres-store-metadata.js";
 
 export type { PortDescriptor, PortEndpoint, PortRow, PortTable } from "./port-types.js";
@@ -19,7 +23,6 @@ export { DatabasePortDataError };
 export type DatabasePortProvider = {
   id: string;
   minimumPostgresVersion: number;
-  /** Resolve the selected installation before loading its public port artifact. */
   requiresPluginOwner?: true;
   resolveRoots(context: {
     config: OpenClawConfig;
@@ -28,7 +31,6 @@ export type DatabasePortProvider = {
     plugins: Pick<ReturnType<typeof resolvePluginMetadataSnapshot>, "plugins">;
   }): readonly string[] | Promise<readonly string[]>;
   matchesSqlite(tables: ReadonlySet<string>): boolean;
-  /** Includes the expected catalog from the same generated source as the bundled DDL. */
   loadDescriptor(
     owner?: Pick<PluginManifestRecord, "id" | "rootDir" | "source" | "origin">,
     version?: number,
@@ -85,26 +87,31 @@ function selectFragments(descriptor: PortDescriptor, tables: ReadonlySet<string>
   };
 }
 
-/** Resolve optional schema exactly once against the source's admitted catalog. */
 export async function admitDatabasePortDescriptor(
   source: Endpoint,
   descriptor: PortDescriptor,
   requiredFragments?: readonly string[],
 ) {
-  const admitted = descriptor.activeFragments
-    ? descriptor
-    : source.engine === "sqlite"
-      ? inspectSqlitePortSchema(source.db, descriptor)
-      : selectFragments(
-          descriptor,
-          new Set(
-            readPostgresCatalog(
-              (await source.db.query(postgresCatalogQuery(source.namespace))).rows[0].catalog,
-            )
-              .filter((fact) => fact.kind === "table")
-              .map((fact) => fact.table),
-          ),
-        );
+  let admitted = descriptor;
+  if (!descriptor.activeFragments) {
+    if (source.engine === "sqlite") {
+      const layout = descriptor.selectSourceLayout?.((table, column) =>
+        readTableColumns(source.db, table).has(column),
+      );
+      admitted = inspectSqlitePortSchema(source.db, layout ?? descriptor);
+    } else {
+      const catalog = readPostgresCatalog(
+        (await source.db.query(postgresCatalogQuery(source.namespace))).rows[0].catalog,
+      );
+      const layout = descriptor.selectSourceLayout?.((table, column) =>
+        hasPostgresCatalogColumn(catalog, table, column),
+      );
+      admitted = selectFragments(
+        layout ?? descriptor,
+        new Set(catalog.filter((fact) => fact.kind === "table").map((fact) => fact.table)),
+      );
+    }
+  }
   if (
     requiredFragments &&
     !isDeepStrictEqual(requiredFragments.toSorted(), admitted.activeFragments!.toSorted())
@@ -113,7 +120,6 @@ export async function admitDatabasePortDescriptor(
   }
   return admitted;
 }
-/** Only existing tables can need their feature-owned nullable columns completed. */
 export function pendingSqliteColumns(
   db: DatabaseSync,
   definitions: readonly { tableName: string; columnName: string }[],
@@ -128,7 +134,6 @@ export function pendingSqliteColumns(
   return pending;
 }
 
-/** Validate the canonical SQLite surface before scanning or owner migration. */
 export function inspectSqlitePortSchema(
   db: DatabaseSync,
   baseDescriptor: PortDescriptor,
@@ -186,9 +191,10 @@ export function inspectSqlitePortSchema(
     }
     const expected = new Set(table.columns.map((column) => column.name));
     const pending = pendingColumns[table.name] ?? [];
+    const sourceOnly = descriptor.sqliteSourceOnlyColumns?.[table.name] ?? [];
     if (
       !columns.size ||
-      [...columns].some((name) => !expected.has(name)) ||
+      [...columns].some((name) => !expected.has(name) && !sourceOnly.includes(name)) ||
       [...expected].some((name) => !columns.has(name) && !pending.includes(name))
     ) {
       throw new DatabasePortDataError(

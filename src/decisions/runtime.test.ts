@@ -1,6 +1,6 @@
 import { AsyncResource } from "node:async_hooks";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import { createDecisionTool } from "../agents/tools/decision-tool.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
@@ -176,7 +176,6 @@ describe("registered decision capability", () => {
         api.runtime.decisions.evaluate(batch, { ...spoofed, agentId: "specialist" }),
       ).rejects.toThrow(`not allowlisted for completions for plugin "${consumerId}"`);
       expect(evaluate).not.toHaveBeenCalled();
-      // Provider configuration is not consumer authorization either.
       await expectOk(sdk(host));
     },
   );
@@ -312,10 +311,9 @@ describe("registered decision capability", () => {
         },
       };
       setRuntimeConfigSnapshot(selected);
-      const operatorAuthority = createAdmittedRunOperatorAuthority({
+      const operatorAuthority = createTestOperatorAuthority({
         profileId: "decision-reader",
         scopes: ["operator.write"],
-        assertCurrent: () => {},
         modelPolicy: prepareOperatorModelPolicy({
           cfg: selected,
           policy: { sourceAgent: "main", allow: ["fixture/*"], deny: ["fixture/fixture-v1"] },
@@ -344,7 +342,7 @@ describe("registered decision capability", () => {
             ),
       ).rejects.toThrow(
         source === "unbound-operator"
-          ? "requires original Gateway authority"
+          ? "Decision evaluation requires its current Gateway binding."
           : "cannot use this model",
       );
       expect(evaluate).not.toHaveBeenCalled();
@@ -802,8 +800,6 @@ it.each([false, true])(
     const disposal = instance.dispose();
     release.resolve();
     try {
-      // Another admitted call can postpone host.stop(), but cannot keep this
-      // retiring instance's completed provider result current.
       await expectUnavailable(pending, "retiring");
     } finally {
       siblingRelease.resolve();

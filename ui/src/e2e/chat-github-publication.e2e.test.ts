@@ -45,7 +45,6 @@ function confirmationFixture(repository: string, pushRepository: string, branch:
     baseBranch: "main",
     branch,
     sourceHeadCommit: "1".repeat(40),
-    sourceIndexTree: "2".repeat(40),
     workspaceTree: "3".repeat(40),
   };
 }
@@ -85,8 +84,12 @@ async function newPublicationContext() {
 async function openPublicationPage(
   options: Parameters<typeof installPublicationGateway>[1] = {},
   branch?: string,
+  width?: number,
 ) {
   const page = await (await newPublicationContext()).newPage();
+  if (width) {
+    await page.setViewportSize({ width, height: width < 768 ? 844 : 800 });
+  }
   const gateway = await installPublicationGateway(page, options);
   await page.goto(
     options.sessionKey
@@ -99,6 +102,155 @@ async function openPublicationPage(
 }
 
 suite.define(() => {
+  it.each([1180, 390])(
+    "publishes an agent-prepared personal PR only after the button at %ipx",
+    async (width) => {
+      const requestId = "8c698e8a-bdc7-4927-a0f2-73a842c2d7b9";
+      const confirmation = confirmationFixture("team/demo", "alice/demo", "feature/prepared");
+      const { page, gateway } = await openPublicationPage(
+        {
+          methodResponses: {
+            "sessions.github.options": {
+              ...publicationOptions,
+              pendingPersonal: {
+                result: {
+                  requestId,
+                  status: "needs_confirmation",
+                  publisher: { source: "personal", ...personalAccount },
+                  message: "Your PR is prepared. Use Publish as me.",
+                },
+                confirmation,
+              },
+            },
+            "sessions.github.confirm": published(requestId, "team/demo", "feature/prepared"),
+          },
+        },
+        confirmation.branch,
+        width,
+      );
+      const button = page
+        .locator("article.chat-pr[data-publication-task]")
+        .getByRole("button", { name: "Publish as @alice-tools", exact: true });
+      await button.waitFor();
+      expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
+      expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
+      await button.click();
+      expect((await gateway.waitForRequest("sessions.github.confirm")).params).toMatchObject({
+        requestId,
+        requestDigest: confirmation.requestDigest,
+        account: personalAccount,
+      });
+      await page
+        .getByRole("link", { name: "Open PR", includeHidden: true })
+        .waitFor({ state: "attached" });
+      expect(await button.count()).toBe(0);
+      expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(1);
+    },
+  );
+
+  it.each([true, false])(
+    "publishes from the mobile personal-account button with shared account available: %s",
+    async (sharedAvailable) => {
+      const { page, gateway } = await openPublicationPage(
+        {
+          methodResponses: {
+            "sessions.github.options": {
+              ...publicationOptions,
+              shared: sharedAvailable ? sharedPublisher : null,
+            },
+            "sessions.github.publish": published(
+              "8c698e8a-bdc7-4927-a0f2-73a842c2d7b7",
+              "synthetic/publication-demo",
+              "feature/mobile",
+            ),
+          },
+        },
+        "feature/mobile",
+        390,
+      );
+      if (sharedAvailable) {
+        await selectPublicationAccount(page, "personal");
+      }
+      const button = publicationAction(
+        page,
+        sharedAvailable ? "Publish PR" : "Publish as @alice-tools",
+      );
+      await button.click();
+      const request = await gateway.waitForRequest("sessions.github.publish");
+      expect(request.params).toMatchObject({
+        sessionKey: "agent:main:main",
+        selection: { source: "personal", generation: personalGeneration, account: personalAccount },
+      });
+      await page
+        .getByRole("link", { name: /^Open PR/ })
+        .first()
+        .waitFor();
+      expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(1);
+      expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
+    },
+  );
+
+  it.each([1180, 390])("keeps publication status checks responsive at %ipx", async (width) => {
+    const requestId = "8c698e8a-bdc7-4927-a0f2-73a842c2d7b5";
+    const result = {
+      requestId,
+      status: "publishing",
+      publisher: sharedPublisher,
+      message: "The Gateway is publishing the reconciled workspace.",
+    };
+    const { page, gateway } = await openPublicationPage(
+      {
+        assistantName: "Lobster",
+        agentModel: "gpt-4.1",
+        workspace: "/synthetic/progress-audit",
+        communityInvite: false,
+        methodResponses: {
+          "sessions.github.options": {
+            ...publicationOptions,
+            latestShared: { result, confirmation: null },
+          },
+          "sessions.github.status": { result, confirmation: null },
+        },
+      },
+      "openclaw/publication-progress",
+      width,
+    );
+    const mobile = width === 390;
+    const surface = page.locator(
+      mobile ? ".github-publication-mobile" : ".chat-pr-branch-menu:popover-open",
+    );
+    const action = surface.locator("button.chat-pr__create");
+    if (!mobile) {
+      await surface.locator(".chat-pr__publication-status > summary").click();
+    }
+    const prior = await gateway.deferNext("sessions.github.status");
+    await action.click();
+    await gateway.waitForRequest("sessions.github.status", { after: prior });
+    await expect.poll(() => action.isDisabled()).toBe(true);
+    expect(await action.getAttribute("aria-busy")).toBe("true");
+    expect(await action.textContent()).toContain("Loading");
+    await action.locator(".btn__spinner").waitFor();
+    await gateway.rejectDeferred("sessions.github.status", {
+      code: "UNAVAILABLE",
+      message: "Synthetic status check unavailable.",
+    });
+    await expect.poll(() => action.isEnabled()).toBe(true);
+    await surface.getByText("Synthetic status check unavailable.", { exact: true }).waitFor();
+    await gateway.deferNext("sessions.github.status");
+    await action.click();
+    await expect.poll(() => action.isDisabled()).toBe(true);
+    await action.locator(".btn__spinner").waitFor();
+    await gateway.resolveDeferred("sessions.github.status", { result, confirmation: null });
+    await expect.poll(() => action.isEnabled()).toBe(true);
+    expect(await action.textContent()).toContain("Check publication");
+    expect(await action.getAttribute("aria-busy")).toBeNull();
+    expect(
+      await surface.getByText("Synthetic status check unavailable.", { exact: true }).count(),
+    ).toBe(0);
+    expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
+    expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
+  });
+
   it("carries the selected agent through the complete global publication flow", async () => {
     await suite.withPage(createLightDesktopControlUiContextOptions(), async ({ page }) => {
       const sessionKey = "global";
@@ -174,8 +326,8 @@ suite.define(() => {
       });
       const status = await gateway.waitForRequest("sessions.github.status");
       expect(status.params).toEqual({ ...target, requestId });
-      await openChatPublication(page);
-      const confirm = publicationAction(page, "Confirm original publication");
+      const surface = await openChatPublication(page);
+      const confirm = publicationAction(surface, "Publish as @alice-tools");
       await confirm.waitFor();
 
       await confirm.click();
@@ -236,8 +388,6 @@ suite.define(() => {
     await publicationAction(second, "Create PR").waitFor();
     await openChatPublication(first);
     await publicationAction(first, "Create PR").waitFor();
-    // Only the focused pane's Details is open. Its sibling must still project the
-    // admitted publication state before another user interaction reconciles it.
     expect(await second.locator(".chat-details-toggle").getAttribute("aria-expanded")).toBe(
       "false",
     );
@@ -256,8 +406,6 @@ suite.define(() => {
     await expectHiddenProjection(second, "Retry publication");
 
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(1);
-    // Exercise the normal pointer/focus path separately: it may reconcile a
-    // stale pane, but it must never create another publication identity.
     await second.click({ position: { x: 20, y: 80 } });
     await openChatPublication(second);
     const retry = publicationAction(second, "Retry publication");
@@ -295,6 +443,7 @@ suite.define(() => {
     await openChatPublication(activePane);
     const retry = publicationAction(activePane, "Retry publication");
     await retry.waitFor();
+    await page.keyboard.press("Escape");
     const originalPane = await activePane.elementHandle();
     expect(originalPane).not.toBeNull();
 
@@ -546,13 +695,16 @@ suite.define(() => {
         },
       },
     });
-    await page.getByRole("button", { name: "Confirm original publication" }).waitFor();
+    await page
+      .locator("article.chat-pr[data-publication-task]")
+      .getByRole("button", { name: "Publish as @alice-tools", exact: true })
+      .waitFor();
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
     expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
     await page.reload();
     await showPublicationBranch(gateway);
-    await openChatPublication(page);
-    const details = page.locator(".chat-pr__publication-outcome");
+    const surface = await openChatPublication(page);
+    const details = surface.locator(".chat-pr__publication-outcome");
     await expectText(details, "Publish as @alice-tools");
     await expectText(details, "team/demo → main");
     await expectText(details, "alice/demo · feature/original");
@@ -561,11 +713,11 @@ suite.define(() => {
       details.locator(".chat-pr__publication-note details"),
       confirmation.workspaceTree,
     );
-    await expectText(details, "remote outcome may still be unknown");
+    expect(await details.getByText("remote outcome may still be unknown").count()).toBe(0);
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
     expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
 
-    await page.getByRole("button", { name: "Confirm original publication" }).click();
+    await publicationAction(surface, "Publish as @alice-tools").click();
     const confirmed = await gateway.waitForRequest("sessions.github.confirm");
     expect(confirmed.params).toEqual({
       sessionKey: "agent:main:main",
@@ -607,7 +759,6 @@ suite.define(() => {
     await page
       .getByText("The original publication is still running.", { exact: true })
       .waitFor({ state: "attached" });
-    // The same profile's writer completes the request; this connection only reads it.
     await gateway.setMethodResponse("sessions.github.status", {
       result: published(requestId, "synthetic/publication-demo", "feature/original"),
       confirmation: null,
@@ -636,9 +787,7 @@ suite.define(() => {
     await gateway.waitForRequest("sessions.github.options", { after: previousOptions });
     await openPr.waitFor({ state: "hidden" });
     expect(await publicationAction(page, "Create PR").count()).toBe(0);
-    expect(await page.getByRole("button", { name: "Confirm original publication" }).count()).toBe(
-      0,
-    );
+    expect(await publicationAction(page, "Publish as @alice-tools").count()).toBe(0);
     expect(await publicationAction(page, "Publication account").count()).toBe(0);
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
     expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
@@ -657,7 +806,6 @@ suite.define(() => {
     ).length;
     await gateway.setOperatorScopes(["operator.read"]);
     await gateway.closeLatest();
-    // The new subscription proves the replacement handshake has been applied.
     await gateway.waitForRequest(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, {
       after: previousSubscriptions,
     });

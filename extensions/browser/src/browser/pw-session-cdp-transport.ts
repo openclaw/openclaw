@@ -1,16 +1,21 @@
 import type { lookup as dnsLookupCb } from "node:dns";
+import { runExec } from "openclaw/plugin-sdk/process-runtime";
+import { isWSL2Sync } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import { asOptionalRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { Browser, ConnectOverCDPTransport } from "playwright-core";
-import { isWebSocketUrl, openCdpWebSocket } from "./cdp.helpers.js";
+import { cdpNetworkLogs, createCdpNetworkLog } from "./cdp-network-log.js";
+import {
+  createCdpObservationSources,
+  runWithBrowserObservationSource,
+} from "./cdp-observation-source.js";
+import { isLoopbackHost, isWebSocketUrl, openCdpWebSocket } from "./cdp.helpers.js";
 import { resolveBrowserEngine } from "./engines/registry.js";
 import type { BrowserEngineId } from "./engines/types.js";
 import { getPlaywrightCore } from "./playwright-core.runtime.js";
 type CdpSocketLookup = typeof dnsLookupCb;
-// Playwright allocates positive command IDs and reserves -9999 for Browser.close.
-// Keep transport-owned replies below that range so Playwright never consumes them.
 const FIRST_INTERNAL_COMMAND_ID = -10_000;
 const MAX_DIAGNOSTIC_TARGETS = 3;
 const MAX_DIAGNOSTIC_TARGET_ID_CHARS = 128;
@@ -34,8 +39,6 @@ function isConnectTimeout(error: unknown): boolean {
   return message.includes("timeout") || message.includes("timed out");
 }
 
-// Playwright's browser-root handler requires browserContextId for non-browser targets.
-// Release only those root targets; nested sessions belong to Playwright's frame handler.
 function contextlessTargetParams(
   message: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
@@ -58,22 +61,19 @@ type CdpTransportOptions = {
   timeout: number;
   headers: Record<string, string>;
   lookup?: CdpSocketLookup;
-  resolveWebSocketUrl?: () => Promise<string | undefined>;
   preparedTransport?: ConnectOverCDPTransport;
   engine?: BrowserEngineId;
+  noDefaults?: boolean;
 };
 
 async function openCdpTransportSocket(
   connectionUrl: string,
   opts: CdpTransportOptions,
 ): Promise<ConnectOverCDPTransport> {
-  const resolvedConnectionUrl = isWebSocketUrl(connectionUrl)
-    ? connectionUrl
-    : await opts.resolveWebSocketUrl?.();
-  if (!resolvedConnectionUrl) {
+  if (!isWebSocketUrl(connectionUrl)) {
     throw new Error("CDP endpoint did not expose a usable WebSocket URL.");
   }
-  const ws = openCdpWebSocket(resolvedConnectionUrl, {
+  const ws = openCdpWebSocket(connectionUrl, {
     headers: opts.headers,
     handshakeTimeoutMs: opts.timeout,
     lookup: opts.lookup,
@@ -121,15 +121,22 @@ export async function connectOverCdpTransport(
   connectionUrl: string,
   opts: CdpTransportOptions,
 ): Promise<Browser> {
+  const networkLog = createCdpNetworkLog();
+  const observationSources = createCdpObservationSources();
   const normalizer = resolveBrowserEngine(opts.engine).createCdpNormalizer?.();
+  const translateLocalDownloads =
+    !opts.preparedTransport && isWSL2Sync() && isLoopbackHost(new URL(connectionUrl).hostname);
   const wire = opts.preparedTransport ?? (await openCdpTransportSocket(connectionUrl, opts));
+  let versionCommandId: number | undefined;
+  let windowsBrowser = false;
   const pageTargetIdsBySession = new Map<string, string>();
   const pendingTargetCommands = new Map<number, string>();
   let trackInitializationCommands = true;
   try {
     let onMessage: ((message: object) => void) | undefined;
     let onClose: ((reason?: string) => void) | undefined;
-    const pendingMessages: object[] = [];
+    type ObservationContext = ReturnType<typeof observationSources.receive>;
+    const pendingMessages: Array<{ message: object; source: ObservationContext }> = [];
     let pendingCloseReason: string | undefined;
     let transportClosed = false;
     let closingReason: string | undefined;
@@ -141,6 +148,8 @@ export async function connectOverCdpTransport(
         return;
       }
       transportClosed = true;
+      networkLog.clear();
+      observationSources.clear();
       normalizer?.clear();
       if (onClose) {
         onClose(reason);
@@ -161,7 +170,6 @@ export async function connectOverCdpTransport(
     const closeTransportSocket = (reason = "CDP socket closed") => {
       closingReason = reason;
       normalizer?.clear();
-      // Borrowed streams close only after the real owner acknowledges native cleanup.
       wire.close();
     };
     const sendInternalCommand = (
@@ -176,27 +184,24 @@ export async function connectOverCdpTransport(
     const releaseContextlessTarget = (params: Record<string, unknown>) => {
       const sessionId = readStringField(params, "sessionId");
       if (!sessionId) {
-        // A root attach without a session cannot use the session command path.
-        // Consume only that malformed event so Playwright cannot crash before the
-        // shared browser transport handles the next valid message.
         return;
       }
-      // Chrome dispatches session and root commands independently. Wait for the
-      // resume response before detach so the hidden target cannot stay paused.
       const resumeId = sendInternalCommand("Runtime.runIfWaitingForDebugger", undefined, sessionId);
       pendingContextlessTargetResumes.set(resumeId, sessionId);
     };
-    const scheduleMessage = (message: object) => {
+    const scheduleMessage = (message: object, source: ObservationContext) => {
       setImmediate(() => {
         if (transportClosed || closingReason) {
           return;
         }
         if (!onMessage) {
-          pendingMessages.push(message);
+          pendingMessages.push({ message, source });
           return;
         }
         try {
-          void Promise.resolve(onMessage(message)).catch((error: unknown) => {
+          void Promise.resolve(
+            runWithBrowserObservationSource(source, () => onMessage?.(message)),
+          ).catch((error: unknown) => {
             closeTransportSocket(formatErrorMessage(error));
           });
         } catch (error) {
@@ -214,6 +219,31 @@ export async function connectOverCdpTransport(
         const sessionId = readStringField(command, "sessionId");
         if (trackInitializationCommands && typeof id === "number" && id > 0 && sessionId) {
           pendingTargetCommands.set(id, sessionId);
+        }
+        const method = readStringField(command, "method");
+        if (translateLocalDownloads && method === "Browser.getVersion" && typeof id === "number") {
+          versionCommandId = id;
+        }
+        if (windowsBrowser && method === "Browser.setDownloadBehavior") {
+          const params = asOptionalRecord(command?.params);
+          const downloadPath = readStringField(params, "downloadPath");
+          if (downloadPath) {
+            void runExec("wslpath", ["-w", downloadPath], 1000)
+              .then(
+                ({ stdout }) => ({
+                  ...command,
+                  params: { ...params, downloadPath: stdout.trim() },
+                }),
+                () => message,
+              )
+              .then((next) => {
+                if (!closingReason && !transportClosed) {
+                  wire.send(normalizer?.send(next) ?? next);
+                }
+              })
+              .catch((error: unknown) => closeTransportSocket(formatErrorMessage(error)));
+            return;
+          }
         }
         try {
           wire.send(normalizer?.send(message) ?? message);
@@ -239,7 +269,7 @@ export async function connectOverCdpTransport(
         while (pendingMessages.length > 0) {
           const pending = pendingMessages.shift();
           if (pending) {
-            scheduleMessage(pending);
+            scheduleMessage(pending.message, pending.source);
           }
         }
       },
@@ -274,6 +304,11 @@ export async function connectOverCdpTransport(
               }
               continue;
             }
+            if (versionCommandId !== undefined && id === versionCommandId) {
+              versionCommandId = undefined;
+              const userAgent = readStringField(asOptionalRecord(parsed.result), "userAgent");
+              windowsBrowser = userAgent?.includes("Windows NT") ?? false;
+            }
             if (typeof id === "number") {
               pendingTargetCommands.delete(id);
             }
@@ -307,7 +342,9 @@ export async function connectOverCdpTransport(
               releaseContextlessTarget(contextlessParams);
               continue;
             }
-            scheduleMessage(parsed);
+            const source = observationSources.receive(parsed);
+            networkLog.receive(parsed, source?.kind === "request" ? source.source : undefined);
+            scheduleMessage(parsed, source);
           }
         } catch {
           closeTransportSocket();
@@ -318,20 +355,19 @@ export async function connectOverCdpTransport(
     });
     const browser = await getPlaywrightCore().chromium.connectOverCDP(transport, {
       timeout: opts.timeout,
+      noDefaults: opts.noDefaults,
     });
-    // Target-command state diagnoses only the cold attach. Stop retaining
-    // traffic once Playwright owns a usable browser for the cached session.
+    cdpNetworkLogs.set(browser, networkLog);
     trackInitializationCommands = false;
     pageTargetIdsBySession.clear();
     pendingTargetCommands.clear();
     return browser;
   } catch (error) {
+    networkLog.clear();
+    observationSources.clear();
     normalizer?.clear();
     wire.close();
     if (isConnectTimeout(error)) {
-      // Playwright waits for every attached page to initialize. Preserve the
-      // target/session facts already observed on this transport so operators
-      // can remove only the renderer that blocked a cold connection.
       const targetIds = [
         ...new Set(
           [...pendingTargetCommands.values()]

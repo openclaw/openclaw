@@ -2,8 +2,10 @@ import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 
 export type AttachmentPayload = {
   blob?: Blob;
+  bytes?: ArrayBuffer;
   dataUrl?: string;
   previewUrl?: string;
+  imageSize?: { width: number; height: number };
   videoPoster?: {
     controller: AbortController;
     promise: Promise<string | null>;
@@ -11,7 +13,6 @@ export type AttachmentPayload = {
   };
 };
 
-// Application teardown needs synchronous release without loading media preparation.
 export const payloads = new Map<string, AttachmentPayload>();
 
 export function revokeObjectUrl(url: string | undefined): void {

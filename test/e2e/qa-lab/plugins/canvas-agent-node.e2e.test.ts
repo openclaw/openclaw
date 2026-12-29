@@ -1,4 +1,3 @@
-// Canvas QA proof crosses the registered agent tool and a real Gateway/node socket.
 import path from "node:path";
 import { expect, it } from "vitest";
 import canvasPlugin from "../../../../extensions/canvas/index.js";

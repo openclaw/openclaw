@@ -5,7 +5,6 @@ import {
 
 const RENDER_UNQUOTED_VALUE_BREAK = /["'=<>`]/;
 
-/** Keep rendering's href grammar distinct from complete visibility attribute names. */
 export function readHtmlAttribute(
   input: string,
   attribute: string,
@@ -26,7 +25,6 @@ export function readHtmlAttribute(
       pos += 1;
     }
     const nameStart = pos;
-    // Visibility consumes a leading equals sign as part of a malformed name.
     if (!rendering && input.charAt(pos) === "=") {
       pos += 1;
     }

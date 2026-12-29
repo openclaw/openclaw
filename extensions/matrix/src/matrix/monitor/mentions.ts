@@ -13,23 +13,11 @@ function decodeVisibleHtmlEntities(value: string): string {
   });
 }
 
-/**
- * Replaces each `<[^>]+>` with a space. No tag can end after the last `>`, so the
- * regex only runs on that prefix and an unterminated `<` run stays linear.
- */
 function stripHtmlTags(value: string): string {
   const end = value.lastIndexOf(">") + 1;
   return value.slice(0, end).replace(/<[^>]+>/g, " ") + value.slice(end);
 }
 
-/**
- * `href` and label of each anchor, matching the captures of
- * `/<a\b[^>]*href=(["'])(https:\/\/matrix\.to\/#[^"']+)\1[^>]*>(.*?)<\/a>/gis`: the last
- * usable `href=` inside the opening tag wins, the quoted value may contain `>`, and the
- * label ends at the first `</a>`. Each `<a` start is resolved from precomputed next-`>`,
- * next-quote and next-`</a>` positions plus a forward-only candidate cursor, so the scan
- * is linear in the length of sender-controlled HTML.
- */
 function* matrixToAnchors(html: string): Generator<{ href: string; label: string }> {
   const length = html.length;
   const nextGt = new Int32Array(length + 1).fill(length);
@@ -41,8 +29,6 @@ function* matrixToAnchors(html: string): Generator<{ href: string; label: string
   }
   const closes = Array.from(html.matchAll(/<\/a>/gi), (match) => match.index);
   let nextClose = 0;
-  // A usable href needs a non-empty value, its own closing quote, a later `>` and a
-  // `</a>` after that `>`, whichever `<a` it ends up inside.
   const candidates: Array<{ start: number; href: string; labelStart: number; labelEnd: number }> =
     [];
   for (const match of html.matchAll(/href=(["'])https:\/\/matrix\.to\/#/gi)) {
@@ -60,7 +46,6 @@ function* matrixToAnchors(html: string): Generator<{ href: string; label: string
       nextClose += 1;
     }
     if (nextClose === closes.length) {
-      // Later candidates end their tags no earlier, so none of them can close either.
       break;
     }
     candidates.push({
@@ -71,14 +56,11 @@ function* matrixToAnchors(html: string): Generator<{ href: string; label: string
     });
   }
   let resumeAt = 0;
-  // Count of candidates starting at or before the current tag's last usable index. That
-  // index never decreases from one `<a` to the next, so the cursor only moves forward.
   let candidatesBefore = 0;
   for (const open of html.matchAll(/<a\b/gi)) {
     if (open.index < resumeAt) {
       continue;
     }
-    // `[^>]*` before `href=`: any characters except `>`.
     const firstStart = open.index + open[0].length;
     const lastStart = nextGt[firstStart]! - 1;
     while (
@@ -124,8 +106,6 @@ function hasVisibleNativeMatrixUserMention(text: string | undefined, userId: str
     return false;
   }
 
-  // Historical localparts can end in any punctuation, so shorthand must stay
-  // bare; colon plus visible whitespace is safe because localparts forbid colon.
   const pattern = new RegExp(
     String.raw`(?:^|\p{White_Space})(?:${escapeRegExp(userId)}(?=$|\p{White_Space}|:\p{White_Space}|[,!?;](?=$|\p{White_Space}))|${escapeRegExp(`@${localpart}`)}(?=$|\p{White_Space}|:\p{White_Space}))`,
     "u",
@@ -218,13 +198,6 @@ export function resolveMentions(params: {
   const visibleRoomMention =
     hasVisibleRoomMention(params.text) || hasVisibleRoomMention(params.content.formatted_body);
 
-  /**
-   * Check if formatted_body contains a matrix.to link whose visible label still
-   * looks like a real mention for the given user. Do not trust href alone, since
-   * senders can hide arbitrary matrix.to links behind unrelated link text.
-   * Many Matrix clients (including Element) use HTML links in formatted_body instead of
-   * or in addition to the m.mentions field.
-   */
   function checkFormattedBodyMention(userId: string): boolean {
     const formattedBody = params.content.formatted_body;
     const { displayName, mentionRegexes } = params;
@@ -265,8 +238,6 @@ export function resolveMentions(params: {
   }
 
   const mentionedInFormattedBody = params.userId ? checkFormattedBodyMention(params.userId) : false;
-  // Native mentions may use visible plain-text Matrix IDs without HTML. Keep
-  // exact metadata ownership and visibility so forged mentions stay inert.
   const metadataBackedUserMention = Boolean(
     params.userId &&
     mentionedUsers.has(params.userId) &&

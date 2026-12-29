@@ -78,7 +78,6 @@ async function main() {
         env: process.env,
       });
       if (publishedOperation === "seed") {
-        // The published SDK and ledger own the real synchronous database commits.
         kv.register("authored", userData);
         const ledger = await binding(root, "update-run-ledger", "createUpdateRun");
         value = ledger.call({
@@ -92,8 +91,6 @@ async function main() {
       }
     }
     fs.writeSync(1, JSON.stringify(value));
-    // Owner calls have committed before this synchronous result. Their idle
-    // worker handles must not keep the disposable published probe alive.
     process.exit(0);
   }
   phase = "read-package-identities";
@@ -101,8 +98,6 @@ async function main() {
   const candidate = readWorkerCellPackageIdentity(candidateRoot);
   assert.equal(baseline.version, "2026.10.9");
   assert.notEqual(baseline.buildInfo.buildId, candidate.buildInfo.buildId);
-  // Different releases share process-global worker registries. Keep published
-  // imports in their own process instead of contaminating the candidate host.
   const published = (operation, input = "") =>
     JSON.parse(
       execFileSync(
@@ -351,11 +346,7 @@ await main().catch(
       } finally {
         fs.closeSync(fd);
       }
-    } catch {
-      // Evidence failure must not expose the exception it was meant to keep private.
-    }
-    // Only installed public module names and numeric coordinates leave private evidence.
-    // Prefer causes so wrapper frames cannot crowd the failing owner out of the cap.
+    } catch {}
     const sites = [];
     for (
       let cause = error, depth = 0;
@@ -384,8 +375,6 @@ await main().catch(
         : "[older-runtime-recovery] private driver diagnostic unavailable\n",
     );
     fs.writeSync(2, "[older-runtime-recovery] FAILED (exit 1)\n");
-    // The disposable container owns remaining fixture children. Let its EXIT
-    // capture run now, before their live handles consume the whole-cell deadline.
     process.exit(1);
   },
 );

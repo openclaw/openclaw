@@ -132,3 +132,12 @@ for (const [name, result, missingGroup = false] of [
     );
   });
 }
+
+test("readiness accepts the session's TDLib or newer, never older", async () => {
+  const { tdlibVersionAtLeast } = await import("./telegram-test-doctor.mjs");
+  assert.equal(tdlibVersionAtLeast("1.8.71", "1.8.67"), true);
+  assert.equal(tdlibVersionAtLeast("1.8.67", "1.8.67"), true);
+  assert.equal(tdlibVersionAtLeast("1.10.0", "1.9.9"), true);
+  assert.equal(tdlibVersionAtLeast("1.8.66", "1.8.67"), false);
+  assert.equal(tdlibVersionAtLeast("", "1.8.67"), false);
+});

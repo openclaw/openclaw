@@ -1,11 +1,13 @@
 import fs from "node:fs/promises";
 import { insideGitCheckout, runGit } from "../agents/worktrees/git.js";
-import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   OpenClawStateLeaseError,
-  type OpenClawStateLeaseContext,
-  withOpenClawStateLease,
+  type OpenClawStateAsyncLeaseContext,
+  withOpenClawStateLeaseAsync,
 } from "../state/openclaw-state-lease.js";
+import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import type { ProjectCheckoutAcquisition } from "./project-registry.types.js";
 
 const PROJECT_CHECKOUT_LEASE_MS = 30_000;
 const PROJECT_CHECKOUT_WAIT_MS = 30_000;
@@ -14,7 +16,6 @@ export class ProjectCheckoutError extends Error {
   override name = "ProjectCheckoutError";
 }
 
-/** Immediate acquisition failed before the protected operation could start. */
 export class ProjectCheckoutBusyError extends OpenClawStateLeaseError {
   constructor(cause: OpenClawStateLeaseError) {
     super(cause.message, { code: cause.code, cause });
@@ -23,26 +24,29 @@ export class ProjectCheckoutBusyError extends OpenClawStateLeaseError {
 
 export async function withProjectCheckoutLifecycle<T>(
   repoRoot: string,
-  options: OpenClawStateDatabaseOptions & {
+  options: ProjectCheckoutAcquisition & {
+    context: OpenClawStateWorkerContext;
     signal?: AbortSignal;
-    waitMs?: number;
     operation?: string;
   },
-  run: (lease: OpenClawStateLeaseContext) => Promise<T>,
+  run: (lease: OpenClawStateAsyncLeaseContext) => Promise<T>,
 ): Promise<T> {
+  const requestedWaitMs =
+    options.waitMs ?? resolveTimeoutMs("projects.project-checkout-wait", PROJECT_CHECKOUT_WAIT_MS);
+  const waitMs = Math.min(requestedWaitMs, options.maxWaitMs ?? requestedWaitMs);
   let entered = false;
   try {
-    return await withOpenClawStateLease(
+    return await withOpenClawStateLeaseAsync(
       {
         scope: "projects.checkout",
         key: repoRoot,
         signal: options.signal,
-        database: { scope: "shared", options },
         leaseMs: PROJECT_CHECKOUT_LEASE_MS,
-        waitMs: options.waitMs ?? PROJECT_CHECKOUT_WAIT_MS,
+        waitMs,
         leaseLabel: "project checkout lease",
         operationLabel: options.operation ?? "projects.checkout.lifecycle",
       },
+      options.context,
       (lease) => {
         entered = true;
         return run(lease);
@@ -51,7 +55,7 @@ export async function withProjectCheckoutLifecycle<T>(
   } catch (error) {
     if (
       !entered &&
-      options.waitMs === 0 &&
+      waitMs === 0 &&
       error instanceof OpenClawStateLeaseError &&
       error.code === "OPENCLAW_STATE_LEASE_HELD"
     ) {
@@ -74,7 +78,7 @@ export async function resolveProjectDirectory(projectPath: string): Promise<stri
 
 export async function resolveProjectCheckout(projectPath: string) {
   const requested = await resolveProjectDirectory(projectPath);
-  if (!insideGitCheckout(requested)) {
+  if (!(await insideGitCheckout(requested))) {
     throw new ProjectCheckoutError(`project path is not a git checkout: ${projectPath}`);
   }
   const rootResult = await runGit(requested, ["rev-parse", "--show-toplevel"], {
@@ -83,7 +87,6 @@ export async function resolveProjectCheckout(projectPath: string) {
   if (rootResult.code !== 0) {
     throw new ProjectCheckoutError(`project path is not a git checkout: ${projectPath}`);
   }
-  // Git appends one LF; other trailing whitespace can belong to the checkout path.
   const repoRoot = await fs.realpath(rootResult.stdout.replace(/\n$/, "")).catch(() => {
     throw new ProjectCheckoutError(`project checkout root is unavailable: ${projectPath}`);
   });

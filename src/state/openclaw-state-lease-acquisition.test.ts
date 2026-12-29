@@ -76,16 +76,17 @@ it("names the checkout operation holding up foreground preparation", async () =>
   await withOpenClawTestState({ label: "checkout-owner" }, async ({ env }) => {
     const capture = createWarnLogCapture("checkout-owner");
     const abort = new AbortController();
+    const context = workerContext.captureOpenClawStateWorkerContext({ env });
     vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async () => abort.abort());
     try {
       await withProjectCheckoutLifecycle(
         "synthetic-project",
-        { env, operation: "worktree.maintenance.retire" },
+        { context, operation: "worktree.maintenance.retire" },
         async () => {
           await expect(
             withProjectCheckoutLifecycle(
               "synthetic-project",
-              { env, signal: abort.signal },
+              { context, signal: abort.signal },
               async () => {},
             ),
           ).rejects.toMatchObject({ code: "OPENCLAW_STATE_LEASE_ABORTED" });
@@ -293,7 +294,6 @@ it.each(["maintenance", "generic", "cancelled"] as const)(
         .spyOn(stateDatabaseOpen, "openUnpublishedStateDatabase")
         .mockImplementation((options) => {
           const database = open(options);
-          // Keep initialization and ownership real; only its elapsed cost is simulated.
           if (clock) {
             clock.mockReturnValue(2_500);
             controller.abort(new Error("cancel preparation"));
@@ -397,7 +397,6 @@ it.each(["acquired", "held", "store-unavailable"] as const)(
           expect(error).toMatchObject({ cause: { errcode: 5 } });
           throw error;
         } finally {
-          // The caller ends before the awaiting lease owner consumes the worker's result.
           controller.abort(new Error("cancel pending acquisition"));
         }
       });

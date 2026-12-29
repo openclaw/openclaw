@@ -15,7 +15,6 @@ export class ExecProcessPreflightError extends Error {
   }
 }
 
-/** Retain launch custody separately from process lifetime and proven-no-initiation fallback. */
 export function createExecLaunchLifecycle(
   initialInitiation?: SpawnInitiation,
   initialRelease?: (reason?: "retry") => void,
@@ -30,12 +29,9 @@ export function createExecLaunchLifecycle(
     },
     release,
     async prepare(
-      assertSource: (() => void) | undefined,
       beforeSpawn: (() => Promise<AgentToolResult<ExecToolDetails> | undefined>) | undefined,
     ) {
-      assertSource?.();
       const denied = await beforeSpawn?.();
-      assertSource?.();
       if (denied) {
         throw new ExecProcessPreflightError(denied);
       }

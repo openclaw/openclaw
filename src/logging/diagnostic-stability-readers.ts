@@ -77,11 +77,22 @@ export function assignOptionalFields<T extends object, K extends keyof T & strin
   fields: readonly K[],
   read: (value: unknown, label: string) => T[K] | undefined,
 ): void {
-  // The fixed order preserves serialized fields and the first failing validation label.
   for (const key of fields) {
     const parsed = read(source[key], `${label}.${key}`);
     if (parsed !== undefined) {
       target[key] = parsed;
     }
   }
+}
+
+export function readNumberMap(value: unknown, label: string): Record<string, number> {
+  const source = readObject(value, label);
+  const result: Record<string, number> = {};
+  for (const [key, entry] of Object.entries(source)) {
+    if (!SAFE_REASON_CODE.test(key)) {
+      continue;
+    }
+    result[key] = readRequiredNumber(entry, `${label}.${key}`);
+  }
+  return result;
 }

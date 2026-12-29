@@ -18,6 +18,8 @@ it.skipIf(process.platform !== "win32")(
     let jobId: string | undefined;
     let client: Awaited<ReturnType<typeof connectGatewayClient>> | undefined;
     const finished = createDeferred<Record<string, unknown>>();
+    const earlyFinishes = new Map<string, Record<string, unknown>>();
+    const agentId = "main";
     return runQaGatewayTestFixture(
       context,
       async ({ signal, verifyCleanup }) => {
@@ -25,6 +27,7 @@ it.skipIf(process.platform !== "win32")(
           name: `windows-cron-process-identity-${process.pid}`,
           signal,
           verifyCleanup,
+          config: { agents: { entries: { [agentId]: {} } } },
           env: {
             OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
             OPENCLAW_SKIP_CRON: undefined,
@@ -34,34 +37,42 @@ it.skipIf(process.platform !== "win32")(
         signal.throwIfAborted();
         await instance.startGateway();
         signal.throwIfAborted();
-        client = await connectGatewayClient({
-          url: instance.url,
-          token: instance.gatewayToken,
-          requestTimeoutMs: 30_000,
-          signal,
-          verifyCleanup,
-          onEvent: (event) => {
-            if (
-              event.event === "cron" &&
-              isRecord(event.payload) &&
-              event.payload.jobId === jobId &&
-              event.payload.action === "finished"
-            ) {
-              finished.resolve(event.payload);
-            }
-          },
-        });
+        try {
+          client = await connectGatewayClient({
+            url: instance.url,
+            token: instance.gatewayToken,
+            requestTimeoutMs: 30_000,
+            signal,
+            verifyCleanup,
+            onEvent: (event) => {
+              if (
+                event.event === "cron" &&
+                isRecord(event.payload) &&
+                typeof event.payload.jobId === "string" &&
+                event.payload.action === "finished"
+              ) {
+                if (event.payload.jobId === jobId) {
+                  finished.resolve(event.payload);
+                } else if (!jobId) {
+                  earlyFinishes.set(event.payload.jobId, event.payload);
+                }
+              }
+            },
+          });
+        } catch (error) {
+          throw new Error(`${String(error)}\n${await instance.diagnose()}`, { cause: error });
+        }
         signal.throwIfAborted();
         const job = await client.request<{ id: string }>(
           "cron.add",
           {
             name: "Windows process identity proof",
+            agentId,
             enabled: true,
             deleteAfterRun: false,
-            schedule: { kind: "at", at: new Date(Date.now() + 2_000).toISOString() },
+            schedule: { kind: "at", at: new Date().toISOString() },
             sessionTarget: "main",
             wakeMode: "next-heartbeat",
-            // Exercise receipt ownership without waiting for a session to adopt a reminder.
             payload: { kind: "script", script: "return {};", toolsAllow: [] },
           },
           { signal },
@@ -69,8 +80,7 @@ it.skipIf(process.platform !== "win32")(
         jobId = job.id;
         signal.throwIfAborted();
 
-        // History is recorded before receipt finalization; the finished event follows its commit.
-        const terminal = await withinTest(finished.promise, signal);
+        const terminal = earlyFinishes.get(jobId) ?? (await withinTest(finished.promise, signal));
 
         signal.throwIfAborted();
         using database = new DatabaseSync(

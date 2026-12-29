@@ -225,7 +225,6 @@ describe("session transcript runtime SDK", () => {
     let queuedWrites = 0;
     vi.spyOn(sessionEntryWriter, "runSessionEntryWorkerOperation").mockImplementation((params) => {
       const pending = enqueueWrite(params);
-      // Preparation reserves the existing FIFO before this worker owner first yields.
       if (params.candidateKind === "session-transcript-locked" && ++queuedWrites === 2) {
         secondQueued.resolve();
       }
@@ -386,7 +385,6 @@ describe("native transcript catalog SDK", () => {
       } finally {
         sql.restore();
       }
-      // The shared display projection removes the standalone trailing control line.
       expect(first.items.map((item) => [item.type, item.text])).toEqual([
         ["agentMessage", "Answer"],
         ["agentMessage", "Second answer part"],
@@ -467,7 +465,6 @@ describe("native transcript catalog SDK", () => {
       const mixedProjectionCursor = JSON.parse(
         Buffer.from(first.nextCursor, "base64url").toString("utf8"),
       );
-      // Before the text-only projection, cursor offsets also counted tools and thinking.
       mixedProjectionCursor.scope = createHash("sha256")
         .update(
           JSON.stringify([
@@ -487,7 +484,7 @@ describe("native transcript catalog SDK", () => {
       });
       const next = await read(2, first.nextCursor);
       expect(next.items.map((item) => item.text)).toEqual(["one"]);
-      await expect(read(2, "not-a-cursor")).rejects.toThrow("Invalid session transcript cursor");
+      await expect(read(2, "not-a-cursor")).rejects.toThrow("Invalid chat history cursor");
       for (const limit of [0, 201, 1.5, Number.NaN]) {
         await expect(read(limit)).rejects.toThrow("limit must be an integer");
       }
@@ -510,7 +507,6 @@ describe("native transcript catalog SDK", () => {
         parentId: "message-3",
         targetId: "message-0",
       });
-      // Join the writer's scheduled rebuild before testing read-only cursor validation.
       await waitForSessionTranscriptIndexReconcile({ agentId: scope.agentId });
       expect((await read(2)).items.map((item) => item.text)).toEqual(["one"]);
       await expect(read(2, first.nextCursor)).rejects.toThrow("no longer matches");
@@ -525,7 +521,6 @@ describe("native transcript catalog SDK", () => {
         });
       }
       await waitForSessionTranscriptIndexReconcile({ agentId: scope.agentId });
-      // Equal-length branch replacements must not reuse the old ordinal as an anchor.
       await expect(read(2, first.nextCursor)).rejects.toThrow("no longer matches");
     });
   });

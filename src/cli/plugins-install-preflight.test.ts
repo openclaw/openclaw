@@ -1,10 +1,10 @@
-// Invalid plugin install requests must fail before persistent state or source execution.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { parseGitPluginSpec } from "../plugins/git-install.js";
+import { withUserPathBaseDirectory } from "../infra/home-dir.js";
+import { parseGitPluginSpec } from "../plugins/git-source-spec.js";
 import { resolvePluginInstallSourcePlan } from "../plugins/install-source-plan.js";
 import * as fixture from "./plugins-cli-test-helpers.js";
 
@@ -55,6 +55,40 @@ describe("plugin install mutation-free preflight", () => {
       );
   });
 
+  it.each([
+    { raw: "@scope/demo", packageName: "@scope/demo", version: undefined },
+    { raw: "@scope/demo@ 1.2.4", packageName: "@scope/demo", version: "1.2.4" },
+    { raw: "@Scope/Demo@Beta+signed", packageName: "@Scope/Demo", version: "Beta+signed" },
+  ])(
+    "prefers the scoped registry spec $raw over a matching path",
+    ({ raw, packageName, version }) => {
+      const root = tempDirs.make("plugin-scoped-install-");
+      fs.mkdirSync(path.join(root, raw), { recursive: true });
+      withUserPathBaseDirectory(root, () => {
+        expect(resolvePluginInstallSourcePlan({ raw, mode: "install" })).toMatchObject({
+          request: { source: "clawhub", packageName, version },
+        });
+        expect(resolvePluginInstallSourcePlan({ raw: `./${raw}`, mode: "install" })).toMatchObject({
+          request: { source: "local", path: path.join(root, raw) },
+        });
+      });
+    },
+  );
+
+  it.each(["@scope/demo~local", "@scope/demo@beta/subdir"])(
+    "keeps an existing path that is not a scoped ClawHub locator: %s",
+    (raw) => {
+      const root = tempDirs.make("plugin-scoped-install-");
+      const localPath = path.join(root, raw);
+      fs.mkdirSync(localPath, { recursive: true });
+      withUserPathBaseDirectory(root, () => {
+        expect(resolvePluginInstallSourcePlan({ raw, mode: "install" })).toMatchObject({
+          request: { source: "local", path: localPath },
+        });
+      });
+    },
+  );
+
   it.each([false, true])("resolves a local archive file URL (localhost=%s)", async (localhost) => {
     const archive = path.join(tempDirs.make("plugin-file-url-"), "demo ü #%.tgz");
     fs.writeFileSync(archive, "fixture");
@@ -67,6 +101,68 @@ describe("plugin install mutation-free preflight", () => {
       expect.objectContaining({ path: archive }),
     );
     expect(fixture.runtimeErrors.at(-1)).toContain("path install disabled in test");
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    { flags: [], mode: {} },
+    { flags: ["--link"], mode: { dryRun: true } },
+  ])(
+    "installs the plugin a symlinked parent's `..` leads to, keeping its final link $flags",
+    async ({ flags, mode }: { flags: string[]; mode: { dryRun?: boolean } }) => {
+      const root = fs.realpathSync(tempDirs.make("plugin-symlink-parent-"));
+      fs.mkdirSync(path.join(root, "physical", "nested"), { recursive: true });
+      fs.mkdirSync(path.join(root, "physical", "plugin-real"));
+      fs.symlinkSync("plugin-real", path.join(root, "physical", "plugin-b"));
+      fs.mkdirSync(path.join(root, "plugin-b"));
+      fs.symlinkSync(path.join(root, "physical", "nested"), path.join(root, "selected"));
+
+      await expect(install(`${root}/selected/../plugin-b`, ...flags)).rejects.toThrow("__exit__:1");
+      expect(fixture.installPluginFromPathMock).toHaveBeenCalledWith(
+        expect.objectContaining({ path: path.join(root, "physical", "plugin-b"), ...mode }),
+      );
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "names the typed path when a folder before `..` is missing",
+    async () => {
+      const root = fs.realpathSync(tempDirs.make("plugin-missing-parent-"));
+      fs.mkdirSync(path.join(root, "plugin-b"));
+      await expectRejected(
+        [`${root}/missing/../plugin-b`],
+        `Plugin path not found: ${root}/missing/../plugin-b (ENOENT`,
+      );
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "plans the local Git repository a symlinked parent's `..` leads to",
+    () => {
+      const root = fs.realpathSync(tempDirs.make("plugin-git-symlink-parent-"));
+      fs.mkdirSync(path.join(root, "physical", "nested"), { recursive: true });
+      fs.mkdirSync(path.join(root, "physical", "repo"));
+      fs.mkdirSync(path.join(root, "repo"));
+      fs.symlinkSync(path.join(root, "physical", "nested"), path.join(root, "selected"));
+      const selected = path.relative(process.cwd(), path.join(root, "selected"));
+
+      expect(
+        resolvePluginInstallSourcePlan({ raw: `git:${selected}/../repo`, mode: "install" }),
+      ).toMatchObject({
+        request: {
+          source: "git",
+          spec: `git:${pathToFileURL(path.join(root, "physical", "repo")).href}`,
+        },
+      });
+    },
+  );
+
+  it("passes the full local Git tag to the installer", () => {
+    const plan = resolvePluginInstallSourcePlan({ raw: "git:./demo#demo@1.2.3", mode: "install" });
+    const git = plan.ok && plan.request.source === "git" && parseGitPluginSpec(plan.request.spec);
+    expect(git).toMatchObject({
+      url: pathToFileURL(path.resolve("demo")).href.replaceAll("@", "%40"),
+      ref: "demo@1.2.3",
+    });
   });
 
   it("resolves registered marketplace shorthand before ordinary source classification", async () => {
@@ -116,6 +212,11 @@ describe("plugin install mutation-free preflight", () => {
     [["\t"], "Plugin install source must not be empty."],
     [["demo", "--marketplace", ""], "--marketplace requires a non-empty source."],
     [["demo", "--marketplace", "\t"], "--marketplace requires a non-empty source."],
+    [
+      ["demo", "--bundled", "--marketplace", "local/repo"],
+      "Choose either --bundled or --marketplace.",
+    ],
+    [["unknown-bundled-fixture", "--bundled"], "Unknown bundled plugin: unknown-bundled-fixture"],
     [
       ["demo", "--marketplace", "local/repo", "--link"],
       "--link is not supported with --marketplace.",

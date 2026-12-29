@@ -56,9 +56,9 @@ export async function renderChatModelControls(
     modelControlsUpdates.set(container, (next) => view.update(next));
   }
   if (renderProps.modelPickerOpen) {
-    // The first open compiles the lazy panel under the full CI shard's load.
     await waitForSolid(
-      () => expect(container.querySelector(".chat-controls__model-menu")).not.toBeNull(),
+      () =>
+        expect(container.querySelector(".chat-controls__model-menu[aria-label]")).not.toBeNull(),
       { timeout: 5_000 },
     );
   }
@@ -97,6 +97,7 @@ export function createPasteEvent(
   const event = new Event("paste", { bubbles: true, cancelable: true });
   Object.defineProperty(event, "clipboardData", {
     value: {
+      files: [],
       items: Object.assign(Object.fromEntries(itemTypes.map((type, index) => [index, { type }])), {
         length: itemTypes.length,
       }),
@@ -377,13 +378,12 @@ export function getThinkingReasoningValueLabel(container: Element): string {
     "[data-chat-thinking-preview-committed]:not([hidden]), " +
       "[data-chat-thinking-preview-index]:not([hidden])",
   );
-  // The level text precedes the optional Default badge.
   return preview?.firstChild?.textContent?.trim() ?? "";
 }
 
 export function createDragEvent(type: string, types = ["Files"]): Event {
   const event = new Event(type, { bubbles: true, cancelable: true });
-  Object.defineProperty(event, "dataTransfer", { value: { types } });
+  Object.defineProperty(event, "dataTransfer", { value: { types, files: [], getData: () => "" } });
   return event;
 }
 
@@ -408,7 +408,6 @@ export function replaceSkillCommands(
   ]);
 }
 
-// Separate user gestures run in separate browser tasks, after Solid has settled.
 export function inputDraft(container: HTMLElement, value: string) {
   const textarea = container.querySelector<HTMLTextAreaElement>("textarea");
   expect(textarea).toBeInstanceOf(HTMLTextAreaElement);

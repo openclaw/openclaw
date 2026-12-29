@@ -27,7 +27,6 @@ export type CronRuntimeRowsMutation<T> = (context: {
   value: T;
 };
 
-/** The caller owns the transaction; target rows and their authority are reread under its write lock. */
 export function mutateCronRuntimeRowsInDatabase<T>(params: {
   database: EngineConnection;
   storeKey: string;

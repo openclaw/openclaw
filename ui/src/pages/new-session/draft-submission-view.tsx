@@ -29,9 +29,7 @@ export function NewSessionSubmission(props: {
   const json = createMemo(() => parseMarkdownJson(markdown()));
   const imageOptions = createMemo(() => ({ onOpenImage: props.onOpenImage }));
   const textOptions = { role: "user", isStreaming: false };
-  const markdownOptions = { codeBlockChrome: "none" } as const;
-  // Keep Markdown passive until Chat mounts its interaction owners. Uploaded
-  // images have their own lightbox handler and remain interactive while pending.
+  const markdownOptions = { codeBlockChrome: "none", codeBlockInteraction: "wrap" } as const;
   return (
     <div class="new-session-page__starting chat-thread-inner">
       <div
@@ -88,8 +86,7 @@ export function NewSessionSubmission(props: {
             </Show>
           </div>
         </div>
-        {/* Chat reserves this row on every user turn; omitting it here would
-            move the working indicator down when Chat replaces this preview. */}
+        {}
         <div class="chat-group-footer">
           <Show when={props.avatarPlacement === "footer" ? normalized().sender : undefined}>
             {(sender) => (

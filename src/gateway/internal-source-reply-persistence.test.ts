@@ -82,7 +82,6 @@ async function createSourceReplyFixture(state: OpenClawTestState) {
       return;
     }
     updates.push(update);
-    // Observe records at publication, before a wrongly late write could make the test pass.
     const { entries } = managedImageRecordReadOperations["managedImages.entries"](
       { sessionKey },
       database.db,
@@ -215,7 +214,6 @@ async function expectOriginalBytes(records: Records) {
 async function createPartialPromotion(fixture: Fixture) {
   const { persist, events: readEvents, records: readRecords, updates } = fixture;
   let promotions = 0;
-  // Refuse the second native commit, retaining the real update and rollback.
   const fault = probe.admission(operationAdmission, (request, grant, admit) => {
     if (
       request.stage === "commit" &&

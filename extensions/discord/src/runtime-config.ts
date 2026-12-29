@@ -26,7 +26,6 @@ function withSourceActivities(
   };
 }
 
-/** Restores plugin-owned sensitive Activity config onto the resolved runtime shape. */
 export function selectDiscordActivitiesRuntimeConfig(inputConfig: OpenClawConfig): OpenClawConfig {
   const runtimeConfig = selectDiscordRuntimeConfig(inputConfig);
   const sourceDiscord = getRuntimeConfigSourceSnapshot()?.channels?.discord;

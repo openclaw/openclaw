@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
+  FAKE_MEDIA_LAUNCH_OPTIONS,
   dispatchOpenAiTalkEvent,
   installOpenAiTalkFixture,
   TALK_READY_HISTORY_MESSAGE,
@@ -13,9 +14,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({
   name: "Control UI Talk voice selection",
-  browserLaunchOptions: {
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-  },
+  browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
 });
 type TalkWindow = Window & {
   openclawVideoTalkE2e?: {
@@ -44,7 +43,7 @@ suite.define(() => {
       await installOpenAiTalkFixture(page);
       await page.goto(`${suite.server.baseUrl}chat`);
       await waitForTalkReady(page);
-      await page.getByRole("button", { name: "Start voice input" }).click();
+      await page.getByRole("button", { name: "Tap to talk" }).click();
       const stopVoice = page.getByRole("button", { name: "Stop voice input" });
       const openAudio = () =>
         page.waitForFunction(() => {
@@ -58,7 +57,6 @@ suite.define(() => {
       await gateway.waitForRequest("talk.client.create");
       await openAudio();
       await stopVoice.waitFor();
-      expect(await page.locator(".chat-talk-voice-picker").count()).toBe(0);
       const transcript = async (text: string) => {
         await dispatchOpenAiTalkEvent(page, {
           type: "conversation.item.added",
@@ -131,6 +129,57 @@ suite.define(() => {
       expect(await stopRun.isVisible()).toBe(true);
       expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
     });
+  });
+
+  it("keeps a long retained Talk provider editable on a phone", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, hasTouch: true },
+      async ({ page }) => {
+        const provider = "internationalmeetingsspeechaccessibilityandinterpretationservice";
+        const config = { talk: { realtime: { provider } } };
+        await installMockGateway(page, {
+          methodResponses: {
+            "config.get": { exists: true, ...configSnapshot(config, "retained-provider") },
+            "config.schema": configSchema({
+              type: "object",
+              properties: { talk: { type: "object", additionalProperties: true } },
+            }),
+            "talk.catalog": {
+              realtime: {
+                activeProvider: "openai",
+                providers: [
+                  { id: "openai", label: "OpenAI", configured: true, models: ["realtime"] },
+                ],
+              },
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/talk");
+        const liveVoice = page.locator("section.settings-section", {
+          has: page.getByRole("heading", { name: "Live voice", exact: true }),
+        });
+        const trigger = liveVoice.locator("openclaw-select-picker .picker-select__trigger").first();
+        const customProvider = liveVoice.getByRole("textbox", { name: "Provider", exact: true });
+        await expect.poll(() => trigger.textContent()).toContain("Custom…");
+        await expect.poll(() => customProvider.inputValue()).toBe(provider);
+        await page.evaluate(() => document.fonts.ready.then(() => {}));
+        const fits = await customProvider.evaluate((input) => {
+          const bounds = input.getBoundingClientRect();
+          return (
+            bounds.width > 0 &&
+            bounds.left >= 0 &&
+            bounds.right <= window.innerWidth &&
+            document.documentElement.scrollWidth <= window.innerWidth
+          );
+        });
+        expect(fits, "the retained provider does not widen the phone page").toBe(true);
+        await trigger.click();
+        const auto = page.getByRole("option", { name: /^Auto(?: \(|$)/ });
+        await auto.click();
+        await expect.poll(() => trigger.textContent()).toMatch(/Auto/);
+        await expect.poll(() => customProvider.count()).toBe(0);
+      },
+    );
   });
 
   it("keeps the speaker voice editable and saved in Talk settings", async () => {

@@ -4,7 +4,8 @@ import { DialogHeader } from "../../components/solid/dialog-header.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
 
 export type PluginToolPreview = {
-  name: string;
+  id: string;
+  label: string;
   description?: string;
   parameters?: Array<{ name: string; required: boolean; type?: string; description?: string }>;
 };
@@ -17,11 +18,15 @@ export function showPluginToolPreview(tool: PluginToolPreview, signal: AbortSign
     render(() => (
       <openclaw-modal-dialog
         class="plugin-tool-dialog"
-        label={tool.name}
+        label={tool.label}
         onModal-cancel={() => finish(undefined)}
       >
         <article class="oc-dialog plugin-tool-preview">
-          <DialogHeader title={tool.name} onClose={() => finish(undefined)} />
+          <DialogHeader
+            title={tool.label}
+            description={tool.label !== tool.id ? <code>{tool.id}</code> : undefined}
+            onClose={() => finish(undefined)}
+          />
           <div class="oc-dialog__body plugin-tool-preview__body">
             {tool.parameters?.length ? (
               <section class="plugin-tool-preview__parameters">

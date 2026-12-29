@@ -1,11 +1,21 @@
-import { describe, expect, it } from "vitest";
-import { resolveAccountKey as key } from "../plugin-sdk/account-resolution.js";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import {
+  type ChannelAccountKeyPolicy,
+  resolveAccountKey as key,
+} from "../plugin-sdk/account-resolution.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
+import { projectPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { normalizeAccountId as normalizeRoutingAccountId } from "./account-id.js";
 import { resolveAccountEntry, resolveNormalizedAccountEntry } from "./account-lookup.js";
 
 describe("SDK resolveAccountKey channel context", () => {
+  it("keeps the SDK field-gated policy readable as a required string", () => {
+    expectTypeOf<
+      ChannelAccountKeyPolicy["canonicalAliasesRequireOwnField"]
+    >().toEqualTypeOf<string>();
+  });
+
   const accounts = { "Work Phone": { account: "+12025550103" } };
   const phone = { channelId: "phone" };
   const snapshot = createPluginMetadataSnapshotFixture({
@@ -34,6 +44,64 @@ describe("SDK resolveAccountKey channel context", () => {
       expect(key(accounts, "work-phone", normalizeRoutingAccountId)).toBe("Work Phone");
       expect(key(accounts, "work-phone", () => "different", undefined, phone)).toBe("Work Phone");
     });
+  });
+
+  it("uses stored order for unconditional aliases and honors the selected owner's field gate", () => {
+    const canonical = { canonicalAliases: "always" } as const;
+    const aliases = { "Work.Phone": {}, "Work Phone": {} };
+    const select = (entries: Record<string, object>, id: string) =>
+      key(entries, "work-phone", undefined, undefined, { channelId: id });
+    const owner = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "fixture",
+          channels: ["chat", "signal", "telegram"],
+          channelAccountKeyPolicies: {
+            chat: canonical,
+            signal: { canonicalAliasesRequireOwnField: "account" },
+          },
+        },
+      ],
+    });
+    withPluginMetadataSnapshotScope(owner, () => {
+      expect(select(aliases, "chat")).toBe("Work.Phone");
+      const withCase = { ...aliases, "WORK-PHONE": {} };
+      expect(select(withCase, "chat")).toBe("Work.Phone");
+      expect(select({ ...withCase, "work-phone": {} }, "chat")).toBe("work-phone");
+      expect(select(aliases, "signal")).toBeUndefined();
+      expect(select({ ...aliases, "Work Phone": { account: "+12025550100" } }, "signal")).toBe(
+        "Work Phone",
+      );
+      expect(select(aliases, "telegram")).toBeUndefined();
+    });
+  });
+
+  it("recovers omitted owners while honoring a scoped owner's missing declaration", () => {
+    const full = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "declaring",
+          channels: ["telegram", "external"],
+          channelAccountKeyPolicies: {
+            telegram: { canonicalAliases: "always" },
+            external: { canonicalAliases: "always" },
+          },
+        },
+        { id: "replacement", channels: ["telegram"] },
+      ],
+    });
+    const replacement = projectPluginMetadataSnapshot(full, ["replacement"]);
+    const empty = projectPluginMetadataSnapshot(replacement, []);
+    for (const view of [replacement, empty]) {
+      withPluginMetadataSnapshotScope(view, () => {
+        expect(key(accounts, "work-phone", undefined, undefined, { channelId: "external" })).toBe(
+          "Work Phone",
+        );
+        expect(
+          key(accounts, "work-phone", undefined, undefined, { channelId: "telegram" }),
+        ).toBeUndefined();
+      });
+    }
   });
 
   it("uses channel policy for missing targets and rejects reserved creation through the public entry", () => {

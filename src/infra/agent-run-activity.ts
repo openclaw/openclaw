@@ -2,7 +2,6 @@ import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.j
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { getAgentRunRegistryState } from "./agent-run-registry-state.js";
 
-/** Observe execution ownership, including queued turns, without reading storage. */
 export function observeAgentRunActivity(
   agentId: string,
   listener: (busy: boolean) => void,

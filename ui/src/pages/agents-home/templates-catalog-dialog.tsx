@@ -1,63 +1,95 @@
-import {
-  readClawHubRiskAcknowledgementRequiredError,
-  readTemplateReviewRequiredError,
-} from "@openclaw/gateway-protocol";
 import { action, createMemo, createOptimistic, createSignal, onSettled, Show } from "solid-js";
-import { selectApplicationSession } from "../../app/agent-selection.ts";
+import { pathForTemplateCatalogEntry } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { FilePreviewModal } from "../../components/file-preview-modal.tsx";
 import { ModalDialog } from "../../components/modal-dialog.tsx";
 import { registerTemplatesEnglish } from "../../i18n/locales/en-templates.ts";
 import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
+import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
-import { loadPluginCatalog } from "../../lib/plugins/index.ts";
+import { loadPluginCatalog, loadPluginDiscoveryDetail } from "../../lib/plugins/index.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
-import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
+import { showToast } from "../../lib/toast.ts";
+import type { TemplatePluginPresentation } from "./template-plugin-icon.tsx";
 import {
-  buildAgentMainSessionKey,
-  resolveUiConfiguredMainKey,
-} from "../../lib/sessions/session-key.ts";
+  addTemplateAgent,
+  dismissTemplateAddConsent,
+  receiveTemplateAddConsent,
+  type TemplateAddConsent,
+} from "./templates-add-agent.ts";
 import {
-  applyTemplateAdd,
-  readTemplateAddReviewPlan,
   readTemplateDetail,
   readTemplatePreview,
   type TemplateCatalogDetail,
   type TemplateCatalogEntry,
   type TemplateCatalogSource,
-  type TemplateAddReviewPlan,
 } from "./templates-catalog-client.ts";
 import type { TemplatesCatalogViewProps } from "./templates-catalog-view-props.ts";
 import { TemplatesCatalogView } from "./templates-catalog-view.tsx";
+import { TemplatesExplore, type TemplatesExploreSelection } from "./templates-explore.tsx";
 
 registerEnglishCatalog(registerTemplatesEnglish);
 
 type TemplatesDialogProps = {
   onClose?: () => void;
-  onAdded?: () => void;
-  initialPackageName: string;
-  initialVersion?: string;
-  modal?: boolean;
-};
+} & (
+  | { initialPackageName: string; initialVersion?: string; modal?: boolean; explore?: never }
+  | {
+      initialPackageName?: never;
+      initialVersion?: never;
+      modal?: never;
+      explore: {
+        selection: Readonly<TemplatesExploreSelection>;
+        onSelectionChange: (change: Partial<TemplatesExploreSelection>) => void;
+      };
+    }
+);
+
+function pluginReleaseKey(ref: string, version: string) {
+  return `${ref}@${version}`;
+}
+
+async function readCatalogPlugin(
+  scope: GatewayConnectionScope,
+  ref: string,
+  version: string,
+): Promise<TemplatePluginPresentation | undefined> {
+  const id = "ch_" + btoa(ref).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  const remote = await loadPluginDiscoveryDetail(scope.client, id, undefined, version).catch(
+    () => null,
+  );
+  const catalog = remote?.plugin?.catalog;
+  if (
+    !catalog?.name ||
+    remote?.detail?.origin !== "clawhub" ||
+    remote.detail.packageName !== ref ||
+    remote.detail.remoteError ||
+    remote.detail.selectedRelease?.version !== version
+  ) {
+    return undefined;
+  }
+  return {
+    name: catalog.name,
+    imageUrl: catalog.imageUrl,
+    summary: catalog.summary,
+    publisher: remote.detail.author?.handle,
+    publisherOfficial: remote.detail.author?.official,
+  };
+}
 
 class TemplatesCatalogModel {
   selected: TemplateCatalogEntry | null = null;
   detail: TemplateCatalogDetail | null = null;
   preview: {
-    kind: "instruction" | "skill";
     name: string;
     content: string | null;
     request: Promise<void>;
   } | null = null;
-  installedPluginPackages: ReadonlySet<string> = new Set();
-  addError: string | null = null;
+  pluginPresentations: ReadonlyMap<string, TemplatePluginPresentation | null> = new Map();
   applying = false;
-  consentWarning: string | null = null;
-  reviewPlan: TemplateAddReviewPlan | null = null;
-  private riskAcknowledged = false;
-  addedAgentId: string | null = null;
+  private consent: TemplateAddConsent | null = null;
   gateway!: ReturnType<typeof useGatewayPage>;
   disposed = false;
 
@@ -82,11 +114,11 @@ class TemplatesCatalogModel {
     this.cancelDetailRead();
     this.closePreview();
     this.detailRevision += 1;
-    this.installedPluginPackages = new Set();
+    this.pluginPresentations = new Map(
+      [...this.pluginPresentations].filter(([, presentation]) => presentation !== null),
+    );
     this.applying = false;
-    this.consentWarning = null;
-    this.reviewPlan = null;
-    this.riskAcknowledged = false;
+    this.consent = null;
   }
 
   dispose() {
@@ -104,29 +136,26 @@ class TemplatesCatalogModel {
   private loadDetail() {
     this.cancelDetailRead();
     const scope = this.gateway.capture();
-    if (!scope) {
+    const packageName = this.props.initialPackageName ?? this.selected?.packageName;
+    const version = this.props.initialPackageName
+      ? this.props.initialVersion
+      : this.selected?.latestVersion;
+    if (!packageName || !scope) {
       return;
     }
     const revision = ++this.detailRevision;
     this.detail = null;
-    this.installedPluginPackages = new Set();
-    this.addError = null;
-    const source = {
-      packageName: this.props.initialPackageName,
-      ...(this.props.initialVersion ? { version: this.props.initialVersion } : {}),
-    };
+    this.pluginPresentations = new Map();
+    const source = { packageName, ...(version ? { version } : {}) };
     this.presentDetailRequest(
       new Promise((resolve, reject) => {
-        // Disconnect stops a pending skeleton without clearing a settled receipt or error.
         this.cancelDetailRead = () => resolve(this.detail);
         void readTemplateDetail(scope.client, source).then(
           (detail) => {
             if (this.gateway.isCurrent(scope) && revision === this.detailRevision) {
               this.selected = detail;
               this.detail = detail;
-              if (detail.contents.integrations.some((item) => item.kind === "plugin")) {
-                void this.loadInstalledPlugins(revision);
-              }
+              void this.loadPluginPresentations(detail, scope, revision);
               resolve(detail);
             }
           },
@@ -140,44 +169,114 @@ class TemplatesCatalogModel {
     );
   }
 
-  private async loadInstalledPlugins(revision: number) {
-    const scope = this.gateway.capture();
-    if (!scope) {
+  private async loadPluginPresentations(
+    detail: TemplateCatalogDetail,
+    scope: GatewayConnectionScope,
+    revision: number,
+  ) {
+    const releases = new Map(
+      detail.contents.integrations.flatMap((item) =>
+        item.kind === "plugin" && item.source === "clawhub"
+          ? [[pluginReleaseKey(item.ref, item.version), item] as const]
+          : [],
+      ),
+    );
+    if (releases.size === 0) {
       return;
     }
-    try {
-      const result = await loadPluginCatalog(scope.client);
-      if (!this.gateway.isCurrent(scope) || revision !== this.detailRevision) {
-        return;
-      }
-      this.installedPluginPackages = new Set(
-        result.plugins
-          .flatMap((plugin) =>
-            plugin.installed ? [plugin.clawhubPackage, plugin.packageName] : [],
-          )
-          .filter((name): name is string => Boolean(name)),
-      );
-    } catch {
-      // Contents remain available when the local plugin inventory cannot load.
+    this.pluginPresentations = new Map([...releases.keys()].map((key) => [key, null]));
+    const isCurrent = () =>
+      !this.disposed && this.gateway.isCurrent(scope) && revision === this.detailRevision;
+    const result = await loadPluginCatalog(scope.client).catch(() => null);
+    if (!isCurrent()) {
+      return;
     }
+    const installed = new Map(
+      (result?.plugins ?? []).flatMap((plugin) =>
+        plugin.installed && plugin.clawhubPackage && plugin.version
+          ? [[pluginReleaseKey(plugin.clawhubPackage, plugin.version), plugin] as const]
+          : [],
+      ),
+    );
+    await Promise.all(
+      [...releases].map(async ([key, item]) => {
+        const local = installed.get(key);
+        let presentation: TemplatePluginPresentation | undefined;
+        if (local) {
+          presentation = {
+            name: local.name,
+            summary: local.description,
+            installed: true,
+            pluginId: local.hasIcon ? local.id : undefined,
+          };
+        } else {
+          presentation = await readCatalogPlugin(scope, item.ref, item.version);
+        }
+        if (isCurrent()) {
+          const next = new Map(this.pluginPresentations);
+          if (presentation) {
+            next.set(key, presentation);
+          } else {
+            next.delete(key);
+          }
+          this.pluginPresentations = next;
+        }
+      }),
+    );
   }
 
-  private resetSelection() {
+  private resetSelection(selected: TemplateCatalogEntry | null = null) {
+    this.detailRevision += 1;
+    this.applying = false;
     this.cancelDetailRead();
     this.closePreview();
-    this.selected = null;
+    this.selected = selected;
     this.detail = null;
     this.presentDetailRequest(undefined);
-    this.installedPluginPackages = new Set();
-    this.addError = null;
-    this.consentWarning = null;
-    this.reviewPlan = null;
-    this.riskAcknowledged = false;
-    this.addedAgentId = null;
+    this.pluginPresentations = new Map();
+    this.consent = null;
   }
 
   refresh() {
     this.loadDetail();
+  }
+
+  async addEntry(entry: TemplateCatalogEntry) {
+    if (this.applying || !entry.latestVersion || !this.canAdd()) {
+      return;
+    }
+    this.resetSelection(entry);
+    await this.add();
+  }
+
+  private dismissConsent() {
+    if (this.consent) {
+      dismissTemplateAddConsent(this.context, this.consent);
+      this.consent = null;
+    }
+  }
+
+  showConsent(consent: TemplateAddConsent): boolean {
+    const viewing = this.props.initialPackageName === consent.entry.packageName;
+    if (this.disposed || (this.props.initialPackageName && !viewing)) {
+      return false;
+    }
+    if (!viewing) {
+      this.resetSelection(consent.entry);
+      this.loadDetail();
+    }
+    this.consent = consent;
+    return true;
+  }
+
+  openDetails(entry: TemplateCatalogEntry) {
+    this.resetSelection();
+    this.context.navigate("templates", {
+      pathname: pathForTemplateCatalogEntry(entry.packageName, this.context.basePath),
+      search: entry.latestVersion
+        ? `?${new URLSearchParams({ version: entry.latestVersion })}`
+        : "",
+    });
   }
 
   private close() {
@@ -188,157 +287,57 @@ class TemplatesCatalogModel {
     if (this.applying) {
       return;
     }
-    this.close();
+    if (this.props.initialPackageName) {
+      this.close();
+    } else {
+      this.resetSelection();
+    }
   }
 
-  private openAgentChat(agentId: string, context: ApplicationContext) {
-    const mainKey =
-      resolveUiConfiguredMainKey({
-        agentsList: context.agents.state.agentsList,
-        hello: context.gateway.snapshot.hello,
-      }) ?? "main";
-    const sessionKey = buildAgentMainSessionKey({ agentId, mainKey });
-    const target = sessionNavigationTarget({
-      context,
-      face: "chat",
-      sessionKey,
-      agentId,
-    });
-    selectApplicationSession({
-      selection: context.agentSelection,
-      gateway: context.gateway,
-      sessionKey,
-      agentId,
-    });
-    this.close();
-    context.navigate("chat", target.options);
-  }
-
-  private async finishChatHandoff(agentId: string, context: ApplicationContext) {
-    if (this.applying) {
+  private async add(acknowledgeClawHubRisk = false) {
+    const entry = this.selected;
+    const scope = this.gateway.capture();
+    if (!entry || !scope || !this.canAdd() || this.applying) {
       return;
     }
     const revision = this.detailRevision;
     const isCurrent = () =>
-      !this.disposed &&
-      revision === this.detailRevision &&
-      this.context === context &&
-      this.addedAgentId === agentId;
+      !this.disposed && this.gateway.isCurrent(scope) && revision === this.detailRevision;
     this.applying = true;
-    this.addError = null;
     try {
-      const deadline = Date.now() + 15_000;
-      while (isCurrent()) {
-        try {
-          const roster = await context.agents.refreshList();
-          if (!isCurrent()) {
-            return;
-          }
-          const agent = roster?.agents.find((entry) => entry.id === agentId);
-          if (agent) {
-            this.props.onAdded?.();
-            this.openAgentChat(agentId, context);
-            return;
-          }
-        } catch {
-          if (!isCurrent()) {
-            return;
-          }
-        }
-        if (Date.now() >= deadline) {
-          break;
-        }
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, 400);
-        });
-      }
-      if (isCurrent()) {
-        this.addError = t("templatesCatalog.openChatFailed");
-      }
-    } finally {
-      if (isCurrent()) {
-        this.applying = false;
-      }
-    }
-  }
-
-  private async add(reviewPlan: TemplateAddReviewPlan | null = null) {
-    const source = this.source();
-    const scope = this.gateway.capture();
-    if (!source || !this.detail || !scope || !this.canAdd() || this.applying || this.addedAgentId) {
-      return;
-    }
-    const revision = this.detailRevision;
-    const context = this.context;
-    let resultAgentId: string | null = null;
-    this.applying = true;
-    this.addError = null;
-    try {
-      let result;
-      try {
-        result = await applyTemplateAdd(scope.client, source, {
-          acknowledgeClawHubRisk: this.riskAcknowledged,
-          ...(reviewPlan ? { reviewPlan } : {}),
-        });
-      } catch (error) {
-        const risk = readClawHubRiskAcknowledgementRequiredError(error);
-        if (risk) {
-          if (this.gateway.isCurrent(scope) && revision === this.detailRevision) {
-            this.consentWarning = risk.warning;
-          }
-          return;
-        }
-        if (reviewPlan || !readTemplateReviewRequiredError(error)) {
-          throw error;
-        }
-        const plan = await readTemplateAddReviewPlan(scope.client, source);
-        if (
-          !plan.pluginReviews.some((item) => item.ownerAction === "install") &&
-          plan.skillReviews.length === 0
-        ) {
-          throw new Error(t("templatesCatalog.addFailed"), { cause: error });
-        }
-        if (
-          !this.gateway.isCurrent(scope) ||
-          revision !== this.detailRevision ||
-          this.context !== context
-        ) {
-          return;
-        }
-        this.reviewPlan = plan;
+      const source = this.source();
+      if (!source) {
         return;
       }
-      if (
-        !this.gateway.isCurrent(scope) ||
-        revision !== this.detailRevision ||
-        this.context !== context
-      ) {
-        return;
-      }
-      if (!result.agentId || result.status !== "complete") {
-        throw new Error(result.error?.message ?? t("templatesCatalog.addFailed"));
-      }
-      this.consentWarning = null;
-      this.reviewPlan = null;
-      this.riskAcknowledged = false;
-      this.addedAgentId = result.agentId;
-      resultAgentId = result.agentId;
+      const detail = this.detail;
+      await addTemplateAgent(
+        this.context,
+        {
+          entry,
+          source,
+          agentId: detail?.agentId ?? entry.packageName.split("/").at(-1) ?? "template",
+          ...(detail?.agentName ? { agentName: detail.agentName } : {}),
+          ...(!detail ? { resolveAgent: () => readTemplateDetail(scope.client, source) } : {}),
+        },
+        acknowledgeClawHubRisk,
+      );
     } catch (error) {
-      if (this.gateway.isCurrent(scope) && revision === this.detailRevision) {
-        this.addError = formatUiError(error);
+      if (isCurrent()) {
+        showToast({ severity: "error", message: formatUiError(error) });
       }
     } finally {
-      if (this.gateway.isCurrent(scope) && revision === this.detailRevision) {
+      if (isCurrent()) {
         this.applying = false;
       }
-    }
-    if (resultAgentId && this.addedAgentId === resultAgentId && this.gateway.isCurrent(scope)) {
-      await this.finishChatHandoff(resultAgentId, context);
     }
   }
 
   private canAdd() {
-    return canCallGatewayMethod(this.gateway.snapshot, "templates.add.apply", "operator.admin");
+    return (
+      !this.disposed &&
+      !this.context.agents.state.pendingAgent &&
+      canCallGatewayMethod(this.gateway.snapshot, "templates.add.apply", "operator.admin")
+    );
   }
 
   closePreview() {
@@ -355,7 +354,7 @@ class TemplatesCatalogModel {
     const receipt = Promise.withResolvers<void>();
     this.cancelPreviewRead = receipt.resolve;
     void receipt.promise.catch(() => {});
-    this.preview = { kind, name, content: null, request: receipt.promise };
+    this.preview = { name, content: null, request: receipt.promise };
     if (!source || !scope) {
       receipt.reject(new UserFacingError(t("templatesCatalog.unavailable")));
       return;
@@ -374,48 +373,59 @@ class TemplatesCatalogModel {
     }
   }
 
+  async readInstruction(name: string): Promise<string> {
+    const source = this.source();
+    const scope = this.gateway.capture();
+    const revision = this.detailRevision;
+    if (!source || !scope) {
+      throw new UserFacingError(t("templatesCatalog.unavailable"));
+    }
+    const result = await readTemplatePreview(scope.client, source, { kind: "instruction", name });
+    if (!this.gateway.isCurrent(scope) || revision !== this.detailRevision) {
+      throw new UserFacingError(t("templatesCatalog.unavailable"));
+    }
+    return result.content ?? "";
+  }
+
   view(): Omit<TemplatesCatalogViewProps, "readDetail" | "detailRequest"> {
+    const presentations = this.pluginPresentations;
     return {
       basePath: this.context.basePath,
       selected: this.selected,
       detail: this.detail,
       preview: this.preview,
       onClosePreview: () => this.closePreview(),
-      installedPluginPackages: this.installedPluginPackages,
-      addError: this.addError,
+      readInstalledPluginPreview: async (ref, version) => {
+        const scope = this.gateway.capture();
+        if (!scope) {
+          return undefined;
+        }
+        const revision = this.detailRevision;
+        const preview = await readCatalogPlugin(scope, ref, version);
+        return !this.disposed && this.gateway.isCurrent(scope) && revision === this.detailRevision
+          ? preview
+          : undefined;
+      },
+      readPluginPresentation: (item) =>
+        item.kind === "plugin" && item.source === "clawhub"
+          ? presentations.get(pluginReleaseKey(item.ref, item.version))
+          : undefined,
       applying: this.applying,
-      consentWarning: this.consentWarning,
-      reviewPlan: this.reviewPlan,
-      addedAgentId: this.addedAgentId,
       canAdd: this.canAdd(),
+      consentWarning: this.consent?.trustWarning ?? null,
       onOpenPreview: (kind, name) => void this.openPreview(kind, name),
+      readInstruction: (name) => this.readInstruction(name),
       onBack: () => this.back(),
       onRetryDetail: () => this.loadDetail(),
-      onConfirm: () => {
-        this.riskAcknowledged = false;
-        return this.add();
-      },
+      onConfirm: () => this.add(),
       onConfirmConsent: () => {
-        this.riskAcknowledged = true;
-        this.consentWarning = null;
-        return this.add(this.reviewPlan);
-      },
-      onCancelConsent: () => {
-        this.consentWarning = null;
-        this.reviewPlan = null;
-        this.riskAcknowledged = false;
-      },
-      onConfirmReview: () => this.add(this.reviewPlan),
-      onCancelReview: () => {
-        this.reviewPlan = null;
-        this.riskAcknowledged = false;
-      },
-      onRetryOpenChat: () => {
-        if (this.addedAgentId) {
-          return this.finishChatHandoff(this.addedAgentId, this.context);
+        if (!this.consent) {
+          return undefined;
         }
-        return undefined;
+        this.dismissConsent();
+        return this.add(true);
       },
+      onCancelConsent: () => this.dismissConsent(),
     };
   }
 }
@@ -452,8 +462,12 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
     },
     ensureInitialData: () => model.refresh(),
   });
-  onSettled(() => () => {
-    model.dispose();
+  onSettled(() => {
+    const stopConsent = receiveTemplateAddConsent(context, (consent) => model.showConsent(consent));
+    return () => {
+      stopConsent();
+      model.dispose();
+    };
   });
   const detail = createMemo(() => detailRequest() ?? null);
   const view = createMemo(() => {
@@ -467,7 +481,6 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
     if (alreadyApplying || !model.applying || !scope || !completed) {
       return;
     }
-    // Commit owner receipts, including cleared consent, before the action holds.
     onSettled(() => {
       if (model.gateway.isCurrent(scope) && model.applying) {
         void presentMutation(completed);
@@ -478,24 +491,10 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
     revision();
     return model.preview;
   });
-  const readInventory = createMemo(() => (preview()?.kind === "skill" ? preview()?.request : null));
   const readFile = createMemo(() => preview()?.request ?? null);
-  const previewPath = () => (preview()?.kind === "skill" ? "SKILL.md" : (preview()?.name ?? ""));
-  const files = () => {
-    const current = preview();
-    if (!current) {
-      return [];
-    }
-    if (current.kind === "instruction") {
-      return (model.detail?.contents.instructions ?? []).map((file) => ({
-        path: file.name,
-        size: "",
-        contents: file.name === current.name ? (current.content ?? "") : "",
-      }));
-    }
-    return current.content === null
-      ? []
-      : [{ path: previewPath(), size: "", contents: current.content }];
+  const skillFiles = () => {
+    const content = preview()?.content;
+    return content == null ? [] : [{ path: "SKILL.md", size: "", contents: content }];
   };
   const content = (
     <TemplatesCatalogView
@@ -507,49 +506,54 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
       applying={applying() && view().applying}
       onConfirm={() => mutate(view().onConfirm)}
       onConfirmConsent={() => mutate(view().onConfirmConsent)}
-      onConfirmReview={() => mutate(view().onConfirmReview)}
-      onRetryOpenChat={() => mutate(view().onRetryOpenChat)}
     />
   );
   return (
     <openclaw-templates-catalog-dialog>
-      <Show when={props.modal} fallback={content}>
-        <ModalDialog
-          label={t("templatesCatalog.review")}
-          open
-          style={{ "--openclaw-modal-width": "960px" }}
-          onModal-cancel={(event: Event) => {
-            if (model.applying) {
-              event.preventDefault();
-            } else {
-              props.onClose?.();
-            }
-          }}
-        >
-          {content}
-        </ModalDialog>
+      <Show
+        when={props.initialPackageName || view().consentWarning}
+        fallback={
+          props.explore && (
+            <TemplatesExplore
+              onSelect={(entry) => model.openDetails(entry)}
+              onAdd={(entry) => void model.addEntry(entry)}
+              addingPackageName={view().applying ? (view().selected?.packageName ?? null) : null}
+              addDisabled={!view().canAdd || view().applying}
+              selection={props.explore.selection}
+              onSelectionChange={props.explore.onSelectionChange}
+            />
+          )
+        }
+      >
+        <Show when={props.modal} fallback={content}>
+          <ModalDialog
+            label={t("templatesCatalog.review")}
+            open
+            style={{ "--openclaw-modal-width": "960px" }}
+            onModal-cancel={(event: Event) => {
+              if (model.applying) {
+                event.preventDefault();
+              } else {
+                props.onClose?.();
+              }
+            }}
+          >
+            {content}
+          </ModalDialog>
+        </Show>
       </Show>
       <Show when={!props.modal && preview()}>
         {(current) => (
           <FilePreviewModal
-            label={
-              current().kind === "instruction"
-                ? t("templatesCatalog.workspaceFiles")
-                : current().name
-            }
-            files={files()}
-            activePath={previewPath()}
+            label={current().name}
+            files={skillFiles()}
+            activePath="SKILL.md"
             layout="document"
-            readInventory={readInventory}
-            inventoryRequest={() => (current().kind === "skill" ? current().request : undefined)}
+            readInventory={readFile}
+            inventoryRequest={() => current().request}
             readFile={readFile}
             fileRequest={() => current().request}
-            onFile-preview-select={(event: CustomEvent<string>) => {
-              if (current().kind === "instruction" && event.detail !== current().name) {
-                void model.openPreview("instruction", event.detail);
-              }
-            }}
-            onFile-preview-retry={() => void model.openPreview(current().kind, current().name)}
+            onFile-preview-retry={() => void model.openPreview("skill", current().name)}
             onFile-preview-close={() => model.closePreview()}
           />
         )}

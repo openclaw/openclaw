@@ -17,6 +17,7 @@ import {
 import { readSessionMessagesAsync } from "../gateway/session-transcript-readers.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../gateway/session-utils-store-worker.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../secrets/provider-env-vars.js";
+import { extractTextFromChatContent } from "../shared/chat-content.js";
 
 const enabled = isLiveTestEnabled() && process.env.OPENCLAW_LIVE_SESSION_EVENT_WAKE === "1";
 const describeLive = enabled ? describe : describe.skip;
@@ -27,7 +28,6 @@ async function readMessages(config: OpenClawConfig, sessionKey: string): Promise
   const { storePath, entry } = await loadGatewaySessionEntryReadOnlyInWorker({
     cfg: config,
     key: sessionKey,
-    // The child Gateway's writes cannot invalidate this process's retained exact-row facts.
     exactRead: false,
   });
   if (!entry?.sessionId) {
@@ -40,7 +40,14 @@ async function readMessages(config: OpenClawConfig, sessionKey: string): Promise
 }
 
 function messagesWithRole(messages: unknown[], role: string): string {
-  return JSON.stringify(messages.filter((message) => asOptionalRecord(message)?.role === role));
+  return messages
+    .map(asOptionalRecord)
+    .filter((message) => message?.role === role)
+    .map(
+      (message) =>
+        extractTextFromChatContent(message?.content, { normalizeText: (text) => text }) ?? "",
+    )
+    .join("\n");
 }
 
 async function sendChatTurn(client: GatewayClient, sessionKey: string, message: string) {
@@ -113,13 +120,15 @@ describeLive("session event wake through a live Gateway", () => {
       const sessionKey = `agent:main:dashboard:${randomUUID()}`;
       const siblingSessionKey = `agent:main:dashboard:${randomUUID()}`;
       const mainSessionKey = "agent:main:main";
-      const nonce = randomBytes(8).toString("hex").toUpperCase();
+      const nonce = Array.from({ length: 4 }, () => randomBytes(2).toString("hex"))
+        .join("-")
+        .toUpperCase();
       const startedReply = `STARTED-${nonce}`;
       const completionReply = `${exitCode === 0 ? "COMPLETION" : "WATCHER-FAILED"}-${nonce}`;
       const followupReply = busySibling ? `${completionReply} | code ${exitCode}` : completionReply;
       const siblingReply = `SIBLING-FINISHED-${nonce}`;
       const monitorReply = `MAIN-MONITOR-${nonce}`;
-      const monitorPrompt = `Reply exactly ${monitorReply}. Do no other work.`;
+      const monitorPrompt = `Do no other work. Copy the next line verbatim as your only reply, preserving every character and case.\n${monitorReply}`;
       const workspace = instance.state.workspaceDir;
       const gatePath = path.join(workspace, "release-completion");
       const siblingGatePath = path.join(workspace, "release-sibling");
@@ -132,7 +141,6 @@ describeLive("session event wake through a live Gateway", () => {
           path.join(workspace, "AGENTS.md"),
           "Follow exact reply instructions. Reply markers are opaque identifiers: copy every character verbatim without shortening or changing case. This workspace contains only synthetic live-test data.\n",
         );
-        // The external gate establishes foreground-final-before-process-exit ordering.
         await writeGateFixture(workspace, "completion", completionReply, exitCode);
         if (busySibling) {
           await writeGateFixture(workspace, "sibling", siblingReply, 0);
@@ -198,10 +206,10 @@ describeLive("session event wake through a live Gateway", () => {
           [
             "Start the existing completion-gate.cjs fixture using the shell exec tool, command node completion-gate.cjs, with background true and timeoutSeconds 180.",
             "Use Code Mode to invoke the shell exec tool. Do not read, modify, or run any other file. Do not poll or wait for the process.",
-            `Once exec returns its running session, copy the entire following marker verbatim as your only reply, preserving every character and case, then end this turn:\n${startedReply}`,
             busySibling
               ? "When its later completion arrives, copy the entire output marker verbatim, preserving every character and its case. Append ' | code ' and the reported numeric exit code. Return only that single line; do not shorten the marker, add explanations, or call any tools for that completion."
               : "When its later completion arrives, copy the entire output marker verbatim as your only reply, preserving every character and case. Do not call any tools for that completion.",
+            `For this first turn, once exec returns its running session, end the turn by copying only the marker on the next line. Preserve every character and case. Do not add punctuation or formatting.\n${startedReply}`,
           ].join("\n"),
         );
         expect(response.status).toBe("ok");
@@ -236,7 +244,7 @@ describeLive("session event wake through a live Gateway", () => {
             [
               "Use Code Mode to invoke the shell exec tool with command node sibling-gate.cjs, background false, yieldMs 120000, and timeoutSeconds 180.",
               "Do not read, modify, or run any other file. Wait for this command to finish; if exec returns a running session, collect its result using process poll before replying.",
-              `Only after the command completes, reply exactly ${siblingReply}.`,
+              `Only after the command completes, reply with only the following marker, exactly as written:\n${siblingReply}`,
             ].join("\n"),
           );
           void siblingRun.then(
@@ -262,8 +270,6 @@ describeLive("session event wake through a live Gateway", () => {
         await vi.waitFor(
           async () => {
             expect(instance.logs()).not.toContain("Async work scope is closed");
-            // Internal sessions require a result; a persisted reply alone can
-            // precede finalization or recovery and is not a settled snapshot.
             const described = await client!.request<{ session: { hasActiveRun: boolean } }>(
               "sessions.describe",
               { key: sessionKey },
@@ -289,7 +295,7 @@ describeLive("session event wake through a live Gateway", () => {
           "user",
         );
         expect(completionUsers).toMatch(
-          new RegExp(`Exec completed \\([^)]*, code ${exitCode}\\) :: ${completionReply}`),
+          new RegExp(`Exec completed \\([^)]*, code ${exitCode}, [^)]+\\):\\s*${completionReply}`),
         );
         expect(completionUsers).not.toContain(monitorPrompt);
         expect(await fs.readFile(path.join(workspace, "completion-completed"), "utf8")).toBe(
@@ -311,7 +317,6 @@ describeLive("session event wake through a live Gateway", () => {
           ).toContain(siblingReply);
         }
 
-        // The success case also exercises an ordinary main-session schedule.
         if (!busySibling) {
           const scheduled = await client.request<{ id: string }>("cron.add", {
             agentId: "main",

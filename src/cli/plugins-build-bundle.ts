@@ -60,11 +60,8 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
       logLevel: "silent",
       logOverride: {
         ...loadDiagnostics,
-        // Dependencies can contain unused loaders. Check retained imports after tree shaking.
         "unsupported-dynamic-import": "silent",
       },
-      // ESM output omits require.resolve from esbuild's import metadata. Inject
-      // location bindings hygienically; syntax folding also handles ["resolve"].
       inject: [moduleLocationImport],
       plugins: [
         ...(!backend ? [createSolidControlUiBuildPlugin(options.absWorkingDir)] : []),
@@ -77,8 +74,6 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
               sideEffects: false,
             }));
             build.onLoad({ filter: /.*/, namespace: "plugin-bundle" }, () => ({
-              // Injected files are parsed first, so only this compiler-owned require
-              // uses the artifact URL; author module locations still hit the sentinel.
               contents: [
                 `export { ${bindings} } from "${runtimeFilesImport}";`,
                 ...(backend
@@ -95,8 +90,6 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
               sideEffects: false,
             }));
             if (backend) {
-              // Builtins keep Node's CJS exports. Host imports must pass through
-              // the plugin loader's SDK aliases even when it transforms source.
               build.onResolve({ filter: /.*/ }, ({ path, kind }) =>
                 kind === "require-call" && isPluginBundleHostImport(path)
                   ? { path, namespace: "plugin-bundle-host" }
@@ -178,24 +171,26 @@ function hasUnbundledDynamicImport(
   node: unknown,
   isBundled: (specifier: string) => boolean,
 ): boolean {
-  if (!isRecord(node)) {
-    return false;
-  }
-  if (node.type === "ImportExpression") {
-    const source = node.source;
-    if (
-      !isRecord(source) ||
-      source.type !== "Literal" ||
-      typeof source.value !== "string" ||
-      !isBundled(source.value)
-    ) {
-      return true;
+  const pending: unknown[] = [node];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!isRecord(current)) {
+      continue;
     }
-  }
-  for (const value of Object.values(node)) {
-    for (const child of Array.isArray(value) ? value : [value]) {
-      if (hasUnbundledDynamicImport(child, isBundled)) {
+    if (current.type === "ImportExpression") {
+      const source = current.source;
+      if (
+        !isRecord(source) ||
+        source.type !== "Literal" ||
+        typeof source.value !== "string" ||
+        !isBundled(source.value)
+      ) {
         return true;
+      }
+    }
+    for (const value of Object.values(current)) {
+      for (const child of Array.isArray(value) ? value : [value]) {
+        pending.push(child);
       }
     }
   }

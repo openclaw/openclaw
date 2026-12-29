@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import type { ProvisionCopyDetails } from "../../infra/fs-safe-copy-worker-contract.js";
 import { root as fsRoot, FsSafeError, type Root } from "../../infra/fs-safe.js";
 import { lstatIfExists } from "../../infra/path-existence.js";
 import { copyProvisionedPathsLinux } from "./provisioned-copy-linux.js";
@@ -14,9 +15,9 @@ async function copyProvisionedFile(params: {
   relativePath: string;
   assertCurrent?: () => void;
   signal?: AbortSignal;
+  copyDetails?: ProvisionCopyDetails;
 }): Promise<boolean> {
   const relativePath = params.relativePath;
-  // Eligibility checks preserve skip behavior; copyIn guards the later mutation.
   if (
     !(await hasSafeParentDirectories(params.sourceRoot.rootReal, relativePath)) ||
     !(await hasSafeParentDirectories(params.destinationRoot.rootReal, relativePath))
@@ -33,7 +34,6 @@ async function copyProvisionedFile(params: {
     return false;
   }
   try {
-    // Absolute spellings preserve Git's literal "~" and POSIX drive-like filenames.
     await params.destinationRoot.copyIn(
       destination,
       { root: params.sourceRoot, relativePath: source },
@@ -52,21 +52,26 @@ async function copyProvisionedFile(params: {
     );
   } catch (error) {
     if (error instanceof FsSafeError && error.code === "already-exists") {
-      // Existing checkout state is user-owned. Never mutate or claim it as provisioned.
       return false;
     }
     throw error;
   }
   params.assertCurrent?.();
+  if (params.copyDetails) {
+    params.copyDetails.sourceBytes += sourceStat.size;
+  }
   return true;
 }
 
-/** The worker native section retains every copy descriptor through settlement. */
 export async function copyProvisionedPaths(
   repoRoot: string,
   worktreePath: string,
   paths: readonly string[],
-  options: { signal?: AbortSignal; assertCurrent?: () => void },
+  options: {
+    signal?: AbortSignal;
+    assertCurrent?: () => void;
+    copyDetails?: ProvisionCopyDetails;
+  },
 ): Promise<string[]> {
   const [sourceRoot, destinationRoot] = await Promise.all([fsRoot(repoRoot), fsRoot(worktreePath)]);
   options.signal?.throwIfAborted();
@@ -85,6 +90,7 @@ export async function copyProvisionedPaths(
         relativePath: normalized,
         assertCurrent: options.assertCurrent,
         signal: options.signal,
+        copyDetails: options.copyDetails,
       }))
     ) {
       provisioned.push(normalized);

@@ -15,12 +15,12 @@ import {
   loadSessionEntryReadOnly,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
-import { prepareGitHubPublicationTaskRequester } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   createGitHubPublicationRequesterFixture,
   createRequesterPublicationFixture,
 } from "./github-publication-requester.test-support.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -81,12 +81,11 @@ export async function createPublicationActionFixture(
       profileId: f.guestProfile,
       scopes: f.guest.snapshot.scopes,
     });
-    const transferred = await prepareGitHubPublicationTaskRequester(
-      original.requester,
-      f.guestSource.session,
+    const transferred = await admitGitHubPublicationRequester(f.guestSource.session, {
+      transfer: original.requester,
       origin,
-      original.context.getCommittedRuntimeConfig,
-    );
+      getCommittedRuntimeConfig: original.context.getCommittedRuntimeConfig,
+    });
     onTestFinished(transferred.release);
     requester = transferred.requester;
   }
@@ -128,10 +127,14 @@ export async function createPublicationActionFixture(
   let rejectEdit = false;
   let loseResponse = false;
   let reviewResponse: ReturnType<typeof commandResult> | undefined;
+  const commits: Record<string, unknown>[] = [];
   const previous = mocks.runCommand.getMockImplementation()!;
   mocks.runCommand.mockImplementation(async (argv: string[], options?: { input?: string }) => {
     if (argv[0] !== "gh" || !argv.includes("--method")) {
       return await previous(argv, options);
+    }
+    if (argv.includes("GET") && argv.some((arg) => /\/pulls\/\d+\/commits\?/u.test(arg))) {
+      return commandResult(commits.map((commit) => JSON.stringify(commit)).join("\n"));
     }
     const pullRequest = argv.some((arg) => /\/pulls\/\d+$/u.test(arg));
     if (argv.includes("GET") && pullRequest) {
@@ -197,6 +200,7 @@ export async function createPublicationActionFixture(
     ...f,
     publication,
     state,
+    commits,
     writes,
     invoke: createPublicationActionInvoker(f, writerSource),
     expected: { requestId: publication.requestId, expectedHeadCommit: publication.headCommit },
@@ -237,7 +241,7 @@ export function createPublicationActionInvoker(
       ...principal.context,
       githubPublicationService: f.coordinator,
     } as GatewayRequestContext;
-    const operator = await captureGatewayOperatorRunAuthority({ client, context });
+    const operator = await prepareGatewayOperatorRunAuthority({ client, context });
     const callGateway: InProcessGatewayCaller = async <T>(
       method: string,
       params: Record<string, unknown>,

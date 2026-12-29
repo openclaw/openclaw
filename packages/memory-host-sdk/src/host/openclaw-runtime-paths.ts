@@ -1,4 +1,3 @@
-// Pure path owners; importing memory helpers must not initialize core runtime paths.
 import path from "node:path";
 import { resolveDefaultAgentWorkspaceDir as resolveCoreDefaultAgentWorkspaceDir } from "../../../../src/agents/workspace-default-path.js";
 import { resolveStateDirFromHome } from "../../../../src/config/state-dir.js";
@@ -18,7 +17,6 @@ export {
 } from "../../../../src/sessions/session-key-utils.js";
 export { resolveUserPath };
 
-/** Keep effective-home expansion at the memory-host boundary, before state selection. */
 export function resolveStateDir(env: NodeJS.ProcessEnv = process.env): string {
   const override = env.OPENCLAW_STATE_DIR?.trim();
   if (override) {
@@ -28,7 +26,6 @@ export function resolveStateDir(env: NodeJS.ProcessEnv = process.env): string {
   return resolveStateDirFromHome(env, () => home);
 }
 
-/** Preserve memory-host override expansion without re-expanding an effective home. */
 export function resolveDefaultAgentWorkspaceDir(env: NodeJS.ProcessEnv): string {
   const workspaceDir = env.OPENCLAW_WORKSPACE_DIR?.trim();
   if (workspaceDir) {

@@ -1,11 +1,6 @@
 import path from "node:path";
 import { expectDefined } from "./expect.js";
 
-/**
- * Returns stable Homebrew paths for a versioned Cellar Node executable.
- * Availability remains caller-owned so packages can reuse the path contract
- * without importing another package's filesystem/runtime layer.
- */
 export function stableHomebrewNodePathCandidates(nodePath: string): string[] {
   const cellarMatch = nodePath.match(
     /^(.+?)[\\/]Cellar[\\/]([^\\/]+)[\\/][^\\/]+[\\/]bin[\\/]node$/,

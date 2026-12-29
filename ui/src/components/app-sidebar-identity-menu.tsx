@@ -1,6 +1,10 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
-import { createMemo } from "solid-js";
-import { titleForRoute, type NavigationRouteId } from "../app-navigation.ts";
+import { createMemo, onSettled } from "solid-js";
+import {
+  DEFAULT_SETTINGS_ROUTE,
+  titleForRoute,
+  type NavigationRouteId,
+} from "../app-navigation.ts";
 import type { ApplicationNavigationOptions } from "../app/context.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
 import { nativeGatewaysCapability } from "../app/native-gateways.runtime.ts";
@@ -9,6 +13,8 @@ import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.
 import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
 import type { PresenceViewer } from "../lib/presence-users.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
+import { createLayoutMeasurement } from "../lib/reactive/layout-measurement.ts";
+import { createMediaQuery } from "../lib/reactive/platform.ts";
 import { requestDebugOverlayToggle } from "../pages/debug/debug-overlay-contract.ts";
 import { SidebarDropdown, renderSidebarMenuAction } from "./app-sidebar-dropdown.tsx";
 import { SidebarBuildChip } from "./sidebar-build-chip.tsx";
@@ -18,13 +24,14 @@ import {
   selectSidebarHelpLink,
 } from "./sidebar-identity-menu-links.tsx";
 import { Icon } from "./solid/icon.tsx";
-import { Kbd, KeyboardShortcut } from "./solid/kbd.tsx";
+import { KeyboardShortcut } from "./solid/kbd.tsx";
 import { MenuHeading } from "./solid/menu-heading.tsx";
 import "./solid/viewer-facepile.tsx";
 import "./tooltip.ts";
 import {
   createMenuControls,
   type MenuEntry,
+  type MenuHandle,
   type MenuItem,
   type MenuItemBindings,
 } from "./solid/menu.tsx";
@@ -79,7 +86,6 @@ export type SidebarIdentityMenuParams = {
   position: { x: number; bottom: number; width: number; placement?: "right-end" };
   anchor?: HTMLElement;
   nativeGatewaySnapshot: NativeGatewaysSnapshot | null;
-  canPairDevice: boolean;
   basePath: string;
   gatewayVersion: string | null;
   updateAvailable: boolean;
@@ -90,9 +96,7 @@ export type SidebarIdentityMenuParams = {
   triggerWidth: number;
   onClose: (restoreFocus?: boolean) => void;
   onNavigate: (routeId: NavigationRouteId, options?: ApplicationNavigationOptions) => void;
-  onPairMobile: () => void;
   onRetryConnect?: () => void;
-  /** Optional feature-owned extension; the ordinary menu has no feature runtime. */
   extension?: {
     identity: { name: string; detail: string | null } | null;
     entries: MenuEntry[];
@@ -101,7 +105,6 @@ export type SidebarIdentityMenuParams = {
   };
 };
 
-// The slot shares the command icon column so dots, glyphs, and labels line up.
 function renderGatewayHealth(health: NativeGatewaysSnapshot["gateways"][number]["health"]) {
   return (
     <span class="sidebar-gateway-health-slot">
@@ -131,7 +134,7 @@ function renderIdentityGateways(
   }
   const current = snapshot?.gateways.find((gateway) => gateway.id === snapshot.currentId);
   const gateways: MenuEntry[] = [
-    ...(snapshot?.gateways ?? []).map((gateway, index): MenuItem => {
+    ...(snapshot?.gateways ?? []).map((gateway): MenuItem => {
       const selected = gateway.id === snapshot?.currentId;
       const openWindow = (event: MouseEvent) => {
         if (capability.openWindow && (event.metaKey || event.ctrlKey)) {
@@ -154,9 +157,6 @@ function renderIdentityGateways(
           <span class="sidebar-gateway-details">
             {gateway.isPrimary ? (
               <span class="sidebar-gateway-primary">{t("nav.gateway.primaryTag")}</span>
-            ) : undefined}
-            {capability.openWindow && !selected && index < 9 ? (
-              <Kbd class="session-menu__shortcut" ariaHidden keys={["⌘", String(index + 1)]} />
             ) : undefined}
             {selected ? (
               <span class="sidebar-gateway-check" aria-hidden="true">
@@ -192,26 +192,119 @@ function renderIdentityGateways(
 
 export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): SolidJSX.Element {
   const controls = createMenuControls();
-  // Rebuilt entries reuse these nodes. Replacing the content on both sides of an
-  // open submenu makes the keyed list re-insert it, which closes its popover, and
-  // replacing the avatar would reload its image on every Gateway update.
+  const reducedMotion = createMediaQuery("(prefers-reduced-motion: reduce)");
+  let menu: MenuHandle | undefined;
+  let previousContent: (string | null)[] | undefined;
+  let previousGap = 0;
+  let growth = 0;
+  let heightAnimation: Animation | undefined;
+  let rowAnimations: Animation[] = [];
+  const stopMotion = () => {
+    heightAnimation?.cancel();
+    heightAnimation = undefined;
+    rowAnimations.forEach((animation) => animation.cancel());
+    rowAnimations = [];
+    if (menu) {
+      menu.overlay.surface.style.overflow = "";
+    }
+  };
+  const measureMenu = createLayoutMeasurement(
+    () => ({ reduced: reducedMotion(), entries: params.extension?.entries }),
+    (state) => {
+      if (!menu || !state) {
+        return undefined;
+      }
+      const surface = menu.overlay.surface;
+      const rows: Element[] = [];
+      const profile = menu.itemElement("command:profile");
+      let row = profile?.nextElementSibling;
+      for (let i = 0; row && i < (state.entries?.length ?? 0); i++, row = row.nextElementSibling) {
+        rows.push(row);
+      }
+      const gap = () =>
+        profile && row
+          ? row.getBoundingClientRect().top - profile.getBoundingClientRect().bottom
+          : 0;
+      const content = rows.map((element) => element.textContent);
+      const previous = previousContent;
+      const changed = previous !== undefined && content.join("\n") !== previous.join("\n");
+      if (!changed) {
+        previousContent = content;
+        if (state.reduced) {
+          stopMotion();
+        }
+        if (!heightAnimation) {
+          previousGap = gap();
+        }
+        return undefined;
+      }
+      const remaining = growth * (1 - (heightAnimation?.effect?.getComputedTiming().progress ?? 1));
+      const visibleGap = previousGap + remaining;
+      stopMotion();
+      previousGap = gap();
+      const offset = visibleGap - previousGap;
+      growth = offset;
+      const height = surface.getBoundingClientRect().height;
+      const scrolls = surface.scrollHeight > surface.clientHeight + 1;
+      const firstChange = content.findIndex((text, index) => text !== previous[index]);
+      const changedRows = firstChange < 0 ? [] : rows.slice(firstChange);
+      const edgeRows = profile ? [profile, ...rows.slice(0, rows.length - changedRows.length)] : [];
+      const edge = edgeRows.at(-1);
+      const edgeMargin = edge ? Number.parseFloat(getComputedStyle(edge).marginBottom) : 0;
+      const animate = surface.dataset.phase === "open" && !state.reduced;
+      previousContent = content;
+      return () => {
+        if (!animate) {
+          return;
+        }
+        rowAnimations = changedRows.map((element) =>
+          element.animate([{ opacity: 0 }, { opacity: 1 }], {
+            duration: 220,
+            delay: 80,
+            fill: "backwards",
+          }),
+        );
+        if (!edge || scrolls || Math.abs(offset) < 1) {
+          return;
+        }
+        surface.style.overflow = "hidden";
+        const timing = { duration: 240, easing: "cubic-bezier(.2,.8,.2,1)" };
+        heightAnimation = surface.animate(
+          [{ height: `${height + offset}px` }, { height: `${height}px` }],
+          timing,
+        );
+        rowAnimations.push(
+          ...edgeRows.map((element) => element.animate({ zIndex: [1, 1] }, timing)),
+          edge.animate({ marginBottom: [`${edgeMargin + offset}px`, `${edgeMargin}px`] }, timing),
+        );
+        heightAnimation.onfinish = () => {
+          heightAnimation = undefined;
+          surface.style.overflow = "";
+        };
+      };
+    },
+    { targets: () => (menu ? [menu.overlay.surface] : []) },
+  );
+  onSettled(() => stopMotion);
   const separator = (id: string): MenuEntry => ({
     kind: "content",
     id,
-    content: <div class="sidebar-customize-menu__separator" role="separator" />,
+    content: <div class="sidebar-identity-menu__space" aria-hidden="true" />,
   });
   const gatewayTitle: MenuEntry = {
     kind: "content",
     id: "gateway-title",
     content: <MenuHeading label={t("nav.gateway.sectionLabel")} />,
   };
-  const profileSeparator = separator("profile-separator");
-  const openclawSeparator = separator("openclaw-id-actions-separator");
+  const appSeparator = separator("app-separator");
+  const signOutSeparator = separator("sign-out-separator");
   const gatewaySeparator = separator("gateway-separator");
-  const usageSeparator = separator("usage-separator");
-  const helpSeparator = separator("help-separator");
   const retrySeparator = separator("retry-separator");
-  const footerSeparator = separator("footer-separator");
+  const footerSeparator: MenuEntry = {
+    kind: "content",
+    id: "footer-separator",
+    content: <div class="sidebar-customize-menu__separator" role="separator" />,
+  };
   const openclawIdentity = () => params.extension?.identity;
   const profileName = () =>
     openclawIdentity()?.name ??
@@ -260,10 +353,12 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
           </span>
         ),
       },
-      profileSeparator,
       ...(params.extension?.entries ?? []),
-      ...(params.extension ? [openclawSeparator] : []),
       ...(gateways ? [gatewayTitle, gateways, gatewaySeparator] : []),
+      ...(!document.documentElement.classList.contains("openclaw-native-macos")
+        ? [renderSidebarMenuAction("command:apps", t("agentChip.getApps"), "layoutGrid")]
+        : []),
+      appSeparator,
       renderSidebarMenuAction("command:settings", t("nav.settings"), "settings", {
         details: (
           <KeyboardShortcut
@@ -273,7 +368,6 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
           />
         ),
       }),
-      ...(params.extension?.signOut ?? []),
       {
         ...renderSidebarMenuAction("command:updates", titleForRoute("updates"), "download", {
           details: params.updateAvailable ? (
@@ -290,15 +384,6 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
           : titleForRoute("updates"),
       },
       renderSidebarMenuAction("command:usage", titleForRoute("usage"), "coins"),
-      usageSeparator,
-      renderSidebarMenuAction("command:pair-mobile", t("devices.pairing.button"), "smartphone", {
-        className: "sidebar-pair-mobile",
-        disabled: !params.canPairDevice,
-        title: params.canPairDevice ? undefined : t("devices.pairing.adminRequired"),
-      }),
-      ...(!document.documentElement.classList.contains("openclaw-native-macos")
-        ? [renderSidebarMenuAction("command:apps", t("agentChip.getApps"), "layoutGrid")]
-        : []),
       renderSidebarMenuAction("command:debug-overlay", t("debug.overlay.title"), "activity", {
         details: (
           <KeyboardShortcut
@@ -308,7 +393,6 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
           />
         ),
       }),
-      helpSeparator,
       ...(help ? [help] : []),
       ...(params.canRetryConnection
         ? [
@@ -321,6 +405,7 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
             },
           ]
         : []),
+      ...(params.extension?.signOut.length ? [signOutSeparator, ...params.extension.signOut] : []),
       footerSeparator,
       {
         kind: "group",
@@ -360,6 +445,11 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
   });
   return (
     <SidebarDropdown
+      ref={(handle) => {
+        menu = handle;
+        measureMenu();
+      }}
+      onAfterShow={() => measureMenu()}
       controls={controls}
       class="sidebar-customize-menu sidebar-identity-menu"
       position={params.position}
@@ -372,11 +462,11 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
         if (value === "command:theme") {
           return;
         }
-        params.onClose(false);
-        if (selectSidebarHelpLink(value)) {
+        if (params.extension?.onSelect(value)) {
           return;
         }
-        if (params.extension?.onSelect(value)) {
+        params.onClose(false);
+        if (selectSidebarHelpLink(value)) {
           return;
         }
         const capability = nativeGatewaysCapability();
@@ -407,16 +497,13 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
             params.onNavigate("profile", { hash: "#settings-profile-identity" });
             break;
           case `${COMMAND_VALUE_PREFIX}settings`:
-            params.onNavigate("appearance");
+            params.onNavigate(DEFAULT_SETTINGS_ROUTE);
             break;
           case `${COMMAND_VALUE_PREFIX}updates`:
             params.onNavigate("updates");
             break;
           case `${COMMAND_VALUE_PREFIX}usage`:
             params.onNavigate("usage");
-            break;
-          case `${COMMAND_VALUE_PREFIX}pair-mobile`:
-            params.onPairMobile();
             break;
           case `${COMMAND_VALUE_PREFIX}apps`:
             params.onNavigate("apps");

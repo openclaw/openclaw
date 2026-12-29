@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as packageFilesystem from "./package-update-filesystem.js";
+import { publishWithoutPathExchange } from "./package-update-swap.assertions.test-support.js";
 import { swapStagedPackageInstall } from "./package-update-swap.js";
 import {
   createNativePackageSwapFixture,
@@ -19,7 +20,7 @@ const restorePackageRoot = packageFilesystem.restoreNpmPackageRoot;
 const movePackageRoot = packageFilesystem.movePackageRoot;
 let wait: ReturnType<typeof vi.fn<(ms: number) => Promise<void>>>;
 beforeEach(() => {
-  // Select the Windows rename policy without changing fs-safe's native platform.
+  publishWithoutPathExchange();
   vi.spyOn(packageFilesystem, "backupNpmPackageRoot").mockImplementation(
     (source, destination, assertCurrent, warnings) =>
       backupPackageRoot(source, destination, assertCurrent, warnings, "win32"),
@@ -44,7 +45,6 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-// Activation publishes the sibling stage; the other scenarios deny the package backup.
 const renameScenarios = ["transient", "persistent", "authority", "source", "destination"] as const;
 it.each([...renameScenarios, "activation-transient", "activation-persistent"] as const)(
   "preserves the installation during Windows rename failure: %s",
@@ -121,7 +121,6 @@ it.each([...renameScenarios, "activation-transient", "activation-persistent"] as
   },
 );
 
-// pnpm/bun move the whole live project; restoration republishes it after a refused activation.
 it.each(["backup-transient", "backup-persistent", "restore-transient"] as const)(
   "retries Windows native project root renames: %s",
   async (scenario) => {
@@ -139,7 +138,6 @@ it.each(["backup-transient", "backup-persistent", "restore-transient"] as const)
     const denied = () => Object.assign(new Error("EPERM: package is in use"), { code: "EPERM" });
     vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
       if (String(from) === native.projectRoot) {
-        // A refused activation forces restoration of the backed-up project.
         if (scenario === "restore-transient") {
           throw denied();
         }

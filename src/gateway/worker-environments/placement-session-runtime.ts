@@ -1,12 +1,16 @@
 import { resolveEffectiveAgentDir } from "../../agents/agent-scope-config.js";
-import { resolveSharedAuthStoreOwnershipAsync } from "../../agents/auth-profiles/path-resolve.js";
+import { resolveSharedAuthStoreOwnershipAsync } from "../../agents/auth-profiles/path-resolve.async.js";
+import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../../agents/harness/types.js";
 import { resolveLegacyInheritedAuthAgentId } from "../../agents/legacy-inherited-auth-dir.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import { isCliProvider } from "../../agents/model-selection-cli.js";
-import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
+import {
+  NO_MODEL_CONFIGURED_MESSAGE,
+  resolveDefaultModelForAgent,
+} from "../../agents/model-selection-config.js";
 import { resolveSessionConfiguredDefault } from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
@@ -42,7 +46,7 @@ export function resolveWorkerPlacementSessionRuntime(params: {
   preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
   readSourceEntry: (key: string) => SessionEntry | undefined;
 }): string {
-  const { provider, model } = resolveSessionSelectedModelRef({
+  const selected = resolveSessionSelectedModelRef({
     ...params,
     preparedRuntimeOwnership: params.preparedRuntimeOwnership,
     source: {
@@ -50,7 +54,14 @@ export function resolveWorkerPlacementSessionRuntime(params: {
       readSourceEntry: params.readSourceEntry,
     },
   });
-  return resolveWorkerPlacementModelRuntime({ ...params, provider, model });
+  if (!selected) {
+    throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
+  }
+  return resolveWorkerPlacementModelRuntime({
+    ...params,
+    provider: selected.provider,
+    model: selected.model,
+  });
 }
 
 export async function resolveWorkerPlacementSessionRuntimeAsync(
@@ -98,15 +109,24 @@ export async function resolveWorkerPlacementSessionRuntimeAsync(
             sessionEntry: params.entry,
             sessionKey: params.sessionKey,
             parentSessionKey: params.entry.parentSessionKey,
-            defaultProvider: configured.provider,
+            defaultProvider: configured?.provider ?? DEFAULT_PROVIDER,
             loadSessionEntry:
               params.readSourceEntry ?? ((key) => readWorkerPlacementModelSource(params, key)),
           });
       params.assertCurrent?.();
+      const selected = storedOverride
+        ? {
+            provider: storedOverride.provider ?? configured?.provider ?? DEFAULT_PROVIDER,
+            model: storedOverride.model,
+          }
+        : configured;
+      if (!selected) {
+        throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
+      }
       return resolveWorkerPlacementModelRuntime({
         ...params,
-        provider: storedOverride?.provider ?? configured.provider,
-        model: storedOverride?.model ?? configured.model,
+        provider: selected.provider,
+        model: selected.model,
         preparedRuntimeOwnership: ownership ?? null,
         preparedEnvironment,
         metadataSnapshot,
@@ -120,7 +140,6 @@ export async function resolveWorkerPlacementSessionRuntimeAsync(
   );
 }
 
-/** Preserve qualified parent precedence and sentinel physical ownership during async selection. */
 export async function readWorkerPlacementModelSource(
   params: Pick<
     Parameters<typeof resolveWorkerPlacementSessionRuntimeAsync>[0],
@@ -201,6 +220,9 @@ export function resolveWorkerPlacementModelRuntime(
     provider: string;
     model: string;
     preparedEnvironment?: NodeJS.ProcessEnv;
+    readPreparedAuthStore?: Parameters<
+      typeof resolveCliRuntimeExecutionProvider
+    >[0]["readPreparedAuthStore"];
     metadataSnapshot?: PluginMetadataSnapshot | null;
     resolveEmbeddedRuntime?: () => string;
   },
@@ -218,8 +240,6 @@ export function resolveWorkerPlacementModelRuntime(
     isCliProvider(sessionRuntimeOverride, params.cfg, params.metadataSnapshot)
       ? sessionRuntimeOverride
       : undefined;
-  // When a non-CLI override is active the dispatch path skips CLI aliasing
-  // entirely and runs the embedded runtime; the guard must not reject that.
   const cliExecutionProvider =
     pinnedCliRuntime ??
     (sessionRuntimeOverride
@@ -267,16 +287,18 @@ export function resolveWorkerPlacementExecutionMode(
   return resolveWorkerPlacementCapabilities(runtime).executionMode;
 }
 
-/** Projects the same configured runtime choice a new default-model dashboard session will persist. */
 export function resolveDefaultWorkerPlacementExecutionMode(params: {
   cfg: OpenClawConfig;
   agentId: string;
 }): WorkerPlacementExecutionMode | undefined {
-  const { provider, model } = resolveDefaultModelForAgent(params);
+  const defaultModel = resolveDefaultModelForAgent(params);
+  if (!defaultModel) {
+    return undefined;
+  }
   const runtime = resolveWorkerPlacementModelRuntime({
     ...params,
-    provider,
-    model,
+    provider: defaultModel.provider,
+    model: defaultModel.model,
     entry: { sessionId: "prepared-pool-presence", updatedAt: 0 },
     sessionKey: `agent:${params.agentId}:dashboard:prepared-pool-presence`,
   });
@@ -296,11 +318,17 @@ export function projectWorkerPlacementAgentRuntime(
   const workspaceEnvironment = getRegisteredAgentHarness(runtime.id)?.harness.workspaceEnvironment;
   return {
     ...identity,
-    // Registered harness metadata can be a managed view; rows own the JSON they freeze.
     ...(workspaceEnvironment ? { workspaceEnvironment: { ...workspaceEnvironment } } : {}),
     cloudPlacementSupported: executionMode !== undefined,
     ...(executionMode ? { cloudPlacementExecutionMode: executionMode } : {}),
-    ...(devicePlacement ? { devicePlacement } : {}),
+    ...(devicePlacement
+      ? {
+          devicePlacement: {
+            requiredNodeCommands: [...devicePlacement.requiredNodeCommands],
+            consumesWorkerSlot: devicePlacement.consumesWorkerSlot,
+          },
+        }
+      : {}),
     devicePlacementSupported: devicePlacement !== undefined,
     source,
   };

@@ -1,7 +1,12 @@
-/** Read-only transcript detection; positive repairs retain exact snapshots. */
+import { createHash } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { SqliteTranscriptStorageRow } from "../config/sessions/session-accessor.sqlite-read.js";
+import {
+  appendSqliteTranscriptSnapshotDigestRow,
+  createEmptySqliteTranscriptSnapshotDigest,
+  type SqliteTranscriptSnapshotDigest,
+  type SqliteTranscriptStorageRow,
+} from "../config/sessions/session-accessor.sqlite-read.js";
 import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope.js";
 import {
   readTranscriptPayload,
@@ -10,20 +15,21 @@ import {
 import { iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 
+type TranscriptSnapshotDigest = SqliteTranscriptSnapshotDigest;
+
 type ReadOnlyTranscriptSnapshot =
   | {
       ok: true;
-      rows: Array<{ eventJson: string; seq: number }>;
+      snapshot: TranscriptSnapshotDigest;
+      updates: Array<{ eventJson: string; seq: number }>;
+      hasMalformedRow: boolean;
     }
   | { ok: false; error: unknown };
 
 function resetReadIterator(iterator: ReturnType<StatementSync["iterate"]> | undefined): void {
-  // A throwing next() does not close its iterator; reset before the next session.
   try {
     iterator?.return?.();
-  } catch {
-    // Preserve the original read error if cleanup fails.
-  }
+  } catch {}
 }
 
 export class ReadOnlySqliteTranscriptReader {
@@ -37,10 +43,7 @@ export class ReadOnlySqliteTranscriptReader {
   private readonly labelRowsSql: string;
   private readonly labelDetectionSql: string;
 
-  // Statements belong to one read-only pass, but no cursor survives a snapshot call.
-  // Prepare lazily so older databases need only the schema used by that detection path.
   constructor(private readonly database: DatabaseSync) {
-    // Doctor also inspects databases before their storage migration runs.
     this.compressed = tableHasColumn(database, "transcript_events", "event_zstd");
     this.eventJsonSql = this.compressed
       ? transcriptEventJsonSql(database).compile(getSessionKysely(database)).sql
@@ -55,9 +58,6 @@ export class ReadOnlySqliteTranscriptReader {
     if (!tableExists(this.database, "transcript_events")) {
       return [];
     }
-    // Enumerate the schema-stable events table, not post-ship sessions columns.
-    // Materialize IDs so enumeration cannot hold a read transaction across repairs.
-    // Cold archives own their payloads; retained navigation is outside these repairs.
     const hotOnly = tableExists(this.database, "session_transcript_cold_archives")
       ? " WHERE session_id NOT IN (SELECT session_id FROM session_transcript_cold_archives)"
       : "";
@@ -69,7 +69,6 @@ export class ReadOnlySqliteTranscriptReader {
     return rows.flatMap((row) => (typeof row.session_id === "string" ? [row.session_id] : []));
   }
 
-  /** Decode one first row per session, closing enumeration before any repair opens a writer. */
   headerlessSessionIds(reportError: (sessionId: string, error: unknown) => void): string[] {
     if (!tableExists(this.database, "transcript_events")) {
       return [];
@@ -107,14 +106,12 @@ export class ReadOnlySqliteTranscriptReader {
       }
       let eventJson: unknown;
       try {
-        // Native SQL decoding would let one corrupt payload abort the entire database scan.
         eventJson = this.compressed ? readTranscriptPayload(row) : row.event_json;
       } catch (error) {
         reportError(row.session_id, error);
         continue;
       }
       if (typeof eventJson !== "string") {
-        // Let the exact snapshot report legacy non-TEXT row metadata.
         candidates.push(row.session_id);
         continue;
       }
@@ -138,8 +135,6 @@ export class ReadOnlySqliteTranscriptReader {
   ): ReadOnlyTranscriptSnapshot {
     let iterator: ReturnType<StatementSync["iterate"]> | undefined;
     try {
-      // Unchanged histories retain one payload. Re-read positive candidates in full so
-      // malformed siblings and exact-snapshot guards still govern the surgical repair.
       this.labelDetection ??= this.database.prepare(this.labelDetectionSql);
       iterator = this.labelDetection.iterate(sessionId);
       for (const row of iterator) {
@@ -149,7 +144,6 @@ export class ReadOnlySqliteTranscriptReader {
         let eventJson = row.event_json;
         if (typeof eventJson !== "string") {
           if (typeof row.navigation_json === "string") {
-            // The stored projection preserves duplicate keys; SQL role columns use first-key semantics.
             const { navigation }: { navigation: unknown } = JSON.parse(row.navigation_json);
             if (
               !isRecord(navigation) ||
@@ -177,30 +171,55 @@ export class ReadOnlySqliteTranscriptReader {
         if (!needsRepair(event)) {
           continue;
         }
-        const rows: Array<{ eventJson: string; seq: number }> = [];
-        // Detection is still iterating: its nested exact snapshot needs a distinct statement.
+
+        let snapshot = createEmptySqliteTranscriptSnapshotDigest();
+        const updates: Array<{ eventJson: string; seq: number }> = [];
+        let hasMalformedRow = false;
         this.labelSnapshot ??= this.database.prepare(this.labelRowsSql);
         iterator = this.labelSnapshot.iterate(sessionId);
         for (const candidate of iterator) {
-          if (typeof candidate.event_json === "string" && typeof candidate.seq === "number") {
-            rows.push({ eventJson: candidate.event_json, seq: candidate.seq });
+          if (typeof candidate.event_json !== "string" || typeof candidate.seq !== "number") {
+            continue;
+          }
+          snapshot = appendSqliteTranscriptSnapshotDigestRow(snapshot, {
+            seq: candidate.seq,
+            eventJson: candidate.event_json,
+          });
+          let candidateEvent: unknown;
+          try {
+            candidateEvent = JSON.parse(candidate.event_json);
+          } catch {
+            hasMalformedRow = true;
+            continue;
+          }
+          if (mayNeedRepair(candidate.event_json) && needsRepair(candidateEvent)) {
+            updates.push({ eventJson: JSON.stringify(candidateEvent), seq: candidate.seq });
           }
         }
-        return { ok: true, rows };
+        return {
+          ok: true,
+          snapshot,
+          updates,
+          hasMalformedRow,
+        };
       }
-      return { ok: true, rows: [] };
+      return {
+        ok: true,
+        snapshot: createEmptySqliteTranscriptSnapshotDigest(),
+        updates: [],
+        hasMalformedRow: false,
+      };
     } catch (error) {
       resetReadIterator(iterator);
       return { ok: false, error };
     }
   }
 
-  /** Reads exact row metadata for a guarded transcript replacement without opening a writer. */
   headerlessSnapshot(
     sessionId: string,
     acceptRow: (row: SqliteTranscriptStorageRow) => boolean,
   ):
-    | { ok: true; rows: SqliteTranscriptStorageRow[]; sessionKey?: string }
+    | { ok: true; snapshot: TranscriptSnapshotDigest; createdAt: number[]; sessionKey?: string }
     | { ok: false; error: unknown } {
     let iterator: ReturnType<StatementSync["iterate"]> | undefined;
     try {
@@ -208,7 +227,10 @@ export class ReadOnlySqliteTranscriptReader {
         "SELECT session_key FROM session_windows WHERE session_id = ? LIMIT 1",
       );
       const sessionKeyRow = this.sessionKey.get(sessionId);
-      const storageRows: SqliteTranscriptStorageRow[] = [];
+      const hash = createHash("sha256");
+      const createdAt: number[] = [];
+      let count = 0;
+      let lastSeq: number | null = null;
       this.headerSnapshot ??= this.database.prepare(
         `SELECT created_at, ${this.eventJsonSql} AS event_json, seq FROM transcript_events WHERE session_id = ? ORDER BY seq ASC`,
       );
@@ -229,16 +251,22 @@ export class ReadOnlySqliteTranscriptReader {
           eventJson: row.event_json,
           seq: row.seq,
         };
-        // Reject an ineligible prefix before retaining the rest of a large history.
-        // Positive repairs still carry every exact row into writer revalidation.
         if (!acceptRow(storageRow)) {
-          return { ok: true, rows: [] };
+          return {
+            ok: true,
+            snapshot: { count: 0, lastSeq: null, sha256: createHash("sha256").digest("hex") },
+            createdAt: [],
+          };
         }
-        storageRows.push(storageRow);
+        hash.update(JSON.stringify([storageRow.createdAt, storageRow.eventJson, storageRow.seq]));
+        count++;
+        lastSeq = storageRow.seq;
+        createdAt.push(storageRow.createdAt);
       }
       return {
         ok: true,
-        rows: storageRows,
+        snapshot: { count, lastSeq, sha256: hash.digest("hex") },
+        createdAt,
         ...(typeof sessionKeyRow?.session_key === "string"
           ? { sessionKey: sessionKeyRow.session_key }
           : {}),

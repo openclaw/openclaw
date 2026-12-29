@@ -1,6 +1,3 @@
-/** Plugin-local convention over trusted provider-owned Gateway RPC, not a host SDK capability.
- * Providers validate ingress/native responses; loaded plugin replies use the normal by-reference boundary.
- */
 export type ResearchAdapterSnapshot = {
   state: "running" | "completed" | "partial" | "failed" | "cancelled" | "blocked" | "indeterminate";
   handle: Record<string, string>;

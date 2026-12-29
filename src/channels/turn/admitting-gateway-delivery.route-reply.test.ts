@@ -1,16 +1,21 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routeReply } from "../../auto-reply/reply/route-reply.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { isPlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import {
   installDeliveryQueueTmpDirHooks,
   loadPendingDeliveries,
 } from "../../infra/outbound/delivery-queue.test-helpers.js";
 import {
   bindPluginRegistryGatewayOwner,
+  getPluginRegistryGatewayOwner,
   markPluginRegistryRetired,
 } from "../../plugins/registry-lifecycle.js";
-import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import {
+  createPluginRegistryOwner,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { setPluginRuntimeLoadContext } from "../../plugins/runtime/load-context.js";
 import {
@@ -35,8 +40,7 @@ function setConfig(registry: ReturnType<typeof createTestRegistry>, config: Open
   });
 }
 
-/** A Gateway publication plus a turn registry that borrowed its channel and has now retired. */
-function retiredTurnFixture() {
+function retiredTurnFixture(cleanup: AsyncDisposableStack) {
   const sendText = vi.fn(async (_ctx: ChannelMessageSendTextContext) => ({
     messageId: "gateway-final",
   }));
@@ -53,10 +57,11 @@ function retiredTurnFixture() {
     config: cfg,
   });
   setConfig(current, cfg);
-  const publication: { current: typeof current | undefined } = { current };
-  const owner = { current: () => publication.current };
-  bindPluginRegistryGatewayOwner(current, owner);
-  // The retired turn's borrowed channel refuses every call, as the borrowing wrapper does.
+  const gateway = createPluginRegistryOwner(current);
+  cleanup.defer(async () => {
+    await gateway.close();
+  });
+  const owner = expectDefined(getPluginRegistryGatewayOwner(current), "Gateway owner");
   const refuse = () => {
     throw new Error(borrowerError);
   };
@@ -76,7 +81,6 @@ function retiredTurnFixture() {
   ]);
   bindPluginRegistryGatewayOwner(turn, owner, current);
   markPluginRegistryRetired(turn);
-  // A different process-root registry must never become the delivery owner.
   setActivePluginRegistry(createTestRegistry([]));
   const route = (assertCurrent?: () => void) =>
     withPluginRuntimeRegistryScope(turn, () =>
@@ -90,7 +94,7 @@ function retiredTurnFixture() {
         ...(assertCurrent ? { assertCurrent } : {}),
       }),
     );
-  return { publication, sendText, beforeSendAttempt, route };
+  return { gateway, sendText, beforeSendAttempt, route };
 }
 
 describe("routed replies from a retired turn registry", () => {
@@ -101,21 +105,39 @@ describe("routed replies from a retired turn registry", () => {
     vi.unstubAllEnvs();
   });
 
-  it("sends through the admitting Gateway's current channel", async () => {
-    const { sendText, route } = retiredTurnFixture();
-    const result = await route();
-    expect(result.error).toBeUndefined();
-    expect(result).toMatchObject({ ok: true, delivered: true, messageId: "gateway-final" });
-    expect(sendText.mock.calls.map(([ctx]) => ctx.text)).toEqual(["background job finished"]);
-    expect(await loadPendingDeliveries(state.tmpDir())).toEqual([]);
-  });
+  it.each(["not started", "before delivery", "during preparation"] as const)(
+    "delivers an admitted reply with shutdown preparation %s",
+    async (phase) => {
+      await using cleanup = new AsyncDisposableStack();
+      const { gateway, sendText, beforeSendAttempt, route } = retiredTurnFixture(cleanup);
+      if (phase === "before delivery") {
+        await gateway.prepareClose();
+      } else if (phase === "during preparation") {
+        beforeSendAttempt.mockImplementationOnce(async () => {
+          await gateway.prepareClose();
+        });
+      }
+      const result = await route();
+      expect(result.error).toBeUndefined();
+      expect(result).toMatchObject({ ok: true, delivered: true, messageId: "gateway-final" });
+      expect(sendText.mock.calls.map(([ctx]) => ctx.text)).toEqual(["background job finished"]);
+      expect(await loadPendingDeliveries(state.tmpDir())).toEqual([]);
+    },
+  );
 
   it.each(["replaced", "closed"] as const)(
     "sends nothing when the Gateway is %s during send preparation",
     async (change) => {
-      const { publication, sendText, beforeSendAttempt, route } = retiredTurnFixture();
+      await using cleanup = new AsyncDisposableStack();
+      const { gateway, sendText, beforeSendAttempt, route } = retiredTurnFixture(cleanup);
       beforeSendAttempt.mockImplementationOnce(async () => {
-        publication.current = change === "closed" ? undefined : createTestRegistry([]);
+        if (change === "closed") {
+          await gateway.close();
+        } else {
+          const replacement = createTestRegistry([]);
+          setActivePluginRegistry(replacement);
+          gateway.publish(replacement);
+        }
       });
       const result = await route();
       expect(result).toMatchObject({ ok: false, delivered: false });
@@ -126,7 +148,8 @@ describe("routed replies from a retired turn registry", () => {
   );
 
   it("sends nothing when the producer loses authority during send preparation", async () => {
-    const { sendText, beforeSendAttempt, route } = retiredTurnFixture();
+    await using cleanup = new AsyncDisposableStack();
+    const { sendText, beforeSendAttempt, route } = retiredTurnFixture(cleanup);
     let revoked = false;
     beforeSendAttempt.mockImplementationOnce(async () => {
       revoked = true;
@@ -138,15 +161,6 @@ describe("routed replies from a retired turn registry", () => {
     });
     expect(result).toMatchObject({ ok: false, delivered: false });
     expect(result.error).toContain("producer authority revoked");
-    expect(sendText).not.toHaveBeenCalled();
-  });
-
-  it("rejects before any send when the admitting Gateway is gone", async () => {
-    const { publication, sendText, route } = retiredTurnFixture();
-    publication.current = undefined;
-    const result = await route();
-    expect(result).toMatchObject({ ok: false, delivered: false });
-    expect(isPlatformMessageNotDispatchedError(result.cause)).toBe(true);
     expect(sendText).not.toHaveBeenCalled();
   });
 });

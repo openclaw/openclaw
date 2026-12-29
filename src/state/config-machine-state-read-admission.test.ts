@@ -25,12 +25,10 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
 async function seedClosedState() {
   const options = { env: { ...process.env, OPENCLAW_STATE_DIR: tempDirs.make("machine-read-") } };
   writeConfigMachineState("fixture.mode", { mode: "seeded" }, options);
-  // Readers in a fresh CLI process open the file, not this test's cached handle.
   await closeStateDatabaseForTest();
   return { options, databasePath: resolveOpenClawStateSqlitePath(options.env) };
 }
 
-/** Another live CLI's owner record: a transient schema lease, or offline maintenance. */
 function publishForeignOwner(databasePath: string, kind: "schema" | "offline-maintenance") {
   const ownerPath = resolveGatewayStateOwnerPath(databasePath);
   fs.mkdirSync(path.dirname(ownerPath), { recursive: true });
@@ -53,7 +51,6 @@ function publishForeignOwner(databasePath: string, kind: "schema" | "offline-mai
 it("waits for another CLI's transient schema lease before a read-only state read", async () => {
   const { options, databasePath } = await seedClosedState();
   const ownerPath = publishForeignOwner(databasePath, "schema");
-  // The foreign CLI finishes its schema preparation while this reader waits.
   const wait = vi.spyOn(Atomics, "wait").mockImplementation(() => {
     fs.rmSync(ownerPath);
     return "ok";

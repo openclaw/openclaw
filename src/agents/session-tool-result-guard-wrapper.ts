@@ -6,6 +6,7 @@ import {
   applyInputProvenanceToUserMessage,
   type InputProvenance,
 } from "../sessions/input-provenance.js";
+import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 import {
   attachRuntimeUserTurnTranscriptRecorder,
   takeRuntimeUserTurnTranscriptContext,
@@ -14,15 +15,16 @@ import {
 import {
   mergePreparedUserTurnMessageForRuntime,
   restorePreparedUserTurnOperationalMetaForRuntime,
-  type PersistedUserTurnMessage,
   type UserTurnTranscriptRecorder,
 } from "../sessions/user-turn-transcript.js";
+import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import type { AssistantErrorTranscript } from "./assistant-error-transcript.js";
-import { isMidTurnPrecheckAssistantError } from "./embedded-agent-runner/run/midturn-precheck.js";
 import { readPersistedImageBlockFactIndexes } from "./embedded-agent-runner/run/prompt-image-metadata.js";
+import { isRequestBoundaryCompactedMessage } from "./embedded-agent-runner/run/request-boundary-signal.js";
+import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
 import {
+  getToolResultSpillDetails,
   resolveLiveToolResultMaxChars,
-  truncateToolResultMessage,
 } from "./embedded-agent-runner/tool-result-truncation.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "./harness/transcript-visibility.js";
@@ -39,6 +41,7 @@ import type {
   CompactionAppendPersistenceAsync,
 } from "./sessions/session-compaction-persistence.js";
 import { setSessionToolResultPreparer } from "./sessions/session-tool-result-preparation.js";
+import { presentToolErrorResult } from "./tool-error-text.js";
 import { sanitizeTranscriptMessage } from "./transcript-sanitize.js";
 
 type GuardedSessionManager = SessionManager &
@@ -52,9 +55,7 @@ type GuardedSessionManager = SessionManager &
     >
   > & {
     setNextUserMessagePersistence?: TranscriptRunContext["setNextUserMessagePersistence"];
-    /** Refresh the exact owning run when a caller reuses this guarded manager. */
     setTranscriptRunContext?: (options: Parameters<typeof guardSessionManager>[1]) => void;
-    /** Retire only this binding after its accepted transcript writes drain. */
     clearTranscriptRunCallbacks?: () => void;
   };
 
@@ -62,18 +63,15 @@ function publishPersistedUserEnvelope(
   runtime: PersistedUserTurnMessage | undefined,
   persisted: PersistedUserTurnMessage,
 ): void {
-  // Admission can freeze an unchanged input when it is already storage-canonical.
   if (!runtime || runtime === persisted || Object.isFrozen(runtime)) {
     return;
   }
-  // Publish once, before model transforms. Replay must use the same envelope;
-  // runtime content and symbol-carried media/steering facts remain prepared.
   const content = runtime.content;
   const imageFactIndexes = readPersistedImageBlockFactIndexes(runtime);
   for (const key of Object.keys(runtime)) {
     Reflect.deleteProperty(runtime, key);
   }
-  Object.assign(runtime, persisted, { content });
+  Object.assign(runtime, Object.fromEntries(Object.entries(persisted)), { content });
   if (imageFactIndexes) {
     runtime["__openclaw"] = {
       ...runtime["__openclaw"],
@@ -93,14 +91,12 @@ type GuardOptions = {
   privateCompletion?: true;
   allowSyntheticToolResults?: boolean;
   missingToolResultText?: string;
-  allowedToolNames?: Iterable<string>;
   trigger?: EmbeddedRunTrigger;
   preparedUserTurnMessage?: PersistedUserTurnMessage;
   preparedUserTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
   suppressNextUserMessagePersistence?: boolean;
   suppressTranscriptOnlyAssistantPersistence?: boolean;
   assistantErrorTranscript?: AssistantErrorTranscript;
-  /** Finalization keeps transcript normalization but must not run plugin write hooks. */
   skipBeforeMessageWriteHooks?: boolean;
   onUserMessagePersisted?: (
     message: Extract<AgentMessage, { role: "user" }>,
@@ -174,15 +170,12 @@ function createTranscriptRunContext(
     Extract<AgentMessage, { role: "user" }>
   >();
   const beforeMessageWrite = (event: { message: AgentMessage }) => {
-    // Persisting a routing signal would force recovery to rewrite the whole archive to remove it.
-    if (isMidTurnPrecheckAssistantError(event.message)) {
+    if (isRequestBoundaryCompactedMessage(event.message)) {
       return { block: true };
     }
     const runtimeUserMessage = runtimeUserMessageByPersistedMessage.get(event.message);
     let message = event.message;
     let changed = false;
-    // Accepted source bytes already passed the plugin hook before ACK. Only
-    // transcript normalization and visibility still run when the native turn consumes them.
     const skipUserWriteHook =
       skipBeforeMessageWriteHooks ||
       (message.role === "user" &&
@@ -200,8 +193,6 @@ function createTranscriptRunContext(
         (preparedMessage["__openclaw"].humanMentions !== undefined ||
           preparedMessage["__openclaw"].workContext !== undefined)
       ) {
-        // Hooks may rewrite text in place; retained selections and context must
-        // compare against the submitted bytes, not the already-mutated array.
         preparedMessage.content = structuredClone(preparedMessage.content);
         preparedMessage["__openclaw"].humanMentions = structuredClone(
           preparedMessage["__openclaw"].humanMentions,
@@ -234,6 +225,7 @@ function createTranscriptRunContext(
     const projectedMessage = projectAgentHarnessTranscriptMessageForDisplay({
       runId,
       hidden,
+      privateCompletion,
       inputProvenance,
       message,
     });
@@ -259,8 +251,6 @@ function createTranscriptRunContext(
     queuedUserTurnTranscriptRecorder = undefined;
     const withProvenance = applyInputProvenanceToUserMessage(message, inputProvenance);
     const runtimeContext = takeRuntimeUserTurnTranscriptContext(message);
-    // Replay may reuse the current user without appending it. Its prepared
-    // metadata must not leak onto a later queued user, including staged steering.
     if (
       message.role === "user" &&
       preparedUserReplayKey !== undefined &&
@@ -289,8 +279,6 @@ function createTranscriptRunContext(
       }
     }
     if (message.role === "user" && merged.role === "user") {
-      // Persistence callbacks may be re-entrant. Correlate through the exact
-      // transformed object instead of a mutable latest-message slot.
       runtimeUserMessageByPersistedMessage.set(merged, message);
     }
     return merged;
@@ -311,8 +299,12 @@ function createTranscriptRunContext(
       runtimeUserMessageByPersistedMessage.delete(message);
       publishPersistedUserEnvelope(runtimeMessage, persistence.persistedMessage);
       const recorder = takeRuntimeUserTurnTranscriptRecorder(message);
+      const target = persistence.anchor
+        ? undefined
+        : (persistence.sessionTarget ?? sessionManager.getSessionTarget());
       recorder?.markRuntimePersisted(persistence.persistedMessage, persistence.anchor, {
         appended: persistence.appended,
+        ...(target ? { committed: { entryId: persistence.entryId, target } } : {}),
       });
       advanceMessageActionPrompt({
         runId,
@@ -340,7 +332,6 @@ function createTranscriptRunContext(
       context.nextUserMessagePersistence = mode;
     },
     release: () => {
-      // Synthetic-result cleanup still needs this run's visibility and attribution.
       context.onMessagePersisted = undefined;
       context.onUserMessageBlocked = undefined;
       context.assistantErrorTranscript = undefined;
@@ -357,10 +348,6 @@ function createTranscriptRunContext(
   return context;
 }
 
-/**
- * Apply the tool-result guard to a SessionManager exactly once and expose
- * a flush method on the instance for easy teardown handling.
- */
 export function guardSessionManager(
   sessionManager: SessionManager,
   options?: GuardOptions,
@@ -370,7 +357,7 @@ export function guardSessionManager(
     guardedSessionManager.setTranscriptRunContext?.(options);
     return guardedSessionManager;
   }
-  const { agentId, sessionKey } = options ?? {};
+  const { agentId, sessionKey, contextWindowTokens } = options ?? {};
   const hookRunner = getGlobalHookRunner();
   let context = createTranscriptRunContext(sessionManager, options);
   const transform = hookRunner?.hasHooks("tool_result_persist")
@@ -398,8 +385,8 @@ export function guardSessionManager(
 
   const maxToolResultChars = resolveMaxToolResultChars({
     maxToolResultChars:
-      typeof options?.contextWindowTokens === "number"
-        ? resolveLiveToolResultMaxChars({ contextWindowTokens: options.contextWindowTokens })
+      typeof contextWindowTokens === "number"
+        ? resolveLiveToolResultMaxChars({ contextWindowTokens })
         : undefined,
   });
   const guard = installSessionToolResultGuard(sessionManager, {
@@ -408,7 +395,6 @@ export function guardSessionManager(
     transformToolResultForPersistence: transform,
     allowSyntheticToolResults: options?.allowSyntheticToolResults,
     missingToolResultText: options?.missingToolResultText,
-    allowedToolNames: options?.allowedToolNames,
     config: options?.config,
     maxToolResultChars,
     withCompactionPersistence: options?.withCompactionPersistence,
@@ -416,7 +402,16 @@ export function guardSessionManager(
     captureMessageContext: () => context,
   });
   setSessionToolResultPreparer(guardedSessionManager, {
-    cap: (message) => truncateToolResultMessage(message, maxToolResultChars),
+    bound: async (result, spill) =>
+      presentToolErrorResult(
+        result,
+        { toolName: result.toolName ?? "tool", toolCallId: result.toolCallId },
+        await boundToolResult(
+          result,
+          contextWindowTokens,
+          isIncognitoSessionKey(sessionKey) && !getToolResultSpillDetails(result) ? false : spill,
+        ),
+      ),
   });
   guardedSessionManager.hasPendingToolResults = guard.hasPendingToolResults;
   guardedSessionManager.flushPendingToolResults = guard.flushPendingToolResults;

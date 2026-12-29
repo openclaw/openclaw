@@ -86,7 +86,6 @@ it.each([false, true])(
     }
     const outcome = await pending;
     if (replace) {
-      expect(outcome).toHaveProperty("error");
       expect(
         "error" in outcome && isStateDatabaseReadAdmissionInvalidatedError(outcome.error),
       ).toBe(true);

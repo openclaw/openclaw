@@ -20,13 +20,6 @@ import {
   type PreparedRegisterParams,
 } from "./plugin-state-store.validation.js";
 
-/**
- * Migration-only write path that preserves a legacy entry's original creation
- * timestamp. Cap eviction removes the oldest `created_at` first, so imported
- * rows must keep their real age instead of being stamped with the import time
- * (which would let later live writes evict fresher pre-existing rows first).
- * Not part of the plugin-facing store API.
- */
 export function registerMigratedPluginStateEntry(params: {
   pluginId: string;
   namespace: string;
@@ -65,7 +58,6 @@ export function registerMigratedPluginStateEntry(params: {
   });
 }
 
-/** Doctor-only import that preserves source age and remaining retention. */
 export function importPluginStateEntriesForDoctor(
   pluginId: string,
   options: OpenKeyedStoreOptions,
@@ -95,7 +87,6 @@ export function importPluginStateEntriesForDoctor(
       );
       batch.push({ ...prepared, createdAtMs: entry.createdAt });
     } catch (error) {
-      // Validation failure must not discard earlier valid rows in this batch.
       flush();
       throw error;
     }

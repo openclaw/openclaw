@@ -9,13 +9,12 @@ import * as processRuntime from "openclaw/plugin-sdk/process-runtime";
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import * as network from "openclaw/plugin-sdk/ssrf-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { commandResult } from "../../test-support/command-result.test-support.js";
 import { ensureManagedCrabboxBinary } from "../cli-runtime-api.js";
 import {
   CRABBOX_MIN_VERSION,
-  isCrabboxVersionAtLeast,
   probeCrabboxVersion,
   resolveManagedCrabboxBinaryPath,
 } from "./crabbox-managed-binary.js";
@@ -244,9 +243,9 @@ describe("managed Crabbox", () => {
   });
 
   it("upgrades an old candidate, preserves its distribution, and reuses it offline", async () => {
-    const test = await fixture("0.79.2");
+    const test = await fixture("0.85.0");
     await expect(test.ensure()).resolves.toEqual(test.installed);
-    expect(await fs.readFile(test.candidate, "utf8")).toBe("0.79.2");
+    expect(await fs.readFile(test.candidate, "utf8")).toBe("0.85.0");
     await test.expectFiles({
       "companion-helper": "keep me",
       "crabbox-runtime/manifest.json": '{"runtime":"fixture"}',
@@ -257,11 +256,11 @@ describe("managed Crabbox", () => {
         expect((await fs.stat(path.join(test.directory, name))).mode & 0o111).toBe(0o111);
       }
     }
-    await fs.writeFile(test.binary, "0.82.1");
+    await fs.writeFile(test.binary, "0.85.2");
     test.fetch.mockRejectedValue(new Error("offline"));
     await expect(test.ensure()).resolves.toEqual({
       ...test.installed,
-      version: "0.82.1",
+      version: "0.85.2",
     });
     expect(await test.entries()).toEqual([path.basename(test.directory)]);
   });
@@ -298,6 +297,53 @@ describe("managed Crabbox", () => {
     });
     expect(await test.entries()).toEqual([path.basename(test.directory)]);
   });
+
+  it.each([
+    {
+      finalUrl: "https://release-assets.githubusercontent.com/private?sig=secret",
+      requestId: "ABCD:12345:ABC123:DEF456:6789ABCD",
+      retry: "45",
+      remaining: "0",
+      reset: "1797696000",
+      detail:
+        " host=release-assets.githubusercontent.com requestId=ABCD:12345:ABC123:DEF456:6789ABCD retryAfter=45 remaining=0 reset=1797696000",
+    },
+    {
+      finalUrl: "https://github.com.invalid/private?sig=secret",
+      requestId: "abcd:1234:abc:def:12345678, private",
+      retry: "45s",
+      remaining: "-1",
+      reset: "12345678901234567890",
+      detail: "",
+    },
+  ])(
+    "bounds checksum HTTP diagnostics for $finalUrl",
+    async ({ finalUrl, requestId, retry, remaining, reset, detail }) => {
+      const test = await fixture();
+      const release = vi.fn(async () => {});
+      test.fetch.mockResolvedValueOnce({
+        ...download("private body", {
+          status: 403,
+          headers: {
+            "x-github-request-id": requestId,
+            "retry-after": retry,
+            "x-ratelimit-remaining": remaining,
+            "x-ratelimit-reset": reset,
+            "x-forwarded-host": "private.invalid",
+            "set-cookie": "private",
+          },
+        }),
+        finalUrl,
+        release,
+      });
+      await expect(test.ensure()).rejects.toMatchObject({
+        message: `Crabbox release download failed for checksums.txt (HTTP 403${detail})`,
+      });
+      expect(test.fetch).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(await test.entries()).toEqual([]);
+    },
+  );
 
   it("rejects mismatched archive bytes without publication and permits a later retry", async () => {
     const test = await fixture();
@@ -394,8 +440,6 @@ describe("managed Crabbox", () => {
     );
     const cancelled = test.ensure({ signal: controller.signal });
     const cancelledResult = expect(cancelled).rejects.toThrow("caller stopped");
-    // Candidate probes happen before acquisition admission. Cancel only after
-    // this caller joins the held download and subscribes to abandonment.
     await cancellationReady.promise;
     controller.abort(new Error("caller stopped"));
     try {
@@ -520,7 +564,6 @@ describe("managed Crabbox", () => {
         if (url.endsWith("/checksums.txt")) {
           return download(test.checksums);
         }
-        // Retain the SDK's real deadline behavior while replacing only the HTTP transport.
         const deadline = buildTimeoutAbortSignal({ signal, timeoutMs });
         let timer: ReturnType<typeof setTimeout> | undefined;
         let offset = 0;
@@ -605,10 +648,6 @@ describe("managed Crabbox", () => {
 });
 
 describe("Crabbox version admission", () => {
-  it("rejects an unrecognized version before comparison", () => {
-    expect(isCrabboxVersionAtLeast("unparseable", CRABBOX_MIN_VERSION)).toBe(false);
-  });
-
   it("reports a redacted version failure without retaining private error data", async () => {
     const token = "synthetic-version-secret-0123456789";
     const cause = Object.assign(
@@ -631,12 +670,14 @@ describe("Crabbox version admission", () => {
   });
 
   it.each([
-    ["0.79.2", "outdated"],
-    ["0.81.0", "outdated"],
-    ["0.82.0", "supported"],
-    ["0.82.0-rc.1", "outdated"],
-    ["0.82.0+build.1", "supported"],
-    ["0.82.1", "supported"],
+    ["0.83.2", "outdated"],
+    ["0.84.0", "outdated"],
+    ["0.85.0", "outdated"],
+    ["0.85.0+build.1", "outdated"],
+    ["0.85.1-rc.1", "outdated"],
+    ["0.85.1", "supported"],
+    ["0.85.1+build.1", "supported"],
+    ["0.85.2", "supported"],
     ["unparseable", "indeterminate"],
     ["0.9007199254740993.0", "indeterminate"],
   ])("classifies %s as %s", async (version, status) => {

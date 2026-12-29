@@ -6,7 +6,12 @@ import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
 } from "../config/sessions/session-actor-storage-binding.js";
+import { isSessionControllerWorkActive } from "../sessions/session-controller.lifecycle-observation.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
+import {
+  AUTOMATION_RESULT_MODEL,
+  OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+} from "../shared/transcript-only-openclaw-assistant.js";
 import type {
   GitHubPublicationCoordinator,
   GitHubPublicationTranscriptReport,
@@ -22,8 +27,8 @@ function formatGitHubPublicationResult(result: SessionGitHubPublicationResult): 
     publisher?.source === "personal"
       ? "My GitHub"
       : publisher?.source === "agent-override"
-        ? "Agent override"
-        : "System";
+        ? "Own account"
+        : "Shared agent account";
   const acting = publisher ? ` Using @${publisher.login} (${source}).` : "";
   switch (result.status) {
     case "published":
@@ -78,7 +83,6 @@ export async function reportGitHubPublicationTranscript(
         };
       })();
   const { target, entry } = selected;
-  // A reset or rotation ended that transcript for good; the receipt stays readable by request id.
   if (
     entry &&
     target.canonicalKey === recipient.sessionKey &&
@@ -91,6 +95,18 @@ export async function reportGitHubPublicationTranscript(
   if (entry?.sessionId !== recipient.sessionId || target.canonicalKey !== recipient.sessionKey) {
     throw new Error("GitHub publication transcript owner changed");
   }
+  const placement = isSessionControllerWorkActive(
+    target.storePath,
+    [recipient.sessionKey, recipient.sessionId],
+    target.agentId,
+  )
+    ? {
+        api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+        model: AUTOMATION_RESULT_MODEL,
+        excludeFromContext: true,
+        openclawModelPlacement: "pending" as const,
+      }
+    : {};
   const appended = await appendSessionTranscriptReport(
     {
       agentId: target.agentId,
@@ -109,9 +125,11 @@ export async function reportGitHubPublicationTranscript(
           provider: "openclaw",
           model: "gateway-publication",
           responseId: `${GITHUB_PUBLICATION_RESPONSE_PREFIX}${params.result.requestId}`,
+          openclawGitHubPublicationStatus: params.result.status,
           usage: makeZeroUsageSnapshot(),
           stopReason: "stop",
           timestamp: Date.now(),
+          ...placement,
         },
         params.origin?.runId ?? params.runId,
       ),

@@ -23,15 +23,54 @@ const transcript = (events: Array<[string, number, string]>) =>
     )
     .join("\n") + "\n";
 
+it("keeps untimed usage out of the recorded-turn totals in the same quarter", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "usage-overview-timing";
+    const sessionsDir = state.sessionsDir(agentId);
+    await fs.mkdir(sessionsDir, { recursive: true });
+    const sessionFile = path.join(sessionsDir, "sparse-timing.jsonl");
+    const startMs = Date.parse("2026-09-18T00:00:00Z");
+    const turns = Array.from({ length: 10 }, (_, index) => ({
+      ...createUsageTranscriptEntry(1_000, {
+        timestamp: new Date(startMs + (index + 1) * 60_000).toISOString(),
+        cost: 0.1,
+      }),
+      ...(index === 0 ? { durationMs: 60_000 } : {}),
+    }));
+    await fs.writeFile(sessionFile, turns.map((turn) => JSON.stringify(turn)).join("\n") + "\n");
+    await refreshCostUsageCacheForAgent({ config: {}, agentId, sessionFiles: [sessionFile] });
+    const overview = overviewRows(
+      await loadSessionUsageOverviewFromCache({
+        config: {},
+        agentId,
+        families: [[{ sessionFile }]],
+        startMs,
+        endMs: startMs + 86_400_000 - 1,
+        dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+      }),
+    );
+    const latency = {
+      count: 1,
+      avgMs: 60_000,
+      timedMs: 60_000,
+      timedTokens: 1_000,
+      timedCost: 0.1,
+    };
+    expect(overview.rows[0]).toMatchObject({
+      totalTokens: 10_000,
+      latency,
+      dailyLatency: [{ date: "2026-09-18", ...latency }],
+    });
+  });
+});
+
 it("folds committed quarter rows per report calendar without reading transcripts", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const agentId = "usage-overview-quarters";
     const sessionsDir = state.sessionsDir(agentId);
     await fs.mkdir(sessionsDir, { recursive: true });
-    // IST (+05:30) midnight is 18:30Z; Nepal (+05:45) midnight is 18:15Z.
     const first = path.join(sessionsDir, "overview-first.jsonl");
     const second = path.join(sessionsDir, "overview-second.jsonl");
-    // New York leaves DST at 06:00Z on 2026-11-01; local midnights are 04:00Z then 05:00Z.
     const dst = path.join(sessionsDir, "overview-dst.jsonl");
     await fs.writeFile(
       first,
@@ -56,6 +95,7 @@ it("folds committed quarter rows per report calendar without reading transcripts
     const probe = await observeUsageWorkerReads(state.stateDir, sessionFiles);
     const family = [[{ sessionFile: first }, { sessionFile: second }]];
     const kolkata = {
+      config: {},
       agentId,
       families: family,
       startMs: Date.parse("2026-09-18T00:00:00+05:30"),
@@ -85,7 +125,6 @@ it("folds committed quarter rows per report calendar without reading transcripts
         firstActivity: Date.parse("2026-09-18T18:14:00Z"),
         lastActivity: Date.parse("2026-09-19T01:00:00Z"),
       });
-      // Hours are report-local: 23:44 and 23:50, 00:10, then 06:30 IST.
       expect([23, 0, 6].map((hour) => row.localHours?.values[hour])).toEqual([5, 5, 7]);
       expect(row).not.toHaveProperty("utcQuarterHourTokenUsage");
 
@@ -102,6 +141,7 @@ it("folds committed quarter rows per report calendar without reading transcripts
         { date: "2026-09-19", tokens: 15 },
       ]);
       const summary = await loadCostUsageSummaryFromCache({
+        config: {},
         agentId,
         requestRefresh: false,
         startMs: Date.parse("2026-10-31T00:00:00-04:00"),
@@ -122,10 +162,8 @@ it("folds committed quarter rows per report calendar without reading transcripts
         [],
       );
 
-      // A sub-quarter overview edge needs transcript details; detail reads still replay them.
       await probe.clear();
       const edge = { startMs: Date.parse("2026-09-18T18:17:00Z") };
-      // The family keeps its other instance and stays marked as computing.
       expect(
         overviewRows(await loadSessionUsageOverviewFromCache({ ...kolkata, ...edge })),
       ).toMatchObject({
@@ -147,5 +185,78 @@ it("folds committed quarter rows per report calendar without reading transcripts
       ).toMatchObject({ summaries: [{ totalTokens: 8 }] });
       expect((await probe.read()).some(({ kind }) => kind === "transcript")).toBe(true);
     });
+  });
+});
+
+it("sums usage.cost from report rows exactly like the stored quarter rows", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "usage-cost-rows";
+    const sessionsDir = state.sessionsDir(agentId);
+    await fs.mkdir(sessionsDir, { recursive: true });
+    const entry = (timestamp: string, tokens: number, model: string, cost?: number) =>
+      JSON.stringify(createUsageTranscriptEntry(tokens, { timestamp, cost, provider: "p", model }));
+    const files = {
+      night: [
+        entry("2026-09-18T18:14:00Z", 2, "a", 0.02),
+        entry("2026-09-18T18:40:00Z", 5, "b"),
+        entry("2026-09-19T01:00:00Z", 7, "b"),
+        JSON.stringify(createUsageTranscriptEntry(3, { timestamp: "2026-09-19T02:00:00Z" })),
+      ],
+      edge: [
+        entry("2026-09-18T18:16:00Z", 11, "a", 0.11),
+        entry("2026-09-19T03:00:00Z", 13, "a", 0.13),
+      ],
+      dst: [
+        entry("2026-11-01T05:50:00Z", 17, "a", 0.17),
+        entry("2026-11-01T06:05:00Z", 19, "a", 0.19),
+      ],
+    };
+    const sessionFiles = await Promise.all(
+      Object.entries(files).map(async ([name, lines]) => {
+        const file = path.join(sessionsDir, `${name}.jsonl`);
+        await fs.writeFile(file, lines.join("\n") + "\n");
+        return file;
+      }),
+    );
+    await refreshCostUsageCacheForAgent({ config: {}, agentId, sessionFiles });
+    const ranges = [
+      {
+        startMs: Date.parse("2026-09-18T00:00:00+05:30"),
+        endMs: Date.parse("2026-09-20T00:00:00+05:30") - 1,
+        dayBucket: { mode: "time-zone" as const, timeZone: "Asia/Kolkata" },
+      },
+      {
+        startMs: Date.parse("2026-09-18T18:17:00Z"),
+        endMs: Date.parse("2026-09-20T00:00:00Z") - 1,
+        dayBucket: { mode: "utc-offset" as const, utcOffsetMinutes: 0 },
+      },
+      {
+        startMs: Date.parse("2026-10-31T00:00:00-04:00"),
+        endMs: Date.parse("2026-11-03T00:00:00-05:00") - 1,
+        dayBucket: { mode: "time-zone" as const, timeZone: "America/New_York" },
+      },
+    ];
+    const summaries = () =>
+      Promise.all(
+        ranges.map(async (range) => {
+          const { updatedAt: _updatedAt, ...summary } = await loadCostUsageSummaryFromCache({
+            config: {},
+            agentId,
+            requestRefresh: false,
+            ...range,
+          });
+          return summary;
+        }),
+      );
+    const probe = await observeUsageWorkerReads(state.stateDir, sessionFiles);
+    let fromRows: Awaited<ReturnType<typeof summaries>> = [];
+    await probe.run(async () => {
+      fromRows = await summaries();
+    });
+    expect(fromRows.map((summary) => summary.totals.totalTokens)).toEqual([41, 28, 36]);
+    expect(fromRows[0]?.totals.missingCostByModel).toEqual({ "p/b": 2, "unknown/unknown": 1 });
+    const reads = await probe.read();
+    expect(reads.filter(({ kind }) => kind === "partitions")).toEqual([]);
+    expect(reads.filter((read) => read.kind === "cache-row" && read.valueBytes > 0)).toEqual([]);
   });
 });

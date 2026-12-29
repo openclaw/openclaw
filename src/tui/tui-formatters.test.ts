@@ -49,7 +49,7 @@ it("hides complete HTML error pages after an HTTP reason phrase", () => {
     errorMessage: "HTTP 502 Bad Gateway\n\n<!doctype html><html><body>down</body></html>",
   });
   expect(rendered).toBe(
-    "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the Control UI or run `openclaw logs --follow`.",
+    "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
   );
 });
 
@@ -137,6 +137,23 @@ describe("formatTuiFooter", () => {
 });
 
 describe("extractTextFromMessage", () => {
+  it.each(["user"])("keeps %s image previews and attachment source priority unchanged", (role) => {
+    const content = [textBlock("caption"), { type: "image", data: "AAAA", mimeType: "image/png" }];
+    expect(extractTextFromMessage({ role, content })).toBe("caption");
+    expect(
+      extractTextFromMessage({
+        role,
+        content,
+        __openclaw: { media: [{ kind: "document", url: "/same-source.pdf" }] },
+      }),
+    ).toBe("caption");
+    const file = {
+      role,
+      content: [textBlock("caption"), attachment("document", "/file.pdf", "file.pdf")],
+    };
+    expect(extractTextFromMessage(file, { includeAttachments: false })).toBe("caption");
+  });
+
   it.each([
     [[attachment("document", "/document", "Attached file")], "Attached file"],
     [

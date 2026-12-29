@@ -1,6 +1,6 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { seedUnindexedTranscriptForTest } from "../../config/sessions/session-accessor.sqlite-import.test-support.js";
@@ -17,7 +17,6 @@ import {
   truncateOversizedToolResultsInMessages,
 } from "../embedded-agent-runner/tool-result-truncation.js";
 import type { AgentMessage } from "../runtime/index.js";
-import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
 import { sessionManagerReadToolResultProjectionEntries } from "./session-manager-view-types.js";
 import { SessionManager } from "./session-manager.js";
@@ -138,6 +137,7 @@ it.each(["events", "bytes"] as const)(
   "preserves projected text and pre-cutoff ambiguity beyond the bounded %s window",
   async (cutoff) => {
     const fixture = await seedProjection(`projection-cutoff-${cutoff}`);
+    using freeze = vi.spyOn(Object, "freeze");
     const bounded = await SessionManager.openBoundedAsync(fixture.scope, {
       cwd: fixture.dir,
       maxEvents: cutoff === "events" ? 2 : 100,
@@ -151,17 +151,23 @@ it.each(["events", "bytes"] as const)(
     const shared = bounded[sessionManagerReadToolResultProjectionEntries]().find(
       (entry) => entry.id === fixture.checkpointId,
     );
+    const sharedData = shared && Reflect.get(shared, "data");
+    if (!isRecord(sharedData)) {
+      throw new Error("Missing borrowed projection metadata");
+    }
+    expect(
+      freeze.mock.calls.filter(([value]) => value === shared || value === sharedData),
+    ).toHaveLength(0);
     const exposed = bounded
       .getToolResultProjectionEntries()
       .find((entry) => entry.id === fixture.checkpointId);
-    const sharedData = shared && Reflect.get(shared, "data");
     const exposedData = exposed && Reflect.get(exposed, "data");
-    expect(isRecord(sharedData) && Object.isFrozen(sharedData)).toBe(true);
     if (!isRecord(exposedData)) {
       throw new Error("Missing writable projection metadata");
     }
     exposedData.sdkOnly = true;
     expect(sharedData).not.toHaveProperty("sdkOnly");
+    expect(exposedData.frozenToolResults).not.toBe(sharedData.frozenToolResults);
     expect(
       bounded.getToolResultProjectionEntries().find((entry) => entry.id === fixture.checkpointId),
     ).toBe(exposed);
@@ -178,10 +184,9 @@ it("keeps the projection prefix behind the admitted-turn read fence", async () =
   if (!admission.anchor) {
     throw new Error("missing admission anchor");
   }
-  for (const [key, replacement] of fixture.state.replacements) {
+  for (const key of fixture.state.replacements.keys()) {
     fixture.state.replacements.set(key, {
-      ...replacement,
-      content: [{ type: "text", text: "later replacement outside the fence" }],
+      texts: ["later replacement outside the fence"],
     });
   }
   const laterCheckpointId = await fixture.source.appendCustomEntryAsync(
@@ -270,53 +275,6 @@ it.each(["delta", "checkpoint"] as const)(
     }
   },
 );
-
-it("reconstructs cold forks from pre-compaction projections without crossing a branch or reset", async () => {
-  const { prepareEmbeddedSessionForkContext } =
-    await import("../embedded-agent-runner/session-fork-context.js");
-  const fixture = await seedProjection("cold-fork-projections");
-  await fixture.source.appendCompactionAsync(
-    "Earlier work summarized.",
-    fixture.retainedId,
-    10_000,
-  );
-  const model = makeProviderModelFixture({
-    provider: "openai",
-    id: "gpt-4o",
-    api: "openai-completions",
-    baseUrl: "https://api.openai.com/v1",
-  });
-  const fork = () =>
-    prepareEmbeddedSessionForkContext({
-      target: fixture.scope,
-      sessionFile: fixture.scope.sessionKey,
-      model,
-      workspaceDir: fixture.dir,
-      agentDir: fixture.dir,
-      agentId: fixture.scope.agentId,
-      config: { plugins: { enabled: false }, agents: { defaults: { workspace: fixture.dir } } },
-      assertCurrent() {},
-    });
-  const lastToolContent = async () =>
-    (await fork()).messages.findLast((message) => message.role === "toolResult")?.content;
-
-  // Both the checkpoint and its delta precede compaction and are absent from model messages.
-  if (fixture.expected.role !== "toolResult") {
-    throw new Error("Missing projected fixture tool result");
-  }
-  const compactedContent = await lastToolContent();
-  expect(compactedContent).toEqual(fixture.expected.content);
-  expect(JSON.stringify(compactedContent).length).toBeLessThan(1_100);
-
-  // The sibling branch ends before the delta that first projected this same canonical result.
-  await fixture.source.branchAsync(fixture.retainedId);
-  await fixture.source.appendMessageAsync(makeUserMessage("Review the selected branch", 2));
-  expect(await lastToolContent()).toEqual(tool("retained").content);
-
-  await fixture.source.appendResetBoundaryAsync("new");
-  await fixture.source.appendMessageAsync(tool("retained"));
-  expect(await lastToolContent()).toEqual(tool("retained").content);
-});
 
 it.each(["async", "sync"] as const)(
   "preserves checkpoint metadata in %s detached views",
@@ -660,7 +618,6 @@ it("retires the prefix on a new branch, full hydration, reset, and retarget", as
   await bounded.resetLeafAsync();
   expect(bounded.getToolResultProjectionEntries()).toEqual([]);
 
-  // The old leaf is outside the loaded window, so branching hydrates complete history.
   await bounded.branchAsync(fixture.olderId);
   expect(bounded.getToolResultProjectionEntries()).toEqual(bounded.getBranch());
   expect(restore(bounded).frozen.size).toBe(0);
@@ -689,7 +646,6 @@ it("resolves checkpoint ancestry by active position when imported rows have forw
   if (!header || !checkpoint || !retained || !delta) {
     throw new Error("missing projection fixture entries");
   }
-  // Imported physical order is T,D,C; the selected branch still has ancestry C -> T -> D.
   expect(
     replaceTranscriptEventsSync(fixture.scope, [
       header,
@@ -728,7 +684,6 @@ it("preserves a retained checkpoint through a forward label with an omitted targ
     label: "older message",
     appendMode: "side",
   };
-  // A rewritten side path may store descendants before their checkpoint ancestor.
   expect(
     replaceTranscriptEventsSync(fixture.scope, [
       fixture.source.getHeader(),

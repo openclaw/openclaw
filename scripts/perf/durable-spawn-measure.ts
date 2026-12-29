@@ -1,29 +1,3 @@
-/**
- * Linux fork cost at the real spawn owner, with an already-ready small broker.
- * node --import ./scripts/tsx.mjs scripts/perf/durable-spawn-measure.ts \
- *   --rss-mib 2048 --mappings 2000 --samples 5 --commands 20
- * --control compares two identical native arms. Run it separately from ABAB.
- * --broker-entry selects an independently bundled copy of the existing worker.
- * --owner container or git exercises those real command owners instead of raw spawn.
- * The container fixture is a synthetic podman executable, not a container engine.
- * Prepare a standalone Linux bundle on the development host:
- *   node --import ./scripts/tsx.mjs scripts/perf/durable-spawn-measure.ts --prepare /task/proof
- *   node /task/proof/measure.mjs --broker-entry /task/proof/broker.mjs \
- *     --owner container --rss-mib 4096 --samples 5 --commands 20
- * --cpu-profile /task/profile writes per-batch main-thread CPU profiles; run separately
- * from acceptance timing because profiling changes overhead.
- * Both arms use the current source: this isolates transport cost, not a patch speedup.
- *
- * Acceptance (before running): every command returns the same bytes/status;
- * candidate host native launches are zero; synchronous dispatch blocking falls;
- * flag any >=20% regression in owner latency, CPU or allocation for review.
- * Report median/p95/spread over serial, alternating samples, plus A/A controls.
- * Startup/imports/resident fixture construction are outside the timed interval.
- *
- * This isolates the production spawn transport, not a full Gateway/systemd test.
- * Its resident pages and virtual mappings exercise fork's actual parent cost;
- * unrelated database/workspace padding would never be read by this owner.
- */
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
@@ -39,8 +13,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { getHeapStatistics } from "node:v8";
 import { execContainerRaw } from "../../src/agents/sandbox/container-engine.js";
-import { executeGitCommand } from "../../src/infra/git-exec.js";
-import { runWithSpawnBroker } from "../../src/process/spawn-broker/context.js";
+import { executeGitCommandBuffered } from "../../src/infra/git-exec.js";
+import { runtimeProcessEntrypoints } from "../../src/infra/runtime-process-entrypoints.js";
+import {
+  runWithSpawnBroker,
+  startGatewaySpawnBroker,
+} from "../../src/process/spawn-broker/context.js";
 import { createSpawnBrokerHost } from "../../src/process/spawn-broker/host.js";
 import { spawnProcess } from "../../src/process/spawn-utils.js";
 import { runInDetachedAsyncContext } from "../../src/shared/detached-async-context.js";
@@ -51,11 +29,13 @@ const { values } = parseArgs({
     "cpu-profile": { type: "string" },
     owner: { type: "string", default: "raw" },
     "rss-mib": { type: "string", default: "2048" },
+    "heap-mib": { type: "string", default: "0" },
     mappings: { type: "string", default: "2000" },
     samples: { type: "string", default: "5" },
     commands: { type: "string", default: "20" },
     control: { type: "boolean", default: false },
     "broker-entry": { type: "string" },
+    "gateway-lifetime": { type: "string" },
   },
 });
 if (values.prepare) {
@@ -81,6 +61,12 @@ if (values.prepare) {
   ]) {
     await build({ ...options, entryPoints: [source!], outfile: path.join(directory, output!) });
   }
+  const installedBroker = path.join(
+    directory,
+    runtimeProcessEntrypoints.spawnBroker.distWorkerPath,
+  );
+  fs.mkdirSync(path.dirname(installedBroker), { recursive: true });
+  fs.copyFileSync(path.join(directory, "broker.mjs"), installedBroker);
   for (const name of ["openclaw-agent-schema.sql", "openclaw-state-schema.sql"]) {
     fs.copyFileSync(path.join(root, "src/state", name), path.join(directory, name));
   }
@@ -99,20 +85,31 @@ if (values.prepare) {
   console.log(JSON.stringify({ directory, ...provenance }));
   process.exit(0);
 }
-assert(["raw", "container", "git"].includes(values.owner));
+assert(["raw", "guarded", "container", "git"].includes(values.owner));
+assert(!values["gateway-lifetime"] || ["before", "after"].includes(values["gateway-lifetime"]));
 assert.equal(process.platform, "linux", "Linux fork and /proc measurement only");
 const rssMiB = Number(values["rss-mib"]);
+const heapMiB = Number(values["heap-mib"]);
 const mappingCount = Number(values.mappings);
 const samples = Number(values.samples);
 const commands = Number(values.commands);
-for (const value of [rssMiB, mappingCount, samples, commands]) {
+for (const value of [rssMiB, heapMiB, mappingCount, samples, commands]) {
   assert(Number.isSafeInteger(value) && value >= 0);
 }
 assert(samples >= 5 && commands > 0);
 assert(Number.isFinite(getHeapStatistics().total_allocated_bytes), "Requires Node 26.12+");
-const broker = createSpawnBrokerHost(
-  values["broker-entry"] ? { workerUrl: pathToFileURL(values["broker-entry"]) } : {},
-);
+const selectedBroker = values["gateway-lifetime"]
+  ? await startGatewaySpawnBroker({
+      onReady() {},
+      onStartupFailure: (message) => {
+        throw new Error(message);
+      },
+    })
+  : createSpawnBrokerHost(
+      values["broker-entry"] ? { workerUrl: pathToFileURL(values["broker-entry"]) } : {},
+    );
+assert(selectedBroker);
+const broker = selectedBroker;
 await broker.ready();
 assert(broker.pid);
 
@@ -128,7 +125,6 @@ function processShape(pid = process.pid) {
 function cpuTicks(pid: number) {
   const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
   const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-  // Linux /proc stat fields 14/15; report ticks instead of assuming USER_HZ.
   return {
     own: Number(fields[11]) + Number(fields[12]),
     children: Number(fields[13]) + Number(fields[14]),
@@ -171,8 +167,9 @@ const retained = Buffer.allocUnsafe(rssMiB * 1024 * 1024);
 for (let offset = 0; offset < retained.length; offset += 4096) {
   retained[offset] = 1;
 }
-// Each bounded Wasm memory gets its own protected reservation, separating VMA
-// cost from the resident-buffer sweep. Record actual /proc counts, not estimates.
+const retainedHeap = Array.from({ length: heapMiB }, () =>
+  Array.from({ length: 128 * 1024 }, () => 1),
+);
 const mappings = Array.from(
   { length: mappingCount },
   () => new WebAssembly.Memory({ initial: 1, maximum: 1 }),
@@ -180,6 +177,11 @@ const mappings = Array.from(
 let nativeCalls = 0;
 let nativeBlockingMs = 0;
 let brokerCalls = 0;
+const brokerSpawn = broker.spawn.bind(broker);
+broker.spawn = (...args) => {
+  brokerCalls++;
+  return brokerSpawn(...args);
+};
 const brokerSpawnExeca = broker.spawnExeca.bind(broker);
 broker.spawnExeca = (...args) => {
   brokerCalls++;
@@ -198,12 +200,15 @@ const measuredSpawn = (...args: Parameters<typeof nativeSpawn>) => {
 Object.defineProperty(childProcess, "spawn", { value: measuredSpawn });
 syncBuiltinESMExports();
 
-async function command(brokered: boolean) {
-  return runInDetachedAsyncContext(() =>
-    runWithSpawnBroker(brokered ? broker : undefined, async () => {
+async function command(requestedBroker: boolean) {
+  const brokered = values["gateway-lifetime"]
+    ? values["gateway-lifetime"] === "after"
+    : requestedBroker;
+  return runInDetachedAsyncContext(() => {
+    const run = async () => {
       const start = performance.now();
       const blockingBefore = nativeBlockingMs;
-      if (values.owner !== "raw") {
+      if (values.owner === "container" || values.owner === "git") {
         const pending =
           values.owner === "container"
             ? execContainerRaw(
@@ -211,7 +216,7 @@ async function command(brokered: boolean) {
                 podmanArgs,
                 { input },
               )
-            : executeGitCommand(fixture, ["hash-object", "--stdin"], {
+            : executeGitCommandBuffered(fixture, ["hash-object", "--stdin"], {
                 input,
                 baseEnv: environment,
               });
@@ -239,9 +244,12 @@ async function command(brokered: boolean) {
           nativeBlockingMs: nativeBlockingMs - blockingBefore,
         };
       }
-      const child = spawnProcess("/bin/sh", ["-c", "printf 'spawn-fixture\\n'"], {
-        stdio: ["ignore", "pipe", "pipe"],
-      });
+      const child = spawnProcess(
+        "/bin/sh",
+        ["-c", "printf 'spawn-fixture\\n'"],
+        { stdio: ["ignore", "pipe", "pipe"] },
+        values.owner === "guarded" ? (launch) => launch() : undefined,
+      );
       const dispatchMs = performance.now() - start;
       let stdout = "";
       let stderr = "";
@@ -258,8 +266,11 @@ async function command(brokered: boolean) {
       assert.equal(stdout, "spawn-fixture\n");
       assert.equal(stderr, "");
       return { dispatchMs, readyMs, wallMs, nativeBlockingMs: nativeBlockingMs - blockingBefore };
-    }),
-  );
+    };
+    return values["gateway-lifetime"]
+      ? run()
+      : runWithSpawnBroker(brokered ? broker : undefined, run);
+  });
 }
 
 type Row = Awaited<ReturnType<typeof command>>;
@@ -337,10 +348,13 @@ try {
           JSON.stringify(profile),
         );
       }
+      const brokered = values["gateway-lifetime"]
+        ? values["gateway-lifetime"] === "after"
+        : !values.control && arm === "after";
       if (values.owner !== "raw") {
-        assert.equal(brokerCalls, !values.control && arm === "after" ? commands : 0);
+        assert.equal(brokerCalls, brokered ? commands : 0);
       }
-      assert.equal(nativeCalls, !values.control && arm === "after" ? 0 : commands);
+      assert.equal(nativeCalls, brokered ? 0 : commands);
       rows.push({
         arm,
         sample,
@@ -367,10 +381,12 @@ try {
       fixture: {
         owner: values.owner,
         rssMiB,
+        heapMiB,
         mappingCount,
         samples,
         commands,
         control: values.control,
+        gatewayLifetime: values["gateway-lifetime"],
       },
       runtime: {
         node: process.version,
@@ -423,6 +439,7 @@ try {
     }),
   );
   assert.equal(retained.length, rssMiB * 1024 * 1024);
+  assert.equal(retainedHeap.length, heapMiB);
   assert.equal(mappings.length, mappingCount);
 } finally {
   Object.defineProperty(childProcess, "spawn", { value: nativeSpawn });

@@ -21,6 +21,7 @@ import {
   type ContainerSourceLease,
 } from "./container-lifecycle.js";
 import { handleHotSandboxConfigMismatch } from "./current-config.js";
+import type { InspectedSandboxMount } from "./docker-mount-source.js";
 import { throwAfterPartialSandboxCleanup } from "./docker-partial-cleanup.js";
 import {
   dockerPersistentTargetFromEngineTarget,
@@ -31,6 +32,7 @@ import {
   prepareSandboxMountPlan,
   type SandboxMountPlan,
 } from "./mount-plan.js";
+import { getBlockedNetworkModeReason } from "./network-mode.js";
 import type { DockerPersistentExecTarget } from "./persistent-exec.types.js";
 import {
   assertPodmanSandboxTarget,
@@ -39,6 +41,7 @@ import {
   resolvePodmanSandboxContainerPrefix,
   resolvePodmanSandboxRuntimeInfo,
 } from "./podman-runtime.js";
+import { resolvePodmanUnsyncedRootArgs } from "./podman-unsynced-root.js";
 import {
   completeSandboxRegistryReservation,
   readRegistryEntry,
@@ -48,6 +51,7 @@ import {
 import { resolveDockerEnvPolicyEpoch } from "./sanitize-env-vars.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
+import { validateSandboxBindsBeforeRestart } from "./validate-sandbox-security.js";
 import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
 
 export { allocateSandboxContainer, buildSandboxCreateArgs } from "./container-allocation.js";
@@ -112,8 +116,22 @@ type SandboxContainerAllocation = {
   podmanTarget?: SandboxContainerEngineTarget;
   configHash: string | null;
   mountPlan: SandboxMountPlan;
+  mounts?: readonly InspectedSandboxMount[];
   currentConfig: boolean;
 };
+
+export function resolveSandboxContainerName(
+  engineId: SandboxContainerEngine["id"],
+  cfg: Pick<EnsureSandboxContainerParams["cfg"], "scope" | "docker">,
+  scopeKey: string,
+): string {
+  const slug = cfg.scope === "shared" ? "shared" : slugifySessionKey(scopeKey);
+  const prefix =
+    engineId === "podman"
+      ? resolvePodmanSandboxContainerPrefix(cfg.docker.containerPrefix)
+      : cfg.docker.containerPrefix;
+  return buildSandboxContainerName(prefix, slug);
+}
 
 export function ensureSandboxContainer(
   params: EnsureSandboxContainerParams,
@@ -127,31 +145,14 @@ export async function ensureSandboxContainer<T>(
   prepare?: (allocation: SandboxContainerAllocation) => Promise<T>,
 ) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.lifecycle_wait");
-  const engine = params.engine;
-  const slug = params.cfg.scope === "shared" ? "shared" : slugifySessionKey(params.scopeKey);
-  const prefix =
-    engine.id === "podman"
-      ? resolvePodmanSandboxContainerPrefix(params.cfg.docker.containerPrefix)
-      : params.cfg.docker.containerPrefix;
-  const containerName = buildSandboxContainerName(prefix, slug);
+  const containerName = resolveSandboxContainerName(params.engine.id, params.cfg, params.scopeKey);
 
-  // Independent agent runs can converge on one container resource. Serialize the
-  // full lifecycle so followers re-read state after create, start, or replace.
-  const assertCurrent = () => {
-    params.operatorAuthority?.assertCurrent();
-    params.assertCurrent?.();
-  };
   return await withSandboxContainerLifecycle(
     containerName,
     params.cfg.scope === "shared" ? undefined : params.operatorAuthority,
     (source) => {
       phases[Symbol.dispose]();
-      return ensureSandboxContainerLifecycle(
-        { ...params, assertCurrent },
-        containerName,
-        source,
-        prepare,
-      );
+      return ensureSandboxContainerLifecycle(params, containerName, source, prepare);
     },
   );
 }
@@ -170,8 +171,15 @@ async function ensureSandboxContainerLifecycle<T>(
     assertPodmanSandboxTarget(params.podmanTarget, podmanRuntimeInfo.target);
   }
   const engine = podmanRuntimeInfo
-    ? bindPodmanSandboxEngine(podmanRuntimeInfo.target)
+    ? {
+        ...bindPodmanSandboxEngine(podmanRuntimeInfo.target),
+        stateGuard: configuredEngine.stateGuard,
+      }
     : configuredEngine;
+  const stateGuard = engine.stateGuard && {
+    assertHost: engine.stateGuard.assertHost,
+    stateOwnerPath: engine.stateGuard.stateOwnerPath,
+  };
   params.assertCurrent?.();
   phases.mark("attempt.setup.sandbox.backend.registry_read");
   let existingRegistryEntry = await readRegistryEntry(containerName);
@@ -216,10 +224,8 @@ async function ensureSandboxContainerLifecycle<T>(
       if (recordedState.exists) {
         throw error;
       }
-      // A removed or replaced Podman target can leave registry metadata behind.
-      // Drop it only after the recorded target no longer exposes the runtime.
       phases.mark("attempt.setup.sandbox.backend.stale_registry_remove");
-      await removeRegistryEntry(containerName);
+      await removeRegistryEntry(containerName, {}, stateGuard);
       existingRegistryEntry = null;
     }
   }
@@ -256,6 +262,16 @@ async function ensureSandboxContainerLifecycle<T>(
           dockerTmpfsSource: params.cfg.dockerTmpfsSource,
         })
       : genericConfigHash;
+  const start = async (rootIsReadOnly: boolean) => {
+    const unsyncedRootArgs = rootIsReadOnly
+      ? await resolvePodmanUnsyncedRootArgs(podmanRuntimeInfo?.volatileStorageConfigFile)
+      : [];
+    return execContainer(
+      { ...engine, globalArgs: [...(engine.globalArgs ?? []), ...unsyncedRootArgs] },
+      ["start", containerId],
+      { assertCurrent: params.assertCurrent },
+    );
+  };
   const now = Date.now();
   const needsSetupReservation =
     Boolean(params.cfg.docker.setupCommand?.trim()) ||
@@ -285,7 +301,15 @@ async function ensureSandboxContainerLifecycle<T>(
       phases.mark("attempt.setup.sandbox.backend.persistent_custody");
       const persistent = await hasSandboxPersistentExecCustody({ containerName, containerId });
       params.assertCurrent?.();
+      const preserveForNetworkPolicy =
+        getBlockedNetworkModeReason({
+          network: params.cfg.docker.network,
+          backend: engine.id,
+          allowContainerNamespaceJoin: params.cfg.docker.dangerouslyAllowContainerNamespaceJoin,
+          allowDangerousNetworkMode: params.cfg.dangerous_network_mode,
+        }) === "podman_host_loopback";
       let isHot =
+        preserveForNetworkPolicy ||
         persistent ||
         (running &&
           (typeof lastUsedAtMs !== "number" || now - lastUsedAtMs < HOT_CONTAINER_WINDOW_MS));
@@ -293,16 +317,20 @@ async function ensureSandboxContainerLifecycle<T>(
         phases.mark("attempt.setup.sandbox.backend.mount_compare");
         const mounts = params.requireCurrentConfig
           ? "match"
-          : await compareSandboxMountPlan({ engine, containerName: containerId, plan: mountPlan });
+          : await compareSandboxMountPlan({
+              engine,
+              containerName: containerId,
+              plan: mountPlan,
+              mounts: state.mounts,
+            });
         if (
           mounts === "protected-mounts-added" &&
+          !preserveForNetworkPolicy &&
           !persistent &&
           readOnlyRoot &&
           typeof lastUsedAtMs === "number" &&
           lastUsedAtMs < performance.timeOrigin
         ) {
-          // A deploy can add protected overlays before the first resumed turn.
-          // The existing replacement path retains host-backed workspace bytes.
           isHot = false;
         }
         params.assertCurrent?.();
@@ -359,19 +387,18 @@ async function ensureSandboxContainerLifecycle<T>(
       ...(podmanRuntimeInfo ? { podmanTarget: podmanRuntimeInfo.target } : {}),
       configHash,
       mountPlan,
+      mounts: hasContainer && state.exists ? state.mounts : undefined,
       currentConfig,
     };
-    // Backend inspection must finish before releasing the allocation's cleanup boundary.
     return prepare ? await prepare(allocation) : allocation;
   };
   if (!hasContainer) {
-    // Preserve managed mount custody and unfinished one-time setup before any
-    // provider allocation, including a crash or revocation before publication.
     if (params.workspaceSource === "managed-worktree" || needsSetupReservation) {
       params.assertCurrent?.();
       phases.mark("attempt.setup.sandbox.backend.registry_reserve");
       await updateRegistry(
         needsSetupReservation ? { ...readyEntry, runtimeState: "pending" } : readyEntry,
+        stateGuard,
       );
     }
     let allocated = false;
@@ -381,6 +408,7 @@ async function ensureSandboxContainerLifecycle<T>(
         engine,
         name: containerName,
         cfg: params.cfg.docker,
+        dangerous_network_mode: params.cfg.dangerous_network_mode,
         dockerTmpfsSource: params.cfg.dockerTmpfsSource,
         workspaceDir: params.workspaceDir,
         workspaceAccess: params.cfg.workspaceAccess,
@@ -397,22 +425,23 @@ async function ensureSandboxContainerLifecycle<T>(
       }
       params.assertCurrent?.();
       phases.mark("attempt.setup.sandbox.backend.container_start");
-      await execContainer(engine, ["start", containerId], { assertCurrent: params.assertCurrent });
+      await start(params.cfg.docker.readOnlyRoot);
       const setupCommand = params.cfg.docker.setupCommand;
       if (setupCommand?.trim()) {
         params.assertCurrent?.();
         phases.mark("attempt.setup.sandbox.backend.setup_command");
         await execContainer(engine, ["exec", "-i", containerId, "/bin/sh", "-lc", setupCommand], {
           signal: params.operatorAuthority?.signal,
+          assertCurrent: params.assertCurrent,
         });
       }
       params.assertCurrent?.();
       readyEntry.lastUsedAtMs = Date.now();
       phases.mark("attempt.setup.sandbox.backend.registry_publish");
       if (needsSetupReservation) {
-        await completeSandboxRegistryReservation(readyEntry);
+        await completeSandboxRegistryReservation(readyEntry, false, stateGuard);
       } else {
-        await updateRegistry(readyEntry);
+        await updateRegistry(readyEntry, stateGuard);
       }
       params.assertCurrent?.();
       return await complete(expectedHash, true);
@@ -421,11 +450,9 @@ async function ensureSandboxContainerLifecycle<T>(
         throw creationError;
       }
       if (params.operatorAuthority?.signal?.aborted) {
-        // Revocation stops a proven-private generation without deleting its
-        // writable layer. Shared/unknown environments remain running.
         if (params.workspaceSource !== "managed-worktree" && !needsSetupReservation) {
           phases.mark("attempt.setup.sandbox.backend.cancelled_registry_publish");
-          await updateRegistry(readyEntry);
+          await updateRegistry(readyEntry, stateGuard);
         }
         throw creationError;
       }
@@ -454,16 +481,23 @@ async function ensureSandboxContainerLifecycle<T>(
     }
     params.assertCurrent?.();
     if (!running) {
+      validateSandboxBindsBeforeRestart(containerName, {
+        ...params.cfg.docker,
+        allowedSourceRoots: [params.workspaceDir, params.agentWorkspaceDir],
+      });
       phases.mark("attempt.setup.sandbox.backend.container_start");
-      await execContainer(engine, ["start", containerId], { assertCurrent: params.assertCurrent });
+      await start(readOnlyRoot);
     }
   }
   phases.mark("attempt.setup.sandbox.backend.registry_publish");
-  await updateRegistry({
-    ...readyEntry,
-    lastUsedAtMs: Date.now(),
-    configHash: hashMismatch ? (currentHash ?? undefined) : expectedHash,
-  });
+  await updateRegistry(
+    {
+      ...readyEntry,
+      lastUsedAtMs: Date.now(),
+      configHash: hashMismatch ? (currentHash ?? undefined) : expectedHash,
+    },
+    stateGuard,
+  );
   params.assertCurrent?.();
   return await complete(hashMismatch ? currentHash : expectedHash, !hashMismatch);
 }

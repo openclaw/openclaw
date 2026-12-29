@@ -9,14 +9,17 @@ import {
   type ThemeColorMode,
   type ThemeDescriptor,
 } from "../../../packages/gateway-protocol/src/theme.ts";
+import { CONTROL_UI_BOOT_COLORS } from "../../../src/shared/control-ui-theme-boot.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { ThemeValidationError, type ImportedCustomTheme } from "./custom-theme.ts";
 import type { ApplicationGateway } from "./gateway.ts";
+import { settingsKeyForGateway } from "./settings.ts";
 import { normalizeThemePalette } from "./theme-palette.ts";
 import type { ThemeName } from "./theme.ts";
 
 export type ThemeCatalogSnapshot = {
   themes: readonly ThemeDescriptor[];
+  palettes?: ReadonlyMap<string, CatalogTheme["palette"]>;
   error: Error | string | null;
   unavailableId?: string;
   read?: {
@@ -31,7 +34,6 @@ export type CatalogTheme = {
   palette: Pick<ImportedCustomTheme, "light" | "dark">;
 };
 
-/** Connection-scoped projection; profile preferences remain the selection owner. */
 export function createThemeCatalog(
   gateway: ApplicationGateway,
   onChange: () => void,
@@ -60,8 +62,16 @@ export function createThemeCatalog(
     reads.clear();
   };
   const readSnapshot = (theme: ThemeName): ThemeCatalogSnapshot => {
-    const error = snapshot.error ?? definitionErrors.get(theme) ?? null;
-    return error === snapshot.error ? snapshot : { ...snapshot, error };
+    const error =
+      snapshot.error ??
+      definitionErrors.get(theme) ??
+      definitionErrors.values().next().value ??
+      null;
+    return {
+      ...snapshot,
+      error,
+      palettes: new Map(Array.from(definitions, ([id, value]) => [id, value.palette])),
+    };
   };
 
   const remainsCurrent = (client: ApplicationGateway["snapshot"]["client"], profile?: string) =>
@@ -86,6 +96,7 @@ export function createThemeCatalog(
         },
       });
       requested.add(result.theme.id);
+      reads.clear();
     }
   };
 
@@ -165,6 +176,7 @@ export function createThemeCatalog(
             id,
             error instanceof ThemeValidationError ? error : formatUiError(error),
           );
+          reads.clear();
           onChange();
         }
       },
@@ -181,7 +193,6 @@ export function createThemeCatalog(
     snapshot = { themes: [], error: null };
     onChange();
   };
-  // Retire profile-scoped catalog data immediately when connection ownership changes.
   const stopGateway = gateway.subscribe(() => {
     const connected = gateway.snapshot.phase === "connected";
     const scopeChanged = gateway.connection.gatewayUrl !== ownerScope;
@@ -225,7 +236,6 @@ export function createThemeCatalog(
     }
   });
 
-  // The application creates this cache before assigning it to its theme owner.
   if (ownerConnected) {
     queueMicrotask(() => {
       if (!disposed) {
@@ -235,7 +245,43 @@ export function createThemeCatalog(
   }
 
   return {
+    select(id: ThemeName) {
+      if (gateway.connection.gatewayUrl !== ownerScope) {
+        return null;
+      }
+      const theme = this.theme(id);
+      if (!id.includes("/")) {
+        return theme;
+      }
+      const unavailable =
+        !snapshot.error &&
+        snapshot.themes.length > 0 &&
+        !snapshot.themes.some((entry) => entry.id === id);
+      try {
+        const key = settingsKeyForGateway(ownerScope) + ":palette";
+        const profileId = id.startsWith("user/") ? ownerProfile : undefined;
+        if (theme && (!id.startsWith("user/") || profileId)) {
+          localStorage.setItem(
+            key,
+            JSON.stringify({ theme: id, profileId, fixedMode: theme.mode, ...theme.palette }, [
+              "theme",
+              "profileId",
+              "fixedMode",
+              "light",
+              "dark",
+              ...CONTROL_UI_BOOT_COLORS,
+            ]),
+          );
+        } else if (unavailable && JSON.parse(localStorage.getItem(key) ?? "null")?.theme === id) {
+          localStorage.removeItem(key);
+        }
+      } catch {}
+      return unavailable ? null : theme;
+    },
     snapshot(theme: ThemeName): ThemeCatalogSnapshot {
+      for (const entry of snapshot.themes) {
+        ensureDefinition(entry.id);
+      }
       const value = readSnapshot(theme);
       if (!catalogRead && !definitionReads.has(theme)) {
         return value;
@@ -245,7 +291,6 @@ export function createThemeCatalog(
         const scope = readScope;
         read = {
           scope,
-          // A held previous selection must not delay the current palette.
           result: Promise.race([
             Promise.all([catalogRead, definitionReads.get(theme)]),
             retired.promise,

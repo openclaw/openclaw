@@ -43,7 +43,6 @@ export function createWorktreeSpawnRepositoryFixture(seedRoot: string) {
       repositorySeeds.add(name);
     }
     const root = path.join(caseRoot, name);
-    // Preserve each source's distinct committed README, with private Git metadata per case.
     await fs.cp(seed, root, { recursive: true });
     await fs.cp(`${seed}.git`, `${root}.git`, { recursive: true });
     await execFileAsync("git", ["-C", root, "remote", "set-url", "origin", `${root}.git`]);

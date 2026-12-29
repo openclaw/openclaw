@@ -76,7 +76,6 @@ export function createDevicePolicyActions(options: {
         view.setApprovalsSaving(true);
         affects(snapshot);
       }
-      // Retirement releases presentation; the plain owner still settles its write.
       yield Promise.race([pending, currentLifetime.promise]);
       if (isCurrent()) {
         yield refresh(snapshot);
@@ -125,7 +124,6 @@ export function createDevicePolicyActions(options: {
         () => fadeSavedNotice(view.state),
         () => undefined,
       );
-      // Publish the owner's admitted operation before opening its presentation.
       await Promise.resolve();
       return present(view, currentLifetime, pending);
     },

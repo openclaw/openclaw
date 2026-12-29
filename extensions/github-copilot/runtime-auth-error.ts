@@ -1,4 +1,3 @@
-// GitHub Copilot runtime-auth errors shared by provider setup and fallback policy.
 type CopilotRuntimeAuthFailure =
   | { reason: "http_error"; status: number }
   | { reason: "timeout"; timeoutMs: number; cause?: unknown };
@@ -12,9 +11,8 @@ function buildCopilotRuntimeAuthMessage(failure: CopilotRuntimeAuthFailure): str
     return message;
   }
   return (
-    `${message}. Run \`openclaw models auth login-github-copilot\` in a terminal to ` +
-    "authenticate again. If this still fails, verify that your GitHub account has Copilot " +
-    "access and that your organization or enterprise policy permits it."
+    `${message}. Verify that your GitHub account has Copilot access and that your ` +
+    "organization or enterprise policy permits it."
   );
 }
 

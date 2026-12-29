@@ -42,7 +42,6 @@ const FEISHU_SUPPORTED_IMAGE_CONTENT_TYPES = new Set([
   "image/x-ms-bmp",
   "image/tiff",
   "image/tif",
-  // The platform accepts HEIC even though older generated SDK comments omit it.
   "image/heic",
   "image/x-icon",
   "image/ico",
@@ -208,7 +207,6 @@ async function saveMessageResourceWithType(params: {
     path: { message_id: params.messageId, file_key: params.fileKey },
     params: { type: params.type },
   });
-  // The SDK owns response adaptation and always returns a readable stream plus headers.
   const headers = asHeaderMap(response.headers);
   const contentType = readHeaderValue(headers, "content-type");
   const disposition = readHeaderValue(headers, "content-disposition");
@@ -267,16 +265,6 @@ export type SendMediaResult = FeishuSendResult & {
   voiceIntentDegradedToFile?: boolean;
 };
 
-/**
- * Sanitize a filename for safe use in Feishu multipart/form-data uploads.
- * Strips control characters and multipart-injection vectors (CWE-93) while
- * preserving the original UTF-8 display name (Chinese, emoji, etc.).
- *
- * Previous versions percent-encoded non-ASCII characters, but the Feishu
- * `im.file.create` API uses `file_name` as a literal display name — it does
- * NOT decode percent-encoding — so encoded filenames appeared as garbled text
- * in chat (regression in v2026.3.2).
- */
 function sanitizeFileNameForUpload(fileName: string): string {
   return fileName.replace(/[\p{Cc}"\\]/gu, "_");
 }
@@ -306,7 +294,6 @@ async function sendUploadedMediaFeishu(
   });
 }
 
-// Feishu only permits reusing sticker file_keys already received by this bot.
 export function sendStickerFeishu(
   params: SendUploadedMediaParams & { fileKey: string },
 ): Promise<SendMediaResult> {
@@ -344,19 +331,12 @@ async function resolveFeishuOutboundMediaKind(params: FeishuMedia): Promise<{
 }> {
   const { buffer, fileName, contentType } = params;
   const ext = normalizeLowercaseStringOrEmpty(path.extname(fileName));
-  // Never pass a filename to signature detection: an image-looking name must not
-  // disguise SVG, AVIF, documents, or unrecognized bytes as native Feishu images.
   const detectedContentType = (await detectMime({ buffer })) ?? "";
   if (FEISHU_SUPPORTED_IMAGE_CONTENT_TYPES.has(detectedContentType)) {
     return { msgType: "image" };
   }
 
-  if (
-    ext === ".opus" ||
-    ext === ".ogg" ||
-    contentType === "audio/ogg" ||
-    contentType === "audio/opus"
-  ) {
+  if (isOggOpusAudio(buffer)) {
     return { fileType: "opus", msgType: "audio" };
   }
 
@@ -390,6 +370,18 @@ function assertFeishuUploadWithinEnvelope(params: {
   }
 }
 
+function isOggOpusAudio(buffer: Buffer): boolean {
+  const segmentCount = buffer[26];
+  if (!segmentCount || buffer.toString("latin1", 0, 4) !== "OggS") {
+    return false;
+  }
+  const packetOffset = 27 + segmentCount;
+  return (
+    buffer.length >= packetOffset + 19 &&
+    buffer.toString("latin1", packetOffset, packetOffset + 8) === "OpusHead"
+  );
+}
+
 function isFeishuNativeVoiceAudio(params: { fileName: string; contentType?: string }): boolean {
   const ext = normalizeLowercaseStringOrEmpty(path.extname(params.fileName));
   const contentType = normalizeLowercaseStringOrEmpty(params.contentType);
@@ -413,8 +405,6 @@ export function shouldSuppressFeishuTextForVoiceMedia(params: {
   audioAsVoice?: boolean;
   ttsSupplement?: ReplyPayloadTtsSupplement;
 }): boolean {
-  // TTS metadata owns visibility; voice-bubble inference must not hide text
-  // that has not been delivered yet.
   if (params.ttsSupplement) {
     return params.ttsSupplement.visibleTextAlreadyDelivered === true;
   }
@@ -523,20 +513,14 @@ async function prepareVideoCover(
   }
 }
 
-/**
- * Upload and send media (image or file) from URL, local path, or buffer.
- * Local paths require host-owned mediaAccess or approved legacy roots/readers.
- */
 export async function sendMediaFeishu(
   params: SendUploadedMediaParams & {
     mediaUrl?: string;
     mediaBuffer?: Buffer;
     fileName?: string;
     mediaAccess?: OutboundMediaAccess;
-    /** Allowed roots for local path reads; required for local filePath to work. */
     mediaLocalRoots?: readonly string[];
     mediaReadFile?: OutboundMediaAccess["readFile"];
-    /** When true, transcode compatible audio to Feishu native Ogg/Opus voice bubbles. */
     audioAsVoice?: boolean;
   },
 ): Promise<SendMediaResult> {
@@ -588,7 +572,7 @@ export async function sendMediaFeishu(
   );
 
   const prepared = await runBeforeFeishuMessageDispatch(async () => {
-    if (isFeishuNativeVoiceAudio(loaded) || audioAsVoice !== true) {
+    if (isOggOpusAudio(loaded.buffer) || audioAsVoice !== true) {
       return loaded;
     }
     const ext = normalizeLowercaseStringOrEmpty(path.extname(loaded.fileName));

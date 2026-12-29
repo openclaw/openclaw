@@ -3,6 +3,9 @@
   "categories": ["voice"],
   "name": "Microsoft Teams meetings",
   "description": "Join Microsoft Teams meetings as a Chrome browser guest.",
+  "homepage": "https://www.microsoft.com/en-us/microsoft-teams/group-chat-software",
+  "privacyPolicyUrl": "https://www.microsoft.com/en-us/privacy/privacystatement",
+  "termsOfServiceUrl": "https://www.microsoft.com/en-us/servicesagreement",
   "cliCommands": [
     {
       "name": "teamsmeetings",
@@ -10,7 +13,7 @@
       "hasSubcommands": true
     }
   ],
-  "enabledByDefault": true,
+  "enabledByDefault": false,
   "commandAliases": [{ "name": "teamsmeetings" }],
   "activation": {
     "onStartup": true,

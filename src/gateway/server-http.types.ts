@@ -3,6 +3,7 @@ import type { TlsOptions } from "node:tls";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AuthRateLimiter } from "./auth-rate-limit.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
+import type { PreparedReadinessChecker } from "./health/types.js";
 import type { GatewayHttpRequestLifetime } from "./http-request-authority.js";
 import type {
   GatewayIngressTransport,
@@ -14,7 +15,7 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 import type { HooksRequestHandler } from "./server/hooks-request-handler.js";
 import type { PluginHttpRequestHandler } from "./server/plugins-http.js";
 import type { PluginRoutePathContext } from "./server/plugins-http/path-context.js";
-import type { ReadinessChecker, StartupChecker } from "./server/readiness.js";
+import type { StartupChecker } from "./server/readiness.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 import type { ArtifactTransferHttpCallback } from "./worker-environments/artifact-transfer-http.js";
 import type { NodeWorkspaceTransferHttpCallback } from "./worker-environments/node-workspace-transfer-http.js";
@@ -22,7 +23,6 @@ import type { NodeWorkspaceTransferHttpCallback } from "./worker-environments/no
 type GatewayHttpEndpointHandler = (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
 
 export type GatewayHttpServerOptions = {
-  /** Pre-bound listener supplied by the internal test transport. */
   testListener?: HttpServer;
   clients: Set<GatewayWsClient>;
   controlUiEnabled?: boolean;
@@ -39,24 +39,20 @@ export type GatewayHttpServerOptions = {
   resolvePluginNodeCapabilityRoute?: ResolvePluginNodeCapabilityRoute;
   resolvedAuth: ResolvedGatewayAuth;
   getResolvedAuth?: () => ResolvedGatewayAuth;
-  /** Optional rate limiter for auth brute-force protection. */
   rateLimiter?: AuthRateLimiter;
-  /** Strict limiter for the public join-code exchange, including loopback. */
   joinRateLimiter?: AuthRateLimiter;
-  /** Authenticator/dispatcher for the reserved node worker bundle namespace. */
   handleNodeWorkerBundleTransferRequest?: ArtifactTransferHttpCallback;
   handleWorkerBootstrapArtifactTransferRequest?: ArtifactTransferHttpCallback;
-  /** Authenticator/dispatcher for the reserved node workspace transfer namespace. */
   handleNodeWorkspaceTransferRequest?: NodeWorkspaceTransferHttpCallback;
-  getReadiness?: ReadinessChecker;
+  getReadiness?: PreparedReadinessChecker;
   getStartup?: StartupChecker;
   getRuntimeConfig?: () => OpenClawConfig;
   getGatewayRequestContext?: () => GatewayRequestContext | undefined;
   httpRequestLifetime?: GatewayHttpRequestLifetime;
   waitForRequestRuntime?: () => Promise<void>;
-  /** Core request readiness is independent of optional startup sidecars. */
   isRequestRuntimeReady?: () => boolean;
   isStartupPluginRuntimeReady?: () => boolean;
+  isChannelAutostartSuppressed?: () => boolean;
   isTerminalEnabled?: () => boolean;
   tlsOptions?: TlsOptions;
   ingressTransport?: GatewayIngressTransport;

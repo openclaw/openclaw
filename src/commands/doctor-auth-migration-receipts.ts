@@ -33,7 +33,6 @@ export type AuthProfileMigrationSourceReceipt = {
   sourceSha256: string;
   sourceSizeBytes: number;
   sourceRecordCount: number;
-  /** In-memory migration snapshot; never serialized into the receipt ledger or diagnostics. */
   sourceBytes?: Buffer;
   targetDatabasePath: string;
   targetTable: "auth_profile_store" | "auth_profile_stores" | "auth_profile_state";
@@ -298,7 +297,6 @@ function verifyAuthProfileMigrationTarget(receipt: AuthProfileMigrationSourceRec
   }
 }
 
-/** Finalize while the migration owner holds the source-file lock. */
 export function finalizeAuthProfileMigrationSource(
   receipt: AuthProfileMigrationSourceReceipt,
   status: "completed" | "archived-unparsed" = "completed",
@@ -350,8 +348,6 @@ export function resumePendingAuthProfileMigrationArchives(
   for (const row of rows) {
     const report = JSON.parse(row.report_json) as Record<string, unknown>;
     const completed = row.status === "completed";
-    // A present fingerprint field (even empty) proves the modern producer ran.
-    // Completed receipts remain terminal unless Doctor proves the legacy hole.
     if (
       completed &&
       (!recoverCompleted ||
@@ -413,8 +409,6 @@ export function resumePendingAuthProfileMigrationArchives(
           continue;
         }
         if (!sourceExists) {
-          // Keep the recorded archive until the receipt is retryable, including
-          // across a crash between restoring the source and updating SQLite.
           fs.linkSync(receipt.archivePath, receipt.sourcePath);
         }
         updateAuthProfileMigrationReceipt(receipt, "retryable", "completed");
@@ -426,8 +420,6 @@ export function resumePendingAuthProfileMigrationArchives(
         if (!sourceExists) {
           throw new Error("legacy auth archive verification failed");
         }
-        // A changed live source gets its own hash-owned run; a changed archive
-        // cannot prove the original credentials and must never be restored.
         updateAuthProfileMigrationReceipt(receipt, "superseded", "imported");
         changes.push("Retired an interrupted auth migration receipt for a changed source.");
         continue;
@@ -437,8 +429,6 @@ export function resumePendingAuthProfileMigrationArchives(
       } catch {
         let status: "retryable" | "superseded" = "retryable";
         if (!sourceExists) {
-          // Restore only hash-verified archive bytes, without replacing a
-          // source recreated by a non-cooperating legacy writer or restore.
           const restored = restoreAuthProfileMigrationArchiveNoClobber(receipt);
           if (restored === "source-exists") {
             const currentBytes = fs.readFileSync(receipt.sourcePath);
@@ -463,7 +453,6 @@ export function resumePendingAuthProfileMigrationArchives(
   return changes;
 }
 
-/** Finish a reappeared source under the caller's source-file lock, without replaying credentials. */
 export function archivePreviouslyMigratedAuthProfileSource(
   receipt: AuthProfileMigrationSourceReceipt,
 ): string | null {
@@ -493,10 +482,8 @@ export function archivePreviouslyMigratedAuthProfileSource(
         continue;
       }
     } catch {
-      // An unreadable archive cannot prove that another copy of these bytes survives.
       continue;
     }
-    // Include replacement archives: the terminal receipt may name a lost original.
     assertAuthProfileMigrationSourcesUnchanged([receipt.sourcePath], [receipt]);
     fs.unlinkSync(receipt.sourcePath);
     return archivePath;

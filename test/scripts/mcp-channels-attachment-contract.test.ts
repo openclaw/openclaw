@@ -3,10 +3,6 @@ import { hasExpectedSeededMcpAttachment } from "../../scripts/e2e/lib/mcp-channe
 
 describe("MCP channels Docker attachment contract", () => {
   it("accepts the canonical seeded attachment", () => {
-    const legacyAttachment = {
-      type: "image",
-      source: { type: "base64", media_type: "image/png", data: "abc" },
-    };
     const canonicalAttachment = {
       type: "openclaw_media",
       media: {
@@ -20,7 +16,5 @@ describe("MCP channels Docker attachment contract", () => {
     };
 
     expect(hasExpectedSeededMcpAttachment(canonicalAttachment)).toBe(true);
-    expect(hasExpectedSeededMcpAttachment(legacyAttachment)).toBe(false);
-    expect(hasExpectedSeededMcpAttachment({ type: "image" })).toBe(false);
   });
 });

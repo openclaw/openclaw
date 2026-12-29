@@ -177,7 +177,6 @@ function proofShellCommand(params: {
           "runtimeInjectionPresent:Boolean(process.env.NODE_OPTIONS),",
           "ordinary:process.env.NODE_ENV||null,",
           `privateHome:process.env.HOME!==${JSON.stringify(params.nodeHome)},`,
-          // Retained workspace HOME and ephemeral credential-free CODEX_HOME have separate owners.
           "privateCodexHome:Boolean(process.env.CODEX_HOME",
           '&&process.env.CODEX_HOME!==process.env.HOME+"/.codex"',
           `&&process.env.CODEX_HOME!==${JSON.stringify(`${params.nodeHome}/.codex`)}`,
@@ -367,7 +366,6 @@ async function readRemoteEvidence<T>(filePath: string): Promise<T> {
 }
 
 async function nodeChildCommands(nodePid: number): Promise<string[][]> {
-  // Unrelated inline scripts can overflow a whole-host command-line census.
   const { stdout } = await execFileAsync("ps", ["-ax", "-o", "ppid=", "-o", "pid="], {
     encoding: "utf8",
   });
@@ -414,8 +412,6 @@ async function startTurn(
   return { runId };
 }
 
-// Native exec may yield before its file write; reconciliation and foreign-PID extinction
-// expose no joined test signal. Keep their eventual assertions under the owning test abort.
 async function waitForProofState(
   check: () => void | Promise<void>,
   description: string,
@@ -481,7 +477,6 @@ describe("Codex paired-device exec-server carrier", () => {
         published = await createPublishedWireWorkspace(path.join(root, "workspace"));
         gateway = await gatewayOwner.start({
           repoRoot: process.cwd(),
-          initializeCurrentRuntimeState: true,
           command: {
             executablePath: process.execPath,
             argsPrefix: ["dist/index.js"],
@@ -504,6 +499,9 @@ describe("Codex paired-device exec-server carrier", () => {
             NODE_ENV: "ordinary-node-process-value",
           },
           mutateConfig: (config) => {
+            config.plugins!.entries!.codex!.config = {
+              appServer: { sandbox: "danger-full-access" },
+            };
             const gatewayConfig = (config.gateway ??= {});
             const nodes = (gatewayConfig.nodes ??= {});
             nodes.commands = { allow: [COMMAND] };
@@ -553,9 +551,9 @@ describe("Codex paired-device exec-server carrier", () => {
         const gatewayPort = Number(new URL(gateway.baseUrl).port);
         const restartNode = async () => {
           await stopChild(node);
-          return startNodeProcess(gatewayPort, nodeEnv);
+          return startNodeProcess(gatewayPort, nodeEnv, signal);
         };
-        node = startNodeProcess(gatewayPort, nodeEnv);
+        node = await startNodeProcess(gatewayPort, nodeEnv, signal);
         const nodeId = await approvePairing(gateway, "device");
         const expectApprovedNode = async () => {
           const approved = (await readNode(gateway!, nodeId)) as NodeStatus | undefined;
@@ -695,7 +693,6 @@ describe("Codex paired-device exec-server carrier", () => {
           expect(processIsAlive(evidence.pid!)).toBe(true);
           return evidence.pid!;
         };
-        // Receipts and terminals use separate transports; both confirm the recorded live PID.
         const interruptedProcess = await withinTest(
           Promise.race([
             receipts.waitFor(DISCONNECT_MARKER, "started"),
@@ -718,7 +715,7 @@ describe("Codex paired-device exec-server carrier", () => {
           expect(await readNode(gateway!, nodeId)).toMatchObject({ connected: false });
         }, WAIT_OPTIONS);
 
-        node = startNodeProcess(gatewayPort, nodeEnv);
+        node = await startNodeProcess(gatewayPort, nodeEnv, signal);
         await vi.waitFor(async () => {
           const reconnected = await expectApprovedNode();
           expect(reconnected).toMatchObject({ paired: true });

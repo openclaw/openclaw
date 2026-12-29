@@ -1,5 +1,5 @@
-/** Builds plugin hook agent context snapshots from active session and model state. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { readInheritedExecRequestOwners } from "../infra/exec-request-context.js";
 import { parseRawSessionConversationRef } from "../sessions/session-key-utils.js";
 import type { PluginHookChannelContext } from "./hook-channel-context.types.js";
 import type { PluginHookAgentContext } from "./hook-types.js";
@@ -38,7 +38,6 @@ function stripConversationPrefix(
   return text;
 }
 
-/** Builds channel/provider fields for plugin agent hook context. */
 export function buildAgentHookContextChannelFields(params: {
   sessionKey?: string | null;
   messageChannel?: string | null;
@@ -74,7 +73,6 @@ export function buildAgentHookContextChannelFields(params: {
     return prefix;
   }
 
-  /** Resolves the channel id exposed to plugin agent hooks. */
   function resolveAgentHookChannelId(): string | undefined {
     const provider = normalizeOptionalString(params.messageProvider);
     const messageChannel = normalizeOptionalString(params.messageChannel);
@@ -114,19 +112,33 @@ export function buildAgentHookContextChannelFields(params: {
   };
 }
 
+export function buildAgentHookContextExecRequestFields(): Pick<
+  PluginHookAgentContext,
+  "execRequestOwners"
+> {
+  const execRequestOwners = readInheritedExecRequestOwners();
+  return execRequestOwners ? { execRequestOwners } : {};
+}
+
 export function buildAgentHookContextIdentityFields(params: {
   trigger?: string | null;
   senderId?: string | null;
   chatId?: string | null;
   channelContext?: PluginHookChannelContext;
-}): Pick<PluginHookAgentContext, "senderId" | "chatId" | "channelContext"> {
+  approvalReviewerDeviceId?: string | null;
+}): Pick<
+  PluginHookAgentContext,
+  "senderId" | "chatId" | "channelContext" | "requesterDeviceId" | "execRequestOwners"
+> {
+  const execRequestFields = buildAgentHookContextExecRequestFields();
   const trigger = normalizeOptionalString(params.trigger);
   if (trigger && trigger !== "user") {
-    return {};
+    return execRequestFields;
   }
 
   const senderId = normalizeOptionalString(params.senderId);
   const chatId = normalizeOptionalString(params.chatId);
+  const requesterDeviceId = normalizeOptionalString(params.approvalReviewerDeviceId);
   const sender = senderId
     ? { ...params.channelContext?.sender, id: senderId }
     : params.channelContext?.sender;
@@ -146,5 +158,7 @@ export function buildAgentHookContextIdentityFields(params: {
     ...(senderId ? { senderId } : {}),
     ...(chatId ? { chatId } : {}),
     ...(channelContext ? { channelContext } : {}),
+    ...(requesterDeviceId ? { requesterDeviceId } : {}),
+    ...execRequestFields,
   };
 }

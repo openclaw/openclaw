@@ -46,8 +46,7 @@ suite.define(() => {
           },
         ],
       });
-      // Search recovery uses the settled roster's message scope, independent of boot ordering.
-      await page.goto(`${suite.server.baseUrl}activity`);
+      await page.goto(`${suite.server.baseUrl}sessions`);
       await page
         .locator(
           `.sidebar-recent-session[data-session-key="${sessionKey}"] a.sidebar-recent-session__link`,
@@ -75,9 +74,8 @@ suite.define(() => {
         /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? "Meta+f" : "Control+f",
       );
       await page.keyboard.press(shortcut);
-      const search = pane.getByRole("textbox", { name: "Search messages", exact: true });
+      const search = pane.getByRole("textbox", { name: "Search loaded messages", exact: true });
       await search.fill(keyword);
-      // The unrelated prompt leaving the DOM proves the filter has committed.
       await expect.poll(() => prompt.count()).toBe(0);
       const filteredReplyTexts = await reply.allTextContents();
       if (captureUiProofEnabled) {
@@ -154,7 +152,7 @@ suite.define(() => {
           },
         ],
       });
-      await page.goto(`${suite.server.baseUrl}activity`);
+      await page.goto(`${suite.server.baseUrl}sessions`);
       await page
         .locator(
           `.sidebar-recent-session[data-session-key="${sessionKey}"] a.sidebar-recent-session__link`,
@@ -177,7 +175,7 @@ suite.define(() => {
         /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? "Meta+f" : "Control+f",
       );
       await page.keyboard.press(shortcut);
-      const search = pane.getByRole("textbox", { name: "Search messages", exact: true });
+      const search = pane.getByRole("textbox", { name: "Search loaded messages", exact: true });
       await search.fill("Titel: fix(review)");
       await expect.poll(() => prompt.count()).toBe(0);
       await expect.poll(marked).toEqual([
@@ -188,7 +186,6 @@ suite.define(() => {
         await page.screenshot({ path: path.join(artifactDir, "formatted-query.png") });
       }
 
-      // The code-block language label sits between the paragraph and the code.
       await search.fill("this: const proof");
       await expect
         .poll(async () => {
@@ -213,7 +210,6 @@ suite.define(() => {
         { text: "Next line", code: false },
       ]);
 
-      // An inline image separates the words around it; a link favicon does not.
       await expect.poll(() => reply.locator("img.markdown-inline-image").count()).toBe(1);
       await search.fill("chart below");
       await expect.poll(marked).toEqual([{ text: "chart below", code: false }]);
@@ -224,7 +220,6 @@ suite.define(() => {
         { text: "review notes", code: false },
       ]);
 
-      // File links render a shortened label; search follows the label on screen.
       await search.fill("open foo.ts now");
       await expect
         .poll(async () => (await marked()).map(({ text }) => text).join(""))
@@ -244,7 +239,6 @@ suite.define(() => {
       await search.fill("Use now");
       await expect.poll(() => reply.count()).toBe(0);
 
-      // The copied @ has zero font size; visible-text search follows the shown name.
       await search.fill("for **Ada** Lovelace");
       await expect
         .poll(async () => (await marked()).map(({ text }) => text).join(""))
@@ -252,7 +246,6 @@ suite.define(() => {
       await search.fill("for @**Ada** Lovelace");
       await expect.poll(() => prompt.count()).toBe(1);
       await expect.poll(marked).toEqual([]);
-      // A mention renders its visible name inside a button; it is message text.
       await search.fill("**Ada** Lovelace");
       await expect.poll(() => reply.count()).toBe(0);
       await expect.poll(marked).toEqual([{ text: "**Ada** Lovelace", code: false }]);

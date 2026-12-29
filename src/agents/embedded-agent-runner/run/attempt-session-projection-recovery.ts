@@ -9,7 +9,6 @@ import { DEFAULT_AGENT_TIMEOUT_MS } from "../../timeout.js";
 import { outsideExecutionCapacity } from "./execution-capacity.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
-/** Retry one admitted open after its projection rebuild, outside transcript write custody. */
 export async function openSessionAfterProjectionRecovery<T>(input: {
   open: () => Promise<T>;
   target: SessionTranscriptRuntimeTarget;

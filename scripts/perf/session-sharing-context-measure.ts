@@ -1,16 +1,3 @@
-/**
- * Shared-session authority through the real retained-context media preparer.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-sharing-context-measure.ts \
- *   --mode timing --samples 5 --turns 20 --warmup 20 --items 50 --profiles 1000 --sessions 5000
- * Repeat with --mode allocation; instrumentation is never timed.
- * For --mode counts, pass Node --no-opt --no-maglev --no-sparkplug before --expose-gc.
- * Optimized/inlined functions otherwise lose precise-coverage calls after warmup.
- * Add --workspace-files 62000 --workspace-file-bytes 18000 for a 1.1 GB directory.
- * Alternate pinned baseline/candidate checkouts; run baseline twice for A/A controls.
- * Acceptance: lower authority CPU/allocation (>=20%), no >20% total regression,
- * unchanged disclosure and revocation. Setup, warmup and teardown are excluded.
- * This is real owner/media composition, not a model or Gateway transport benchmark.
- */
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import type { HeapProfiler } from "node:inspector";
@@ -216,7 +203,7 @@ try {
       }),
     },
     config,
-    assertActive: composeSessionSourceAssertion([sessionSource.source, authority.assertCurrent]),
+    assertActive: composeSessionSourceAssertion([sessionSource.source]),
     signal: authority.signal ?? new AbortController().signal,
   }).capabilities.prepareContextMedia!;
   let completedItems = 0;

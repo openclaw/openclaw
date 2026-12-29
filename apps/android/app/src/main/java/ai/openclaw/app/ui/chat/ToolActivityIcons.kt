@@ -54,6 +54,7 @@ internal val toolIconVectors: Map<String, ImageVector> by lazy {
   mapOf(
     "arrowLeftRight" to Icons.Default.SwapHoriz,
     "audioLines" to Icons.Default.GraphicEq,
+    "automations" to Icons.Default.Schedule,
     "barChart" to Icons.Default.BarChart,
     "bot" to Icons.Default.SmartToy,
     "braces" to Icons.Default.DataObject,

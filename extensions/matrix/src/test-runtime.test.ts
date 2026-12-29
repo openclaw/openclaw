@@ -1,4 +1,3 @@
-// Matrix tests cover isolated runtime state fixtures.
 import fs from "node:fs";
 import path from "node:path";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { isStateDatabaseReadAdmissionInvalidatedError } from "./openclaw-state-db-async-lifecycle.js";
 import {
   captureOpenClawStateDatabaseReadAdmission,
@@ -19,18 +20,18 @@ export type OpenClawStateReadContext = ReturnType<
   typeof captureOpenClawStateReadContextWithAdmission
 >;
 
-/** Capture read authority without constructing a worker environment. */
 export function captureOpenClawStateReadContext(
   pathname = resolveOpenClawStateSqlitePath(),
+  preparedIdentity?: DatabasePathIdentity,
 ): OpenClawStateReadContext {
   return captureOpenClawStateReadContextWithAdmission(
     pathname,
     captureOpenClawStateDatabaseReadAdmission,
     openClawStateDatabaseCache.getKnownOpenClawStateDatabaseIdentity,
+    preparedIdentity,
   );
 }
 
-/** Read-only workers need resolved runtime facts, not the initialization environment. */
 export function captureOpenClawStateReadWorkerContext(
   options: { path?: string; env?: NodeJS.ProcessEnv } = {},
 ): OpenClawStateWorkerContext {
@@ -41,7 +42,6 @@ export function captureOpenClawStateReadWorkerContext(
   );
 }
 
-/** Resident readers retain their source and schema policy without re-admitting each publication. */
 export function prepareOpenClawStateReadSource(input: { path: string; env?: NodeJS.ProcessEnv }) {
   const env = cloneEnvWithPlatformSemantics(input.env ?? process.env);
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);

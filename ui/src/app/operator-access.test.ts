@@ -85,7 +85,6 @@ describe("hasOperatorReadAccess", () => {
   });
 });
 
-// The hello cap and row role are independent grants; neither can substitute for the other.
 describe("canReactToSession", () => {
   const client = createTestGatewayClient(() => ({}));
   const snapshot = (sessionCap?: "none" | "view" | "suggest" | "write") => ({

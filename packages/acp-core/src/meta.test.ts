@@ -1,4 +1,3 @@
-// ACP Core tests cover meta behavior.
 import { describe, expect, it } from "vitest";
 import {
   readBool,

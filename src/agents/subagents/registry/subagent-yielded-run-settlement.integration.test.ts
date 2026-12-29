@@ -1,7 +1,6 @@
-// Real registry, SQLite and sweeper proof that a yielded run no continuation can reach settles.
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { useSubagentRegistryFixture } from "./subagent-registry-live.test-support.js";
 import { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
@@ -136,7 +135,6 @@ describe("yielded run settlement", () => {
   const waitSurface = async (runId: string) => {
     const tool = createAgentsWaitTool({ agentSessionKey: "agent:main:main", agentId: "main" });
     const result = await tool.execute("wait", { ids: [runId], timeoutSeconds: 0 });
-    // The published output schema is the guest-facing contract for every projected field.
     expect(Value.Check(tool.outputSchema!, result.details)).toBe(true);
     return result.details as {
       completed: Array<{ status: string; error?: string; result?: string; reason?: string }>;
@@ -172,7 +170,6 @@ describe("yielded run settlement", () => {
       await startQueuedSubagentRun(collectorId, undefined, undefined, gatewayContextResolver),
     ).toBe(true);
     await fixture.settle();
-    // Keep the accepted run's current Gateway and generation while setting its yielded state.
     await mutateSubagentRuns([collectorId], (rows) => {
       const current = rows.get(collectorId);
       if (!current) {
@@ -199,7 +196,7 @@ describe("yielded run settlement", () => {
   };
   const settleCollector = async (
     outcome: SubagentRunRecord["execution"]["outcome"],
-    transcript: Parameters<typeof writeYieldedTranscript> = [],
+    transcript: Parameters<typeof writeYieldedTranscript>,
   ) => {
     freezeTime();
     await writeYieldedTranscript(...transcript);
@@ -212,15 +209,18 @@ describe("yielded run settlement", () => {
   };
 
   it.each(
-    (["done", "missing", "live", "descendants-lost"] as const).flatMap((requesterState) =>
-      [false, true].map((expectsCompletionMessage) => ({
-        requesterState,
-        expectsCompletionMessage,
-      })),
+    (["done", "missing", "live", "live-notice", "descendants-lost"] as const).flatMap(
+      (requesterState) =>
+        [false, true].map((expectsCompletionMessage) => ({
+          requesterState,
+          expectsCompletionMessage,
+        })),
     ),
   )(
     "settles a restored yield only when its continuation is gone ($requesterState, completion=$expectsCompletionMessage)",
     async ({ requesterState, expectsCompletionMessage }) => {
+      const live = requesterState === "live" || requesterState === "live-notice";
+      const continuable = live || requesterState === "done";
       const runId = "restored-message-wait";
       const childSessionKey = `agent:main:subagent:${runId}`;
       const requesterSessionKey = "agent:main:message-wait-requester";
@@ -256,7 +256,7 @@ describe("yielded run settlement", () => {
         requesterAgentId: "main",
         requesterDisplayKey: "message-wait-requester",
         task: "Wait for a continuation from the requester",
-        cleanup: requesterState === "live" ? "delete" : "keep",
+        cleanup: continuable ? "delete" : "keep",
         expectsCompletionMessage,
         gatewayContextResolver,
       });
@@ -270,50 +270,59 @@ describe("yielded run settlement", () => {
         hasPendingWork: () => false,
       });
       await mutateSubagentRuns([runId], (rows) => {
-        const current = rows.get(runId)!;
-        const paused = { ...current };
+        const paused = { ...rows.get(runId)!, createdAt: T0 - MINUTE_MS };
         if (requesterState === "descendants-lost") {
           delete paused.waitForMessage;
         }
         markSubagentRunPausedAfterYield({ entry: paused, endedAt: T0 });
+        paused.execution = {
+          ...paused.execution,
+          lifecycleGeneration: "previous-gateway",
+        };
         return { value: undefined, postimages: new Map([[runId, paused]]) };
       });
-      // Hydrate from SQLite under the replacement registry; no old execution or
-      // completion authority can be revived to settle this retained wait.
       await resetSubagentRegistryForTests({ persist: false });
-      if (requesterState === "live") {
+      if (live) {
         const events = await vi.importActual<typeof import("../../../infra/agent-events.js")>(
           "../../../infra/agent-events.js",
         );
         vi.mocked(onAgentEvent).mockImplementation(events.onAgentEvent);
       }
       await fixture.activateGatewayRuntime();
-      // Give cleanup a successful transport, so an attempted deletion cannot be
-      // hidden by this fixture's deliberately minimal hosted Gateway context.
-      const context = getGatewayContextResolver(fixture.gatewayRuntime)!()!;
-      context.localEmbedded = true;
+      getGatewayContextResolver(fixture.gatewayRuntime)!()!.localEmbedded = true;
       const gatewayRequest = vi.spyOn(gatewayCall, "callGateway").mockResolvedValue({ ok: true });
       const restored = subagentRuns.get(runId)!;
       expect(restored.waitForMessage).toBe(
         requesterState === "descendants-lost" ? undefined : true,
       );
       expect(subagentRuns.isCompletionAuthorityRetired(restored)).toBe(true);
-      if (requesterState === "live") {
+      if (live) {
         expect(
           emitAgentEventIfCurrent({
-            runId: "rejected-queued-input",
+            runId: "unrelated-requester-turn",
             sessionKey: requesterSessionKey,
             stream: "lifecycle",
-            data: { phase: "error", executionStarted: false, error: "Queued input rejected" },
+            data:
+              requesterState === "live-notice"
+                ? { phase: "end", stopReason: "end_turn" }
+                : { phase: "error", executionStarted: false, error: "Queued input rejected" },
           }),
         ).toBe(true);
         await fixture.settle();
       }
       await sweep();
+      if (requesterState === "descendants-lost" && expectsCompletionMessage) {
+        expect(persisted(runId)?.pauseReason).toBe("sessions_yield");
+        expect(loadSessionEntry(child)?.lifecycleRunId).toBe(runId);
+        subagentRuns.delete(runId);
+        subagentRuns.set(runId, { ...restored });
+        expect(subagentRuns.isCompletionAuthorityRetired(subagentRuns.get(runId)!)).toBe(false);
+        await sweep();
+      }
       const result = persisted(runId);
       const session = loadSessionEntry(child);
       expect(session?.activeWriterRunId).toBe(runId);
-      if (requesterState === "live") {
+      if (continuable) {
         expect(gatewayRequest).not.toHaveBeenCalled();
         expect(result?.archiveAtMs).toBeUndefined();
         expect(result?.pauseReason).toBe("sessions_yield");
@@ -365,7 +374,6 @@ describe("yielded run settlement", () => {
     async (reply) => {
       await settleCollector({ status: "ok" }, [reply, 1]);
       expect(persisted(collectorId)?.completion?.resultText).toBe(reply);
-      // The existing delivery policy consumes silent tokens rather than exposing them.
       await expectSilentResult(collectorId, { status: "done", result: "" });
     },
   );
@@ -378,7 +386,6 @@ describe("yielded run settlement", () => {
       });
       vi.setSystemTime(T0);
       await writeYieldedTranscript();
-      // Isolate postcommit retry from transcript capture: this reply is already frozen.
       await registerYieldedCollector(
         { status: "ok" },
         { required: false, resultText: YIELDED_REPLY, capturedAt: T0 - 4 * MINUTE_MS },
@@ -397,7 +404,6 @@ describe("yielded run settlement", () => {
           if (retry === "drain") {
             markGatewayRestartDraining();
           }
-          // Refuse only the later cleanup claim, after the durable terminal commit.
           expect(persisted(collectorId)).toMatchObject({
             collectorCompletion: { status: "done" },
             completion: { resultText: YIELDED_REPLY },
@@ -408,7 +414,6 @@ describe("yielded run settlement", () => {
         return scope.execute(command, executeOptions);
       });
       await testing.sweepOnceForTests();
-      // The observer retains the first failed root even though the completion owner retries it.
       await expect(fixture.settle()).rejects.toThrow("Failed to settle subagent cleanup roots");
       await fixture.settle();
       if (retry === "drain") {
@@ -459,7 +464,6 @@ describe("yielded run settlement", () => {
         list: active ? `active: ${active.status}` : recent ? `recent: ${recent.status}` : "absent",
       };
     };
-    // Before settlement every surface answers "not finished".
     expect(await surfaces()).toEqual({
       display: "waiting for external continuation",
       observed: "waiting",
@@ -467,7 +471,6 @@ describe("yielded run settlement", () => {
       list: "active: waiting for external continuation",
     });
     await sweep();
-    // After settlement every surface answers "failed" and none still answers "waiting".
     expect(await surfaces()).toEqual({
       display: "failed",
       observed: "finished",

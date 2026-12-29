@@ -7,11 +7,11 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Model } from "../../llm/types.js";
 import { withBundledPluginEnablementCompat } from "../../plugins/bundled-compat.js";
+import { resolveProviderRuntimePlugin } from "../../plugins/provider-hook-runtime.js";
 import type {
   prepareProviderDynamicModel,
   runProviderDynamicModel,
 } from "../../plugins/provider-runtime.js";
-import { resolveProviderModernModelRef } from "../../plugins/provider-runtime.js";
 import { resolveOwningPluginIdsForProviderRef } from "../../plugins/providers.js";
 import type { ProviderResolveDynamicModelContext } from "../../plugins/types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
@@ -20,12 +20,14 @@ import { liveProvidersShareOwningPlugin } from "../live-provider-owner.js";
 type ModelRef = { provider?: string | null; id?: string | null };
 type ResolvedModelRef = { provider: string; id: string };
 type LiveProviderScope = Pick<
-  Parameters<typeof resolveProviderModernModelRef>[0],
+  Parameters<typeof resolveProviderRuntimePlugin>[0],
   "config" | "workspaceDir" | "env"
 >;
 type LiveModelPolicyRef = ModelRef & LiveProviderScope;
 
 const HIGH_SIGNAL_LIVE_MODEL_PRIORITY = [
+  "anthropic/claude-opus-5-6",
+  "anthropic/claude-sonnet-5-6",
   "anthropic/claude-opus-5-5",
   "anthropic/claude-opus-5",
   "anthropic/claude-opus-4-8",
@@ -33,7 +35,7 @@ const HIGH_SIGNAL_LIVE_MODEL_PRIORITY = [
   "anthropic/claude-sonnet-5",
   "anthropic/claude-sonnet-4-6",
   "anthropic/claude-opus-4-7",
-  "google/gemini-4-argon",
+  "google/gemini-4-carbon",
   "google/gemini-3.1-pro-preview",
   "google/gemini-3.8-flash",
   "google/gemini-3.5-flash",
@@ -116,18 +118,18 @@ export function isSmallLiveModelRef(ref: ModelRef): boolean {
 export function isModernModelRef(ref: LiveModelPolicyRef): boolean {
   const provider = normalizeProviderId(ref.provider ?? "");
   const modelId = normalizeLowercaseStringOrEmpty(ref.id);
-  // Live fixtures enable plugins in their scoped config; ambient Vitest defaults disable them.
-  return Boolean(
-    provider &&
-    modelId &&
-    resolveProviderModernModelRef({
-      provider,
-      config: ref.config,
-      workspaceDir: ref.workspaceDir,
-      env: ref.env,
-      context: { provider, modelId },
-    }) === true,
-  );
+  if (!provider || !modelId) {
+    return false;
+  }
+  const params = {
+    provider,
+    config: ref.config,
+    workspaceDir: ref.workspaceDir,
+    env: ref.env,
+    context: { provider, modelId },
+  };
+  const plugin = resolveProviderRuntimePlugin(params);
+  return plugin?.isModernModelRef?.(params.context) === true;
 }
 
 export function isHighSignalLiveModelRef(ref: LiveModelPolicyRef): boolean {
@@ -349,11 +351,6 @@ export function applyLiveProviderPluginDiscoveryCompat(params: {
   };
 }
 
-/**
- * Append missing live candidates through their owning resolution path.
- * Explicit selections use agent resolution, including accepted bundled aliases;
- * prioritized sweeps retain provider discovery without expanding static catalogs.
- */
 export async function appendLiveModelCandidates(
   params: LiveProviderScope & {
     models: Model[];
@@ -399,8 +396,6 @@ export async function appendLiveModelCandidates(
       });
       model = result.model;
     } else {
-      // Dynamic model hooks receive the originally requested provider/id so they
-      // can map aliases or live service identifiers before returning a catalog row.
       const context = {
         config,
         agentDir,
@@ -424,19 +419,16 @@ export async function appendLiveModelCandidates(
       const normalizeModel =
         params.normalizeModel ??
         (async (entry: Model) =>
-          (await import("../model-discovery-normalize.js")).normalizeDiscoveredAgentModel(
-            entry,
+          (await import("../model-discovery-normalize.js")).createDiscoveredAgentModelNormalizer(
             agentDir,
             { config, workspaceDir },
-          ));
+          )(entry));
       model = await normalizeModel(resolved as Model, agentDir);
     }
     if (!model) {
       continue;
     }
     const resolvedKey = canonicalLiveModelRef(model);
-    // De-dupe against the resolved identity as well as the requested ref; hooks
-    // may canonicalize provider ids or return aliases.
     if (!resolvedKey || seen.has(resolvedKey)) {
       continue;
     }

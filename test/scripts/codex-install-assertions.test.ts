@@ -1,4 +1,3 @@
-// Codex Install Assertions tests cover Codex plugin install E2E helpers.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -18,7 +17,6 @@ const CODEX_ON_DEMAND_ASSERTIONS_SCRIPT = "scripts/e2e/lib/codex-on-demand/asser
 const CODEX_NPM_PLUGIN_LIVE_ASSERTIONS_SCRIPT =
   "scripts/e2e/lib/codex-npm-plugin-live/assertions.mjs";
 const DISABLE_EXPERIMENTAL_WARNING = "--disable-warning=ExperimentalWarning";
-// Frozen candidate deliberately differs from the trusted checkout pin.
 const CODEX_VERSION = "0.152.1";
 const tempDirs: string[] = [];
 const tmpFixtureFiles = [
@@ -624,7 +622,10 @@ describe("Codex install helpers", () => {
         ok: false,
         error: { type: "cli_error", message },
       });
-      writeFileSync("/tmp/openclaw-codex-agent-after-uninstall.err", message);
+      writeFileSync(
+        "/tmp/openclaw-codex-agent-after-uninstall.err",
+        "[openclaw] The CLI command failed.\n[openclaw] For help, run `openclaw doctor`.\n",
+      );
 
       const result = spawnSync(
         process.execPath,
@@ -904,6 +905,49 @@ describe("Codex install helpers", () => {
     const result = runCodexNpmPluginLiveAssertions(createFixture(root));
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
+  });
+
+  it("reports bounded message route shape without private transcript content", () => {
+    const root = makeTempDir(tempDirs, "openclaw-codex-route-diagnostic-");
+    const fixture = createCodexNpmPluginLiveFixture(root);
+    const privateValue = "private-message-target-and-credential";
+    const messages = Array.from({ length: 17 }, (_, index) => [
+      transcriptToolCall("send-" + index, "message", {
+        action: "send",
+        message: privateValue,
+        final: false,
+        target: privateValue,
+      }),
+      transcriptToolResult("send-" + index, "message", index === 0),
+    ]).flat();
+    replaceSessionTranscriptMessages({
+      stateDir: path.join(root, "state"),
+      sessionId: fixture.sessionId,
+      messages,
+    });
+    const result = runLiveAssertions(fixture, ["diagnose-followthrough", fixture.sessionId]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).not.toContain(privateValue);
+    const diagnostic = JSON.parse(
+      result.stdout.trim().replace("codex_followthrough_routing: ", ""),
+    );
+    expect(diagnostic).toMatchObject({
+      status: "available",
+      sessionKeyPresent: true,
+      truncated: true,
+    });
+    expect(diagnostic.messageCalls).toHaveLength(16);
+    expect(diagnostic.messageCalls[0]).toEqual({
+      action: "send",
+      final: false,
+      routeFields: { channel: false, target: true, to: false, channelId: false, targets: false },
+      result: "failed",
+    });
+    expect(diagnostic.messageCalls[1].result).toBe("completed");
+    const unavailable = runLiveAssertions(fixture, ["diagnose-followthrough", "missing-session"]);
+    expect(unavailable.status).toBe(0);
+    expect(unavailable.stdout.trim()).toBe('codex_followthrough_routing: {"status":"unavailable"}');
   });
 
   it.each(["sqlite", "legacy-json"] as const)(

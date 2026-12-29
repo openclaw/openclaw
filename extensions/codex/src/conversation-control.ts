@@ -1,10 +1,12 @@
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
+import { operatorRefusalText } from "openclaw/plugin-sdk/gateway-config-runtime";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import {
   applyModelOverrideWithAuthProfileCompatibility,
   ModelSelectionLockedError,
   prepareAuthProfileProvider,
 } from "openclaw/plugin-sdk/model-session-runtime";
+import type { PluginCommandContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   getSessionEntryAsync,
   prepareSessionEntryPatch,
@@ -195,8 +197,6 @@ export async function setCodexConversationModel(input: {
       : {};
   const identity = params.identity;
   if (identity.kind === "session" && identity.sessionKey) {
-    // SessionEntry owns the desired model; retain the loaded binding until
-    // lifecycle reconciliation can rotate its native generation safely.
     const updated = await prepareSessionEntryPatch({
       agentId: identity.agentId,
       storePath:
@@ -242,8 +242,6 @@ export async function setCodexConversationModel(input: {
       );
     }
   } else {
-    // Conversation bindings and ephemeral sessions own native selection;
-    // ambient outer-session metadata must never redirect their runtime.
     await patchThreadBinding(
       params.bindingStore,
       params.identity,
@@ -272,8 +270,6 @@ export async function setCodexConversationFastMode(params: {
     return `Codex fast mode: ${isCodexFastServiceTier(binding.serviceTier) ? "on" : "off"}.`;
   }
   const serviceTier: CodexServiceTier = params.enabled ? "priority" : "flex";
-  // Fast mode is sent on each later turn; do not require Codex to accept an
-  // immediate thread/resume control request just to persist the preference.
   await patchThreadBinding(
     params.bindingStore,
     params.identity,
@@ -285,11 +281,13 @@ export async function setCodexConversationFastMode(params: {
 }
 
 export async function setCodexConversationPermissions(params: {
+  patchSessionPermissions: NonNullable<
+    PluginCommandContext["runtimeContext"]
+  >["setPermissionModeV1"];
   mode?: PermissionsMode;
   config?: CodexAppServerBindingLookup["config"];
   storePath?: string;
   assertCurrent: () => void;
-  sourceAuthority?: SessionEntrySourceAuthority;
   session: { agentId: string; sessionId: string; sessionKey: string };
 }): Promise<string> {
   params.assertCurrent();
@@ -298,41 +296,27 @@ export async function setCodexConversationPermissions(params: {
     resolveStorePath(params.config?.session?.store, {
       agentId: params.session.agentId,
     });
+  const entry = await getSessionEntryAsync({
+    agentId: params.session.agentId,
+    hydrateSkillPromptRefs: false,
+    readConsistency: "latest",
+    sessionKey: params.session.sessionKey,
+    storePath,
+  });
+  params.assertCurrent();
+  if (entry?.sessionId !== params.session.sessionId) {
+    throw new Error("Codex session changed while reading the permission mode.");
+  }
   if (!params.mode) {
-    const entry = await getSessionEntryAsync({
-      agentId: params.session.agentId,
-      hydrateSkillPromptRefs: false,
-      readConsistency: "latest",
-      sessionKey: params.session.sessionKey,
-      storePath,
-    });
-    params.assertCurrent();
-    if (entry?.sessionId !== params.session.sessionId) {
-      throw new Error("Codex session changed while reading the permission mode.");
-    }
     return `Codex permissions: ${formatPermissionsMode(entry.permissionMode)}.`;
   }
-  const updated = await prepareSessionEntryPatch({
-    agentId: params.session.agentId,
-    storePath,
-    sessionKey: params.session.sessionKey,
-    requireWriteSuccess: true,
-    replaceEntry: true,
-    authority: params.sourceAuthority
-      ? { kind: "source", source: params.sourceAuthority }
-      : { kind: "host", assertCurrent: params.assertCurrent },
-    prepare: (entry) => {
-      if (entry.sessionId !== params.session.sessionId) {
-        throw new Error("Codex session changed while applying the permission mode.");
-      }
-      entry.permissionMode = params.mode === "yolo" ? "full" : "guarded";
-      return entry;
-    },
-  });
-  if (!updated) {
-    throw new Error("Codex session changed while applying the permission mode.");
+  if (!params.patchSessionPermissions) {
+    return operatorRefusalText("channel-unverified", "change Codex permissions");
   }
-  return `Codex permissions set to ${params.mode === "yolo" ? "full access" : "guarded"}.`;
+  await params.patchSessionPermissions({
+    permissionMode: params.mode === "yolo" ? "full" : "guarded",
+  });
+  return `Codex permissions set to ${params.mode === "yolo" ? "full access" : "guarded"}. The change applies from the next turn.`;
 }
 
 export function parseCodexFastModeArg(arg: string | undefined): boolean | undefined {

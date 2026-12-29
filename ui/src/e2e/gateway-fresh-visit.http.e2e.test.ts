@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, inject, it } from "vitest";
 import type { ControlUiRootState } from "../../../src/gateway/server-control-ui-root.ts";
+import "../../../src/test-utils/prepare-compiled-subprocesses.ts";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
@@ -12,7 +13,6 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const runtime = createDeferred();
 let starting = true;
 let requests = 0;
-// This suite exercises the asset-free fallback, not the preferred Web UI lane.
 const controlUiRoot: ControlUiRootState = { kind: "missing" };
 let currentUiRoot = "";
 const suite = createControlUiE2eSuite({
@@ -20,9 +20,8 @@ const suite = createControlUiE2eSuite({
   startServerBeforeBrowser: true,
   browserLaunchOptions: { ignoreDefaultArgs: ["--disable-back-forward-cache"] },
   async startServer() {
-    const productionRoot = inject("controlUiE2ePrebuiltAssets")?.root;
+    const productionRoot = inject("controlUiE2eDeploymentAssets")?.root;
     if (productionRoot) {
-      // The deployment lane owns immutable production-relative assets.
       currentUiRoot = productionRoot;
     } else {
       await mkdir(path.resolve(".openclaw/tmp"), { recursive: true });
@@ -112,7 +111,6 @@ suite.define(() => {
         await page.goBack({ waitUntil: "commit" });
         expect(page.url()).toBe(target);
         await page.getByRole("heading", { name: "OpenClaw is starting", exact: true }).waitFor();
-        // Exercise the browser's actual restoration choice, not synthetic pageshow dispatch.
         expect(await page.getByRole("button").count()).toBe(0);
         const before = requests;
         await expect.poll(() => requests).toBeGreaterThan(before);
@@ -201,13 +199,12 @@ suite.define(() => {
           const request = route.request();
           const url = new URL(request.url());
           const asset = url.pathname.includes("/assets/") && url.pathname.endsWith(".js");
-          // Model an unknown outage after the first real document: no usable bundle or HTTP retry.
           const retry =
             !request.isNavigationRequest() && url.pathname === new URL(baseUrl).pathname;
           await (failAssets && (asset || retry) ? route.abort("failed") : route.continue());
         });
         await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
-        const title = page.getByRole("heading", { name: "Control UI didn’t start", exact: true });
+        const title = page.getByRole("heading", { name: "OpenClaw didn’t start", exact: true });
         await expect.poll(() => title.isVisible(), { timeout: 15_000 }).toBe(true);
         if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
           const frame = await takeControlUiScreenshotFrame(

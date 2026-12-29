@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -30,11 +31,14 @@ const materializationChanges = vi.hoisted<{
 const { makeEmptyPluginMetadataOwners } = await vi.hoisted(
   () => import("../plugins/plugin-metadata-empty.test-support.js"),
 );
+const { createIndexFixture } = await vi.hoisted(
+  () => import("../plugins/test-helpers/installed-plugin-index-fixture.js"),
+);
 const preparedModelRuntimeMocks = vi.hoisted(() => ({
   pluginMetadataSnapshot: {
     plugins: [],
     pluginIds: [],
-    index: { plugins: [] },
+    index: createIndexFixture({}),
     get registryIndex() {
       return this.index;
     },
@@ -136,7 +140,6 @@ vi.mock("./prepared-model-catalog-worker.js", async (importOriginal) => ({
         providerIds: Parameters<typeof preparedModelRuntimeMocks.runPreparedModelCatalogWorker>[0],
       ) => {
         const catalog = await preparedModelRuntimeMocks.runPreparedModelCatalogWorker(providerIds);
-        // Real worker replies always pair inventory with the observed auth generation.
         setPreparedModelFullCatalogAuth(
           catalog,
           getPreparedModelFullCatalogAuth(catalog) ?? {
@@ -258,7 +261,6 @@ vi.mock("./agent-scope.js", async () => ({
   ...(await vi.importActual<typeof import("./agent-scope.js")>("./agent-scope.js")),
   ...agentScopeMocks,
 }));
-// Keep the real projection when reply-fallback swaps in real availability resolvers.
 vi.mock("./model-selection-config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./model-selection-config.js")>()),
   resolveEffectiveModelFallbacks: () => undefined,
@@ -387,6 +389,11 @@ vi.mock("./model-discovery-context.js", async (importOriginal) => {
   return { resolveModelWorkspaceDir, resolveModelPluginMetadataSnapshot: () => undefined };
 });
 
+vi.mock("../state/openclaw-agent-execution.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../state/openclaw-agent-execution.js")>()),
+  prepareOpenClawAgentDatabaseExecution: async () => {},
+}));
+
 // mock-isolation: Lifecycle fixtures control model planning/publication timing and failures without initializing real persistence state.
 vi.mock("./models-config.core.js", () => ({
   ensureOpenClawModelsJsonWithInput: (...args: unknown[]) =>
@@ -441,12 +448,33 @@ export function usePreparedModelRuntimeHarness(
     await resetPreparedModelRuntimeHarness(state);
   });
   afterEach(async ({ task }) => {
-    // Suite-owned work must settle before the common owner resets runtime and removes its files.
     await beforeCleanup?.();
     await cleanupPreparedModelRuntimeHarness(state, task.result?.state === "fail");
   });
   return {
     mocks: preparedModelRuntimeMocks,
+    holdCatalogWrite(this: void) {
+      const started = createDeferred();
+      const result = createDeferred<Record<string, never>>();
+      const pending: Promise<unknown>[] = [];
+      const release = () => result.resolve({});
+      preparedModelRuntimeMocks.ensureOpenClawModelsJson.mockImplementationOnce(async () => {
+        started.resolve();
+        return await result.promise;
+      });
+      return {
+        started: started.promise,
+        release,
+        track<T>(promise: Promise<T>) {
+          pending.push(promise);
+          return promise;
+        },
+        async [Symbol.asyncDispose]() {
+          release();
+          await Promise.allSettled(pending);
+        },
+      };
+    },
     agentInput<Config extends OpenClawConfig>(agentId: string, config: Config) {
       return {
         agentId,
@@ -527,8 +555,6 @@ export async function cleanupPreparedModelRuntimeHarness(
   state: OpenClawTestState,
   failed: boolean,
 ): Promise<void> {
-  // A failed assertion may precede an async owner's terminal join. Reset is not a drain;
-  // keep that namespace alive rather than deleting files a late build may still capture.
   if (failed) {
     await state.restoreEnv();
     console.warn(`Retained prepared-model fixture after failed test: ${state.root}`);

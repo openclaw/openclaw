@@ -1,6 +1,8 @@
 import { describe, expect, onTestFinished, test } from "vitest";
 import type { ModelChoice } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import type { AgentHarness, AgentHarnessLegacyImplementation } from "../../agents/harness/types.js";
+import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -11,6 +13,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   createChatMetadataHarness,
   createChatMetadataOwner,
+  createDraftChatMetadataScope,
 } from "./chat-metadata-runtime.test-support.js";
 import {
   projectSessionModelCatalog,
@@ -23,9 +26,7 @@ const nativeConfig = (): OpenClawConfig => ({
   agents: { defaults: { model: { primary: "openai/gpt-5.6-sol" } }, entries: { main: {} } },
 });
 function nativeRegistry(
-  harness: Partial<
-    ReturnType<typeof createEmptyPluginRegistry>["agentHarnesses"][number]["harness"]
-  >,
+  harness: Partial<AgentHarnessLegacyImplementation<AgentHarness>>,
   id = "test-native",
 ) {
   const registry = createEmptyPluginRegistry();
@@ -46,6 +47,64 @@ function nativeRegistry(
 }
 
 describe("gateway chat metadata native session ownership", () => {
+  test("keeps configured worker model switches selectable without admitting personal accounts", () => {
+    const cfg = nativeConfig();
+    cfg.cloudWorkers = {
+      requiredProfile: "dedicated",
+      profiles: {
+        dedicated: { provider: "device", settings: { device: "paired", inference: "worker" } },
+      },
+    };
+    cfg.models = {
+      providers: {
+        openai: {
+          baseUrl: "https://models.example.test/v1",
+          models: [sol, luna].map((model) => modelDefinition(model.id)),
+        },
+      },
+    };
+    const models = [sol, luna].map((model) =>
+      Object.assign({}, model, {
+        available: false,
+        unavailableReason: "missing-auth" as const,
+      }),
+    );
+    const scope = {
+      agentId: "main",
+      sessionKey: "agent:main:switched",
+      workerInference: "worker" as const,
+      sessionEntry: { modelOverride: luna.id, agentRuntimeOverride: "openclaw" },
+    };
+    expect(projectSessionModelCatalog(scope, models, cfg, undefined)).toEqual([sol, luna]);
+    expect(projectSessionModelCatalog(scope, models, cfg, undefined, "admitted")).toEqual([
+      sol,
+      { ...luna, available: true },
+    ]);
+    const optional = structuredClone(cfg);
+    delete optional.cloudWorkers!.requiredProfile;
+    expect(projectSessionModelCatalog(scope, models, optional, undefined)).toEqual(models);
+    const account = createDraftChatMetadataScope("worker-picker");
+    expect(
+      projectSessionModelCatalog(
+        { ...scope, draftAccountSelection: account.params.draftAccountSelection },
+        models,
+        cfg,
+        undefined,
+      ),
+    ).toEqual(models);
+    expect(
+      projectSessionModelCatalog(
+        {
+          ...scope,
+          sessionEntry: { ...scope.sessionEntry, authProfileOverride: "openai:personal" },
+        },
+        models,
+        cfg,
+        undefined,
+      ),
+    ).toEqual(models);
+  });
+
   test("projects only ambient worker-owned auth failures as available", () => {
     const models = [sol, luna].map((model) =>
       Object.assign({}, model, { available: false, unavailableReason: "missing-auth" as const }),
@@ -221,7 +280,6 @@ describe("gateway chat metadata native session ownership", () => {
     expect(hostModels[0]).toHaveProperty("available", false);
     expect(hostModels[1]).toHaveProperty("unavailableUntil", 123_456);
 
-    // The same pin can retain native model ownership while requiring host auth.
     ownership = { ...ownership, auth: "host" };
     expect((await harness.read(request)).models).toEqual(hostModels);
     ownership = { ...ownership, auth: "native" };

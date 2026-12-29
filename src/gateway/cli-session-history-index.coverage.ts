@@ -1,4 +1,3 @@
-// Loads covered-aggregate facts from the temporary history index in bounded batches.
 import type { DatabaseSync } from "node:sqlite";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import {
@@ -14,6 +13,7 @@ type CoverageTextRow = {
   local_seq: number | null;
   text: string | null;
   timestamp: number | null;
+  record_timestamp: number | null;
   external_key: string | null;
   role: string | null;
   consumed: number;
@@ -26,7 +26,6 @@ type CoverageDatabase = {
   coverage_segments: { import_id: number; turn: number };
 };
 
-// Comparable text is a JSON string produced by the shared history matcher.
 export function decodeIndexedHistoryText(value: string | null): string | null {
   if (value === null) {
     return null;
@@ -81,7 +80,7 @@ export function readCliHistoryCoverageUsers(database: DatabaseSync): LocalCovera
     database,
     db
       .selectFrom("messages")
-      .select(["id", "text", "timestamp", "external_key"])
+      .select(["id", "text", "timestamp", "record_timestamp", "external_key"])
       .where("local_seq", "is not", null)
       .where("role", "=", "user")
       .where("consumed", "=", 0)
@@ -98,6 +97,7 @@ export function readCliHistoryCoverageUsers(database: DatabaseSync): LocalCovera
       id: row.id,
       text,
       timestamp: row.timestamp,
+      recordTimestamp: row.record_timestamp,
       externalIdentity: row.external_key !== null,
     });
   }

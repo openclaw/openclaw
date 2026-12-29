@@ -12,6 +12,15 @@ struct ChatMermaidRenderedImage {
     let svg: String
     let size: CGSize
     let byteCount: Int
+    let scale: Double
+    let isDark: Bool
+
+    static func scale(svg: String, width: Double) -> Double {
+        guard let match = svg.prefix(2000).firstMatch(of: /viewBox="[-\d.]+ [-\d.]+ ([\d.]+)/),
+              let natural = Double(match.1), natural > 0
+        else { return 1 }
+        return min(1, width / natural)
+    }
 }
 
 @MainActor
@@ -42,6 +51,8 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
     private static let maximumCacheBytes = 12 * 1024 * 1024
 
     private var cache: [ChatMermaidRequest: ChatMermaidRenderedImage] = [:]
+    // Least recently used first; at most 32 requests, so a linear touch stays bounded.
+    private var cacheOrder: [ChatMermaidRequest] = []
     private var cacheBytes = 0
     private var queued: [Job] = []
     private var active: Job?
@@ -70,6 +81,8 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
             return nil
         }
         if let cached = self.cache[request] {
+            self.cacheOrder.removeAll { $0 == request }
+            self.cacheOrder.append(request)
             completion(.success(cached))
             return nil
         }
@@ -115,6 +128,7 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
 
     @objc private func removeCachedImages() {
         self.cache.removeAll(keepingCapacity: true)
+        self.cacheOrder.removeAll(keepingCapacity: true)
         self.cacheBytes = 0
         if self.active == nil { self.retireDocument() }
     }
@@ -237,7 +251,7 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
     }
 
     private func capture(_ response: ChatMermaidResponse, for job: Job, webView: WKWebView) {
-        self.layout(webView, size: response.size)
+        self.layout(webView, size: response.bitmapSize)
         self.trace("snapshot-started", job: job)
         // Snapshot widths are points and WebKit multiplies them by its own
         // device scale. Read that producer fact instead of assuming UIScreen's scale.
@@ -250,7 +264,7 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
                 return
             }
             let configuration = WKSnapshotConfiguration()
-            configuration.rect = CGRect(origin: .zero, size: response.size)
+            configuration.rect = CGRect(origin: .zero, size: response.bitmapSize)
             configuration.snapshotWidth = NSNumber(value: response.size.width * job.request.displayScale / scale)
             configuration.afterScreenUpdates = true
             webView.takeSnapshot(with: configuration) { [weak self, weak webView, weak job] image, error in
@@ -264,7 +278,9 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
                     image: image,
                     svg: response.svg,
                     size: response.size,
-                    byteCount: byteCount + response.svg.utf8.count + job.request.source.utf8.count)))
+                    byteCount: byteCount + response.svg.utf8.count + job.request.source.utf8.count,
+                    scale: ChatMermaidRenderedImage.scale(svg: response.svg, width: response.size.width),
+                    isDark: job.request.theme.darkMode)))
             }
         }
     }
@@ -322,13 +338,16 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
         self.timeout = nil
         self.active = nil
         if case let .success(image) = result, image.byteCount <= Self.maximumCacheBytes {
-            if self.cache.count >= Self.maximumCacheEntries || self.cacheBytes + image.byteCount > Self
+            while self.cache.count >= Self.maximumCacheEntries || self.cacheBytes + image.byteCount > Self
                 .maximumCacheBytes
             {
-                self.cache.removeAll(keepingCapacity: true)
-                self.cacheBytes = 0
+                let oldest = self.cacheOrder.removeFirst()
+                if let evicted = self.cache.removeValue(forKey: oldest) {
+                    self.cacheBytes -= evicted.byteCount
+                }
             }
             self.cache[job.request] = image
+            self.cacheOrder.append(job.request)
             self.cacheBytes += image.byteCount
         }
         let completions = Array(job.completions.values)

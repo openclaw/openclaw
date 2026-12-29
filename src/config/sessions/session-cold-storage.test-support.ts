@@ -3,6 +3,7 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
   openOpenClawAgentDatabase,
+  type OpenClawAgentDatabaseOptions,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
@@ -27,7 +28,6 @@ export async function createSessionColdStorageFixture(
 ) {
   const options = { agentId: "main", path: storePath };
   const scope = { agentId: "main", storePath, sessionKey, sessionId: historicalId };
-  // Callers own explicit cold-storage maintenance; seeding must not arm automatic age cleanup.
   replaceSessionEntrySync(scope, { sessionId: historicalId, updatedAt: 1 });
   await replaceTranscriptEvents(scope, [
     { type: "session", id: historicalId, version: CURRENT_SESSION_VERSION },
@@ -51,7 +51,6 @@ export async function createSessionColdStorageFixture(
     database.exec(`UPDATE session_windows SET previous_session_id = NULL;
       UPDATE session_windows SET updated_at = 1, transcript_updated_at = 1
       WHERE session_id = 'cold-history-window';`);
-    // Importers preserve raw JSON spacing and identity metadata independently of event payloads.
     const rawHeader = `{ "type" : "session", "id" : "cold-history-window", "version" : ${CURRENT_SESSION_VERSION} }`;
     const payload = prepareTranscriptPayload(database, rawHeader);
     executeSqliteQuerySync(
@@ -123,4 +122,31 @@ export function maintenanceConfig(storePath: string, enabled = true, afterDays =
     agents,
     session: { store: storePath, maintenance: { coldStorage: { enabled, afterDays } } },
   };
+}
+
+export function setColdArchiveTime(options: OpenClawAgentDatabaseOptions, archivedAt: number) {
+  runOpenClawAgentWriteTransaction(({ db }) => {
+    executeSqliteQuerySync(
+      db,
+      getNodeSqliteKysely<DB>(db)
+        .updateTable("session_transcript_cold_archives")
+        .set({ archived_at: archivedAt }),
+    );
+  }, options);
+}
+
+export function setTranscriptActivity(
+  options: OpenClawAgentDatabaseOptions,
+  sessionId: string,
+  updatedAt = 1,
+) {
+  runOpenClawAgentWriteTransaction(({ db }) => {
+    executeSqliteQuerySync(
+      db,
+      getNodeSqliteKysely<DB>(db)
+        .updateTable("session_windows")
+        .set({ updated_at: updatedAt, transcript_updated_at: updatedAt })
+        .where("session_id", "=", sessionId),
+    );
+  }, options);
 }

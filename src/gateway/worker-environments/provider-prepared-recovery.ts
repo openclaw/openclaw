@@ -1,7 +1,6 @@
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
 
-/** Prepared recovery retains provider settlement inside the existing environment queue. */
 export function createPreparedWorkerRecovery(
   options: Pick<WorkerProviderLifecycleOptions, "store" | "withLock"> & {
     expirePrepared: (record: WorkerEnvironmentRecord) => Promise<WorkerEnvironmentRecord>;
@@ -26,7 +25,6 @@ export function createPreparedWorkerRecovery(
       if (current.destroyRequestedAtMs !== null) {
         return options.finishDestroy(current);
       }
-      // Keep the reserve slot and lock until any timed-out allocation actually settles.
       const providerSettlements: Promise<void>[] = [];
       try {
         await options.reconcileRecord(

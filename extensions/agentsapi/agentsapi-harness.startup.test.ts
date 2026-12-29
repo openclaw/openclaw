@@ -10,7 +10,6 @@ import { createTurn } from "./agentsapi.test-support.js";
 const { createSession } = vi.hoisted(() => ({
   createSession: vi.fn<typeof import("./agentsapi-session.js").createAgentsApiSession>(),
 }));
-// Only the initial completed turn is stubbed; stalled continuations use the real session owner.
 vi.mock("./agentsapi-session.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agentsapi-session.js")>()),
   createAgentsApiSession: createSession,
@@ -123,7 +122,6 @@ it.each(["reasoning update", "stream connection", "first event", "active native 
         );
         expect(onAttemptAbort).toHaveBeenCalledTimes(phase === "active native work" ? 1 : 0);
         expect(await fixture.openStore().lookup(fixture.params.sessionId)).toEqual(saved);
-        // A recovered service can continue the same persisted conversation after restart.
         createSession.mockImplementation(healthySession);
         fixture.update.mockResolvedValue();
         await fixture.restart();

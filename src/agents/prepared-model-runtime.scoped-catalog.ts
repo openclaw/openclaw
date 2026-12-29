@@ -6,6 +6,7 @@ import { modelCatalogRowToEntry } from "./model-catalog-entry.js";
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
 import { MODEL_RUNTIME_PROVIDER_DISCOVERY_TIMEOUT_MS } from "./model-catalog-timeouts.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
+import { captureModelsJsonSource } from "./models-config-state.js";
 import {
   ensureOpenClawModelsJsonWithInput,
   planOpenClawModelsJsonSourceWithInput,
@@ -26,7 +27,6 @@ import type {
   PreparedModelRuntimePluginGeneration,
 } from "./prepared-model-runtime.types.js";
 
-/** Builds a request-scoped read-only catalog; live discovery requires an explicit mode. */
 export async function prepareScopedReadOnlyModelCatalog(
   input: PreparedModelRuntimeInput,
   providerDiscoveryProviderIds: readonly string[],
@@ -58,6 +58,16 @@ export async function prepareScopedReadOnlyModelCatalog(
     pluginGeneration,
     catalogMode,
     catalogSource,
+    catalogMode === "static" && providerDiscoveryProviderIds.length > 0
+      ? {
+          providerIds: [
+            ...new Set([
+              ...agentFactsForInput.providerIds,
+              ...Object.keys(agentFactsForInput.credentials),
+            ]),
+          ],
+        }
+      : undefined,
   );
   return materializePreparedModelCatalog(
     modelCatalog,
@@ -142,21 +152,19 @@ export async function prepareAgentCatalogSource(
         return { ...publishedSource, providerOutcomes: resultOutcomes() };
       }
     }
-    const { captureModelsJsonContents } = await import("./prepared-model-runtime.facts.js");
     return {
-      modelsJsonContents: captureModelsJsonContents(input.agentDir),
+      modelsJsonContents: (await captureModelsJsonSource(input.agentDir)).contents,
       pluginCatalogs: await loadPersistedPluginModelCatalogs(input.agentDir, undefined, env),
       providerOutcomes: resultOutcomes(),
     };
   };
   const { pluginMetadataSnapshot: metadataSnapshot, pluginRegistry } = pluginGeneration;
-  // Read-only inventories can request live discovery without preparing a runtime registry.
-  const { value, providerExpiries, servingLimits } = await captureProviderCatalogExpiries(
+  const { value, ...observations } = await captureProviderCatalogExpiries(
     () =>
       pluginRegistry
         ? withPluginRuntimeGenerationScope({ metadataSnapshot, pluginRegistry }, prepareSource)
         : prepareSource(),
-    { refresh: sourceOptions.refresh },
+    { refresh: sourceOptions.refresh, normalizeProvider },
   );
-  return { ...value, providerExpiries, servingLimits };
+  return { ...value, ...observations };
 }

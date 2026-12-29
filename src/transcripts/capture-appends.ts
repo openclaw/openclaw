@@ -4,7 +4,6 @@ import type { TranscriptAppendScheduler } from "./store-worker.types.js";
 
 type AppendOutcome = { ok: true } | { ok: false; error: unknown };
 
-/** Accepted speech belongs to its capture until the store has settled it. */
 export function createTranscriptCaptureAppends(assertCurrent: () => void) {
   let tail = Promise.resolve();
   const pending = new Set<Promise<AppendOutcome>>();
@@ -13,7 +12,6 @@ export function createTranscriptCaptureAppends(assertCurrent: () => void) {
       const previous = tail;
       const settled = createDeferredCore<AppendOutcome>();
       let active = true;
-      // Reserve before metadata serialization can call user code or signal termination.
       pending.add(settled.promise);
       tail = previous.then(() => settled.promise).then(() => undefined);
       const assertAccepted = () => {

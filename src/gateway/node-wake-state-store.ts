@@ -10,7 +10,6 @@ export type NodeWakeAttempt = {
 export type NodeWakeOwnerState = {
   nodeId: string;
   stateKey: string;
-  // Process-local monotonic times; wall-clock changes must not alter throttling.
   lastWakeAtMs?: number;
   inFlightWake?: Promise<NodeWakeAttempt>;
   lastNudgeAtMs?: number;

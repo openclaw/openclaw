@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-#
-# Shared helpers for Docker E2E scripts that keep a named container running
-# while polling readiness from the host.
+
+
+
 
 DOCKER_E2E_CONTAINER_LIB_DIR="${BASH_SOURCE[0]}"
 if [[ "$DOCKER_E2E_CONTAINER_LIB_DIR" == */* ]]; then
@@ -27,15 +27,15 @@ docker_e2e_timeout_cmd() {
   shift
   local timeout_bin
   local owner_args=()
-  # A retained CID belongs to the scheduler's bounded group. Keep the launcher
-  # there too, so group settlement cannot precede a delayed CID write/start.
+
+
   if [ -n "${DOCKER_E2E_CONTAINER_CIDFILE:-}" ]; then
     owner_args=(--foreground)
   fi
   if ! timeout_bin="$(docker_e2e_timeout_bin)"; then
     if command -v node >/dev/null 2>&1; then
       echo "timeout command not found; using Node watchdog for Docker command timeout ${timeout_value}" >&2
-      # Keep argv unchanged: Node historically parses option-like timeout values.
+
       local helper_source="$DOCKER_E2E_CONTAINER_LIB_DIR/docker-e2e-watchdog.mjs"
       helper_source="${helper_source//\\/\\\\}"
       helper_source="${helper_source//\"/\\\"}"
@@ -74,7 +74,7 @@ docker_e2e_docker_with_timeout() {
     shift
     docker_e2e_docker_run_resource_args "$@" || return $?
     docker_e2e_docker_run_with_resource_diagnostics "$timeout_value" "$@"
-    # A bare return in an EXIT trap can restore the trap's original status.
+
     return "$?"
   fi
   docker_e2e_timeout_cmd "$timeout_value" docker "$@"
@@ -86,15 +86,15 @@ docker_e2e_cleanup_container_run() {
 }
 
 docker_e2e_settle_container_cidfile() {
-  # Call only inside a bounded process owner (scheduler finalizer or lane).
-  # Direct Docker children stay in that group; a nested watchdog could escape it.
+
+
   local cidfile="$1" container_id remaining
   if [ -L "$cidfile" ] || { [ -e "$cidfile" ] && [ ! -f "$cidfile" ]; }; then
     echo "Docker producer CID must be a host-owned regular file" >&2
     return 1
   fi
-  # Docker writes the CID before ContainerStart. After its host group joins,
-  # a retained missing/empty CID means this invocation never started a writer.
+
+
   [ -s "$cidfile" ] || return 0
   if [ "$(wc -c < "$cidfile")" -ne 64 ]; then
     echo "Docker producer CID is incomplete" >&2
@@ -106,8 +106,8 @@ docker_e2e_settle_container_cidfile() {
     return 1
   fi
   docker rm -f "$container_id" >/dev/null 2>&1 || true
-  # A failed inspect is not absence. Require a successful daemon query after
-  # removal, including when another cleanup already removed this exact ID.
+
+
   remaining="$(docker ps -a --no-trunc --filter "id=$container_id" --format '{{.ID}}')" || return 1
   if [ -n "$remaining" ]; then
     echo "Docker producer remains after cleanup; evidence publication refused" >&2
@@ -139,22 +139,25 @@ docker_e2e_detect_available_cpus() {
     printf '%s\n' "$available"
     return 0
   fi
-  if command -v nproc >/dev/null 2>&1; then
-    nproc
-    return 0
+  local started="$SECONDS" status=0
+  if [ "${DOCKER_E2E_TRACE_CPU_PROBE:-0}" = 1 ]; then
+    echo "[docker-e2e] phase=setup probe=cpu container=unstarted timeout=5s" >&2
   fi
-  if command -v getconf >/dev/null 2>&1; then
-    getconf _NPROCESSORS_ONLN
-    return 0
+  docker_e2e_timeout_cmd 5s docker info --format '{{.NCPU}}' </dev/null || status=$?
+  if [ "$status" != 0 ] || [ "${DOCKER_E2E_TRACE_CPU_PROBE:-0}" = 1 ]; then
+    echo "[docker-e2e] phase=setup probe=cpu container=unstarted exit=$status elapsed=$((SECONDS - started))s" >&2
   fi
-  return 1
+  return "$status"
 }
 
 docker_e2e_resolve_cpus() {
   local requested="$1"
   local available=""
-  available="$(docker_e2e_detect_available_cpus "${2:-}" 2>/dev/null || true)"
-  if [[ "$requested" =~ ^[0-9]+$ ]] && [[ "$available" =~ ^[0-9]+$ ]] && [ "$requested" -gt "$available" ]; then
+  if ! available="$(docker_e2e_detect_available_cpus "${2:-}")" || ! [[ "$available" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Docker CPU capacity discovery failed; limiting containers to at most 1 CPU" >&2
+    available=1
+  fi
+  if [[ "$requested" =~ ^[0-9]+([.][0-9]+)?$ ]] && [ "${requested%%.*}" -ge "$available" ]; then
     printf '%s\n' "$available"
     return 0
   fi
@@ -198,12 +201,12 @@ docker_e2e_docker_run_resource_args() {
   local memory="${OPENCLAW_DOCKER_E2E_MEMORY:-8g}"
   local cpus="${OPENCLAW_DOCKER_E2E_CPUS:-16}"
   local pids_limit="${OPENCLAW_DOCKER_E2E_PIDS_LIMIT:-2048}"
-  cpus="$(docker_e2e_resolve_cpus "$cpus")"
 
   if ! docker_e2e_resource_value_disabled "$memory" && ! docker_e2e_run_arg_present --memory "$@"; then
     DOCKER_E2E_RUN_RESOURCE_ARGS+=(--memory "$memory")
   fi
   if ! docker_e2e_resource_value_disabled "$cpus" && ! docker_e2e_run_arg_present --cpus "$@"; then
+    cpus="$(docker_e2e_resolve_cpus "$cpus")"
     DOCKER_E2E_RUN_RESOURCE_ARGS+=(--cpus "$cpus")
   fi
   if ! docker_e2e_resource_value_disabled "$pids_limit" && ! docker_e2e_run_arg_present --pids-limit "$@"; then
@@ -240,10 +243,10 @@ docker_e2e_run_env_present() {
   return 1
 }
 
-# CI containers are not installations. The runner's own CI variable does not
-# cross into `docker run`, so without this every E2E container reports a daily
-# update check and drowns real operators in the telemetry aggregates. Callers
-# that exercise update behavior pass their own value and keep it.
+
+
+
+
 docker_e2e_append_update_check_suppression() {
   if docker_e2e_run_env_present OPENCLAW_NO_AUTO_UPDATE "$@"; then
     return 0

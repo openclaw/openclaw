@@ -1,4 +1,5 @@
 import type { ExecApprovalDecision } from "../infra/exec-approvals-core.js";
+import type { OnDispatchContention } from "./node-invoke.types.js";
 import type { NodeSession } from "./node-registry.js";
 import type {
   PlacementStandingGrantMintSpec,
@@ -46,7 +47,6 @@ async function resolveRuntimePlacementGrant(
   if (runtime.resolveAsync) {
     return runtime.resolveAsync(input);
   }
-  // Released SDK callers may supply the original synchronous runtime contract.
   const binding = runtime.resolveBinding(input);
   const result = binding ? runtime.validate(binding) : undefined;
   return {
@@ -112,8 +112,6 @@ export async function retainResolvedNodeInvokePlacementGrant(params: {
   if (decision !== "allow-always" || !binding) {
     return true;
   }
-  // The native runtime checks the durable parent once at the transport effect.
-  // Custom released SDK runtimes keep their original validation contract.
   const result = runtime?.consumeAsync
     ? undefined
     : runtime?.validateAsync
@@ -131,6 +129,7 @@ export async function retainResolvedNodeInvokePlacementGrant(params: {
 }
 
 export function consumeNodeInvokePlacementGrant(params: {
+  onContention?: OnDispatchContention;
   runtime?: PlacementStandingGrantRuntime;
   authorization: NodeInvokePlacementGrantAuthorization;
 }): "not-required" | "consumed" | "rejected" {
@@ -138,9 +137,13 @@ export function consumeNodeInvokePlacementGrant(params: {
     return "not-required";
   }
   try {
-    return params.runtime?.consume(params.authorization.binding).outcome === "consumed"
-      ? "consumed"
-      : "rejected";
+    const runtime = params.runtime;
+    const binding = params.authorization.binding;
+    const result =
+      runtime?.consumeOrDefer && params.onContention
+        ? runtime.consumeOrDefer(binding, params.onContention)
+        : runtime?.consume(binding);
+    return result?.outcome === "consumed" ? "consumed" : "rejected";
   } catch {
     return "rejected";
   }
@@ -152,7 +155,6 @@ export async function prepareNodeInvokePlacementGrant(params: {
 }): Promise<boolean> {
   const binding = params.authorization.binding;
   if (!binding || !params.runtime?.consumeAsync) {
-    // Custom released SDK runtimes retain their synchronous final guard.
     return true;
   }
   try {

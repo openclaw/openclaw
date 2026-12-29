@@ -1,7 +1,10 @@
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { describe, expect, it, vi } from "vitest";
-import { noteSlackDraftConversationMessage } from "./draft-message-boundaries.js";
+import {
+  noteSlackDraftConversationMessage,
+  noteSlackDraftReply,
+} from "./draft-message-boundaries.js";
 import { createSlackDraftStream } from "./draft-stream.js";
 
 type DraftStreamParams = Parameters<typeof createSlackDraftStream>[0];
@@ -39,7 +42,10 @@ function slackDraftSendResult(messageId: string, channelId = "C123") {
 }
 
 function createDraftStreamHarness(
-  params: Pick<DraftStreamParams, "accountId" | "maxChars" | "eventScope" | "identity"> & {
+  params: Pick<
+    DraftStreamParams,
+    "accountId" | "maxChars" | "eventScope" | "identity" | "replyRootSessionKey"
+  > & {
     threadTs?: string;
     send?: DraftSendFn;
     remove?: DraftRemoveFn;
@@ -57,6 +63,7 @@ function createDraftStreamHarness(
     cfg: {},
     token: "xoxb-test",
     accountId: params.accountId,
+    replyRootSessionKey: params.replyRootSessionKey,
     throttleMs: 250,
     maxChars: params.maxChars,
     eventScope: params.eventScope,
@@ -96,12 +103,76 @@ function rotatingSend() {
 }
 
 describe("createSlackDraftStream", () => {
+  it.each([true, false])(
+    "retains only a thread parent during replacement delivery (thread: %s)",
+    async (inThread) => {
+      const accountId = "during-replacement";
+      const { stream, remove } = createDraftStreamHarness({ accountId });
+      await publish(stream, "Uploading the file.");
+      await stream.discardPending();
+      const threadTs = inThread ? stream.messageId() : undefined;
+      noteSlackDraftReply(
+        { accountId, botUserId: "B1" },
+        {
+          type: "message",
+          channel: "C123",
+          user: "U1",
+          ts: "112.000",
+          thread_ts: threadTs,
+        },
+      );
+      humanMessage("112.000", { accountId, threadTs });
+      await stream.clear({ preserveHumanReplies: true });
+      expect(remove.mock.calls.map(([, ts]) => ts)).toEqual(inThread ? [] : ["111.222"]);
+    },
+  );
+
+  it("routes replies to a settled progress preview as ordinary thread replies", async () => {
+    const accountId = "settled-progress";
+    const { stream } = createDraftStreamHarness({ accountId, replyRootSessionKey: "channel" });
+    await publish(stream, "Working on it.");
+    const reply = () =>
+      noteSlackDraftReply(
+        { accountId, botUserId: "B1" },
+        {
+          type: "message",
+          channel: "C123",
+          user: "U1",
+          ts: "112.000",
+          thread_ts: stream.messageId(),
+        },
+      );
+    expect(reply()).toBe("channel");
+    await stream.stop();
+    expect(reply()).toBeUndefined();
+  });
+
+  it("preserves the replied-to preview without overriding its thread session", async () => {
+    const accountId = "preview-file";
+    const { stream, remove } = createDraftStreamHarness({ accountId, send: rotatingSend() });
+    await publish(stream, "Preparing the file.");
+    expect(
+      noteSlackDraftReply(
+        { accountId, botUserId: "B1" },
+        {
+          type: "message",
+          channel: "C123",
+          user: "U1",
+          ts: "100.400",
+          thread_ts: "100.100",
+        },
+      ),
+    ).toBeUndefined();
+    stream.forceNewMessage();
+    await publish(stream, "Uploading the file.");
+    await stream.clear();
+    expect(remove.mock.calls.map(([, ts]) => ts)).toEqual(["100.300"]);
+  });
+
   it("waits for a complete preamble when a human reply rotates the draft", async () => {
     const { stream, send, edit } = createDraftStreamHarness({ threadTs: "100.000" });
     await publish(stream, "_I’ll check the report._");
 
-    // The partial was admitted while a preview existed. A human can retire
-    // that preview before the throttled transport gets to publish the edit.
     humanMessage("112.000", { userId: "U_HUMAN" });
     await publish(stream, { text: "_the_", allowNewMessage: false });
     expect(send).toHaveBeenCalledTimes(1);
@@ -110,6 +181,39 @@ describe("createSlackDraftStream", () => {
     await publish(stream, { text: "_then I’ll check the key releases._", allowNewMessage: true });
     expect(send).toHaveBeenCalledTimes(2);
     expect(vi.mocked(send).mock.calls.at(-1)?.[1]).toBe("_then I’ll check the key releases._");
+  });
+
+  it("keeps a retained message editable across human replies and new drafts", async () => {
+    let next = 111;
+    const { stream, send, edit, editRendered, remove } = createDraftStreamHarness({
+      threadTs: "100.000",
+      send: async () => slackDraftSendResult(`${next++}.222`),
+    });
+    expect(stream.retainMessage()).toBeUndefined();
+    await publish(stream, "Running the suite");
+    const retained = stream.retainMessage();
+    humanMessage("111.500", { userId: "U_HUMAN" });
+    await publish(stream, "A later turn");
+    expect(send).toHaveBeenCalledTimes(2);
+
+    await retained?.edit({ text: "Still running" });
+    expect([...edit.mock.calls, ...editRendered.mock.calls].map((call) => call[1])).toEqual([
+      "111.222",
+    ]);
+    await stream.clear();
+    expect(remove.mock.calls.map((call) => call[1])).toEqual(["112.222"]);
+    await retained?.remove();
+    expect(remove.mock.calls.map((call) => call[1])).toEqual(["112.222", "111.222"]);
+  });
+
+  it("does not retain a message Slack no longer accepts edits for", async () => {
+    const { stream, edit, editRendered } = createDraftStreamHarness();
+    await publish(stream, "Running the suite");
+    const lost = new Error("message_not_found");
+    edit.mockRejectedValue(lost);
+    editRendered.mockRejectedValue(lost);
+    await publish(stream, "Waiting for the tests");
+    expect(stream.retainMessage()).toBeUndefined();
   });
 
   it("uses the enterprise event client for draft writes", async () => {

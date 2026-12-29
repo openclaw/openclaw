@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import UniformTypeIdentifiers
 
@@ -34,6 +35,27 @@ struct ShareContentExtractorTests {
         #expect(extracted.attachmentSummary == ShareAttachmentSummary())
     }
 
+    @Test(arguments: [
+        (nil, "\n  Field notes\n"),
+        ("", "\n  Field notes\n"),
+        (" \t\n", "\n  Field notes\n"),
+        ("  Heading  ", "  Heading  "),
+    ] as [(String?, String)])
+    @MainActor func `shared URL uses a meaningful title or its attributed caption`(
+        _ title: String?,
+        _ expectedTitle: String) async
+    {
+        let url = "https://example.com/article"
+        let item = self.extensionItem(providers: [self.itemProvider(url as NSString, type: .url)])
+        item.attributedTitle = title.map { NSAttributedString(string: $0) }
+        item.attributedContentText = NSAttributedString(string: "\n  Field notes\n")
+
+        let extracted = await ShareContentExtractor.extract(from: [item])
+
+        #expect(extracted.payload.title == expectedTitle)
+        #expect(ShareDraftComposer.compose(from: extracted.payload) == "\(expectedTitle)\n\n\(url)")
+    }
+
     @Test @MainActor func `URL-only provider composes one URL`() async throws {
         let url = try #require(URL(string: "https://example.com/article"))
         let extracted = await ShareContentExtractor.extract(from: [
@@ -44,6 +66,22 @@ struct ShareContentExtractorTests {
         #expect(extracted.payload.text == nil)
         #expect(ShareDraftComposer.compose(from: extracted.payload) == url.absoluteString)
         #expect(extracted.attachmentSummary == ShareAttachmentSummary())
+    }
+
+    @Test @MainActor func `each extraction loads a shared URL once`() async throws {
+        let url = try #require(URL(string: "https://example.com/article"))
+        let provider = NSItemProvider()
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        provider.registerItem(forTypeIdentifier: UTType.url.identifier) { @Sendable finish, _, _ in
+            reads.withLock { $0 += 1 }
+            finish?(url as NSURL, nil)
+        }
+        let item = self.extensionItem(providers: [provider])
+        for attempt in 1...2 {
+            let extracted = await ShareContentExtractor.extract(from: [item])
+            #expect(extracted.payload.url == url)
+            #expect(reads.withLock { $0 } == attempt)
+        }
     }
 
     @Test @MainActor func `mirrored URL yields to later provider summary`() async throws {

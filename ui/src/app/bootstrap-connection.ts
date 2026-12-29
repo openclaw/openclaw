@@ -3,6 +3,7 @@ import { parseControlUiFocusLocation } from "@openclaw/session-url-contract";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { sameRouteLocation } from "../app-route-paths.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
+import { openControlUiDatabase } from "../lib/chat/control-ui-database.runtime.ts";
 import {
   buildAgentMainSessionKey,
   isDashboardSessionKey,
@@ -15,7 +16,7 @@ import { finishBootFrame } from "./boot-composer.ts";
 import type { BootRecord } from "./boot-record.ts";
 import { createBrowserHistory, resolveControlUiPaths } from "./browser.ts";
 import { readCredentialBootRecord } from "./gateway-store.credentials.ts";
-import { isRemoteControlUiIngress } from "./remote-ingress.ts";
+import { hasEmbedderTransport, isRemoteControlUiIngress } from "./remote-ingress.ts";
 import {
   loadGatewaySessionSelection,
   loadSettings,
@@ -38,8 +39,6 @@ function prewarmBootChat(
   if (!target && path !== "" && path !== "/chat") {
     return finishBootFrame();
   }
-  // Dashboard names are ambiguous until the roster resolves them. Warm one
-  // same-agent last-viewed candidate; only the route's exact key can consume it.
   const savedDashboardCandidate =
     target?.namespace === "dashboard" &&
     target.kind === "literal" &&
@@ -57,6 +56,9 @@ function prewarmBootChat(
   if (!parsedSession || (target?.kind === "short" && parsedSession.agentId !== target.agentId)) {
     return finishBootFrame();
   }
+  if (record.recoveryScope && document.documentElement.hasAttribute("data-openclaw-boot-chat")) {
+    void openControlUiDatabase().catch(() => undefined);
+  }
   void prewarmChatSnapshot(
     resolveChatSnapshotKey(
       {
@@ -71,7 +73,6 @@ function prewarmBootChat(
   );
 }
 
-/** Resolve the document's connection once, before either transport or rendering starts. */
 export function prepareApplicationStartup() {
   const history = createBrowserHistory();
   const startupLocation = history.location();
@@ -91,13 +92,13 @@ export function prepareApplicationStartup() {
       : loadGatewaySessionSelection(startup.settings.gatewayUrl);
   const settings = startupTargetSelection
     ? {
-        ...startup.settings,
+        ...loadSettings(startup.settings.gatewayUrl),
+        token: startup.settings.token,
         ...startupTargetSelection,
         selectedAgentId: startupTargetSelection.selectedAgentId,
       }
     : startup.settings;
   if (!sameRouteLocation(startup.location, startupLocation)) {
-    // Remove URL credentials before deferred routing or Gateway authentication can expose them.
     history.replace(startup.location);
   }
   if (startup.changed && !documentMode) {
@@ -108,11 +109,9 @@ export function prepareApplicationStartup() {
     history.replace(applicationLocation);
   }
   const focusLocation = parseControlUiFocusLocation(applicationLocation, basePath);
-  // Focus documents render before the shell; starting the application router
-  // would rewrite their reserved presentation route into an ordinary page.
   const startsApplicationRouter = documentMode === null && focusLocation === null;
-  // The live grant determines the person; a previous relay visitor's credential cannot warm-admit it.
-  const ownsWarmBoot = startsApplicationRouter && !isRemoteControlUiIngress();
+  const ownsWarmBoot =
+    startsApplicationRouter && !isRemoteControlUiIngress() && !hasEmbedderTransport();
   const hasPendingGateway = startup.pendingGatewayUrl !== null;
   const readStartupBootRecord = () =>
     ownsWarmBoot && !hasPendingGateway
@@ -126,7 +125,6 @@ export function prepareApplicationStartup() {
   let snapshotReadStarted = false;
   return {
     get bootRecord() {
-      // Module loading can outlive a peer's retirement of the startup owner.
       return readStartupBootRecord();
     },
     prewarmChatSnapshot() {
@@ -146,6 +144,7 @@ export function prepareApplicationStartup() {
     startup,
     settings,
     applicationLocation,
+    startupLocationChanged: !sameRouteLocation(startupLocation, applicationLocation),
     focusLocation,
     startsApplicationRouter,
     ownsWarmBoot,

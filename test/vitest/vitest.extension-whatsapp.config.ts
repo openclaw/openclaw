@@ -1,5 +1,4 @@
 import { createExtensionVitestConfig } from "./vitest.extension-config.ts";
-// Vitest extension whatsapp config wires the extension whatsapp test shard.
 import { whatsAppExtensionTestRoots } from "./vitest.extension-whatsapp-paths.mjs";
 
 export function createExtensionWhatsAppVitestConfig(

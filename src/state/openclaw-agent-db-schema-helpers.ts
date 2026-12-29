@@ -41,6 +41,7 @@ import {
   readExistingAgentSchemaMeta,
   assertExistingAgentSchemaOwner,
   assertCurrentAgentSchemaMetadata,
+  assertCanonicalAgentPersistenceVersion,
 } from "./openclaw-agent-db-schema-read.js";
 import {
   ensureSessionAdditiveColumns,
@@ -60,6 +61,7 @@ import {
   AGENT_V14_CORE_SCHEMA_SQL,
   AGENT_V14_SESSION_SHARING_SCHEMA_SQL,
 } from "./openclaw-agent-session-sharing-schema.js";
+import { agentReaderFloor } from "./openclaw-schema-versions.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 
 export {
@@ -73,7 +75,6 @@ export {
 export { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
 
 const PUBLISHED_MEMORY_FTS_TABLES = ["memory_index_chunks_fts", "memory_index_paths_fts"] as const;
-/** Exact FTS5 module tables. SQLite reports these as shadows; a same-named ordinary table is not one. */
 const FTS5_SHADOW_SUFFIXES = ["config", "content", "data", "docsize", "idx"] as const;
 
 function publishedMemoryFtsMatches(
@@ -132,7 +133,6 @@ function admitPublishedMemoryFtsTables(
   }
 }
 
-/** beta.6 wrote v16 before the derived validity column and triggers existed. */
 export function repairAndAssertOpenClawAgentV16Validity(
   db: DatabaseSync,
   pathname: string,
@@ -148,7 +148,6 @@ export function repairAndAssertOpenClawAgentV16Validity(
   ) {
     return;
   }
-  // Missing invalidation triggers cannot certify even rows already marked valid.
   const rows = iterateSqliteQuerySync(
     db,
     getNodeSqliteKysely<DB>(db)
@@ -175,19 +174,15 @@ export function repairAndAssertOpenClawAgentV16Validity(
       "session_transcript_cold_archives",
     ],
   });
-  // v17's owner validates and retires the published v16 lease table and indexes.
   if (schema.tables.has("state_leases")) {
     assertSqliteSchemaContains(db, pathname, RETIRED_AGENT_STATE_LEASE_SCHEMA_SQL);
   }
   const tables = new Set([...getCanonicalSqliteTableNames(schemaSql), "state_leases"]);
-  // Lazy memory FTS is owned outside the base agent DDL. Admit a published
-  // definition, then only the shadow tables SQLite attributes to that module.
   admitPublishedMemoryFtsTables(db, pathname, schema.tables, tables);
   const indexes = new Set([
     ...getCanonicalSqliteNamedIndexNames(schemaSql),
     "idx_agent_state_leases_expiry",
     "idx_agent_state_leases_owner",
-    // The memory schema owner retires this published path-only index.
     "idx_memory_index_chunks_path",
   ]);
   for (const [type, names, canonical] of [
@@ -234,7 +229,6 @@ export function assertOpenClawAgentSchemaContains(
       : AGENT_SCHEMA_COMPATIBILITY.allowedMissingIndexes,
     allowedMissingTables: [
       ...AGENT_SCHEMA_COMPATIBILITY.allowedMissingTables,
-      // Legacy migration preflight precedes creation of the required v20 table.
       ...(participantSchema === "legacy" ? ["session_transcript_cold_archives"] : []),
     ],
     allowedMissingColumns: [
@@ -246,8 +240,6 @@ export function assertOpenClawAgentSchemaContains(
     assertSqliteSchemaContains(database, pathname, schemaSql, compatibility, readTable);
     return false;
   }
-  // Admission is read-only; the writable schema owner rebuilds these projections
-  // before session startup completes. Constraints and canonical data stay strict.
   const repairableIndexes = new Set(getCanonicalSqliteNamedIndexNames(schemaSql));
   const issues = collectSqliteSchemaIssues(database, schemaSql, compatibility, readTable);
   if (
@@ -266,6 +258,7 @@ export function assertOpenClawAgentCurrentRuntimeSchema(
   options: { agentId: string; pathname: string; requireCanonicalIndexes?: boolean },
   readTable?: SqliteTableContractReader,
 ): void {
+  assertCanonicalAgentPersistenceVersion(database, options.pathname);
   const agentId = normalizeAgentId(options.agentId);
   const metadata = readExistingAgentSchemaMeta(database);
   assertCurrentAgentSchemaMetadata(metadata, agentId, options.pathname);
@@ -304,18 +297,19 @@ function repairAndAssertAgentSchemaGroup(
   pathname: string,
   schemaSql: string,
 ): void {
-  repairCanonicalSqliteIndexes(database, pathname, schemaSql, {
-    verifyPhysicalIntegrity: false,
-  });
+  repairCanonicalSqliteIndexes(database, pathname, schemaSql);
   assertOpenClawAgentSchemaContains(database, pathname, schemaSql, "legacy");
 }
 
-/** Ensure the additive session-key contract table inside the caller's transaction. */
-export function ensureSessionKeyContractSchemaInTransaction(db: DatabaseSync): void {
-  if (
+export function hasPendingSessionKeyContractSchema(db: DatabaseSync): boolean {
+  return !(
     tableExists(db, "session_key_contract") &&
     db.prepare("SELECT 1 FROM session_key_contract WHERE id = 1").get()
-  ) {
+  );
+}
+
+export function ensureSessionKeyContractSchemaInTransaction(db: DatabaseSync): void {
+  if (!hasPendingSessionKeyContractSchema(db)) {
     return;
   }
   db.exec(
@@ -370,10 +364,6 @@ export function repairAndAssertOpenClawAgentV14SchemaForMigration(
   ensureLegacySessionEntryValidityTriggers(database);
   ensureSessionKeyContractSchemaInTransaction(database);
 
-  // v14 always owned the core schema. Board and collaboration groups were
-  // lazy, but a partially present group still has to be complete and canonical.
-  // Keep this preflight before full CREATE IF NOT EXISTS convergence: otherwise
-  // a missing stable v14 table could be recreated empty and hide data loss.
   repairAndAssertAgentSchemaGroup(database, options.pathname, AGENT_V14_CORE_SCHEMA_SQL);
   if (hasAnyCanonicalTable(database, AGENT_V14_SESSION_SHARING_SCHEMA_SQL)) {
     repairAndAssertAgentSchemaGroup(
@@ -405,10 +395,7 @@ export function migrateRetiredAgentStateLeaseSchema(
   if (targetVersion < 17 || !hasRetiredAgentStateLeaseSchema(db)) {
     return;
   }
-  // The 2026-08-10 tenant audit found no agent-DB lease writers after #121113;
-  // #121615 removed the unreachable routing arm, so v17 retires this table.
   assertSqliteSchemaContains(db, pathname, RETIRED_AGENT_STATE_LEASE_SCHEMA_SQL);
-  // DROP TABLE also removes the retired indexes and sqlite_stat rows atomically.
   db.exec("DROP TABLE state_leases;");
 }
 
@@ -441,18 +428,29 @@ export function finishAgentSchemaMigration(
   schemaSql: string,
   requiresMaintenance: boolean,
   assertMigration: () => void,
-  integrity?: { tables: readonly string[]; foreignKeyTables?: readonly string[] },
+  integrity: { tables?: readonly string[]; foreignKeyTables?: readonly string[] } = {},
 ): void {
+  const previousVersion = readSqliteUserVersion(db);
+  const previousMetadata = readExistingAgentSchemaMeta(db);
   writeSqliteUserVersion(db, targetVersion);
-  persistAgentSchemaMetadata(db, agentId, targetVersion);
+  persistAgentSchemaMetadata(
+    db,
+    agentId,
+    targetVersion,
+    agentReaderFloor(
+      { version: previousVersion, minReader: previousMetadata?.minReader },
+      targetVersion,
+    ),
+  );
   assertAgentSchemaVersion(db, { agentId, pathname, version: targetVersion }, schemaSql);
-  for (const table of integrity?.tables ?? []) {
+  for (const table of integrity.tables ?? []) {
     if (tableExists(db, table)) {
       assertSqliteTableIntegrity(db, pathname, table);
     }
   }
   if (requiresMaintenance) {
-    const checks = integrity?.foreignKeyTables?.map(
+    // The identity migration rewrites rows with foreign keys off; this validates that rewrite.
+    const checks = integrity.foreignKeyTables?.map(
       (table) => `PRAGMA foreign_key_check(${quoteSqliteIdentifier(table)})`,
     ) ?? ["PRAGMA foreign_key_check"];
     for (const check of checks) {

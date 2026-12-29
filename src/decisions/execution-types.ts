@@ -1,37 +1,35 @@
-import type { DecisionReasoning } from "./input-types.js";
+import type { ModelDecisionCapabilities } from "@openclaw/model-catalog-core/model-catalog-types";
+import type { DecisionEntry, DecisionReasoning } from "./input-types.js";
+
+export type PrepareDecisionState = (
+  limits: ModelDecisionCapabilities["limits"] | undefined,
+  signal: AbortSignal,
+) => Promise<DecisionEntry | undefined>;
+
+export type DecisionPreparation = {
+  readonly prepareState?: PrepareDecisionState;
+  readonly onProfileRejection?: "unavailable";
+};
 
 export type DecisionExecutionLifetime = {
-  /** Composed by host from caller, per-call deadline, and retirement. */
   readonly signal: AbortSignal;
-  /** Deadline on the same process-local performance.now() time base. */
   readonly deadlineMonotonicMs: number;
 };
 
 export type DecisionExecutionContext = DecisionExecutionLifetime & {
-  /** Check synchronously at physical dispatch, including after DNS or worker queue waits.
-   * False closes this request; a thrown caller authority assertion remains terminal. */
   readonly isAdmissible: () => boolean;
 };
 
 export type DecisionEvaluateOptions = {
-  /** Omit for the default role; agent-owned work supplies its owner agent. */
   readonly agentId?: string;
   readonly purpose: string;
-  /** Defaults to requested; optional work leaves capacity for requested evaluations. */
   readonly priority?: "requested" | "optional";
   readonly rubricVersion: string;
-  /** Budget includes preparation; provider cleanup remains physically awaited. */
   readonly timeoutMs: number;
   readonly signal: AbortSignal;
-  /**
-   * Caller-owned authority (for example a revocable data grant). The host calls it
-   * before preparation, at every physical dispatch and retry, and before completion;
-   * a throw ends the request and rejects with that error.
-   */
   readonly assertCurrent?: () => void;
 };
 
-/** Adds only provider-declared reasoning to the established caller contract. */
 export type DecisionEvaluateOptionsV2 = DecisionEvaluateOptions & {
   readonly reasoning?: DecisionReasoning | undefined;
 };

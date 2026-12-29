@@ -26,9 +26,15 @@ const loaders = {
     ),
   sessionUpstream: () =>
     import("../sessions/session-upstream-links.worker.js").then((m) => m.sessionUpstreamOperations),
+  sessionInbox: () =>
+    import("../sessions/session-inbox.worker.js").then((m) => m.sessionInboxOperations),
   subagents: () =>
     import("../agents/subagents/registry/subagent-registry.store.worker.js").then(
       (m) => m.subagentRegistryOperations,
+    ),
+  templateClawHub: () =>
+    import("../secrets/store/secret-store-clawhub-template.worker.js").then(
+      (m) => m.templateClawHubWriteOperations,
     ),
   secrets: () =>
     import("../secrets/store/secret-store.worker.js").then((m) => m.secretStoreOperations),
@@ -44,6 +50,8 @@ const loaders = {
     import("../templates/provenance-runtime-read.worker.js").then(
       (m) => m.templateInstallSchemaOperations,
     ),
+  templateRelease: () =>
+    import("../templates/release.worker.js").then((m) => m.templateReleaseOperations),
   backup: () => import("./backup-run-records.worker.js").then((m) => m.backupRunOperations),
   quarantine: () =>
     import("./openclaw-quarantine-store.worker.js").then((m) => m.quarantineOperations),
@@ -121,7 +129,6 @@ const loaders = {
     import("../skills/library/store.worker.js").then((m) => m.skillLibraryOperations),
   skillUploads: () =>
     import("../skills/lifecycle/upload-store.worker.js").then((m) => m.skillUploadOperations),
-  // Workshop changes and generic skill usage share the `skills.` operation domain.
   skills: async () => {
     const [workshop, usage] = await Promise.all([
       import("../skills/workshop-changes/changes.worker.js").then((m) => m.skillWorkshopOperations),
@@ -180,7 +187,6 @@ const loaders = {
     import("../infra/delivery-queue.worker.js").then((m) => m.deliveryQueueOperations),
   sessionDelivery: () =>
     import("../infra/session-delivery-queue.worker.js").then((m) => m.sessionDeliveryOperations),
-  // Queue recovery does not need the subagent completion runtime.
   "sessionDelivery.admitSubagentCompletion": () =>
     import("../agents/subagents/completion/subagent-completion-admission.worker.js").then(
       (m) => m.subagentCompletionDeliveryOperations,

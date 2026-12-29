@@ -1,4 +1,3 @@
-// Real workspace contract for memory engine storage/index helpers.
 export type { MemoryWorkspaceFiles, MemoryWorkspaceWatchRequest } from "./host/workspace-files.js";
 
 export {

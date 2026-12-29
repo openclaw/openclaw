@@ -148,7 +148,6 @@ async function waitForHttp(
       }
     } catch {
       signal.throwIfAborted();
-      // The service is still starting.
     }
     await delay(100, undefined, { signal });
   }
@@ -344,7 +343,6 @@ async function main() {
     if (received === "SIGHUP") {
       process.exitCode = signalExitCode(received);
     }
-    // An external signal still fails the run after normal teardown has begun.
     if (!failures.includes(interruption)) {
       failures.push(interruption);
     }
@@ -497,7 +495,6 @@ async function main() {
   if ("error" in result && !failures.includes(result.error)) {
     failures.push(result.error);
   }
-  // Keep the mock available while the Gateway drains on ordinary completion or failure.
   for (const child of children.toReversed()) {
     child.stop();
     const outcome = await child.completion;

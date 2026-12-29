@@ -54,6 +54,19 @@ async function installConversationHost(page: Page, features?: string[]) {
             postMessage(message: Record<string, unknown>) {
               const host = window as ConversationTestWindow;
               host.conversationMessages.push(message);
+              if (message.type === "ready") {
+                window.dispatchEvent(
+                  new CustomEvent("openclaw:native-conversation-command", {
+                    detail: {
+                      contract: 1,
+                      documentId: message.documentId,
+                      requestId: "present",
+                      type: "presentation",
+                      payload: { visible: true, active: true },
+                    },
+                  }),
+                );
+              }
               if (message.type === "command-result") {
                 host.actionMenuReceipts.push({
                   requestId: message.requestId,
@@ -229,8 +242,6 @@ suite.define(() => {
       expect(await dragMessages()).toEqual([{ type: "window-drag" }]);
       await page.keyboard.press("Escape");
       await page.setViewportSize({ width: 700, height: viewport.height });
-      // Narrow desktop breadcrumbs stack two 28px rows. A taller host band
-      // expands the compact header; clearing it restores that intrinsic floor.
       for (const [height, expected] of [
         ["80px", 76],
         ["", 56],
@@ -295,7 +306,6 @@ suite.define(() => {
         name: "Linked conversation",
         exact: true,
       });
-      // An empty native-session preview must not starve the next frame or navigation.
       await linkedConversation.focus();
       await page.evaluate(
         () =>
@@ -323,9 +333,7 @@ suite.define(() => {
         }, response);
         await pane.getByRole("link", { name: "Settings", exact: true }).click();
         const toast = page.locator(".app-toast");
-        await expect
-          .poll(() => toast.textContent())
-          .toContain("Couldn't open that page in the Dashboard");
+        await expect.poll(() => toast.textContent()).toContain("Couldn't open that page");
         expect(page.url()).toBe(conversationUrl);
         expect(await composer.isVisible()).toBe(true);
         await toast.getByRole("button", { name: "Dismiss", exact: true }).click();

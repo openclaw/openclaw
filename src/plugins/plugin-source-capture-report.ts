@@ -65,7 +65,6 @@ async function inspectLegacyCapture(
   return { path: directory, bytes, identity, changedAtMs, complete };
 }
 
-/** Legacy captures span old service environments as well as the selected state. */
 export async function inspectLegacyPluginSourceCaptureRoots(
   stateDir: string,
   temporaryDirectories: readonly string[] = [],
@@ -85,8 +84,6 @@ export async function inspectLegacyPluginSourceCaptureRoots(
     ...temporaryDirectories,
   ]) {
     try {
-      // /tmp itself is a symlink on macOS. Resolve selected roots once and deduplicate aliases;
-      // the walker never follows links inside those roots or their capture directories.
       const directory = await fs.realpath(candidate);
       if (directories.has(directory)) {
         continue;
@@ -123,7 +120,6 @@ export async function inspectLegacyPluginSourceCaptureRoots(
   };
 }
 
-/** The Doctor owner must retain maintenance and recheck the host census before each removal. */
 export async function pruneLegacyPluginSourceCaptures(
   report: Awaited<ReturnType<typeof inspectLegacyPluginSourceCaptureRoots>>,
   assertCurrent: () => void,
@@ -190,7 +186,6 @@ export async function pruneLegacyPluginSourceCaptures(
   return { removed, skipped, warnings, blockedReason };
 }
 
-/** Durable native payload is reclaimed only against current receipts under maintenance. */
 export async function pruneUnreferencedPluginNativeCaptures(
   stateDir: string,
   assertCurrent: () => void | Promise<void>,

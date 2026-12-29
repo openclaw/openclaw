@@ -1,5 +1,5 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
-import { createMemo, Match, Show, Switch } from "solid-js";
+import { createMemo, Match, onSettled, Show, Switch } from "solid-js";
 import { formatFencedCodeBlock } from "../../../../../src/shared/markdown-code.js";
 import { isStaleChunkImportError } from "../../../app/stale-chunk-reload.ts";
 import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
@@ -17,6 +17,7 @@ import {
   type SessionLinkTarget,
 } from "../../../components/markdown-session-links.ts";
 import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
+import type { McpAppViewElement } from "../../../components/mcp-app-view-types.ts";
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { LazyViewError } from "../../../components/solid/lazy-view-error.tsx";
@@ -24,23 +25,25 @@ import { McpAppPanel } from "../../../components/solid/mcp-app-panel.tsx";
 import "../../../components/tooltip.ts";
 import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
-import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { registerFilePreviewOptionalEnglish } from "../../../i18n/locales/en-file-preview-optional.ts";
+import { selectAssetPreview } from "../../../lib/asset-preview.ts";
 import {
   resolveCanvasIframeUrl,
   resolveEmbedSandbox,
   type EmbedSandboxMode,
 } from "../../../lib/chat/canvas-embed-policy.ts";
 import { createCanvasFramePresentation } from "../../../lib/chat/canvas-frame-presentation.ts";
+import { isLoaderUncarriedFrame } from "../../../lib/chat/loader-frame.ts";
 import { shouldHandleNavigationClick } from "../../../lib/navigation-click.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import type { AttachmentDownload } from "./chat-attachment-download.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
+import { FilePluginPreview } from "./chat-file-plugin-preview.tsx";
 import type { FileViewControls } from "./chat-file-reader-controls.ts";
 import { FileSessionMenu } from "./chat-file-session-menu.tsx";
 import { openInlineChatImage } from "./chat-image-lightbox.ts";
 import { openResolvedImage } from "./chat-image-presentation.ts";
-import { isPdfAttachment } from "./chat-pdf-preview.tsx";
 import { SidebarAttachment } from "./chat-sidebar-attachment.tsx";
 import type {
   AttachmentSidebarRuntime,
@@ -53,11 +56,12 @@ import {
 } from "./chat-sidebar-file-mobile.tsx";
 import { SidebarFile } from "./chat-sidebar-file-view.tsx";
 import { SidebarImage, SidebarSvgFile, SidebarFileFallback } from "./chat-sidebar-image-view.tsx";
+import { LoaderCanvasFrame } from "./loader-canvas-frame.tsx";
 import { SessionDiffPanel } from "./session-diff-panel.tsx";
 
 registerEnglishCatalog(registerChatMediaEnglish);
 
-registerEnglishCatalog(registerFilePreviewEnglish);
+registerEnglishCatalog(registerFilePreviewOptionalEnglish);
 
 export function buildRawContent(
   content: ChatDetailPanelContent | null | undefined,
@@ -115,6 +119,7 @@ export type SidebarPanelProps = {
 function sidebarTitle(content: ChatDetailPanelContent | null, showingRawText: boolean) {
   switch (content?.kind) {
     case "mcp-app":
+    case "mcp-app-preview":
       return content.title;
     case "canvas":
       return content.title?.trim() || t("chat.detailPanel.renderPreview");
@@ -171,27 +176,53 @@ function CanvasPreview(props: {
     () => initialized,
   );
   return (
-    <Show when={presentation.identity()} keyed>
-      {(_identity) => (
-        <iframe
-          ref={() => {
-            initialized = false;
-          }}
-          onLoad={() => {
-            initialized = true;
-          }}
-          class="chat-tool-card__preview-frame"
+    <Show
+      when={!isLoaderUncarriedFrame(src(), sandbox())}
+      fallback={
+        <LoaderCanvasFrame
+          src={src() ?? ""}
           title={props.title}
           sandbox={sandbox()}
-          src={presentation.src()}
-          style={{
-            height: props.content.preferredHeight
-              ? `${props.content.preferredHeight}px`
-              : undefined,
-          }}
+          height={props.content.preferredHeight}
         />
-      )}
+      }
+    >
+      <Show when={presentation.identity()} keyed>
+        {(_identity) => (
+          <iframe
+            ref={() => {
+              initialized = false;
+            }}
+            onLoad={() => {
+              initialized = true;
+            }}
+            class="chat-tool-card__preview-frame"
+            title={props.title}
+            sandbox={sandbox()}
+            src={presentation.src()}
+            style={{
+              height: props.content.preferredHeight
+                ? `${props.content.preferredHeight}px`
+                : undefined,
+            }}
+          />
+        )}
+      </Show>
     </Show>
+  );
+}
+
+function McpAppSidebarTarget(props: { view: McpAppViewElement }) {
+  let target!: HTMLDivElement;
+  onSettled(() => props.view.presentInSidebar(target));
+  return (
+    <div
+      class="mcp-app-sidebar-target"
+      style={{ width: "100%", height: "100%", "min-height": "160px" }}
+      ref={(element) => {
+        target = element;
+      }}
+    />
   );
 }
 
@@ -200,20 +231,25 @@ export function SidebarPanel(props: SidebarPanelProps) {
   const mobileMedia = () =>
     props.filePresentation === "mobile" &&
     (props.content?.kind === "image" || props.content?.kind === "attachment");
+  const downloadScope = (path: string) =>
+    [
+      props.content?.kind === "markdown" ? props.content.fileLinkSessionKey : undefined,
+      path,
+      props.attachmentRuntime.connectionEpoch,
+    ].join("\0");
+  const mobilePreview = () =>
+    props.filePresentation === "mobile" &&
+    props.content?.kind === "markdown" &&
+    props.fileView?.filePreviewRenderer &&
+    props.content.fileDownload;
   const mobileReader = () =>
-    mobileMedia() || (props.filePresentation === "mobile" && props.content?.kind === "file");
-  const fillHost = () =>
-    ["file", "markdown", "attachment", "session-diff", "image", "canvas"].includes(
-      props.content?.kind ?? "",
-    );
-  // Text attachments initialize their own asynchronously loaded Markdown.
+    mobileMedia() ||
+    Boolean(mobilePreview()) ||
+    (props.filePresentation === "mobile" && props.content?.kind === "file");
   const markdownPresented = createMemo(() => props.content?.kind !== "attachment");
   return (
     <div
-      class={{
-        "sidebar-panel-host--fill": fillHost(),
-        "sidebar-panel-host--mobile-reader": mobileReader(),
-      }}
+      class={["sidebar-panel-host--fill", { "sidebar-panel-host--mobile-reader": mobileReader() }]}
       ref={markdownBlocksRef(markdownPresented)}
       onClick={(event) => props.onClick(event)}
       onKeyDown={(event) => props.onKeydown(event)}
@@ -237,28 +273,53 @@ export function SidebarPanel(props: SidebarPanelProps) {
           <div class="sidebar-header">
             <div class="sidebar-title">{title()}</div>
             <div class="sidebar-header__actions">
-              <openclaw-tooltip prop:content={t("chat.detailPanel.close")}>
-                <button
-                  onClick={() => props.onClose()}
-                  class="btn"
-                  type="button"
-                  aria-label={t("chat.detailPanel.close")}
-                >
-                  <Icon name="x" />
-                </button>
-              </openclaw-tooltip>
+              <button
+                onClick={() => props.onClose()}
+                class="btn"
+                type="button"
+                aria-label={t("chat.detailPanel.close")}
+              >
+                <Icon name="x" />
+              </button>
             </div>
           </div>
         </Show>
-        <Show when={props.filePresentation === "mobile" && props.content?.kind === "image"}>
+        <Show
+          when={
+            mobilePreview() ||
+            (props.filePresentation === "mobile" && props.content?.kind === "image")
+          }
+        >
           <SidebarFileMobileRail
             name={title()}
             identity={title()}
             back={props.fileBack}
             attachment={props.fileView?.fileAttachment}
+            actions={
+              <Show when={mobilePreview()}>
+                {(file) => (
+                  <FileDownloadButton
+                    scopeKey={downloadScope(file().path)}
+                    download={file().download}
+                    class="sidebar-file-mobile__button"
+                  />
+                )}
+              </Show>
+            }
           />
         </Show>
-        <div class={["sidebar-content", { "sidebar-file-mobile__body": mobileMedia() }]}>
+        <div
+          class={["sidebar-content", { "sidebar-file-mobile__body": mobileMedia() }]}
+          data-flush={
+            !props.error &&
+            (props.content?.kind === "attachment" ||
+              props.content?.kind === "canvas" ||
+              props.content?.kind === "mcp-app" ||
+              (props.content?.kind === "mcp-app-preview" && Boolean(props.content.view)))
+              ? ""
+              : undefined
+          }
+        >
           <Show
             when={!props.error}
             fallback={
@@ -275,6 +336,13 @@ export function SidebarPanel(props: SidebarPanelProps) {
             }
           >
             <Switch fallback={<div class="muted">{t("chat.detailPanel.noContent")}</div>}>
+              <Match when={props.content?.kind === "mcp-app-preview" ? props.content : undefined}>
+                {(content) => (
+                  <Show when={content().view} keyed>
+                    {(view) => <McpAppSidebarTarget view={view} />}
+                  </Show>
+                )}
+              </Match>
               <Match when={props.content?.kind === "mcp-app" ? props.content : undefined}>
                 {(content) => (
                   <McpAppPanel
@@ -365,7 +433,8 @@ export function SidebarPanel(props: SidebarPanelProps) {
                       !props.content.src &&
                       !props.content.resolveSource &&
                       (props.content.download ||
-                        !isPdfAttachment(props.content.mimeType ?? "", props.content.title)))) &&
+                        (props.content.attachmentKind !== "audio" &&
+                          !selectAssetPreview(props.content, "file-download"))))) &&
                   props.content.file
                     ? props.content.file
                     : undefined
@@ -439,7 +508,7 @@ export function SidebarPanel(props: SidebarPanelProps) {
                       )}
                     </Show>
                     <Show when={props.content?.rawText?.trim()}>
-                      <div style={{ "margin-top": "12px" }}>
+                      <div style={{ margin: kind === "canvas" ? "12px 16px" : "12px 0 0" }}>
                         <RawButton onClick={props.onViewRawText} />
                       </div>
                     </Show>
@@ -465,8 +534,14 @@ export function SidebarPanel(props: SidebarPanelProps) {
               </Match>
               <Match when={props.content?.kind === "markdown" ? props.content : undefined}>
                 {(content) => (
-                  <section class="sidebar-markdown-shell">
-                    <Show when={content().fileDownload}>
+                  <section
+                    class={
+                      mobilePreview()
+                        ? "sidebar-file-view sidebar-file-view--mobile"
+                        : "sidebar-markdown-shell"
+                    }
+                  >
+                    <Show when={!mobilePreview() && content().fileDownload}>
                       {(file) => (
                         <div class="sidebar-file-view__path-bar">
                           <div class="sidebar-file-view__path-field">
@@ -484,11 +559,7 @@ export function SidebarPanel(props: SidebarPanelProps) {
                           </div>
                           <div class="sidebar-file-view__actions">
                             <FileDownloadButton
-                              scopeKey={[
-                                content().fileLinkSessionKey,
-                                file().path,
-                                props.attachmentRuntime.connectionEpoch,
-                              ].join("\0")}
+                              scopeKey={downloadScope(file().path)}
                               download={(signal) => file().download(signal)}
                               class="btn btn--sm sidebar-file-view__action"
                             />
@@ -535,42 +606,51 @@ export function SidebarPanel(props: SidebarPanelProps) {
                         </Show>
                       </div>
                     </Show>
+                    <FilePluginPreview
+                      renderer={props.fileView?.filePreviewRenderer}
+                      name={title()}
+                      source={content().file}
+                      active={props.fileView?.active}
+                    >
+                      <Show
+                        when={content().content.trim()}
+                        fallback={
+                          <div class="sidebar-markdown-empty">
+                            {t("chat.detailPanel.noPreviewableMarkdown")}
+                          </div>
+                        }
+                      >
+                        {(_visible) => {
+                          const markdown = createMarkdownRef(() => ({
+                            incremental: true,
+                            content: toSanitizedMarkdownHtml(content().content, {
+                              codeBlockInteraction: "interactive",
+                              fileLinks: true,
+                              interactiveImages: props.onOpenImage !== undefined,
+                              sessionLinks: true,
+                            }),
+                          }));
+                          return (
+                            <article
+                              ref={markdown}
+                              class="sidebar-markdown-reader sidebar-markdown"
+                              dir={detectTextDirection(content().content)}
+                            />
+                          );
+                        }}
+                      </Show>
+                    </FilePluginPreview>
                     <Show
-                      when={content().content.trim()}
-                      fallback={
-                        <div class="sidebar-markdown-empty">
-                          {t("chat.detailPanel.noPreviewableMarkdown")}
-                        </div>
+                      when={
+                        props.filePresentation === "mobile" &&
+                        !mobilePreview() &&
+                        content().fileDownload
                       }
                     >
-                      {(_visible) => {
-                        const markdown = createMarkdownRef(() => ({
-                          incremental: true,
-                          content: toSanitizedMarkdownHtml(content().content, {
-                            codeBlockInteraction: "interactive",
-                            fileLinks: true,
-                            interactiveImages: props.onOpenImage !== undefined,
-                            sessionLinks: true,
-                          }),
-                        }));
-                        return (
-                          <article
-                            ref={markdown}
-                            class="sidebar-markdown-reader sidebar-markdown"
-                            dir={detectTextDirection(content().content)}
-                          />
-                        );
-                      }}
-                    </Show>
-                    <Show when={props.filePresentation === "mobile" && content().fileDownload}>
                       {(file) => (
                         <div class="sidebar-file-mobile__fallback-download">
                           <FileDownloadButton
-                            scopeKey={[
-                              content().fileLinkSessionKey,
-                              file().path,
-                              props.attachmentRuntime.connectionEpoch,
-                            ].join("\0")}
+                            scopeKey={downloadScope(file().path)}
                             download={(signal) => file().download(signal)}
                             class="btn btn--sm"
                             showLabel

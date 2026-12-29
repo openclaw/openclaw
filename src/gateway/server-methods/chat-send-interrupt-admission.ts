@@ -6,7 +6,6 @@ import {
 import { retainGatewayOperatorRun } from "../operator-run-cancellation.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Retain the caller before an interrupt can change session state. */
 export async function prepareChatSendInterruptAdmission(params: {
   operator: Parameters<typeof retainGatewayOperatorRun>[0] &
     Pick<GatewayRequestHandlerOptions, "sessionMutationAuthorization">;
@@ -17,14 +16,17 @@ export async function prepareChatSendInterruptAdmission(params: {
   abortSignal: AbortSignal;
 }) {
   const { sessionMutationAuthorization, ...source } = params.operator;
-  const sharing = source.client?.internal?.operatorRunAuthority
-    ? undefined
-    : sessionMutationAuthorization;
+  const sharing =
+    source.client?.internal?.operatorRunAuthority &&
+    !sessionMutationAuthorization?.participationCeiling
+      ? undefined
+      : sessionMutationAuthorization;
   const invocationAuthority =
     sharing?.retainForRun?.() ??
     (sharing
       ? {
           assertCurrent: sharing.assertAdmittedInputCurrent ?? sharing.assertCurrent,
+          assertFenceCurrent: sharing.assertAdmittedInputCurrent,
           release: sharing.retain?.(),
         }
       : undefined);
@@ -41,7 +43,6 @@ export async function prepareChatSendInterruptAdmission(params: {
     const assertCurrent = () => {
       params.assertCurrent?.();
       params.abortSignal.throwIfAborted();
-      operator.authority?.assertCurrent();
       if (params.interruptCapture) {
         params.assertSessionTargetCurrent();
       }

@@ -1,15 +1,9 @@
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-/**
- * `plugins.entries.crabbox.config.sandbox`: how the sandbox backend leases a
- * box. The manifest `configSchema` validates the JSON shape; this resolver
- * normalizes it and coexists with the sibling `warmImages` block.
- */
 export type ResolvedCrabboxSandboxConfig = Partial<Record<(typeof FIELDS)[number], string>>;
 
 const FIELDS = ["provider", "class", "binary", "ttl", "idleTimeout"] as const;
 
-/** Returns undefined when no sandbox block is configured; the backend then stays unregistered. */
 export function resolveCrabboxSandboxConfig(
   pluginConfig?: Record<string, unknown>,
 ): ResolvedCrabboxSandboxConfig | undefined {

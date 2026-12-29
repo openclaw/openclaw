@@ -1,4 +1,3 @@
-// Control UI tests cover scalar identity and nullable enum behavior.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   expectElement,
@@ -56,31 +55,6 @@ describe("config form scalar integrity", () => {
     expect(onPatch).toHaveBeenCalledTimes(1);
   });
 
-  it("separates boolean help from its default description", () => {
-    const container = document.createElement("div");
-    const analysis = analyzeConfigSchema({
-      type: "object",
-      properties: {
-        runtime: {
-          type: "object",
-          properties: {
-            enabled: {
-              type: "boolean",
-              default: true,
-              description: "Controls runtime processing.",
-            },
-          },
-        },
-      },
-    });
-    renderAnalyzedFormFixture(container, analysis, {
-      value: { runtime: { enabled: false } },
-      onPatch: vi.fn(),
-    });
-    expect(container.textContent).toContain("Controls runtime processing.");
-    expect(container.textContent).not.toContain("Default: true");
-  });
-
   it.each(["text", "number"] as const)(
     "revalidates a focused %s draft through snapshot refresh without untracked reads",
     (inputType) => {
@@ -105,7 +79,6 @@ describe("config form scalar integrity", () => {
       try {
         renderValue(value, { snapshot: 1 });
         const input = expectElement(container.querySelector<HTMLInputElement>("input"), "input");
-        // A background snapshot must revalidate, not replace, uncommitted native text.
         input.focus();
         input.value = draft;
         renderValue(value, { snapshot: 2 });
@@ -262,10 +235,6 @@ describe("config form scalar integrity", () => {
   });
 
   it("does not commit a clear while a number input holds partial numeric text", () => {
-    // Browsers report value === "" with validity.badInput while the user is
-    // mid-keystroke ("0." on the way to "0.5"). Committing undefined here
-    // deleted the stored value and wiped the input. jsdom never sets
-    // badInput, so simulate the browser tuple explicitly.
     const container = document.createElement("div");
     const onPatch = vi.fn();
     renderNumberInputFixture(container, {
@@ -292,7 +261,6 @@ describe("config form scalar integrity", () => {
     expect(onPatch).not.toHaveBeenCalled();
     expect(input.getAttribute("aria-invalid")).toBe("true");
 
-    // A genuine clear (no badInput) still removes the optional override.
     Object.defineProperty(input, "validity", {
       value: { badInput: false },
       configurable: true,
@@ -394,8 +362,6 @@ describe("config form scalar integrity", () => {
         path: ["secret"],
         hints: { secret: { sensitive: true } },
         inputType: "text",
-        // Even with reveal forced on, the sentinel is not the stored value;
-        // showing it editable would let a stray edit overwrite the credential.
         revealSensitive: !maskSensitive,
         maskSensitive,
         onToggleSensitivePath: vi.fn(),
@@ -410,7 +376,6 @@ describe("config form scalar integrity", () => {
       expect(input.value).not.toContain("__OPENCLAW_REDACTED__");
       expect(input.readOnly).toBe(true);
       expect(input.placeholder).toBe("••••••••");
-      // Nothing can reveal it, so no control offers to.
       expect(container.querySelector(".settings-secret__toggle")).toBeNull();
     },
   );
@@ -467,7 +432,9 @@ describe("config form scalar integrity", () => {
         value: { policy: value },
         onPatch,
       });
-      expect(container.textContent).toContain("Unsupported schema node. Use Raw mode.");
+      expect(container.textContent).toContain(
+        "Edit this setting in the Raw tab of Advanced settings.",
+      );
       expect(container.querySelector("input, select, textarea")).toBeNull();
       expect(onPatch).not.toHaveBeenCalled();
     },

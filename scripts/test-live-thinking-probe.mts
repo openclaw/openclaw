@@ -1,4 +1,3 @@
-// Runs the live thinking probe for one model across provider routes. Local use only, never CI.
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -30,13 +29,10 @@ if (import.meta.main) {
     throw new Error("the thinking probe spends personal API keys and never runs in CI");
   }
   const { model, routes } = parseThinkingProbeArgs(process.argv.slice(2));
-  // Live setup copies auth stores and credentials from HOME. An empty HOME keeps
-  // the probe on exported env keys only.
   const home = mkdtempSync(path.join(os.tmpdir(), "openclaw-thinking-probe-home-"));
   const env = { ...process.env };
   delete env.OPENCLAW_STATE_DIR;
   delete env.OPENCLAW_CONFIG_PATH;
-  // Resolve the runtime and pinned Bun under the real HOME, before the swap hides it.
   const runtime = resolveTestRuntime(env);
   try {
     await runTestLive(["--no-quiet", "--", "src/gateway/gateway-thinking-probe.live.test.ts"], {

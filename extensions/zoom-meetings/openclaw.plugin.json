@@ -3,6 +3,9 @@
   "categories": ["voice"],
   "name": "Zoom meetings",
   "description": "Join Zoom meetings as a Chrome browser guest.",
+  "homepage": "https://www.zoom.com/en/products/virtual-meetings/",
+  "privacyPolicyUrl": "https://www.zoom.com/en/trust/privacy/privacy-statement/",
+  "termsOfServiceUrl": "https://www.zoom.com/en/trust/terms/",
   "cliCommands": [
     {
       "name": "zoommeetings",
@@ -10,7 +13,7 @@
       "hasSubcommands": true
     }
   ],
-  "enabledByDefault": true,
+  "enabledByDefault": false,
   "commandAliases": [{ "name": "zoommeetings" }],
   "activation": {
     "onStartup": true,

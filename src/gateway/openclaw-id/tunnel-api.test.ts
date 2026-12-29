@@ -1,9 +1,10 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   bytesToBase64url,
   formatEd25519PublicKey,
+  fingerprint,
   formatIrohEndpointKey,
   generateEd25519Signer,
   OWNER_CAPABILITIES,
@@ -11,26 +12,37 @@ import {
   signStatement,
   type IrohEndpointKey,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
+import { memberAddition } from "./member-addition.test-support.js";
+import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import {
   linkedClaw,
   nowSeconds,
   ownerInvite,
+  redemptionMail,
   serviceFor,
   type LinkedClaw,
 } from "./openclaw-id.test-support.js";
 
 let server: http.Server | undefined;
 
+beforeEach(() =>
+  setRuntimeConfigSnapshot({
+    gateway: { roles: { definitions: MEMBER_ROLE_PRESETS } },
+  }),
+);
 afterEach(() => {
+  clearRuntimeConfigSnapshot();
   server?.close();
   server = undefined;
 });
 
-// Serves the tunnel API the way the ingress listener does; the test names the
-// authenticated peer key in a header the real listener would take from QUIC.
 async function tunnelApi(claw: LinkedClaw) {
-  const { service, log } = serviceFor(claw.authority);
+  const { service, log, effects } = serviceFor(claw.authority);
   server = http.createServer((req, res) => {
     void service.serveTunnelApi(req, res, String(req.headers["x-test-peer"]));
   });
@@ -46,11 +58,9 @@ async function tunnelApi(claw: LinkedClaw) {
     });
     return { status: response.status, body: (await response.json()) as Record<string, any> };
   };
-  return { call, service, log };
+  return { call, service, log, effects };
 }
 
-// What an approving owner device E does in SAS step 7: certify N with D_E
-// (E is listed at the claw) and sign add_owner_device.
 async function sasApproval(claw: LinkedClaw) {
   const newDevice = await generateEd25519Signer();
   const newPeer = formatIrohEndpointKey(randomBytes(32)) as IrohEndpointKey;
@@ -85,17 +95,235 @@ describe("OpenClaw ID tunnel API", () => {
     ]);
   });
 
-  it("does not show membership to a device that is not an owner device", async () => {
+  it("shows only the caller account to an admitted member without signing metadata", async () => {
     const claw = await linkedClaw();
     const { call } = await tunnelApi(claw);
     const member = formatIrohEndpointKey(randomBytes(32));
+    expect(
+      await claw.authority.submit(
+        await claw.sign(memberAddition("acct-viewer", "viewer", [member], null)),
+        "tunnel",
+      ),
+    ).toMatchObject({ ok: true });
     expect(await call(member, "GET", "membership")).toMatchObject({
-      status: 403,
-      body: { error: { code: "not_owner_device" } },
+      status: 200,
+      body: {
+        account_id: "acct-viewer",
+        role: "viewer",
+        devices: [
+          {
+            peer_key: member,
+            device_fp: null,
+            label: `Device (${(await fingerprint(member)).slice(3, 11)})`,
+            approved_by: null,
+            this_device: true,
+          },
+        ],
+      },
     });
   });
 
-  // Spec 6.1 step 7 ("admit first"): E admits N directly before sealing the hand-off.
+  it("admits member-signed devices, returns scoped views, and removes their approval cascade", async () => {
+    const claw = await linkedClaw();
+    const { call, effects, log, service } = await tunnelApi(claw);
+    const invite = await ownerInvite(claw, { email: "bob@example.com" });
+    const inviteBody = { cap: invite.cap, proof_key: bytesToBase64url(invite.proofKey) };
+    expect((await call(claw.w1, "POST", "invites", inviteBody)).status).toBe(200);
+    const mail = await redemptionMail({
+      clawId: claw.clawId,
+      inviteId: invite.inviteId,
+      proofKey: invite.proofKey,
+      accountId: "bob",
+      email: "bob@example.com",
+    });
+    mail.message.payload.redemption = await signStatement(
+      "InviteRedemption",
+      { ...mail.message.payload.redemption.body, label: "  " },
+      mail.signer,
+    );
+    expect(
+      await claw.authority.redeem(mail.message.payload.redemption, mail.message.from),
+    ).toMatchObject({ ok: true });
+    expect(
+      (
+        await call(claw.w1, "POST", "statements", {
+          statement: await claw.sign(
+            memberAddition("bob", "operator", [mail.peerKey], invite.inviteId),
+          ),
+        })
+      ).status,
+    ).toBe(200);
+    const phone = await generateEd25519Signer();
+    const peer = formatIrohEndpointKey(randomBytes(32));
+    const target = {
+      op: "add_member_device" as const,
+      account_id: "bob",
+      peer_key: peer,
+      device_pub: formatEd25519PublicKey(phone.publicKey),
+      label: "Chrome on Linux",
+    };
+    expect(
+      (
+        await call(mail.peerKey, "POST", "statements", {
+          statement: await claw.sign(target, mail.signer),
+        })
+      ).status,
+    ).toBe(200);
+    const child = formatIrohEndpointKey(randomBytes(32));
+    const childSigner = await generateEd25519Signer();
+    expect(
+      (
+        await call(peer, "POST", "statements", {
+          statement: await claw.sign(
+            {
+              ...target,
+              peer_key: child,
+              device_pub: formatEd25519PublicKey(childSigner.publicKey),
+              label: "Chrome on Linux",
+            },
+            phone,
+          ),
+        })
+      ).status,
+    ).toBe(200);
+    const view = (await call(peer, "GET", "membership")).body;
+    expect(Object.keys(view).toSorted()).toEqual([
+      "account_id",
+      "binding_seq",
+      "claw_id",
+      "devices",
+      "hostname",
+      "recovery_kit",
+      "role",
+      "root_fp",
+      "seq",
+    ]);
+    expect(view).toMatchObject({
+      account_id: "bob",
+      root_fp: await fingerprint(formatEd25519PublicKey(claw.root.publicKey)),
+      recovery_kit: null,
+      binding_seq: 1,
+      role: "operator",
+      devices: [
+        {
+          peer_key: mail.peerKey,
+          label: `Device (${(await fingerprint(formatEd25519PublicKey(mail.signer.publicKey))).slice(3, 11)})`,
+          this_device: false,
+          approved_by: { kind: "invite", invite_id: invite.inviteId },
+        },
+        {
+          peer_key: peer,
+          label: `Chrome on Linux (${(await fingerprint(target.device_pub)).slice(3, 11)})`,
+          device_fp: await fingerprint(target.device_pub),
+          this_device: true,
+          approved_by: {
+            kind: "member_device",
+            device_fp: await fingerprint(formatEd25519PublicKey(mail.signer.publicKey)),
+          },
+        },
+        {
+          peer_key: child,
+          label: `Chrome on Linux (${(await fingerprint(formatEd25519PublicKey(childSigner.publicKey))).slice(3, 11)})`,
+          this_device: false,
+        },
+      ],
+    });
+    const ownerView = (await call(claw.w1, "GET", "membership")).body;
+    expect(ownerView.members[0].devices.map((device: { label: string }) => device.label)).toEqual(
+      view.devices.map((device: { label: string }) => device.label),
+    );
+    expect((await claw.authority.load())?.authority?.members.bob?.devices?.[peer]?.label).toBe(
+      "Chrome on Linux",
+    );
+    const people = await service.linkStatus();
+    expect(people.members?.[0]?.devices[1]).toMatchObject({
+      peerKey: peer,
+      label: `Chrome on Linux (${(await fingerprint(target.device_pub)).slice(3, 11)})`,
+      deviceFp: await fingerprint(target.device_pub),
+      lastSeen: expect.any(Number),
+      approvedBy: { kind: "member_device" },
+    });
+    for (const route of ["invites", "node-invites"]) {
+      expect(await call(peer, "POST", route, inviteBody)).toMatchObject({
+        status: 403,
+        body: { error: { code: "not_owner_device" } },
+      });
+    }
+    expect(
+      await call(peer, "POST", "statements", {
+        statement: await claw.sign({ op: "set_role", account_id: "bob", role: "viewer" }, phone),
+      }),
+    ).toMatchObject({ status: 403, body: { error: { code: "not_an_owner" } } });
+    await claw.authority.bindToken("phone-token", "operator", peer);
+    await claw.authority.bindToken("tablet-token", "operator", child);
+    expect(
+      (
+        await call(mail.peerKey, "POST", "statements", {
+          statement: await claw.sign({ op: "revoke_device", peer_key: peer }, mail.signer),
+        })
+      ).status,
+    ).toBe(200);
+    expect(effects.revokeDeviceTokens).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        { deviceId: "phone-token", role: "operator", peerKey: peer },
+        { deviceId: "tablet-token", role: "operator", peerKey: child },
+      ]),
+    );
+    expect(effects.captureConnections).toHaveBeenCalledWith([peer, child]);
+    expect((await call(peer, "GET", "membership")).status).toBe(403);
+    expect((await call(child, "GET", "membership")).status).toBe(403);
+    expect((await call(mail.peerKey, "GET", "membership")).body.devices).toHaveLength(1);
+    expect(log.info).toHaveBeenCalledWith(expect.stringContaining("member_device_added"));
+    await service.stop();
+  });
+
+  it("admits members independently of membership role and refuses unlisted peers on every route", async () => {
+    const claw = await linkedClaw();
+    const peer = formatIrohEndpointKey(randomBytes(32));
+    expect(
+      await claw.authority.submit(
+        await claw.sign(memberAddition("acct-guest", "unconfigured-role", [peer], null)),
+        "tunnel",
+      ),
+    ).toMatchObject({ ok: true });
+    const { call, service, effects } = await tunnelApi(claw);
+    const { change } = await sasApproval(claw);
+    const invite = await ownerInvite(claw, { email: "bob@example.com", role: "viewer" });
+    const inviteBody = { cap: invite.cap, proof_key: bytesToBase64url(invite.proofKey) };
+    const before = await claw.authority.ownerView(claw.w1);
+    try {
+      expect(await call(peer, "GET", "membership")).toMatchObject({
+        status: 200,
+        body: { account_id: "acct-guest", role: "unconfigured-role" },
+      });
+      for (const route of ["invites", "node-invites"]) {
+        expect(await call(peer, "POST", route, inviteBody)).toMatchObject({
+          status: 403,
+          body: { error: { code: "not_owner_device" } },
+        });
+      }
+      for (const caller of [formatIrohEndpointKey(randomBytes(32))]) {
+        for (const [method, route, body] of [
+          ["GET", "membership", undefined],
+          ["POST", "statements", { statement: change }],
+          ["POST", "invites", inviteBody],
+          ["POST", "node-invites", inviteBody],
+          ["POST", "signout", undefined],
+        ] as const) {
+          expect.soft(await call(caller, method, route, body), `${caller} ${route}`).toMatchObject({
+            status: 403,
+            body: { error: { code: "not_admitted" } },
+          });
+        }
+      }
+      expect(effects.captureConnections).not.toHaveBeenCalled();
+      expect(effects.closeConnections).not.toHaveBeenCalled();
+      expect(await claw.authority.ownerView(claw.w1)).toEqual(before);
+    } finally {
+      await service.stop();
+    }
+  });
+
   it("admits a SAS-approved owner device sent directly over the tunnel", async () => {
     const claw = await linkedClaw();
     const { call } = await tunnelApi(claw);
@@ -105,7 +333,6 @@ describe("OpenClaw ID tunnel API", () => {
       body: { status: "applied", seq: 2 },
     });
     expect((await claw.authority.admittedPeerKeys()).admitted).toContain(newPeer);
-    // N is now an owner device too and can read membership over its own tunnel.
     const view = await call(newPeer, "GET", "membership");
     expect(view.body.owner_devices).toEqual(
       expect.arrayContaining([
@@ -172,7 +399,6 @@ describe("OpenClaw ID tunnel API", () => {
     ]);
   });
 
-  // Spec 6.2: kit enrollment arrives by mailbox; certificates are not re-signed afterwards.
   it("accepts kit enrollment by mailbox and refuses a bare certificate over the tunnel", async () => {
     const claw = await linkedClaw();
     const { call } = await tunnelApi(claw);

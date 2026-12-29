@@ -1,9 +1,4 @@
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import {
-  captureRuntimeConfigAsyncReader,
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { publishSessionTranscriptUpdateByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
@@ -11,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryEmbeddingOperationError } from "./manager-embedding-errors.js";
 import {
   SessionStartupCatchupHarness,
-  startupHarnessDatabases,
+  cleanupSessionStartupCatchupFixtures,
 } from "./manager-sync-ops.startup-catchup.test-support.js";
 
 const { activity } = await vi.hoisted(() => import("./agent-activity.test-support.js"));
@@ -33,17 +28,7 @@ describe("session index scheduling", () => {
 
   afterEach(async () => {
     harness.stopTranscriptListener();
-    vi.clearAllTimers();
-    vi.useRealTimers();
-    for (const database of startupHarnessDatabases) {
-      await database.closeShadow();
-    }
-    startupHarnessDatabases.clear();
-    await testState.restoreEnv();
-    clearRuntimeConfigSnapshot();
-    clearConfigCache();
-    resetPluginStateStoreForTests();
-    await testState.cleanup();
+    await cleanupSessionStartupCatchupFixtures(testState);
   });
 
   async function append(sessionId: string) {
@@ -173,7 +158,6 @@ describe("session index scheduling", () => {
     );
     harness["syncArchiveFiles"] = index;
     harness["activateFallbackProvider"] = vi.fn(async () => true);
-    // Earlier rebuild failures have reached the existing thirty-minute cap.
     for (let attempt = 0; attempt < 7; attempt++) {
       harness["recordFullReindexFailure"](false);
     }
@@ -202,6 +186,14 @@ describe("session index scheduling", () => {
     await advanceSessionTime(1);
     expect(index).toHaveBeenCalledTimes(2);
     expect(harness.syncCalls).toHaveLength(4);
+  });
+
+  it("lets a search restart the rebuild after automatic retries stop", async () => {
+    await append("stopped");
+    harness["sessionRetryAt"] = Infinity;
+    harness["requestIndexRecovery"]();
+    await advanceSessionTime(1);
+    expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
   });
 
   it("backs off handled fallback failures, yields to turns, and stops retrying until new activity", async () => {
@@ -259,11 +251,18 @@ describe("session index scheduling", () => {
     harness["recordFullReindexFailure"](false);
     deferForRebuildCooldown = true;
     activity.listener?.(false);
+    await vi.advanceTimersToNextTimerAsync();
+    await harness.waitForSessionSync();
+    expect(index).toHaveBeenCalledTimes(4);
+
+    await advanceSessionTime(59_999);
+    expect(index).toHaveBeenCalledTimes(4);
     await advanceSessionTime(1);
-    expect(index).toHaveBeenCalledTimes(4);
-    await advanceSessionTime(59_998);
-    expect(index).toHaveBeenCalledTimes(4);
-    await advanceSessionTime(2);
     expect(index).toHaveBeenCalledTimes(5);
+    expect(harness.syncCalls.at(-1)).toEqual({ reason: "session-startup-catchup" });
+
+    await advanceSessionTime(1);
+    expect(index).toHaveBeenCalledTimes(6);
+    expect(harness.syncCalls.at(-1)).toEqual(delta(target));
   });
 });

@@ -86,7 +86,6 @@ beforeAll(async () => {
           } else {
             expect(req.url).toBe(`/v1/claws/${world.binding.body.claw_id}/node/descriptor`);
             reads++;
-            // Unlisted W is refused until approval; the first poll after mail is still pending.
             if ((!receipt && !listedBeforeMail) || reads === 2) {
               res.writeHead(403).end(JSON.stringify({ error: { code: "forbidden" } }));
               return;
@@ -281,7 +280,6 @@ test("preserves the highest verified binding sequence when rejoining the same cl
 
 test("retains stronger verified authority before refusing a rejoin", async () => {
   let saved = await join();
-  // The owner removed W, so the pre-mail admission check sees it unlisted again.
   receipt = undefined;
   reads = 0;
   descriptor.descriptor.binding = await signStatement(

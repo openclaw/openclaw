@@ -289,7 +289,6 @@ it.each(["replacement", "disk-only", "cancellation"] as const)(
         publication.commit();
       }
       if (change !== "cancellation") {
-        // An external editor can replace the committed bytes while the writer holds its lock.
         fs.writeFileSync(configPath, JSON.stringify(replacement));
       } else {
         current = false;

@@ -1,13 +1,13 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { note as clackNote } from "@clack/prompts";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { iterateGraphemes, visibleWidth } from "./ansi.js";
-import { resolveNoteOutput } from "./note-output.js";
+import { areNotesSuppressedInScope, resolveNoteOutput } from "./note-output.js";
 import { stylePromptTitle } from "./prompt-style.js";
+
+export { withSuppressedNotes } from "./note-output.js";
 
 const MIN_NOTE_COLUMNS = 80;
 const FILE_LIKE_RE = /^[a-zA-Z0-9._-]+$/;
-const suppressNotesStorage = new AsyncLocalStorage<boolean>();
 
 function isSuppressedByEnv(value: string | undefined): boolean {
   const normalized = normalizeLowercaseStringOrEmpty(value);
@@ -29,7 +29,6 @@ function wrapLine(line: string, maxWidth: number): string[] {
   const firstWidth = Math.max(10, maxWidth - visibleWidth(firstPrefix));
   const nextWidth = Math.max(10, maxWidth - visibleWidth(nextPrefix));
 
-  // Printable ASCII width equals length; reuse that fact for every word and candidate.
   const isPrintableAscii = /^[\u0020-\u007E]*$/.test(content);
   let wordEnd = 0;
   const lines: string[] = [];
@@ -54,15 +53,12 @@ function wrapLine(line: string, maxWidth: number): string[] {
       available = nextWidth;
     }
 
-    // Preserve common file-like tokens (for example administrators_authorized_keys).
     if (
       (isPrintableAscii ? word.length : visibleWidth(word)) > available &&
       !word.includes("/") &&
       !word.includes("\\") &&
       !(word.includes("_") && FILE_LIKE_RE.test(word))
     ) {
-      // Measure whole graphemes in visible columns so CJK/emoji do not overflow.
-      // Keep this word's initial budget for all fragments, even when the next prefix differs.
       let currentWidth = 0;
       for (const grapheme of iterateGraphemes(word)) {
         const width = visibleWidth(grapheme);
@@ -144,15 +140,22 @@ function createNoteOutput(output: NodeJS.WriteStream, columns: number): NodeJS.W
   return adaptedOutput;
 }
 
+function shouldSuppressNotes(): boolean {
+  return areNotesSuppressedInScope() || isSuppressedByEnv(process.env.OPENCLAW_SUPPRESS_NOTES);
+}
+
+export function noteCommandBlock(commands: string) {
+  if (!shouldSuppressNotes()) {
+    resolveNoteOutput().write(`\n${commands}\n\n`);
+  }
+}
+
 export function noteToStream(
   message: unknown,
   title: string | undefined,
   output: NodeJS.WriteStream,
 ) {
-  if (
-    suppressNotesStorage.getStore() === true ||
-    isSuppressedByEnv(process.env.OPENCLAW_SUPPRESS_NOTES)
-  ) {
+  if (shouldSuppressNotes()) {
     return;
   }
   const columns = resolveNoteColumns(output.columns);
@@ -164,8 +167,4 @@ export function noteToStream(
 
 export function note(message: unknown, title?: string) {
   noteToStream(message, title, resolveNoteOutput());
-}
-
-export function withSuppressedNotes<T>(callback: () => T): T {
-  return suppressNotesStorage.run(true, callback);
 }

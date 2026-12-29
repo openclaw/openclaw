@@ -45,7 +45,6 @@ describe.runIf(process.platform === "win32")("local SQLite snapshot repository o
       path.join(shadowModule, "Microsoft.PowerShell.Security.psm1"),
       "function Get-Acl { throw 'Core-only test module must not be loaded' }; Export-ModuleMember -Function Get-Acl",
     );
-    // Windows worker env objects are case-sensitive; uppercase wins child-process duplicates.
     const PSMODULEPATH = [moduleRoot, resolveEnvironmentValue(process.env, "PSModulePath")]
       .filter(Boolean)
       .join(path.delimiter);

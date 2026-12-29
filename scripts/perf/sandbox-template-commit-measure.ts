@@ -1,31 +1,3 @@
-/**
- * Real private-template owner, native clones, Git, and sandboxed pnpm installation.
- * node --import ./scripts/tsx.mjs scripts/perf/sandbox-template-commit-measure.ts \
- *   --repo <synthetic-repo> --output <new-output> --image <local-node-pnpm-image> [--fixture]
- * --baseline-dir loads frozen local-workspace-template.ts, local-workspace-checkout.ts,
- * and dependency-template.ts (the first two gateway/worker-environments, last agents/sandbox).
- * --registry uses is-number@7.0.0 and bridge networking to exercise pnpm repeat-install
- * behavior without local dependencies. --files may shrink this correctness-only fixture.
- * --contract also checks concurrent source changes and lockfile invalidation;
- * --seed-only followed by --resume --burst 20 in another process checks restart reuse.
- * --alternate [--burst 20] seeds three commits, then measures concurrent A/B/C waves.
- * Results are saved before asserting zero repeated dependency preparations.
- * Reuse the same --output; burst CPU/allocation are aggregate, not per-caller costs.
- * --profile records a separate source-change CPU profile (exclude from timing pairs).
- * Create them with git show <base>:src/gateway/worker-environments/<name>.ts.
- * Run two baseline A/A controls, then five counterbalanced baseline/candidate pairs.
- * Acceptance: same exact source and source-dependent install output; one refresh for
- * concurrent consumers, lock changes rebuild, lower owner cost; target prepare+apply
- * <10 s on source-only changes. Inclusive child phases must not be added twice.
- * Main-thread CPU/allocation exclude workers, Git, Docker, and guest processes.
- * Process CPU includes JS workers but excludes Git, Docker, and guest processes.
- * Prepare the local image from node:26.12.1-bookworm with
- * RUN npm install --global pnpm@12.15.0; builds and fixture generation are untimed.
- * The fixture has 62k tracked payload files (~1.1 GB), a real pnpm lock, and a local
- * dependency. All 62k payload blobs are distinct; group-local patterns make their
- * compression synthetic. This preserves per-object work without claiming real entropy.
- * No production state, full Gateway traffic, or 35 GiB agent database is represented.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -52,6 +24,8 @@ const { values } = parseArgs({
     resume: { type: "boolean" },
     burst: { type: "string" },
     alternate: { type: "boolean" },
+    divergent: { type: "boolean" },
+    "lock-change": { type: "boolean" },
     "baseline-dir": { type: "string" },
   },
 });
@@ -88,7 +62,6 @@ if (values.fixture) {
     const directory = path.join(repo, "src", `group-${Math.floor(i / 100)}`);
     if (i % 100 === 0) {
       await fs.mkdir(directory, { recursive: true });
-      // Reproducible group-local byte diversity, without random fixture input.
       const seed = createHash("sha256")
         .update(String(Math.floor(i / 100)))
         .digest();
@@ -150,8 +123,21 @@ if (values.fixture) {
   git("config", "gc.auto", "0");
   git("add", ".");
   git("commit", "-qm", "initial");
+  git("tag", "fixture-base");
+  if (values.divergent) {
+    git("commit", "--allow-empty", "-qm", "seed sibling");
+  }
   git("tag", "fixture-initial");
-  for (const label of ["source-one", "source-two"]) {
+  for (const label of values["lock-change"] ? [] : ["source-one", "source-two"]) {
+    if (values.divergent) {
+      git("checkout", "--quiet", "--detach", "fixture-base");
+      for (let i = 0; i < (label === "source-one" ? 20 : Math.min(6000, payloadFiles)); i++) {
+        await fs.appendFile(
+          path.join(repo, "src", `group-${Math.floor(i / 100)}`, `file-${i}.txt`),
+          `\n${label}\n`,
+        );
+      }
+    }
     await fs.writeFile(path.join(repo, "source.txt"), `${label}\n`);
     await fs.writeFile(
       path.join(repo, "vendor/dependency/index.js"),
@@ -159,6 +145,17 @@ if (values.fixture) {
     );
     git("commit", "-qam", label);
     git("tag", `fixture-${label}`);
+  }
+  if (values["lock-change"]) {
+    assert(!values.registry && !values.divergent);
+    await fs.writeFile(
+      path.join(repo, "vendor/dependency/package.json"),
+      JSON.stringify({ name: "fixture-dependency", version: "2.0.0" }),
+    );
+    await fs.writeFile(
+      path.join(repo, "vendor/dependency/index.js"),
+      "module.exports = 'updated dependency';\n",
+    );
   }
   await fs.appendFile(path.join(repo, "pnpm-lock.yaml"), "\n# changed lockfile generation\n");
   git("commit", "-qam", "lock update");
@@ -176,7 +173,9 @@ Object.defineProperty(globalThis, instrumentation, {
 const owners = ["local-workspace-template.ts", "local-workspace-checkout.ts"];
 const hooks = registerHooks({
   load(url, context, next) {
-    const name = owners.find((file) => url.endsWith(`/src/gateway/worker-environments/${file}`));
+    const name = url.endsWith("/src/agents/worktrees/template-cache.ts")
+      ? "template-cache.ts"
+      : owners.find((file) => url.endsWith(`/src/gateway/worker-environments/${file}`));
     if (name && values["baseline-dir"]) {
       return {
         format: "module-typescript",
@@ -201,6 +200,7 @@ const hooks = registerHooks({
     return next(url, context);
   },
 });
+const { withDiagnosticsTimelineObserver } = await import("../../src/infra/diagnostics-timeline.js");
 const { setRuntimeConfigSnapshot } = await import("../../src/config/runtime-snapshot.js");
 const config = {
   logging: {
@@ -211,8 +211,11 @@ const config = {
 };
 setRuntimeConfigSnapshot(config, config);
 const { resolveSandboxConfigForAgent } = await import("../../src/agents/sandbox/config.js");
-const { cloneLocalWorkspaceTemplate } =
+const templateOwner =
   await import("../../src/gateway/worker-environments/local-workspace-template.js");
+const baselineClone: unknown = values["baseline-dir"]
+  ? Reflect.get(templateOwner, "cloneLocalWorkspaceTemplate")
+  : undefined;
 const { withWorktreePreparationTiming } =
   await import("../../src/agents/worktrees/preparation-timing.js");
 const { listTemplatesAsync } =
@@ -262,20 +265,58 @@ async function clone(label: string, ref: string, verify = true) {
   const before = installs;
   const started = performance.now();
   const load = loadavg();
+  const phases: Record<string, number> = {};
   assert(
-    await withWorktreePreparationTiming("managed", () =>
-      cloneLocalWorkspaceTemplate({
-        source: repo,
-        repoRoot: repo,
-        baseCommit,
-        destination,
-        branch: `openclaw/${label}`,
-        temporaryRoot: path.join(output, "tmp"),
-        templateRoot,
-        env: process.env,
-        sandbox,
-        guard,
-      }),
+    await withDiagnosticsTimelineObserver(
+      (name, _attributes, duration) => {
+        if (duration !== undefined) {
+          phases[name] = (phases[name] ?? 0) + duration;
+          return undefined;
+        }
+        const start = performance.now();
+        return () => {
+          phases[name] = (phases[name] ?? 0) + performance.now() - start;
+        };
+      },
+      () =>
+        withWorktreePreparationTiming("managed", async () => {
+          const inputs = {
+            source: repo,
+            repoRoot: repo,
+            baseCommit,
+            temporaryRoot: path.join(output, "tmp"),
+            templateRoot,
+            env: process.env,
+            sandbox,
+            guard,
+          };
+          const target = { ...inputs, destination, branch: `openclaw/${label}` };
+          if (typeof baselineClone === "function" && baselineClone.length === 1) {
+            const cloned: unknown = await Reflect.apply(baselineClone, undefined, [target]);
+            return Boolean(cloned);
+          }
+          const selected = await templateOwner.prepareLocalWorkspaceTemplate({
+            ...inputs,
+            buildCacheInputs: [],
+          });
+          assert(selected, "Dependency template is required for the measurement");
+          let outcome: unknown;
+          try {
+            if (typeof baselineClone === "function") {
+              const cloned: unknown = await Reflect.apply(baselineClone, undefined, [
+                selected,
+                target,
+              ]);
+              return Boolean(cloned);
+            }
+            return await selected.clone(target);
+          } catch (error) {
+            outcome = error;
+            throw error;
+          } finally {
+            await selected.record.release(outcome);
+          }
+        }),
     ),
   );
   const elapsedMs = performance.now() - started;
@@ -283,6 +324,7 @@ async function clone(label: string, ref: string, verify = true) {
   const processUsed = process.cpuUsage(processCpu);
   const row = {
     label,
+    phases,
     elapsedMs,
     mainThreadCpuMs: (used.user + used.system) / 1000,
     processCpuMs: (processUsed.user + processUsed.system) / 1000,
@@ -378,15 +420,20 @@ try {
     const before = installs;
     await burst("burst", "fixture-initial", count);
     assert.equal(installs - before, 0, "Restart with unchanged template inputs must not reinstall");
+  } else if (values["lock-change"]) {
+    await clone("lock-change", "fixture-lock");
+    await clone("same-commit", "fixture-lock");
   } else if (!values["seed-only"]) {
     await clone("source-change", "fixture-source-one");
+    if (values.divergent) {
+      await clone("large-change", "fixture-source-two");
+      await clone("same-commit", "fixture-source-two");
+    }
   }
   if (values.contract) {
+    const concurrentRef = values.divergent ? "fixture-base" : "fixture-source-two";
     const before = installs;
-    await Promise.all([
-      clone("waiter-a", "fixture-source-two"),
-      clone("waiter-b", "fixture-source-two"),
-    ]);
+    await Promise.all([clone("waiter-a", concurrentRef), clone("waiter-b", concurrentRef)]);
     assert.equal(installs - before, 1, "Concurrent callers must share one install");
     await clone("lock-change", "fixture-lock");
   }
@@ -410,7 +457,6 @@ try {
     assert.equal(alternationInstalls, 0, "Returning to three prepared commits must not reinstall");
   }
 } finally {
-  // Cleanup only this isolated database's builders; never enumerate global containers.
   for (const entry of (await readRegistry({ env: process.env })).entries) {
     await retireSandboxDependencyBuilder(entry, () => {}, true);
   }

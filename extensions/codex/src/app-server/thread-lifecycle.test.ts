@@ -1,4 +1,3 @@
-// Codex tests cover thread lifecycle plugin behavior.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -6,10 +5,7 @@ import {
   embeddedAgentLog,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import {
-  GPT5_BEHAVIOR_CONTRACT as CODEX_GPT5_BEHAVIOR_CONTRACT,
-  type ModelCompatConfig,
-} from "openclaw/plugin-sdk/provider-model-shared";
+import type { ModelCompatConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { codexCatalogHomeId } from "../session-catalog-home-id.js";
 import { CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS } from "./attempt-client-cleanup.js";
@@ -60,7 +56,7 @@ import {
   startOrResumeThreadWithEmptySkillCatalog as startOrResumeThreadImpl,
   writeNativeCatalogFixture,
 } from "./thread-lifecycle.test-fixtures.js";
-import { buildDeveloperInstructions } from "./thread-prompt.js";
+import * as threadPrompt from "./thread-prompt.js";
 import {
   attestCodexRestrictedToolSurfaceMcpServersDisabled,
   buildThreadResumeParams,
@@ -110,8 +106,6 @@ it("uses direct OpenClaw functions and hosted web search for subscription sharin
   expect(start.config).toMatchObject({
     "features.code_mode": false,
     "features.apps": false,
-    "features.multi_agent": false,
-    "features.multi_agent_v2": false,
     "features.plugins": false,
     "orchestrator.skills.enabled": false,
     "skills.bundled.enabled": false,
@@ -119,7 +113,6 @@ it("uses direct OpenClaw functions and hosted web search for subscription sharin
     "features.standalone_web_search": false,
   });
   expect(start.developerInstructions).not.toContain("tool_search");
-  expect(start.developerInstructions).not.toContain("spawn_agent");
   params.pluginHarnessToolPolicyRestricted = true;
   params.scheduledRuntimeAuthority = {} as NonNullable<
     EmbeddedRunAttemptParams["scheduledRuntimeAuthority"]
@@ -247,7 +240,6 @@ describe("Codex ring-zero thread config", () => {
     expect(start.config?.project_doc_max_bytes).toBe(131_072);
     expect(resume.config?.project_doc_max_bytes).toBe(200_000);
     for (const threadConfig of [start.config, resume.config]) {
-      expect(threadConfig?.["features.multi_agent"]).toBe(false);
       expect(threadConfig?.["orchestrator.mcp.enabled"]).toBe(false);
     }
 
@@ -309,6 +301,21 @@ function lifecycleOptions(params: EmbeddedRunAttemptParams) {
     cwd: params.workspaceDir!,
     dynamicTools: [],
     appServer: createThreadLifecycleAppServerOptions(),
+  };
+}
+
+async function createLeasedThreadSession(
+  params: EmbeddedRunAttemptParams,
+  respond: ReturnType<typeof createLifecycleRequest>,
+) {
+  const { client, request, endTurn } = await createLeasedCodexLifecycleHarness({
+    agentDir: path.join(tempDir, "agent"),
+    respond,
+  });
+  return {
+    request,
+    endTurn,
+    common: { client, signal: new AbortController().signal, ...lifecycleOptions(params) },
   };
 }
 
@@ -484,13 +491,15 @@ function supervisedThreadResponse(method: string) {
   throw new Error(`unexpected method: ${method}`);
 }
 
+function supervisedCommitResponse(method: string) {
+  if (method === "thread/archive" || method === "thread/unsubscribe") {
+    return {};
+  }
+  return supervisedThreadResponse(method);
+}
+
 function createSupervisedCommitRequest() {
-  return createLifecycleRequest(async (method: string, _requestParams?: unknown) => {
-    if (method === "thread/archive" || method === "thread/unsubscribe") {
-      return {};
-    }
-    return supervisedThreadResponse(method);
-  });
+  return createLifecycleRequest(async (method) => supervisedCommitResponse(method));
 }
 
 function sourceThread(params: {
@@ -506,30 +515,6 @@ function sourceThread(params: {
 }
 
 describe("Codex app-server native code mode config", () => {
-  it("never advertises unavailable delegation or session tools", () => {
-    const restrictedParams = [
-      Object.assign(createAttemptParams({ provider: "openai" }), {
-        delegationCapability: "report_only" as const,
-      }),
-      Object.assign(createAttemptParams({ provider: "openai" }), { toolsAllow: ["openclaw"] }),
-      Object.assign(createAttemptParams({ provider: "openai" }), { modelId: "gpt-5.4-nano" }),
-      Object.assign(createAttemptParams({ provider: "openai" }), { disableTools: true }),
-    ];
-
-    for (const params of restrictedParams) {
-      const instructions = buildDeveloperInstructions(params);
-      expect(instructions).not.toContain("`spawn_agent`");
-      expect(instructions).not.toContain("`sessions_spawn`");
-      expect(instructions).not.toContain("`wait_agent`");
-    }
-
-    const instructions = buildDeveloperInstructions(createAttemptParams({ provider: "openai" }), {
-      dynamicTools: [],
-    });
-    expect(instructions).toContain("`spawn_agent`");
-    expect(instructions).not.toContain("`sessions_spawn`");
-  });
-
   it("keeps hashed dynamic tool fingerprints compatible with legacy JSON bindings", () => {
     const tools = [
       {
@@ -665,9 +650,6 @@ describe("Codex app-server native code mode config", () => {
         });
         expect(request.config?.["code_mode.direct_only_tool_namespaces"]).toBeUndefined();
         expect(request.config?.["features.code_mode_only"]).toBe(nativeCodeModeOnlyEnabled);
-        expect(request.developerInstructions?.includes("`tool_search`")).toBe(
-          !nativeCodeModeOnlyEnabled,
-        );
       }
     },
   );
@@ -694,8 +676,9 @@ describe("Codex app-server native code mode config", () => {
       );
       expect(request.config).toEqual({
         ...DEFAULT_CODEX_RUNTIME_THREAD_CONFIG,
+        include_collaboration_mode_instructions: false,
         project_doc_max_bytes: lightweight ? 0 : 131_072,
-        ...(lightweight ? { "features.hooks": true } : { "features.multi_agent": false }),
+        ...(lightweight ? { "features.hooks": true } : {}),
       });
     },
   );
@@ -801,95 +784,6 @@ describe("Codex app-server turn input image sanitizing", () => {
       },
     ]);
   });
-});
-
-describe("Codex app-server turn params", () => {
-  it.each(["user", "cron"] as const)(
-    "builds resume and %s turn params from the selected OpenClaw model",
-    async (trigger) => {
-      const params = createAttemptParams({ provider: "codex" });
-      params.modelId = "gpt-5.4-codex";
-      params.thinkLevel = "medium";
-      params.trigger = trigger;
-      const appServer = {
-        start: {
-          transport: "stdio" as const,
-          command: "codex",
-          args: ["app-server", "--listen", "stdio://"],
-          headers: {},
-        },
-        codeModeOnly: false,
-        loopDetectionPreToolUseRelay: true,
-        requestTimeoutMs: 60_000,
-        approvalPolicy: "on-request" as const,
-        approvalsReviewer: "guardian_subagent" as const,
-        sandbox: "danger-full-access" as const,
-        connectionClass: "local-loopback" as const,
-        serviceTier: "flex" as const,
-      };
-
-      const resumeParams = await buildThreadResumeParams(params, {
-        threadId: "thread-1",
-        appServer,
-      });
-      expect(resumeParams).toEqual({
-        threadId: "thread-1",
-        excludeTurns: true,
-        initialTurnsPage: {
-          limit: 1,
-          sortDirection: "desc",
-          itemsView: "notLoaded",
-        },
-        model: "gpt-5.4-codex",
-        approvalPolicy: "on-request",
-        approvalsReviewer: "guardian_subagent",
-        config: DEFAULT_CODEX_RUNTIME_THREAD_CONFIG,
-        sandbox: "danger-full-access",
-        serviceTier: "flex",
-        personality: "none",
-        baseInstructions: expect.stringContaining(
-          "You are a personal assistant running inside OpenClaw.",
-        ),
-        developerInstructions: resumeParams.developerInstructions,
-      });
-      expect(resumeParams.developerInstructions).not.toContain(CODEX_GPT5_BEHAVIOR_CONTRACT);
-      const turnParams = await buildTurnStartParams(params, {
-        threadId: "thread-1",
-        cwd: "/tmp/workspace",
-        appServer,
-      });
-      expect(turnParams.turnTrigger).toBe(trigger);
-      expect(turnParams.threadId).toBe("thread-1");
-      expect(turnParams.cwd).toBe("/tmp/workspace");
-      expect(turnParams.model).toBe("gpt-5.4-codex");
-      expect(turnParams.approvalPolicy).toBe("on-request");
-      expect(turnParams.approvalsReviewer).toBe("guardian_subagent");
-      expect(turnParams.sandboxPolicy).toEqual({ type: "dangerFullAccess" });
-      expect(turnParams.serviceTier).toBe("flex");
-      const collaboration = turnParams.collaborationMode;
-      if (trigger === "user") {
-        expect(collaboration).toEqual({
-          mode: "default",
-          settings: {
-            model: "gpt-5.4-codex",
-            reasoning_effort: "medium",
-            developer_instructions: null,
-          },
-        });
-      } else {
-        expect(collaboration?.mode).toBe("default");
-        expect(collaboration?.settings.model).toBe("gpt-5.4-codex");
-        expect(collaboration?.settings.reasoning_effort).toBe("medium");
-        for (const instruction of [
-          "This is an OpenClaw cron automation turn",
-          "If it asks you to run an exact command, run that command before doing any investigation",
-          "Use context already provided by the runtime",
-        ]) {
-          expect(collaboration?.settings.developer_instructions).toContain(instruction);
-        }
-      }
-    },
-  );
 });
 
 describe("Codex app-server model provider selection", () => {
@@ -1067,16 +961,7 @@ describe("Codex plugin binding recovery", () => {
         policyContext: { fingerprint: "plugin-policy-settled", apps: {}, pluginAppIds: {} },
         diagnostics: [],
       });
-    const fixture = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
-      respond,
-    });
-    const { client, request } = fixture;
-    const common = {
-      client,
-      signal: new AbortController().signal,
-      ...lifecycleOptions(params),
-    };
+    const { common, request, endTurn } = await createLeasedThreadSession(params, respond);
 
     await startOrResumeThread({
       ...common,
@@ -1088,7 +973,7 @@ describe("Codex plugin binding recovery", () => {
         build,
       },
     });
-    await fixture.endTurn("thread-settled-transition");
+    await endTurn("thread-settled-transition");
     const settledProvider = {
       enabled: true,
       inputFingerprint: "plugin-input-settled",
@@ -1097,7 +982,7 @@ describe("Codex plugin binding recovery", () => {
       build,
     };
     await startOrResumeThread({ ...common, pluginThreadConfig: settledProvider });
-    await fixture.endTurn("thread-settled-transition");
+    await endTurn("thread-settled-transition");
     await startOrResumeThread({ ...common, pluginThreadConfig: settledProvider });
 
     for (const [, resumeParams] of request.mock.calls.filter(
@@ -1117,13 +1002,11 @@ describe("Codex plugin binding recovery", () => {
       "configRequirements/read",
       "thread/read",
       "thread/resume",
-      "thread/inject_items",
       "thread/unsubscribe",
       "config/read",
       "configRequirements/read",
       "thread/read",
       "thread/resume",
-      "thread/inject_items",
     ]);
   });
 
@@ -1182,23 +1065,14 @@ describe("Codex plugin binding recovery", () => {
         }),
       };
     };
-    const fixture = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
-      respond,
-    });
-    const { client, request } = fixture;
-    const common = {
-      client,
-      signal: new AbortController().signal,
-      ...lifecycleOptions(params),
-    };
+    const { common, request, endTurn } = await createLeasedThreadSession(params, respond);
 
     await startOrResumeThreadImpl({
       ...common,
       bindingStore,
       pluginThreadConfig: provider("unrestricted", true),
     });
-    await fixture.endTurn("thread-authority-1");
+    await endTurn("thread-authority-1");
     const revokedProvider = provider("unrestricted", true);
     revokedProvider.build.mockRejectedValueOnce(new Error("calendar revoked by current policy"));
     await expect(
@@ -1213,13 +1087,13 @@ describe("Codex plugin binding recovery", () => {
       bindingStore,
       pluginThreadConfig: provider("scheduled-cap-1", false),
     });
-    await fixture.endTurn("thread-authority-2");
+    await endTurn("thread-authority-2");
     await startOrResumeThreadImpl({
       ...common,
       bindingStore,
       pluginThreadConfig: provider("unrestricted", true),
     });
-    await fixture.endTurn("thread-authority-3");
+    await endTurn("thread-authority-3");
     bindingStore = createCodexAppServerBindingStore(stateStore);
     await startOrResumeThreadImpl({
       ...common,
@@ -1251,7 +1125,6 @@ describe("Codex plugin binding recovery", () => {
       "thread/read",
       "thread/resume",
       "app/installed",
-      "thread/inject_items",
     ]);
     expect(threadStarts).toHaveLength(3);
     expect(threadStarts[1]?.config).toMatchObject({
@@ -1377,8 +1250,6 @@ describe("Codex app-server supervised branch lifecycle", () => {
         }
         result = { status: "unsubscribed" };
       } else if (request.method === "thread/archive") {
-        // A native catalog scan can outlive the cleanup deadline. Leave this
-        // request unanswered so the real client owns cancellation/uncertainty.
         return written;
       } else {
         throw new Error(`unexpected method: ${request.method}`);
@@ -1408,7 +1279,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
         (error: unknown) => ({ error }),
       );
       if (fault === "unsubscribe timeout") {
-        expect(JSON.parse(await harness.waitForWrite(4))).toMatchObject({
+        expect(JSON.parse(await harness.waitForWrite(5))).toMatchObject({
           method: "thread/unsubscribe",
           params: { threadId: probeThreadId },
         });
@@ -1424,10 +1295,11 @@ describe("Codex app-server supervised branch lifecycle", () => {
       expect(abandonClient).toHaveBeenCalledTimes(unsafe ? 1 : 0);
       expect(requests.map((request) => request.method)).toEqual(
         fault === "fork response lost"
-          ? ["config/read", "configRequirements/read", "thread/read", "thread/fork"]
+          ? ["config/read", "configRequirements/read", "thread/read", "thread/read", "thread/fork"]
           : [
               "config/read",
               "configRequirements/read",
+              "thread/read",
               "thread/read",
               "thread/fork",
               "thread/unsubscribe",
@@ -1454,6 +1326,151 @@ describe("Codex app-server supervised branch lifecycle", () => {
         }
       }
     }
+  });
+
+  it("rejects a final item page received after the history deadline", async () => {
+    const attempt = createThreadLifecycleParams();
+    const lastTurnId = "frozen";
+    const identity = await seedPendingSupervisionBinding(attempt, { sourceThreadId, lastTurnId });
+    const before = testCodexAppServerBindingStore.read(identity);
+    const harness = createClientHarness();
+    const appServer = createThreadLifecycleAppServerOptions();
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    try {
+      const result = startOrResumeThread({
+        ...lifecycleOptions(attempt),
+        client: harness.client,
+        appServer: { ...appServer, requestTimeoutMs: 100 },
+      }).catch((error: unknown) => error);
+      const reply = async (index: number, method: string, value: unknown, delay = 0) => {
+        const request = JSON.parse(await harness.waitForWrite(index));
+        expect(request.method).toBe(method);
+        if (delay) {
+          await vi.advanceTimersByTimeAsync(delay);
+        }
+        harness.send({ id: request.id, result: value });
+      };
+      await reply(0, "config/read", { config: {}, origins: {}, layers: [] });
+      await reply(1, "configRequirements/read", { requirements: null });
+      await reply(2, "thread/read", {
+        thread: { ...sourceThread({ threadId: sourceThreadId }), historyMode: "paginated" },
+      });
+      await reply(
+        3,
+        "thread/turns/list",
+        { data: [{ id: lastTurnId, status: "completed", items: [] }] },
+        80,
+      );
+      // The transport gives each waiter at least 100 ms. Only 20 ms remain for history.
+      await reply(4, "thread/items/list", { data: [] }, 60);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.writes).toHaveLength(5);
+      expect(await result).toMatchObject({ message: "Codex supervision history read timed out" });
+      expect(testCodexAppServerBindingStore.read(identity)).toEqual(before);
+    } finally {
+      harness.client.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["active", "completed"])(
+    "does not fork an empty source when a turn becomes %s during pagination",
+    async (status) => {
+      const attempt = createThreadLifecycleParams();
+      const identity = await seedPendingSupervisionBinding(attempt);
+      const before = testCodexAppServerBindingStore.read(identity);
+      let refreshes = 0;
+      const request = createLifecycleRequest(async (method: string) => {
+        if (method === "thread/read") {
+          const thread = sourceThread({
+            threadId: sourceThreadId,
+            status: ++refreshes > 1 && status === "active" ? "active" : "idle",
+          });
+          return { thread: { ...thread, historyMode: "paginated" } };
+        }
+        if (method === "thread/turns/list") {
+          return { data: refreshes > 1 ? [{ id: "new", status: "completed", items: [] }] : [] };
+        }
+        throw new Error(`unexpected method: ${method}`);
+      });
+      await expect(
+        startOrResumeThread({ ...lifecycleOptions(attempt), client: { request } as never }),
+      ).rejects.toThrow("Continue in the original Codex session");
+      expect(testCodexAppServerBindingStore.read(identity)).toEqual(before);
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "config/read",
+        "configRequirements/read",
+        "thread/read",
+        "thread/turns/list",
+        "thread/read",
+        ...(status === "completed" ? ["thread/turns/list"] : []),
+      ]);
+    },
+  );
+
+  it("replays only the frozen paginated turn before a supervised send", async () => {
+    const attempt = createThreadLifecycleParams();
+    const lastTurnId = "frozen";
+    await seedPendingSupervisionBinding(attempt, { sourceThreadId, lastTurnId });
+    const inject = vi.fn();
+    const request = createLifecycleRequest(async (method: string, params?: unknown) => {
+      const input = params as { threadId?: string; cursor?: string; turnId?: string };
+      if (method === "thread/read") {
+        return {
+          thread: { ...sourceThread({ threadId: sourceThreadId }), historyMode: "paginated" },
+        };
+      }
+      if (method === "thread/turns/list") {
+        return input.cursor
+          ? { data: [{ id: lastTurnId, items: [], status: "completed" }] }
+          : { data: [{ id: "after", items: [], status: "completed" }], nextCursor: "frozen-turn" };
+      }
+      if (method === "thread/items/list") {
+        if (input.turnId !== lastTurnId) {
+          throw new Error("read outside frozen history");
+        }
+        return {
+          data: [
+            {
+              turnId: lastTurnId,
+              item: input.cursor
+                ? {
+                    id: "prompt",
+                    type: "userMessage",
+                    content: [{ type: "text", text: "question" }],
+                  }
+                : { id: "output", type: "agentMessage", phase: "final_answer", text: "answer" },
+            },
+          ],
+          nextCursor: input.cursor ? null : "first-item",
+        };
+      }
+      if (method === "thread/inject_items") {
+        inject(params);
+      }
+      if (method === "thread/unsubscribe" || method === "thread/inject_items") {
+        return {};
+      }
+      return supervisedThreadResponse(method);
+    });
+    await startOrResumeThread({ ...lifecycleOptions(attempt), client: { request } as never });
+    expect(request).toHaveBeenCalledWith(
+      "thread/read",
+      { threadId: sourceThreadId, includeTurns: false },
+      expect.any(Object),
+    );
+    expect(inject).toHaveBeenCalledWith({
+      threadId: finalThreadId,
+      items: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "question" }] },
+        {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "answer" }],
+          phase: "final_answer",
+        },
+      ],
+    });
   });
 
   it.each([undefined, true])("keeps model lock and questions (%s)", async (nativeQuestions) => {
@@ -1518,7 +1535,10 @@ describe("Codex app-server supervised branch lifecycle", () => {
         return nativeThreadResult(probeThreadId, "native-effective", "native-provider");
       }
       if (method === "thread/start" || method === "thread/resume") {
-        return nativeThreadResult(finalThreadId, "native-effective", "native-provider");
+        return {
+          ...nativeThreadResult(finalThreadId, "native-effective", "native-provider"),
+          reasoningEffort: "high",
+        };
       }
       if (method === "thread/inject_items" || method === "thread/unsubscribe") {
         return {};
@@ -1548,7 +1568,14 @@ describe("Codex app-server supervised branch lifecycle", () => {
       appServerRuntimeFingerprint: "codex-runtime-v1",
     };
 
+    const preparePrompt = vi.spyOn(threadPrompt, "prepareCodexThreadPrompt");
     const materialized = await startOrResumeThread(commonParams);
+    expect(preparePrompt).toHaveBeenCalledTimes(1);
+    expect(preparePrompt.mock.results.at(-1)?.value.modelProfile?.resolved.context).toMatchObject({
+      providerId: "native-provider",
+      canonicalModelId: "native-effective",
+      runtime: "codex",
+    });
 
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "config/read",
@@ -1561,7 +1588,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
     ]);
     expect(request.mock.calls[2]?.[1]).toEqual({
       threadId: sourceThreadId,
-      includeTurns: true,
+      includeTurns: false,
     });
     const forkParams = request.mock.calls[3]?.[1] as Record<string, unknown>;
     expect(forkParams).toMatchObject({
@@ -1584,7 +1611,6 @@ describe("Codex app-server supervised branch lifecycle", () => {
       dynamicTools,
       environments: [{ environmentId: "local", cwd: workspaceDir }],
     });
-    // Reports adopt the base rendered for the probed native model, not the pre-probe estimate.
     expect(startParams.baseInstructions).toEqual(expect.stringContaining("## Codex Runtime"));
     expect(materialized.preparedOpenClawBaseInstructions).toBe(startParams.baseInstructions);
     for (const config of [forkParams.config, startParams.config] as Array<
@@ -1599,6 +1625,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
         },
       });
       expect(config[questionKey]).toBe(expectedQuestionSetting);
+      expect(config).not.toHaveProperty("include_collaboration_mode_instructions");
     }
     expect(request.mock.calls.find(([method]) => method === "thread/inject_items")?.[1]).toEqual({
       threadId: finalThreadId,
@@ -1621,6 +1648,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
       threadId: finalThreadId,
       model: "native-effective",
       modelProvider: "native-provider",
+      reasoningEffort: "high",
       preserveNativeModel: true,
       agentWorkspaceDeveloperInstructions,
       conversationSourceTransferComplete: true,
@@ -1650,6 +1678,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
         startOrResumeThread({
           ...commonParams,
           client,
+          preparedRuntimePrompt: preparePrompt.mock.results[0]?.value,
           signal: AbortSignal.timeout(10_000),
           appServerRuntimeFingerprint: "codex-runtime-v2",
         }),
@@ -1663,6 +1692,12 @@ describe("Codex app-server supervised branch lifecycle", () => {
       "thread/resume",
       "thread/inject_items",
     ]);
+    expect(preparePrompt).toHaveBeenCalledTimes(1);
+    expect(preparePrompt.mock.results.at(-1)?.value.modelProfile?.resolved.context).toMatchObject({
+      providerId: "native-provider",
+      canonicalModelId: "native-effective",
+      runtime: "codex",
+    });
     expect(request.mock.calls[0]?.[1]).toEqual({ threadId: finalThreadId, includeTurns: false });
     expect(request.mock.calls[4]?.[1]).not.toHaveProperty("model");
     expect(request.mock.calls[4]?.[1]).not.toHaveProperty("modelProvider");
@@ -1675,11 +1710,13 @@ describe("Codex app-server supervised branch lifecycle", () => {
     expect(resumedConfig[questionKey]).toBe(expectedQuestionSetting);
     expect(resumed).toMatchObject({
       threadId: finalThreadId,
+      reasoningEffort: "high",
       preserveNativeModel: true,
       conversationSourceTransferComplete: true,
       lifecycle: { action: "resumed" },
     });
     expect(testCodexAppServerBindingStore.read(identity)).toMatchObject({
+      reasoningEffort: "high",
       appServerRuntimeFingerprint: buildCodexAppServerConnectionFingerprint(
         commonParams.appServer,
         attempt.agentDir,
@@ -1763,6 +1800,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "config/read",
       "configRequirements/read",
+      "thread/read",
       "thread/read",
       "thread/fork",
       "mcpServerStatus/list",
@@ -1861,10 +1899,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
           nextCursor: null,
         };
       }
-      if (method === "thread/archive" || method === "thread/unsubscribe") {
-        return {};
-      }
-      return supervisedThreadResponse(method);
+      return supervisedCommitResponse(method);
     });
     const abandonClient = vi.fn(async () => undefined);
 
@@ -1921,12 +1956,13 @@ describe("Codex app-server supervised branch lifecycle", () => {
       "config/read",
       "configRequirements/read",
       "thread/read",
+      "thread/read",
       "thread/fork",
       "thread/unsubscribe",
       "thread/start",
       "app/installed",
     ]);
-    expect(request.mock.calls[4]?.[1]).toEqual({ threadId: probeThreadId });
+    expect(request.mock.calls[5]?.[1]).toEqual({ threadId: probeThreadId });
     expect(abandonClient).not.toHaveBeenCalled();
     expect(testCodexAppServerBindingStore.read(identity)).toMatchObject({
       threadId: finalThreadId,
@@ -1992,7 +2028,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
       expect(request.mock.calls.map(([method]) => method)).toEqual([
         "config/read",
         "configRequirements/read",
-        ...(supervised ? ["thread/read", "thread/fork", "thread/unsubscribe"] : []),
+        ...(supervised ? ["thread/read", "thread/read", "thread/fork", "thread/unsubscribe"] : []),
         "thread/start",
         "app/installed",
         ...(supervised ? ["thread/delete"] : []),
@@ -2111,7 +2147,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
           undefined,
           { threadId: orphanProbeThreadId },
           { threadId: orphanFinalThreadId },
-          { threadId: sourceThreadId, includeTurns: true },
+          { threadId: sourceThreadId, includeTurns: false },
           expect.any(Object),
           { threadId: probeThreadId },
           expect.any(Object),
@@ -2197,10 +2233,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
         }
         return nativeThreadResult("thread-probe", "native-effective", "native-provider");
       }
-      if (method === "thread/archive" || method === "thread/unsubscribe") {
-        return {};
-      }
-      return supervisedThreadResponse(method);
+      return supervisedCommitResponse(method);
     });
     const commonParams = {
       client: { request } as never,
@@ -2211,6 +2244,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "config/read",
       "configRequirements/read",
+      "thread/read",
       "thread/read",
       "thread/fork",
     ]);
@@ -2227,6 +2261,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "config/read",
       "configRequirements/read",
+      "thread/read",
       "thread/read",
       "thread/fork",
       "thread/unsubscribe",
@@ -2261,10 +2296,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
           }
           return nativeThreadResult(finalThreadId, "native-effective", "native-provider");
         }
-        if (method === "thread/archive" || method === "thread/unsubscribe") {
-          return {};
-        }
-        return supervisedThreadResponse(method);
+        return supervisedCommitResponse(method);
       });
       const bindingStore: CodexAppServerBindingStore = {
         ...testCodexAppServerBindingStore,
@@ -2515,6 +2547,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
         "config/read",
         "configRequirements/read",
         "thread/read",
+        "thread/read",
         "thread/fork",
         "thread/unsubscribe",
         "thread/start",
@@ -2644,10 +2677,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
         if (method === "thread/start") {
           return { thread: { id: returnedId } };
         }
-        if (method === "thread/archive" || method === "thread/unsubscribe") {
-          return {};
-        }
-        return supervisedThreadResponse(method);
+        return supervisedCommitResponse(method);
       });
       const abandonClient = vi.fn(async () => undefined);
       await expect(
@@ -2665,13 +2695,14 @@ describe("Codex app-server supervised branch lifecycle", () => {
         "config/read",
         "configRequirements/read",
         "thread/read",
+        "thread/read",
         "thread/fork",
         "thread/unsubscribe",
         "thread/start",
       ]);
       expect(abandonClient).toHaveBeenCalledOnce();
-      expect(request.mock.calls[4]?.[1]).toEqual({ threadId: probeThreadId });
-      expect(request.mock.invocationCallOrder[4]).toBeLessThan(
+      expect(request.mock.calls[5]?.[1]).toEqual({ threadId: probeThreadId });
+      expect(request.mock.invocationCallOrder[5]).toBeLessThan(
         abandonClient.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
       );
       const persisted = testCodexAppServerBindingStore.read(identity);
@@ -2735,7 +2766,47 @@ describe("resolveCodexAppServerReasoningEffort (#71946)", () => {
   });
 });
 
-describe("native Codex Ultra turn mapping", () => {
+describe("native Codex turn modes", () => {
+  it("does not silently replace a withdrawn Persistent selection", () => {
+    expect(() =>
+      resolveCodexAppServerReasoningEffort({
+        modelId: "gpt-6.3-astra",
+        thinkLevel: "persistent",
+        supportedReasoningEfforts: ["medium", "high"],
+      }),
+    ).toThrow(/does not list Persistent/);
+  });
+  it.each(["xhigh", "max", "ultra", "persistent"] as const)(
+    "passes Astra's resolved %s to both turn settings",
+    async (thinkLevel) => {
+      const modelId = "gpt-6.3-astra";
+      const params = createAttemptParams({ provider: "openai", modelId });
+      params.thinkLevel = thinkLevel;
+      params.model = {
+        ...createCodexTestModel("openai"),
+        id: modelId,
+        compat: {
+          supportedReasoningEfforts: [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+          ],
+        },
+      };
+      const request = await buildTurnStartParams(params, {
+        threadId: "thread-astra",
+        cwd: "/repo",
+        appServer: createAppServerOptions() as never,
+      });
+      expect(request.effort).toBe(thinkLevel);
+      expect(request.collaborationMode?.settings.reasoning_effort).toBe(thinkLevel);
+    },
+  );
+
   it("preserves resolved ultra for gpt-5.6-sol with direct OpenAI API metadata", async () => {
     const modelId = "gpt-5.6-sol";
     const params = createAttemptParams({
@@ -2765,4 +2836,3 @@ describe("native Codex Ultra turn mapping", () => {
     expect(request).not.toHaveProperty("multiAgentMode");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

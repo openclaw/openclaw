@@ -1,12 +1,20 @@
-// Synthetic Gateway-only per-round measurement. Retained sampling is cumulative
-// from the seeded baseline; allocation and uninstrumented timing use separate runs.
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { getHeapSpaceStatistics } from "node:v8";
+import { getHeapSpaceStatistics, writeHeapSnapshot } from "node:v8";
 import { isMainThread } from "node:worker_threads";
 
 const targets = [
+  "projectBundleMcpServerCatalog",
+  "buildBundleMcpToolsFromCatalog",
+  "renderMcpServerHeader",
+  "createCodeModeNamespaceRuntime",
+  "restoreSourceCatalog",
+  "bindFactoryResult",
+  "buildAttemptSystemPrompt",
+  "formatToolSearchControlResult",
+  "normalizePlainJson",
+  "settleSqliteWorkerJob",
   "admitProviderRateLimitStream",
   "buildRequest",
   "buildOpenAIResponsesParams",
@@ -19,6 +27,22 @@ const targets = [
   "prepareEmbeddedAttemptSystemPrompt",
   "buildSystemPromptReport",
   "serializeLifecycle",
+  "ensureSandboxWorkspaceLayout",
+  "resolveSandboxContext",
+  "syncWorkspaceSkills",
+  "createSandboxBackend",
+  "ensureSandboxContainer",
+  "retainContainerSource",
+  "ensureSandboxBrowser",
+  "SessionManager",
+  "SubagentRunMap",
+  "SubagentSessionReadLookup",
+  "registerSubagentRun",
+  "createPluginInvocation",
+  "createSessionActor",
+  "putSessionRow",
+  "presentSessionRow",
+  "setTimeout",
 ];
 
 function summarizeProfile(profile) {
@@ -54,6 +78,21 @@ function summarizeProfile(profile) {
   };
 }
 
+function ownerCounts() {
+  const lifetimes = globalThis[Symbol.for("openclaw.preparedPluginLifetimes")];
+  const ephemeral = globalThis[Symbol.for("openclaw.ephemeralPreparedRegistryResources")];
+  const resources = {};
+  for (const name of process.getActiveResourcesInfo()) {
+    resources[name] = (resources[name] ?? 0) + 1;
+  }
+  return {
+    preparedPluginLifetimes: lifetimes?.active.size ?? null,
+    preparedPluginRetirements: lifetimes?.retirements.size ?? null,
+    ephemeralPreparedRegistryViews: ephemeral?.views.size ?? null,
+    referencedResources: resources,
+  };
+}
+
 if (isMainThread && process.send) {
   const inspector = new Session();
   inspector.connect();
@@ -64,7 +103,6 @@ if (isMainThread && process.send) {
   async function observe(message) {
     const elapsedMs = startedAt === undefined ? 0 : performance.now() - startedAt;
     const used = cpu ? process.threadCpuUsage(cpu) : { user: 0, system: 0 };
-    // Drop the prior event-loop turn's handles and collect twice before measuring.
     await nextTurn();
     await inspector.post("HeapProfiler.collectGarbage");
     await nextTurn();
@@ -108,6 +146,8 @@ if (isMainThread && process.send) {
       spaces,
       hostLoad: loadavg(),
       sampled,
+      ownerCounts: ownerCounts(),
+      snapshotPath: message.snapshotPath ? writeHeapSnapshot(message.snapshotPath) : undefined,
     };
     cpu = process.threadCpuUsage();
     startedAt = performance.now();

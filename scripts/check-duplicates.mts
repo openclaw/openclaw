@@ -42,6 +42,7 @@ const targets = [
   "runtime-process-scripts.generated.mjs",
   "node-version.mjs",
   "openclaw.mjs",
+  "release-launcher-forward.mjs",
   "standalone-runtime-profile.mjs",
   "tsdown.ai.config.ts",
   "tsdown.config.ts",
@@ -52,7 +53,6 @@ const targets = [
 const sourceExtensions = new Set([".ts", ".tsx", ".js", ".mjs", ".cjs"]);
 const sourcePattern = "**/*.{ts,tsx,js,mjs,cjs}";
 const testPattern = "**/*.{test,e2e.test,live.test}.{ts,tsx,js,mjs,cjs}";
-// Keep local agent support trees and vendored snapshots classified but outside jscpd.
 const intentionallyUnscannedPrefixes = [".agents/", "vendor/"];
 
 const generatedIgnores = [
@@ -64,7 +64,6 @@ const generatedIgnores = [
   "**/.build/**",
   "**/.artifacts/**",
   "vendor/**",
-  // napi-rs generates the iroh binding loader and its type declarations.
   "crates/openclaw-iroh-node/index.js",
   "crates/openclaw-iroh-node/index.d.ts",
 ];

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
 import type {
   SandboxBackendCommandParams,
   SandboxBackendCommandResult,
@@ -12,8 +13,12 @@ import {
   type RemoteShellSandboxHandle,
 } from "./remote-fs-bridge.js";
 import {
+  ADMIT_REMOTE_WORKSPACE_ROOT,
+  PUBLISH_REMOTE_SKILLS,
   PUBLISH_REMOTE_WORKSPACE,
   CLEANUP_REMOTE_WORKSPACE_STAGE,
+  RECOVER_REMOTE_SKILLS_UPLOAD,
+  VERIFY_REMOTE_SKILLS,
 } from "./remote-shell-bootstrap-python.js";
 import {
   buildRemoteCommand,
@@ -22,8 +27,12 @@ import {
   ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT,
 } from "./remote-shell-command.js";
 import type { RemoteShellSandboxSession } from "./remote-shell-transport.js";
+import { describeSkillsWorkspace } from "./remote-skills-manifest.js";
 
 type PendingExec = { session: RemoteShellSandboxSession; cleanup: () => Promise<void> };
+
+const remoteSkillsRefreshTails = new Map<string, Promise<void>>();
+const REMOTE_SKILLS_CLEANUP_TIMEOUT_MS = 5_000;
 
 type PreprovisionedRemoteWorkdir = { runtimeId: string; remoteWorkspaceDir: string };
 type ResolvedRemoteRuntimePaths = {
@@ -35,6 +44,7 @@ type ResolvedRemoteRuntimePaths = {
 };
 export type RemoteShellSandboxBackendOptions = {
   createSession: () => Promise<RemoteShellSandboxSession>;
+  prepareCurrent?: () => Promise<void>;
   backendId?: string;
   runtimeId?: string;
   configLabel?: string;
@@ -122,9 +132,11 @@ class RemoteShellSandboxBackendImpl {
           this.pendingExecs.set(finalizeToken, { session, cleanup: prepared.cleanup });
           return {
             argv: prepared.argv,
+            ...(prepared.launch ? { launch: prepared.launch } : {}),
             env: prepared.env,
             cwd: prepared.cwd,
             stdinMode: "pipe-open",
+            prepareCurrent: this.params.prepareCurrent,
             assertCurrent: this.params.createParams.assertRuntimeCurrent,
             finalizeToken,
           };
@@ -174,8 +186,6 @@ class RemoteShellSandboxBackendImpl {
     if (this.ensurePromise) {
       return await this.ensurePromise;
     }
-    // Concurrent exec/fs calls share one remote copy bootstrap; failures reset
-    // the promise so the next call can retry after transient transport errors.
     this.ensurePromise = this.ensureRuntimeInner();
     try {
       await this.ensurePromise;
@@ -187,8 +197,6 @@ class RemoteShellSandboxBackendImpl {
 
   private async ensureRuntimeInner(): Promise<void> {
     if (this.params.preprovisionedWorkdir) {
-      // The placement lifecycle owns this exact worktree. Backend mirroring here would overwrite
-      // managed files and bypass the placement's manifest/reconciliation boundary.
       return;
     }
     const session = await this.createSession();
@@ -197,10 +205,9 @@ class RemoteShellSandboxBackendImpl {
       this.params.createParams.assertRuntimeCurrent?.();
       const exists = await session.runCommand({
         remoteCommand: buildRemoteCommand([
-          "/bin/sh",
+          "python3",
           "-c",
-          'if [ -d "$1" ]; then printf "1\\n"; else printf "0\\n"; fi',
-          "openclaw-sandbox-check",
+          ADMIT_REMOTE_WORKSPACE_ROOT,
           this.params.runtimePaths.runtimeRootDir,
         ]),
       });
@@ -213,9 +220,8 @@ class RemoteShellSandboxBackendImpl {
         remoteCommand: buildRemoteCommand([
           "/bin/sh",
           "-c",
-          'mkdir -p -- "$1" && (umask 077; mkdir -- "$2")',
+          'umask 077; mkdir -- "$1"',
           "openclaw-sandbox-stage",
-          path.posix.dirname(candidate),
           candidate,
         ]),
       });
@@ -251,19 +257,7 @@ class RemoteShellSandboxBackendImpl {
       stagingRoot = undefined;
     } finally {
       if (stagingRoot) {
-        // Preserve the original failure. An unreachable orphan never becomes a
-        // completed workspace, and cleanup must not guess at other publishers.
-        await session
-          .runCommand({
-            remoteCommand: buildRemoteCommand([
-              "python3",
-              "-c",
-              CLEANUP_REMOTE_WORKSPACE_STAGE,
-              stagingRoot,
-            ]),
-            allowFailure: true,
-          })
-          .catch(() => undefined);
+        await this.cleanupRemoteStage(session, CLEANUP_REMOTE_WORKSPACE_STAGE, [stagingRoot]);
       }
       await session.dispose();
     }
@@ -332,50 +326,110 @@ class RemoteShellSandboxBackendImpl {
     session: RemoteShellSandboxSession,
     signal?: AbortSignal,
   ): Promise<void> {
-    if (
-      this.params.preprovisionedWorkdir ||
-      this.params.createParams.cfg.workspaceAccess !== "rw" ||
-      !this.params.createParams.skillsWorkspaceDir
-    ) {
+    const { cfg, skillsWorkspaceDir } = this.params.createParams;
+    if (this.params.preprovisionedWorkdir || cfg.workspaceAccess !== "rw" || !skillsWorkspaceDir) {
       return;
     }
-    await this.clearRemoteDirectory(
-      session,
-      this.params.runtimePaths.remoteSkillsWorkspaceDir,
+    const { remoteSkillsWorkspaceDir, runtimeRootDir } = this.params.runtimePaths;
+    await enqueueKeyedTask({
+      tails: remoteSkillsRefreshTails,
+      key: JSON.stringify([
+        this.params.backendId,
+        this.params.runtimeId ?? this.params.configLabel ?? cfg.ssh.target,
+        remoteSkillsWorkspaceDir,
+      ]),
       signal,
-    );
-    const hasSkills = await isExistingDirectory(this.params.createParams.skillsWorkspaceDir);
-    signal?.throwIfAborted();
-    if (!hasSkills) {
-      return;
-    }
-    this.params.createParams.assertRuntimeCurrent?.();
-    await session.uploadDirectory({
-      localDir: this.params.createParams.skillsWorkspaceDir,
-      remoteDir: this.params.runtimePaths.remoteSkillsWorkspaceDir,
-      remoteRootDir: this.params.runtimePaths.runtimeRootDir,
-      signal,
+      task: async () => {
+        const hasSkills = await isExistingDirectory(skillsWorkspaceDir);
+        signal?.throwIfAborted();
+        this.params.createParams.assertRuntimeCurrent?.();
+        const stageName = `upload-${randomUUID()}`;
+        const stagingDir = path.posix.join(remoteSkillsWorkspaceDir, ".staging", stageName);
+        const scriptArgs = [runtimeRootDir, remoteSkillsWorkspaceDir, stageName];
+        const expected = hasSkills ? await describeSkillsWorkspace(skillsWorkspaceDir, signal) : {};
+        const runScript = (script: string, stdin?: string) =>
+          session.runCommand({
+            remoteCommand: buildRemoteCommand(["python3", "-c", script, ...scriptArgs]),
+            stdin,
+            signal,
+          });
+        const checkCurrent = () => {
+          signal?.throwIfAborted();
+          this.params.createParams.assertRuntimeCurrent?.();
+        };
+        const verification = await runScript(VERIFY_REMOTE_SKILLS, JSON.stringify(expected));
+        if (verification.stdout.toString("utf8").trim() === "unchanged") {
+          return;
+        }
+        checkCurrent();
+        let staged = !hasSkills;
+        while (!staged) {
+          try {
+            await session.uploadDirectory({
+              localDir: skillsWorkspaceDir,
+              remoteDir: stagingDir,
+              remoteRootDir: runtimeRootDir,
+              signal,
+            });
+            staged = true;
+          } catch (error) {
+            const recovery = await this.cleanupRemoteStage(
+              session,
+              RECOVER_REMOTE_SKILLS_UPLOAD,
+              [...scriptArgs, signal?.aborted ? "stage" : "reclaim"],
+              AbortSignal.timeout(REMOTE_SKILLS_CLEANUP_TIMEOUT_MS),
+            );
+            if (recovery === "full") {
+              throw new Error(
+                "The sandbox host has no disk space to update changed skills. The current skills were kept. Free some space on the sandbox host and try again.",
+                { cause: error },
+              );
+            }
+            if (recovery !== "reclaimed") {
+              throw error;
+            }
+          }
+          checkCurrent();
+        }
+        checkCurrent();
+        await session.runCommand({
+          remoteCommand: buildRemoteCommand([
+            "/bin/sh",
+            "-c",
+            [
+              ...(hasSkills
+                ? ['[ -d "$1" ] || { echo "uploaded skills are missing: $1" >&2; exit 1; }']
+                : []),
+              ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT,
+              'script="$3"; shift 3',
+              'exec python3 -c "$script" "$@"',
+            ].join("\n"),
+            "openclaw-sandbox-skills-publish",
+            stagingDir,
+            runtimeRootDir,
+            PUBLISH_REMOTE_SKILLS,
+            ...scriptArgs,
+          ]),
+          signal,
+        });
+      },
     });
   }
 
-  private async clearRemoteDirectory(
+  private async cleanupRemoteStage(
     session: RemoteShellSandboxSession,
-    remoteDir: string,
+    script: string,
+    args: string[],
     signal?: AbortSignal,
-  ): Promise<void> {
-    signal?.throwIfAborted();
-    this.params.createParams.assertRuntimeCurrent?.();
-    await session.runCommand({
-      remoteCommand: buildRemoteCommand([
-        "/bin/sh",
-        "-c",
-        `${ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT}\nfind "$1" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +`,
-        "openclaw-sandbox-clear",
-        remoteDir,
-        this.params.runtimePaths.runtimeRootDir,
-      ]),
-      signal,
-    });
+  ): Promise<string> {
+    const result = await session
+      .runCommand({
+        remoteCommand: buildRemoteCommand(["python3", "-c", script, ...args]),
+        allowFailure: true,
+        signal,
+      })
+      .catch(() => undefined);
+    return result?.stdout.toString("utf8").trim() ?? "";
   }
 
   async runRemoteShellScript(
@@ -432,7 +486,6 @@ function isRemotePathInsideRoot(root: string, candidate: string): boolean {
   );
 }
 
-// Preserve existing remote workspace identities across transport changes.
 export function resolveRemoteShellRuntimePaths(
   workspaceRoot: string,
   scopeKey: string,
@@ -483,8 +536,6 @@ function buildRemoteShellRuntimeId(scopeKey: string): string {
   if (/:workspace:[a-f0-9]{32}$/i.test(trimmed)) {
     return `openclaw-ssh-workspace-${hashTextSha256(trimmed).slice(0, 32)}`;
   }
-  // Keep the path human-readable while hashing the original scope to avoid
-  // collisions after normalization and truncation.
   const safe = trimmed
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")

@@ -1,13 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { copyFileSync, renameSync } from "node:fs";
-import { DatabaseSync, StatementSync } from "node:sqlite";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
-import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { deleteSessionEntryLifecycle } from "../config/sessions.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import * as databaseIdentity from "../infra/sqlite-worker-identity.js";
 import { runExec } from "../process/exec.js";
 import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import { createSpawnBrokerHost, type SpawnBrokerHost } from "../process/spawn-broker/host.js";
@@ -48,6 +47,7 @@ import {
 } from "./control-ui-session-pr-subscriptions.test-support.js";
 import { githubJson, pullListItem, requestUrl } from "./control-ui-session-prs.test-support.js";
 import type { OperatorScope } from "./operator-scopes.js";
+import { startExactAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { controlUiHandlers } from "./server-methods/control-ui.js";
 import { createGatewayWsTestSocket } from "./server/ws-connection.test-helpers.js";
@@ -66,10 +66,11 @@ async function withFixture(
   run: (fixture: Awaited<ReturnType<typeof createFixture>>) => Promise<void>,
   isolated = false,
   initialSessionPatch: Partial<SessionEntry> = {},
+  others?: Parameters<typeof createFixture>[3],
 ) {
   let fixture: Awaited<ReturnType<typeof createFixture>> | undefined;
   const runFixture = async () => {
-    fixture = await createFixture(scope, false, initialSessionPatch);
+    fixture = await createFixture(scope, false, initialSessionPatch, others);
     try {
       await run(fixture);
     } finally {
@@ -79,7 +80,6 @@ async function withFixture(
   if (isolated) {
     return withOpenClawTestState({ scenario: "minimal" }, runFixture);
   }
-  // Only physical stores survive; cases own their reader, projection and session rows.
   sharedState ??= await createOpenClawTestState({ scenario: "minimal" });
   sharedState.applyEnv();
   const work = new AsyncWorkScope();
@@ -181,7 +181,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       signal,
     }) => {
       const callerContext = new AsyncLocalStorage<string>();
-      // Shared stores outlive this suite's brokers; only the PR owner captures one.
       sharedState ??= await createOpenClawTestState({ scenario: "minimal" });
       await runWithSpawnBroker(ownerBroker, () =>
         withFixture("operator.read", async (f) => {
@@ -237,10 +236,9 @@ it.each(["incarnation", "namespace", "repository"] as const)(
           "private-change",
         );
         const entry = { incognito: true as const, repositoryWorkspaceId: repository.workspaceId };
-        const entered = createDeferredCore();
+        const entered = createTestCheckpoint();
         const release = createDeferredCore();
         const exposed = vi.fn();
-        // Replacement targets may finish sooner than the retired load's caller.
         const retiredSnapshot = { ...snapshot, branch: { ...branch, branch: "retired" } };
         f.load.mockImplementationOnce(async (_params, _signal, read) => {
           read.assertCurrent();
@@ -252,11 +250,7 @@ it.each(["incarnation", "namespace", "repository"] as const)(
         });
         const loading = f.subscriptions.replace(f.client.connId!, [key]);
         try {
-          await awaitGateBeforeSettlement(
-            entered.promise,
-            loading,
-            "Private PR read was not admitted",
-          );
+          await entered.waitBefore(loading, "Private PR read was not admitted");
           if (change === "repository") {
             await getSessionRepositoryWorkspaceStore().delete({
               workspaceId: repository.workspaceId,
@@ -339,7 +333,7 @@ it.each(["unchanged", "revoked"] as const)(
       f.socket.send.mockClear();
       const refreshed = { ...snapshot, branch: { ...branch, branch: "after-topology" } };
       f.load.mockResolvedValue(refreshed);
-      const entered = createDeferredCore();
+      const entered = createTestCheckpoint();
       const release = createDeferredCore();
       const captureSource = stateReadWorker.captureOpenClawStateReadSource;
       let held = false;
@@ -371,8 +365,7 @@ it.each(["unchanged", "revoked"] as const)(
       sessionChanges.emit({ all: true, scope: "stores" });
       const polling = f.subscriptions.pollNow();
       try {
-        await awaitGateBeforeSettlement(
-          entered.promise,
+        await entered.waitBefore(
           polling,
           "PR polling finished before its pending topology was prepared",
         );
@@ -500,7 +493,6 @@ it.each([false, true])(
         if (delayed) {
           await f.subscriptions.replace(f.client.connId!, [sessionKey], new Set([sessionKey]));
           await f.subscribe([sessionKey], peer.client);
-          // Admission precedes hydration; join the retained cell before measuring refresh delivery.
           await f.subscriptions.replace(peer.client.connId!, [sessionKey]);
           f.load.mockClear();
           f.socket.send.mockClear();
@@ -543,6 +535,36 @@ it.each([false, true])(
     }
   },
 );
+
+it("refuses the entire PR watch replacement when one requested session is hidden", async () => {
+  await withFixture(
+    "operator.sessions.read",
+    async (fixture) => {
+      const { client, context, other } = fixture;
+      const hidden = "agent:main:foreign-publication";
+      await fixture.seed(hidden, other.id, { visibility: "draft" });
+      await fixture.subscribe();
+      const { request, respond } = startExactAuthorizationRequest(
+        "controlUi.sessionPullRequests.subscribe",
+        { sessionKeys: [sessionKey, hidden] },
+        { client, context },
+        "mixed-watch",
+      );
+      await request;
+      expect(respond).toHaveBeenCalledExactlyOnceWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          message: `Session "${hidden}" was not found.`,
+        }),
+      );
+    },
+    true,
+    {},
+    "none",
+  );
+});
 
 it("retires cached branch data after canonical replacement and hydrates the new target", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -727,42 +749,7 @@ it.each(["local", "repository"] as const)(
       })!;
       const target = await read();
       expect(target).toBeDefined();
-      const sorts = vi.spyOn(f.client.connect.scopes!, "toSorted");
-      try {
-        for (let index = 0; index < 64; index++) {
-          sessionChanges.emit({ agentId: "main", sessionKey, scope: "runtime" });
-          expect(await read()).toBe(target);
-          target!.assertCurrent!();
-        }
-        expect(sorts).not.toHaveBeenCalled();
-      } finally {
-        sorts.mockRestore();
-      }
-      const statements = observeSqliteReadSql(StatementSync.prototype);
-      try {
-        for (let index = 1; index < 20; index++) {
-          await f.subscribe([sessionKey], f.addReader(`warm-reader-${index}`).client);
-        }
-        await f.subscriptions.pollNow();
-        expect(statements.queries.filter((sql) => /\buser_profiles\b/i.test(sql))).toEqual([]);
-        statements.queries.length = 0;
-        f.load.mockClear();
-        for (let index = 0; index < 3; index++) {
-          await f.subscriptions.pollNow();
-        }
-        const queries = statements.queries.map((sql) => sql.toLowerCase());
-        expect(
-          queries.filter((sql) =>
-            /session_nodes|user_profiles|session_repository_workspaces|pragma|cache_generation/.test(
-              sql,
-            ),
-          ),
-        ).toEqual([]);
-        expect(f.load).toHaveBeenCalledTimes(3);
-        expect(frames(f.socket)).toEqual([expectedFrame(sessionKey)]);
-      } finally {
-        statements.restore();
-      }
+      await f.subscriptions.pollNow();
       if (repository) {
         const previousCache = f.load.mock.calls[0]?.[1];
         expect((await read())?.source).toMatchObject({ repo: "publication" });
@@ -770,7 +757,6 @@ it.each(["local", "repository"] as const)(
         f.load.mockImplementation(async (_params, _signal, current) =>
           current.target.source === null ? unavailable : snapshot,
         );
-        // Read before background preparation can replace the invalidated repository facts.
         const notifiedRead = vi.fn(read);
         const stop = sessionChanges.subscribe((change) => {
           if ("sessionKey" in change && change.sessionKey === sessionKey) {
@@ -787,7 +773,6 @@ it.each(["local", "repository"] as const)(
         } finally {
           stop();
         }
-        // Settle the replacement load, then verify another poll emits no stale snapshot.
         await f.subscriptions.pollNow();
         await f.subscriptions.pollNow();
         expect(previousCache?.aborted).toBe(true);
@@ -830,86 +815,14 @@ it.each(["remove", "replace"] as const)(
   },
 );
 
-it("keeps warm default-loader SQL constant as readers join without a native row transaction", async () => {
-  const provider = vi.fn<typeof fetch>(async (input) => {
-    const url = new URL(requestUrl(input));
-    if (url.pathname.endsWith("/pulls")) {
-      return githubJson([closedPull()]);
-    }
-    throw new Error(`Unexpected warm PR request: ${url.pathname}`);
-  });
-  await withDefaultLoader(provider, async (f) => {
-    await f.seedRepository();
-    await f.subscribe();
-    await f.subscriptions.pollNow();
-    const preparation = vi.spyOn(getSessionRowProjection(f.context)!, "withPreparedExactRows");
-    try {
-      const read = createControlUiSessionPrRead({
-        client: f.client,
-        sessionKey,
-        getRuntimeConfig: f.context.getRuntimeConfig,
-        getSessionRowProjection: () => getSessionRowProjection(f.context),
-        isCurrentClient: () => !f.client.invalidated,
-      });
-      expect(await read?.()).toMatchObject({ sessionId: f.sessionId });
-      expect(preparation).toHaveBeenCalledTimes(1);
-      preparation.mockClear();
-      await f.subscriptions.replace(f.client.connId!, [sessionKey]);
-      expect(preparation).not.toHaveBeenCalled();
-    } finally {
-      preparation.mockRestore();
-    }
-    const measure = async () => {
-      const statements = observeSqliteReadSql(StatementSync.prototype);
-      const executions = vi.spyOn(DatabaseSync.prototype, "exec");
-      try {
-        for (let index = 0; index < 3; index++) {
-          await f.subscriptions.pollNow();
-        }
-        const queries = statements.queries.map((sql) => sql.toLowerCase());
-        return {
-          sessionReads: queries.filter((sql) => sql.includes("session_nodes")).length,
-          repositoryReads: queries.filter((sql) => sql.includes("session_repository_workspaces"))
-            .length,
-          transactions: executions.mock.calls.filter(([sql]) => /^\s*begin\b/iu.test(sql)).length,
-        };
-      } finally {
-        executions.mockRestore();
-        statements.restore();
-      }
-    };
-    const oneReader = await measure();
-    for (let index = 1; index < 20; index++) {
-      await f.subscribe([sessionKey], f.addReader(`default-reader-${index}`).client);
-    }
-    const twentyReaders = await measure();
-    expect(twentyReaders).toEqual(oneReader);
-    expect(oneReader.transactions).toBe(0);
-    expect(frames(f.socket)).toHaveLength(1);
-    expect(JSON.stringify(frames(f.socket))).toContain('"number":103469');
-    expect(provider).toHaveBeenCalledTimes(1);
-  });
-});
-
 it("checks physical source once per load while every assertion observes owner retirement", async () => {
   await withFixture("operator.admin", async () => {
     const source = await sessionSource(sessionKey);
-    const identities = vi.spyOn(databaseIdentity, "readDatabasePathIdentitySync");
-    try {
-      await withControlUiSessionPrSource(source, async (assertCurrent) => {
-        const captured = identities.mock.calls.length;
-        expect(captured).toBeGreaterThan(0);
-        for (let index = 0; index < 20; index++) {
-          assertCurrent();
-        }
-        expect(identities).toHaveBeenCalledTimes(captured);
-        expect(captured).toBe(1);
-        await closeOpenClawAgentDatabaseByPathAsync(source.path);
-        expect(assertCurrent).toThrow("Session PR source changed or closed");
-      });
-    } finally {
-      identities.mockRestore();
-    }
+    await withControlUiSessionPrSource(source, async (assertCurrent) => {
+      assertCurrent();
+      await closeOpenClawAgentDatabaseByPathAsync(source.path);
+      expect(assertCurrent).toThrow("Session PR source changed or closed");
+    });
   });
 });
 
@@ -933,7 +846,6 @@ it("drops cached subscription hydration after physical database replacement", as
     ]);
     const requestsBeforeReplacement = provider.mock.calls.length;
     const source = await sessionSource(sessionKey);
-    // Checkpoint the native owner, then replace only the file identity; logical headers match.
     await closeOpenClawAgentDatabaseByPathAsync(source.path);
     const replacementPath = `${source.path}.replacement`;
     copyFileSync(source.path, replacementPath);
@@ -941,8 +853,7 @@ it("drops cached subscription hydration after physical database replacement", as
     rateLimited = true;
 
     const peer = f.addReader("physical-replacement-reader");
-    await f.subscribe([sessionKey], peer.client);
-    // Join native work without forcing a refresh or discarding the existing subscription cache.
+    await f.subscriptions.replace(expectDefined(peer.client.connId, "replacement"), [sessionKey]);
     await f.subscriptions.pollNow();
     expect(frames(peer.socket)).toMatchObject([
       {

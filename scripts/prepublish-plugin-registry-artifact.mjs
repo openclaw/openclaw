@@ -232,7 +232,6 @@ function findPublishablePlugin(repoRoot, packageName) {
 }
 
 function runChecked(command, args, cwd) {
-  // The CLI stdout is a JSON contract; child build and pack diagnostics belong on stderr.
   const result = spawnSync(command, args, { cwd, encoding: "utf8", stdio: ["ignore", 2, 2] });
   if (result.status !== 0) {
     throw new Error(`${command} ${args.join(" ")} failed with status ${String(result.status)}`);
@@ -262,7 +261,6 @@ function readPreparedRegistryPackages(preparedBundleDir, sourceSha, candidateVer
       tarball: entry.tarballName,
       sha256: entry.tarballSha256,
     };
-    // dependencyTarballs is the root install subset of the complete core set.
     const existing = packages.get(value.name);
     if (existing && JSON.stringify(existing) !== JSON.stringify(value)) {
       throw new Error(`prepared npm bundle contains conflicting package ${value.name}`);
@@ -295,15 +293,12 @@ function assertCompatibleRuntimePlugins(
     cwd: repoRoot,
     encoding: "utf8",
   }).trim();
-  // Older selected releases have no runtime floor. Untracked files cannot add one.
   if (!trackedPolicy) {
     return;
   }
   if (!/^100(?:644|755) blob /u.test(trackedPolicy)) {
     throw new Error("selected runtime plugin policy must be a tracked regular file");
   }
-  // This selected-source module is import-free, erasable TS. A fresh process avoids
-  // reusing a cached policy when a synchronous caller advances the same checkout.
   const candidates = JSON.parse(
     execFileSync(
       process.execPath,
@@ -335,7 +330,6 @@ process.stdout.write(JSON.stringify(candidates));`,
     ) {
       continue;
     }
-    // Only creation needs the source owner; copied verifiers stay dependency-light.
     const { isRuntimeAdmissibleForFloor } = createRequire(import.meta.url)(
       "../src/infra/semver.ts",
     );
@@ -421,17 +415,32 @@ export function createPrepublishPluginRegistryArtifact(params) {
       fs.constants.COPYFILE_EXCL,
     );
   }
-  for (const { packageName, packageDir } of pluginSources) {
+  const batchEntry = path.join(repoRoot, "scripts/lib/plugin-npm-build-and-pack-batch.mts");
+  const batchSize = fs.existsSync(batchEntry) ? 4 : 1;
+  for (let offset = 0; offset < pluginSources.length; offset += batchSize) {
+    const batch = pluginSources.slice(offset, offset + batchSize);
+    const { packageDir } = batch[0];
     const before = new Set(fs.readdirSync(outputDir));
     const buildAndPack = path.join(repoRoot, "scripts/lib/plugin-npm-build-and-pack.mts");
-    if (fs.existsSync(buildAndPack)) {
+    if (batchSize > 1) {
+      runChecked(
+        process.execPath,
+        [
+          "--import",
+          "./scripts/tsx.mjs",
+          batchEntry,
+          outputDir,
+          ...batch.map((entry) => entry.packageDir),
+        ],
+        repoRoot,
+      );
+    } else if (fs.existsSync(buildAndPack)) {
       runChecked(
         process.execPath,
         ["--import", "./scripts/tsx.mjs", buildAndPack, packageDir, outputDir],
         repoRoot,
       );
     } else {
-      // Stable release harnesses predate the combined entry; their own builders own packaging.
       runChecked(
         process.execPath,
         [path.join(repoRoot, "scripts/lib/plugin-npm-runtime-build.mjs"), packageDir],
@@ -455,21 +464,26 @@ export function createPrepublishPluginRegistryArtifact(params) {
       );
     }
     const created = fs.readdirSync(outputDir).filter((name) => !before.has(name));
-    if (created.length !== 1 || !TARBALL_PATTERN.test(created[0])) {
-      throw new Error(`${packageName} pack must create exactly one .tgz`);
+    if (created.length !== batch.length || created.some((name) => !TARBALL_PATTERN.test(name))) {
+      throw new Error("plugin pack must create exactly one .tgz per package");
     }
-    const tarball = created[0];
-    const tarballPath = path.join(outputDir, tarball);
-    const packedPackage = readTarballPackageJson(tarballPath);
-    if (packedPackage.name !== packageName || packedPackage.version !== params.candidateVersion) {
-      throw new Error(`${packageName} packed identity differs from the candidate`);
+    const expectedNames = new Set(batch.map((entry) => entry.packageName));
+    for (const tarball of created) {
+      const tarballPath = path.join(outputDir, tarball);
+      const packedPackage = readTarballPackageJson(tarballPath);
+      if (
+        packedPackage.version !== params.candidateVersion ||
+        !expectedNames.delete(packedPackage.name)
+      ) {
+        throw new Error(`${tarball} packed identity differs from the candidate batch`);
+      }
+      packages.push({
+        name: packedPackage.name,
+        version: params.candidateVersion,
+        tarball,
+        sha256: sha256File(tarballPath),
+      });
     }
-    packages.push({
-      name: packageName,
-      version: params.candidateVersion,
-      tarball,
-      sha256: sha256File(tarballPath),
-    });
   }
   const manifest = {
     schema: SCHEMA,

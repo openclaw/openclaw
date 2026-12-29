@@ -4,7 +4,6 @@ import { mkdirSync, readdirSync } from "node:fs";
 import nodePath from "node:path";
 import { afterEach, beforeEach, expect, it, vi, afterAll, describe } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createContextEngineLogicalTurnLease } from "../agents/harness/context-engine-logical-turn.js";
 import { ensureCliPluginRegistryLoaded } from "../cli/plugin-registry-loader.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -40,6 +39,7 @@ import { getProcessStartTime } from "../shared/pid-alive.js";
 import { seedNativeVersionZeroState } from "../state/native-version-zero.test-support.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
+import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { LegacyContextEngine } from "./legacy.js";
 import { registerLegacyContextEngine } from "./legacy.registration.js";
 import {
@@ -73,14 +73,14 @@ import {
 import type { ContextEngine } from "./types.js";
 
 describe("selection", () => {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const tempDirs = useSessionStoreTempDirs(afterEach, "context-engine-selection-");
   const engineId = "synthetic-engine";
   const ownerId = "synthetic-owner";
   const selectedConfig = { plugins: { slots: { contextEngine: engineId } } };
   const legacySelection = { id: "legacy", owner: undefined, failure: undefined };
 
   beforeEach(async () => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("context-engine-selection-"));
+    vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make());
     await resetContextEngineRuntimeQuarantineForTests();
   });
   afterEach(async () => {
@@ -319,7 +319,6 @@ describe("foreground admission", () => {
         expect(await listQuarantines()).toEqual([]);
         expect(log).not.toHaveBeenCalled();
         if (mode === "closed-scope") {
-          // The same registration remains usable by a fresh caller, without reactivation.
           const engine = await resolve();
           expect(configuredFactory).toHaveBeenCalledOnce();
           expect(fallbackFactory).not.toHaveBeenCalled();
@@ -392,7 +391,6 @@ describe("foreground admission", () => {
           await outcome.engine.dispose?.();
         }
         await resources.release();
-        // A rejected factory may still own cooperative descendants; admission joins them.
         expect(owner.hasPendingWork).toBe(true);
         expect(retired).not.toHaveBeenCalled();
         cleanupGate.resolve();
@@ -528,7 +526,6 @@ describe("quarantine health", () => {
     await withStateDirEnv("openclaw-context-engine-health-receipt-", async () => {
       await recordPersisted(makeQuarantine({ engineId: "other" }));
       await clearPersisted("lossless-claw", process.pid);
-      // Queue without awaiting: the clear must follow the accepted namespace write.
       const write = recordPersisted(makeQuarantine());
       await clearPersisted("lossless-claw", process.pid);
       await write;

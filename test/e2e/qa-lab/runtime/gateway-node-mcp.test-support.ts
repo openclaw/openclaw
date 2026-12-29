@@ -11,8 +11,12 @@ import type { createQaGatewayChild, QaGatewayChild } from "../../../../extension
 import type { NodePluginToolDescriptor } from "../../../../packages/gateway-protocol/src/schema/nodes.js";
 import type { McpServerConfig } from "../../../../src/config/types.mcp.js";
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
+import {
+  ensureSqliteLibrarySelected,
+  withSelectedSqliteLibraryEnv,
+} from "../../../../src/infra/bun-sqlite-library.js";
 import { signalProcessTree } from "../../../../src/process/kill-tree.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../../helpers/promise.js";
+import { createDeferred, withinTest } from "../../../helpers/promise.js";
 
 export const TEST_TIMEOUT_MS = 180_000;
 const WAIT_TIMEOUT_MS = 30_000;
@@ -99,7 +103,6 @@ export function startMcpGateway(
       executablePath: process.execPath,
       argsPrefix: ["dist/index.js"],
       cwd: repoRoot,
-      // MCP transport recovery needs no packaged-install repair.
       usePackagedPlugins: false,
     },
     transportBaseUrl: "http://127.0.0.1",
@@ -171,8 +174,6 @@ function captureChild(child: ChildProcess): CapturedChild {
     }));
   };
   const exited = once(child, "exit").then(async () => {
-    // The root PID still identifies this task-owned tree at exit delivery. Reap
-    // descendants before any retained numeric process-group authority can age.
     await signalTree("SIGKILL");
   });
   return {
@@ -181,6 +182,26 @@ function captureChild(child: ChildProcess): CapturedChild {
     logs: () => `stdout:\n${stdout}\nstderr:\n${stderr}`,
     signalTree,
   };
+}
+
+async function waitForChildReady<T>(
+  captured: CapturedChild,
+  ready: Promise<T>,
+  signal: AbortSignal,
+  exitMessage: string,
+): Promise<T> {
+  const closed = new Promise<void>((resolve) => {
+    captured.child.once("close", () => resolve());
+  });
+  const result = await withinTest(
+    Promise.race([ready.then((value) => ({ value })), captured.exited]),
+    signal,
+  );
+  if (!result || captured.child.exitCode !== null || captured.child.signalCode !== null) {
+    await withinTest(closed, signal);
+    throw new Error(`${exitMessage}:\n${captured.logs()}`);
+  }
+  return result.value;
 }
 
 export function createChildEnv(params: {
@@ -230,17 +251,13 @@ export async function startHttpFixture(params: {
       throw new Error("HTTP MCP fixture stdout was not piped");
     }
     lines = createInterface({ input: captured.child.stdout });
-    const line = await withinTest(
-      awaitGateBeforeSettlement(
-        new Promise<string>((resolve) => {
-          lines?.once("line", resolve);
-        }),
-        captured.exited.then(() => {
-          throw new Error(`HTTP MCP fixture exited before readiness:\n${captured.logs()}`);
-        }),
-        "HTTP MCP fixture exited before readiness",
-      ),
+    const line = await waitForChildReady(
+      captured,
+      new Promise<string>((resolve) => {
+        lines?.once("line", resolve);
+      }),
       params.signal,
+      "HTTP MCP fixture exited before readiness",
     );
     const value: unknown = JSON.parse(line);
     if (
@@ -266,8 +283,14 @@ export async function startHttpFixture(params: {
   }
 }
 
-export function startNodeProcess(gatewayPort: number, nodeEnv: NodeJS.ProcessEnv): CapturedChild {
-  return spawnCaptured(
+export async function startNodeProcess(
+  gatewayPort: number,
+  nodeEnv: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+): Promise<CapturedChild> {
+  signal.throwIfAborted();
+  ensureSqliteLibrarySelected();
+  const captured = spawnCaptured(
     [
       "dist/index.js",
       "node",
@@ -279,8 +302,31 @@ export function startNodeProcess(gatewayPort: number, nodeEnv: NodeJS.ProcessEnv
       "--display-name",
       NODE_DISPLAY_NAME,
     ],
-    nodeEnv,
+    withSelectedSqliteLibraryEnv({ ...nodeEnv, OPENCLAW_LOG_LEVEL: "info" }),
   );
+  const ready = createDeferred();
+  const onOutput = () => {
+    if (captured.logs().includes("advertised commands:")) {
+      ready.resolve();
+    }
+  };
+  captured.child.stdout?.on("data", onOutput);
+  captured.child.stderr?.on("data", onOutput);
+  try {
+    await waitForChildReady(
+      captured,
+      ready.promise,
+      signal,
+      "node exited before advertising commands",
+    );
+    return captured;
+  } catch (error) {
+    await stopChild(captured);
+    throw error;
+  } finally {
+    captured.child.stdout?.off("data", onOutput);
+    captured.child.stderr?.off("data", onOutput);
+  }
 }
 
 export async function stopChild(captured: CapturedChild | undefined): Promise<void> {

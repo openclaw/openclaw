@@ -7,6 +7,7 @@ extension OpenClawChatViewModel {
         let session: SessionSnapshot
         let id: UInt64
         let generation: UInt64
+        let pendingRuns: Set<String>
     }
 
     @discardableResult
@@ -34,11 +35,13 @@ extension OpenClawChatViewModel {
     func scheduleProgressCardFetch(for session: SessionSnapshot? = nil) -> Task<Void, Never>? {
         let session = session ?? self.currentSessionSnapshot()
         guard self.isCurrentSession(session) else { return nil }
+        self.loadedProgressCardTarget = nil
         self.lastIssuedProgressCardRequestID &+= 1
         let request = ProgressCardRequest(
             session: session,
             id: self.lastIssuedProgressCardRequestID,
-            generation: self.progressCardGeneration)
+            generation: self.progressCardGeneration,
+            pendingRuns: self.pendingRuns)
         return Task { [weak self] in
             guard let self else { return }
             let storeAvailable = await self.transport.gatewayAdvertisesMethod("progressCard.get")
@@ -71,7 +74,14 @@ extension OpenClawChatViewModel {
                 request.progressCardGeneration,
                 OpenClawChatSessionTarget(sessionKey: key, agentID: owner))
         }
-        self.scheduleProgressCardFetch(for: request.session)
+        let isRunning = self.hasBlockingRunActivity && info?.hasActiveRun == true
+        let loaded = self.loadedProgressCardTarget
+        if !isRunning || loaded?.generation != self.progressCardGeneration ||
+            loaded?.pendingRuns != self.pendingRuns || loaded?.target != self.progressCardTarget(for: request.session)
+        {
+            self.scheduleProgressCardFetch(for: request.session)
+        }
+        self.watchSessionPullRequests()
     }
 
     func invalidateProgressCardTarget() {
@@ -96,7 +106,7 @@ extension OpenClawChatViewModel {
                 self?.scheduleProgressCardFetch(for: session)
             } catch {
                 guard let self, self.isCurrentSession(session), !(error is CancellationError) else { return }
-                self.errorText = String(localized: "Could not clear the saved plan. Retry or dismiss it locally.")
+                self.errorText = String(localized: "Couldn’t clear the plan.")
             }
         }
     }
@@ -145,7 +155,7 @@ extension OpenClawChatViewModel {
                     {
                         self?.progressCardRefreshIntent = nil
                     }
-                    self?.errorText = String(localized: "Could not refresh the plan. Try Refresh again.")
+                    self?.errorText = String(localized: "Couldn’t refresh the plan.")
                 }
             }
             self?.progressCardRefreshPending = false
@@ -201,6 +211,9 @@ extension OpenClawChatViewModel {
                 return
             }
             self.applyProgressCard(card)
+            if card != nil {
+                self.loadedProgressCardTarget = (request.generation, request.pendingRuns, target)
+            }
             if self.errorText == OpenClawChatTransportUpgradeMessage.progressCardAgentScope {
                 self.errorText = nil
             }
@@ -258,15 +271,7 @@ extension OpenClawChatViewModel {
 
     static func parseLegacyProgressCardSteps(_ value: AnyCodable?) -> [ProgressCardStep] {
         guard let rawItems = value?.arrayValue else { return [] }
-        var hasInProgressStep = false
-        return rawItems.compactMap { rawItem in
-            guard let step = Self.parseLegacyProgressCardStep(rawItem.value) else { return nil }
-            if case .inProgress = step.status {
-                guard !hasInProgressStep else { return nil }
-                hasInProgressStep = true
-            }
-            return step
-        }
+        return rawItems.compactMap { Self.parseLegacyProgressCardStep($0.value) }
     }
 
     private static func parseLegacyProgressCardStep(_ rawValue: Any) -> ProgressCardStep? {
@@ -325,7 +330,7 @@ extension OpenClawChatViewModel {
 
     func clearActiveSessionRunIndicatorIfLatestUserAnswered() {
         guard self.hasActiveSessionRunWithoutChatSnapshot,
-              !Self.hasUnansweredLatestUser(in: self.messages)
+              !Self.hasUnansweredLatestUser(in: self.conversationMessages)
         else { return }
         self.updateActiveSessionRunWithoutChatSnapshot(false)
     }

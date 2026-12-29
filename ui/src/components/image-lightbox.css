@@ -56,7 +56,6 @@ openclaw-image-lightbox {
     z-index: 1;
     right: max(16px, calc(12px + var(--safe-area-right, 0px)));
     bottom: max(14px, calc(10px + var(--safe-area-bottom, 0px)));
-    /* Leave the centered zoom chrome unobstructed, including wrapped labels. */
     max-width: max(44px, calc(50vw - 110px));
   }
 
@@ -75,7 +74,7 @@ openclaw-image-lightbox {
     background: transparent;
     color: var(--media-foreground);
     font: inherit;
-    font-size: var(--control-ui-text-sm);
+    font-size: 12px;
     font-weight: 650;
     text-decoration: none;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
@@ -127,7 +126,7 @@ openclaw-image-lightbox {
     border-radius: var(--radius-md);
     color: var(--media-foreground);
     background: var(--media-control-bg);
-    font-size: var(--control-ui-text-sm);
+    font-size: 12px;
   }
 
   .open-original {
@@ -163,6 +162,52 @@ openclaw-image-lightbox {
 
   .stage--gallery {
     touch-action: none;
+  }
+
+  .stage--files {
+    padding-top: calc(76px + var(--safe-area-top, 0px));
+  }
+
+  .stage--files ~ .navigation {
+    top: max(16px, calc(12px + var(--safe-area-top, 0px)));
+    transform: none;
+  }
+
+  .stage--files ~ .previous {
+    inset-inline-start: calc(50% - 48px);
+  }
+
+  .stage--files ~ .next {
+    inset-inline-end: calc(50% - 48px);
+  }
+
+  .preview-document {
+    width: min(100%, 880px);
+    margin-inline: auto;
+    overflow: auto;
+    overscroll-behavior: contain;
+    touch-action: pan-y pinch-zoom;
+    padding: clamp(16px, 4vw, 36px);
+    border-radius: var(--radius-lg);
+    background: var(--bg);
+    overflow-wrap: anywhere;
+  }
+
+  .preview-document pre {
+    white-space: pre;
+  }
+
+  .preview-document .code-content {
+    margin-top: 0.75em;
+    overflow-x: auto;
+  }
+
+  .preview-document .code-chunk {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    overflow: visible;
   }
 
   .stage.stage--video {
@@ -228,7 +273,7 @@ openclaw-image-lightbox {
     border-radius: 999px;
     color: var(--media-foreground);
     background: var(--media-control-bg);
-    font-size: var(--control-ui-text-sm);
+    font-size: 12px;
     font-variant-numeric: tabular-nums;
   }
 
@@ -273,7 +318,6 @@ openclaw-image-lightbox {
   }
 
   .image {
-    /* Panzoom uses resolved margins to locate the pointer's zoom focal point. */
     margin: auto;
     width: auto;
     cursor: zoom-in;
@@ -314,11 +358,15 @@ openclaw-image-lightbox {
 
   .zoom-level {
     min-width: 58px;
-    font-size: var(--control-ui-text-xs);
+    font-size: 11px;
   }
 
   @media (max-width: 768px),
     (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+    .preview-document--text .code-chunk {
+      white-space: pre-wrap;
+    }
+
     .stage {
       padding: calc(68px + var(--safe-area-top, 0px)) calc(12px + var(--safe-area-right, 0px))
         calc(64px + var(--safe-area-bottom, 0px)) calc(12px + var(--safe-area-left, 0px));

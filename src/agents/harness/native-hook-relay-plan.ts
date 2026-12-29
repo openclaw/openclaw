@@ -18,27 +18,19 @@ export type NativeHookRelayCommandPlan = Pick<
   "shouldRelayEvent" | "toolMatcherForEvent" | "commandForEvent"
 >;
 
-/** Snapshot static policy and commands without registering a bridge, TTL, or live callbacks. */
 export function buildNativeHookRelayCommandPlan(
   params: Pick<
     RegisterNativeHookRelayParams,
-    | "provider"
-    | "agentId"
-    | "sessionKey"
-    | "config"
-    | "preToolUseLoopDetection"
-    | "requirePreToolUse"
-    | "command"
+    "provider" | "agentId" | "sessionKey" | "config" | "requirePreToolUse" | "command"
   > & {
     relayId: string;
     generation: string;
-    /** Canonical tool names requiring bundled execution custody. */
     executionAdmissionToolNames?: readonly string[];
     postToolUseToolNames?: readonly string[];
   },
 ): NativeHookRelayCommandPlan {
   const stateDbPath = resolveOpenClawStateSqlitePath();
-  const policy = { ...params, preToolUseLoopDetection: params.preToolUseLoopDetection !== false };
+  const policy = params;
   const facts = new Map(
     NATIVE_HOOK_RELAY_EVENTS.map((event) => [
       event,

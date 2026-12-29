@@ -1,4 +1,3 @@
-/** Receipt-grade facts for one model route that reached exact run admission. */
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { recordExecutionDecisionWork } from "../audit/execution-decision-work.js";
@@ -15,7 +14,6 @@ function boundedModelRef(provider: string, model: string): string {
   return truncateUtf16Safe(redactSensitiveText(`${provider}/${model}`, { mode: "tools" }), 160);
 }
 
-/** Queue only selected routes that already own an admitted execution token. */
 export function recordAdmittedModelRoutingDecision(params: {
   admittedRunContext?: AdmittedRunContext;
   abortSignal?: AbortSignal;
@@ -44,7 +42,7 @@ export function recordAdmittedModelRoutingDecision(params: {
     (params.fallbackSelected ? "model_route_selected_after_fallback" : "model_route_selected");
   const assertActive = resolveAdmittedRunActiveAssertion(admittedRunContext, params.abortSignal);
   if (!assertActive) {
-    throw new Error("admitted run authority is no longer active");
+    throw new Error("This agent run is no longer active. Start a new turn to retry.");
   }
   assertActive();
   return recordExecutionDecisionWork({

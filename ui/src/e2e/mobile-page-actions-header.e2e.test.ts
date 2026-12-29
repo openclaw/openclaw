@@ -1,4 +1,3 @@
-// Control UI tests cover page actions joining the floating phone header against a mocked Gateway.
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -17,7 +16,6 @@ const PAGES = [
   { path: "usage", trigger: ".usage-phone-actions__trigger", item: "Refresh" },
   { path: "meetings", trigger: ".transcripts-page-menu__trigger", item: "Refresh" },
   { path: "logs", trigger: "button.logs-toolbar__button[title='More actions']", item: "Refresh" },
-  { path: "activity?view=live", trigger: ".activity-live-actions__trigger", item: "Expand all" },
   { path: "settings/agents/main/overview", trigger: ".agents-page-menu__trigger", item: "Refresh" },
   { path: "settings/skills", trigger: ".skill-library-search__icon", item: "Search skills" },
 ] as const;

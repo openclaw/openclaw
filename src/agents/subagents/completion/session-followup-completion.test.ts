@@ -1,6 +1,16 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { rotateAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { rotateAgentRunRegistryLifecycleGeneration } from "../../../infra/agent-run-registry.js";
+import { expectCollected } from "../../../test-utils/retention.js";
+import {
+  addSession,
+  deleteSession,
+  getSession,
+  markExited,
+  markProcessAwaitedByYield,
+} from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { copySubagentRunRuntimeOwner as copyOwner } from "../registry/subagent-run-generation.js";
 import { transferFollowupCohort } from "./session-followup-cohort.js";
@@ -9,6 +19,12 @@ import {
   getFollowupForCohort,
   promoteFollowupYield,
 } from "./session-followup-completion.js";
+
+const logInfo = vi.hoisted(() => vi.fn());
+vi.mock("../../../logger.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../logger.js")>()),
+  logInfo,
+}));
 
 let owner: SessionFollowupCompletion;
 let controller: AbortController;
@@ -32,6 +48,10 @@ beforeEach(() => {
         controller.signal.throwIfAborted();
         return run();
       },
+      runWithRequester: (run) => {
+        controller.signal.throwIfAborted();
+        return run();
+      },
     },
   });
   owner.markAccepted("first");
@@ -42,6 +62,75 @@ afterEach(() => {
 });
 
 const yielded = { status: "ok", yielded: true, terminalReply: { disposition: "empty" } } as const;
+
+it("releases a cancelled self-followup's turn context while its command is running", async () => {
+  owner.close();
+  controller = new AbortController();
+  owner = SessionFollowupCompletion.bind({
+    ...owner.request,
+    targetSessionKey: owner.request.requesterSessionKey,
+    custody: { ...owner.request.custody, signal: controller.signal, release: noop },
+  });
+  owner.markAccepted(owner.runId);
+  const command = createProcessSessionFixture({ id: "self-followup-command", backgrounded: true });
+  command.notifySessionTarget = {
+    sessionId: owner.request.requesterSessionId,
+    generation: "origin",
+    sessionKey: owner.request.targetSessionKey,
+  };
+  addSession(command);
+  try {
+    await markProcessAwaitedByYield(command, owner.runId);
+    const turnScope = new AsyncLocalStorage<object>();
+    const settle = async () => {
+      const turn = { runId: owner.runId };
+      await expect(turnScope.run(turn, () => owner.settle(owner.runId, yielded))).resolves.toEqual({
+        kind: "yielded",
+      });
+      return new WeakRef(turn);
+    };
+    const turn = await settle();
+    owner.finishExecution(owner.runId);
+    controller.abort();
+    await expectCollected(turn);
+    expect(getSession(command.id)?.exited).toBe(false);
+  } finally {
+    markExited(command, 0, null, "completed");
+    deleteSession(command.id);
+  }
+});
+
+it("logs the run id and reason when a yielded self-followup's command ends without resuming it", async () => {
+  owner.close();
+  controller = new AbortController();
+  owner = SessionFollowupCompletion.bind({
+    ...owner.request,
+    targetSessionKey: owner.request.requesterSessionKey,
+    custody: { ...owner.request.custody, signal: controller.signal, release: noop },
+  });
+  owner.markAccepted(owner.runId);
+  const command = createProcessSessionFixture({ id: "trail-command", backgrounded: true });
+  command.notifySessionTarget = {
+    sessionId: owner.request.requesterSessionId,
+    generation: "origin",
+    sessionKey: owner.request.targetSessionKey,
+  };
+  addSession(command);
+  logInfo.mockClear();
+  try {
+    await markProcessAwaitedByYield(command, owner.runId);
+    expect(await owner.settle(owner.runId, yielded)).toEqual({ kind: "yielded" });
+    owner.finishExecution(owner.runId);
+    markExited(command, 0, null, "completed");
+    await vi.waitFor(() =>
+      expect(logInfo).toHaveBeenCalledWith(
+        `followup: yielded run ${owner.runId} resolved (commands ended without resuming).`,
+      ),
+    );
+  } finally {
+    deleteSession(command.id);
+  }
+});
 
 async function yieldCohort(requesterTurnRunId = "first", rearmGeneration = 1, finish = true) {
   const entry: SubagentRunRecord = {
@@ -112,7 +201,6 @@ it("publishes to exactly one consumer after the caller joins physical execution 
   });
   try {
     expect(await owner.settle("first", final)).toEqual({ kind: "terminal", reply: final });
-    // Let the waiting consumer observe an incorrectly early publication.
     await Promise.resolve();
     expect(published).toBe(false);
     owner.finishExecution("first");
