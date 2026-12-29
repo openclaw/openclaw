@@ -150,6 +150,7 @@ it("checks role enforcement when preserving an unchanged explicit account and ru
   const result = await prepare({ ...entry }, true, cfg, {
     operatorAuthority: operatorAuthority(true),
     expectedEntry: entry,
+    requestedProfile: "fixture:selected",
     patch: { key, model: `${model}@fixture:selected` },
   });
   expectRpcFailure(result, {
@@ -361,6 +362,7 @@ it.each([
     const entry: SessionEntry = { ...expectedEntry, ...overrides };
     const result = await prepare(entry, true, cfg, {
       patch: { key, model: `${model}@fixture:selected`, ...patch },
+      requestedProfile: entry.authProfileOverride,
       expectedEntry,
     });
     if (preserved) {

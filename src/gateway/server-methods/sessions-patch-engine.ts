@@ -230,8 +230,6 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   const raw = params.patch.model;
   const profile = raw && splitTrailingAuthProfile(raw).profile;
   if (raw && profile && isUserModelAuthProfileId(profile)) {
-    // Check account ownership before catalog access unless a configured model
-    // actually has the same name as this personal selection.
     const ref = parseProviderModelRef(raw);
     const ambiguous =
       ref &&
@@ -240,20 +238,16 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
           normalizeProviderId(provider) === normalizeProviderId(ref.provider) &&
           config?.models.some((model) => model.id === ref.model),
       );
-    const accountTargets: PreparedPatchTarget[] = [];
-    for (const target of prepared) {
-      if (ambiguous) {
-        const catalog = await catalogs.prepare(target.targetAgentId);
-        if (
-          !catalog.ok ||
-          resolveLiteralCatalogModel(raw, catalog.value.entries, cfg.auth?.profiles)
-        ) {
-          // The target's projection reports a failed catalog in its own outcome.
-          continue;
-        }
-      }
-      accountTargets.push(target);
-    }
+    const snapshots = ambiguous
+      ? await Promise.all(prepared.map(({ targetAgentId }) => catalogs.prepare(targetAgentId)))
+      : undefined;
+    const accountTargets = prepared.filter((_target, index) => {
+      const catalog = snapshots?.[index];
+      return (
+        !catalog ||
+        (catalog.ok && !resolveLiteralCatalogModel(raw, catalog.value.entries, cfg.auth?.profiles))
+      );
+    });
     if (accountTargets.length) {
       try {
         personalModelSelection = await preparePersonalModelSelection(params, raw);

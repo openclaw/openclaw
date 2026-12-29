@@ -5,7 +5,10 @@ import {
 } from "../../agents/cli-backends.test-support.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { recordingDestinationRevision, recordingMatchesAttempt } from "../../agents/model-input.js";
-import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
+import {
+  makeProviderModelFixture,
+  makeProviderModelsConfigFixture,
+} from "../../agents/test-helpers/provider-model-fixture.js";
 import * as runtimeNormalization from "../../auto-reply/reply/model-runtime-normalization.js";
 import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
 import { clearFollowupQueue } from "../../auto-reply/reply/queue/state.js";
@@ -488,35 +491,53 @@ describe("sessions.patch sticky model persistence", () => {
 });
 
 describe("sessions.patch personal model-account ownership", () => {
-  it("commits the healthy agent's personal selection when another catalog fails", async () => {
+  it("commits a healthy personal selection when another agent exhausts the catalog deadline", async () => {
     const first = "agent:main:dm:unavailable-catalog";
     const second = "agent:work:dm:healthy-catalog";
+    const id = `gpt-5.6-sol@${personalAuthProfileId}`;
+    cfg.models = makeProviderModelsConfigFixture<"openai-responses">({
+      provider: "openai",
+      id,
+      api: "openai-responses",
+      baseUrl: "https://inference.example.test/v1",
+    });
     const { before, caller, requestContext } = await personalSession(first);
     await seedSession(second, {}, "work");
+    const entered = createDeferredCore();
+    const stalled = createDeferredCore<ReturnType<typeof catalogSnapshot>>();
     requestContext.loadGatewayModelCatalogSnapshot.mockImplementation(async (options) => {
       if (options?.agentId === "main") {
-        throw new Error("first catalog unavailable");
+        entered.resolve();
+        return stalled.promise;
       }
       return catalogSnapshot();
     });
-    const { responses, running } = startSessionMutationRequest(
-      "sessions.patchMany",
-      {
-        targets: [{ key: first }, { key: second }],
-        patch: { model: `openai/gpt-5.6-sol@${personalAuthProfileId}` },
-      },
-      { client: caller, context: requestContext },
-    );
-    await running;
-    expect(responses[0]?.[0]).toBe(true);
-    expect(responses[0]?.[1]).toMatchObject({
-      outcomes: [
-        { key: first, ok: false },
-        { key: second, ok: true },
-      ],
-    });
-    expect(readSession(first)).toEqual(before);
-    expect(sessionMutationFixture(second, "work").read()).toMatchObject(personalPin());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const { responses, running } = startSessionMutationRequest(
+        "sessions.patchMany",
+        {
+          targets: [{ key: first }, { key: second }],
+          patch: { model: `openai/${id}` },
+        },
+        { client: caller, context: requestContext },
+      );
+      await Promise.race([entered.promise, running]);
+      await vi.advanceTimersByTimeAsync(20_000);
+      stalled.resolve(catalogSnapshot());
+      await running;
+      expect(responses[0]?.[0]).toBe(true);
+      expect(responses[0]?.[1]).toMatchObject({
+        outcomes: [
+          { key: first, ok: false, error: { code: "UNAVAILABLE", retryable: true } },
+          { key: second, ok: true },
+        ],
+      });
+      expect(readSession(first)).toEqual(before);
+      expect(sessionMutationFixture(second, "work").read()).toMatchObject(personalPin());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(["openai", "openai "])(
