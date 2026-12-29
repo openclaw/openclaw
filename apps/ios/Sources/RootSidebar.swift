@@ -350,7 +350,7 @@ struct RootSidebar: View {
         let mark = SessionRowActivityMark(session: mainSession)
         return HStack(spacing: 0) {
             Button {
-                self.appModel.openChat(sessionKey: self.appModel.isOperatorGatewayConnected ? nil : mainKey)
+                self.appModel.openChat(sessionKey: nil)
                 self.selectSidebarDestination(.chat)
             } label: {
                 HStack(alignment: .sidebarTitleCenter, spacing: 10) {

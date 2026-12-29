@@ -440,8 +440,51 @@ struct ChatSessionRoutingRestoreTests {
         #expect(!app.allowsChatSubmission(in: chat))
     }
 
-    @Test @MainActor func `a photo preparing during a sidebar switch stays sendable only on its allowed owner`()
-        async throws
+    @Test(arguments: [false, true])
+    @MainActor func `automatic Home follows a replacement roster even after tapping Main offline`(
+        tapMain: Bool) async throws
+    {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let owner = app.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        app.gatewayDefaultAgentId = "alpha"
+        app.gatewayAgents = [AgentSummary(id: "bravo")]
+        app.openChat(sessionKey: nil)
+        owner.sync(appModel: app, restoring: [])
+        let home = try #require(owner.viewModel)
+        #expect(home.sessionKey == "agent:bravo:main")
+
+        app.apply(.dropped, to: .operator, route: nil)
+        owner.sync(appModel: app)
+        #expect(app.mainSessionKey == "agent:bravo:main")
+        if tapMain { app.openChat(sessionKey: nil) }
+        owner.sync(appModel: app)
+        #expect(owner.viewModel === home)
+        #expect(app.chatDeliveryAgentId == "bravo")
+        #expect(app.selectedAgentId == nil)
+
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        owner.sync(appModel: app)
+        #expect(!app.allowsChatSubmission(in: home))
+        app.gatewayAgents = [AgentSummary(id: "charlie")]
+        owner.sync(appModel: app)
+        let replacement = try #require(owner.viewModel)
+        #expect(replacement.sessionKey == "agent:charlie:main")
+        #expect(app.chatDeliveryAgentId == "charlie")
+        #expect(app.allowsChatSubmission(in: replacement))
+        #expect(!app.allowsChatSubmission(in: home))
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func `a sidebar switch keeps a preparing photo on its Home or invited thread`(
+        invited: Bool) async throws
     {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
@@ -459,7 +502,7 @@ struct ChatSessionRoutingRestoreTests {
         let charlie = AgentSummary(id: "charlie")
         app.gatewayDefaultAgentId = "alpha"
         app.gatewayAgents = [AgentSummary(id: "bravo"), charlie]
-        app.openChat(sessionKey: nil)
+        app.openChat(sessionKey: invited ? "agent:alpha:shared" : nil)
         owner.sync(appModel: app, restoring: [])
         let chat = try #require(owner.viewModel)
         await chat.composerDraftSync.load?.value
@@ -481,11 +524,11 @@ struct ChatSessionRoutingRestoreTests {
         owner.sync(appModel: app)
         #expect(owner.viewModel === chat)
         #expect(chat.attachments.map(\.id) == [tile])
-        #expect(chat.sessionKey == "agent:bravo:main")
-        #expect(chat.currentSessionSnapshot().deliveryAgentID == "bravo")
+        #expect(chat.sessionKey == (invited ? "agent:alpha:shared" : "agent:bravo:main"))
+        #expect(chat.currentSessionSnapshot().deliveryAgentID == (invited ? "alpha" : "bravo"))
         #expect(app.allowsChatSubmission(in: chat))
         app.gatewayAgents = [charlie]
-        #expect(!app.allowsChatSubmission(in: chat))
+        #expect(app.allowsChatSubmission(in: chat) == invited)
         app.gatewayAgents = [AgentSummary(id: "bravo"), charlie]
         chat.removeAttachment(tile)
         #expect(app.chatSessionKey == "agent:charlie:main")

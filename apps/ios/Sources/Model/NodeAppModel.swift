@@ -4034,7 +4034,7 @@ extension NodeAppModel {
         let agent = OpenClawChatSessionKey.agentID(from: key) ?? chat.currentSessionTarget.agentID
         guard chat.sessionKey == self.chatSessionKey else { return false }
         let base = SessionKey.normalizeMainKey(self.mainSessionBaseKey).lowercased()
-        let isHome = self.focusedChatSessionKey == nil || key == "main" || key == base ||
+        let isHome = key == "main" || key == base ||
             (key == "global" && self.gatewaySessionScope == "global") ||
             agent.map { key == "agent:\($0):main" || key == "agent:\($0):\(base)" } == true
         guard isHome || chat.isNewChatDraft else { return true }
@@ -4172,7 +4172,11 @@ extension NodeAppModel {
         let selected = Self.trimmedOrNil(self.selectedAgentId)
         let canonical = Self.trimmedOrNil(self.gatewayDefaultAgentId)
         guard self.operatorConnected, let canonical, !self.gatewayAgents.isEmpty || self.agentRosterState == .ready
-        else { return selected ?? canonical }
+        else {
+            // Keep automatic Home out of explicit focus so the next verified roster can replace it.
+            let retained = self.warmHome.flatMap { OpenClawChatSessionKey.agentID(from: $0.target.sessionKey) }
+            return selected ?? retained ?? canonical
+        }
         let agents = self.gatewayAgents.filter(\.isSelectableAgent)
         return agents.first { $0.id == selected }?.id ?? agents.first { $0.id == canonical }?.id ?? agents.first?.id
     }
@@ -5878,11 +5882,6 @@ extension NodeAppModel {
               self.gatewayAgents.contains(where: { $0.id == agent && $0.isSelectableAgent })
         else { return }
         self.warmHome = (owner.presentationID, chat.currentSessionTarget)
-        if self.focusedChatSessionKey == nil, self.selectedAgentId == nil,
-           OpenClawChatSessionKey.agentID(from: chat.sessionKey) != nil
-        {
-            self.focusedChatSessionKey = chat.sessionKey
-        }
     }
 
     /// Runs after every `connection` write; only an operator authority change has effects.
