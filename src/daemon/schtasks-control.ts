@@ -154,23 +154,19 @@ async function shouldFallbackScheduledTaskLaunch(params: {
       break;
     }
     current = await readLaunchObservation(Math.min(observationTimeoutMs, remaining));
-    if (!current) {
-      continue;
+    if (current) {
+      if (current.state !== "not-yet-run" && current.state !== "stopped-success") {
+        return false;
+      }
+      if (
+        current.state === "not-yet-run" &&
+        previous &&
+        (previous.state === "stopped-success" || current.signature !== previous.signature)
+      ) {
+        return false;
+      }
+      previous = current;
     }
-    if (current.state !== "not-yet-run" && current.state !== "stopped-success") {
-      return false;
-    }
-    if (
-      current.state === "not-yet-run" &&
-      previous?.state === "not-yet-run" &&
-      current.signature !== previous.signature
-    ) {
-      return false;
-    }
-    if (previous?.state === "stopped-success" && current.state === "not-yet-run") {
-      return false;
-    }
-    previous = current;
     if (performance.now() < deadline && (await hasLaunchEvidence())) {
       return false;
     }

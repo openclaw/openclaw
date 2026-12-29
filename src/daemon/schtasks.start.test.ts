@@ -17,6 +17,7 @@ import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import * as utils from "../utils.js";
 import { runScheduledTaskOrThrow, startScheduledTask } from "./schtasks-control.js";
 import { readScheduledTaskCommand } from "./schtasks-layout.js";
+import * as processSnapshot from "./schtasks-process-snapshot.js";
 import { readScheduledTaskRuntime } from "./schtasks-runtime.js";
 import * as gatewayService from "./service.js";
 import { createMockGatewayService } from "./service.test-helpers.js";
@@ -256,9 +257,9 @@ it.each([
   },
 );
 
-it.each([true, false])(
-  "does not treat a timed-out launch inspection as success or launch twice (recovers=%s)",
-  async (recovers) => {
+it.each(["scheduler", "process", "neither"] as const)(
+  "does not treat a timed-out launch inspection as success or launch twice (evidence=%s)",
+  async (evidence) => {
     const { env } = await fixture("node");
     env.OPENCLAW_TIMEOUTS = JSON.stringify({
       "daemon.scheduled-task-fallback": 750,
@@ -283,13 +284,18 @@ it.each([true, false])(
       .mockClear()
       .mockResolvedValueOnce({ status: "stopped", lastRunResult: "267011" })
       .mockResolvedValueOnce(timeout)
-      .mockResolvedValueOnce(recovers ? { status: "running" } : timeout);
+      .mockResolvedValueOnce(evidence === "scheduler" ? { status: "running" } : timeout);
+    vi.spyOn(processSnapshot, "readWindowsProcessSnapshot").mockImplementation(() =>
+      evidence === "process" && elapsed >= 500
+        ? [{ ProcessId: 1234, CommandLine: native.scriptPath }]
+        : [],
+    );
     const started = runScheduledTaskOrThrow({
       env,
       taskName: native.taskName,
       scriptPath: native.scriptPath,
     });
-    if (recovers) {
+    if (evidence !== "neither") {
       await expect(started).resolves.toBe("scheduled-task");
     } else {
       await expect(started).rejects.toThrow("could not confirm");

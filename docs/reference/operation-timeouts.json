@@ -926,7 +926,7 @@
     {"surface":"operation","key":"daemon.launchd.loaded-launch-agent-state","unit":"ms","fallback":5000,"locations":["src/daemon/launchd-runtime.ts:242"]},
     {"surface":"operation","key":"daemon.runtime-paths.runtime-probe","unit":"ms","fallback":5000,"locations":["src/daemon/runtime-paths.ts:114"]},
     {"surface":"operation","key":"daemon.runtime-pin-store.open-daemon-runtime-pin-database","unit":"ms","fallback":5000,"locations":["src/daemon/runtime-pin-store.ts:91"]},
-    {"surface":"operation","key":"daemon.scheduled-task-fallback","unit":"ms","fallback":15000,"locations":["src/daemon/schtasks-control.ts:211","src/daemon/schtasks-runtime.ts:176"]},
+    {"surface":"operation","key":"daemon.scheduled-task-fallback","unit":"ms","fallback":15000,"locations":["src/daemon/schtasks-control.ts:207","src/daemon/schtasks-runtime.ts:176"]},
     {"surface":"operation","key":"daemon.scheduled-task-launch-observation","unit":"ms","fallback":5000,"locations":["src/daemon/schtasks-control.ts:84"]},
     {"surface":"operation","key":"daemon.schtasks-budget.schtasks","unit":"ms","fallback":15000,"locations":["src/daemon/schtasks-exec.ts:19","src/daemon/schtasks-exec.ts:26","src/infra/update-managed-service-handoff.ts:999"]},
     {"surface":"operation","key":"daemon.schtasks-exit","unit":"ms","fallback":15000,"locations":["src/daemon/schtasks-process.ts:559"]},
