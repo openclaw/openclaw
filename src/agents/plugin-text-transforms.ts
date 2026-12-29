@@ -1,6 +1,7 @@
-import { providerSnapshotText } from "@openclaw/ai/internal/shared";
+import { providerRequestObservation, providerSnapshotText } from "@openclaw/ai/internal/shared";
 import {
   copyAssistantEventTimes,
+  getAssistantEventTimes,
   prepareAssistantTextProjection,
   updateAssistantTextPrefix,
 } from "@openclaw/llm-core/event-stream";
@@ -353,16 +354,19 @@ function copyReplacementState(replacements: PluginTextReplacement[]) {
 
 function transformAssistantEventText(
   event: unknown,
-  replacements?: PluginTextReplacement[],
+  replacements: PluginTextReplacement[],
+  observeTiming: boolean,
 ): AssistantMessageEvent {
-  if (!isRecord(event) || !replacements || replacements.length === 0) {
+  if (!isRecord(event)) {
     return event as AssistantMessageEvent;
   }
   const next = { ...event };
   copyAssistantEventTimes(event, next);
   if (next.type === "text_delta" && typeof next.delta === "string") {
-    const timing = prepareAssistantTextProjection(next);
-    const length = timing?.firstTextLength;
+    const timing = observeTiming
+      ? prepareAssistantTextProjection(next)
+      : getAssistantEventTimes(next);
+    const length = observeTiming || timing?.liveAppend ? timing?.firstTextLength : undefined;
     let liveRange: number[] | undefined;
     if (timing?.liveAppend && length !== undefined) {
       liveRange = [];
@@ -385,6 +389,9 @@ function transformAssistantEventText(
         : undefined;
     const rewritten = applyPluginTextReplacements(source, replacements, undefined, prefix);
     next.delta = rewritten;
+    if (!prefix && timing?.firstTextLength !== undefined && rewritten !== source) {
+      copyAssistantEventTimes(event, next, true);
+    }
     if (prefix) {
       updateAssistantTextPrefix(
         next,
@@ -463,7 +470,8 @@ function transformAssistantEventText(
 
 function wrapStreamTextTransforms(
   stream: MutableAssistantMessageEventStream,
-  replacements?: PluginTextReplacement[],
+  replacements: PluginTextReplacement[] | undefined,
+  observeTiming: boolean,
 ): MutableAssistantMessageEventStream {
   if (!replacements || replacements.length === 0) {
     return stream;
@@ -482,7 +490,7 @@ function wrapStreamTextTransforms(
           ? result
           : {
               done: false as const,
-              value: transformAssistantEventText(result.value, replacements),
+              value: transformAssistantEventText(result.value, replacements, observeTiming),
             };
       },
     });
@@ -639,13 +647,15 @@ export function wrapStreamFnTextTransforms(params: {
         } as Parameters<StreamFn>[1])
       : context;
     const output = params.output;
-    const nextOptions = output?.length
-      ? providerSnapshotText.withProjection(options ?? {}, (text, partEnds, phase) =>
-          projectSnapshotText(text, output, partEnds, phase),
-        )
-      : options;
+    const observeTiming = Boolean(providerRequestObservation.get(options));
+    const nextOptions =
+      output?.length && observeTiming
+        ? providerSnapshotText.withProjection(options ?? {}, (text, partEnds, phase) =>
+            projectSnapshotText(text, output, partEnds, phase),
+          )
+        : options;
     return mapAssistantMessageStream(params.streamFn(model, nextContext, nextOptions), (stream) =>
-      wrapStreamTextTransforms(stream, params.output),
+      wrapStreamTextTransforms(stream, output, observeTiming),
     );
   };
 }

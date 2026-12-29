@@ -3962,6 +3962,82 @@ it.each(
   },
 );
 
+it.each(
+  ["direct", "disabled", "traced"].flatMap((mode) =>
+    [false, true].map((stacked) => ({ mode, stacked })),
+  ),
+)("queued Completions transformation work: $mode / stacked=$stacked", async ({ mode, stacked }) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const model = makeCompletionsModel();
+  const source = createAssistantMessageEventStream();
+  const output = createAssistantOutput(model);
+  if (mode === "disabled") {
+    setDiagnosticsEnabledForProcess(false);
+  }
+  async function* wire() {
+    clock.mockReturnValue(start + 40);
+    yield makeCompletionsChunk({ content: "queued-prefix:" });
+    clock.mockReturnValue(start + 70);
+    yield makeCompletionsChunk({ content: "answer" });
+    clock.mockReturnValue(start + 100);
+    yield makeCompletionsChunk({}, "stop");
+  }
+  const produce: StreamFn = async (_model, _context, options) => {
+    const terminalAt = await processCompletionsStream(wire(), output, model, source, {
+      mode: "managed",
+      trackTextAppends: providerRequestObservation.tracksTextAppends(options),
+    });
+    finalizeTransportStream({ stream: source, output, terminalAt });
+    return source;
+  };
+  const from = /^queued-prefix:/u;
+  const transform = wrapStreamFnTextTransforms({ streamFn: produce, output: [{ from, to: "" }] });
+  const wrapped = stacked
+    ? wrapStreamFnTextTransforms({
+        streamFn: transform,
+        output: [{ from: /^answer$/u, to: "ready" }],
+      })
+    : transform;
+  const invoke =
+    mode === "direct"
+      ? wrapped
+      : wrapStreamFnWithDiagnosticModelCallEvents(wrapped, {
+          runId: "rewrite",
+          provider: model.provider,
+          model: model.id,
+          api: model.api,
+          trace: createDiagnosticTraceContext(),
+          nextCallId: () => "rewrite",
+        });
+  const stream = await invoke(model, { messages: [] });
+  const scans = vi.spyOn(RegExp.prototype, Symbol.matchAll);
+  const received = [];
+  let count = 0;
+  try {
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        received.push(event.delta);
+      }
+    }
+    count = scans.mock.contexts.filter(
+      (pattern) => pattern instanceof RegExp && pattern.source === from.source,
+    ).length;
+  } finally {
+    scans.mockRestore();
+  }
+  const expected = stacked ? "ready" : "answer";
+  expect(received).toEqual([expected]);
+  expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+  if (mode === "traced") {
+    expect(await exportedTiming()).toEqual({ first: 70, bound: undefined, generation: 30 });
+    expect(count).toBeGreaterThan(0);
+  } else {
+    await exportedTiming(true);
+    expect(count).toBe(0);
+  }
+});
+
 it.each([
   {
     name: "plain negative lookahead",
