@@ -19,8 +19,8 @@ import { logLargePayload } from "../logging/diagnostic-payload.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import type { InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
 import { nativeReplyPrefix } from "./chat-native-reply.js";
+import { isWakeStartEvent } from "./chat-wake-start.js";
 import { SerializedJsonArray, SerializedJsonField } from "./serialized-json.js";
-import { isWakeStartEvent } from "./server-chat-progress-snapshot.js";
 import { readChatHistoryMessageId } from "./session-history-tail.js";
 
 const DEFAULT_MAX_CHAT_HISTORY_MESSAGES_BYTES = 6 * 1024 * 1024;

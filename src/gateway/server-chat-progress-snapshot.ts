@@ -14,6 +14,7 @@ import type { AgentEventPayload } from "../infra/agent-events.js";
 import { boundedJsonUtf8Bytes, jsonStringByteLengthUpToLimit } from "../infra/json-utf8-bytes.js";
 import { freezeTrustedJsonSnapshot, isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { isCompletedModelFallback } from "../shared/model-fallback-notice.js";
+import { isWakeStartEvent } from "./chat-wake-start.js";
 
 const STARTUP_PHASES = new Set<string>(ChatRunStartupPhaseSchema.anyOf.map((phase) => phase.const));
 const CHAT_RUN_PROGRESS_MAX_EVENTS = 50;
@@ -91,14 +92,6 @@ type ProgressEventFacts = Pick<AgentEventPayload, "stream" | "ts" | "data">;
 type CapturedProgressEvent =
   | { kind: "event"; facts: ProgressEventFacts; event: AgentEventPayload; byteLength: number }
   | { kind: "output"; facts: ProgressEventFacts; byteLength: number; json: string };
-
-export function isWakeStartEvent(event: ProgressEventFacts): boolean {
-  return (
-    event.stream === "lifecycle" &&
-    event.data.phase === "start" &&
-    event.data.continuation !== undefined
-  );
-}
 
 function isCanonicalImmutableOutput(value: unknown): boolean {
   if (!isDeeplyFrozenPlainData(value)) {
