@@ -15,6 +15,7 @@ import {
 } from "../../test-utils/channel-plugins.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { resolveDeliveryTarget } from "../isolated-agent/delivery-target.js";
+import { loadCronStore, saveCronStore } from "../store.js";
 import type { CronJob, CronJobPatch } from "../types.js";
 import { resolveFailureAlert } from "./failure-alerts.js";
 import { resolveCronOperatorExecutionRevision } from "./jobs-tool-policy.js";
@@ -478,6 +479,42 @@ it.each([
     });
   },
 );
+
+it.each([
+  ["a shared key", "ambiguous within caller scope"],
+  ["a job suspended by an ID reset", "Reauthorize this automation"],
+  ["a job from a script copy", "A script copy cannot replace an existing declaration"],
+] as const)("refuses to re-declare %s without reading its last chat", async (kind, error) => {
+  await withCronGatewayState(async (fixture) => {
+    const read = vi.fn(async () => ({ channel: "slack" }));
+    fixture.state.deps.resolveOriginDeliveryContext = read;
+    const input = makeCronJob({
+      id: crypto.randomUUID(),
+      declarationKey: "shared-key",
+      delivery: { mode: "announce", channel: "last" },
+      failureAlert: { accountId: "slack-alerts" },
+    });
+    const job = await fixture.cron.add(input);
+    const move = {
+      ...input,
+      delivery: { mode: "announce" as const, channel: "telegram", to: "42" },
+    };
+    if (kind === "a shared key") {
+      const other = { ...input, id: crypto.randomUUID() };
+      await fixture.cron.add(other, { matchesExisting: () => false });
+    } else if (kind === "a job suspended by an ID reset") {
+      const store = await loadCronStore(fixture.storePath);
+      const openClawIdSuspension = { clawId: "old", rootPub: "old", wasEnabled: true };
+      const jobs = store.jobs.map((entry) => ({ ...entry, openClawIdSuspension }));
+      await saveCronStore(fixture.storePath, { ...store, jobs });
+    } else {
+      Object.assign(move, { activationPending: true });
+    }
+    await expect(fixture.cron.add(move)).rejects.toThrow(error);
+    expect(read).not.toHaveBeenCalled();
+    expect((await readJob(fixture, job.id))?.delivery).toEqual(job.delivery);
+  });
+});
 
 it("clears a retained alert account when a declaration moves the report", async () => {
   await withCronGatewayState(async (fixture) => {

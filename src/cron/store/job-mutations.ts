@@ -138,6 +138,30 @@ function commandDeclarationDefinition(job: CronStoredJob): unknown {
   return JSON.parse(JSON.stringify(definition));
 }
 
+/** Jobs a declaration would replace. Callers must refuse more than one match. */
+export function findDeclaredCronJobs(
+  jobs: CronStoredJob[],
+  { input, matchingJobIds, options }: Extract<CronJobMutation, { kind: "add" }>,
+): CronStoredJob[] {
+  const key = normalizeOptionalString(input.declarationKey);
+  if (!key) {
+    return [];
+  }
+  return jobs.filter((job) => {
+    if (
+      job.declarationKey !== key ||
+      (options.keepDeclarationFor && !cronDeclarationOwnedBy(job, options.keepDeclarationFor))
+    ) {
+      return false;
+    }
+    const visible = !matchingJobIds || matchingJobIds.includes(job.id);
+    if (options.keepDeclarationFor && !visible) {
+      throw new Error("cron declarationKey is unavailable in the current scope; retry");
+    }
+    return visible;
+  });
+}
+
 export function planCronJobMutation(
   previous: CronStoreFile,
   mutation: CronJobMutation,
@@ -253,22 +277,7 @@ export function planCronJobMutation(
       if (mutation.input.activationPending && key) {
         throw new TypeError("A script copy cannot replace an existing declaration.");
       }
-      const matches = key
-        ? previous.jobs.filter((job) => {
-            if (
-              job.declarationKey !== key ||
-              (options.keepDeclarationFor &&
-                !cronDeclarationOwnedBy(job, options.keepDeclarationFor))
-            ) {
-              return false;
-            }
-            const visible = !mutation.matchingJobIds || mutation.matchingJobIds.includes(job.id);
-            if (options.keepDeclarationFor && !visible) {
-              throw new Error("cron declarationKey is unavailable in the current scope; retry");
-            }
-            return visible;
-          })
-        : [];
+      const matches = findDeclaredCronJobs(previous.jobs, mutation);
       if (matches.length > 1) {
         throw new Error(`cron declarationKey is ambiguous within caller scope: ${key}`);
       }

@@ -28,6 +28,7 @@ import { removeCronJobBaseSession } from "../session-reaper.js";
 import { resolveCronDeliverySessionKey } from "../session-target.js";
 import { cronSourceIdentity } from "../source-schedule.js";
 import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
+import { findDeclaredCronJobs } from "../store/job-mutations.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { CronJobsStoreChangedError } from "../store/save-error.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
@@ -235,22 +236,23 @@ export async function add(
         captured: false,
       },
     };
-    const declaration =
-      declarationKey && !opts?.keepDeclarationFor && input.delivery && !usesLastCronChannel(input)
-        ? state.store?.jobs.find(
-            (job) =>
-              job.declarationKey === declarationKey &&
-              (!mutation.matchingJobIds || mutation.matchingJobIds.includes(job.id)),
-          )
-        : undefined;
+    // Read the last chat only for the one job the planner will let this declaration replace.
+    const [declared, duplicate] =
+      input.delivery &&
+      !usesLastCronChannel(input) &&
+      !opts?.keepDeclarationFor &&
+      !input.activationPending
+        ? findDeclaredCronJobs(state.store?.jobs ?? [], mutation)
+        : [];
+    const replaceable = declared && !duplicate && !declared.openClawIdSuspension;
     return {
       source,
       mutation,
       configuredChannels,
       deliveryChannel: opts?.deliveryChannel,
       deliveryRead:
-        declaration?.failureAlert && declaration.failureAlert.accountId
-          ? prepareLastCronChannel(state, declaration, { delivery: input.delivery })
+        replaceable && declared.failureAlert && declared.failureAlert.accountId
+          ? prepareLastCronChannel(state, declared, { delivery: input.delivery })
           : undefined,
       prepareDelivery(storedJob, nextJob, lastChannel) {
         const previousJob = withKnownLastChannel(storedJob, nextJob, lastChannel);

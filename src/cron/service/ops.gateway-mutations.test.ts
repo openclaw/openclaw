@@ -363,6 +363,13 @@ describe("Cron mutation outcomes through the in-process router", () => {
           gatewayCode: "INVALID_REQUEST",
           details: { code: "CRON_JOB_CHANGED", mutationAccepted: false },
         });
+        expect
+          .soft(String(error))
+          .toContain(
+            change === "renamed"
+              ? "review the latest version before retrying"
+              : "refresh the automation list and check whether the job still exists before retrying",
+          );
         expect.soft(String(error)).not.toContain(fixture.storePath);
         const saved = await readJob(fixture, report.id);
         expect(saved && { name: saved.name, delivery: saved.delivery }).toEqual(
