@@ -3,12 +3,16 @@ import { ErrorCodes } from "../../packages/gateway-protocol/src/index.js";
 import { FailoverError } from "../agents/failover-error.js";
 import { throwFallbackFailureSummary } from "../agents/model-fallback-attempt.js";
 import { formatPodmanNetworkBlockedMessage } from "../agents/sandbox/network-mode.js";
-import { toSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
+import {
+  SandboxWorkspaceRecoveryError,
+  toSandboxProvisioningError,
+} from "../agents/sandbox/provisioning-error.js";
 import { attachErrorDiagnostic, formatErrorMessageForDisplay } from "../infra/error-diagnostics.js";
 import { decodePostgresError } from "../infra/postgres-sync/protocol.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { IncognitoSessionEndedError } from "../state/incognito-session-error.js";
 import { errorShapeFromError } from "./error-shape.js";
+import { formatForLog } from "./ws-log.js";
 
 it("preserves actionable sandbox recovery instead of its log summary", () => {
   const message = formatPodmanNetworkBlockedMessage("pasta:--map-gw");
@@ -22,6 +26,15 @@ it("preserves actionable sandbox recovery instead of its log summary", () => {
     message: expect.stringContaining("Existing sandboxes keep running"),
   });
   expect(wire).not.toHaveProperty("cause");
+});
+
+it("shows members the workspace recovery notice without the internal error name", () => {
+  const error = new SandboxWorkspaceRecoveryError(new Error("PRIVATE_RUNTIME"));
+  const packet = JSON.stringify(
+    errorShapeFromError(ErrorCodes.UNAVAILABLE, error, { message: formatForLog(error) }),
+  );
+  expect(JSON.parse(packet)).toMatchObject({ message: error.notice });
+  expect(packet).not.toContain("PRIVATE_RUNTIME");
 });
 
 const workerError = (code: ConstructorParameters<typeof SqliteWorkerError>[1]) =>

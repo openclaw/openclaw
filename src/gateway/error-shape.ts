@@ -2,7 +2,10 @@ import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { renderStorageFailureSummary } from "../agents/failover/assistant-request-failure-copy.js";
 import { isFailoverError } from "../agents/failover/error.js";
-import { isSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
+import {
+  isSandboxProvisioningError,
+  SandboxWorkspaceRecoveryError,
+} from "../agents/sandbox/provisioning-error.js";
 import { ConfigReadOnlyError } from "../config/config-write-guard.js";
 import { copyErrorDiagnostic } from "../infra/error-diagnostics.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
@@ -103,11 +106,13 @@ export function errorShapeFromError(
               code,
               held?.holderPid !== undefined
                 ? `StateDatabaseAccessError: ${held instanceof StateDatabaseAdmissionPendingError ? "Schema lock" : "Offline maintenance"} (holder PID ${held.holderPid}). Wait for it to finish before trying again.`
-                : isSandboxProvisioningError(error)
-                  ? formatErrorMessageWithCode(error)
-                  : (message ??
-                    readProviderAuthoredDisplayMessage(candidates) ??
-                    formatErrorMessageWithCode(error)),
+                : error instanceof SandboxWorkspaceRecoveryError
+                  ? error.notice
+                  : isSandboxProvisioningError(error)
+                    ? formatErrorMessageWithCode(error)
+                    : (message ??
+                      readProviderAuthoredDisplayMessage(candidates) ??
+                      formatErrorMessageWithCode(error)),
               metadata,
             );
   if (outcomeUnknown) {
