@@ -442,6 +442,47 @@ it("keeps an inbound admission after a failed save while a stream continuation r
   expect(manager.hasCallCapacity()).toBe(true);
 });
 
+it("shares a status-callback refusal settlement with realtime admission", async () => {
+  const { manager, config, holdNextWrite } = await createDelayedStore();
+  config.inboundPolicy = "open";
+  await manager.processEvent({
+    id: "evt-active-slot",
+    type: "call.initiated",
+    callId: "active-slot-provider",
+    providerCallId: "active-slot-provider",
+    direction: "inbound",
+    from: "+15550007777",
+    to: "+15550000000",
+    timestamp: Date.now(),
+  });
+  expect(manager.getActiveCalls()).toHaveLength(1);
+
+  const gate = holdNextWrite();
+  const refusal = manager.processEvent({
+    id: "evt-status-capacity-refusal",
+    type: "call.ringing",
+    callId: "status-refusal-provider",
+    providerCallId: "status-refusal-provider",
+    direction: "inbound",
+    from: "+15550008888",
+    to: "+15550000000",
+    timestamp: Date.now(),
+  });
+  await gate.entered;
+
+  let admitted: boolean | undefined;
+  const admission = manager.admitInboundCall("status-refusal-provider").then((value) => {
+    admitted = value;
+    return value;
+  });
+  await Promise.resolve();
+  expect(admitted).toBeUndefined();
+
+  gate.release();
+  await refusal;
+  expect(await admission).toBe(false);
+});
+
 it.each(["foreign", "revoked", "allowed"] as const)(
   "checks registered steering admission and effects (%s)",
   async (admission) => {

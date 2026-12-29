@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { redactIdentifier } from "openclaw/plugin-sdk/logging-core";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
@@ -210,6 +211,16 @@ async function processEventInQueue(
 ): Promise<ProcessEventResult> {
   const dedupeKey = event.dedupeKey || event.id;
   if (ctx.processedEventIds.has(dedupeKey)) {
+    const lookupId = event.callId ?? event.providerCallId;
+    if (event.direction === "inbound" && lookupId) {
+      let retained = await findCallInStore(ctx.storePath, lookupId, ctx.stateRuntime);
+      if (!retained && event.providerCallId && event.providerCallId !== lookupId) {
+        retained = await findCallInStore(ctx.storePath, event.providerCallId, ctx.stateRuntime);
+      }
+      if (retained?.metadata?.rejectionReason === "max-concurrent-calls") {
+        return { kind: "ignored", rejectedCapacity: true };
+      }
+    }
     return { kind: "ignored" };
   }
 
@@ -296,29 +307,39 @@ async function processEventInQueue(
       }
       const callId = event.callId ?? pid;
       const now = Date.now();
-      await persistCallRecord(
-        ctx.storePath,
-        {
-          callId: event.callId || pid,
-          providerCallId: pid,
-          provider: ctx.provider.name,
-          direction: "inbound",
-          state: "hangup-bot",
-          from: event.from || "unknown",
-          to: event.to || ctx.config.fromNumber || "unknown",
-          startedAt: event.timestamp || now,
-          endedAt: now,
-          endReason: "hangup-bot",
-          transcript: [],
-          processedEventIds: [dedupeKey],
-          metadata: { rejectionReason },
-        },
-        ctx.stateRuntime,
-      );
+      const settlement = createDeferred<void>();
+      void settlement.promise.catch(() => {});
+      rememberManagerReplayKey(ctx.rejectedProviderCallIds, pid);
+      ctx.registerInboundRefusalSettlement?.(pid, settlement.promise);
+      try {
+        await persistCallRecord(
+          ctx.storePath,
+          {
+            callId: event.callId || pid,
+            providerCallId: pid,
+            provider: ctx.provider.name,
+            direction: "inbound",
+            state: "hangup-bot",
+            from: event.from || "unknown",
+            to: event.to || ctx.config.fromNumber || "unknown",
+            startedAt: event.timestamp || now,
+            endedAt: now,
+            endReason: "hangup-bot",
+            transcript: [],
+            processedEventIds: [dedupeKey],
+            metadata: { rejectionReason },
+          },
+          ctx.stateRuntime,
+        );
+      } catch (error) {
+        ctx.rejectedProviderCallIds.delete(pid);
+        settlement.reject(error);
+        throw error;
+      }
+      settlement.resolve();
       if (ctx.isStopping()) {
         return rejectionResult;
       }
-      rememberManagerReplayKey(ctx.rejectedProviderCallIds, pid);
       rememberManagerReplayKey(ctx.processedEventIds, dedupeKey);
       log.info(
         rejectionReason === "max-concurrent-calls"

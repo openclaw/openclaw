@@ -28,6 +28,7 @@ export type CallManagerContext = {
   pendingCallAdmissions: Set<CallId>;
   claimInboundAdmission?: (providerCallId: string) => void;
   finishInboundAdmission?: (providerCallId: string, persisted: boolean) => void;
+  registerInboundRefusalSettlement?: (providerCallId: string, settlement: Promise<void>) => void;
   trackCallWork: (work: Promise<unknown>) => void;
   isStopping: () => boolean;
   activeTurnCalls: Set<CallId>;

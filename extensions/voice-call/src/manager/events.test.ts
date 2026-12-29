@@ -921,6 +921,34 @@ describe("processEvent (functional inbound calls)", () => {
     });
   });
 
+  it("restores capacity disposition for the exact replayed request key", async () => {
+    const hangup = vi.fn(async () => {});
+    const ctx = createContext({
+      config: inboundConfig({ maxConcurrentCalls: 1 }),
+      provider: createProvider({ hangupCall: hangup }),
+    });
+    await persistCallRecord(
+      ctx.storePath,
+      createCall({
+        callId: "restored-refusal-provider",
+        providerCallId: "restored-refusal-provider",
+        direction: "inbound",
+        state: "hangup-bot",
+        endedAt: Date.now(),
+        endReason: "hangup-bot",
+        processedEventIds: ["evt-restored-exact"],
+        metadata: { rejectionReason: "max-concurrent-calls" },
+      }),
+      ctx.stateRuntime,
+    );
+    ctx.processedEventIds.add("evt-restored-exact");
+
+    expect(
+      await processEvent(ctx, inboundEvent("evt-restored-exact", "restored-refusal-provider")),
+    ).toEqual({ kind: "ignored", rejectedCapacity: true });
+    expect(hangup).not.toHaveBeenCalled();
+  });
+
   it("keeps pre-existing retained terminal calls authoritative across upgrades", async () => {
     const hangup = vi.fn(async () => {});
     const ctx = createContext({

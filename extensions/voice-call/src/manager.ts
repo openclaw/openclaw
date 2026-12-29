@@ -531,6 +531,15 @@ export class CallManager {
           this.pendingCallAdmissions.delete(providerCallId);
         }
       },
+      registerInboundRefusalSettlement: (providerCallId, settlement) => {
+        this.pendingRefusalSettlements.set(providerCallId, settlement);
+        const cleanup = () => {
+          if (this.pendingRefusalSettlements.get(providerCallId) === settlement) {
+            this.pendingRefusalSettlements.delete(providerCallId);
+          }
+        };
+        void settlement.then(cleanup, cleanup);
+      },
       trackCallWork: this.trackCallWork,
       isStopping: () => this.closing,
       notifyHangupTimers: this.notifyHangupTimers,
