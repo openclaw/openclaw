@@ -25,6 +25,7 @@ import type {
   PendingInputRequest,
 } from "./chat-pending-inputs.types.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
+import { settleQueuedTurns } from "./chat-queued-turns.ts";
 import { retainReconnectReply, settleStoppedReconnectReply } from "./chat-reconnect-reply.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatState } from "./chat-state-contract.ts";
@@ -236,6 +237,7 @@ export function reconcilePendingInputPage(
   queriedRunIds?: readonly string[],
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
+  settleQueuedTurns(state, displayPage.items, receipts);
   const stopped = new Set<string>();
   const view = receipts?.length ? getChatPendingInputs(state) : undefined;
   for (const receipt of receipts ?? []) {

@@ -37,6 +37,7 @@ import {
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { excludeComposerAttachments, readQueuedMessageById } from "./chat-queue.ts";
+import { rememberQueuedTurn } from "./chat-queued-turns.ts";
 import { formatTerminalChatSendAckError, isTerminalFailureChatSendAck } from "./chat-send-ack.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -318,6 +319,9 @@ export async function sendPreparedChatQueueItem(
               (prepared.queueMode === "steer" ||
                 (!prepared.queueMode && options?.allowActiveRunSend === true)),
           );
+      if (isVisible()) {
+        rememberQueuedTurn(host, runId, prepared.queueMode);
+      }
       const sendingItem = updateQueuedSendItem(host, storageMode, id, (item) => ({
         ...item,
         sendAttempts: (item.sendAttempts ?? 0) + 1,

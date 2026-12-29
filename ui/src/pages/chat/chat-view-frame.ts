@@ -31,6 +31,7 @@ import {
   pageOrderedQueuedInputs,
 } from "./chat-pending-inputs.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
+import { holdQueuedTurns } from "./chat-queued-turns.ts";
 import { chatStartupStatusLabel } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
 import type { ChatState } from "./chat-state-contract.ts";
@@ -190,7 +191,7 @@ export function createChatViewFrame(
       )
     : undefined;
   const pendingInputs = props.historyState ? getChatPendingInputs(props.historyState) : undefined;
-  const displayedPendingInputs = pendingInputs
+  const listedPendingInputs = pendingInputs
     ? [
         ...pendingInputs.page.items.filter(
           (input) => !input.queued && !isPendingInputDismissHidden(pendingInputs, input.id),
@@ -275,6 +276,13 @@ export function createChatViewFrame(
     }
     queue = cached.queue;
   }
+  const held = holdQueuedTurns(props, {
+    queue,
+    messages: props.messages,
+    inputs: listedPendingInputs ?? [],
+  });
+  queue = held.queue;
+  const displayedPendingInputs = listedPendingInputs && held.inputs;
   const runWorking = Boolean(placementStartup) || isChatRunWorking(props);
   const startupLabel = createMemo(() =>
     props.startupStatus?.state === "status" &&
@@ -285,7 +293,13 @@ export function createChatViewFrame(
   );
   const retiredFailures = createMemo(() => projectChatFailureRetirements(props, queue));
   const threadMessages = createMemo(() => {
-    const { messages, workspaceConflict } = presentation?.() ?? props;
+    const current = presentation?.() ?? props;
+    const { workspaceConflict } = current;
+    const { messages } = holdQueuedTurns(current, {
+      queue: [],
+      messages: current.messages,
+      inputs: [],
+    });
     const activeRef = workspaceConflict?.stagedResultRef;
     // The live card exposes recovery for this receipt; restore its audit row on dismissal.
     return activeRef
@@ -409,9 +423,9 @@ export function createChatViewFrame(
   questionState.transcriptRenderContext.onAsyncQuestionSubmit = props.onAsyncQuestionSubmit;
   questionState.transcriptRenderContext.onAsyncQuestionDiscard = asyncQuestions.discard;
   const inputDisplay = selectChatInputDisplay(
-    props.messages,
-    props.queue,
-    displayedPendingInputs ?? [],
+    held.messages,
+    initialTurn ? props.queue : queue,
+    held.inputs,
   );
   const displayQueue = [
     ...buildPendingInputQueueItems(

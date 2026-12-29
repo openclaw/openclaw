@@ -120,6 +120,11 @@ suite.define(() => {
           await composer.fill("Run the final verification next.");
           await composer.press("Enter");
           const sent = await gateway.waitForRequest("chat.send");
+          const queue = page.locator(".chat-queue__item", {
+            hasText: "Run the final verification next.",
+          });
+          await queue.waitFor();
+          expect(await thread.getByText("Run the final verification next.").count()).toBe(0);
           const pendingRunId = (sent.params as { idempotencyKey: string }).idempotencyKey;
           const pendingInputs = {
             items: [
@@ -179,10 +184,6 @@ suite.define(() => {
           });
           await gateway.resolveDeferred("chat.send", { runId: pendingRunId, status: "started" });
           await gateway.emitGatewayEvent("sessions.changed", { ...updatedRow, reason: "compact" });
-          const queue = page.locator(".chat-queue__item", {
-            hasText: "Run the final verification next.",
-          });
-          await queue.waitFor();
           await gateway.waitForRequest("chat.history", { match: { cursor: "before-compact" } });
           await expect
             .poll(async () =>

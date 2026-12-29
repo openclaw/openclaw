@@ -12,6 +12,7 @@ import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import type { QueuedChatSendResult } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readQueuedMessageById } from "./chat-queue.ts";
+import { queuesForNextTurn } from "./chat-queued-turns.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { chatAttachmentDraftSignature } from "./composer-draft.ts";
 import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
@@ -72,7 +73,7 @@ export async function withChatSubmitHandoff(
   const submission =
     options.yieldToInput && host.connected && options.isCurrent()
       ? chatOutboxOwner(host).beginSubmission(host, queued.id, {
-          inline: Boolean(startsImmediately),
+          inline: Boolean(startsImmediately) && !queuesForNextTurn(queued.queueMode),
           isCurrent: () => host.connected && options.isCurrent(),
         })
       : undefined;
