@@ -713,6 +713,23 @@ describe("formatAssistantErrorText", () => {
     ).toBe(true);
   });
 
+  it.each([
+    ['Invalid value: "Bad gateway"', "format"],
+    ['Invalid value: "ordinary". Service temporarily unavailable', "overloaded"],
+  ])("keeps the wrapper parameter with its headline %s", (message, reason) => {
+    const attempts = [
+      { status: 503, details: { error: { message: 'Invalid value for mode: "ordinary"' } } },
+    ];
+    const projected = projectProviderError({
+      status: 502,
+      message: "Request rejected",
+      body: { error: { param: "mode", message, attempts } },
+    });
+    const assistant = makeAssistantMessageFixture(projected);
+    expect(classifyAssistantFailoverReason(assistant)).toBe(reason);
+    expect(isRetryableAssistantError(assistant)).toBe(reason !== "format");
+  });
+
   it("keeps a rejected value with its own proxy diagnostic", () => {
     const message = "Request rejected";
     const quote = 'Invalid value: "Service temporarily unavailable"';

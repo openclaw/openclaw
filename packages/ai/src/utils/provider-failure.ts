@@ -535,7 +535,7 @@ function proxyFailure(payload: ErrorPayload, status: number, selected: ErrorPayl
     status,
     code: readStringField(wrapper, "code") ?? readStringField(payload, "code"),
     type: readStringField(wrapper, "type") ?? readStringField(payload, "type"),
-    ...(message && { message: boundedDetail(message, true) }),
+    ...(message && { message: boundedDetail(message, true, messageParam(wrapper, "message")) }),
     ...(details && { details: Object.freeze(details) }),
   };
 }
