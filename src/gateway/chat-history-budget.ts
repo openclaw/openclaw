@@ -20,6 +20,7 @@ import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import type { InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
 import { nativeReplyPrefix } from "./chat-native-reply.js";
 import { SerializedJsonArray, SerializedJsonField } from "./serialized-json.js";
+import { isWakeStartEvent } from "./server-chat-progress-snapshot.js";
 import { readChatHistoryMessageId } from "./session-history-tail.js";
 
 const DEFAULT_MAX_CHAT_HISTORY_MESSAGES_BYTES = 6 * 1024 * 1024;
@@ -270,26 +271,35 @@ export function boundInFlightRunSnapshotForChatHistory(
   if (retainIfWithinBudget(full) || (native && retainIfWithinBudget(params.snapshot))) {
     return reply();
   }
-  const minimum: InFlightRunSnapshot = {
+  let minimum: InFlightRunSnapshot = {
     runId: params.snapshot.runId,
     text: "",
     ...(params.snapshot.events ? { events: [] } : {}),
     ...(params.snapshot.plan ? { plan: { steps: [] } } : {}),
   };
   bounded = minimum;
+  const wakeStart = params.snapshot.events?.find(isWakeStartEvent);
+  if (wakeStart && retainIfWithinBudget({ ...minimum, events: [wakeStart] })) {
+    minimum = bounded;
+  }
 
   if (params.snapshot.startedAt !== undefined) {
     retainIfWithinBudget({ ...bounded, startedAt: params.snapshot.startedAt });
   }
 
+  let retainedEvents = 0;
   if (params.snapshot.events) {
     const events = params.snapshot.events;
     let start = 0;
     let end = events.length;
     let middle = 0;
     while (start < end) {
-      if (retainIfWithinBudget({ ...bounded, events: events.slice(middle) })) {
+      const retained = events.filter(
+        (event, index) => index >= middle || minimum.events?.includes(event),
+      );
+      if (retainIfWithinBudget({ ...bounded, events: retained })) {
         end = middle;
+        retainedEvents = events.length - middle;
       } else {
         start = middle + 1;
       }
@@ -303,8 +313,7 @@ export function boundInFlightRunSnapshotForChatHistory(
 
   let completeTail = !params.snapshot.text;
   if (params.snapshot.text) {
-    const preamble =
-      retried ?? evictedPreamble(params.snapshot, bounded.events?.length ?? 0, params.messages);
+    const preamble = retried ?? evictedPreamble(params.snapshot, retainedEvents, params.messages);
     if (!preamble) {
       completeTail = retainIfWithinBudget({ ...bounded, text: params.snapshot.text });
     } else if (retainIfWithinBudget({ ...bounded, ...preamble.wire })) {

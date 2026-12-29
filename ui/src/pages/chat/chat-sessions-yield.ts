@@ -386,7 +386,7 @@ function projectContinuations(items: ChatItem[], live?: ChatRunContinuation | nu
   let continued: string | undefined | null = null;
   let wake = live;
   let answered = false;
-  const opensLiveWake = (item: ChatItem) => {
+  const openLiveWake = (item: ChatItem) => {
     const starts = chatItemStartsUserTurn(item);
     const runId =
       item.kind === "message"
@@ -394,30 +394,33 @@ function projectContinuations(items: ChatItem[], live?: ChatRunContinuation | nu
         : item.kind === "stream" || item.kind === "reading-indicator"
           ? item.runId
           : undefined;
-    const reached = !starts && runId !== undefined && runId === wake?.runId;
+    const reached = !starts && runId !== undefined && runId === wake?.runId ? wake : undefined;
     const opens =
-      reached &&
       answered &&
       !(item.kind === "message" && readProjectedContinuation(item.message) !== undefined);
     if (reached) {
       wake = null;
     }
     answered = starts ? false : answered || item.kind === "message";
-    return opens;
+    return opens ? reached?.source : undefined;
   };
   return items.flatMap<ChatItem>((item) => {
-    if (opensLiveWake(item)) {
-      return [projectedContinuationBoundary(item.key, 0), item];
+    const liveSource = openLiveWake(item);
+    if (liveSource) {
+      return [projectedContinuationBoundary(item.key, 0, liveSource), item];
     }
     if (item.kind !== "message") {
       return [item];
     }
     const runId = transcriptRunId(item.message);
-    const marked = readProjectedContinuation(item.message) !== undefined;
-    const opens = marked && continued !== runId;
-    continued = marked ? runId : null;
-    return opens
-      ? [projectedContinuationBoundary(item.key, rawMessageTimestamp(item.message) ?? 0), item]
+    const source = readProjectedContinuation(item.message);
+    const opens = continued !== runId;
+    continued = source ? runId : null;
+    return source && opens
+      ? [
+          projectedContinuationBoundary(item.key, rawMessageTimestamp(item.message) ?? 0, source),
+          item,
+        ]
       : [item];
   });
 }

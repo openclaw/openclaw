@@ -63,6 +63,42 @@ it.each([2, 50])("keeps the newest %i progress events with bounded serialization
   expect(serializedBytes).toBeLessThan(inputBytes * 3);
 });
 
+it("keeps one background wake marker when a reload drops older progress", () => {
+  const event = (seq: number, stream: string, data: Record<string, unknown>) => ({
+    runId: "run-wake",
+    seq,
+    stream,
+    ts: seq,
+    data,
+  });
+  const wake = { phase: "start", continuation: { source: "restart" } };
+  let progress: ReturnType<typeof updateChatRunProgressSnapshot>;
+  for (const seq of [1, 2]) {
+    progress = updateChatRunProgressSnapshot(progress, event(seq, "lifecycle", wake));
+  }
+  for (let seq = 3; seq <= 63; seq++) {
+    progress = updateChatRunProgressSnapshot(
+      progress,
+      event(seq, "tool", {
+        phase: "result",
+        name: "read",
+        toolCallId: `tool-${seq}`,
+        result: "ok",
+      }),
+    );
+  }
+  const events = readChatRunProgressEvents(progress) ?? [];
+  expect(events).toHaveLength(50);
+  expect(events.slice(0, 2)).toMatchObject([{ seq: 2, data: wake }, { seq: 15 }]);
+
+  const snapshot = { runId: "run-wake", text: "x".repeat(200_000), events };
+  const expected = { ...snapshot, text: "", events: [events[0], ...events.slice(-2)] };
+  const maxBytes = 2 + jsonUtf8Bytes(expected);
+  expect(boundInFlightRunSnapshotForChatHistory({ snapshot, messages: [], maxBytes })).toEqual(
+    expected,
+  );
+});
+
 it.each(["", " The tool returned amber."])(
   "refers only the evicted pre-tool prefix to its delivered native row (suffix: %j)",
   (suffix) => {

@@ -92,6 +92,14 @@ type CapturedProgressEvent =
   | { kind: "event"; facts: ProgressEventFacts; event: AgentEventPayload; byteLength: number }
   | { kind: "output"; facts: ProgressEventFacts; byteLength: number; json: string };
 
+export function isWakeStartEvent(event: ProgressEventFacts): boolean {
+  return (
+    event.stream === "lifecycle" &&
+    event.data.phase === "start" &&
+    event.data.continuation !== undefined
+  );
+}
+
 function isCanonicalImmutableOutput(value: unknown): boolean {
   if (!isDeeplyFrozenPlainData(value)) {
     return false;
@@ -268,8 +276,7 @@ export function updateChatRunProgressSnapshot(
     endsFallbackCall ||
     (event.stream === "lifecycle" && phase === "fallback_step");
   const isFinishing = event.stream === "lifecycle" && phase === "finishing";
-  const isWakeStart =
-    event.stream === "lifecycle" && phase === "start" && data.continuation !== undefined;
+  const isWakeStart = isWakeStartEvent(event);
   const isCompaction = event.stream === "compaction" && (phase === "start" || phase === "end");
   const isAssistant =
     event.stream === "assistant" &&
@@ -411,6 +418,8 @@ export function updateChatRunProgressSnapshot(
   }
   if (isUsage) {
     removeWhere((candidate) => candidate.stream === "usage");
+  } else if (isWakeStart) {
+    removeWhere(isWakeStartEvent);
   } else if (
     isStartupStatus ||
     isToolPreparation ||
@@ -580,7 +589,9 @@ export function updateChatRunProgressSnapshot(
     next.entries.length > CHAT_RUN_PROGRESS_MAX_EVENTS ||
     next.byteLength > CHAT_RUN_PROGRESS_MAX_BYTES
   ) {
-    const oldest = next.entries.find(({ facts: candidate }) => candidate.stream !== "usage")?.facts;
+    const oldest = next.entries.find(
+      ({ facts: candidate }) => candidate.stream !== "usage" && !isWakeStartEvent(candidate),
+    )?.facts;
     if (!oldest) {
       break;
     }
