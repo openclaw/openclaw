@@ -6,26 +6,24 @@ Run an unbundled binary as a non-root user, with the WebKit sandbox enabled:
     /usr/bin/python3 apps/linux/tests/remote_connection_smoke.py BINARY \
     --artifacts-dir ARTIFACTS --label after --source file --credential token
 
-Repeat with --source env --credential password for the other credential owner.
-Use exactly the same harness with --label before on the baseline binary; it
-must exit nonzero with SECRET_REF_REPLACED, not a startup or fixture failure.
-There is deliberately no expected-failure switch.
+Repeat with --source env --credential password for the other provider.
+The label only identifies the report. Both launches must pass every check.
 
 Runtime packages: python3-gi, gir1.2-atspi-2.0, at-spi2-core, libatk-adaptor,
 xvfb, xauth, dbus-x11, imagemagick, fonts-dejavu-core, plus the app's GTK/WebKit
 runtime dependencies. No CLI, Gateway installation, or Python dependencies
 outside the existing first_run.py system packages are required.
 
-The synthetic HTTP fixture consumes the native Control UI auth bootstrap,
-not a mocked Tauri command or a browser injected by the harness. This proves
-native saved reconnect, fresh credential resolution, and config preservation;
-it does not claim a real Gateway WebSocket handshake or full Control UI proof.
+The loopback fixture checks the native operator's connect request on each
+launch. WebKit independently reports the dashboard marker and destination.
+This covers saved reconnect against a synthetic Gateway, including provider
+rotation and config preservation across two launches.
 Only fixed outcome facts and native screenshots leave the temporary HOME.
 """
 
 import argparse
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -38,12 +36,14 @@ import tempfile
 import threading
 import time
 
+from quick_chat import QuickChatHandler
+
 
 ENV_CREDENTIAL = "OPENCLAW_SMOKE_REMOTE_CREDENTIAL"
 FIXTURE_PATH = "/fixture/"
 CHECK_LABELS = {
-    "bootstrap_received": "Native auth bootstrap received",
-    "credential_matches": "Current credential verified",
+    "bootstrap_received": "Native dashboard sign-in available",
+    "credential_matches": "Native connection used the current credential",
     "gateway_matches": "Saved Gateway destination retained",
     "url_has_no_credentials": "Dashboard URL has no credentials",
     "reference_retained": "Saved SecretRef retained",
@@ -51,8 +51,8 @@ CHECK_LABELS = {
     "config_unchanged": "Saved configuration unchanged",
 }
 
-# The expected credential is never served. Only the native initialization
-# script can supply it; verification returns booleans, never submitted values.
+# A first page can load before native sign-in. Never forward the bootstrap
+# object: an already accepted connection can include legacy auth fields.
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <title>OpenClaw - synthetic reconnect fixture</title>
@@ -70,7 +70,7 @@ li { margin: 14px 0; }
 <p>Synthetic Gateway fixture | Native WebKit | __FIXTURE_LABEL__</p>
 <h2 id="outcome">Waiting for native saved reconnect</h2>
 <ul id="checks"></ul>
-<p>Auth-bootstrap boundary proof. No real Gateway or account is in use.</p>
+<p>Native connection and dashboard. No real Gateway or account is in use.</p>
 </main><script>
 (async () => {
   const heading = document.getElementById("outcome");
@@ -81,7 +81,10 @@ li { margin: 14px 0; }
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        auth: auth ?? null,
+        nativeConnectAuth: auth?.nativeConnectAuth === true &&
+          typeof window.OpenClawNativeGatewayAuth?.postMessage === "function",
+        gatewayMatches: auth?.gatewayUrl === __GATEWAY_URL__,
+        phase: __PHASE__,
         cleanUrl: location.search === "" && location.hash === ""
       })
     });
@@ -145,19 +148,13 @@ def config_checks(config_path, original, credential, values):
     }
 
 
-def verify_reconnect(config_path, original, credential, values, payload, phase):
-    auth = payload.get("auth")
-    received = isinstance(auth, dict)
-    auth = auth if received else {}
-    other = "password" if credential == "token" else "token"
+def verify_reconnect(launch, payload):
     checks = {
-        "bootstrap_received": received,
-        "credential_matches": (
-            auth.get(credential) == values[-1] and auth.get(other) is None
-        ),
-        "gateway_matches": auth.get("gatewayUrl") == original["gateway"]["remote"]["url"],
+        "bootstrap_received": payload.get("nativeConnectAuth") is True,
+        "credential_matches": launch.connected.wait(15) and launch.matched,
+        "gateway_matches": payload.get("gatewayMatches") is True,
         "url_has_no_credentials": payload.get("cleanUrl") is True,
-        **config_checks(config_path, original, credential, values),
+        **launch.config_checks(),
     }
     code = "PASS"
     if not all(checks.values()):
@@ -174,10 +171,10 @@ def verify_reconnect(config_path, original, credential, values, payload, phase):
             code = "SAVED_CONFIG_CHANGED"
     passed = code == "PASS"
     return {
-        "phase": phase,
+        "phase": launch.phase,
         "passed": passed,
         "code": code,
-        "heading": f"PASS: {phase} reconnect" if passed else f"FAIL: {code}",
+        "heading": f"PASS: {launch.phase} reconnect" if passed else f"FAIL: {code}",
         "checks": checks,
     }
 
@@ -188,49 +185,89 @@ class GatewayFixture(ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), FixtureHandler)
         self.gateway_url = f"ws://127.0.0.1:{self.server_port}{FIXTURE_PATH}"
-        self.completed = threading.Event()
-        self.result = None
+        self.clients = set()
+        self.lock = threading.Lock()
+        self.launch = None
 
-    def prepare(self, config_path, original, credential, values, phase, label):
+    def request(self, client, frame):
+        # A stale socket or an HTTP report alone cannot satisfy a new launch.
+        launch = client.launch
+        if launch is not self.launch:
+            return None
+        method = frame.get("method")
+        if method == "connect":
+            params = frame.get("params") or {}
+            client.accepted = (
+                params.get("role") == "operator"
+                and params.get("auth") == {launch.credential: launch.values[-1]}
+            )
+            if not client.accepted:
+                launch.finish_connection(False)
+                return None
+            return {
+                "type": "hello-ok", "protocol": 4,
+                "auth": {"method": launch.credential, "role": "operator", "scopes": ["operator.read"]},
+                "features": {"methods": ["agents.list", "config.get", "chat.send"]},
+            }
+        if not client.accepted:
+            return None
+        if method == "agents.list":
+            return {
+                "defaultId": "main", "mainKey": "main", "scope": "per-sender",
+                "agents": [{"id": "main"}],
+            }
+        if method == "config.get":
+            # Reaching the startup RPC also proves that the client accepted hello.
+            launch.finish_connection(True)
+            return {"config": {}}
+        return None
+
+    def handle_error(self, _request, _client_address):
+        # Never log request contents. Missing proof still hits the deadline.
+        pass
+
+
+class ReconnectLaunch:
+    """Keep the same endpoint, but never share results between launches."""
+
+    def __init__(self, config_path, original, credential, values, phase, label):
+        self.phase = phase
         self.config_path = config_path
         self.original = original
         self.credential = credential
         self.values = values[:]
-        self.phase = phase
+        self.connected = threading.Event()
+        self.matched = False
+        self.lock = threading.Lock()
+        self.completed = threading.Event()
         self.page = PAGE.replace("__FIXTURE_LABEL__", label).replace(
             "__CHECK_LABELS__", json.dumps(CHECK_LABELS)
-        ).encode()
+        ).replace(
+            "__GATEWAY_URL__", json.dumps(original["gateway"]["remote"]["url"])
+        ).replace("__PHASE__", json.dumps(phase)).encode()
         self.result = None
-        self.completed.clear()
 
-    def handle_error(self, _request, _client_address):
-        # A background WS disconnect must not overwrite the browser proof.
-        # Suppress request tracebacks; failed verification still hits the deadline.
-        pass
+    def config_checks(self):
+        return config_checks(self.config_path, self.original, self.credential, self.values)
+
+    def finish_connection(self, matched):
+        with self.lock:
+            if not self.connected.is_set():
+                self.matched = matched
+                self.connected.set()
 
 
-class FixtureHandler(BaseHTTPRequestHandler):
+class FixtureHandler(QuickChatHandler):
     def setup(self):
         super().setup()
-        self.connection.settimeout(5)
-
-    def log_message(self, _format, *_args):
-        pass
-
-    def reply(self, code, body=b"", content_type="text/plain"):
-        self.send_response(code)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        self.launch = self.server.launch
+        self.accepted = False
 
     def do_GET(self):
-        if self.headers.get("Upgrade"):
-            # The native background WS client is outside this focused proof.
-            self.reply(501)
+        if self.path == FIXTURE_PATH and self.headers.get("Upgrade", "").lower() == "websocket":
+            super().do_GET()
         elif self.path == FIXTURE_PATH:
-            self.reply(200, self.server.page, "text/html; charset=utf-8")
+            self.reply(200, self.launch.page, "text/html; charset=utf-8")
         elif self.path == "/favicon.ico":
             self.reply(204)
         else:
@@ -241,17 +278,23 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.reply(404)
             return
         length = int(self.headers.get("Content-Length", "0"))
-        if not 0 < length <= 8192 or self.server.completed.is_set():
+        if not 0 < length <= 8192:
             self.reply(400)
             return
         payload = json.loads(self.rfile.read(length))
-        result = verify_reconnect(
-            self.server.config_path, self.server.original, self.server.credential,
-            self.server.values, payload, self.server.phase,
-        )
-        self.server.result = result
+        launch = self.launch
+        if launch is not self.server.launch or payload.get("phase") != launch.phase:
+            self.reply(400)
+            return
+        result = verify_reconnect(launch, payload)
+        # An accepted hello can refresh the dashboard. Answer its replacement
+        # page as well, without letting a later pass erase a failed observation.
+        with launch.lock:
+            if launch.result is None or not result["passed"]:
+                launch.result = result
+            result = launch.result
         self.reply(200, json.dumps(result).encode(), "application/json")
-        self.server.completed.set()
+        launch.completed.set()
 
 
 def wait_heading(app, label, Atspi, GLib):
@@ -351,7 +394,7 @@ def drive(binary, source, credential, label, artifacts):
         "label": label, "source": source, "credential": credential,
         "binary_sha256": binary_hash,
         "harness_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        "boundary": "native-control-auth-bootstrap",
+        "boundary": "native-connect-and-dashboard",
         "real_gateway_websocket": False,
         "passed": False,
         "phases": [],
@@ -368,38 +411,37 @@ def drive(binary, source, credential, label, artifacts):
                 secret_path.chmod(0o600)
             else:
                 env[ENV_CREDENTIAL] = values[-1]
-            fixture.prepare(
+            launch = ReconnectLaunch(
                 config_path, original, credential, values, phase,
                 f"{label.upper()} | {source.upper()} {credential.upper()} | {phase.upper()}",
             )
+            fixture.launch = launch
             app = subprocess.Popen(
                 [str(binary)], env=env, stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
             try:
                 deadline = time.monotonic() + 30
-                while not fixture.completed.wait(0.1):
+                while not launch.completed.wait(0.1):
                     if app.poll() is not None:
                         raise SmokeFailure("Native app exited before auth bootstrap")
                     if time.monotonic() >= deadline:
                         raise SmokeFailure("Native auth bootstrap did not reach HTTP fixture")
-                result = fixture.result
-                if "heading" not in result:
-                    raise SmokeFailure(result["code"])
+                result = launch.result
                 wait_heading(app, result["heading"], Atspi, GLib)
                 screenshot = f"{stem}-{phase}-{'passed' if result['passed'] else 'failed'}.png"
                 capture(artifacts / screenshot)
-                report["phases"].append({**result, "screenshot": screenshot})
-                print(json.dumps(result), flush=True)
-                if not result["passed"]:
-                    raise SmokeFailure(result["code"])
             finally:
                 stop_app(app)
             # Also catch a write during native shutdown, before rotating.
-            final = config_checks(
-                config_path, original, credential, values,
-            )
-            report["phases"][-1]["config_after_shutdown"] = final
+            final = launch.config_checks()
+            result = launch.result
+            report["phases"].append({
+                **result, "screenshot": screenshot, "config_after_shutdown": final,
+            })
+            print(json.dumps(result), flush=True)
+            if not result["passed"]:
+                raise SmokeFailure(result["code"])
             if not all(final.values()):
                 raise SmokeFailure("Saved config changed during native shutdown")
         report["passed"] = True
