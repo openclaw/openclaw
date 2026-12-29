@@ -38,7 +38,8 @@ export type ChatPendingInputView = {
   ownOnly?: true;
   ownCancellationRuns?: Map<string, { id: string; confirmed?: true }>;
   queuedInputs: Array<
-    ChatPendingInputsPage["items"][number] & Pick<ChatPendingInputsPage, "waitingFor">
+    ChatPendingInputsPage["items"][number] &
+      Pick<ChatPendingInputsPage, "waitingFor"> & { unconfirmed?: true }
   >;
   queuedInputPageBounds?: ReadonlyMap<string, number>;
   receiptRunIds: string[];

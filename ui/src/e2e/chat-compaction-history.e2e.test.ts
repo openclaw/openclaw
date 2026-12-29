@@ -125,6 +125,9 @@ suite.define(() => {
           });
           await queue.waitFor();
           expect(await thread.getByText("Run the final verification next.").count()).toBe(0);
+          expect(
+            await queue.getByRole("button", { name: "Steer queued message" }).isDisabled(),
+          ).toBe(true);
           const pendingRunId = (sent.params as { idempotencyKey: string }).idempotencyKey;
           const pendingInputs = {
             items: [

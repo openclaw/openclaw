@@ -37,7 +37,7 @@ import {
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { excludeComposerAttachments, readQueuedMessageById } from "./chat-queue.ts";
-import { rememberQueuedTurn } from "./chat-queued-turns.ts";
+import { forgetQueuedTurn, rememberQueuedTurn } from "./chat-queued-turns.ts";
 import { formatTerminalChatSendAckError, isTerminalFailureChatSendAck } from "./chat-send-ack.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -319,9 +319,7 @@ export async function sendPreparedChatQueueItem(
               (prepared.queueMode === "steer" ||
                 (!prepared.queueMode && options?.allowActiveRunSend === true)),
           );
-      if (isVisible()) {
-        rememberQueuedTurn(host, runId, prepared.queueMode);
-      }
+      const waitsForSessionRun = isVisible() && rememberQueuedTurn(host, runId, prepared.queueMode);
       const sendingItem = updateQueuedSendItem(host, storageMode, id, (item) => ({
         ...item,
         sendAttempts: (item.sendAttempts ?? 0) + 1,
@@ -459,6 +457,7 @@ export async function sendPreparedChatQueueItem(
           return "pending";
         }
         if (isTerminalFailureChatSendAck(ack)) {
+          forgetQueuedTurn(host, runId);
           if (sendingItem.offlineTarget === "guarded") {
             const current = readQueuedMessageById(host, id);
             if (!current || !sameQueuedDeliveryVersion(current, sendingItem)) {
@@ -535,7 +534,10 @@ export async function sendPreparedChatQueueItem(
         }
         const completed = ack.status === "ok";
         if (!completed && isVisible()) {
-          if ((!host.chatRunId && !steersSessionRun) || prepared.queueMode === "interrupt") {
+          if (
+            (!host.chatRunId && !steersSessionRun && !waitsForSessionRun) ||
+            prepared.queueMode === "interrupt"
+          ) {
             adoptStartedChatRun(host, ack.runId, startedAt);
           }
           const acknowledgedAt = performance.now();
@@ -660,6 +662,7 @@ export async function sendPreparedChatQueueItem(
         if (!requestConnectionIsCurrent()) {
           return "pending";
         }
+        forgetQueuedTurn(host, runId);
         if (options?.retryAbortedAttempt) {
           const current = readQueuedMessageById(host, id);
           if (current && sameQueuedDeliveryVersion(current, sendingItem)) {

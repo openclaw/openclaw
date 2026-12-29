@@ -77,6 +77,7 @@ export function preparePendingInputQueueItems(
         createdAt: input.acceptedAt,
         pendingRunId: input.runId,
         serverQueued: true,
+        unconfirmed: input.unconfirmed,
         waitingFor: input.waitingFor,
         sendError: input.stuck ? preparation.t("chat.pendingInputs.stuck") : undefined,
         removing: cancelling?.has(input.id),

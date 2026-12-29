@@ -186,6 +186,7 @@ export type { ToolApprovalReview } from "../../../../src/shared/tool-approval-re
 
 export type ChatQueueDisplayItem = ChatQueueItem & {
   serverQueued?: true;
+  unconfirmed?: true;
   waitingFor?: "automation" | "background";
   removing?: boolean;
   cancelled?: true;
