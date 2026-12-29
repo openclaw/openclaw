@@ -440,7 +440,11 @@ describe("self-woken continuation projection", () => {
         result(3, "ask"),
       ];
       const shape = (blocks: ReturnType<typeof frames>) =>
-        blocks.map(({ parts }) => parts.map((part) => chatItemGroups(part).map((g) => g.runId)));
+        blocks.map(({ parts }) =>
+          parts
+            .filter((part) => part.kind !== "stream-run")
+            .map((part) => chatItemGroups(part).map((group) => group.runId)),
+        );
       const sessionKey = `agent:main:dashboard:live-wake-tools-${source}`;
       const items = buildChatItems(
         createProps({
