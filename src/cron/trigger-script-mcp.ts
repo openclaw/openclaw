@@ -69,8 +69,20 @@ export function acquireCronScriptMcpTools(
       name,
     ]),
   );
-  const requestedServer =
+  const requested =
     target && byIdentifier.size === grantedServers.size ? byIdentifier.get(target) : undefined;
+  const toolPrefix = (name: string) =>
+    `${safeServerNamesByServer.get(name)!}${TOOL_NAME_SEPARATOR}`.toLowerCase();
+  const requestedServer =
+    requested &&
+    Array.from(grantedServers).every(
+      (name) =>
+        name === requested ||
+        (!toolPrefix(name).startsWith(toolPrefix(requested)) &&
+          !toolPrefix(requested).startsWith(toolPrefix(name))),
+    )
+      ? requested
+      : undefined;
   const mcpModule = import("../agents/agent-bundle-mcp-tools.js");
   const acquisition = mcpModule.then(async (mcp) => ({
     mcp,

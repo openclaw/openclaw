@@ -144,6 +144,7 @@ export function singleCronMcpServer(script: string): string | undefined {
       const straightLine =
         called ||
         DIRECT_MCP_CONTAINERS.has(node.type) ||
+        (node.type === "UnaryExpression" && node.operator === "!") ||
         (node.type === "MemberExpression" && child === node.object) ||
         (node.type === "Property" && child === node.value) ||
         (node.type === "VariableDeclarator" && child === node.init);

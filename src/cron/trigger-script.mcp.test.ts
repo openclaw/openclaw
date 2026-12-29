@@ -167,51 +167,121 @@ it.each(["evaluated", "aborted"] as const)("returns %s before MCP retirement", a
   await closed;
 });
 
-it("recovers the requested MCP server after startup backoff without waiting for unused grants", async ({
+async function answerMcpFixture(
+  request: Parameters<typeof readMcpFixtureMessage>[0],
+  response: Parameters<typeof replyMcpFixtureResult>[0],
+  tool: string,
+  structuredContent: Record<string, unknown>,
+) {
+  const message = await readMcpFixtureMessage(request);
+  if (message.method === "initialize") {
+    replyMcpFixtureResult(response, message, {
+      protocolVersion: message.params?.protocolVersion,
+      capabilities: { tools: {} },
+      serverInfo: { name: "fixture", version: "1" },
+    });
+  } else if (message.method === "tools/list") {
+    replyMcpFixtureResult(response, message, {
+      tools: [{ name: tool, inputSchema: { type: "object" } }],
+    });
+  } else if (message.method === "tools/call") {
+    replyMcpFixtureResult(response, message, {
+      content: [{ type: "text", text: "pong" }],
+      structuredContent,
+    });
+  } else {
+    response.writeHead(message.method === "server/discover" ? 400 : 202).end();
+  }
+  return message.method;
+}
+
+it.for([
+  {
+    script:
+      "return { fire: false, state: { replies: [(await MCP.target.ping({})).structuredContent.pong] } };",
+    evaluated: { fire: false, state: { replies: [true] } },
+  },
+  {
+    script: "return { fire: !(await MCP.target.ping({})).structuredContent.pong };",
+    evaluated: { fire: false },
+  },
+])(
+  "recovers the requested MCP server after startup backoff without waiting for unused grants: $script",
+  async ({ script, evaluated }, { onTestFinished }) => {
+    let ready = false;
+    let requests = 0;
+    let calls = 0;
+    let unused = 0;
+    const server = await startMcpHttpFixture(async (request, response) => {
+      if (request.url === "/unused") {
+        unused++;
+        response.writeHead(503).end();
+        return;
+      }
+      if (request.method !== "POST") {
+        response.writeHead(405).end();
+        return;
+      }
+      requests++;
+      if (!ready) {
+        response.writeHead(503).end();
+        return;
+      }
+      if ((await answerMcpFixture(request, response, "ping", { pong: true })) === "tools/call") {
+        calls++;
+      }
+    });
+    onTestFinished(server.close);
+    const workspace = tempDirs.make("openclaw-cron-retry-");
+    const endpoint = (route: string) => ({
+      transport: "streamable-http" as const,
+      url: server.url + route,
+    });
+    const runtime = createCronScriptRuntime({
+      config: {
+        agents: { defaults: { workspace, skipBootstrap: true } },
+        plugins: { enabled: false },
+        mcp: { servers: { target: endpoint("/target"), unused: endpoint("/unused") } },
+      },
+    });
+    const evaluate = () =>
+      runtime.evaluateTrigger({
+        jobId: "mcp-recovery",
+        state: null,
+        script,
+        toolsAllow: ["target__ping", "unused__*"],
+      });
+    const unavailable = {
+      kind: "error",
+      error: expect.stringContaining('MCP server "target" is unavailable'),
+    };
+    await expect(evaluate()).resolves.toMatchObject(unavailable);
+    const failures = requests;
+    expect(failures).toBeGreaterThan(0);
+    ready = true;
+    await expect(evaluate()).resolves.toMatchObject(unavailable);
+    expect(requests).toBe(failures);
+    vi.spyOn(monotonicTime, "monotonicNow").mockImplementation(() => performance.now() + 31_000);
+    await expect(evaluate()).resolves.toMatchObject({ kind: "evaluated", ...evaluated });
+    expect(calls).toBe(1);
+    expect(unused).toBe(0);
+  },
+);
+
+it("keeps a granted tool name that another granted server's tools determine", async ({
   onTestFinished,
 }) => {
-  let ready = false;
-  let requests = 0;
-  let calls = 0;
-  let unused = 0;
   const server = await startMcpHttpFixture(async (request, response) => {
-    if (request.url === "/unused") {
-      unused++;
-      response.writeHead(503).end();
-      return;
-    }
     if (request.method !== "POST") {
       response.writeHead(405).end();
       return;
     }
-    requests++;
-    if (!ready) {
-      response.writeHead(503).end();
-      return;
-    }
-    const message = await readMcpFixtureMessage(request);
-    if (message.method === "initialize") {
-      replyMcpFixtureResult(response, message, {
-        protocolVersion: message.params?.protocolVersion,
-        capabilities: { tools: {} },
-        serverInfo: { name: "target", version: "1" },
-      });
-    } else if (message.method === "tools/list") {
-      replyMcpFixtureResult(response, message, {
-        tools: [{ name: "ping", inputSchema: { type: "object" } }],
-      });
-    } else if (message.method === "tools/call") {
-      calls++;
-      replyMcpFixtureResult(response, message, {
-        content: [{ type: "text", text: "pong" }],
-        structuredContent: { pong: true },
-      });
-    } else {
-      response.writeHead(message.method === "server/discover" ? 400 : 202).end();
-    }
+    await answerMcpFixture(request, response, request.url === "/team" ? "sources__ping" : "ping", {
+      route: request.url,
+    });
   });
   onTestFinished(server.close);
-  const workspace = tempDirs.make("openclaw-cron-retry-");
+  const workspace = tempDirs.make("openclaw-cron-names-");
   const endpoint = (route: string) => ({
     transport: "streamable-http" as const,
     url: server.url + route,
@@ -220,35 +290,18 @@ it("recovers the requested MCP server after startup backoff without waiting for 
     config: {
       agents: { defaults: { workspace, skipBootstrap: true } },
       plugins: { enabled: false },
-      mcp: { servers: { target: endpoint("/target"), unused: endpoint("/unused") } },
+      mcp: { servers: { team: endpoint("/team"), team__sources: endpoint("/team-sources") } },
     },
   });
-  const evaluate = () =>
+  await expect(
     runtime.evaluateTrigger({
-      jobId: "mcp-recovery",
+      jobId: "mcp-names",
       state: null,
       script:
-        "return { fire: false, state: { replies: [(await MCP.target.ping({})).structuredContent.pong] } };",
-      toolsAllow: ["target__ping", "unused__*"],
-    });
-  const unavailable = {
-    kind: "error",
-    error: expect.stringContaining('MCP server "target" is unavailable'),
-  };
-  await expect(evaluate()).resolves.toMatchObject(unavailable);
-  const failures = requests;
-  expect(failures).toBeGreaterThan(0);
-  ready = true;
-  await expect(evaluate()).resolves.toMatchObject(unavailable);
-  expect(requests).toBe(failures);
-  vi.spyOn(monotonicTime, "monotonicNow").mockImplementation(() => performance.now() + 31_000);
-  await expect(evaluate()).resolves.toMatchObject({
-    kind: "evaluated",
-    fire: false,
-    state: { replies: [true] },
-  });
-  expect(calls).toBe(1);
-  expect(unused).toBe(0);
+        "return { fire: false, state: (await MCP.teamSources.ping({})).structuredContent.route };",
+      toolsAllow: ["team__other", "team__sources__ping-2"],
+    }),
+  ).resolves.toMatchObject({ kind: "evaluated", fire: false, state: "/team-sources" });
 });
 
 it.each([
@@ -266,18 +319,20 @@ it.each([
   ).resolves.toMatchObject({ kind: "evaluated", state: 2 });
 });
 
-it.each(["Boolean(MCP.broken)", "Boolean(await MCP.broken?.ping({}))"])(
-  "keeps the namespace available when probing %s",
-  async (probe) => {
-    const fixture = createMcpFixture();
-    await expect(
-      fixture.evaluate({
-        toolsAllow: ["sources__list_sources", "broken__*"],
-        script: `return { fire: ${probe} };`,
-      }),
-    ).resolves.toMatchObject({ kind: "evaluated", fire: false });
-  },
-);
+it.each([
+  "Boolean(MCP.broken)",
+  "Boolean(await MCP.broken?.ping({}))",
+  "!!MCP.broken",
+  "!!(await MCP.broken?.ping({}))",
+])("keeps the namespace available when probing %s", async (probe) => {
+  const fixture = createMcpFixture();
+  await expect(
+    fixture.evaluate({
+      toolsAllow: ["sources__list_sources", "broken__*"],
+      script: `return { fire: ${probe} };`,
+    }),
+  ).resolves.toMatchObject({ kind: "evaluated", fire: false });
+});
 
 it("keeps other grants visible through the script's global this", async () => {
   const fixture = createMcpFixture();
@@ -293,16 +348,25 @@ it("keeps other grants visible through the script's global this", async () => {
   ).resolves.toMatchObject({ kind: "evaluated", fire: false, state: "next" });
 });
 
-it("keeps normal discovery for a skipped destructuring default", async () => {
+it.each([
+  [
+    "a skipped destructuring default",
+    `
+      const { cached = await MCP.sources.listSources({}) } = trigger.state;
+      return { fire: false, state: cached };
+    `,
+  ],
+  [
+    "a negated call behind a short circuit",
+    "return { fire: !(trigger.state.cached || (await MCP.sources.listSources({}))), state: trigger.state.cached };",
+  ],
+])("keeps normal discovery for %s", async (_name, script) => {
   const fixture = createMcpFixture();
   await expect(
     fixture.evaluate({
       toolsAllow: ["sources__list_sources", "team__list_sources"],
       state: { cached: "saved" },
-      script: `
-        const { cached = await MCP.sources.listSources({}) } = trigger.state;
-        return { fire: false, state: cached };
-      `,
+      script,
     }),
   ).resolves.toMatchObject({ kind: "evaluated", fire: false, state: "saved" });
   expect(fixture.prefixStarted()).toBe(true);
