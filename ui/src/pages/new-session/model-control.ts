@@ -495,6 +495,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         catalog: this.catalog,
       },
       !this.initialModelPending &&
+        !this.metadataState.refreshFailed &&
+        !this.metadataState.pendingProviders?.length &&
         !policy?.restricted &&
         this.modelDefaultsPolicy !== "configured" &&
         this.modelDefaultsPolicy !== null,
