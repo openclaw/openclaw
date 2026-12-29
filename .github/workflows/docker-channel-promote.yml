@@ -109,6 +109,7 @@ jobs:
   promote:
     needs: [resolve, approve]
     runs-on: ubuntu-24.04
+    environment: docker-publish
     concurrency:
       group: docker-release-publish
       cancel-in-progress: false

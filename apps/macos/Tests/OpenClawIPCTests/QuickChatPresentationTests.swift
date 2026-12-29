@@ -140,6 +140,12 @@ struct QuickChatPresentationTests {
         }
         let contextValue: Any? = contextControl.accessibilityValue?()
         #expect(contextValue as? String == "46 percent of the context window used")
+        try await self.waitForDisclosure(in: panel, expanded: true)
+        let scroll = try #require(self.overflowingTranscript(in: content))
+        let document = try #require(scroll.documentView)
+        let visible = scroll.documentVisibleRect
+        let below = document.isFlipped ? document.bounds.maxY - visible.maxY : visible.minY - document.bounds.minY
+        #expect(below <= 1, "Quick Chat must open at the end of the latest reply")
         model.text = "Can you show me what changed?"
         try await self.captureQuickChat(content, name: "expanded")
         #expect(self.composerCount(in: content) == 1, "Expanded Quick Chat must keep a single composer")
@@ -251,6 +257,15 @@ struct QuickChatPresentationTests {
             let hasExpectedSize = expanded ? frame.height > 400 : frame.height < 200
             return hasExpectedSize && stableSince.duration(to: .now) >= .milliseconds(350)
         }
+    }
+
+    private func overflowingTranscript(in view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView, let document = scroll.documentView,
+           document.bounds.height > scroll.contentSize.height
+        {
+            return scroll
+        }
+        return view.subviews.lazy.compactMap { self.overflowingTranscript(in: $0) }.first
     }
 
     private func composerCount(in view: NSView) -> Int {
@@ -445,6 +460,7 @@ private actor QuickChatPresentationTransport: OpenClawChatTransport {
         if let historyRelease = self.historyRelease {
             await historyRelease.wait()
         }
+        let summary = (1...12).map { "Session \($0) is still active." }.joined(separator: "\n\n")
         let messages = [
             AnyCodable([
                 "role": "user", "content": [["type": "text", "text": "Clean up the confirmed test sessions."]],
@@ -454,7 +470,7 @@ private actor QuickChatPresentationTransport: OpenClawChatTransport {
             AnyCodable([
                 "role": "assistant", "content": [[
                     "type": "text",
-                    "text": "Done. I removed the two confirmed test sessions and verified that your active conversations are untouched.",
+                    "text": "I removed both test sessions.\n\n\(summary)",
                 ]],
                 "timestamp": 1_789_859_605_000,
             ]),

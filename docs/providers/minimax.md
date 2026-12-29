@@ -22,6 +22,7 @@ Referral link for MiniMax Coding Plan (10% off): [MiniMax Coding Plan](https://p
 | Chat model                   | Description                                                              |
 | ---------------------------- | ------------------------------------------------------------------------ |
 | `MiniMax-M3`                 | Default hosted reasoning model                                           |
+| `MiniMax-M4`                 | Adjustable effort, text and image input, 1,000,000-token context         |
 | `MiniMax-M3.1-Flash`         | Adjustable effort, text and image input, 1,000,000-token context         |
 | `MiniMax-M3.1-Flash-Preview` | Legacy ID for saved configurations. Use `MiniMax-M3.1-Flash` in new ones |
 
@@ -29,7 +30,11 @@ Referral link for MiniMax Coding Plan (10% off): [MiniMax Coding Plan](https://p
 
 MiniMax retired the M2 generation (M2 through M2.7); requests to those IDs return 404.
 
-M3 and M3.1 Flash turn on [Code Mode](/tools/code-mode) automatically unless you configure it. For media models, see [Capabilities](#capabilities).
+OpenClaw caps bundled M4 requests at 131,072 output tokens. Lower limits and disabled capabilities reported by your account take precedence.
+
+For international pay-as-you-go API keys, OpenClaw estimates M4 cost at [MiniMax's published USD rates](https://platform.minimax.io/docs/pricing/overview): $0.80 input, $3.10 output, and $0.05 cache read per million tokens. MiniMax does not publish a cache-write rate. Usage without a known rate, including China and subscription accounts, keeps its token counts and shows as unpriced rather than free.
+
+M4, M3.1 Flash, and M3 turn on [Code Mode](/tools/code-mode) automatically unless you configure it. For media models, see [Capabilities](#capabilities).
 
 ## Getting started
 
@@ -186,9 +191,9 @@ The region comes from `plugins.entries.minimax.config.webSearch.region`, then `M
     | Model family   | Levels                                   | Default    |
     | -------------- | ----------------------------------------- | ---------- |
     | `MiniMax-M3`   | `off`, `adaptive`                        | `adaptive` |
-    | `MiniMax-M3.1-Flash` | `low`, `medium`, `high`, `xhigh`, `max` | `max` |
+    | `MiniMax-M4`, `MiniMax-M3.1-Flash` | `low`, `medium`, `high`, `xhigh`, `max` | `max` |
 
-    M3.1 Flash cannot turn thinking off; MiniMax rejects it with HTTP 400. See [MiniMax's Anthropic API contract](https://platform.minimax.io/docs/api-reference/text-anthropic-api).
+    M4 and M3.1 Flash cannot turn thinking off; MiniMax rejects it with HTTP 400. See [MiniMax's Anthropic API contract](https://platform.minimax.io/docs/api-reference/text-anthropic-api).
 
   </Accordion>
 

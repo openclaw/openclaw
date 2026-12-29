@@ -243,7 +243,7 @@ export abstract class ChatPaneStateOwner {
     this.boardPresentation.provider = undefined;
     const paneRoot = this.paneLifecycleRoot;
     this.paneLifecycleRoot = null;
-    this.conversationVisible = false;
+    this.conversationVisible = undefined;
     paneRoot?.dispatchEvent(new Event(CHAT_PANE_LIFECYCLE_CHANGED_EVENT));
   }
 
@@ -263,7 +263,7 @@ export abstract class ChatPaneStateOwner {
   subagentReader?: { component: typeof SubagentReaderHeader; onBack: () => void } = undefined;
   workContext?: ChatWorkContext = undefined;
   workContextAttachment?: ChatWorkContext & { focusComposer?: boolean } = undefined;
-  private conversationVisible = false;
+  private conversationVisible?: boolean;
   get visuallyPresented(): boolean {
     return this.presentation.visuallyPresented;
   }
@@ -278,11 +278,18 @@ export abstract class ChatPaneStateOwner {
     this.notifyConversationPresentation(wasConversationPresented);
   }
   get conversationPresented(): boolean {
-    return this.presented && this.visuallyPresented && this.conversationVisible;
+    return this.presented && this.visuallyPresented && this.conversationVisible === true;
+  }
+  get conversationHidden(): boolean {
+    return this.conversationVisible === false;
   }
   protected setConversationVisible(visible: boolean): void {
+    if (this.conversationVisible === visible) {
+      return;
+    }
     const wasConversationPresented = this.conversationPresented;
     this.conversationVisible = visible;
+    this.element.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
     this.notifyConversationPresentation(wasConversationPresented);
   }
   private notifyConversationPresentation(wasPresented: boolean): void {
@@ -329,6 +336,14 @@ export abstract class ChatPaneStateOwner {
   }
   private readonly reconnectRun = () =>
     this.state ? reconnectChatRunId(this.state, selectedChatSessionRow(this.state)) : undefined;
+  get transcriptSettled(): boolean {
+    return this.transcript.messageElements?.elements.size
+      ? this.transcript.isFramePlaced
+      : this.transcriptReady &&
+          !this.state?.chatMessages.length &&
+          !this.state?.chatStream &&
+          !this.history.catalogLoading;
+  }
   protected readonly synchronizeForegroundTranscript = () => {
     const state = this.state;
     if (state) {
@@ -656,7 +671,7 @@ export abstract class ChatPaneStateOwner {
         }
       | undefined;
   } = { pending: undefined };
-  protected readonly observedBoardPresence = new Map<string, boolean>();
+  protected readonly observedBoardPresence = new Map<string, boolean | "plugin-page">();
   protected dashboardPresentationActivation?: {
     client: ChatPageHost["client"];
     key: string;

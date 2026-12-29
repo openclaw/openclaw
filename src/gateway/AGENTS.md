@@ -37,7 +37,7 @@ Bind account, profile, Gateway and session before effects. Report and reconcile 
 
 ## Stop on access loss
 
-- After session access loss, role reduction or profile retirement commits, the writer requests `stopWorkStartedBy`. Stop matches recorded requesters against the writer's decision. Session Stop binds exact agent, physical store and incarnation.
+- After session access loss, role reduction or profile retirement commits, the writer requests `stopWorkStartedBy`. Role reduction also requests `stopAutomationsFor`; removal does not. Stop matches recorded requesters against the writer's decision. Session Stop binds exact agent, physical store and incarnation.
 - On definitive durable plugin grant revocation or expiry, request Stop for that grant via [access-policy lifetime](../../docs/plugins/sdk-overview/infrastructure.md#gateway-access-policy-lifetime).
 - Report `stopped` or `unconfirmed` separately when the API exposes Stop. Neither reverses access loss.
 

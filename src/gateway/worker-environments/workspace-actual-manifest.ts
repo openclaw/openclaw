@@ -215,6 +215,7 @@ type ActualWorkspaceManifestOptions = {
   includePaths?: ReadonlySet<string>;
   buildCacheInputs?: ReadonlySet<string>;
   gitIgnore?: { paths: ReadonlySet<string>; retainedPaths: ReadonlySet<string> };
+  skipFile?: (relative: string) => boolean | Promise<boolean>;
   checkDiscoveredCount?: (count: number) => void;
   signal?: AbortSignal;
 };
@@ -645,6 +646,8 @@ export async function scanActualWorkspaceManifest(
             });
           }
           directories[index] = relative;
+        } else if (stats.isFile() && (await params.skipFile?.(relative))) {
+          hasDerivedEntry = true;
         } else {
           hasNonDerivedEntry = true;
           await addLeaf(relative, absolute, stats);

@@ -30,6 +30,7 @@ type RuntimeProviderListParams = {
   config?: import("../../config/types.openclaw.js").OpenClawConfig;
 };
 type RuntimeSessionEntry = import("../../config/sessions/types.js").SessionEntry;
+type RuntimeSessionEntryWrite = Omit<RuntimeSessionEntry, "$creatorSession">;
 type RuntimeSessionPluginExtensions =
   | Record<string, Record<string, SessionPluginJsonValue>>
   | undefined;
@@ -262,20 +263,23 @@ export type PluginRuntimeCore = {
       patchSessionEntry: (
         params: RuntimeSessionStoreReadParams & {
           assertCommitAllowed?: () => void;
-          fallbackEntry?: RuntimeSessionEntry;
+          fallbackEntry?: RuntimeSessionEntryWrite;
           maintenanceConfig?: import("../../config/sessions/store-maintenance.js").ResolvedSessionMaintenanceConfigInput;
           preserveActivity?: boolean;
           replaceEntry?: boolean;
           update: (
             entry: RuntimeSessionEntry,
             context: { existingEntry?: RuntimeSessionEntry },
-          ) => Promise<Partial<RuntimeSessionEntry> | null> | Partial<RuntimeSessionEntry> | null;
+          ) =>
+            | Promise<Partial<RuntimeSessionEntryWrite> | null>
+            | Partial<RuntimeSessionEntryWrite>
+            | null;
         },
       ) => Promise<RuntimeSessionEntry | null>;
       prepareSessionEntryPatch: typeof import("../../plugin-sdk/session-store-runtime.js").prepareSessionEntryPatch;
       upsertSessionEntry: (
         params: RuntimeSessionStoreReadParams & {
-          entry: RuntimeSessionEntry;
+          entry: RuntimeSessionEntryWrite;
         },
       ) => Promise<void>;
       runWithWorkAdmission: <T>(
@@ -292,7 +296,10 @@ export type PluginRuntimeCore = {
         sessionKey: string;
         update: (
           entry: RuntimeSessionEntry,
-        ) => Promise<Partial<RuntimeSessionEntry> | null> | Partial<RuntimeSessionEntry> | null;
+        ) =>
+          | Promise<Partial<RuntimeSessionEntryWrite> | null>
+          | Partial<RuntimeSessionEntryWrite>
+          | null;
         skipMaintenance?: boolean;
         takeCacheOwnership?: boolean;
         requireWriteSuccess?: boolean;

@@ -486,6 +486,39 @@ enum ToolActivityFixtures {
         return nil
     }
 
+    static func commandHistory(sessionKey: String) throws -> [AnyCodable]? {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--openclaw-tool-sheet-fixture") {
+            return try self.toolSheetHistory(sessionKey: sessionKey)
+        }
+        return arguments.contains("--openclaw-single-command-fixture") ? try self.singleCommand() : nil
+    }
+
+    private static func toolSheetHistory(sessionKey: String) throws -> [AnyCodable] {
+        if sessionKey == "agent:main:subagent:fixture-prices" {
+            return [AnyCodable(["role": "assistant", "content": "The nonstop fare is $340."])]
+        }
+        return try JSONDecoder().decode([AnyCodable].self, from: Data(#"""
+        [{"role":"user","content":[{"type":"text","text":"Check the project and compare flight prices."}]},
+         {"role":"assistant","stopReason":"toolUse","provider":"claude-cli","content":[
+           {"type":"toolcall","id":"install","name":"exec","arguments":{"command":"pnpm install"}},
+           {"type":"tool_result","id":"install","name":"exec","text":"Installed","details":{"durationMs":21000}}]},
+         {"role":"assistant","stopReason":"toolUse","provider":"claude-cli","content":[
+           {"type":"toolcall","id":"lint","name":"exec","arguments":{"command":"swiftlint --strict"}},
+           {"type":"tool_result","id":"lint","name":"exec","isError":true,"details":{"exitCode":1,"durationMs":4000},
+            "text":"ChatTheme.swift:41:9: error:\nIdentifier Name Violation\nDone linting! Found 1 violation."}]},
+         {"role":"assistant","stopReason":"toolUse","provider":"claude-cli","content":[
+           {"type":"toolcall","id":"prices","name":"sessions_spawn","arguments":{"label":"Compare flight prices"}},
+           {"type":"tool_result","id":"prices","name":"sessions_spawn","text":"Accepted",
+            "details":{"status":"accepted","childSessionKey":"agent:main:subagent:fixture-prices"}}]},
+         {"role":"assistant","stopReason":"toolUse","provider":"claude-cli","content":[
+           {"type":"toolcall","id":"tests","name":"exec","arguments":{"command":"pnpm test --filter chat"}},
+           {"type":"tool_result","id":"tests","name":"exec","text":"All chat tests passed."}]},
+         {"role":"assistant","stopReason":"stop","provider":"claude-cli","content":[
+           {"type":"text","text":"The chat tests passed. One lint issue remains."}]}]
+        """#.utf8))
+    }
+
     private static func sentMessages() throws -> [AnyCodable] {
         let label = "iOS R3: new-chat composer shows provider and raw model id, and breaks into two rows"
         return try JSONDecoder().decode([AnyCodable].self, from: Data(#"""

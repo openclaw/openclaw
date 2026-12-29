@@ -1,7 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
-import { scribeStatusLine } from "./knowledge-scribe-scope.js";
+import {
+  conversationReadActivity,
+  learningProgress,
+  scribeStatusLine,
+} from "./knowledge-scribe-scope.js";
 
 type ConversationWindow = {
   updatedAt: number | undefined;
@@ -12,8 +16,23 @@ type ConversationWindow = {
   nextOffset?: number;
   complete?: boolean;
   exhausted?: boolean;
+  exhaustedOffset?: number;
+  truncatedCount?: number;
+  released?: boolean;
   hasMessages?: boolean;
 };
+
+type TruncatedPublication = { listedAt?: number; truncatedCount: number };
+
+function validActivity(updatedAt: number | undefined): updatedAt is number {
+  return updatedAt !== undefined && Number.isSafeInteger(updatedAt) && updatedAt >= 0;
+}
+
+function previousIsoDate(isoDate: string): string {
+  const [year, month, day] = isoDate.split("-").map(Number);
+  const previous = new Date(Date.UTC(year!, month! - 1, day! - 1));
+  return `${previous.getUTCFullYear()}-${String(previous.getUTCMonth() + 1).padStart(2, "0")}-${String(previous.getUTCDate()).padStart(2, "0")}`;
+}
 
 function outstanding(window: ConversationWindow) {
   return window.state === "pending" || (window.state === "incomplete" && !window.exhausted);
@@ -22,9 +41,12 @@ function outstanding(window: ConversationWindow) {
 export class ConversationScribeWork {
   private readonly created = new Map<string, number>();
   private readonly listed = new Map<string, number | undefined>();
+  private readonly carryover = new Set<string>();
   private readonly windows = new Map<string, ConversationWindow>();
   private published = 0;
   private learned = 0;
+  private refreshed = 0;
+  private truncated = 0;
   private planned = false;
   private remaining?: number;
   private snapshot?: {
@@ -34,11 +56,13 @@ export class ConversationScribeWork {
   };
   private more = true;
   private listOffset = 0;
-  private unlisted = new Set<string>();
+  private readonly seen = new Map<string, boolean>();
+  private uncertain = false;
+  readonly inventoryScan = {};
   explicitPages = false;
   private visibility?: "self" | "tree";
   private unavailable = 0;
-  private deferred = 0;
+  private readonly deferred = new Set<string>();
   private lastHint?: string;
   private stalls = 0;
   failure?: string;
@@ -48,6 +72,7 @@ export class ConversationScribeWork {
     readonly batch: number,
     private readonly activeOnly: boolean,
     private readonly eligible: (row: Record<string, unknown>) => boolean,
+    private readonly isCarryover?: (row: Record<string, unknown>) => boolean,
   ) {}
 
   static fromPrompt(
@@ -55,6 +80,7 @@ export class ConversationScribeWork {
     prompt: string,
     timezone?: string,
     now = Date.now(),
+    startedAtMs?: number,
   ): ConversationScribeWork | undefined {
     if (!prompt.includes("knowledge_plan_conversations")) {
       return undefined;
@@ -77,6 +103,26 @@ export class ConversationScribeWork {
         })
       : undefined;
     const today = day?.format(now);
+    const scheduled = /^Scheduled run of the Knowledge scribe /m.test(prompt);
+    const yesterday = today ? previousIsoDate(today) : undefined;
+    const startedDay =
+      day && typeof startedAtMs === "number" && Number.isFinite(startedAtMs)
+        ? day.format(startedAtMs)
+        : undefined;
+    const floorDay = startedDay && today && startedDay <= today ? startedDay : undefined;
+    const earliestDay = today
+      ? scheduled
+        ? floorDay && floorDay > yesterday!
+          ? floorDay
+          : yesterday!
+        : today
+      : undefined;
+    const carryoverAllowed =
+      scheduled &&
+      day !== undefined &&
+      today !== undefined &&
+      earliestDay !== undefined &&
+      earliestDay < today;
     return new ConversationScribeWork(
       sessionKey,
       Number(/^- Each run: learn up to (\d+) pending conversations\.$/m.exec(prompt)?.[1] ?? 0),
@@ -91,11 +137,30 @@ export class ConversationScribeWork {
         if (typeof row.updatedAt !== "number" || !Number.isFinite(row.updatedAt)) {
           return false;
         }
-        return earliest !== undefined
-          ? row.updatedAt >= earliest
-          : day?.format(row.updatedAt) === today;
+        if (earliest !== undefined) {
+          return row.updatedAt >= earliest;
+        }
+        const rowDay = day!.format(row.updatedAt);
+        return scheduled ? earliestDay !== undefined && rowDay >= earliestDay : rowDay === today;
       },
+      carryoverAllowed
+        ? (row) =>
+            typeof row.updatedAt === "number" &&
+            Number.isFinite(row.updatedAt) &&
+            day.format(row.updatedAt) < today
+        : undefined,
     );
+  }
+
+  validatePage(offset: unknown, fullInventory: unknown, archived: unknown) {
+    if (offset !== this.listOffset) {
+      throw new Error(`Continue the conversation inventory from offset ${this.listOffset}.`);
+    }
+    if (!fullInventory || archived !== (this.activeOnly ? false : "all")) {
+      throw new Error(
+        `Use the same sessions_list filters for every page: this agent, archived: ${this.activeOnly ? "false" : '"all"'}, excludeSubagents: true and no other filters.`,
+      );
+    }
   }
 
   observe(name: string, result: unknown, error: boolean) {
@@ -113,17 +178,12 @@ export class ConversationScribeWork {
       }
       const inventoryPage = this.batch && typeof data.listOffset === "number";
       if (inventoryPage) {
-        if (data.listOffset !== this.listOffset) {
-          throw new Error(`Continue the conversation inventory from offset ${this.listOffset}.`);
-        }
-        if (!data.fullInventory || data.archived !== (this.activeOnly ? false : "all")) {
-          throw new Error(
-            `Use the same sessions_list filters for every page: this agent, archived: ${this.activeOnly ? "false" : '"all"'}, excludeSubagents: true and no other filters.`,
-          );
-        }
+        this.validatePage(data.listOffset, data.fullInventory, data.archived);
         if (data.listOffset === 0) {
-          this.unlisted = new Set(this.listed.keys());
+          this.seen.clear();
+          this.uncertain = false;
         }
+        this.uncertain ||= data.unstable === true;
       }
       this.listOffset = typeof data.nextOffset === "number" ? data.nextOffset : 0;
       this.explicitPages = false;
@@ -131,6 +191,10 @@ export class ConversationScribeWork {
       const ownJob = parseCronRunScopeSuffix(this.sessionKey).baseSessionKey;
       for (const value of data.sessions) {
         const row = asOptionalRecord(value);
+        if (inventoryPage && typeof row?.key === "string") {
+          this.uncertain ||= this.seen.has(row.key);
+          this.seen.set(row.key, false);
+        }
         if (
           typeof row?.key === "string" &&
           row.key !== this.sessionKey &&
@@ -152,20 +216,34 @@ export class ConversationScribeWork {
           ) {
             this.created.set(row.key, row.createdAt);
           }
-          this.unlisted.delete(row.key);
+          if (inventoryPage) {
+            this.seen.set(row.key, true);
+          }
+          if (this.isCarryover?.(row)) {
+            this.carryover.add(row.key);
+          } else {
+            this.carryover.delete(row.key);
+          }
           this.listed.set(row.key, activity);
         }
       }
-      if (inventoryPage && data.hasMore === false && this.unlisted.size) {
-        this.invalidatePlan();
-        for (const key of this.unlisted) {
-          this.listed.delete(key);
-          this.created.delete(key);
-          if (this.windows.get(key)?.state !== "published") {
-            this.windows.delete(key);
+      if (inventoryPage && data.hasMore === false) {
+        for (const key of this.listed.keys()) {
+          const window = this.windows.get(key);
+          if (
+            window &&
+            outstanding(window) &&
+            (!this.seen.get(key) || !validActivity(this.listed.get(key)))
+          ) {
+            window.released = true;
+          }
+          if (!this.seen.get(key)) {
+            this.invalidatePlan();
+            this.listed.delete(key);
+            this.carryover.delete(key);
+            this.created.delete(key);
           }
         }
-        this.unlisted.clear();
       }
     } else if (
       name === "knowledge_plan_conversations" &&
@@ -253,11 +331,15 @@ export class ConversationScribeWork {
       if (!outstanding(window) || (!reset && error)) {
         return;
       }
+      const exhaustedAtOffset =
+        !reset && typeof data.offset === "number" && data.offset === window.exhaustedOffset;
+      window.exhaustedOffset = undefined;
       if (reset || data.offset === 0) {
         window.complete = false;
         window.through = undefined;
         window.nextOffset = undefined;
         window.hasMessages = false;
+        window.truncatedCount = undefined;
       }
       if (reset || !Array.isArray(data.messages)) {
         return;
@@ -265,12 +347,38 @@ export class ConversationScribeWork {
       if (data.offset !== (window.nextOffset ?? 0)) {
         return;
       }
+      let truncated = false;
       if (
         data.contentTruncated === true ||
         (data.truncated === true && data.contentTruncated !== false)
       ) {
+        if (!exhaustedAtOffset) {
+          window.state = "incomplete";
+          return;
+        }
+        truncated = true;
+      }
+      const read = conversationReadActivity.get(data);
+      const activity = read?.activity;
+      if (
+        this.batch &&
+        (read?.scan !== this.inventoryScan ||
+          read.activity === null ||
+          (data.offset !== 0 && read.activity !== window.updatedAt))
+      ) {
         window.state = "incomplete";
+        window.exhausted = true;
         return;
+      }
+      if (
+        data.offset === 0 &&
+        typeof activity === "number" &&
+        typeof data.sessionKey === "string"
+      ) {
+        window.updatedAt = activity;
+        if (activity === this.listed.get(data.sessionKey)) {
+          this.deferred.delete(data.sessionKey);
+        }
       }
       window.state = "pending";
       if (
@@ -283,6 +391,9 @@ export class ConversationScribeWork {
         window.complete = true;
       } else {
         return;
+      }
+      if (truncated) {
+        window.truncatedCount = (window.truncatedCount ?? 0) + 1;
       }
       window.hasMessages ||= data.messages.length > 0;
       if (window.complete && !window.hasMessages) {
@@ -305,6 +416,7 @@ export class ConversationScribeWork {
     ) {
       const window = this.windows.get(data.sessionKey);
       if (window?.state === "pending" && window.complete && data.through === window.through) {
+        delete window.released;
         window.state = "published";
         if (window.updatedAt !== this.listed.get(data.sessionKey)) {
           this.invalidatePlan();
@@ -312,12 +424,24 @@ export class ConversationScribeWork {
         this.published++;
         if (!data.alreadyPublished) {
           this.learned++;
+          if (window.truncatedCount) {
+            this.truncated += window.truncatedCount;
+          }
+        } else if (asOptionalRecord(data.checkpointReceipt)?.state === "published") {
+          this.refreshed++;
         }
       }
     }
   }
 
-  historyAfter(key: string) {
+  historyAfter(key: string, result?: object) {
+    const activity = this.listed.get(key);
+    if (result && this.batch) {
+      conversationReadActivity.set(result, {
+        scan: this.inventoryScan,
+        activity: validActivity(activity) ? activity : null,
+      });
+    }
     return this.windows.get(key)?.cursor?.through;
   }
 
@@ -331,9 +455,8 @@ export class ConversationScribeWork {
 
   recoveryExhausted(key: string, offset: number) {
     const window = this.windows.get(key);
-    if (this.batch && window && outstanding(window) && offset === (window.nextOffset ?? 0)) {
-      window.exhausted = true;
-      window.state = "incomplete";
+    if (window && outstanding(window) && offset === (window.nextOffset ?? 0)) {
+      window.exhaustedOffset = offset;
     }
   }
 
@@ -354,28 +477,57 @@ export class ConversationScribeWork {
     if (this.more) {
       throw new Error("Finish sessions_list pagination before planning the batch.");
     }
+    let slots = this.batch - this.published;
+    for (const [key, window] of this.windows) {
+      if (!window.released && outstanding(window)) {
+        if (slots > 0) {
+          slots--;
+        } else {
+          window.released = true;
+          this.deferred.delete(key);
+        }
+      }
+    }
+    for (const [key, window] of this.windows) {
+      if (!window.released || slots <= 0) {
+        continue;
+      }
+      const updatedAt = this.listed.get(key);
+      if (!validActivity(updatedAt)) {
+        continue;
+      }
+      if (!window.complete && window.updatedAt !== updatedAt) {
+        this.windows.set(key, {
+          updatedAt,
+          visits: window.visits,
+          state: "pending",
+          cursor: window.cursor,
+        });
+      } else {
+        delete window.released;
+      }
+      slots--;
+    }
     if (!this.snapshot) {
       const sources = [];
       let unavailable = 0;
-      let deferred = 0;
+      this.deferred.clear();
       for (const [sessionKey, updatedAt] of this.listed) {
         const window = this.windows.get(sessionKey);
+        if (!validActivity(updatedAt)) {
+          unavailable++;
+          continue;
+        }
         if (window) {
-          if (window.updatedAt === updatedAt) {
+          if (window.released || window.updatedAt === updatedAt) {
             continue;
           }
           if (outstanding(window) || window.visits >= 2) {
-            deferred++;
+            this.deferred.add(sessionKey);
             continue;
           }
         }
-        if (
-          sessionKey.length <= 512 &&
-          /^\S+$/.test(sessionKey) &&
-          updatedAt !== undefined &&
-          Number.isSafeInteger(updatedAt) &&
-          updatedAt >= 0
-        ) {
+        if (sessionKey.length <= 512 && /^\S+$/.test(sessionKey)) {
           const createdAt = this.created.get(sessionKey);
           sources.push({
             sessionKey,
@@ -387,13 +539,12 @@ export class ConversationScribeWork {
         }
       }
       this.unavailable = unavailable;
-      this.deferred = deferred;
       this.snapshot = { sources, unavailable, offset: 0 };
     }
     const pending = [];
     const previousCursors = [];
     for (const [sessionKey, window] of this.windows) {
-      if (outstanding(window)) {
+      if (this.listed.has(sessionKey) && !window.released && outstanding(window)) {
         pending.push(sessionKey);
         if (window.cursor) {
           previousCursors.push({ sessionKey, ...window.cursor });
@@ -406,8 +557,27 @@ export class ConversationScribeWork {
       previousCursors,
       unavailable: this.snapshot.unavailable,
       offset: this.snapshot.offset,
-      batchLimit: Math.max(0, this.batch - this.published - pending.length),
+      batchLimit: Math.max(0, slots),
     };
+  }
+
+  carryoverSources(): { sessionKey: string; updatedAt: number }[] {
+    const sources: { sessionKey: string; updatedAt: number }[] = [];
+    for (const sessionKey of this.carryover) {
+      if (sessionKey.length === 0 || sessionKey.length > 512 || !/^\S+$/.test(sessionKey)) {
+        continue;
+      }
+      const updatedAt = this.listed.get(sessionKey);
+      if (!validActivity(updatedAt)) {
+        continue;
+      }
+      const window = this.windows.get(sessionKey);
+      if (window && window.updatedAt === updatedAt) {
+        continue;
+      }
+      sources.push({ sessionKey, updatedAt });
+    }
+    return sources;
   }
 
   isListedAt(key: string, updatedAt: number): boolean {
@@ -417,7 +587,10 @@ export class ConversationScribeWork {
     );
   }
 
-  publicationWindow(key: string, through: number): number | "covered" | undefined {
+  publicationWindow(
+    key: string,
+    through: number,
+  ): number | "covered" | TruncatedPublication | undefined {
     const window = this.windows.get(key);
     if (
       (window?.state === "covered" || window?.state === "published") &&
@@ -426,7 +599,9 @@ export class ConversationScribeWork {
       return "covered";
     }
     if (
+      !this.listed.has(key) ||
       (this.batch > 0 && this.published >= this.batch) ||
+      window?.released ||
       window?.state !== "pending" ||
       !window.complete ||
       window.through !== through
@@ -435,7 +610,12 @@ export class ConversationScribeWork {
         "No complete read of this planned source matches the proposed checkpoint. Nothing was published.",
       );
     }
-    return window.updatedAt;
+    return window.truncatedCount
+      ? {
+          ...(window.updatedAt !== undefined ? { listedAt: window.updatedAt } : {}),
+          truncatedCount: window.truncatedCount,
+        }
+      : window.updatedAt;
   }
 
   get trackingBatch() {
@@ -450,10 +630,18 @@ export class ConversationScribeWork {
     if (!status || /^scribe status\s*:\s*failed\b/i.test(status)) {
       return undefined;
     }
+    let released = 0;
     let unfinished = 0;
     let skipped = 0;
     let incomplete = this.unavailable;
-    for (const window of this.windows.values()) {
+    for (const [key, window] of this.windows) {
+      if (!validActivity(this.listed.get(key))) {
+        continue;
+      }
+      if (window.released) {
+        released++;
+        continue;
+      }
       if (window.state === "empty" || window.state === "missing") {
         skipped++;
       } else if (window.state === "incomplete") {
@@ -463,15 +651,35 @@ export class ConversationScribeWork {
       }
     }
     const state =
-      unfinished || incomplete || /^scribe status\s*:\s*needs[ -]attention\b/i.test(status)
+      this.uncertain ||
+      unfinished ||
+      incomplete ||
+      /^scribe status\s*:\s*needs[ -]attention\b/i.test(status)
         ? "needs attention"
         : "on";
-    const deferred =
+    const remaining =
       this.remaining === undefined
+        ? undefined
+        : this.remaining + unfinished + this.deferred.size + released;
+    const deferred = this.uncertain
+      ? ", remaining unknown — the list changed during paging; retry next run"
+      : remaining === undefined
         ? ""
-        : `, ${this.remaining + unfinished + this.deferred} remaining`;
+        : `, ${remaining} remaining`;
     const scope = this.visibility ? ` (visibility: ${this.visibility})` : "";
-    return `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${scope}`;
+    const refresh = this.refreshed ? `, ${this.refreshed} refreshed` : "";
+    const truncated = this.truncated ? `, ${this.truncated} truncated` : "";
+    const report = `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${refresh}${truncated}${scope}`;
+    const progress = learningProgress.getStore();
+    if (progress) {
+      Object.assign(progress, {
+        report,
+        advanced: this.learned + this.refreshed > 0,
+        remaining: this.uncertain ? undefined : remaining,
+        incomplete,
+      });
+    }
+    return report;
   };
 
   checkReply(finalText: string) {
@@ -487,7 +695,10 @@ export class ConversationScribeWork {
   }
 
   check(allowIncomplete = false, missingReport = false): string | undefined {
-    const incomplete = [...this.windows].filter(([, window]) => window.state === "incomplete");
+    const inventory = this.batch && !this.more && this.planned ? this.inventory() : undefined;
+    const incomplete = [...this.windows].filter(
+      ([key, window]) => this.listed.has(key) && !window.released && window.state === "incomplete",
+    );
     if (!this.batch && allowIncomplete && !incomplete.length) {
       return undefined;
     }
@@ -498,8 +709,11 @@ export class ConversationScribeWork {
       hint =
         "Call knowledge_plan_conversations for the eligible rows from your in-scope session list before ending.";
     } else {
-      for (const key of (this.remaining !== undefined ? this.windows : this.listed).keys()) {
+      for (const key of this.listed.keys()) {
         const window = this.windows.get(key);
+        if (this.remaining !== undefined && !window) {
+          continue;
+        }
         if (
           !window ||
           (this.remaining === undefined && window.updatedAt !== this.listed.get(key))
@@ -508,7 +722,7 @@ export class ConversationScribeWork {
             "The plan has not accounted for every scoped list row. Compare the original settings and checkpoint; submit the unplanned eligible rows with knowledge_plan_conversations. Never read outside the selected scope.";
           break;
         }
-        if (window.state !== "pending") {
+        if (window.released || window.state !== "pending") {
           continue;
         }
         if (window.through === undefined || !window.complete) {
@@ -527,16 +741,16 @@ export class ConversationScribeWork {
         break;
       }
     }
-    const inventory = !hint && this.batch ? this.inventory() : undefined;
     if (!hint && this.remaining && inventory?.batchLimit) {
       hint = `Skipped histories left slots open with ${this.remaining} remaining. Call knowledge_plan_conversations with sources: [] to refill this batch before ending.`;
     }
     if (!hint && inventory?.unavailable && !allowIncomplete) {
       hint = `Count ${inventory.unavailable} listed chats with missing or invalid metadata as incomplete. Keep their checkpoints unchanged and end with Scribe status: needs attention.`;
     }
-    const retry = this.batch && incomplete.find(([, window]) => !window.exhausted);
+    const retry =
+      (this.batch || !allowIncomplete) && incomplete.find(([, window]) => !window.exhausted);
     if (!hint && retry) {
-      hint = `Retry ${JSON.stringify(retry[0])} at offset ${retry[1].nextOffset ?? 0} with conversationOnly: true, limit: 1, maxChars: 64000 before reporting incomplete.`;
+      hint = `Some planned histories are incomplete. Retry ${JSON.stringify(retry[0])} at offset ${retry[1].nextOffset ?? 0} with conversationOnly: true, limit: 1, maxChars: 64000 before reporting incomplete.`;
     }
     if (!hint && incomplete.length && !allowIncomplete) {
       hint =
@@ -564,9 +778,22 @@ export function createConversationScribeToolBindings(
   return {
     knowledge_conversation_recover_boundary: (key: string, offset: number) =>
       getWork()?.recoverBoundary(key, offset),
-    knowledge_conversation_history_after: (key: string) => getWork()?.historyAfter(key),
+    knowledge_conversation_history_after: (key: string, result: object) =>
+      getWork()?.historyAfter(key, result),
     knowledge_conversation_exhausted: (key: string, offset: number) =>
       getWork()?.recoveryExhausted(key, offset),
+    knowledge_conversation_scan: (
+      offset: number,
+      fullInventory: boolean,
+      archived: boolean | "all",
+    ) => {
+      const work = getWork();
+      if (!work?.batch) {
+        return undefined;
+      }
+      work.validatePage(offset, fullInventory, archived);
+      return work.inventoryScan;
+    },
     knowledge_conversation_inventory: () => getWork()?.inventory(),
     knowledge_conversation_compact: (details: unknown) => {
       const work = getWork();
@@ -576,6 +803,7 @@ export function createConversationScribeToolBindings(
       work.observe("sessions_list", { details }, false);
       return true;
     },
+    knowledge_conversation_carryover: () => getWork()?.carryoverSources() ?? [],
     knowledge_plan_conversations: (key: string, updatedAt: number) =>
       getWork()?.isListedAt(key, updatedAt) ?? true,
     knowledge_finish_conversation: (key: string, through: number) =>

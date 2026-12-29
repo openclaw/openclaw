@@ -123,7 +123,11 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   parents: Set<string>;
   disclosureControllerKey?: string;
   generation: string | symbol;
-  privateSource?: { identity: SessionActorVersion["epoch"]; assertCurrent(): void };
+  privateSource?: {
+    identity: SessionActorVersion["epoch"];
+    assertCurrent(): void;
+    readEntry?(): SessionEntry | undefined;
+  };
   preparedPrivate?: {
     relatedRows: Record<string, Pick<EntryRow, "key" | "agentId" | "storeTarget" | "entry">>;
     entries: Record<string, SessionEntry>;

@@ -103,6 +103,7 @@ type ConversationCursor = {
   through: number;
   listedAt?: number;
   requestId?: string;
+  truncatedCount?: number;
   rows: number[];
 };
 const checkpointStamp =
@@ -126,10 +127,12 @@ function checkpointCursor(
     if (!line.includes(key)) {
       continue;
     }
-    const [column, stamp, activity, receiptId] = line.split("\t");
+    const [column, stamp, activity, receiptId, extra] = line.split("\t");
     const tabTime = Date.parse(stamp ?? "");
     let entry: ConversationCursor;
     if (column === key && Number.isFinite(tabTime)) {
+      const truncatedMatch = /^truncated=(\d+)$/u.exec(extra ?? "");
+      const parsedTruncated = truncatedMatch ? Number(truncatedMatch[1]) : undefined;
       entry = {
         through: tabTime,
         rows: [index],
@@ -137,6 +140,11 @@ function checkpointCursor(
           ? { listedAt: Number(activity) }
           : {}),
         ...(receiptId && Check(requestIdSchema, receiptId) ? { requestId: receiptId } : {}),
+        ...(parsedTruncated !== undefined &&
+        Number.isSafeInteger(parsedTruncated) &&
+        parsedTruncated > 0
+          ? { truncatedCount: parsedTruncated }
+          : {}),
       };
     } else {
       const tokens = checkpointTokens(line);
@@ -226,6 +234,7 @@ export class StorageConversations extends StorageIngestion {
     ) {
       throw new Error("Expected scoped conversation candidates and a private checkpoint.");
     }
+    this.assertReadable();
     return this.run(access, async (vault) => {
       const data = await vault.scan();
       const withdrawn = this.store.withDatabase((db) =>
@@ -297,6 +306,7 @@ export class StorageConversations extends StorageIngestion {
     access: VaultAccess,
     listedAt?: number,
     recoverOnly = false,
+    truncatedCount?: number,
   ): Promise<Receipt & { alreadyPublished?: true; checkpointReceipt?: Receipt }> {
     if (
       !Check(FinishConversationInput, input) ||
@@ -352,6 +362,7 @@ export class StorageConversations extends StorageIngestion {
     }
     const when = new Date(input.through).toISOString();
     const attribution = input.sessionKey + " through " + when;
+    this.assertReadable();
     const { parts, excerpts, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan();
       return this.store.withDatabase((db) => {
@@ -409,7 +420,21 @@ export class StorageConversations extends StorageIngestion {
     if (cursor && cursor.through > input.through) {
       throw new Error("The checkpoint already covers a newer source window.");
     }
-    const row = [input.sessionKey, when, listedAt ?? "", requestId].join("\t");
+    const effectiveTruncatedCount =
+      truncatedCount ?? (cursor?.through === input.through ? cursor.truncatedCount : undefined);
+    const truncatedNote =
+      typeof effectiveTruncatedCount === "number" &&
+      Number.isSafeInteger(effectiveTruncatedCount) &&
+      effectiveTruncatedCount > 0
+        ? `truncated=${effectiveTruncatedCount}`
+        : undefined;
+    const row = [
+      input.sessionKey,
+      when,
+      listedAt ?? "",
+      requestId,
+      ...(truncatedNote ? [truncatedNote] : []),
+    ].join("\t");
     if (cursor) {
       for (const index of cursor.rows.slice(1).toReversed()) {
         lines.splice(index, 1);

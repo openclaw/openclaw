@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { MODEL_NOT_FOUND_USER_TEXT } from "../agents/embedded-agent-helpers/error-text.js";
-import type { WizardSelectParams } from "../wizard/prompts.js";
+import { WizardNavigationError, type WizardSelectParams } from "../wizard/prompts.js";
 import { runManualStage } from "./onboard-guided-manual.js";
 
 vi.mock("../agents/auth-profiles.runtime.js", () => ({
@@ -67,15 +67,18 @@ describe("guided provider catalog", () => {
             error: `Your sign-in is saved. ${MODEL_NOT_FOUND_USER_TEXT}`,
           };
         })
-        .mockResolvedValueOnce({
-          ok: true,
-          modelRef: alternateModelRef,
-          lines: ["Connected"],
-          latencyMs: 1,
+        .mockImplementationOnce(async ({ prompter }) => {
+          await prompter?.confirm({ message: "Activate this saved sign-in?" });
+          return { ok: true, modelRef: alternateModelRef, lines: ["Connected"], latencyMs: 1 };
         });
       const refreshSavedCandidates = vi.fn(async () => (profileSaved ? [savedCandidate] : []));
-      const choices = [alreadySaved ? "detected-ai" : "fixture", "detected-ai"];
+      const choices = [alreadySaved ? "detected-ai" : "fixture", "detected-ai", "detected-ai"];
       const prompter = createWizardPrompter();
+      vi.mocked(prompter.confirm).mockResolvedValue(true);
+      vi.mocked(prompter.text).mockImplementationOnce(async ({ navigation }) => {
+        expect(navigation?.canGoBack).toBe(true);
+        throw new WizardNavigationError("back");
+      });
       vi.mocked(prompter.text).mockImplementation(async ({ initialValue, validate, sensitive }) => {
         expect(activate).toHaveBeenCalledTimes(1);
         expect(initialValue).toBe("previously-selected");
@@ -128,7 +131,10 @@ describe("guided provider catalog", () => {
         expect.objectContaining({ kind: savedKind, modelRef: alternateModelRef }),
       );
       expect(activate.mock.calls[1]?.[0].authChoice).toBeUndefined();
-      expect(prompter.text).toHaveBeenCalledOnce();
+      expect(prompter.text).toHaveBeenCalledTimes(2);
+      expect(prompter.confirm).toHaveBeenCalledWith(
+        expect.objectContaining({ navigation: expect.objectContaining({ canGoBack: false }) }),
+      );
     },
   );
   it.each([
@@ -215,5 +221,54 @@ describe("guided provider catalog", () => {
     expect(activate).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "provider-auth", authChoice: "fixture-api-key" }),
     );
+  });
+
+  it("allows back on the first provider question but not after saving a sign-in", async () => {
+    const activate = vi.fn<Parameters<typeof runManualStage>[0]["activate"]>();
+    activate
+      .mockImplementationOnce(async ({ prompter: stepPrompter }) => {
+        if (!stepPrompter) {
+          throw new Error("provider setup needs a prompter");
+        }
+        await stepPrompter.text({ message: "Paste the sign-in page address" });
+        throw new Error("unreachable");
+      })
+      .mockImplementationOnce(async ({ beforePersistentEffect, prompter: stepPrompter }) => {
+        await beforePersistentEffect?.();
+        await stepPrompter?.confirm({ message: "Activate this saved sign-in?" });
+        return { ok: true, lines: ["Connected"], latencyMs: 1, modelRef: "fixture/default" };
+      });
+    const prompter = createWizardPrompter({}, { selectValues: ["fixture", "fixture"] });
+    vi.mocked(prompter.confirm).mockResolvedValue(true);
+    vi.mocked(prompter.text).mockImplementation(async ({ navigation }) => {
+      if (navigation?.canGoBack) {
+        throw new WizardNavigationError("back");
+      }
+      return "pasted";
+    });
+    await expect(
+      runManualStage({
+        detection: {
+          candidates: [],
+          unavailableCandidates: [],
+          manualProviders: [],
+          authOptions: [],
+          recommendedInstalls: [],
+          workspace: "/tmp/fixture-workspace",
+          setupComplete: false,
+        },
+        config: {},
+        workspace: "/tmp/fixture-workspace",
+        runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() as never },
+        prompter,
+        activate,
+      }),
+    ).resolves.toContain("Connected");
+    expect(activate).toHaveBeenCalledTimes(2);
+    expect(prompter.select).toHaveBeenCalledTimes(2);
+    expect(prompter.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ navigation: expect.objectContaining({ canGoBack: false }) }),
+    );
+    expect(prompter.note).not.toHaveBeenCalled();
   });
 });

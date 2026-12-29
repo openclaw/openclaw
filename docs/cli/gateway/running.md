@@ -69,7 +69,7 @@ Otherwise the Gateway can keep running after the wrapper is killed.
 | `--tailscale <mode>`       | config                         | `off`, `serve`, or `funnel`.                                                                                                                  |
 | `--allow-unconfigured`     | off                            | Start without `gateway.mode=local`. Does not change the config.                                                                               |
 | `--dev`                    | off                            | Create a dev config and workspace if missing.                                                                                                 |
-| `--reset`                  | off                            | Delete dev config, credentials, sessions, and workspace. Requires `--dev`.                                                                    |
+| `--reset`                  | off                            | Delete dev config, credentials, sessions, and workspace. Requires `--dev`. Not repeated when this Gateway restarts after an update.           |
 | `--force`                  | off                            | Kill whatever is using the port first. A non-interactive shell refuses to kill a running Gateway; use `--dev` or another `--profile` instead. |
 | `--ambient-channels`       | off                            | Set up channels from environment variables. Without it, each channel needs a `channels.<id>` config block. Not saved by service installation. |
 | `--verbose`                | off                            | Print more logs.                                                                                                                              |

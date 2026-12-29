@@ -2,12 +2,9 @@ import { EventEmitter } from "node:events";
 import type { ServerResponse } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import {
-  OPENAI_COMPATIBLE_SSE_KEEPALIVE_INTERVAL_MS,
-  startOpenAiCompatibleStream,
-} from "./openai-compatible-http.js";
+import { startOpenAiCompatibleStream } from "./openai-compatible-http.js";
 
-const INTERVAL = OPENAI_COMPATIBLE_SSE_KEEPALIVE_INTERVAL_MS;
+const INTERVAL = 15_000;
 
 type FakeResponse = EventEmitter & {
   write: ReturnType<typeof vi.fn>;

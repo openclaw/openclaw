@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type {
   OAuthClientProvider,
   OAuthClientMetadata,
@@ -265,19 +266,34 @@ export async function createMcpOAuthClientProvider(params: {
     },
     async saveTokens(tokens) {
       params.refreshBoundary?.assertTokens(tokens);
-      await updateStore(
-        {
-          kind: "tokens",
-          tokens,
-          tokenExpiresAt: resolveTokenExpiresAt(tokens),
-          ...(params.replaceAuthorization ? { replaceAuthorization: true } : {}),
-          ...(params.refreshBoundary?.claim ? { refreshClaim: params.refreshBoundary.claim } : {}),
-        },
-        {
+      const mutation: McpOAuthMutation = {
+        kind: "tokens",
+        tokens,
+        tokenExpiresAt: resolveTokenExpiresAt(tokens),
+        ...(params.replaceAuthorization ? { replaceAuthorization: true } : {}),
+        ...(params.refreshBoundary?.claim ? { refreshClaim: params.refreshBoundary.claim } : {}),
+      };
+      try {
+        await updateStore(mutation, {
           beforeCommit: params.login?.beforeTokensSaved,
           onAcknowledged: params.login?.onTokensSaved,
-        },
-      );
+        });
+      } catch (error) {
+        if (!mutation.refreshClaim || params.login || mutation.replaceAuthorization) {
+          throw error;
+        }
+        const current = await readStore();
+        if (current.refreshClaim === mutation.refreshClaim) {
+          await updateStore(mutation);
+        } else if (
+          current.refreshClaim ||
+          current.tokenExpiresAt !== mutation.tokenExpiresAt ||
+          !isDeepStrictEqual(current.tokens, tokens) ||
+          projectMcpOAuthCredentialsStatus(current).state !== "authorized"
+        ) {
+          throw error;
+        }
+      }
       params.login?.assertCurrent();
     },
     async redirectToAuthorization(authorizationUrl) {
