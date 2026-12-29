@@ -31,7 +31,11 @@ import type {
 } from "../types.js";
 import { abortErrorMessage, cronAbortErrorClassification } from "./execution-errors.js";
 import { waitForCronExecutionIdle } from "./execution-idle.js";
-import { admitCronOccurrence, refuseGuestOccurrence, resolvePausedOccurrence } from "./occurrence-admission.js";
+import {
+  admitCronOccurrence,
+  refuseGuestOccurrence,
+  resolvePausedOccurrence,
+} from "./occurrence-admission.js";
 import {
   describeCronHostExecutionRestriction,
   type CronServiceState,

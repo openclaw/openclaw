@@ -1,4 +1,3 @@
-import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { CronHostRefusalError } from "../cron/host-refusal.js";
@@ -8,6 +7,7 @@ import type { CronJob, CronStoredJob } from "../cron/types.js";
 import { waitForAbortSignal } from "../infra/abort-signal.js";
 import type { GatewayScheduledJob, GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { markOpenClawExecEnv } from "../infra/openclaw-exec-env.js";
+import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import type { ManagedRun, ProcessSupervisor } from "../process/supervisor/index.js";

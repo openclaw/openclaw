@@ -1,12 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
-import {
-  createCronCreatorAuthorityRunScope,
-  mintCronCreatorAuthorityGrant,
-} from "../cron-creator-authority-grant.js";
-import {
-  runWithCronCreatorAuthorityCapability,
-} from "../../agents/cron-creator-authority-context.js";
+import { runWithCronCreatorAuthorityCapability } from "../../agents/cron-creator-authority-context.js";
 import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
 import { cronTestDeps } from "../../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../../cron/service.js";
@@ -14,6 +8,10 @@ import { createNoopLogger } from "../../cron/service.test-harness.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  createCronCreatorAuthorityRunScope,
+  mintCronCreatorAuthorityGrant,
+} from "../cron-creator-authority-grant.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { assertValidCronUpdatePatch } from "./cron-input-validation.js";
 import { createHistoryJob } from "./cron-read.test-support.js";
@@ -135,17 +133,18 @@ it.each(["cron.add", "cron.update"] as const)(
           { personalProfileId: "participant", personalEditsOnly: true },
         );
         const respond = vi.fn<RespondFn>();
-        const call = async () => await expectDefined(
-          cronHandlers[method],
-          "cron handler",
-        )({
-          req: { type: "req", id: "guest", method, params },
-          params,
-          respond,
-          context: createDirectChatContext({ cron, getRuntimeConfig: () => ({}) }),
-          client,
-          isWebchatConnect: () => false,
-        });
+        const call = async () =>
+          await expectDefined(
+            cronHandlers[method],
+            "cron handler",
+          )({
+            req: { type: "req", id: "guest", method, params },
+            params,
+            respond,
+            context: createDirectChatContext({ cron, getRuntimeConfig: () => ({}) }),
+            client,
+            isWebchatConnect: () => false,
+          });
         if (method === "cron.update") {
           await runWithCronCreatorAuthorityCapability(scope, async () => {
             identity.cronCreatorAuthorityGrant = mintCronCreatorAuthorityGrant(

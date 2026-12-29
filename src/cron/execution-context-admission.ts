@@ -251,7 +251,11 @@ export async function admitScheduledOccurrence(
     );
   };
   const admitRequester = async (run: Parameters<ScheduledOccurrence["admitRequester"]>[0]) => {
-    if (job.guestLimit || run.operatorAuthority || (requester?.kind !== "channel" && requester?.kind !== "profile")) {
+    if (
+      job.guestLimit ||
+      run.operatorAuthority ||
+      (requester?.kind !== "channel" && requester?.kind !== "profile")
+    ) {
       return undefined;
     }
     const admission = await admitScheduledRequesterGrant(

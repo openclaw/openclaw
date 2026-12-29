@@ -1,6 +1,5 @@
 import { operatorRefusalHashInput } from "../gateway/operator-refusal.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
-import type { CronJobExecutionResult } from "./types.js";
 
 const CRON_OPERATOR_SOURCE_REFUSAL_PREFIX =
   "The operator authority that created this automation was refused (device, access grant, role or definition changed); recreate it from an authenticated turn. Cause: ";
@@ -27,19 +26,22 @@ export function cronRefusalHashInput(error: string | undefined): string | undefi
     : CRON_OPERATOR_SOURCE_REFUSAL_PREFIX + legacyReason;
 }
 
-export function cronHostRefusal(error: unknown): CronJobExecutionResult {
+export function cronHostRefusal(error: unknown) {
   if (!(error instanceof CronHostRefusalError)) {
     throw error;
   }
   return {
-    status: "error",
+    status: "error" as const,
     error: error.message,
     executionStarted: false,
     ...(isOperatorAuthorityUnavailable(error)
       ? {
-          errorClassification: { kind: "transient-preflight" },
-          failureNotificationDetail: { kind: "human-owner-unavailable", catalogUnavailable: true },
+          errorClassification: { kind: "transient-preflight" as const },
+          failureNotificationDetail: {
+            kind: "human-owner-unavailable" as const,
+            catalogUnavailable: true,
+          },
         }
-      : { errorClassification: { kind: "permanent" } }),
+      : { errorClassification: { kind: "permanent" as const } }),
   };
 }

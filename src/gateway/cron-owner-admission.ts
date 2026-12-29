@@ -8,7 +8,10 @@ import {
 } from "../cron/human-owner.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
-import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import {
+  GatewayOperatorAccessUnavailableError,
+  isOperatorAuthorityUnavailable,
+} from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { admitScheduledHostRequester, assertProfileSignInRemains } from "./operator-admission.js";
 import { OperatorRefusalError } from "./operator-refusal.js";

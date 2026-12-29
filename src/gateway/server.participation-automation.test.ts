@@ -113,9 +113,7 @@ it.each(["isolated", "current"] as const)(
 
         await sender.request("session.members.remove", member, { signal });
         await sender.request("cron.run", { id, mode: "force" }, { signal });
-        await expect
-          .poll(async () => (await read()).enabled, { timeout: 30_000 })
-          .toBe(false);
+        await expect.poll(async () => (await read()).enabled, { timeout: 30_000 }).toBe(false);
         expect((await read()).state).toMatchObject({
           lastRunStatus: "error",
           lastError: expect.stringMatching(/invit/i),
@@ -198,11 +196,7 @@ it("lets a guest change their own automation through the agent", async () => {
         });
       };
       const say = (message: string) =>
-        invited.request(
-          "chat.send",
-          { ...target, message, idempotencyKey: message },
-          { signal },
-        );
+        invited.request("chat.send", { ...target, message, idempotencyKey: message }, { signal });
       await say("SCHEDULE_THE_GARDEN");
       const receipt = await withinTest(saved.promise, signal);
       id = /[0-9a-f]{8}-[0-9a-f-]{27}/u.exec(receipt)?.[0];
