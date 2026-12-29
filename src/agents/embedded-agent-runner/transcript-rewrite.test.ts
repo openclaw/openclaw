@@ -928,8 +928,13 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
       .flatMap((entry) =>
         entry.type === "message" ? { entryId: entry.id, message: entry.message } : [],
       );
-    const same = { sessionManager: bounded, replacements };
-    expect((await rewriteTranscriptEntriesInSessionManager(same)).changed).toBe(false);
+    const edited = await SessionManager.openAsync(target, directory, limits);
+    const pending = edited.getEntry(ids[1]!) as { message: { content: unknown } };
+    pending.message.content = "edited in memory";
+    for (const sessionManager of [bounded, edited]) {
+      const same = await rewriteTranscriptEntriesInSessionManager({ sessionManager, replacements });
+      expect(same.changed).toBe(false);
+    }
     expect(bounded.getEntries()).toEqual(loaded);
     const changed = makeUserMessage("rewritten", index);
     await runWithSessionTranscriptReadFence(

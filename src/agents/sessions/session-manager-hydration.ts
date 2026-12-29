@@ -293,14 +293,17 @@ export class SessionManagerHydration extends SessionManagerCore {
     }
   }
 
-  async [sessionManagerLoadRewriteHistory](needed: RewriteCheck): Promise<void> {
+  async [sessionManagerLoadRewriteHistory](needed: RewriteCheck): Promise<boolean> {
     const target = this.persistenceTarget;
-    const omitted = target && this.replacedMessagesOmitted;
-    if (omitted && needed(this[sessionManagerReadTranscriptBranch](), false)) {
+    if (!target || !this.replacedMessagesOmitted) {
+      return true;
+    }
+    if (needed(this[sessionManagerReadTranscriptBranch](), false)) {
       await withoutSessionTranscriptReadFence(() =>
         this.hydrateSessionTarget(target, "reload", undefined, needed),
       );
     }
+    return !this.replacedMessagesOmitted;
   }
 
   protected async ensureCompletePersistedHistoryAsync(): Promise<void> {
