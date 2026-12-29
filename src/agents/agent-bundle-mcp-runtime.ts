@@ -24,6 +24,7 @@ import {
 } from "./agent-bundle-mcp-runtime-shared.js";
 import { createMcpSessionDisposals } from "./agent-bundle-mcp-session-disposals.js";
 import type { McpRequestOptions, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import { scheduledScribe } from "./knowledge-scribe-scope.js";
 import {
   getCatalogListTimeoutMs,
   listAllMcpTools,
@@ -697,7 +698,10 @@ function createServerMcpRuntime(
     if (catalog && (catalogRetryAfterMs === undefined || monotonicNow() < catalogRetryAfterMs)) {
       return catalog;
     }
-    if (!catalog && !lastListedCatalog) {
+    if (
+      !catalog &&
+      (!lastListedCatalog || (lastListedCatalog.tools.length === 0 && scheduledScribe.getStore()))
+    ) {
       return loadCatalog(discoveryContext);
     }
 

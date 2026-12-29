@@ -74,6 +74,8 @@ export function isKnowledgeScribeScope(
   return value === "conversations" || value === "memory" || isMemoryScribeSelection(value);
 }
 
+export const scheduledScribe = new AsyncContext<boolean>(Symbol.for("openclaw.scheduledScribe"));
+
 export function scheduledKnowledgeScribeBindings(
   job?: Pick<CronStoredJob, "declarationKey" | "payload">,
 ) {
