@@ -39,7 +39,7 @@ import {
   sqliteSessionIdWriteScope,
 } from "../infra/sqlite-database-admission.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
-import type { AssistantHistoryMessage } from "../llm/types.js";
+import type { AssistantHistoryMessage, HistoryUsage } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
@@ -163,6 +163,8 @@ type SessionForkRunParams = SessionForkTurnInput & {
   onExecutionPhase?: (info: EmbeddedAgentExecutionPhaseInfo) => void;
   /** Runs whenever the model sends output. */
   onModelProgress?: () => void;
+  /** Receives the reported usage of every reply once the run settles, also of a stopped or failed one. */
+  onModelUsage?: (usage: HistoryUsage) => void;
   onSourceAdmitted?: (entry: {
     sessionId: string;
     lifecycleRevision?: string | null;
@@ -589,7 +591,7 @@ async function markRunningToolCalls(
 
 type SessionForkOutcome =
   | { ok: true; result: EmbeddedAgentRunResult }
-  | { ok: false; error: unknown; cancelled: boolean; result?: EmbeddedAgentRunResult };
+  | { ok: false; error: unknown; cancelled: boolean };
 
 export async function runSessionFork<T>(
   params: SessionForkRunParams,
@@ -601,9 +603,8 @@ export async function runSessionFork<T>(
   return await runWithGatewayDetachedWorkAdmission(
     async () => {
       let outcome: SessionForkOutcome;
-      let result: EmbeddedAgentRunResult | undefined;
       try {
-        result = await runSessionForkInner(params, abortSignal).catch((error: unknown) => {
+        const result = await runSessionForkInner(params, abortSignal).catch((error: unknown) => {
           if (
             params.sideForkHistory === "recent" &&
             error instanceof SessionForkContextLimitError &&
@@ -620,7 +621,6 @@ export async function runSessionFork<T>(
         outcome = {
           ok: false,
           error,
-          ...(result ? { result } : {}),
           cancelled:
             abortSignal.aborted ||
             isExpectedRunCancellation(error) ||
@@ -948,6 +948,7 @@ async function runSessionForkInner(
     ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
   });
   let registered = false;
+  const sourceEntryIds = new Set(sessionManager.getEntries().map(({ id }) => id));
   try {
     await waitForSessionParticipantRecording(source);
     const entry = await readSessionEntryReadOnlyInWorker({
@@ -1131,6 +1132,17 @@ async function runSessionForkInner(
     return result;
   } finally {
     preparedRunAdmission.close();
+    if (params.onModelUsage) {
+      for (const entry of sessionManager.getEntries()) {
+        if (
+          !sourceEntryIds.has(entry.id) &&
+          entry.type === "message" &&
+          entry.message.role === "assistant"
+        ) {
+          params.onModelUsage(entry.message.usage);
+        }
+      }
+    }
     if (registered) {
       clearAgentRunContext(runId);
       cleanupSessionResources(forkSession.sessionId);

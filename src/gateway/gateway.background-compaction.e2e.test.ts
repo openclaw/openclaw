@@ -51,8 +51,17 @@ let contextWindow = WINDOW;
 let timeoutSeconds: number | undefined;
 let plugins: "memory" | undefined;
 let retention: "short" | "none" = "short";
-let summaries: "hold" | "write" | "fail" | "fail once" | "break once" | "too long" | "unusable" =
-  "hold";
+let summaries:
+  | "hold"
+  | "write"
+  | "fail"
+  | "fail once"
+  | "break once"
+  | "stall"
+  | "too long"
+  | "unusable" = "hold";
+const FREE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+let price = FREE;
 let outputTokens = 20;
 let maxTokens = 4_096;
 let background = true;
@@ -62,7 +71,12 @@ let cached = true;
 let overflows = 0;
 let notes: "write" | "hold" | "fail" = "write";
 
-const write = (response: ServerResponse, text: string, promptTokens: number, breaks = false) => {
+const write = (
+  response: ServerResponse,
+  text: string,
+  promptTokens: number,
+  ends?: "breaks" | "stalls",
+) => {
   const send = (type: string, data: object = {}) =>
     response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
   response.writeHead(200, { "content-type": "text/event-stream" });
@@ -82,7 +96,10 @@ const write = (response: ServerResponse, text: string, promptTokens: number, bre
       },
     },
   });
-  if (breaks) {
+  if (ends === "stalls") {
+    return;
+  }
+  if (ends === "breaks") {
     send("error", { error: { type: "api_error", message: "reply broke off" } });
     response.end();
     return;
@@ -143,7 +160,7 @@ const chat = createChatFixture("background-compaction", {
               input: ["text"],
               contextWindow,
               maxTokens,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              cost: price,
             },
           ],
         },
@@ -192,7 +209,11 @@ const chat = createChatFixture("background-compaction", {
       const size = measured;
       if (summaries === "break once") {
         summaries = "write";
-        write(response, "", size, true);
+        write(response, "", size, "breaks");
+        return undefined;
+      }
+      if (summaries === "stall") {
+        write(response, "", size, "stalls");
         return undefined;
       }
       const finish = () =>
@@ -283,6 +304,7 @@ beforeEach(async () => {
   countsOutput = false;
   refused.length = 0;
   cached = true;
+  price = FREE;
   plugins = undefined;
   contextWindow = WINDOW;
   timeoutSeconds = undefined;
@@ -1392,6 +1414,7 @@ it("compacts on request with the summary that is ready", async () => {
 it.each(["rpc", "command"])(
   "compacts on request from the cached history (%s)",
   async (route) => {
+    price = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
     await start();
     const key = `agent:main:manual-cached-${route}`;
     summaries = "write";
@@ -1407,7 +1430,16 @@ it.each(["rpc", "command"])(
     expect(compactions(key)).toBe(1);
     expect(await billedSummaries(key)).toEqual([
       expect.objectContaining({
-        usage: expect.objectContaining({ input: 10, cacheRead: 99_890, cacheWrite: 100 }),
+        usage: expect.objectContaining({
+          input: 10,
+          cacheRead: 99_890,
+          cacheWrite: 100,
+          cost: expect.objectContaining({
+            input: expect.closeTo(0.00005),
+            cacheRead: expect.closeTo(0.049945, 5),
+            cacheWrite: expect.closeTo(0.000625, 5),
+          }),
+        }),
       }),
     ]);
   },
@@ -1486,29 +1518,40 @@ it("records a cached summary reply that broke off", async () => {
   expect(await billedSummaries(key)).toHaveLength(2);
 }, 180_000);
 
-it("records a paid summary reply when the compaction is stopped before the next one", async () => {
-  await start();
-  const sessionKey = "agent:main:manual-stopped";
-  await fill(sessionKey, 100_000);
-  await waitForSessionMaintenance(sessionKey);
-  const { runId } = await chat.client.request<{ runId: string }>("chat.send", {
-    sessionKey,
-    message: "/compact",
-    deliver: false,
-    idempotencyKey: randomUUID(),
-  });
-  await until(() => expect(held).toHaveLength(1));
-  summaries = "unusable";
-  held.shift()?.();
-  summaries = "hold";
-  await until(() => expect(requests).toEqual(["answer", "summary", "summary"]));
-  await chat.client.request("chat.abort", { sessionKey, runId });
-  await vi.waitFor(async () => expect(await billedSummaries(sessionKey)).toHaveLength(1), {
-    timeout: 20_000,
-    interval: 100,
-  });
-  expect(compactions(sessionKey)).toBe(0);
-}, 180_000);
+it.each(["before the next one", "while it arrives"])(
+  "records a paid summary reply when the compaction is stopped %s",
+  async (moment) => {
+    await start();
+    const sessionKey = `agent:main:manual-stopped-${moment.replaceAll(" ", "-")}`;
+    await fill(sessionKey, 100_000);
+    await waitForSessionMaintenance(sessionKey);
+    const stalls = moment === "while it arrives";
+    summaries = stalls ? "stall" : "hold";
+    const { runId } = await chat.client.request<{ runId: string }>("chat.send", {
+      sessionKey,
+      message: "/compact",
+      deliver: false,
+      idempotencyKey: randomUUID(),
+    });
+    if (stalls) {
+      await until(() => expect(requests).toEqual(["answer", "summary"]));
+      await sleep(1_000);
+    } else {
+      await until(() => expect(held).toHaveLength(1));
+      summaries = "unusable";
+      held.shift()?.();
+      summaries = "hold";
+      await until(() => expect(requests).toEqual(["answer", "summary", "summary"]));
+    }
+    await chat.client.request("chat.abort", { sessionKey, runId });
+    await vi.waitFor(async () => expect(await billedSummaries(sessionKey)).toHaveLength(1), {
+      timeout: 20_000,
+      interval: 100,
+    });
+    expect(compactions(sessionKey)).toBe(0);
+  },
+  180_000,
+);
 
 it("writes no cached summary for a compaction that pays with another profile", async () => {
   await start();

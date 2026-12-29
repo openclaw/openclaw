@@ -41,7 +41,12 @@ import { createAgentSession } from "../sessions/sdk.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { setSessionModelUsageSink } from "../sessions/session-model-usage.js";
-import { COMPACTION_ATTEMPT_CUSTOM_TYPE, normalizeUsage, type UsageLike } from "../usage.js";
+import {
+  COMPACTION_ATTEMPT_CUSTOM_TYPE,
+  hasNonzeroUsage,
+  normalizeUsage,
+  type UsageLike,
+} from "../usage.js";
 import { resolveCompactionFailure } from "./compact-reasons.js";
 import {
   estimateTokensAfterCompaction,
@@ -86,7 +91,11 @@ async function takePreparedSummary(
           ? {
               write: {
                 authProfileId: write.authProfileId,
-                onUsage: (usage) => billed.push({ usage, ...params.route, timestamp: Date.now() }),
+                onUsage: (usage) => {
+                  if (hasNonzeroUsage(normalizeUsage(usage))) {
+                    billed.push({ usage, ...params.route, timestamp: Date.now() });
+                  }
+                },
               },
             }
           : {}),
