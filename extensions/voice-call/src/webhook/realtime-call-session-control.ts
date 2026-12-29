@@ -24,6 +24,8 @@ const GREETING_AUDIBLE_START_TIMEOUT_MS = 5_000;
 // One byte per 8 kHz mu-law sample. Keep at most the last quiet window.
 const MULAW_BYTES_PER_MS = 8;
 const GREETING_HELD_CALLER_AUDIO_MAX_BYTES = MULAW_BYTES_PER_MS * GREETING_QUIET_OUTPUT_MS;
+// Paced bridges queue at most five seconds, including bursts behind a replay.
+const PACED_INPUT_QUEUE_MAX_MS = 5_000;
 
 export type RealtimeCallControlResult = {
   success: boolean;
@@ -390,7 +392,7 @@ export function createRealtimeCallActivityController(params: {
         } else {
           // Silence occupies the queue, but must never renew the idle timer.
           replay.queuedUntil = Math.min(
-            now + GREETING_QUIET_OUTPUT_MS,
+            now + PACED_INPUT_QUEUE_MAX_MS,
             replay.queuedUntil + bytes / MULAW_BYTES_PER_MS,
           );
           if (audible) {

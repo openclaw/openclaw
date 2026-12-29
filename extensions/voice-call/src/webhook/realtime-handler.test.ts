@@ -1111,6 +1111,32 @@ describe("RealtimeCallHandler path routing", () => {
     expect(triggerGreeting).toHaveBeenCalledTimes(2);
   });
 
+  it("waits for speech at the end of a carrier burst behind the replay", async () => {
+    const { callbacks, triggerGreeting, ws } = await bargeInHarness({
+      providerCallId: "CA-burst-answer",
+      initialGreeting: "Hello, how can I help?",
+      bridge: { outputAudioMode: "continuous", pacesInputAudio: true },
+      handlesProviderBargeIn: true,
+      idleHangupMs: 1_000,
+    });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    callbacks.onReady?.();
+    callbacks.onAudio(Buffer.alloc(160, 0x80));
+    sendMedia(ws, Buffer.alloc(12_000, 0x02));
+    await syncOpeningCarrier(ws);
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    // 1.2 seconds arrive at once; the model hears the last words 2.7 seconds later.
+    for (let i = 0; i < 60; i += 1) {
+      sendMedia(ws, Buffer.alloc(160, i < 55 ? 0xff : 0x02));
+    }
+    await syncOpeningCarrier(ws);
+    await vi.advanceTimersByTimeAsync(3_699);
+    expect(triggerGreeting).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(triggerGreeting).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps the idle deadline when a continuity reset discards paced silence", async () => {
     const { callbacks, triggerGreeting, ws } = await bargeInHarness({
       providerCallId: "CA-silent-replay",
