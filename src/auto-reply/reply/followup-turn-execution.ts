@@ -30,6 +30,7 @@ import {
 } from "./agent-runner-failure-reply.js";
 import { resolveFollowupCurrentMessageId } from "./agent-runner-utils.js";
 import { resolveTurnCommentaryProgressOwner } from "./commentary-progress-owner.js";
+import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
 import { createDispatchCommentaryProgress } from "./dispatch-from-config.commentary.js";
 import { requiresDurableToolResultDelivery } from "./dispatch-from-config.payloads.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
@@ -549,7 +550,26 @@ export async function executeFollowupTurn(params: {
           ? turn.queued.createPersonalCronEditor?.(turn.runId, turn.queued.operatorAuthority)
           : undefined);
       progressOpts.cronCreatorAuthorityCapability = capability;
-      const runWithInput = () => withCurrentUserTurnInput(recorder, execute);
+      const runWithInput = async () => {
+        const acquire = turn.operation.acquireSourceReplySendSlot;
+        if (!commentary || !acquire || acquire !== grouped?.acquireSourceReplySendSlot) {
+          return withCurrentUserTurnInput(recorder, execute);
+        }
+        const orderedAcquire = async (signal?: AbortSignal) => {
+          await runWithDispatchAbortSignal(signal, () =>
+            enqueueProgress(commentary.flushPendingCommentaryProgress),
+          );
+          return acquire(signal);
+        };
+        turn.operation.acquireSourceReplySendSlot = orderedAcquire;
+        try {
+          return await withCurrentUserTurnInput(recorder, execute);
+        } finally {
+          if (turn.operation.acquireSourceReplySendSlot === orderedAcquire) {
+            turn.operation.acquireSourceReplySendSlot = acquire;
+          }
+        }
+      };
       execution = capability
         ? await runWithCronCreatorAuthorityCapability(
             capability,

@@ -484,6 +484,45 @@ describe("executeFollowupTurn", () => {
     },
   );
 
+  it("delivers pending queued commentary before a successful explicit reply without another tool", async () => {
+    const turn = createTurn();
+    const events: string[] = [];
+    let final = false;
+    turn.queuedToolProgress = {
+      render: vi.fn(),
+      acquireSourceReplySendSlot: async () => (accepted) => {
+        final ||= accepted;
+      },
+      close: vi.fn(),
+      isFinalDelivered: () => final,
+    };
+    const acquire = turn.queuedToolProgress.acquireSourceReplySendSlot;
+    turn.operation.acquireSourceReplySendSlot = acquire;
+    mockExecution(async ({ opts }) => {
+      const pending = opts?.onItemEvent?.({
+        kind: "preamble",
+        phase: "end",
+        itemId: "1",
+        progressText: "Checking.",
+      });
+      const release = await turn.operation.acquireSourceReplySendSlot?.();
+      assert(release);
+      events.push("Answer.");
+      release(true);
+      await pending;
+    });
+    const result = await executeTestTurn({
+      turn,
+      opts: { groupedToolProgress: true, commentaryProgressEnabled: true },
+      onToolResult: async ({ text }) => {
+        events.push(text ?? "");
+      },
+    });
+    await result.progress.drain();
+    expect(events).toEqual(["Checking.", "Answer."]);
+    expect(turn.operation.acquireSourceReplySendSlot).toBe(acquire);
+  });
+
   it("suppresses queued verbose-off preambles with only a static opt-in", async () => {
     const onItemEvent = vi.fn(async () => true as const);
     let preambleVisible: boolean | void = true;
