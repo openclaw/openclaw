@@ -37,7 +37,6 @@ import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
-import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { isSecretResolutionError } from "../secrets/resolve-errors.js";
@@ -473,20 +472,12 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     if (overrideWarning) {
       defaultRuntime.error(overrideWarning);
     }
-    const remaining = opts.timeoutMs === undefined ? undefined : remainingUpdateBudget(deadline);
     const service =
-      followedActivation || expiredBeforeRestart || remaining === 0
+      followedActivation || expiredBeforeRestart
         ? undefined
-        : await readGatewayServiceState(resolveGatewayService(), {
-            env: process.env,
-            timeoutMs:
-              remaining === undefined
-                ? undefined
-                : Math.min(
-                    remaining,
-                    process.platform === "win32" ? WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS : 5_000,
-                  ),
-          }).catch(() => undefined);
+        : await readGatewayServiceState(resolveGatewayService(), { env: process.env }).catch(
+            () => undefined,
+          );
     const noService = service?.installed === false && service.loadState.status === "not-loaded";
     defaultRuntime.log(
       noService
