@@ -414,7 +414,9 @@ export function assertBaseSnapshotStillCurrent(
       if (!isMissingPathError(error)) {
         throw error;
       }
-      throw new ConfigMutationConflictError("included config disappeared since last load");
+      throw new ConfigMutationConflictError("included config disappeared since last load", {
+        retryable: false,
+      });
     }
   }
   if (snapshot.readError) {
@@ -437,7 +439,9 @@ export function assertBaseSnapshotStillCurrent(
     currentExists !== snapshot.exists ||
     (currentExists && expectedHash !== null && currentHash !== expectedHash)
   ) {
-    throw new ConfigMutationConflictError("config changed since last load");
+    throw new ConfigMutationConflictError("config changed since last load", {
+      retryable: currentExists || !Object.values(includeGraph?.targets ?? {}).includes(configPath),
+    });
   }
 }
 

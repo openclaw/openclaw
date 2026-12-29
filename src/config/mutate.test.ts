@@ -882,12 +882,80 @@ describe("config mutate helpers", () => {
     },
   );
 
+  it.each(
+    (["snapshot", "preflight", "publication"] as const).flatMap((phase) =>
+      (["gateway.json", "logging.json"] as const).flatMap((changedFile) =>
+        (["disappeared", "content"] as const).map((change) => ({ phase, changedFile, change })),
+      ),
+    ),
+  )(
+    "classifies $change of $changedFile at $phase before include publication",
+    async ({ phase, changedFile, change }) => {
+      const { file, raws, configPath, configIO, snapshot, writeOptions } = await configFixture(
+        `include-${phase}-${changedFile}-${change}`,
+        {
+          "openclaw.json": {
+            gateway: { $include: "./gateway.json" },
+            logging: { $include: "./logging.json" },
+          },
+          "gateway.json": { mode: "local", port: 19001 },
+          "logging.json": { level: "info" },
+        },
+      );
+      const concurrentRaw = json(
+        changedFile === "gateway.json" ? { mode: "local", port: 19003 } : { level: "debug" },
+      );
+      const alterInclude = async () => {
+        if (change === "disappeared") {
+          await fs.unlink(file(changedFile));
+        } else {
+          await fs.writeFile(file(changedFile), concurrentRaw);
+        }
+      };
+      if (phase === "snapshot") {
+        await alterInclude();
+      }
+      const write = replaceConfigFile({
+        io: configIO,
+        snapshot,
+        baseHash: snapshot.hash,
+        nextConfig: { ...snapshot.sourceConfig, gateway: { mode: "local", port: 19002 } },
+        writeOptions: {
+          ...writeOptions,
+          ...(phase === "preflight" ? { preCommitRuntimePreflight: alterInclude } : {}),
+          ...(phase === "publication" ? { beforeCommit: alterInclude } : {}),
+        },
+      });
+      await expect(write).rejects.toBeInstanceOf(ConfigMutationConflictError);
+      await expect(write).rejects.toMatchObject({
+        retryable: change === "content",
+        details: { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
+      });
+      expect(await fs.readFile(configPath, "utf8")).toBe(raws["openclaw.json"]);
+      for (const name of ["gateway.json", "logging.json"] as const) {
+        if (name === changedFile && change === "disappeared") {
+          await expect(fs.stat(file(name))).rejects.toMatchObject({ code: "ENOENT" });
+        } else {
+          expect(await fs.readFile(file(name), "utf8")).toBe(
+            name === changedFile ? concurrentRaw : raws[name],
+          );
+        }
+      }
+    },
+  );
+
   it.each([
     {
       name: "repairs a malformed single-file top-level include",
       kind: "malformed",
       existing: "{ malformed",
       failure: "parse",
+    },
+    {
+      name: "repairs an include already missing from the reviewed snapshot",
+      kind: "missing",
+      existing: null,
+      failure: "read",
     },
     {
       name: "repairs a missing include whose parent directory is also missing",

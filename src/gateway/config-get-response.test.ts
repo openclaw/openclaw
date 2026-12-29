@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createConfigIO } from "../config/io.factory.js";
 import {
   resolveExpectedRootBoundIncludeFile,
   writeRootBoundJsonFile,
 } from "../config/mutate.include-io.js";
+import { replaceConfigFile } from "../config/mutate.js";
 import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import { REDACTED_SENTINEL, restoreRedactedValues } from "../config/redact-snapshot.js";
 import { makeSnapshot } from "../config/redact-snapshot.test-helpers.js";
@@ -432,3 +434,66 @@ it("refreshes the real config read cache after a terminal include-target refusal
     expect(await fs.promises.readFile(original, "utf8")).toBe(before);
   });
 });
+
+it.each(["root", "include-owned"] as const)(
+  "refreshes cached config after a disappeared include refuses the %s writer",
+  async (writer) => {
+    await withTestDir({ prefix: "config-get-disappeared-" }, async (dir) => {
+      const configPath = path.join(dir, "openclaw.json");
+      const includePath = path.join(dir, "gateway.json");
+      const rootRaw = JSON.stringify({ gateway: { $include: "./gateway.json" } });
+      await fs.promises.writeFile(configPath, rootRaw);
+      await fs.promises.writeFile(includePath, JSON.stringify({ mode: "local", port: 19001 }));
+      const io = createConfigIO({
+        env: { OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_TEST_FAST: "1" },
+        observe: false,
+        pluginValidation: "skip",
+        logger: { warn: () => {}, error: () => {} },
+      });
+      mocks.snapshot.mockImplementation(() => io.readConfigFileSnapshot());
+      expect(await readWatched()).toMatchObject({ valid: true });
+      const { snapshot, writeOptions } = await io.readConfigFileSnapshotForWrite();
+      if (writer === "include-owned") {
+        await fs.promises.unlink(includePath);
+      }
+      const nextConfig =
+        writer === "root"
+          ? { ...snapshot.sourceConfig, logging: { level: "debug" as const } }
+          : { ...snapshot.sourceConfig, gateway: { mode: "local" as const, port: 19002 } };
+      const write =
+        writer === "root"
+          ? io.writeConfigFile(nextConfig, {
+              ...writeOptions,
+              baseSnapshot: snapshot,
+              preCommitRuntimePreflight: () => fs.promises.unlink(includePath),
+            })
+          : replaceConfigFile({ io, snapshot, writeOptions, baseHash: snapshot.hash, nextConfig });
+      const respond = vi.fn();
+      try {
+        await write;
+        throw new Error("Expected disappeared include conflict");
+      } catch (error) {
+        if (!(error instanceof ConfigMutationConflictError)) {
+          throw error;
+        }
+        respondConfigMutationConflict(respond, error);
+      }
+      expect(respond).toHaveBeenCalledExactlyOnceWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          retryable: false,
+          details: { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
+          message: expect.stringContaining(
+            "reload config and review the fresh configuration before saving again",
+          ),
+        }),
+      );
+      expect(await fs.promises.readFile(configPath, "utf8")).toBe(rootRaw);
+      await expect(fs.promises.stat(includePath)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readWatched()).toMatchObject({ valid: false });
+      expect(mocks.snapshot).toHaveBeenCalledTimes(2);
+    });
+  },
+);

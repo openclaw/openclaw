@@ -1005,6 +1005,59 @@ for (const phase of ["read", "write", "retry"] as const) {
   });
 }
 
+it.each(
+  (["preflight", "publication"] as const).flatMap((phase) =>
+    (["disappeared", "content"] as const).map((change) => ({ phase, change })),
+  ),
+)(
+  "classifies $change include at $phase before root publication",
+  inHome(async (home, { phase, change }) => {
+    const before = formatConfig({ level: "info" });
+    const concurrentRaw = formatConfig({ level: "debug" });
+    const { configPath, raw } = await seedRaw(
+      home,
+      formatConfig({
+        gateway: { mode: "local", port: 19001 },
+        logging: { $include: "./logging.json" },
+      }),
+      { "logging.json": before },
+    );
+    const includePath = homePath(home, "logging.json");
+    const io = fastIO(home);
+    const { snapshot, writeOptions } = await io.readConfigFileSnapshotForWrite();
+    const alterInclude = async () => {
+      if (change === "disappeared") {
+        await fs.unlink(includePath);
+      } else {
+        await fs.writeFile(includePath, concurrentRaw);
+      }
+    };
+    const write = io.writeConfigFile(
+      {
+        ...snapshot.sourceConfig,
+        gateway: { mode: "local", port: 19002 },
+      },
+      {
+        ...writeOptions,
+        baseSnapshot: snapshot,
+        ...(phase === "preflight" ? { preCommitRuntimePreflight: alterInclude } : {}),
+        ...(phase === "publication" ? { beforeCommit: alterInclude } : {}),
+      },
+    );
+    await expect(write).rejects.toBeInstanceOf(ConfigMutationConflictError);
+    await expect(write).rejects.toMatchObject({
+      retryable: change === "content",
+      details: { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
+    });
+    await expectRaw(configPath, raw);
+    if (change === "disappeared") {
+      await expect(fs.stat(includePath)).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      await expectRaw(includePath, concurrentRaw);
+    }
+  }),
+);
+
 itWithHome("does not redirect writes to expectedConfigPath", async (home) => {
   const expectedConfigPath = homePath(home, "expected.json");
   const activeConfigPath = homePath(home, "active.json");

@@ -459,7 +459,9 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
           const previousIncludeHash = hashConfigIncludeRaw(previousIncludeRaw);
           const expectedIncludeHash = params.writeOptions?.includeFileHashesForWrite?.[includePath];
           if (expectedIncludeHash !== undefined && expectedIncludeHash !== previousIncludeHash) {
-            throw new ConfigMutationConflictError("included config changed since last load");
+            throw new ConfigMutationConflictError("included config changed since last load", {
+              retryable: previousIncludeRaw !== null,
+            });
           }
           const envForRestore =
             resolveWriteEnvSnapshotForPath({
@@ -477,7 +479,9 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
             previousIncludeRaw === null &&
             (!snapshotHasBrokenInclude || expectedIncludeHash === undefined)
           ) {
-            throw new ConfigMutationConflictError("included config changed since last load");
+            throw new ConfigMutationConflictError("included config changed since last load", {
+              retryable: false,
+            });
           }
           const includedValueToWrite = getConfigValueAtPath(nextConfig, boundaryPath);
           if (previousIncludeRaw !== null) {
