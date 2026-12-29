@@ -152,12 +152,21 @@ export async function findGitHubPullRequestContributor(params: {
           break;
         }
         authorCursor = next;
-        const moreResponse = await readGraphql(
-          `query($id: ID!, $authorCursor: String) {
-            node(id: $id) { ... on Commit { ${authorsSelection} } }
-          }`,
-          { id: commit.id, authorCursor },
-        );
+        let moreResponse: unknown;
+        try {
+          moreResponse = await readGraphql(
+            `query($id: ID!, $authorCursor: String) {
+              node(id: $id) { ... on Commit { ${authorsSelection} } }
+            }`,
+            { id: commit.id, authorCursor },
+          );
+        } catch (error) {
+          if (error instanceof GitHubPublicationReadUnavailableError && !error.malformed) {
+            incompleteError ??= error;
+            break;
+          }
+          throw error;
+        }
         if (
           moreResponse === undefined ||
           (isRecord(moreResponse) && isRecord(moreResponse.data) && moreResponse.data.node === null)
@@ -167,7 +176,8 @@ export async function findGitHubPullRequestContributor(params: {
         }
         const more = authorsResponse.safeParse(moreResponse);
         if (!more.success) {
-          throw unavailableError();
+          incompleteError ??= unavailableError();
+          break;
         }
         page = more.data.data.node.authors;
       }

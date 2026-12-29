@@ -1707,4 +1707,106 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
       expect(f.externalWrites).toEqual([]);
     },
   );
+
+  it.each([
+    ["http 500 + later commit accepted", "http500", true, "read", "accepted"],
+    ["http 500 + no qualifying commit", "http500", false, "read", "retryable"],
+    ["http 500 + all candidates denied", "http500", false, "none", "terminal"],
+    ["graphql error + later commit accepted", "graphqlError", true, "read", "accepted"],
+    ["graphql error + no qualifying commit", "graphqlError", false, "read", "retryable"],
+    ["malformed json aborts immediately", "malformed", true, "read", "malformed"],
+  ] as const)(
+    "handles follow-up author-page failures across fetched commits (%s)",
+    async (_label, failureMode, includeLaterCommit, fork202, expectedOutcome) => {
+      const f = await fixture();
+      f.baseRepo.private = true;
+      f.fork.private = true;
+      f.pr.user = { id: 42, login: "publisher" };
+      let authorPageReads = 0;
+      overrideCommands((argv, input) => {
+        const endpoint = argv.at(-1)!;
+        if (argv.includes("graphql")) {
+          const variables = JSON.parse(String(input)).variables as { id?: string };
+          if (variables.id === "commit-1") {
+            authorPageReads++;
+            if (failureMode === "http500") {
+              return httpFailure("gh: Internal Server Error (HTTP 500)");
+            }
+            if (failureMode === "graphqlError") {
+              return commandResult(JSON.stringify({ errors: [{ message: "backend failure" }] }));
+            }
+            return commandResult("{not-json");
+          }
+          const page = (id: string, ids: number[], nextAuthor: string | null = null) => ({
+            commit: {
+              id,
+              authors: {
+                nodes: ids.map((databaseId) => ({ user: { databaseId } })),
+                pageInfo: { hasNextPage: nextAuthor !== null, endCursor: nextAuthor },
+              },
+              committer: { user: { databaseId: 999 } },
+            },
+          });
+          return commandResult(
+            JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    headRefOid: HEAD,
+                    commits: {
+                      nodes: [
+                        page("commit-0", [101]),
+                        page("commit-1", [999], "authors-2"),
+                        ...(includeLaterCommit ? [page("commit-2", [202])] : []),
+                      ],
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                  },
+                },
+              },
+            }),
+          );
+        }
+        if (endpoint === "user/101") {
+          return commandResult(JSON.stringify({ id: 101, login: "contributor" }));
+        }
+        if (endpoint === "user/202") {
+          return commandResult(JSON.stringify({ id: 202, login: "secondary" }));
+        }
+        if (endpoint === "repos/example/repository/collaborators/contributor/permission") {
+          return commandResult(JSON.stringify({ permission: "read", user: { id: 101 } }));
+        }
+        if (endpoint === "repos/example/repository/collaborators/secondary/permission") {
+          return commandResult(JSON.stringify({ permission: "read", user: { id: 202 } }));
+        }
+        if (endpoint === "repos/contributor/repository/collaborators/contributor/permission") {
+          return commandResult(JSON.stringify({ permission: "none", user: { id: 101 } }));
+        }
+        if (endpoint === "repos/contributor/repository/collaborators/secondary/permission") {
+          return commandResult(JSON.stringify({ permission: fork202, user: { id: 202 } }));
+        }
+        return undefined;
+      });
+      const run = f.inspectOwn({ accountIds: [101, 202], namedUpdate: "checkout" });
+      if (expectedOutcome === "accepted") {
+        await expect(run).resolves.toMatchObject({ result: { author: { accountId: 42 } } });
+      } else {
+        const error = await run.catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(Error);
+        if (expectedOutcome === "retryable") {
+          expect(error).toBeInstanceOf(GitHubPublicationReadUnavailableError);
+          expect((error as GitHubPublicationReadUnavailableError).malformed).toBe(false);
+          expect((error as Error).message).toContain(readUnavailableMessage);
+        } else if (expectedOutcome === "malformed") {
+          expect(error).toBeInstanceOf(GitHubPublicationReadUnavailableError);
+          expect((error as GitHubPublicationReadUnavailableError).malformed).toBe(true);
+        } else {
+          expect(error).not.toBeInstanceOf(GitHubPublicationReadUnavailableError);
+          expect((error as Error).message).toContain(unavailableMessage);
+        }
+      }
+      expect(authorPageReads).toBe(1);
+      expect(f.externalWrites).toEqual([]);
+    },
+  );
 });
