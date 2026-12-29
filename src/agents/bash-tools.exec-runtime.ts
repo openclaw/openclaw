@@ -53,6 +53,7 @@ import {
 } from "./bash-process-registry.js";
 import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
 import { emitExecProcessCompleted, readExecAwaiting } from "./bash-tools.exec-diagnostics.js";
+import type { GatewayShell } from "./bash-tools.exec-host-gateway.types.js";
 import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-host-spawn.js";
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
 import {
@@ -209,6 +210,7 @@ export async function runExecProcess({
   durable?: DurableExecOptions;
   sessionId?: string;
   execCommand?: string;
+  shellConfig?: GatewayShell;
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
   env: Record<string, string>;

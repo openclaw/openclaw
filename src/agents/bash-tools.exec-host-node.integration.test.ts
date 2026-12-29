@@ -22,7 +22,7 @@ import {
 } from "../infra/agent-run-registry.js";
 import { applyAllowAlwaysDecision } from "../infra/exec-approvals-allow-always.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
-import { readExecApprovalsSnapshot } from "../infra/exec-approvals.js";
+import { readExecApprovalsSnapshot, type SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
@@ -71,7 +71,7 @@ let printfRealPath: string;
 let invokeCount: number;
 let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
-let afterPrepare: () => Promise<void>;
+let afterPrepare: (plan: SystemRunApprovalPlan) => Promise<void>;
 let request: ExecuteNodeHostCommandParams & { workdir: string };
 let resolveDecision: (result: { decision: string }) => void;
 let decisionEntered: Deferred;
@@ -176,10 +176,10 @@ beforeEach(async ({ onTestFinished }) => {
         details: { nodeError: response?.error },
       });
     }
-    if (params.command === "system.run.prepare") {
-      await afterPrepare();
-    }
     const payload = JSON.parse(response.payloadJSON ?? "{}");
+    if (params.command === "system.run.prepare") {
+      await afterPrepare(payload.plan);
+    }
     if (legacyPrepare && params.command === "system.run.prepare") {
       delete payload.plan.policySnapshot;
     }
@@ -1262,6 +1262,29 @@ it("refuses a cwd replaced by a symlink after approval preparation", async () =>
       text: expect.stringContaining("working directory without symlink path components"),
     }),
   ]);
+});
+
+it("checks a changed node shell before requesting one-time approval", async () => {
+  saveRules([{ pattern: printfRealPath }]);
+  resolveDecision({ decision: "allow-once" });
+  const prepareShell = (shell: string, flag: string) => {
+    afterPrepare = async (plan) => {
+      plan.argv = [shell, flag, request.command];
+      plan.commandText = formatExecCommand(plan.argv);
+    };
+  };
+  prepareShell(path.join(request.workdir, "sh"), "-c");
+  await expect(executeWithApproval()).rejects.toThrow("did not bind the prepared shell");
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(invokeCount).toBe(0);
+
+  prepareShell("/bin/sh", "-ec");
+  expect((await executeWithApproval()).details).toMatchObject({
+    status: "completed",
+    aggregated: "node-policy-proof",
+  });
+  expect(calledRpc("exec.approval.request")).toBe(true);
+  expect(invokeCount).toBe(1);
 });
 
 it("uses prepared node policy without administrator access", async () => {

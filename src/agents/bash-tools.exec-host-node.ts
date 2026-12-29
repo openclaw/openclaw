@@ -17,7 +17,6 @@ import {
 } from "../infra/exec-auto-review.js";
 import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
 import { isWindowsNodePlatform } from "../infra/node-shell.js";
-import { APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE } from "../infra/system-run-approval-binding.js";
 import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
@@ -177,10 +176,8 @@ async function reviewNodeHostCommand(
   ) {
     throw execHostShared.execDeniedError("exec denied: host=node allowlist miss (ask=off)");
   }
-  if (requiresAsk && approvalAnalysis.unboundExecutableLookup) {
-    throw execHostShared.execDeniedError(
-      "exec denied: " + APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
-    );
+  if (requiresAsk && approvalAnalysis.approvalBindingError) {
+    throw execHostShared.execDeniedError("exec denied: " + approvalAnalysis.approvalBindingError);
   }
   const denyNonInteractiveApproval = () =>
     buildExecApprovalDeniedToolResult(

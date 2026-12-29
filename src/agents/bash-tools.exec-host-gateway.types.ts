@@ -30,7 +30,14 @@ export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
   cleanupMs?: number;
 };
 
+export type GatewayShell = {
+  shell: string;
+  args: string[];
+  beforeSnapshot?: () => Promise<AgentToolResult<ExecToolDetails> | undefined>;
+};
+
 export type ProcessGatewayAllowlistResult = {
+  shellConfig?: GatewayShell;
   execCommandOverride?: string;
   allowWithoutEnforcedCommand?: boolean;
   revalidateBeforeExecution?: () => Promise<AgentToolResult<ExecToolDetails> | undefined>;

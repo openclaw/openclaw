@@ -18,6 +18,9 @@ import {
   extractEnvAssignmentKeysFromDispatchWrappers,
   isBlockedShellWrapperCommand,
   isShellWrapperInvocation,
+  POSIX_SHELL_WRAPPERS,
+  normalizeExecutableToken,
+  resolveShellWrapperTransportArgv,
 } from "../infra/exec-wrapper-resolution.js";
 import {
   inspectHostExecEnvOverrides,
@@ -26,6 +29,8 @@ import {
 } from "../infra/host-env-security.js";
 import {
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
+  isSystemShellPath,
+  prepareShellReceiver,
   resolveMutableFileOperandSnapshot,
   revalidateApprovedMutableFileOperand,
   revalidateSystemRunMutableFileBinding,
@@ -38,6 +43,7 @@ import {
   APPROVAL_CWD_DRIFT_DENIED_MESSAGE,
   revalidateApprovedCwdSnapshot,
 } from "../infra/system-run-cwd-binding.js";
+import { snapshotFileOperandAtPath } from "../infra/system-run-file-snapshot.js";
 import {
   APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
   type SystemRunBindingFailure,
@@ -201,6 +207,36 @@ export async function hardenApprovedExecutionPaths(params: {
   return { ...hardened, argv };
 }
 
+export async function prepareSystemRunReceiver(params: {
+  argv: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  allowlist?: readonly ExecAllowlistEntry[];
+}) {
+  const argv = resolveShellWrapperTransportArgv(params.argv);
+  if (
+    process.platform === "win32" ||
+    !argv ||
+    !POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? ""))
+  ) {
+    return undefined;
+  }
+  const receiver = await prepareShellReceiver({ ...params, argv });
+  if (!receiver.ok) {
+    return receiver;
+  }
+  if (isSystemShellPath(argv[0] ?? "")) {
+    return { ...receiver, snapshot: undefined };
+  }
+  const argvIndex = params.argv.length - argv.length;
+  const bound = receiver.binding.operands[0]?.snapshot;
+  if (bound?.sha256) {
+    return { ...receiver, snapshot: { argvIndex, path: bound.path, sha256: bound.sha256 } };
+  }
+  const file = await snapshotFileOperandAtPath({ argvIndex, filePath: receiver.realPath });
+  return file.ok ? { ...receiver, snapshot: file.snapshot } : file;
+}
+
 export async function buildSystemRunApprovalPlan(
   params: {
     command?: unknown;
@@ -274,6 +310,20 @@ export async function buildSystemRunApprovalPlan(
   if (!mutableFileOperand.ok) {
     return mutableFileOperand;
   }
+  const receiver =
+    bindApproval && command.shellPayload !== null
+      ? await prepareSystemRunReceiver({
+          argv: hardening.argv,
+          env: preparedEnv.env,
+          cwd: hardening.cwd,
+        })
+      : undefined;
+  if (receiver && !receiver.ok) {
+    return receiver;
+  }
+  if (mutableFileOperand.snapshot && receiver?.snapshot) {
+    return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
   if (mutableFileOperand.snapshot && command.shellPayload === null) {
     const { argv, launchers } = unwrapArgvForMutableOperand(hardening.argv);
     if (isPosixScriptShell(argv[0] ?? "")) {
@@ -311,7 +361,7 @@ export async function buildSystemRunApprovalPlan(
       commandPreview,
       agentId: normalizeNullableString(params.agentId),
       sessionKey: normalizeNullableString(params.sessionKey),
-      mutableFileOperand: mutableFileOperand.snapshot ?? undefined,
+      mutableFileOperand: mutableFileOperand.snapshot ?? receiver?.snapshot,
     },
   };
 }

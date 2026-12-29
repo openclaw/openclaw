@@ -1235,6 +1235,41 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "requires the selected inline shell and preserves a matching approval",
+    async () => {
+      const cwd = fixtureDir("node-shell-");
+      const shell = executable(cwd, "sh");
+      const command = [shell, "-c", "/bin/ls"];
+      const child = { pattern: fs.realpathSync("/bin/ls") };
+      const invoke = (argv: string[]) =>
+        runLocal({ command: argv, cwd, security: "allowlist", ask: "off" });
+      const receiver = {
+        pattern: shell,
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(command, cwd),
+      };
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", {
+          main: { allowlist: [child, receiver] },
+        }),
+      );
+      expect(runArgv((await invoke(command)).runCommand)).toEqual(command);
+      const different = await invoke([shell, "-ec", "/bin/ls"]);
+      expectError(different.sendInvokeResult, "allowlist miss");
+      expect(different.runCommand).not.toHaveBeenCalled();
+
+      const prepared = await buildSystemRunApprovalPlan({ command, cwd });
+      requireApprovalPlan(prepared);
+      fs.appendFileSync(shell, "\n");
+      const changed = await runLocal({
+        preparedPlan: prepared.plan,
+        approvalDecision: "allow-once",
+      });
+      expectError(changed.sendInvokeResult, "changed before execution");
+      expect(changed.runCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "checks retained launchers and shell expansion before using a script rule",
     async () => {
       const cwd = fixtureDir("script-launch-");

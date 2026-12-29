@@ -315,6 +315,43 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(callGatewayTool).not.toHaveBeenCalled();
   });
 
+  it("uses the selected shell and its startup flags after approval", async () => {
+    approve("allow-once", () => vi.stubEnv("SHELL", "/bin/sh"));
+    const result = await tool(reviewer(), "ask").execute("selected-shell", { command: "/bin/ls" });
+    expect(result.details.status).toBe("completed");
+    expect(boundary.spawn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        argv: ["/bin/bash", "--noprofile", "--norc", "-c", expect.any(String)],
+      }),
+    );
+  });
+
+  it("reviews a private shell once and checks it before dispatch", async () => {
+    const shell = path.join(root, "sh");
+    fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/sh "$@"\n', { mode: 0o755 });
+    vi.stubEnv("SHELL", shell);
+    const review = reviewer();
+    const input = { command: "/bin/ls" };
+    setPolicy("allowlist", true);
+    await tool(review).execute("child", input);
+    expect(review).not.toHaveBeenCalled();
+    expect(boundary.spawn).not.toHaveBeenCalled();
+
+    approve("allow-once", () => fs.appendFileSync(shell, "\n"));
+    const changed = await tool(review, "ask").execute("changed", input);
+    expect(changed.details.status).toBe("failed");
+    expect(boundary.spawn).not.toHaveBeenCalled();
+    expect(vi.mocked(callGatewayTool).mock.calls[0]?.[2]).toMatchObject({
+      cwd: root,
+      commandArgv: [shell, "-c", expect.stringContaining("/bin/ls")],
+      unavailableDecisions: ["allow-always"],
+    });
+    approve("allow-once");
+    const fresh = await tool(review, "ask").execute("fresh", input);
+    expect(fresh.details.status).toBe("completed");
+    expect(boundary.spawn).toHaveBeenCalledOnce();
+  });
+
   it("keeps a nested login shell on the human approval path", async () => {
     vi.stubEnv("BASH_ENV", undefined);
     vi.stubEnv("ENV", undefined);

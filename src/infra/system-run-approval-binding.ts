@@ -1,5 +1,6 @@
 import path from "node:path";
 import { splitShellArgs } from "../utils/shell-argv.js";
+import { resolveBrewPathDirs } from "./brew.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { sha256Hex } from "./crypto-digest.js";
@@ -8,11 +9,15 @@ import type {
   SystemRunApprovalBinding,
   SystemRunApprovalFileOperand,
 } from "./exec-approvals-core.js";
+import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
 import { planShellAuthorization, resolveShellScriptPath } from "./exec-authorization-plan.js";
 import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
   isPosixScriptShell,
+  isSystemLauncherTarget,
+  matchAllowlist,
   realpathForExec,
+  resolveExecutableRealPath,
   resolveExternalLauncher,
   resolveExternalLaunchers,
   resolveCommandResolutionFromArgv,
@@ -23,6 +28,7 @@ import { resolveEnvironmentValue } from "./process-env.js";
 import {
   extractShellWrapperInlineCommand,
   hasPosixShellStartupBeforeInlineCommand,
+  POSIX_SHELL_WRAPPERS,
 } from "./shell-wrapper-resolution.js";
 import { extractShellCommandFromArgv } from "./system-run-command.js";
 import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
@@ -38,6 +44,7 @@ import {
 } from "./system-run-mutable-file-operand.js";
 import {
   looksLikeExplicitPathToken,
+  isLikelyScriptLikePath,
   pathLooksMutableForShellPayload,
 } from "./system-run-mutable-file-policy.js";
 import {
@@ -342,6 +349,109 @@ type SystemRunMutableFileBindingCommand =
 type SystemRunMutableFileBindingResult =
   | { ok: true; binding: SystemRunMutableFileBinding }
   | SystemRunBindingFailure;
+
+export function isSystemShellPath(invocation: string) {
+  const name = path.posix.basename(invocation);
+  return (
+    POSIX_SHELL_WRAPPERS.has(name) &&
+    (invocation === `/bin/${name}` || invocation === `/usr/bin/${name}`)
+  );
+}
+
+async function isInstalledShell(invocation: string, target: string) {
+  if (isSystemShellPath(invocation)) {
+    return true;
+  }
+  const name = path.basename(invocation);
+  if (!POSIX_SHELL_WRAPPERS.has(name)) {
+    return false;
+  }
+  if (await isSystemLauncherTarget(invocation, target)) {
+    return true;
+  }
+  for (const dir of ["/bin", "/usr/bin"]) {
+    if ((await resolveExecutableRealPath(path.join(dir, name))) === target) {
+      return true;
+    }
+  }
+  const version = path.basename(path.dirname(path.dirname(target)));
+  const bin = resolveBrewPathDirs().find(
+    (dir) => target === path.join(dir, "..", "Cellar", name, version, "bin", name),
+  );
+  return Boolean(
+    bin &&
+    (await resolveExecutableRealPath(path.join(bin, name))) === target &&
+    !(await isLikelyScriptLikePath(target)),
+  );
+}
+
+export function matchShellReceiver(
+  allowlist: readonly ExecAllowlistEntry[],
+  realPath: string,
+  argv: string[],
+  cwd: string | undefined,
+  platform?: string | null,
+) {
+  const invoked = argv[0] ?? "";
+  const match = matchAllowlist(
+    allowlist.filter((entry) => entry.pattern === realPath),
+    {
+      kind: "executable",
+      rawExecutable: invoked,
+      resolvedPath: invoked,
+      resolvedRealPath: realPath,
+      executableName: path.posix.basename(invoked),
+    },
+    argv,
+    platform,
+    cwd,
+  );
+  return match && { ...match, resolvedPath: realPath };
+}
+
+export async function prepareShellReceiver(params: {
+  argv: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  allowlist?: readonly ExecAllowlistEntry[];
+}) {
+  const execution = await resolveExternalLauncher(params.argv, { ...params, shellCommand: false });
+  const { rawExecutable, resolvedPath, resolvedRealPath } = execution;
+  if (!resolvedPath || !resolvedRealPath) {
+    return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE } as const;
+  }
+  const installed = await isInstalledShell(resolvedPath, resolvedRealPath);
+  const prepared = await prepareSystemRunExecutableIdentityBinding({
+    cwd: params.cwd,
+    env: params.env,
+    shellCommand: false,
+    segments: [
+      {
+        raw: rawExecutable,
+        argv: [rawExecutable],
+        resolution: { kind: "command", execution, policy: execution },
+      },
+    ],
+  });
+  if (!prepared.ok) {
+    return prepared;
+  }
+  return {
+    ok: true as const,
+    installed,
+    path: resolvedPath,
+    realPath: resolvedRealPath,
+    match: installed
+      ? null
+      : matchShellReceiver(
+          params.allowlist ?? [],
+          resolvedRealPath,
+          params.argv,
+          params.cwd ?? process.cwd(),
+        ),
+    binding: prepared.binding,
+  };
+}
 
 const SHELL_CWD_MUTATORS = new Set(["cd", "chdir", "popd", "pushd"]);
 const SHELL_BUILTIN_DISPATCHERS = new Set(["builtin", "command"]);
