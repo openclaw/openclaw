@@ -8,6 +8,7 @@ import {
 import { resolveConfigPath, resolveStateDir } from "../../config/paths.js";
 import * as roots from "../../infra/windows-install-roots.js";
 import { buildEncodedPowerShellArgs } from "../../infra/windows-powershell-spawn.js";
+import * as processes from "../../infra/windows-process-start.js";
 import * as commands from "../../process/exec.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
 import { withMockedWindowsPlatform } from "../../test-utils/vitest-spies.js";
@@ -472,6 +473,22 @@ foreach ($tail in @('', 'AA==', 'AAE=')) {
   },
   15000,
 );
+
+it("does not release a lost relay on missing registration without worker exit proof", async () => {
+  vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
+  const plan = await windowsRelayPlan(launch);
+  const normal = await windowsRelayPlan(launch);
+  vi.spyOn(commands, "runExec").mockResolvedValue({ stdout: "", stderr: "" });
+  const exited = vi.spyOn(processes, "isWindowsProcessDefinitelyExited").mockReturnValue(false);
+  const lost = { acknowledged: false, workerPid: 42 };
+  await expect(plan.cleanup?.(lost)).rejects.toThrow("Could not confirm");
+  expect(exited).toHaveBeenCalledWith(42);
+  await expect(prepareWindowsComputerLaunch(launch)).rejects.toThrow("Could not confirm");
+  exited.mockReturnValue(true);
+  await expect(plan.cleanup?.(lost)).resolves.toBeUndefined();
+  await expect(normal.cleanup?.({ acknowledged: true })).resolves.toBeUndefined();
+  expect(exited).toHaveBeenCalledTimes(3);
+});
 
 it("rejects a Windows proof outside the worker console or after a console switch", async () => {
   vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");

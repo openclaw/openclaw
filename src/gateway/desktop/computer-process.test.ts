@@ -34,6 +34,8 @@ afterEach(async () => {
 
 function createChildFixture(
   options: {
+    native?: boolean;
+    onLoginBound?: Parameters<typeof startComputerHostProcess>[0]["onLoginBound"];
     startupError?: string;
     spawnError?: Error;
     finalizationError?: RegExp;
@@ -115,6 +117,8 @@ function createChildFixture(
   const child = startComputerHostProcess({
     env,
     pluginIds: ["fixture"],
+    native: options.native,
+    onLoginBound: options.onLoginBound,
     check: options.check ? { signal: new AbortController().signal, update: vi.fn() } : undefined,
     assertCurrent: () => {},
   });
@@ -172,6 +176,95 @@ async function expectJoinedFailure(
 }
 
 describe("Gateway computer process", () => {
+  it("checks the interactive Windows worker rather than the service login", async () => {
+    const platform = mockProcessPlatform("win32");
+    using launch = vi
+      .spyOn(nativeLaunch, "prepareNativeComputerLaunch")
+      .mockImplementation(async (command) => command);
+    try {
+      const bound =
+        vi.fn<NonNullable<Parameters<typeof startComputerHostProcess>[0]["onLoginBound"]>>();
+      const f = createChildFixture({ native: true, onLoginBound: bound });
+      await f.child.ready;
+      expect(launch).toHaveBeenCalledOnce();
+      expect(bound).toHaveBeenCalledOnce();
+      const check = bound.mock.calls[0]![0];
+      for (const active of [true, false]) {
+        const result = check();
+        const message = f.messages.at(-1);
+        if (message?.type !== "login") {
+          throw new Error("Expected interactive login check");
+        }
+        f.emit(
+          active
+            ? { type: "result", id: message.id, payload: "true" }
+            : { type: "error", id: message.id, message: "locked" },
+        );
+        if (active) {
+          await result;
+        } else {
+          await expect(result).rejects.toThrow("locked");
+        }
+      }
+      const abort = new AbortController();
+      const cancelled = check(abort.signal);
+      abort.abort(new Error("cancelled"));
+      await expect(cancelled).rejects.toThrow("cancelled");
+      expect(f.messages.at(-1)?.type).toBe("cancel");
+      const closing = f.child.close();
+      await f.stopReceived.promise;
+      f.exit();
+      f.extinction.resolve();
+      await closing;
+    } finally {
+      platform.mockRestore();
+    }
+  });
+  it("retains the worker identity across unconfirmed relay cleanup and retry", async () => {
+    const platform = mockProcessPlatform("win32");
+    const cleanup = vi.fn(async () => {}).mockRejectedValueOnce(new Error("cleanup incomplete"));
+    using launch = vi
+      .spyOn(nativeLaunch, "prepareNativeComputerLaunch")
+      .mockImplementation(async (command) => ({ ...command, cleanup }));
+    try {
+      const f = createChildFixture({ native: true, finalizationError: /shutdown failed/ });
+      await f.child.ready;
+      expect(launch).toHaveBeenCalledOnce();
+      f.emit({ type: "worker", pid: 42 });
+      const closing = f.child.close();
+      await f.stopReceived.promise;
+      f.exit(1);
+      f.extinction.resolve();
+      await expect(closing).rejects.toThrow("cleanup incomplete");
+      await expect(f.child.close()).rejects.toBeInstanceOf(ComputerHostFinalizationError);
+      expect(cleanup.mock.calls).toEqual([
+        [{ acknowledged: false, workerPid: 42 }],
+        [{ acknowledged: false, workerPid: 42 }],
+      ]);
+    } finally {
+      platform.mockRestore();
+    }
+  });
+  it("does not accept a zero relay exit without the worker completion marker", async () => {
+    const platform = mockProcessPlatform("win32");
+    const cleanup = vi.fn(async () => {});
+    using launch = vi
+      .spyOn(nativeLaunch, "prepareNativeComputerLaunch")
+      .mockImplementation(async (command) => ({ ...command, cleanup }));
+    try {
+      const f = createChildFixture({ check: "verified", finalizationError: /completion/ });
+      await f.child.ready;
+      expect(launch).toHaveBeenCalledOnce();
+      f.emit({ type: "worker", pid: 42 });
+      await expectJoinedFailure(f, async () => {
+        await f.stopReceived.promise;
+        f.exit();
+      });
+      expect(cleanup).toHaveBeenCalledWith({ acknowledged: false, workerPid: 42 });
+    } finally {
+      platform.mockRestore();
+    }
+  });
   it.each(["nonzero", "late"])("rejects a %s Windows relay exit after checked", async (result) => {
     const platform = mockProcessPlatform("win32");
     using launch = vi

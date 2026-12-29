@@ -32,6 +32,7 @@ async function runComputerHost(): Promise<void> {
   const log = (message: string) => process.stderr.write(`${message}\n`);
   const check = new AbortController();
   let checkOnly = false;
+  let checkLogin: ((signal?: AbortSignal) => Promise<void>) | undefined;
   let startup: Promise<void> | undefined;
   let stopWatching: ReturnType<typeof watchRegisteredNodeHostCommandAvailability> | undefined;
   let stopping: Promise<void> | undefined;
@@ -123,6 +124,18 @@ async function runComputerHost(): Promise<void> {
         }
         const interactive =
           checkOnly || resolveGatewayComputerTarget(config).startsWith("interactive:");
+        if (
+          process.platform === "win32" &&
+          (interactive || process.argv.some((arg) => arg.startsWith("--desktop-login=")))
+        ) {
+          const { desktopLogin } = await import("./native-computer-launch.js");
+          const { assertWindowsComputerSession } = await import("./windows-computer-launch.js");
+          const login = desktopLogin();
+          if (!login?.includes(".")) {
+            throw new Error("COMPUTER_DRIVER_UNAVAILABLE: Missing Windows desktop login.");
+          }
+          checkLogin = (signal) => assertWindowsComputerSession(process.env, login, signal);
+        }
         const metadataSnapshot = interactive
           ? await resolveBundledDesktopProvider(config)
           : undefined;
@@ -163,6 +176,7 @@ async function runComputerHost(): Promise<void> {
             env: process.env,
             computer: {
               status: async () => {
+                await checkLogin?.(check.signal);
                 const current = listRegisteredNodeHostCapsAndCommands(context);
                 return {
                   configured: current.commands.includes("computer.act"),
@@ -185,6 +199,7 @@ async function runComputerHost(): Promise<void> {
                 }
                 const closing = command === "computer.act" && params.action === "__close_execution";
                 if (!closing) {
+                  await checkLogin?.(signal);
                   request.assertCurrent();
                 }
                 const payload = await invokeRegisteredNodeHostCommand(
@@ -206,6 +221,7 @@ async function runComputerHost(): Promise<void> {
           if (!result.ready) {
             throw new Error(`DESKTOP_CHECK_FAILED:${result.step}`);
           }
+          await checkLogin?.(check.signal);
           write({ type: "checked", verified: true, computerUse });
           return;
         }
@@ -227,6 +243,14 @@ async function runComputerHost(): Promise<void> {
         controller.signal.throwIfAborted();
         if (stopping) {
           throw new Error("Computer host is stopping");
+        }
+        if (request.type === "login") {
+          if (!checkLogin) {
+            throw new Error("COMPUTER_DRIVER_UNAVAILABLE: Windows login not bound.");
+          }
+          await checkLogin(controller.signal);
+          write({ type: "result", id: request.id, payload: "true" });
+          return;
         }
         const payload = await invokeRegisteredNodeHostCommand(
           request.command,

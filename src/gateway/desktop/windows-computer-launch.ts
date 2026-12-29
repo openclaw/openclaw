@@ -6,6 +6,7 @@ import { resolveEffectiveHomeDir, resolveOsHomeDir } from "../../infra/home-dir.
 import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
 import { getWindowsPowerShellExePath } from "../../infra/windows-install-roots.js";
 import { buildEncodedPowerShellArgs } from "../../infra/windows-powershell-spawn.js";
+import { isWindowsProcessDefinitelyExited } from "../../infra/windows-process-start.js";
 import { runExec } from "../../process/exec.js";
 import type { NativeComputerLaunch, PreparedComputerLaunch } from "./computer-launch.js";
 
@@ -51,6 +52,26 @@ public static class Desktop {
     if (!WTSQuerySessionInformation(IntPtr.Zero, session, kind, out data, out length)) throw new InvalidOperationException();
     try { return Marshal.PtrToStringUni(data); }
     finally { WTSFreeMemory(data); }
+  }
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+  struct SessionInfo {
+    public int State;
+    public uint Id, InBytes, OutBytes, InFrames, OutFrames, InCompressed, OutCompressed;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string Station;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=17)] public string Domain;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=21)] public string User;
+    public long Connected, Disconnected, LastInput, Logon, Now;
+  }
+  public static long Login(uint session) {
+    IntPtr data;
+    uint length;
+    if (!WTSQuerySessionInformation(IntPtr.Zero, session, 24, out data, out length)) throw new InvalidOperationException();
+    try {
+      if (length < Marshal.SizeOf(typeof(SessionInfo))) throw new InvalidOperationException();
+      var info = (SessionInfo)Marshal.PtrToStructure(data, typeof(SessionInfo));
+      if (info.State != 0 || info.Id != session || info.Logon <= 0) throw new InvalidOperationException();
+      return info.Logon;
+    } finally { WTSFreeMemory(data); }
   }
   public static bool OwnsConsole(uint session) {
     var account = new System.Security.Principal.NTAccount(AccountPart(session, 7), AccountPart(session, 5));
@@ -122,8 +143,10 @@ export async function assertWindowsComputerSession(
   id: string | undefined,
   signal?: AbortSignal,
 ) {
-  if (id && /^[1-9][0-9]{0,9}$/u.test(id)) {
-    const script = `if ($current -eq ${id} -and $current -eq $console -and [Environment]::UserInteractive -and [Desktop]::Unlocked()) { 'active' }`;
+  const login = id?.match(/^([1-9][0-9]{0,9})(?:[.]([1-9][0-9]{0,18}))?$/u);
+  if (login) {
+    const birth = login[2] ? ` -and [Desktop]::Login($current) -eq ${login[2]}L` : "";
+    const script = `if ($current -eq ${login[1]} -and $current -eq $console -and [Environment]::UserInteractive -and [Desktop]::Unlocked()${birth}) { 'active' }`;
     if ((await probeWindowsConsole(env, script, signal)) === "active") {
       return;
     }
@@ -134,14 +157,19 @@ export async function assertWindowsComputerSession(
 }
 
 const runWorker = String.raw`
-if (!$current -or $current -ne $console -or ![Environment]::UserInteractive -or ![Desktop]::Unlocked()) {
+$login = 0
+if ($current -and $current -eq $console) {
+  try { $login = [Desktop]::Login($current) } catch {}
+}
+if (!$login -or ($expectedLogin -and $expectedLogin -ne $login) -or $current -ne $console -or ![Environment]::UserInteractive -or ![Desktop]::Unlocked()) {
   $errorLine = [Text.Encoding]::UTF8.GetBytes('{"type":"error","message":"COMPUTER_DRIVER_UNAVAILABLE: Unlock the local Windows desktop as the Gateway user, close secure prompts and retry."}' + [char]10)
   $sink.Write($errorLine, 0, $errorLine.Length)
   $sink.Flush()
+  if ($source -is [IO.Pipes.NamedPipeClientStream]) { $sink.WriteByte(0) }
   exit 1
 }
 $launch = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('@launch@')) | ConvertFrom-Json
-$start = [Diagnostics.ProcessStartInfo]::new($launch.exe, ($launch.args + " --desktop-login=$current"))
+$start = [Diagnostics.ProcessStartInfo]::new($launch.exe, ($launch.args + " --desktop-login=$current.$login"))
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $start.RedirectStandardInput = $true
@@ -153,6 +181,11 @@ foreach ($key in @($start.EnvironmentVariables.Keys)) {
 foreach ($key in $launch.profile.psobject.Properties) { $start.EnvironmentVariables[$key.Name] = $key.Value }
 $worker = [Diagnostics.Process]::Start($start)
 try {
+  if ($source -is [IO.Pipes.NamedPipeClientStream]) {
+    $line = [Text.Encoding]::UTF8.GetBytes('{"type":"worker","pid":' + $worker.Id + '}' + [char]10)
+    $sink.Write($line, 0, $line.Length)
+    $sink.Flush()
+  }
   $send = [Desktop]::ForwardInput($source, $worker.StandardInput.BaseStream)
   $receive = $worker.StandardOutput.BaseStream.CopyToAsync($sink)
   if ([Threading.Tasks.Task]::WaitAny($send, $receive) -eq 0) { $worker.StandardInput.Close() }
@@ -166,6 +199,7 @@ try {
 
 const relay = String.raw`
 if ($current -eq $console) { throw 'Console changed' }
+$expectedLogin = [Desktop]::Login($console)
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $name = '@task@'
 $acl = [IO.Pipes.PipeSecurity]::new()
@@ -192,14 +226,16 @@ $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', '@name@', 'InOut', 'Asynchron
 $pipe.Connect(10000)
 [uint32]$server = 0
 if (![Desktop]::GetNamedPipeServerProcessId($pipe.SafePipeHandle.DangerousGetHandle(), [ref]$server) -or $server -ne @server@) { exit 1 }
+$expectedLogin = @login@L
 $source = $sink = $pipe
 '@
-  $script = $probe.ToString() + $client.Replace('@user@', $sid.Value).Replace('@session@', [string]$console).Replace('@name@', $name).Replace('@server@', [string]$PID) + $body.ToString()
+  $script = $probe.ToString() + $client.Replace('@login@', [string]$expectedLogin).Replace('@user@', $sid.Value).Replace('@session@', [string]$console).Replace('@name@', $name).Replace('@server@', [string]$PID) + $body.ToString()
   $script += [Environment]::NewLine + '$pipe.WriteByte(0)'
   $action.Arguments = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
   $registered = $folder.RegisterTaskDefinition($name, $task, 2, $sid.Value, $null, 3)
   try {
     $pending = $pipe.BeginWaitForConnection($null, $null)
+    $requested = $true
     $null = $registered.RunEx($null, 4, $console, $null)
     if (!$pending.AsyncWaitHandle.WaitOne(20000)) { throw 'Login unavailable' }
     $pipe.EndWaitForConnection($pending)
@@ -210,6 +246,7 @@ $source = $sink = $pipe
   $receive = [Desktop]::Relay($pipe, $sink)
   if ([Threading.Tasks.Task]::WaitAny($send, $receive) -ne 1) { throw 'Gateway disconnected' }
   $receive.GetAwaiter().GetResult() | Out-Null
+  [Console]::WriteLine('{"type":"relayStopped"}')
 } finally { $pipe.Dispose() }
 `;
 
@@ -228,10 +265,16 @@ export function computerWorkerProfileEnv(env: NodeJS.ProcessEnv) {
   );
 }
 
+const incomplete = new Set<() => Promise<void>>();
+
 export async function prepareWindowsComputerLaunch(
   { argv, env }: NativeComputerLaunch,
   signal?: AbortSignal,
 ): Promise<PreparedComputerLaunch> {
+  for (const retry of incomplete) {
+    signal?.throwIfAborted();
+    await retry();
+  }
   const task = "OpenClaw-Computer-" + randomUUID();
   const owner = randomUUID();
   const shell = getWindowsPowerShellExePath(env);
@@ -279,6 +322,7 @@ export async function prepareWindowsComputerLaunch(
   const command = `
 $source = [Console]::OpenStandardInput()
 $sink = [Console]::OpenStandardOutput()
+$requested = $false
 try {
 $probe = {
 ${consoleProbe}
@@ -290,6 +334,7 @@ ${body}
 if (!$console -or $console -eq [uint32]::MaxValue) { throw 'No console' }
 ${route === "direct" ? ". $body" : relay.replace("@task@", task).replace("@owner@", owner)}
 } catch {
+  ${route === "relay" ? `if (!$requested) { [Console]::WriteLine('{"type":"relayStopped"}') }` : ""}
   [Console]::WriteLine('{"type":"error","message":"COMPUTER_DRIVER_UNAVAILABLE: Sign in locally as the Gateway user, unlock Windows, close any secure prompt and retry. Check Task Scheduler and Windows PowerShell if this persists."}')
   exit 1
 }`;
@@ -302,11 +347,9 @@ ${route === "direct" ? ". $body" : relay.replace("@task@", task).replace("@owner
   if (route === "direct") {
     return { argv: commandLine, env: baseEnv };
   }
-  return {
-    argv: commandLine,
-    env: baseEnv,
-    async cleanup() {
-      const script = String.raw`
+  let proof: { acknowledged: boolean; workerPid?: number } | undefined;
+  const cleanup = async () => {
+    const script = String.raw`
 $ErrorActionPreference = 'Stop'
 $scheduler = New-Object -ComObject Schedule.Service
 $scheduler.Connect()
@@ -320,17 +363,33 @@ if ($entry.Definition.RegistrationInfo.Description -ne '${owner}' -or $entry.Def
 if ($entry.State -eq 4) { $entry.Stop(0) }
 $folder.DeleteTask('${task}', 0)
 `;
-      try {
-        await runExec(shell, buildEncodedPowerShellArgs(script), {
-          baseEnv,
-          timeoutMs: 10000,
-          logOutput: false,
-        });
-      } catch {
-        throw new Error(
-          "COMPUTER_DRIVER_UNAVAILABLE: Could not confirm Windows desktop task cleanup. Retry after checking Task Scheduler.",
-        );
+    try {
+      await runExec(shell, buildEncodedPowerShellArgs(script), {
+        baseEnv,
+        timeoutMs: 10000,
+        logOutput: false,
+      });
+      if (
+        proof &&
+        !proof.acknowledged &&
+        (!proof.workerPid || !isWindowsProcessDefinitelyExited(proof.workerPid))
+      ) {
+        throw new Error("Windows worker exit is unconfirmed");
       }
+      incomplete.delete(cleanup);
+    } catch {
+      incomplete.add(cleanup);
+      throw new Error(
+        "COMPUTER_DRIVER_UNAVAILABLE: Could not confirm Windows desktop cleanup. Check the previous desktop helper and Task Scheduler before retrying.",
+      );
+    }
+  };
+  return {
+    argv: commandLine,
+    env: baseEnv,
+    cleanup(exit) {
+      proof ??= exit;
+      return cleanup();
     },
   };
 }

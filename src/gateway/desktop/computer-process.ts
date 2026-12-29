@@ -71,7 +71,9 @@ export function startComputerHostProcess(params: {
   let buffer = "";
   let failure: Error | undefined;
   let desktop: MacGatewayDesktopLease | undefined;
-  let cleanupLaunch: (() => Promise<void>) | undefined;
+  let cleanupLaunch: PreparedComputerLaunch["cleanup"];
+  let workerPid: number | undefined;
+  let relayStopped = false;
   const lifetime = new AbortController();
   const signal = params.check
     ? AbortSignal.any([params.check.signal, lifetime.signal])
@@ -146,7 +148,16 @@ export function startComputerHostProcess(params: {
         } catch (error) {
           failure = error instanceof Error ? error : new Error("DESKTOP_CHECK_FAILED:cleanup");
         } finally {
-          await cleanupLaunch?.();
+          await cleanupLaunch?.(
+            run
+              ? {
+                  acknowledged:
+                    relayStopped &&
+                    (workerPid === undefined || (exit?.exitCode === 0 && exit.exitSignal === null)),
+                  workerPid,
+                }
+              : undefined,
+          );
         }
       }
       if (waitFailure) {
@@ -155,6 +166,11 @@ export function startComputerHostProcess(params: {
       if (exit && (exit.exitCode !== 0 || exit.exitSignal !== null)) {
         failure ??= new Error(
           `Gateway computer helper shutdown failed (${exit.exitSignal ?? `exit ${exit.exitCode}`})`,
+        );
+      }
+      if (cleanupLaunch && run && !relayStopped) {
+        failure ??= new Error(
+          "COMPUTER_DRIVER_UNAVAILABLE: Missing Windows desktop worker completion.",
         );
       }
       if (failure) {
@@ -191,7 +207,17 @@ export function startComputerHostProcess(params: {
       buffer = buffer.slice(newline + 1);
       try {
         const message = parseComputerHostOutput(JSON.parse(line));
-        if (message.type === "ready" || message.type === "checked") {
+        if (message.type === "worker") {
+          if (!cleanupLaunch || workerPid !== undefined) {
+            throw new Error("Unexpected worker identity");
+          }
+          workerPid = message.pid;
+        } else if (message.type === "relayStopped") {
+          if (!cleanupLaunch || relayStopped) {
+            throw new Error("Unexpected relay completion");
+          }
+          relayStopped = true;
+        } else if (message.type === "ready" || message.type === "checked") {
           if ((message.type === "checked") !== Boolean(params.check)) {
             throw new Error("Unexpected desktop readiness response");
           }
@@ -207,6 +233,36 @@ export function startComputerHostProcess(params: {
       } catch {
         fail(new Error("Invalid Gateway computer response"));
       }
+    }
+  };
+
+  const checkWindowsLogin = async (operationSignal?: AbortSignal) => {
+    assertActive();
+    operationSignal?.throwIfAborted();
+    const id = randomUUID();
+    const abort = () => {
+      pending.take(id)?.reject(operationSignal?.reason);
+      try {
+        send({ type: "cancel", id });
+      } catch {}
+    };
+    const entry = pending.add(id, {
+      value: undefined,
+      timeoutMs: DEFAULT_COMPUTER_INVOKE_TIMEOUT_MS,
+      timeoutError: () => new Error("COMPUTER_DRIVER_UNAVAILABLE: Windows login check timed out."),
+      dispose: () => operationSignal?.removeEventListener("abort", abort),
+    });
+    if (!entry) {
+      throw new Error("Computer request already exists");
+    }
+    operationSignal?.addEventListener("abort", abort, { once: true });
+    try {
+      send({ type: "login", id });
+      if ((await entry.promise) !== true) {
+        throw new Error("COMPUTER_DRIVER_UNAVAILABLE: Windows login could not be confirmed.");
+      }
+    } finally {
+      pending.take(id);
     }
   };
 
@@ -253,7 +309,9 @@ export function startComputerHostProcess(params: {
           const { prepareNativeComputerLaunch } = await import("./native-computer-launch.js");
           const prepared = await prepareNativeComputerLaunch(command, signal);
           cleanupLaunch = prepared.cleanup;
-          if (prepared.assertLogin) {
+          if (process.platform === "win32") {
+            params.onLoginBound?.(checkWindowsLogin);
+          } else if (prepared.assertLogin) {
             params.onLoginBound?.(prepared.assertLogin);
           }
           command = { argv: prepared.argv, env: prepared.env };

@@ -25,6 +25,7 @@ const inputSchema = z.discriminatedUnion("type", [
     paramsJSON: z.string(),
     sessionKey: z.string().optional(),
   }),
+  z.strictObject({ type: z.literal("login"), id: z.string().min(1) }),
   z.strictObject({ type: z.literal("cancel"), id: z.string().min(1) }),
   z.strictObject({ type: z.literal("stop"), execution: executionCloseSchema.optional() }),
 ]);
@@ -35,6 +36,8 @@ const outputSchema = z.discriminatedUnion("type", [
     verified: z.literal(true),
     computerUse: z.unknown(),
   }),
+  z.strictObject({ type: z.literal("relayStopped") }),
+  z.strictObject({ type: z.literal("worker"), pid: z.number().int().positive().max(0xffffffff) }),
   z.strictObject({ type: z.literal("ready"), computerUse: z.unknown() }),
   z.strictObject({ type: z.literal("result"), id: z.string(), payload: z.string() }),
   z.strictObject({ type: z.literal("error"), id: z.string().optional(), message: z.string() }),

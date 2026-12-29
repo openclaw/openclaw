@@ -35,14 +35,18 @@ export async function openNativeReadinessWindow<T extends { close(): Promise<voi
   return { ...fixture, close };
 }
 
+export function desktopLogin() {
+  return process.argv
+    .find((arg) => arg.startsWith("--desktop-login="))
+    ?.slice("--desktop-login=".length);
+}
+
 async function nativeReadinessWindowEnv(
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal,
 ): Promise<NodeJS.ProcessEnv> {
   signal?.throwIfAborted();
-  const login = process.argv
-    .find((arg) => arg.startsWith("--desktop-login="))
-    ?.slice("--desktop-login=".length);
+  const login = desktopLogin();
   if (process.platform === "win32") {
     await assertWindowsComputerSession(env, login, signal);
     return resolveDiagnosticProcessEnv(env);
