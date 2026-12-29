@@ -265,6 +265,11 @@ for (const [label, uid, auth, outcome, remote] of cases) {
       image,
     ]).trim();
     configMount.read_only = label === "read-only restore";
+    if (configMount.read_only) {
+      // The nested workspace bind needs its target before the parent goes read-only.
+      // Otherwise runc refuses the container before the authentication probe runs.
+      mkdirSync(join(config, "workspace"));
+    }
     writeFileSync(composeFile, JSON.stringify(definition));
     writeFileSync(dotenv, marker);
     writeFileSync(overlay, previousOverlay);
