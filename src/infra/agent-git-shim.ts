@@ -1127,24 +1127,49 @@ EOF
 $expressions
 EOF
 }
-zero_context_show() {
+short_context_show_args() {
   [ "$command" = show ] || return 1
   shift "$global_count"
   shift
-  # Only opt in a single full object ID with an explicit zero-context patch.
+  # Require one full object ID and an explicit zero or one line of context.
   # Unknown options may consume the next argument or suppress the patch.
-  show_zero=
+  show_context=
   show_oid=
   for arg do
     case $arg in
-      -U0|--unified=0) show_zero=1 ;;
+      -U0|--unified=0) [ "$show_context" != 1 ] || return 1; show_context=0 ;;
+      -U1|--unified=1) [ "$show_context" != 0 ] || return 1; show_context=1 ;;
       --format=*|--pretty=*|--no-color|-p|--patch) ;;
       *)
         [ -z "$show_oid" ] && is_full_object_id "$arg" || return 1
-        show_oid=1 ;;
+        show_oid=$arg ;;
     esac
   done
-  [ "$show_zero$show_oid" = 11 ]
+  [ -n "$show_context" ] && [ -n "$show_oid" ]
+}
+short_context_show() {
+  short_context_show_args "$@" || return 1
+  [ "$show_context" = 1 ] || return 0
+  # Reuse normal preparation for local IDs. Recheck only after a fetch or
+  # when preparation was skipped. The type lookup cannot fetch a blob.
+  objects=
+  missing=
+  prepare_commits "$@" || exit 2
+  show_prepared=1
+  if [ -n "$missing" ]; then
+    log_repository=shared
+    objects=
+  fi
+  if [ -z "$objects" ]; then
+    objects=$(query_repository objects "$@" <<EOF
+$show_oid
+EOF
+    ) || return 1
+  fi
+  read -r revision kind <<EOF
+$objects
+EOF
+  [ "$kind" = commit ]
 }
 detached_target() {
   shift "$global_count"
@@ -1255,6 +1280,7 @@ esac
 if ! is_probe "$@"; then
   if [ "$prepare_history" = 1 ] || [ "$command" = bundle ]; then
     log_repository=
+    show_prepared=
     wide_walk=
     log_direct=
     log_limit=
@@ -1263,7 +1289,7 @@ if ! is_probe "$@"; then
     log_max_parents=
     log_tips=
     if detached_target "$@" && query_repository detached_move "$@"; then wide_walk=1; fi
-    if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ] || zero_context_show "$@"; then
+    if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ] || short_context_show "$@"; then
       if shared_blobless_repository "$@"; then
         log_repository=shared
         before_pack_defaults=$#
@@ -1276,7 +1302,7 @@ if ! is_probe "$@"; then
     if [ "$command" = bundle ]; then
       verb=bundle
       wide_walk=1
-    else
+    elif [ "$show_prepared" != 1 ]; then
       prepare_commits "$@" || exit 2
     fi
     # Preparation may have fetched the start commit. Leave unknown names to Git without waiting.

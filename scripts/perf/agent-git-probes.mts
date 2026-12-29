@@ -1,5 +1,6 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import {
   cpSync,
   existsSync,
@@ -28,6 +29,7 @@ const { values } = parseArgs({
     "history-blobs": { type: "boolean" },
     pickaxe: { type: "boolean" },
     "bounded-history": { type: "boolean" },
+    "show-patch": { type: "boolean" },
     "history-repository": { type: "string" },
     "aa-only": { type: "boolean" },
     "ab-only": { type: "boolean" },
@@ -47,10 +49,14 @@ const samples = integer("samples", 5);
 const sharedShallow = values["shared-shallow"] === true;
 const boundedHistory = values["bounded-history"] === true;
 const pickaxe = values.pickaxe === true || boundedHistory;
-const historyBlobs = values["history-blobs"] === true || pickaxe;
+const showPatch = values["show-patch"] === true;
+const historyBlobs = values["history-blobs"] === true || pickaxe || showPatch;
 const historyRepository = values["history-repository"];
-if (historyRepository && !pickaxe) {
-  throw new Error("--history-repository requires --pickaxe");
+if (showPatch && (!historyRepository || !values.warm || pickaxe)) {
+  throw new Error("--show-patch requires --history-repository and --warm and excludes --pickaxe");
+}
+if (historyRepository && !pickaxe && !showPatch) {
+  throw new Error("--history-repository requires --pickaxe or --show-patch");
 }
 const baselineShimPath = values["baseline-shim"] ?? "";
 if (sharedShallow && (!baselineShimPath || commits < 4010)) {
@@ -86,6 +92,24 @@ const git = (cwd: string, args: string[], input?: string) => {
   }
   return result.stdout.trim();
 };
+// Diff output can contain arbitrary bytes and can dwarf the driver's own memory.
+async function measurePatch(args: string[], sampleEnv: NodeJS.ProcessEnv) {
+  const digest = createHash("sha256");
+  const child = spawn("/usr/bin/time", args, {
+    cwd: workspace,
+    env: sampleEnv,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stdout.on("data", (chunk: Buffer) => digest.update(chunk));
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => {
+    // The timing summary is at the end of stderr.
+    stderr = (stderr + chunk).slice(-65536);
+  });
+  await once(child, "close");
+  return { status: child.exitCode, stderr, outputSha256: digest.digest("hex") };
+}
 type Sample = {
   lane: string;
   wallMs: number;
@@ -159,6 +183,17 @@ try {
     template,
   ]);
   const base = git(template, ["rev-parse", "HEAD"]);
+  if (showPatch) {
+    // Warm the exact patch once. Walking the trees would also fetch unchanged files.
+    const warm = spawnSync("git", ["-C", template, "show", "-U1", base], {
+      env,
+      stdio: ["ignore", "ignore", "pipe"],
+      encoding: "utf8",
+    });
+    if (warm.status !== 0) {
+      throw new Error(`git show: ${warm.error?.message ?? warm.stderr}`);
+    }
+  }
   if (historyRepository) {
     mkdirSync(workspace);
   } else {
@@ -171,7 +206,7 @@ try {
     );
   }
   const missing = git(origin, ["rev-parse", "HEAD"]);
-  const sample = (
+  const sample = async (
     lane: string,
     guarded: boolean,
     args: string[],
@@ -198,7 +233,7 @@ try {
       ]);
       gitDir = git(linked, ["rev-parse", "--absolute-git-dir"]);
     }
-    if (historyBlobs && values.warm) {
+    if (historyBlobs && values.warm && !showPatch) {
       const missingBlobs = git(root, [
         "--git-dir",
         gitDir,
@@ -255,11 +290,15 @@ try {
     };
     const load = os.loadavg();
     const started = performance.now();
-    const result = spawnSync(
-      "/usr/bin/time",
-      [process.platform === "darwin" ? "-l" : "-v", "git", ...args],
-      { cwd: workspace, env: sampleEnv, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
-    );
+    const timedArgs = [process.platform === "darwin" ? "-l" : "-v", "git", ...args];
+    const result = showPatch
+      ? await measurePatch(timedArgs, sampleEnv)
+      : spawnSync("/usr/bin/time", timedArgs, {
+          cwd: workspace,
+          env: sampleEnv,
+          encoding: "utf8",
+          maxBuffer: 16 * 1024 * 1024,
+        });
     const wallMs = performance.now() - started;
     if (result.status !== expectedCode) {
       throw new Error(`${lane}: exit ${result.status}, expected ${expectedCode}: ${result.stderr}`);
@@ -316,7 +355,10 @@ try {
       newPromisorPacks: readdirSync(path.join(metadata, "objects/pack")).filter(
         (name) => name.endsWith(".promisor") && !packsBefore.has(name),
       ).length,
-      outputSha256: createHash("sha256").update(result.stdout).digest("hex"),
+      outputSha256:
+        "outputSha256" in result
+          ? result.outputSha256
+          : createHash("sha256").update(result.stdout).digest("hex"),
       allocationCalls: allocations.reduce((sum, receipt) => sum + receipt.calls, 0),
       allocationRequestedBytes: allocations.reduce(
         (sum, receipt) => sum + receipt.requestedBytes,
@@ -333,19 +375,24 @@ try {
   };
   if (historyBlobs) {
     report(
-      boundedHistory
-        ? "Rule: oversized cold searches refuse with guidance and zero new packs/transports; hydrated searches preserve output. A/A controls use the baseline shim twice."
-        : "Rule: identical output and object counts; many promisor packs become bounded batches; lower wall/CPU without >20% regression. A/A controls use the baseline shim twice.",
+      showPatch
+        ? "Rule: identical patch with one context line, no transfer and lower peak RSS."
+        : boundedHistory
+          ? "Rule: oversized cold searches refuse with guidance and zero new packs/transports; hydrated searches preserve output. A/A controls use the baseline shim twice."
+          : "Rule: identical output and object counts; many promisor packs become bounded batches; lower wall/CPU without >20% regression. A/A controls use the baseline shim twice.",
     );
-    for (const command of pickaxe ? ["pickaxe"] : ["log", "blame"]) {
+    const commands = showPatch ? ["show"] : pickaxe ? ["pickaxe"] : ["log", "blame"];
+    for (const command of commands) {
       const args =
-        command === "pickaxe"
-          ? boundedHistory
-            ? ["log", "--oneline", "-S", "selectThemeSettings"]
-            : ["log", "--oneline", "-S", historyRepository ? "gateway" : "history 100", "HEAD"]
-          : command === "log"
-            ? ["log", "-p", "--format=%H", "HEAD", "--", "history.txt"]
-            : ["blame", "--line-porcelain", "HEAD", "--", "history.txt"];
+        command === "show"
+          ? ["-C", ".", "show", "-U1", base]
+          : command === "pickaxe"
+            ? boundedHistory
+              ? ["log", "--oneline", "-S", "selectThemeSettings"]
+              : ["log", "--oneline", "-S", historyRepository ? "gateway" : "history 100", "HEAD"]
+            : command === "log"
+              ? ["log", "-p", "--format=%H", "HEAD", "--", "history.txt"]
+              : ["blame", "--line-porcelain", "HEAD", "--", "history.txt"];
       for (const control of values["aa-only"]
         ? [true]
         : values["ab-only"]
@@ -359,8 +406,14 @@ try {
               args,
               boundedHistory && candidate && !control && !values.warm ? 2 : 0,
             );
-          const first = runSample(index % 2 === 1);
-          const second = runSample(index % 2 === 0);
+          const first = await runSample(index % 2 === 1);
+          const second = await runSample(index % 2 === 0);
+          if (
+            showPatch &&
+            [first, second].some((row) => row.fetchChildren || row.transports || row.newPacks)
+          ) {
+            throw new Error("Warm patch read fetched objects");
+          }
           if (boundedHistory && !control && !values.warm) {
             const guarded = index % 2 === 1 ? first : second;
             if (guarded.newPacks || guarded.transports || !guarded.hint) {
@@ -380,8 +433,8 @@ try {
     );
     for (let index = 0; index < samples; index++) {
       const args = ["fetch", "-q", "--deepen=4000", "origin", "main"];
-      const before = sample("deepen-baseline", false, args, 0);
-      const after = sample("deepen-guarded", true, args, 2);
+      const before = await sample("deepen-baseline", false, args, 0);
+      const after = await sample("deepen-guarded", true, args, 2);
       if (
         before.shallowChanged !== 1 ||
         before.transports !== 1 ||
@@ -394,9 +447,9 @@ try {
         throw new Error("Shared shallow boundary contract failed");
       }
       const control = ["fetch", "-q", "origin", "main"];
-      const a1 = sample("fetch-A1", false, control, 0);
-      const a2 = sample("fetch-A2", false, control, 0);
-      const b = sample("fetch-guarded", true, control, 0);
+      const a1 = await sample("fetch-A1", false, control, 0);
+      const a2 = await sample("fetch-A2", false, control, 0);
+      const b = await sample("fetch-guarded", true, control, 0);
       if (
         a1.shallowChanged ||
         a2.shallowChanged ||
@@ -409,8 +462,8 @@ try {
   } else {
     report("Fixture prepared; interleaved absent-object samples");
     for (let index = 0; index < samples; index++) {
-      const before = sample("missing-baseline", false, ["cat-file", "-t", missing], 0);
-      const after = sample("missing-guarded", true, ["cat-file", "-t", missing], 128);
+      const before = await sample("missing-baseline", false, ["cat-file", "-t", missing], 0);
+      const after = await sample("missing-guarded", true, ["cat-file", "-t", missing], 128);
       if (
         before.fetchChildren !== 1 ||
         before.offeredObjects < commits ||
@@ -422,12 +475,12 @@ try {
       }
     }
     for (let index = 0; index < samples; index++) {
-      sample("present-A1", false, ["cat-file", "-t", base], 0);
-      sample("present-A2", false, ["cat-file", "-t", base], 0);
-      sample("present-guarded", true, ["cat-file", "-t", base], 0);
-      sample("blob-baseline", false, ["show", "HEAD:files/0/file-0.txt"], 0);
-      sample("blob-guarded", true, ["show", "HEAD:files/0/file-0.txt"], 0);
-      sample(
+      await sample("present-A1", false, ["cat-file", "-t", base], 0);
+      await sample("present-A2", false, ["cat-file", "-t", base], 0);
+      await sample("present-guarded", true, ["cat-file", "-t", base], 0);
+      await sample("blob-baseline", false, ["show", "HEAD:files/0/file-0.txt"], 0);
+      await sample("blob-guarded", true, ["show", "HEAD:files/0/file-0.txt"], 0);
+      await sample(
         "explicit-guarded",
         true,
         ["fetch", "origin", missing, "--negotiation-tip=origin/main"],
@@ -440,13 +493,13 @@ try {
       ["blame", ["blame", "HEAD", "--", "history.txt"]],
       ["diff", ["diff", "HEAD~1", "HEAD", "--", "history.txt"]],
     ] as const) {
-      const disabled = sample(`global-no-lazy-${name}`, false, [...args], 128, {
+      const disabled = await sample(`global-no-lazy-${name}`, false, [...args], 128, {
         GIT_NO_LAZY_FETCH: "1",
       });
       if (disabled.fetchChildren !== 0 || disabled.packBytes !== 0) {
         throw new Error("Global no-lazy control fetched objects");
       }
-      sample(`history-guarded-${name}`, true, [...args], 0);
+      await sample(`history-guarded-${name}`, true, [...args], 0);
     }
   }
   const stats = (numbers: number[]) => {
@@ -490,13 +543,15 @@ try {
     JSON.stringify(
       {
         gitVersion: git(root, ["--version"]),
-        mode: pickaxe
-          ? "pickaxe"
-          : historyBlobs
-            ? "history-blobs"
-            : sharedShallow
-              ? "shared-shallow"
-              : "missing-commit",
+        mode: showPatch
+          ? "show-patch"
+          : pickaxe
+            ? "pickaxe"
+            : historyBlobs
+              ? "history-blobs"
+              : sharedShallow
+                ? "shared-shallow"
+                : "missing-commit",
         warm: values.warm === true,
         allocationInstrumented: Boolean(values["allocation-preload"]),
         baselineShimSha256:
