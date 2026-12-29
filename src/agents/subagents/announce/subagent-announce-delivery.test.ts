@@ -1194,6 +1194,7 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
           status,
         });
       }
+      const runTurn = vi.fn<NonNullable<AnnouncementInput["runTurn"]>>((run) => run());
       const { result, callGateway, sendMessage } = await runDelivery("discord", {
         sourceTool: "music_generate",
         internalEvents: musicCompletionEvents(),
@@ -1203,6 +1204,7 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
             deliveryStatus: sentDeliveryStatus,
           },
         },
+        runTurn,
       });
 
       expectRecordFields(
@@ -1215,9 +1217,11 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
             }
           : { delivered: true, path: "direct" },
       );
+      expect(runTurn).toHaveBeenCalledTimes(status === "failed" ? 1 : 0);
       expect(callGateway).toHaveBeenCalledTimes(status === "failed" ? 1 : 0);
       expect(sendMessage).not.toHaveBeenCalled();
       if (status !== "unavailable") {
+        expect(runTurn).toHaveBeenCalledWith(expect.any(Function), false);
         expect(sessionDeliveryQueueMocks.scheduleSessionDelivery).not.toHaveBeenCalled();
         expectGatewayAgentParams(callGateway, {
           internalEvents: [

@@ -165,6 +165,8 @@ const repositoryScriptEntries = [
   "src/gateway/mac-remote-credentials.ts!",
   // CI imports this selector from its trusted harness inside an inline Node script.
   ".github/actions/git-owner/test-prerequisites.mjs!",
+  // The pinned POSIX staging action returns this package-free process entry.
+  ".github/actions/prepare-posix-git-owner/owner.mts!",
   // The frozen Node compatibility action invokes this exact-candidate repair by path.
   ".github/actions/frozen-node-test-compat/apply.mjs!",
   // The compiler below exposes this workflow's inline and generated-config imports.
@@ -781,6 +783,7 @@ const rootEntries = [
   "node-runtime-recovery.mjs!",
   "src/index.ts!",
   "src/entry.ts!",
+  "src/cli/profile-launcher.ts!",
   // Inactive phase-owner API for the staged session caller cutover. Remove these
   // audit roots once accept-input, transcript, and delivery callers activate it.
   "src/config/sessions/session-actor-contract.ts!",
@@ -1437,6 +1440,8 @@ const config = {
         // shutdown-loaded-measure.ts uses the host fio utility for disk pressure.
         "fio",
         "lsattr",
+        // The transcript paint classifier reads frame dimensions and pixels with ImageMagick.
+        "magick",
         "mint",
         // Muse E2E setup installs this CLI outside npm (scripts/e2e/lib/muse-runtime/setup.sh).
         "muse",

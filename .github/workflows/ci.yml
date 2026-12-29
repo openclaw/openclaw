@@ -5331,16 +5331,13 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         run: |
-          python3 -I -S - <<'PYTHON'
-          import os
-          import sys
-          import time
-          assert sys.version_info >= (3, 10), "Native job clock requires Python 3.10+"
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"started={time.monotonic()}", file=output)
-              deadline = int(time.time()) + 60 * int(os.environ["JOB_TIMEOUT_MINUTES"])
-              print(f"deadline={deadline}", file=output)
-          PYTHON
+          env -i PATH="$PATH" ruby --disable=gems - "$GITHUB_OUTPUT" "${JOB_TIMEOUT_MINUTES-}" <<'RUBY'
+          # Match the MLX drivers' sleep-excluding Darwin uptime.
+          File.open(ARGV[0], "a") do |out|
+            out.puts "started=#{Process.clock_gettime(Process::CLOCK_UPTIME_RAW)}"
+            out.puts "deadline=#{Time.now.to_i + 60 * Integer(ARGV[1], 10)}"
+          end
+          RUBY
 
       - *platform_checkout_step
 
@@ -5859,23 +5856,22 @@ jobs:
           JOB_TIMEOUT_MINUTES: *macos_swift_timeout_minutes
           AUTOMATIC_TESTS: ${{ matrix.phase == 'tests' && (github.event_name == 'push' || github.event_name == 'schedule') && env.HISTORICAL_TARGET != 'true' }}
         run: |
-          python3 -I -S - <<'PYTHON'
-          import os
-          import time
-          try:
-              started = float(os.environ.get("CACHE_STARTED", ""))
-          except ValueError:
-              started = float("nan")
-          elapsed = time.monotonic() - started
-          early = 0 <= elapsed < 20 * 60
-          window = (int(os.environ["JOB_TIMEOUT_MINUTES"]) - 5) * 60
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"allowed={str(early).lower()}", file=output)
-              if 0 <= elapsed <= window - 60 and (early or os.environ["AUTOMATIC_TESTS"] == "true"):
-                  print(f"build_cutoff={started + window}", file=output)
-              else:
-                  print("::notice::Skipping optional Swift cache saves: insufficient or unknown job budget.")
-          PYTHON
+          env -i PATH="$PATH" ruby --disable=gems - "$GITHUB_OUTPUT" "${CACHE_STARTED-}" "${JOB_TIMEOUT_MINUTES-}" ${AUTOMATIC_TESTS+"$AUTOMATIC_TESTS"} <<'RUBY'
+          raw = ARGV[1].strip.sub(/(?<=\d)\.(?=[eE]|\z)/, ".0")
+          # Invalid decimal starts disable optional saves.
+          started = Float(raw, exception: false) unless raw.match?(/\A[+-]?0x/i)
+          elapsed = Process.clock_gettime(Process::CLOCK_UPTIME_RAW) - (started || Float::NAN)
+          early = elapsed >= 0 && elapsed < 20 * 60
+          window = (Integer(ARGV[2], 10) - 5) * 60
+          File.open(ARGV[0], "a") do |out|
+            out.puts "allowed=#{early}"
+            if elapsed >= 0 && elapsed <= window - 60 && (early || ARGV.fetch(3) == "true")
+              out.puts "build_cutoff=#{started + window}"
+            else
+              puts "::notice::Skipping optional Swift cache saves: insufficient or unknown job budget."
+            end
+          end
+          RUBY
 
       - name: Save SwiftPM cache
         continue-on-error: true
@@ -5895,13 +5891,13 @@ jobs:
           BUILD_CUTOFF: ${{ steps.swift-cache-budget.outputs.build_cutoff }}
         run: |
           node .ci-harness/scripts/swift-build-cache-metadata.mjs record
-          python3 -I -S - <<'PYTHON'
-          import os
-          import time
-          remaining = float(os.environ["BUILD_CUTOFF"]) - time.monotonic()
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"minutes={max(0, min(2, int(remaining // 60)))}", file=output)
-          PYTHON
+          env -i PATH="$PATH" ruby --disable=gems - "$GITHUB_OUTPUT" "${BUILD_CUTOFF-}" <<'RUBY'
+          raw = ARGV[1].strip.sub(/(?<=\d)\.(?=[eE]|\z)/, ".0")
+          raise ArgumentError, "invalid BUILD_CUTOFF" if raw.match?(/\A[+-]?0x/i)
+          cutoff = raw.match?(/\A[+-]?(?:nan|inf(?:inity)?)\z/i) ? Float::NAN : Float(raw)
+          remaining = cutoff - Process.clock_gettime(Process::CLOCK_UPTIME_RAW)
+          File.open(ARGV[0], "a") { |out| out.puts "minutes=#{remaining.div(60).clamp(0, 2)}" }
+          RUBY
 
       - name: Save Swift build directory cache
         continue-on-error: true
