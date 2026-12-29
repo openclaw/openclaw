@@ -1539,7 +1539,7 @@ async function writeEarlySummary(
   candidate: Candidate,
   session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>,
   signal: AbortSignal,
-  summary: BackgroundSummary,
+  tracked: BackgroundSummary,
 ): Promise<boolean> {
   const { key, entry, target } = session;
   const held = restoreCandidateSummary(cfg, candidate, session);
@@ -1570,7 +1570,7 @@ async function writeEarlySummary(
       return held.notesDue !== undefined;
     }
   }
-  summary.onAttempt(source.entryId);
+  tracked.onAttempt(source.entryId);
   using preparation = state.held.prepare(key, target, source.storePath, source);
   const fork = await prepareWarmFork(cfg, candidate, entry, source, series.route, signal);
   if (!fork) {
@@ -1590,8 +1590,8 @@ async function writeEarlySummary(
     expiresAt: touchAt + series.ttlMs,
     signal,
     owner: EARLY_SUMMARY_OWNER,
-    onAttempt: (tokensBefore) => summary.onAttempt(source.entryId, tokensBefore),
-    onProgress: summary.onProgress,
+    onAttempt: (tokensBefore) => tracked.onAttempt(source.entryId, tokensBefore),
+    onProgress: tracked.onProgress,
   });
   if (!outcome.ok) {
     if (!outcome.cancelled) {
