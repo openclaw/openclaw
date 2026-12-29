@@ -1132,6 +1132,158 @@ it.each([...crossSlotOrders, ...toolSettlement])(
   },
 );
 
+async function observeInterruptedResponses() {
+  const model = makeProviderModelFixture({
+    provider: "synthetic",
+    baseUrl: "https://example.test/v1",
+    id: "test",
+    api: "openai-responses",
+  });
+  const source = createAssistantMessageEventStream();
+  let options: Parameters<StreamFn>[2];
+  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+    (_model, _context, request) => {
+      options = request;
+      return source;
+    },
+    {
+      runId: "preview",
+      provider: model.provider,
+      model: model.id,
+      api: model.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "model-call",
+    },
+  );
+  const stream = await invoke(model, { messages: [] });
+  return { model, source, stream, requestObservation: providerRequestObservation.get(options) };
+}
+
+it.each(
+  ["text", "reasoning", "text part", "reasoning part"].flatMap((seed) =>
+    ["failed", "error", "eof", "return", "live", "confirmed", "sibling"].map((ending) => ({
+      seed,
+      ending,
+    })),
+  ),
+)("interrupted Responses snapshot: $seed / $ending", async ({ seed, ending }) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const { model, source, stream, requestObservation } = await observeInterruptedResponses();
+  const reasoning = seed.startsWith("reasoning");
+  const part = seed.endsWith("part");
+  const item = (id: string, text: string) =>
+    reasoning
+      ? { type: "reasoning", id, summary: text ? [{ type: "summary_text", text }] : [] }
+      : {
+          type: "message",
+          id,
+          role: "assistant",
+          content: text ? [{ type: "output_text", text, annotations: [] }] : [],
+        };
+  const delivered: string[] = [];
+  const consume = async () => {
+    for await (const event of stream) {
+      if (event.type === "thinking_delta" || event.type === "text_delta") {
+        delivered.push(event.delta);
+      } else if (event.type === "thinking_end" || event.type === "text_end") {
+        delivered.push(event.content);
+      } else if (
+        ending === "return" &&
+        (event.type === "text_start" || event.type === "thinking_start")
+      ) {
+        break;
+      }
+    }
+  };
+  async function* wire() {
+    clock.mockReturnValue(start + 40);
+    yield {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: item("seed", part ? "" : "draft"),
+    };
+    if (part) {
+      yield {
+        type: reasoning ? "response.reasoning_text.done" : "response.output_text.done",
+        output_index: 0,
+        item_id: "seed",
+        content_index: 0,
+        text: "draft",
+      };
+    }
+    if (ending === "return") {
+      await consume();
+    }
+    clock.mockReturnValue(start + 60);
+    if (ending === "live") {
+      yield {
+        type: reasoning ? "response.reasoning_text.delta" : "response.output_text.delta",
+        output_index: 0,
+        item_id: "seed",
+        content_index: 0,
+        delta: "live",
+      };
+    } else if (ending === "confirmed") {
+      yield { type: "response.output_item.done", output_index: 0, item: item("seed", "draft") };
+    } else if (ending === "sibling") {
+      yield { type: "response.output_item.added", output_index: 1, item: item("other", "kept") };
+      clock.mockReturnValue(start + 80);
+      yield { type: "response.output_item.done", output_index: 1, item: item("other", "kept") };
+    }
+    clock.mockReturnValue(start + 100);
+    if (ending === "error") {
+      yield { type: "error", message: "interrupted" };
+    } else if (ending !== "eof") {
+      yield {
+        type: "response.failed",
+        response: {
+          id: "resp",
+          status: "failed",
+          error: { code: "server_error", message: "interrupted" },
+        },
+      };
+    }
+  }
+  const message = makeAssistantMessageFixture({
+    content: [],
+    stopReason: "stop",
+    errorMessage: undefined,
+  });
+  const failure = await processResponsesStream(wire(), message, source, model, {
+    requestObservation,
+  }).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(Error);
+  expect(String(failure)).toContain(
+    ending === "eof" ? "before a terminal response" : "interrupted",
+  );
+  failTransportStream({ stream: source, output: message, error: failure });
+  if (ending !== "return") {
+    await consume();
+    const result = await stream.result();
+    expect(result.stopReason).toBe("error");
+    if (!delivered.length) {
+      expect(result.content).toMatchObject([
+        reasoning ? { type: "thinking", thinking: "" } : { type: "text", text: "" },
+      ]);
+    }
+  }
+  expect(delivered).toEqual(
+    ending === "live"
+      ? ["live"]
+      : ending === "confirmed"
+        ? ["draft"]
+        : ending === "sibling"
+          ? ["kept"]
+          : [],
+  );
+  expect(await exportedTiming()).toEqual({
+    first: ending === "live" ? 60 : undefined,
+    bound: ending === "confirmed" ? 40 : ending === "sibling" ? 60 : undefined,
+    generation: undefined,
+  });
+});
+
 it.each(
   [
     "return",
@@ -1161,29 +1313,7 @@ it.each(
   const start = 1_800_000_000_000;
   let now = start;
   vi.spyOn(Date, "now").mockImplementation(() => now);
-  const model = makeProviderModelFixture({
-    provider: "synthetic",
-    baseUrl: "https://example.test/v1",
-    id: "test",
-    api: "openai-responses",
-  });
-  const source = createAssistantMessageEventStream();
-  let options: Parameters<StreamFn>[2];
-  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-    (_model, _context, request) => {
-      options = request;
-      return source;
-    },
-    {
-      runId: "preview",
-      provider: model.provider,
-      model: model.id,
-      api: model.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "model-call",
-    },
-  );
-  const stream = await invoke(model, { messages: [] });
+  const { model, source, stream, requestObservation } = await observeInterruptedResponses();
   const argumentDelta = ending.startsWith("live ");
   const readerReturn = ending.endsWith("return");
   const projected = ending === "projected return";
@@ -1332,7 +1462,7 @@ it.each(
   });
   await expect(
     processResponsesStream(wire(), message, source, model, {
-      requestObservation: providerRequestObservation.get(options),
+      requestObservation,
       projectSnapshotText: projected ? (text) => text : undefined,
     }),
   ).rejects.toThrow(

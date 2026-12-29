@@ -281,12 +281,7 @@ export function createResponsesOutputTracker(
   let snapshotCount = 0;
   let candidates: Set<Snapshot> | undefined;
   const byItem = new WeakMap<object, Snapshot[]>();
-  let hasConfirmedSnapshot = false;
-  const selectSnapshot = (next: Snapshot | undefined, ordinal = next?.ordinal) => {
-    snapshot = next;
-    if (next?.confirmed) {
-      candidates = undefined;
-    }
+  const publishSnapshot = (next: Snapshot | undefined, ordinal = next?.ordinal) => {
     if (options?.requestObservation) {
       options.requestObservation.snapshotOrdinal = ordinal;
       options.requestObservation.snapshot = next && {
@@ -304,7 +299,7 @@ export function createResponsesOutputTracker(
   };
   const observeProjectedEnd = (index: number, text: string) => {
     const project = options?.projectSnapshotText;
-    if (!project || !options?.requestObservation || hasConfirmedSnapshot || !text.trim()) {
+    if (!project || !options?.requestObservation || snapshot?.confirmed || !text.trim()) {
       return false;
     }
     const candidate: Snapshot = {
@@ -317,7 +312,7 @@ export function createResponsesOutputTracker(
     includeText(index, candidate, text);
     (candidates ??= new Set()).add(candidate);
     if (!snapshot && !observedLiveOutput) {
-      selectSnapshot(candidate);
+      snapshot = candidate;
     }
     return true;
   };
@@ -413,7 +408,7 @@ export function createResponsesOutputTracker(
       content: readonly unknown[],
       update?: SnapshotPart,
     ) {
-      if (!options?.requestObservation || hasConfirmedSnapshot) {
+      if (!options?.requestObservation || snapshot?.confirmed) {
         return;
       }
       for (const part of update ? [update] : content.map(sourcePart)) {
@@ -433,7 +428,7 @@ export function createResponsesOutputTracker(
     observeSnapshot(item?: ResponsesOutputIdentityItem, part?: SnapshotPart, compactable = false) {
       if (
         !options?.requestObservation ||
-        hasConfirmedSnapshot ||
+        snapshot?.confirmed ||
         !sameIdentity(item?.id, part?.itemId)
       ) {
         return;
@@ -447,7 +442,6 @@ export function createResponsesOutputTracker(
         part,
         compactable,
       };
-      hasConfirmedSnapshot = candidate.confirmed;
       if (item) {
         const entries = byItem.get(item) ?? [];
         entries.push(candidate);
@@ -459,8 +453,8 @@ export function createResponsesOutputTracker(
       if (item || candidates) {
         (candidates ??= new Set()).add(candidate);
       }
-      if (!snapshot) {
-        selectSnapshot(candidate);
+      if (!snapshot || candidate.confirmed) {
+        snapshot = candidate;
       }
     },
     completeSnapshot(
@@ -552,12 +546,22 @@ export function createResponsesOutputTracker(
           }
         } else {
           candidate.confirmed = true;
-          hasConfirmedSnapshot = true;
+          if (!snapshot?.confirmed || candidate.ordinal < snapshot.ordinal) {
+            snapshot = candidate;
+          }
         }
       }
-      selectSnapshot(candidates.values().next().value);
+      const earliest = candidates.values().next().value;
+      if (earliest?.confirmed) {
+        candidates = undefined;
+      } else if (!snapshot?.confirmed) {
+        snapshot = earliest;
+      }
     },
     settleSnapshots() {
+      if (!candidates && snapshot?.confirmed) {
+        publishSnapshot(snapshot);
+      }
       if (candidates) {
         const visibility: TextVisibility = new Map();
         if (options?.projectSnapshotText) {
@@ -570,7 +574,7 @@ export function createResponsesOutputTracker(
         }
         const { first, uncertain } = firstVisibleSnapshot(candidates, visibility);
         if (uncertain) {
-          selectSnapshot({
+          publishSnapshot({
             ordinal: uncertain.ordinal,
             timestamp: first?.timestamp ?? Date.now(),
             kind: uncertain.kind,
@@ -585,9 +589,9 @@ export function createResponsesOutputTracker(
           options?.requestObservation
         ) {
           options.requestObservation.retainedTextEndAt = first.timestamp;
-          selectSnapshot(undefined, first.ordinal);
+          publishSnapshot(undefined, first.ordinal);
         } else {
-          selectSnapshot(first);
+          publishSnapshot(first);
         }
       }
     },
