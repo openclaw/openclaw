@@ -186,6 +186,12 @@ it.each([
     );
   }
   state.sessions = createSessionCapabilityFixture({ listFiles, statFiles, getFile });
+  const interrupted = status === "unknown" || status === "repository";
+  if (interrupted) {
+    const lookup = rooted ? statFiles : getFile;
+    lookup.mockRejectedValueOnce(new Error("Reconnect the device and try again."));
+    listFiles.mockResolvedValue(page);
+  }
   if (status === "file") {
     statFiles.mockImplementationOnce(async () => {
       refreshSessionWorkspaceState(state, true);
@@ -196,8 +202,14 @@ it.each([
   reload();
   resolve(page);
   await workspace.readResult;
+  if (interrupted) {
+    expect(props().error).toContain("Reconnect the device");
+    expect(props().activeId).toBeNull();
+    props().onRetry();
+  }
   createSessionWorkspaceProps(state, { expanded: true });
   await settled();
+  expect(props().error).toBeNull();
   if (status === "directory") {
     expect(props().activeId).toBeNull();
     expect(props().list?.revealPath).toBeUndefined();

@@ -328,9 +328,7 @@ async function confirmWorkspaceFile(
   const { sessionKey, agentId } = workspace;
   const path = workspaceBrowserFilePath(root, relativePath);
   if (root) {
-    const result = await state.sessions
-      .statFiles(sessionKey, [{ path }], { agentId })
-      .catch(() => null);
+    const result = await state.sessions.statFiles(sessionKey, [{ path }], { agentId });
     const file = result?.files[0];
     if (file?.path !== path) {
       return false;
@@ -355,14 +353,15 @@ async function confirmWorkspaceFile(
     return file && !file.missing && matches(file.workspacePath ?? file.path);
   } catch (error) {
     const details = error instanceof GatewayRequestError ? error.details : null;
-    return (
-      details !== null &&
-      typeof details === "object" &&
-      "type" in details &&
-      details.type === "session_file_too_large" &&
-      "path" in details &&
-      matches(details.path)
-    );
+    if (details && typeof details === "object" && "type" in details) {
+      if (details.type === "session_file_not_found") {
+        return false;
+      }
+      if (details.type === "session_file_too_large" && "path" in details && matches(details.path)) {
+        return true;
+      }
+    }
+    throw error;
   }
 }
 
@@ -478,7 +477,10 @@ export function loadSessionWorkspace(
         }
       }
     } catch (error) {
-      if (isCurrentListing()) {
+      if (
+        isCurrentListing() &&
+        (!pendingReveal || (!workspace.pendingReload && workspace.activeId === null))
+      ) {
         setSessionWorkspaceError(workspace, formatUiError(error));
       }
     } finally {
