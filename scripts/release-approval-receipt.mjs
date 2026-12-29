@@ -525,7 +525,7 @@ export async function awaitParentAuthorization({
   parentRunId,
   parentRunAttempt,
   expectedArtifactName: name,
-  requireInProgress = false,
+  route,
   toolingSha,
   runGhJson = api,
   sleep = (ms) =>
@@ -541,12 +541,7 @@ export async function awaitParentAuthorization({
   ]) {
     pattern(value, ID, label);
   }
-  const clawhubAuthorization =
-    !requireInProgress &&
-    new RegExp(
-      `^openclaw-clawhub-parent-authorization-v2-${parentRunId}-${parentRunAttempt}-[1-9][0-9]*-[1-9][0-9]*$`,
-      "u",
-    ).test(name);
+  const clawhubAuthorization = route === "clawhub";
   const deadline = Date.now() + deadlineMs;
   for (;;) {
     const listed = runGhJson(`actions/runs/${parentRunId}/artifacts?name=${name}&per_page=100`);
@@ -564,7 +559,7 @@ export async function awaitParentAuthorization({
       ) {
         throw new Error(`Release parent authorization ${name} does not belong to the parent.`);
       }
-      if (!requireInProgress) {
+      if (clawhubAuthorization) {
         return artifact;
       }
     }
@@ -609,21 +604,22 @@ async function main() {
   });
   const env = process.env;
   if (["wait-clawhub-authorization", "wait-npm-authorization"].includes(positionals[0])) {
-    const npm = positionals[0] === "wait-npm-authorization";
+    const route = positionals[0] === "wait-clawhub-authorization" ? "clawhub" : "npm";
     const parentRunId = env.RELEASE_PUBLISH_RUN_ID;
     const parentRunAttempt = env.RELEASE_PUBLISH_RUN_ATTEMPT;
-    const expectedArtifactName = npm
-      ? releaseApprovalArtifactName({ parentRunId, parentRunAttempt })
-      : `openclaw-clawhub-parent-authorization-v2-${parentRunId}-${parentRunAttempt}-${pattern(env.GITHUB_RUN_ID, ID, "Child run id")}-${pattern(env.GITHUB_RUN_ATTEMPT, ID, "Child run attempt")}`;
+    const expectedArtifactName =
+      route === "npm"
+        ? releaseApprovalArtifactName({ parentRunId, parentRunAttempt })
+        : `openclaw-clawhub-parent-authorization-v2-${parentRunId}-${parentRunAttempt}-${pattern(env.GITHUB_RUN_ID, ID, "Child run id")}-${pattern(env.GITHUB_RUN_ATTEMPT, ID, "Child run attempt")}`;
     const artifact = await awaitParentAuthorization({
       parentRunId,
       parentRunAttempt,
       expectedArtifactName,
-      requireInProgress: npm,
+      route,
       toolingSha: env.EXPECTED_WORKFLOW_SHA,
     });
     console.log(
-      `Release parent authorized ${npm ? "npm publication" : "ClawHub transactions"}: ${artifact.name}`,
+      `Release parent authorized ${route === "npm" ? "npm publication" : "ClawHub transactions"}: ${artifact.name}`,
     );
     return;
   }

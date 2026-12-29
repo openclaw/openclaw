@@ -415,7 +415,7 @@ describe("parent authorization wait", () => {
     parentRunId: "10",
     parentRunAttempt: "2",
     expectedArtifactName: name,
-    requireInProgress: true,
+    route: "npm",
     toolingSha: "a".repeat(40),
     sleep: async () => {},
   };
@@ -438,7 +438,7 @@ describe("parent authorization wait", () => {
   }
 
   const completed = { status: "completed", conclusion: "failure" };
-  type WaitOptions = { requireInProgress?: boolean; deadlineMs?: number };
+  type WaitOptions = { route?: string; deadlineMs?: number };
   const wrongBinding = /does not belong to the parent/u;
   const binding = (id: number, head_sha = sha) => ({
     ...authorization,
@@ -446,7 +446,7 @@ describe("parent authorization wait", () => {
   });
   it.each<[unknown[][], RegExp?, typeof completed?, WaitOptions?]>([
     [[[], [], [authorization]]],
-    [[[authorization]], undefined, completed, { requireInProgress: false }],
+    [[[authorization]], undefined, completed, { route: "clawhub" }],
     [[[authorization]], /completed\//u, completed],
     [[[]], /completed\/failure without authorizing/u, completed],
     [[[]], /did not appear before the deadline/u, undefined, { deadlineMs: 0 }],
@@ -524,21 +524,23 @@ describe("parent authorization wait", () => {
       artifacts = [],
       parent = { status: "in_progress", conclusion: null },
       listed = artifactListing(...artifacts),
+      expectedArtifactName = clawhubName,
     }: {
       artifacts?: unknown[];
       parent?: typeof completed | { status: string; conclusion: null };
       listed?: unknown;
+      expectedArtifactName?: string;
     } = {},
   ) {
     const calls: string[] = [];
     const result = awaitParentAuthorization({
       ...params,
-      expectedArtifactName: clawhubName,
-      requireInProgress: false,
+      expectedArtifactName,
+      route: "clawhub",
       deadlineMs: 0,
       runGhJson: (path: string) => {
         calls.push(path);
-        if (path === clawhubListing) {
+        if (path === `actions/runs/10/artifacts?name=${expectedArtifactName}&per_page=100`) {
           return listed;
         }
         if (path === parentPath) {
@@ -554,14 +556,23 @@ describe("parent authorization wait", () => {
     return { calls, result };
   }
 
-  it.each([0, 1])(
-    "settles failed ClawHub authorization route %i before its deadline",
-    async (route) => {
-      const { calls, result } = waitForClawHub(clawhubJobs({ route }));
+  it.each([
+    [0, clawhubName],
+    [1, clawhubName],
+    [0, "alternate-clawhub-authorization"],
+    [1, "alternate-clawhub-authorization"],
+  ] as const)(
+    "settles failed ClawHub authorization route %i with artifact %s before its deadline",
+    async (route, expectedArtifactName) => {
+      const { calls, result } = waitForClawHub(clawhubJobs({ route }), { expectedArtifactName });
       await expect(result).rejects.toThrow(
         `${authorizationSteps[route]![0]} failed and its authorization upload was skipped`,
       );
-      expect(calls).toEqual([clawhubListing, parentPath, jobsPath]);
+      expect(calls).toEqual([
+        `actions/runs/10/artifacts?name=${expectedArtifactName}&per_page=100`,
+        parentPath,
+        jobsPath,
+      ]);
     },
   );
 
@@ -640,7 +651,7 @@ describe("parent authorization wait", () => {
       awaitParentAuthorization({
         ...params,
         expectedArtifactName: clawhubName,
-        requireInProgress: false,
+        route: "clawhub",
         runGhJson: (path: string) => {
           calls.push(path);
           if (path === clawhubListing) {
@@ -672,6 +683,54 @@ describe("parent authorization wait", () => {
     ).rejects.toThrow("did not appear before the deadline");
     expect(calls).toEqual([listing, parentPath]);
   });
+
+  it.each(["npm", undefined, "unknown"])(
+    "requires an active parent for route %s with a ClawHub artifact name",
+    async (route) => {
+      const artifact = { ...authorization, name: clawhubName };
+      const calls: string[] = [];
+      await expect(
+        awaitParentAuthorization({
+          ...params,
+          route,
+          expectedArtifactName: clawhubName,
+          runGhJson: (path: string) => {
+            calls.push(path);
+            if (path === clawhubListing) {
+              return artifactListing(artifact);
+            }
+            expect(path).toBe(parentPath);
+            return completed;
+          },
+        }),
+      ).rejects.toThrow("completed/failure without authorizing publication");
+      expect(calls).toEqual([clawhubListing, parentPath]);
+    },
+  );
+
+  it.each(["npm", undefined, "unknown"])(
+    "does not inspect ClawHub jobs for route %s",
+    async (route) => {
+      const calls: string[] = [];
+      await expect(
+        awaitParentAuthorization({
+          ...params,
+          route,
+          expectedArtifactName: clawhubName,
+          deadlineMs: 0,
+          runGhJson: (path: string) => {
+            calls.push(path);
+            if (path === clawhubListing) {
+              return artifactListing();
+            }
+            expect(path).toBe(parentPath);
+            return { status: "in_progress", conclusion: null };
+          },
+        }),
+      ).rejects.toThrow("did not appear before the deadline");
+      expect(calls).toEqual([clawhubListing, parentPath]);
+    },
+  );
 });
 
 it.each([
