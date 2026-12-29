@@ -1203,12 +1203,14 @@ function allocateMirrorSlot(syncRoot: string, key: string) {
 }
 
 function releaseDeadMirrorSlot(syncRoot: string, key: string) {
-  const slot = join(syncRoot, "mirrors", key);
+  const mirrors = join(syncRoot, "mirrors");
+  const slot = join(mirrors, key);
   const slotIdentity = privateMirrorDirectory(slot);
   const release = mirrorLock(join(slot, "lock"));
   if (!release) {
     return false;
   }
+  let allocation: ReturnType<typeof mirrorLock>;
   try {
     if (lstatSync(join(slot, "stage"), { throwIfNoEntry: false })) {
       const { root, receipt, disposal } = mirrorSlot(syncRoot, key);
@@ -1228,7 +1230,19 @@ function releaseDeadMirrorSlot(syncRoot: string, key: string) {
         mirror: { ...receipt.mirror, detached: true },
       };
       const bytes = JSON.stringify(receiptSchema.parse(detached)) + "\n";
-      if (Buffer.byteLength(bytes) > headerLimit || !writeAtomic(root, receiptName, bytes)) {
+      if (Buffer.byteLength(bytes) > headerLimit) {
+        return false;
+      }
+      const temporary = "." + receiptName + ".";
+      for (const name of readdirSync(root)) {
+        if (
+          name.startsWith(temporary) &&
+          z.uuid().safeParse(name.slice(temporary.length)).success
+        ) {
+          rmSync(join(root, name));
+        }
+      }
+      if (!writeAtomic(root, receiptName, bytes)) {
         return false;
       }
       release.assertOwned();
@@ -1239,6 +1253,10 @@ function releaseDeadMirrorSlot(syncRoot: string, key: string) {
     } else if (readdirSync(slot).some((name) => name !== "lock")) {
       return false;
     }
+    allocation = mirrorLock(join(mirrors, ".allocation.lock"));
+    if (!allocation) {
+      return false;
+    }
     assertIdentity(slot, slotIdentity);
     release();
     release.remove();
@@ -1246,30 +1264,22 @@ function releaseDeadMirrorSlot(syncRoot: string, key: string) {
     return true;
   } finally {
     release();
+    allocation?.();
   }
 }
 
 function releaseDeadMirrorSlots(syncRoot: string, signal?: AbortSignal) {
-  const mirrors = join(syncRoot, "mirrors");
-  const allocation = mirrorLock(join(mirrors, ".allocation.lock"));
-  if (!allocation) {
-    return;
-  }
   let released = 0;
-  try {
-    for (const key of readdirSync(mirrors)) {
-      if (signal?.aborted) {
-        break;
-      }
-      if (!/^[a-f0-9]{64}$/u.test(key)) {
-        continue;
-      }
-      try {
-        released += Number(releaseDeadMirrorSlot(syncRoot, key));
-      } catch {}
+  for (const key of readdirSync(join(syncRoot, "mirrors"))) {
+    if (signal?.aborted) {
+      break;
     }
-  } finally {
-    allocation();
+    if (!/^[a-f0-9]{64}$/u.test(key)) {
+      continue;
+    }
+    try {
+      released += Number(releaseDeadMirrorSlot(syncRoot, key));
+    } catch {}
   }
   if (released) {
     console.error(

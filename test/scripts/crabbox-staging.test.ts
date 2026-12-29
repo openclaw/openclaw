@@ -1375,8 +1375,8 @@ owner.staging.admitted(captureClaimNamespace(source));owner.finish();`);
       expect(existsSync(slot)).toBe(false);
     }));
 
-  it.each(["receipt", "stage", "lock"])(
-    "finishes freeing a slot after a crash following the %s write",
+  it.each(["temporary receipt", "receipt", "stage", "lock"])(
+    "finishes freeing a slot after a crash at the %s step",
     async (step) =>
       withFixture("empty", async (f) => {
         const stopped = await f.program(`${seedMirror}
@@ -1387,9 +1387,11 @@ console.log(JSON.stringify(owner.staging.root));`);
         const root = JSON.parse(stopped.stdout) as string;
         const slot = join(f.staging, "mirrors", stagedSlotKey(f.staging));
         const crash =
-          step === "receipt"
-            ? `const rename=fs.renameSync;fs.renameSync=(from,to)=>{rename(from,to);if(to===${JSON.stringify(join(root, "staging.json"))})process.kill(process.pid,'SIGKILL');};`
-            : `const remove=fs.rmSync;fs.rmSync=(path,...args)=>{remove(path,...args);if(path===${JSON.stringify(join(slot, step))})process.kill(process.pid,'SIGKILL');};`;
+          step === "temporary receipt"
+            ? `const rename=fs.renameSync;fs.renameSync=(from,to)=>{if(to===${JSON.stringify(join(root, "staging.json"))})process.kill(process.pid,'SIGKILL');rename(from,to);};`
+            : step === "receipt"
+              ? `const rename=fs.renameSync;fs.renameSync=(from,to)=>{rename(from,to);if(to===${JSON.stringify(join(root, "staging.json"))})process.kill(process.pid,'SIGKILL');};`
+              : `const remove=fs.rmSync;fs.rmSync=(path,...args)=>{remove(path,...args);if(path===${JSON.stringify(join(slot, step))})process.kill(process.pid,'SIGKILL');};`;
         const trim = `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`;
         const interrupted = await f.program(trim, crash);
         expect(interrupted.signal, interrupted.stderr).toBe("SIGKILL");
@@ -1397,8 +1399,44 @@ console.log(JSON.stringify(owner.staging.root));`);
         expect(resumed.status, resumed.stderr).toBe(0);
         expect(existsSync(slot)).toBe(false);
         expect(existsSync(join(root, "payload", "source", "source.txt"))).toBe(true);
+        expect(readdirSync(root).filter((name) => name.startsWith("."))).toEqual([]);
       }),
   );
+
+  it("keeps another warm slot available while a dead slot is being freed", async ({ signal }) =>
+    withFixture("empty", async (f) => {
+      const other = f.createRepository("other-repository");
+      const [warm] = await idleMirrors(f, [other]);
+      const stopped = await f.program(`${seedMirror}
+const owner=createMirrorStaging(ctx.staging,ctx.repository);const source=seed(owner);
+owner.staging.admitted(captureClaimNamespace(source));owner.finish();
+console.log(JSON.stringify(owner.staging.root));`);
+      expect(stopped.status, stopped.stderr).toBe(0);
+      const receipt = join(JSON.parse(stopped.stdout) as string, "staging.json");
+      const unlock = holdDatabase(join(f.root, "io-gate.sqlite"));
+      try {
+        const pending = f.program(
+          `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`,
+          blockingMirrorIo(
+            f.root,
+            `const rename=fs.renameSync;fs.renameSync=(from,to)=>{if(to===${JSON.stringify(receipt)})blockedIo();return rename(from,to);};`,
+          ),
+        );
+        await f.waitForPhase(join(f.root, "io-ready"), pending, signal);
+        const concurrent = await f.program(
+          `const next=createMirrorStaging(ctx.staging,${JSON.stringify(other)});console.log(JSON.stringify({reused:next?.reused,root:next?.staging.root}));next?.discard();`,
+        );
+        expect(concurrent.status, concurrent.stderr).toBe(0);
+        expect(JSON.parse(concurrent.stdout)).toEqual({ reused: true, root: warm!.root });
+        expect(concurrent.stderr).not.toContain("waiting for source mirror allocation");
+        unlock();
+        const result = await pending;
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stderr).toContain("freed 1 source mirror slots");
+      } finally {
+        unlock();
+      }
+    }));
 
   it("does not bypass a held idle slot when admitting a 33rd key", async () =>
     withFixture("empty", async (f) => {
