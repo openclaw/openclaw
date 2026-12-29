@@ -37,12 +37,13 @@ export function deferResumedChatQueueItem(
   host: ChatHost,
   scope: StoredChatOutboxScope,
   item: ChatQueueItem,
-  explicitSteer?: ChatQueueItem,
+  options?: { explicitSteer?: ChatQueueItem; submitSteer?: boolean },
 ): boolean {
   const steered =
     item.queueMode === "steer" &&
-    explicitSteer !== undefined &&
-    sameQueuedDeliveryVersion(item, explicitSteer);
+    (options?.submitSteer === true ||
+      (options?.explicitSteer !== undefined &&
+        sameQueuedDeliveryVersion(item, options.explicitSteer)));
   const predecessor = chatOutboxOwner(host).admissions.deliveryBarrier(host, scope, item, steered);
   if (!predecessor) {
     return false;
@@ -77,10 +78,13 @@ export function deferResumedChatQueueItem(
       }
     }
   };
-  if (predecessor.resumed && !steered) {
-    predecessor.resumed.wake = () => void wake();
-  } else {
+  if (steered) {
     void predecessor.settled.promise.then(wake);
+  } else {
+    if (!predecessor.wake) {
+      void predecessor.settled.promise.then(() => predecessor.wake?.());
+    }
+    predecessor.wake = wake;
   }
   return true;
 }

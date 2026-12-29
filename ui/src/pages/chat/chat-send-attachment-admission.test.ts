@@ -1456,6 +1456,100 @@ it.for(["intervening text", "single PDF", "still parked", "reordered during PDF 
   },
 );
 
+it.for(["single PDF", "PDF Steer", "paused companion", "tied submissions"] as const)(
+  "keeps fresh ordinary text behind a resumed save on the idle wake: %s",
+  async (scenario, { signal }) => {
+    const { host, attachments, dataUrls, wire, send } = stopFileFixture("First PDF");
+    const owner = chatOutboxOwner(host);
+    onTestFinished(owner.subscribe(host));
+    const stop = () => handleAbortChat(host, { scope: "session", preserveDraft: true });
+    const stored = () => listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
+    const idle = () =>
+      resumeStoredChatOutboxes(host, chatOutboxDrainDependencies, {
+        type: "event",
+        event: "sessions.changed",
+        payload: { sessionKey: host.sessionKey, hasActiveRun: false },
+      });
+    const gate = holdPayloadWrite();
+    const clock =
+      scenario === "tied submissions"
+        ? vi.spyOn(performance, "now").mockReturnValue(performance.now())
+        : undefined;
+    host.chatAttachments = [attachments[1]!];
+    const first = scenario === "PDF Steer" ? submitComposerSteer(host) : handleSendChat(host);
+    onTestFinished(async () => {
+      clock?.mockRestore();
+      gate.release.resolve();
+      await first;
+    });
+    await enteredBeforeSettling(gate.entered.promise, first);
+    await stop();
+    const file = expectDefined([...owner.admissions.waitingRows()][0], "saving PDF");
+    host.chatAttachments = [];
+    if (scenario === "paused companion") {
+      expect(await withinTest(handleSendChat(host, "Also paused"), signal)).toBe(true);
+      await stop();
+    }
+    const paused = stored();
+    expect([...(parkedChatQueueRows(host) ?? [])]).toEqual([
+      file.id,
+      ...paused.map(({ id }) => id),
+    ]);
+    host.chatRunId = null;
+    send.mockImplementationOnce((params) => ({
+      runId: requireRecord(params, "correction").idempotencyKey,
+      status: "started",
+      messageSeq: 1,
+    }));
+    expect(await withinTest(handleSendChat(host, "Fresh correction"), signal)).toBe(true);
+    expect(wire()).toMatchObject([{ message: "Fresh correction" }]);
+    expect(host.chatRunId).toBe(wire()[0]?.idempotencyKey);
+    handleChatDraftChange(host, "Fresh follow-up");
+    expect(await withinTest(handleSendChat(host), signal)).toBe(true);
+    clock?.mockRestore();
+    const queued = stored();
+    expect(queued.map(({ text }) => text)).toEqual(
+      scenario === "paused companion" ? ["Also paused", "Fresh follow-up"] : ["Fresh follow-up"],
+    );
+    const fresh = expectDefined(queued.at(-1), "fresh ordinary text");
+    expect(fresh.queueMode).toBeUndefined();
+    expect(parkedChatQueueRows(host)?.has(fresh.id)).toBe(false);
+    if (clock) {
+      expect(fresh.createdAt).toBe(file.createdAt);
+    }
+    handleChatDraftChange(host, "Keep drafting");
+    resumeChatQueue(host);
+    expect(parkedChatQueueRows(host)).toBeUndefined();
+    if (scenario === "paused companion") {
+      const companion = expectDefined(paused[0], "resumed companion");
+      expect(removeQueuedMessage(host, companion.id, { discard: true })).toBe("removed");
+    }
+    host.chatRunId = null;
+    await idle();
+    await idle();
+    expect(wire()).toHaveLength(1);
+    expect(stored()).toEqual([fresh]);
+    gate.release.resolve();
+    expect(await withinTest(first, signal)).toBe(true);
+    expect(wire().slice(1)).toMatchObject([
+      {
+        message: "First PDF",
+        idempotencyKey: file.sendRunId,
+        attachments: [{ fileName: "brief.pdf", content: dataUrls[1]!.split(",")[1] }],
+      },
+      { message: "Fresh follow-up", idempotencyKey: fresh.sendRunId },
+    ]);
+    expect(wire().at(-1)?.attachments).toBeUndefined();
+    expect(wire().at(-1)?.queueMode).toBeUndefined();
+    await idle();
+    expect(wire()).toHaveLength(3);
+    expect(new Set(wire().map(({ idempotencyKey }) => idempotencyKey)).size).toBe(3);
+    expect(stored()).toEqual([]);
+    expect(owner.allItems(host)).toEqual([]);
+    expect(host.chatMessage).toBe("Keep drafting");
+  },
+);
+
 it.for(["Steer", "Resume only", "unverified Steer", "earlier Steer"] as const)(
   "prioritizes only a verified explicit Steer over a resumed PDF: %s",
   async (action, { signal }) => {

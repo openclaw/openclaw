@@ -1,5 +1,5 @@
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
-import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
+import { chatQueueOrderKey, compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   type StoredChatOutboxScope,
@@ -26,7 +26,7 @@ export type Reservation = {
   row?: ChatQueueItem;
   sourceId?: string;
   verify?: () => "admitted" | "missing" | "unverified";
-  resumed?: { order: ReadonlyMap<string, number>; index: number; wake?: () => void };
+  wake?: () => Promise<void>;
 };
 
 function blocksSteer(entry: Reservation): boolean {
@@ -68,17 +68,17 @@ export class ChatOutboxAdmissions {
     }
   }
 
-  resume(rows: readonly ChatQueueItem[]): void {
-    if (rows.length < 2 || !this.reservations.size) {
-      return;
-    }
-    const order = new Map(rows.toSorted(compareChatQueueOrder).map(({ id }, index) => [id, index]));
+  submissionOrder(scope: RequestScope, createdAt: number) {
+    let order = createdAt;
     for (const entry of this.reservations) {
-      const index = entry.row && order.get(entry.row.id);
-      if (!entry.cancelled && index !== undefined && index < rows.length - 1) {
-        entry.resumed = { order, index };
+      if (entry.row && !entry.cancelled && sameScope(entry.scope, scope)) {
+        const prior = chatQueueOrderKey(entry.row);
+        if (prior >= order && entry.row.createdAt <= createdAt) {
+          order = prior + 1;
+        }
       }
     }
+    return order;
   }
 
   deliveryBarrier(
@@ -87,22 +87,20 @@ export class ChatOutboxAdmissions {
     item: ChatQueueItem,
     steered: boolean,
   ) {
-    const { id } = item;
     for (const entry of this.reservations) {
-      const { resumed, row, verify } = entry;
-      if (verify && row?.id === id && verify() !== "admitted") {
-        return "unverified" as const;
-      }
-      if (!row || row.id === id || entry.cancelled || entry.isParked?.()) {
+      const { row, verify } = entry;
+      if (row?.id === item.id) {
+        if (verify && verify() !== "admitted") {
+          return "unverified" as const;
+        }
         continue;
       }
-      const follows = resumed && (resumed.order.get(id) ?? -1) > resumed.index;
-      if (!steered && follows) {
-        return entry;
-      }
       if (
-        item.queueMode === "steer" &&
-        blocksSteer(entry) &&
+        row &&
+        !entry.cancelled &&
+        (!steered || blocksSteer(entry)) &&
+        compareChatQueueOrder(row, item) < 0 &&
+        !entry.isParked?.() &&
         sameScope(
           entry.scope,
           resolveUiConversationIdentity(
@@ -112,10 +110,7 @@ export class ChatOutboxAdmissions {
           ),
         )
       ) {
-        const order = compareChatQueueOrder(row, item);
-        if (order < 0 || (order === 0 && follows)) {
-          return entry;
-        }
+        return entry;
       }
     }
     return undefined;
@@ -207,7 +202,6 @@ export class ChatOutboxAdmissions {
       release: () => {
         if (this.reservations.delete(entry)) {
           entry.settled.resolve(entry.runId);
-          entry.resumed?.wake?.();
           this.onRequestReleased();
         }
       },
@@ -249,16 +243,12 @@ export class ChatOutboxAdmissions {
         }
         if (entry.row && parked?.has(entry.row.id)) {
           entry.ordered = true;
-          entry.resumed = undefined;
           continue;
         }
         if (!entry.cancelled || !parked) {
           entry.cancelled = parked && entry.displaced?.() ? "interrupted" : "discarded";
         }
         entry.settled.resolve(entry.runId);
-        const resumed = entry.resumed;
-        entry.resumed = undefined;
-        resumed?.wake?.();
       }
     }
     for (const request of this.requests) {

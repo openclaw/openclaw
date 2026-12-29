@@ -84,6 +84,7 @@ export type QueuedChatSendResult = "sent" | "pending" | "failed" | "storage-fail
 export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
+  submitSteer?: boolean;
   explicitSteer?: ChatQueueItem;
   userInitiated?: boolean;
   refreshTarget?: ChatRefreshSendTarget;
@@ -410,7 +411,7 @@ async function drainStoredChatOutbox(
       blockRoute();
       continue;
     }
-    if (deferResumedChatQueueItem(host, scope, item, pendingOptions?.explicitSteer)) {
+    if (deferResumedChatQueueItem(host, scope, item, pendingOptions)) {
       blockRoute();
       continue;
     }

@@ -696,6 +696,7 @@ async function submitChat(
         : !host.connected && !connectionBound
           ? { sessionId: submittedSessionId, expectedLeafEntryId }
           : undefined;
+    const order = owner.admissions.submissionOrder(submitGuardOptions.scope, createdAt);
     let queued: ChatQueueItem = {
       storageScope: outboxStorageScope(host),
       id: generateUUID(),
@@ -704,7 +705,7 @@ async function submitChat(
       ...(appContext ? { appContext } : {}),
       createdAt,
       ...(widgetPrompt ? { widgetPrompt } : {}),
-      orderKey: inlineEdit?.orderKey ?? (attachments ? createdAt : undefined),
+      orderKey: inlineEdit?.orderKey ?? (attachments || order !== createdAt ? order : undefined),
       attachments,
       refreshSessions: Boolean(intent) || isChatResetCommand(message),
       sendAttempts: 0,
@@ -761,12 +762,12 @@ async function submitChat(
     const foreground = () =>
       submissionOwnerIsCurrent() &&
       (!reservation?.ordered || (accountIsCurrent() && isLiveSubmitPane(host)));
-    const earlier = reservation?.waitForPredecessors(
+    const submitSteer =
       directRun &&
-        activeRunQueueMode === "steer" &&
-        (fromComposer || opts.followUpMode === "steer") &&
-        reconnectSafeQueuedSendState(host) === "waiting-idle",
-    );
+      activeRunQueueMode === "steer" &&
+      (fromComposer || opts.followUpMode === "steer") &&
+      reconnectSafeQueuedSendState(host) === "waiting-idle";
+    const earlier = reservation?.waitForPredecessors(submitSteer);
     const isParked = () =>
       readParkedChatQueueRows(owner.ownerGatewayKey, admission.scope)?.has(queued.id);
     const releaseAdmittedInput = () => {
@@ -1224,6 +1225,7 @@ async function submitChat(
           deliverChatQueueItem(host, deliveryItem, {
             ...recovery,
             userInitiated: true,
+            submitSteer,
             refreshTarget,
             precedingRunIds,
             queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
