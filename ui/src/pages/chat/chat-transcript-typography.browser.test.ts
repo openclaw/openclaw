@@ -37,6 +37,7 @@ function transcriptHtml(): string {
               <div class="chat-text">
                 <h2>Response layout review</h2>
                 <p>The transcript is a reading surface with <strong>decisive phrases</strong>.</p>
+                <p>Follow <a id="bold-link" href="https://example.com/guide"><strong>Read the guide</strong></a> for details.</p>
                 <ul><li>Measure and rhythm.</li></ul>
                 <blockquote><p>A quieter voice in the conversation.</p></blockquote>
                 <div class="markdown-table">
@@ -100,6 +101,7 @@ describeBrowser("chat transcript typography", () => {
           };
           return {
             bodyInk: resolve("--text"),
+            chatInk: resolve("--chat-text"),
             strongInk: resolve("--text-strong"),
             transcript: read(".chat-text"),
             heading: read(".chat-text h2"),
@@ -113,7 +115,8 @@ describeBrowser("chat transcript typography", () => {
 
         expect(styles.transcript.fontSize).toBe("15px");
         expect(Number.parseFloat(styles.transcript.lineHeight)).toBeCloseTo(24, 1);
-        expect(styles.transcript.color).not.toBe(styles.bodyInk);
+        expect(styles.transcript.color).toBe(styles.bodyInk);
+        expect(styles.transcript.color).toBe(styles.chatInk);
         expect(styles.transcript.color).not.toBe(styles.strongInk);
         expect(styles.heading.color).toBe(styles.strongInk);
         expect(styles.heading.fontSize).toBe("19.5px");
@@ -124,6 +127,34 @@ describeBrowser("chat transcript typography", () => {
         for (const element of [styles.paragraph, styles.item, styles.quote]) {
           expect(element.textWrap).toBe("pretty");
         }
+      },
+    );
+  });
+
+  it("keeps bold link labels in the link's normal and hover colors", async () => {
+    await withBrowserPage(
+      browser.newPage({ viewport: { width: 1440, height: 900 } }),
+      async (page) => {
+        await page.setContent(
+          `<!doctype html><html data-theme="dark"><head><style>${readUiCss()}</style></head><body>${transcriptHtml()}</body></html>`,
+        );
+        const readColors = () =>
+          page.evaluate(() => {
+            const link = document.querySelector<HTMLElement>("#bold-link")!;
+            const label = link.querySelector<HTMLElement>("strong")!;
+            return {
+              link: getComputedStyle(link).color,
+              label: getComputedStyle(label).color,
+            };
+          });
+
+        const normal = await readColors();
+        expect(normal.label).toBe(normal.link);
+
+        await page.hover("#bold-link");
+        const hovered = await readColors();
+        expect(hovered.label).toBe(hovered.link);
+        expect(hovered.link).not.toBe(normal.link);
       },
     );
   });

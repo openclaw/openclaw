@@ -61,7 +61,7 @@
 
   --text: #bcbcc0;
   --text-strong: #f4f4f5;
-  --chat-text: color-mix(in srgb, var(--text) 50%, var(--text-strong));
+  --chat-text: #bcbcc0;
   --muted: #8b8b94;
   --muted-strong: #898990;
   --muted-foreground: #8b8b94;
