@@ -280,6 +280,9 @@ const automationEditMessages = {
     "To change what this automation does, take ownership of it on the Automations page first.",
   separately: "Change this automation’s owner and what it does in separate saves.",
   ownerProcess: "Only this automation’s owner can start its process. Ask them to turn it on.",
+  enableSeparately: "Save this change first, then turn the automation on.",
+  ownAuthorization:
+    "This automation has its own script, app or process authorization, so only its owner can change what it does. Make your own copy instead.",
   device:
     "You can’t save this automation on this device. Open it on a device signed in to the owner’s account.",
 };

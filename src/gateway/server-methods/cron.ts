@@ -269,12 +269,27 @@ export const cronHandlers: GatewayRequestHandlers = {
         cronConfig: cfg.cron,
       });
     if (adminRewrite) {
+      if (
+        currentJob.requiresOperatorSource ||
+        currentJob.runtimeAuthority ||
+        currentJob.streamOperatorSource ||
+        currentJob.payload.kind === "command" ||
+        currentJob.schedule.kind === "stream" ||
+        currentJob.schedule.kind === "on-exit"
+      ) {
+        respondUpdateError(new AutomationEditError("ownAuthorization"));
+        return;
+      }
       if (ownerChange && patch.ownerProfileId !== human.profileId) {
         respondUpdateError(new AutomationEditError("separately"));
         return;
       }
-      if (callerScope || !human.profileId || (!currentJob.enabled && patch.enabled === true)) {
+      if (callerScope || !human.profileId) {
         respondUpdateError(new AutomationEditError("takeOwnership"));
+        return;
+      }
+      if (!currentJob.enabled && patch.enabled === true) {
+        respondUpdateError(new AutomationEditError("enableSeparately"));
         return;
       }
       patch.ownerProfileId = human.profileId;
@@ -560,12 +575,17 @@ export const cronHandlers: GatewayRequestHandlers = {
         );
       }
       streamExecPolicy = resolveCronStreamExecPolicy(client, requiresStreamExec);
-      capture = currentJob.requiresOperatorSource
-        ? undefined
-        : resolveCronCreatorAuthorityCapture(creatorScope);
+      capture =
+        currentJob.requiresOperatorSource || keepsOwnerSource
+          ? undefined
+          : resolveCronCreatorAuthorityCapture(creatorScope);
       const runtimeAuthority = capture?.captureRuntimeAuthority();
       capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
-      if (!sharedOffer && ((touchesToolRuntime && !accountOnly) || narrowsTrustedJob)) {
+      if (
+        !sharedOffer &&
+        !keepsOwnerSource &&
+        ((touchesToolRuntime && !accountOnly) || narrowsTrustedJob)
+      ) {
         toolOptions = {
           scheduledToolPolicy:
             callerScope?.manageAll && !capture
@@ -579,7 +599,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         };
       }
       let nextJob = await validateUpdate(currentJob);
-      const agentTurnRenamed =
+      let agentTurnRenamed =
         nextJob.payload.kind === "agentTurn" && nextJob.name !== currentJob.name;
       const scriptExecutionChanged = () =>
         resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
@@ -606,6 +626,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         if (patch.name !== undefined) {
           keepPromptName(currentJob, definitionPatch, Boolean(callerScope));
           nextJob = await validateUpdate(currentJob);
+          agentTurnRenamed = false;
         }
       }
       operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
@@ -620,7 +641,10 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
       const sealed = currentJob.operatorSource;
       if ((passiveHost || keepsOwnerSource) && sealed) {
-        if (sealed.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) {
+        if (
+          sealed.executionRevision !== resolveCronOperatorExecutionRevision(currentJob) &&
+          !(keepsOwnerSource && singleField && patch.enabled === false)
+        ) {
           throw new AutomationEditError("changed");
         }
         expectedRevision = checkRevision(currentJob, expectedRevision);
