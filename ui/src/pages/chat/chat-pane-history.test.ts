@@ -1668,3 +1668,27 @@ it("preserves the older-page cursor when a tail refresh fails", async () => {
 
   expect(state.chatHistoryPagination).toBe(savedPagination);
 });
+
+it.each([true, false])(
+  "checks imported history (%s) on reveal without a new run",
+  async (imported) => {
+    const entry = {
+      role: "user",
+      content: "cached",
+      __openclaw: { id: "one", ...(imported ? { importedFrom: "claude-cli" } : {}) },
+    };
+    const messages = [entry];
+    const request = vi.fn(async (method: string) =>
+      method === "chat.history" ? { messages, sessionId: "one" } : { models: [], sessions: [] },
+    );
+    const { pane, state } = testPane(request);
+    await loadChatHistory(state);
+    pane.presented = false;
+    request.mockClear();
+    pane.presented = true;
+    await vi.dynamicImportSettled();
+    expect(request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(
+      Number(imported),
+    );
+  },
+);
