@@ -444,9 +444,9 @@ function observeModelResponse(
   captureByteStats: boolean,
   observeTiming = false,
   deferredTools?: ReadonlySet<number>,
+  timing?: ReturnType<typeof getAssistantEventTimes>,
 ): number {
   const now = Date.now();
-  const timing = kind === "chunk" && isRecord(value) ? getAssistantEventTimes(value) : undefined;
   const elapsed = Math.max(0, (timing?.first ?? now) - startedAt);
   const toolIndex =
     kind === "chunk" &&
@@ -647,7 +647,7 @@ export function createModelObserver(params: {
       output: boolean,
       observeTiming: boolean,
     ) {
-      const timing = isRecord(chunk) ? getAssistantEventTimes(chunk) : undefined;
+      const timing = isRecord(chunk) ? getAssistantEventTimes(chunk, observeTiming) : undefined;
       const elapsed = observeModelResponse(
         state,
         startedAt,
@@ -656,6 +656,7 @@ export function createModelObserver(params: {
         params.captureByteStats,
         observeTiming,
         request.deferredToolIndices,
+        timing,
       );
       if (
         !output ||

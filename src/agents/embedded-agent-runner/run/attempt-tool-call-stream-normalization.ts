@@ -257,7 +257,7 @@ export function wrapStreamFnTrimToolCallNames(
       wrapStreamObjectEvents(stream, (event) => {
         const partialState = normalize(event.partial);
         const messageState = normalize(event.message);
-        const timing = getAssistantEventTimes(event);
+        const timing = getAssistantEventTimes(event, false);
         if (
           (timing?.toolPreview || timing?.toolArrivals) &&
           typeof event.contentIndex === "number" &&
