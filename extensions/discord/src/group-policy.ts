@@ -13,6 +13,7 @@ import {
   findDiscordChannelPolicyKey,
   findDiscordGuildPolicyKey,
   getDiscordChannelPolicyBinding,
+  isDiscordChannelPolicyKeyMatched,
 } from "./channel-policy-state.js";
 
 function resolveDiscordGuildKey(
@@ -75,9 +76,9 @@ export function listDiscordChannelNameKeys(params: ChannelGroupContext): string[
   if (!match) {
     return [];
   }
-  // A key bound to a channel applies by ID only. An unbound numeric key can still be a name.
+  // A key startup matched to a channel says which channel it means. Any other can be this one's.
   return Object.keys(match.guild.channels ?? {}).filter(
-    (key) => getDiscordChannelPolicyBinding(params.accountId, match.guildKey, key) === undefined,
+    (key) => !isDiscordChannelPolicyKeyMatched(params.accountId, match.guildKey, key),
   );
 }
 

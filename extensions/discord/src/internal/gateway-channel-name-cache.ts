@@ -20,7 +20,9 @@ export class DiscordGatewayChannelNameCache {
         return;
       case GatewayDispatchEvents.GuildCreate: {
         const guild = payload.d;
-        if (!guild.unavailable) {
+        if (guild.unavailable) {
+          this.namesByGuild.delete(guild.id);
+        } else {
           this.namesByGuild.set(
             guild.id,
             new Map((guild.channels ?? []).map((channel) => [channel.id, channel.name] as const)),
@@ -29,9 +31,8 @@ export class DiscordGatewayChannelNameCache {
         return;
       }
       case GatewayDispatchEvents.GuildDelete:
-        if (!payload.d.unavailable) {
-          this.namesByGuild.delete(payload.d.id);
-        }
+        // Also sent when a server becomes unavailable. A new GUILD_CREATE brings its names back.
+        this.namesByGuild.delete(payload.d.id);
         return;
       case GatewayDispatchEvents.ChannelCreate:
       case GatewayDispatchEvents.ChannelUpdate:

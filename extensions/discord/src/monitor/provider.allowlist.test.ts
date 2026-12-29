@@ -6,7 +6,7 @@ import {
   findDiscordGuildPolicyKey,
   setDiscordPolicyBindings,
 } from "../channel-policy-state.js";
-import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
+import { listDiscordChannelNameKeys, resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import * as channels from "../resolve-channels.js";
 import * as users from "../resolve-users.js";
 import { resolveDiscordGuildEntry, resolveDiscordChannelConfigWithFallback } from "./allow-list.js";
@@ -150,7 +150,14 @@ it.each(["general", "246", undefined])(
     expect(users.resolveDiscordUserAllowlist).not.toHaveBeenCalled();
     if (channelKey) {
       expect(resolved.guildEntries?.["145"]?.channels?.["246"]?.users).toEqual(["Carol"]);
-      expect(getDiscordChannelPolicyBinding("default", "ops", channelKey)).toBe("246");
+      expect(getDiscordChannelPolicyBinding("default", "ops", channelKey)).toBe(
+        channelKey === "246" ? undefined : "246",
+      );
+      const cfg = { channels: { discord: { guilds } } };
+      expect(listDiscordChannelNameKeys({ cfg, groupSpace: "ops" })).toEqual([]);
+      expect(listDiscordChannelNameKeys({ cfg, groupSpace: "ops", accountId: "work" })).toEqual([
+        channelKey,
+      ]);
       expect(getDiscordChannelPolicyBinding("work", "ops", channelKey)).toBeUndefined();
     }
     const admit = (id: string) =>

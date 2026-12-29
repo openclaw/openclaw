@@ -102,6 +102,22 @@ describe("discord group policy", () => {
     expectPolicy({ ...context, groupChannel: "#general" }, allowed.tools);
   });
 
+  it("applies a channel ID entry to another channel with that number as its name", () => {
+    const cfg = guildConfig({ ...denied, channels: { "246": allowed } });
+    const context = { cfg, ...boundContext("246", "999") };
+    expectPolicy(context, allowed.tools, false);
+    expectPolicy({ ...context, groupChannel: "#general" }, denied.tools, true);
+  });
+
+  it("keeps a name entry's channel after that channel's own ID entry is removed", () => {
+    const cfg = guildConfig({ ...denied, channels: { ops: allowed } });
+    setDiscordPolicyBindings("default", [
+      { guildKey: "guild", channelKey: "246", channelId: "246" },
+      { guildKey: "guild", channelKey: "ops", channelId: "246" },
+    ]);
+    expectPolicy(group(cfg, "246"), allowed.tools, false);
+  });
+
   it("keeps unresolved name keys matching by name within their own account", () => {
     const guilds = { guild: { ...denied, channels: { ops: allowed } } };
     setDiscordPolicyBindings("work", [{ guildKey: "guild", channelKey: "ops", channelId: "246" }]);

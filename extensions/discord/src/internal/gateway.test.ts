@@ -377,8 +377,16 @@ describe("GatewayPlugin", () => {
 
     await dispatch(GatewayDispatchEvents.ChannelDelete, { id: "2", guild_id: "g1" });
     await dispatch(GatewayDispatchEvents.GuildDelete, { id: "g1", unavailable: true });
-    expect(names()).toEqual(["news", undefined, undefined]);
+    expect(names()).toEqual([undefined, undefined, undefined]);
+    await dispatch(GatewayDispatchEvents.ChannelUpdate, { id: "1", guild_id: "g1", name: "late" });
+    expect(names()).toEqual([undefined, undefined, undefined]);
 
+    await dispatch(GatewayDispatchEvents.GuildCreate, guild);
+    expect(names()).toEqual(["general", undefined, undefined]);
+    await dispatch(GatewayDispatchEvents.GuildCreate, { id: "g1", unavailable: true });
+    expect(names()).toEqual([undefined, undefined, undefined]);
+
+    await dispatch(GatewayDispatchEvents.GuildCreate, guild);
     await dispatch(GatewayDispatchEvents.GuildDelete, { id: "g1" });
     expect(names()).toEqual([undefined, undefined, undefined]);
 

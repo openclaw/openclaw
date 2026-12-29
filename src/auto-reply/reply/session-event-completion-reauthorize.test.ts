@@ -298,7 +298,7 @@ const rows: Array<{
     outcome: "gated",
   },
   {
-    label: "thread's parent has no known name and the server has an entry by a long numeric name",
+    label: "long numeric parent name",
     requester: OWNER,
     on: "thread",
     revoke: "channel with a long numeric name",

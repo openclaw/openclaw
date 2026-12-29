@@ -27,6 +27,22 @@ export function findDiscordGuildPolicyKey(
   return policyBindings.get(normalizeAccountId(accountId))?.guilds.get(guildId);
 }
 
+/** Whether startup matched this key to a channel, by name or as the channel's own ID. */
+export function isDiscordChannelPolicyKeyMatched(
+  accountId: string | null | undefined,
+  guildKey: string,
+  channelKey: string,
+): boolean {
+  return (
+    policyBindings
+      .get(normalizeAccountId(accountId))
+      ?.channels.some(
+        (binding) => binding.guildKey === guildKey && binding.channelKey === channelKey,
+      ) === true
+  );
+}
+
+/** The channel a name key was matched to. A key that is a channel's own ID stays usable as a name. */
 export function getDiscordChannelPolicyBinding(
   accountId: string | null | undefined,
   guildKey: string,
@@ -34,8 +50,12 @@ export function getDiscordChannelPolicyBinding(
 ): string | undefined {
   return policyBindings
     .get(normalizeAccountId(accountId))
-    ?.channels.find((binding) => binding.guildKey === guildKey && binding.channelKey === channelKey)
-    ?.channelId;
+    ?.channels.find(
+      (binding) =>
+        binding.guildKey === guildKey &&
+        binding.channelKey === channelKey &&
+        binding.channelId !== channelKey,
+    )?.channelId;
 }
 
 export function findDiscordChannelPolicyKey(
@@ -45,6 +65,10 @@ export function findDiscordChannelPolicyKey(
 ): string | undefined {
   return policyBindings
     .get(normalizeAccountId(accountId))
-    ?.channels.find((binding) => binding.guildKey === guildKey && binding.channelId === channelId)
-    ?.channelKey;
+    ?.channels.find(
+      (binding) =>
+        binding.guildKey === guildKey &&
+        binding.channelId === channelId &&
+        binding.channelKey !== channelId,
+    )?.channelKey;
 }
