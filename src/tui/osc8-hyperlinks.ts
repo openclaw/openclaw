@@ -191,7 +191,7 @@ export function markCodeLinks(styled: string, { mark, targets }: CodeLinks): str
         if (/^[!-~]$/.test(grapheme) || visibleWidth(grapheme + linkMark) === width) {
           return grapheme + linkMark;
         }
-        const standIn = width === 1 ? "x" : "\u{1f517}";
+        const standIn = "x".padEnd(width, "\u0903");
         return standIn + markNumber(targets.push({ url, standsFor: grapheme }) - 1);
       };
       return text.replace(SGR_OR_TEXT_RE, (part) =>

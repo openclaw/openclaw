@@ -427,10 +427,23 @@ describe("HyperlinkMarkdown", () => {
 
   it.each([
     ["a combining mark after inline code", `\`${list}/\u0915\`\u0903/b`, `${list}/\u0915\u0903/b`],
+    ["three spacing marks", `\`${list}/\`\u0903\u0903\u0903/b`, `${list}/\u0903\u0903\u0903/b`],
     ["a number sign", `\`${list}/\u{110bd}1/b\``, `${list}/\u{110bd}1/b`],
   ])("links all characters of an address: %s", (_name, text, url) => {
     for (const width of [17, 21, 22, 23, 24, 120]) {
       expect(linkedText(renderLinks(text, width, true))).toEqual([[url, url]]);
+    }
+  });
+
+  it.each([
+    ["two halves of a flag", `\`${list}/\u{1f1e6}\`\u{1f1f9} \`${item}\``],
+    ["a digit and its keycap", `\`${list}/1\`\ufe0f\u20e3 \`${item}\``],
+    ["a letter that joins the next space", `\`${list}\`\u0d4e \`${item}\``],
+  ])("keeps the rows when the end of the code joins the text after it: %s", (_name, text) => {
+    for (const theme of [coloredTheme, plainTheme]) {
+      for (const width of [20, 21, 22, 23, 24, 25, 120]) {
+        expect(renderLinks(text, width, true, theme)).not.toEqual([]);
+      }
     }
   });
 
