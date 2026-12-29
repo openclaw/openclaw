@@ -746,6 +746,26 @@ describe("recoverEmbeddedRunAttempt", () => {
       true,
     ]),
     [2000, promptError(providerError(shortWait, rejectedWindow))],
+    [
+      2000,
+      promptError(
+        new APIError(
+          429,
+          { param: "mode", message: 'Invalid value: "daily request limit"' },
+          undefined,
+          new Headers(shortWait),
+        ),
+      ),
+    ],
+    [
+      2000,
+      projectedWindow(
+        providerError(
+          shortWait,
+          'Invalid value for mode: "retry after 75 seconds ' + "x".repeat(4030) + '"',
+        ),
+      ),
+    ],
     [2000, projectedWindow(providerError(shortWait, rejectedWindow))],
     [
       2000,

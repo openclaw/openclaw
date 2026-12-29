@@ -17,7 +17,7 @@ const REJECTED_INPUT = new RegExp("(?:" + REJECTED_LABEL.source + ")$", "iu");
 const QUOTED_VALUE =
   /(?<quote>["'`])(?:\\.|(?!\\|\k<quote>).)*\k<quote>(?![\p{ID_Continue}"'`\\])/u;
 const QUOTED_INPUT = new RegExp("(" + REJECTED_LABEL.source + ")" + QUOTED_VALUE.source, "gisu");
-const OFFER = /^\s*[.,;]?\s*supported values(?: are)?:/iu;
+const OFFER = /^\s*(?:[.,;]\s*)?supported values(?: are)?:/iu;
 
 export function namesRejectedField(label: string) {
   return /\sfor\s/iu.test(label) && /:[ \t]*$/u.test(label);
@@ -187,8 +187,6 @@ export function withoutRejectedInput(
     const label = REJECTED_INPUT.exec(prefix)?.[0];
     let value: string | undefined;
     if (label && canOmit(label, text.slice(endIndex + 1))) {
-      // A matching parameter binds a value, but a separate error envelope
-      // still describes a failure unless the message explicitly names the field.
       const named = namesRejectedField(label);
       const data = safeParseJson(json);
       if (
@@ -342,6 +340,15 @@ export type ProxyDiagnostic = {
   type?: string;
 };
 
+function independentHttpBody(raw: string) {
+  const body = stripRetryTiming(raw);
+  if (!body.startsWith("{") && !body.startsWith("[")) {
+    return body;
+  }
+  const first = extractBalancedJsonPrefix(body);
+  return first && !/[[{]/u.test(body.slice(first.endIndex + 1)) ? first.json : body;
+}
+
 function independentAttemptList(envelope: unknown) {
   const attempts = providerAttemptList(envelope);
   return Array.isArray(attempts) && attempts.length === 0 ? undefined : attempts;
@@ -374,7 +381,7 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
       // A nested HTTP response can exceed the preview limit. Read its status
       // and JSON together before bounding the diagnostic.
       const http = proxy && independent ? extractErrorHttpStatus(text, "rejection") : null;
-      const body = http && http.code >= 500 ? stripRetryTiming(http.rest) : text;
+      const body = http && http.code >= 500 ? independentHttpBody(http.rest) : text;
       if (http && http.code >= 500 && body.startsWith("[")) {
         // A complete one-item response identifies one diagnostic. Never
         // promote a clipped array or pick a winner from competing entries.

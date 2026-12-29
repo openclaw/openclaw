@@ -288,8 +288,6 @@ function proxyDiagnosticReason(raw: string | ProxyDiagnostic, provider: string |
         : { code: raw.status, rest: raw.message ?? "" };
   const body = status?.rest ?? text;
   const wrapper = typeof raw === "string" ? readDiagnostic(body) : raw;
-  // A clipped array can contain a superseded attempt. A closed text label
-  // such as [Maintenance] is prose and keeps its independent HTTP status.
   const start = body.trimStart();
   if (
     !wrapper &&

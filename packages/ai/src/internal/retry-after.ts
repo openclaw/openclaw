@@ -379,6 +379,16 @@ export function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
 
 type FilterRetryText = (text: string) => string;
 
+export function providerErrorBody(error: unknown) {
+  const response = ownDataValue(error, "response");
+  return (
+    ownDataValue(error, "errorBody") ??
+    ownDataValue(error, "body") ??
+    ownDataValue(response, "body") ??
+    ownDataValue(response, "data")
+  );
+}
+
 export function parseGoogleRetryDelaySeconds(
   value: unknown,
   filterText?: FilterRetryText,
@@ -393,21 +403,12 @@ export function parseGoogleRetryDelaySeconds(
     if (typeof value === "string") {
       return delay(value);
     }
-    const response = ownDataValue(value, "response");
-    const candidates = [
-      value,
-      ownDataValue(value, "error"),
-      ownDataValue(value, "message"),
-      ownDataValue(value, "errorBody"),
-      ownDataValue(value, "body"),
-      ownDataValue(response, "body"),
-      ownDataValue(response, "data"),
-    ];
+    const body = providerErrorBody(value) ?? ownDataValue(value, "error");
     return maxDefined(
-      ...candidates.flatMap((candidate) => [
-        delay(candidate),
-        typeof candidate === "string" ? undefined : delay(ownDataValue(candidate, "error")),
-      ]),
+      delay(value),
+      delay(ownDataValue(value, "message")),
+      delay(body),
+      delay(ownDataValue(body, "error")),
     );
   } catch {
     return undefined;
@@ -430,13 +431,9 @@ export function resolveProviderErrorRetrySeconds(
     if (explicitSeconds !== undefined || timing?.resetSeconds === undefined) {
       return explicitSeconds;
     }
-    const response = ownDataValue(error, "response");
     const textSources = [
       ownDataValue(error, "message"),
-      ownDataValue(error, "errorBody"),
-      ownDataValue(error, "body"),
-      ownDataValue(response, "body"),
-      ownDataValue(response, "data"),
+      providerErrorBody(error),
       ownDataValue(ownDataValue(error, "error"), "message"),
     ];
     return textSources.some((source) =>

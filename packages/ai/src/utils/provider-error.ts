@@ -2,7 +2,7 @@ import { asOptionalRecord, stableStringify } from "@openclaw/normalization-core"
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { resolveProviderErrorRetrySeconds } from "../internal/retry-after.js";
+import { providerErrorBody, resolveProviderErrorRetrySeconds } from "../internal/retry-after.js";
 import {
   isRedactedDiagnosticJson,
   projectDiagnosticValue,
@@ -135,8 +135,7 @@ function projectionSource(snapshot: unknown) {
     asOptionalRecord(error?.error) ??
     asOptionalRecord(response?.error) ??
     asOptionalRecord(asOptionalRecord(error?.payload)?.error);
-  const bodyValue =
-    error?.errorBody ?? error?.body ?? response?.body ?? response?.data ?? nestedError;
+  const bodyValue = providerErrorBody(error) ?? nestedError;
   return { error, response, nestedError, bodyValue };
 }
 

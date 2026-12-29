@@ -1,3 +1,4 @@
+import { projectDiagnosticValue } from "@openclaw/ai/diagnostics";
 import {
   captureApiRejection,
   extractProviderFailureDetails,
@@ -52,10 +53,19 @@ export function classificationMessage(
     withoutRejectedInput(selected.message, { rejected, param: selected.param });
   }
   const message = withoutRejectedInput(raw, { rejected, selected });
-  return {
-    message: clipped && rejected?.length ? cleanDetail(message, rejected) : message,
-    selected,
-  };
+  if (!clipped || !rejected?.length) {
+    return { message, selected };
+  }
+  const preview = stripRetryTiming(message);
+  return { message: cleanDetail(preview, rejected) + message.slice(preview.length), selected };
+}
+
+export function promptRetryMessage(raw: string, error: unknown) {
+  if (!REJECTED_LABEL.test(raw)) {
+    return raw;
+  }
+  const { rejection } = captureApiRejection(raw, projectDiagnosticValue(error));
+  return withoutRejectedInput(raw, { selected: rejection });
 }
 
 export function classificationSignal(input: FailoverSignal) {

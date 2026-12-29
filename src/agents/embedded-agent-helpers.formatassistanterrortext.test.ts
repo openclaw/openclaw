@@ -725,6 +725,11 @@ describe("formatAssistantErrorText", () => {
         ["HTTP 503: [Maintenance] Dependency unavailable", "server_error"],
         ["HTTP 503: [Maintenance (planned)] Dependency unavailable", "server_error"],
         ["HTTP 503: [Maintenance & repairs] Dependency unavailable", "server_error"],
+        ['HTTP 503: {"message":"Dependency incident."} (upstream gateway)', "server_error"],
+        ['HTTP 503: [{"message":"Dependency incident."}] via proxy', "server_error"],
+        ['HTTP 503: {"attempts":[{"status":503}]} via proxy', "format"],
+        ['HTTP 503: {"message":"Dependency incident." via proxy', "format"],
+        ['HTTP 503: {"code":"unknown_parameter"} via proxy', "format"],
         ["HTTP 503: [0, 1]", "format"],
         ['HTTP 503: [true, {"status":503}]', "format"],
         ["HTTP 503: [Service Unavailable]", "overloaded"],
@@ -1716,8 +1721,20 @@ describe("formatAssistantErrorText", () => {
       }
     }
     const errorBody = { message: "Too many requests" };
-    const shadow = { status: 429, headers, errorBody, body: { details: [nested] } };
-    expect(projectProviderError(shadow).retryAfterMs).toBe(2000);
+    for (const entry of [info, nested]) {
+      const stale = { details: [entry] };
+      for (const fields of [
+        { errorBody, body: stale },
+        { errorBody, body: JSON.stringify(stale) },
+        { body: errorBody, response: { data: stale } },
+      ]) {
+        const projected = projectProviderError({ status: 429, headers, ...fields });
+        expect(projected.retryAfterMs).toBe(2000);
+        expect(
+          buildAssistantFailoverSignal(makeAssistantMessageFixture(projected)).retryAfterMs,
+        ).toBe(2000);
+      }
+    }
   });
 
   it("projects a nested RetryInfo before clipping the body preview", () => {

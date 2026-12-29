@@ -29,7 +29,7 @@ import {
   readErrorRetrySignal,
   resolveRetryAfterMs,
 } from "../../failover/retry-evidence.js";
-import { classificationSignal } from "../../failover/signal-details.js";
+import { classificationSignal, promptRetryMessage } from "../../failover/signal-details.js";
 import type { FailoverReason } from "../../failover/signal.js";
 import { AgentHarnessModelRequestPolicyError } from "../../harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../live-model-switch-error.js";
@@ -692,13 +692,15 @@ export async function recoverEmbeddedRunAttempt(input: {
     attempt.itemLifecycle.activeCount === 0;
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
-  // Keep the original error for reporting. Quota decisions need the same
-  // parameter binding as classification, before the signal becomes plain text.
   const retrySignal =
     !promptError && recoveryReason === "rate_limit" && assistantSignal
       ? classificationSignal(assistantSignal).signal
       : assistantSignal;
-  const retryMessage = promptError ? formatErrorMessage(promptError) : retrySignal?.message;
+  const message = promptError ? formatErrorMessage(promptError) : retrySignal?.message;
+  const retryMessage =
+    promptError && message && recoveryReason === "rate_limit"
+      ? promptRetryMessage(message, promptError)
+      : message;
   const rejectedWithoutOutput =
     canResumeStep &&
     !outputLimitFailure &&

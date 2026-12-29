@@ -228,8 +228,6 @@ export function readErrorRetrySignal(message: string, error: unknown, rawMessage
 }
 
 export function hasLongWindowRateLimitEvidence(raw: string | undefined): boolean {
-  // The controller also receives raw prompt errors. A rejected value must
-  // neither create a quota window nor cancel a genuine long-window limit.
   const message = raw && withoutRejectedInput(raw);
   return Boolean(
     message &&

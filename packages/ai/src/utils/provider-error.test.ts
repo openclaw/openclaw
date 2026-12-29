@@ -650,7 +650,7 @@ describe("projectProviderError", () => {
       },
     );
     expect(projectProviderError(error).stopReason).toBe("error");
-    expect(descriptorReads).toBe(64 + 10);
+    expect(descriptorReads).toBe(64 + 7);
   });
   it("caps descriptor reads across a branching hostile graph", () => {
     let descriptorReads = 0;
@@ -667,7 +667,7 @@ describe("projectProviderError", () => {
         },
       );
     expect(projectProviderError(createNode()).stopReason).toBe("error");
-    expect(descriptorReads).toBe(64 * 64 + 33);
+    expect(descriptorReads).toBe(64 * 64 + 13);
   });
   it.each([
     ["value", "late-discriminator-secret", "name", "api_key"],
