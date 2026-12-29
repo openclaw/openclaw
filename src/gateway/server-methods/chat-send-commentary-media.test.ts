@@ -162,6 +162,7 @@ it.for([
             "private/detail.png",
             "first/cover",
             "last/detail.png",
+            "progress/cover progress/extra.png",
             "progress/cover",
             "progress/extra.png",
           ].map((file) => path.join(worktree, file))
@@ -481,7 +482,6 @@ it.for([
             "private/cover private/detail.png",
             "first/cover",
             "last/detail.png",
-            "progress/cover progress/extra.png",
             "progress/cover",
             "progress/extra.png",
           ]);

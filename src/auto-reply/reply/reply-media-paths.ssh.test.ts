@@ -85,16 +85,30 @@ it("hydrates channel media from the bridge instead of the host mirror", async ()
   expect(dispose).toHaveBeenCalledOnce();
 });
 
-it("recovers separate remote files when the combined path is missing", async () => {
-  readFile
-    .mockRejectedValueOnce(Object.assign(new Error("missing"), { code: "ENOENT" }))
-    .mockResolvedValueOnce(Buffer.from("%PDF-1.4\n%cover\n%%EOF"));
+it("keeps separate remote files without reading the combined path", async () => {
+  const cover = Buffer.from("%PDF-1.4\n%cover\n%%EOF");
+  readFile.mockResolvedValueOnce(cover);
   const { payload } = normalizeReplyPayloadDirectives({
     payload: { text: "Ready\nMEDIA:notes/cover other/draft.md" },
   });
   const result = await normalizer()(payload);
   expect(result.text).toBe("Ready");
   expect(result.attachments?.map((file) => file.name)).toEqual(["cover", "draft.md"]);
+  expect(await fs.readFile(result.mediaUrls![0]!)).toEqual(cover);
+  expect(await fs.readFile(result.mediaUrls![1]!)).toEqual(bytes);
+  expect(readFile).toHaveBeenCalledTimes(2);
+});
+
+it("reads a spaced remote path after both separate files were absent", async () => {
+  const missing = Object.assign(new Error("missing"), { code: "ENOENT" });
+  readFile.mockRejectedValueOnce(missing).mockRejectedValueOnce(missing);
+  const { payload } = normalizeReplyPayloadDirectives({
+    payload: { text: "Ready\nMEDIA:notes/Quarterly reports/draft.md" },
+  });
+  const result = await normalizer()(payload);
+  expect(result.text).toBe("Ready");
+  expect(result.mediaUrls).toHaveLength(1);
+  expect(await fs.readFile(result.mediaUrl!)).toEqual(bytes);
   expect(readFile).toHaveBeenCalledTimes(3);
 });
 

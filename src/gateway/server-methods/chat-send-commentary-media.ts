@@ -293,6 +293,9 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
                       blocks,
                     ]),
                   );
+                  // Only prepared keys have display blocks. Authored alternatives
+                  // may be individual references in the same unquoted directive.
+                  const managedUrls = new Set(managedMedia.keys());
                   const displayContent: unknown[] = [];
                   for (const [index, raw] of originalContent.entries()) {
                     const block = asOptionalRecord(raw);
@@ -303,7 +306,7 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
                     const segments = splitAssistantMediaText(
                       block.text,
                       (source) => mediaByKey.get(normalizeMediaReferenceForComparison(source)),
-                      authoredMedia,
+                      managedUrls,
                     ).segments ?? [{ type: "text" as const, text: block.text }];
                     displayContent.push({ ...block, text: "" });
                     for (const segment of segments) {
