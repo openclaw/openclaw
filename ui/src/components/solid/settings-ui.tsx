@@ -276,6 +276,7 @@ export function SettingsRow(props: SettingsRowProps & { role?: "alert" | "status
 export function SettingsNavRow(
   props: Omit<SettingsRowProps, "stacked" | "stackedOnNarrow"> & {
     href?: string;
+    disabled?: boolean;
     onClick: () => void;
   },
 ) {
@@ -284,6 +285,7 @@ export function SettingsNavRow(
     <Row
       type={props.href ? undefined : "button"}
       href={props.href}
+      disabled={props.href ? undefined : props.disabled}
       class="settings-row settings-row--nav"
       id={props.setting}
       data-settings-info={props.info ? "" : undefined}

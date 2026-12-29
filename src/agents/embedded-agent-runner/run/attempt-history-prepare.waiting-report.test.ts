@@ -7,6 +7,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
+import { resetSessionEntryLifecycle } from "../../../config/sessions/session-accessor.lifecycle.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { cleanupSessionStateForTest } from "../../../test-utils/session-state-cleanup.js";
@@ -108,11 +109,10 @@ async function prepareRequest(
   return agent.state.messages;
 }
 
-async function sendAfterReport(params: { provider: string; replyChars: number; window: number }) {
+async function openChat() {
   const dir = tempDirs.make("openclaw-waiting-report-");
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
   setRuntimeConfigSnapshot({});
-  const startedAt = Date.now() - 10_000;
   const target = {
     agentId: "main",
     sessionId: "waiting-report",
@@ -120,16 +120,23 @@ async function sendAfterReport(params: { provider: string; replyChars: number; w
     storePath: path.join(dir, "openclaw-agent.sqlite"),
   };
   await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+  return { dir, target };
+}
+
+const reply = (text: string, timestamp: number) => ({
+  ...buildAssistantMessage({
+    model: { api: "openai-completions", provider: "first", id: "model" },
+    content: [{ type: "text", text }],
+    stopReason: "stop",
+    usage: buildUsageWithNoCost({}),
+  }),
+  timestamp,
+});
+
+async function sendAfterReport(params: { provider: string; replyChars: number; window: number }) {
+  const { dir, target } = await openChat();
+  const startedAt = Date.now() - 10_000;
   const manager = await SessionManager.openAsync(target, dir);
-  const reply = (text: string, timestamp: number) => ({
-    ...buildAssistantMessage({
-      model: { api: "openai-completions", provider: "first", id: "model" },
-      content: [{ type: "text", text }],
-      stopReason: "stop",
-      usage: buildUsageWithNoCost({}),
-    }),
-    timestamp,
-  });
   await manager.appendMessageAsync(makeUserMessage("Start the audit", startedAt));
   await manager.appendMessageAsync(reply("Started audit-7.", startedAt + 1));
   await manager.appendMessageAsync(makeUserMessage("Explain the plan", startedAt + 2));
@@ -151,7 +158,7 @@ async function sendAfterReport(params: { provider: string; replyChars: number; w
   const stored = (await SessionManager.openAsync(target, dir)).buildSessionContext().messages;
   expect(JSON.stringify(stored)).toContain(REPORT);
   const sent = await prepareRequest(target, dir, params, "What did the audit find?");
-  return { dir, target, reply, sent };
+  return { dir, target, sent };
 }
 
 it("sends a waiting subagent report to the model that wrote the last reply", async () => {
@@ -172,7 +179,7 @@ it.each([
 
 it("keeps the switch view unchanged on the next request after a reopen", async () => {
   const params = { provider: "second", replyChars: 6_000, window: 16_000 };
-  const { dir, target, reply, sent } = await sendAfterReport(params);
+  const { dir, target, sent } = await sendAfterReport(params);
   expect(JSON.stringify(sent)).not.toContain("p".repeat(6_000));
   const manager = await SessionManager.openAsync(target, dir);
   await manager.appendMessageAsync(
@@ -186,4 +193,58 @@ it("keeps the switch view unchanged on the next request after a reopen", async (
     messages.map((message) => Reflect.get(message as object, "content"));
   expect(content(next).slice(0, sent.length)).toEqual(content(sent));
   expect(next).toHaveLength(sent.length + 2);
+});
+
+async function openChatWithTurns() {
+  const chat = await openChat();
+  let timestamp = Date.now() - 100_000;
+  const say = async (user: string, answer: string) => {
+    const manager = await SessionManager.openAsync(chat.target, chat.dir);
+    await manager.appendMessageAsync(makeUserMessage(user, timestamp++));
+    await manager.appendMessageAsync(reply(answer, timestamp++));
+  };
+  return { ...chat, say };
+}
+
+const second = { provider: "second", window: 16_000 };
+const count = (text: string, part: string) => text.split(part).length - 1;
+
+it.each([
+  ["whole", 100],
+  ["shortened", 3_000],
+])("shows a new model nothing from before a reset (%s chat)", async (size, chars) => {
+  const { dir, target, say } = await openChatWithTurns();
+  await say("OLD GOAL", `OLD ANSWER ${"o".repeat(chars)}`);
+  await resetSessionEntryLifecycle({
+    agentId: target.agentId,
+    storePath: target.storePath,
+    target: { canonicalKey: target.sessionKey, storeKeys: [target.sessionKey] },
+    resetBoundary: { context: "clear", reason: "reset", cwd: dir },
+    buildNextEntry: ({ currentEntry }) => {
+      assert(currentEntry);
+      return { ...currentEntry, updatedAt: currentEntry.updatedAt + 1 };
+    },
+  });
+  await say("NEW GOAL", `NEW ANSWER ${"n".repeat(chars)}`);
+  await say("NEW FOLLOW-UP", `LATER ANSWER ${"l".repeat(chars)}`);
+  const sent = JSON.stringify(await prepareRequest(target, dir, second, "Continue"));
+  expect(sent).not.toContain("OLD GOAL");
+  expect(sent).not.toContain("OLD ANSWER");
+  expect(count(sent, "NEW GOAL")).toBe(1);
+  expect(count(sent, "NEW FOLLOW-UP")).toBe(1);
+  expect(sent.includes("NEW ANSWER")).toBe(size === "whole");
+});
+
+it("keeps the chat shortened when the database reopens before the new model replies", async () => {
+  const { dir, target, say } = await openChatWithTurns();
+  await say("GOAL", `FIRST ANSWER ${"a".repeat(3_000)}`);
+  await say("FOLLOW-UP", `LAST ANSWER ${"b".repeat(3_000)}`);
+  const before = JSON.stringify(await prepareRequest(target, dir, second, "FIRST QUESTION"));
+  await cleanupSessionStateForTest({ stateDir: dir });
+  const after = JSON.stringify(await prepareRequest(target, dir, second, "SECOND QUESTION"));
+  expect(before).not.toContain("FIRST ANSWER");
+  expect(after).not.toContain("FIRST ANSWER");
+  for (const text of ["GOAL", "FOLLOW-UP", "LAST ANSWER", "FIRST QUESTION"]) {
+    expect(count(after, text)).toBe(1);
+  }
 });
