@@ -5035,6 +5035,18 @@ it.each(
       exact: false,
     },
     {
+      name: "interior source fragment",
+      chunks: ["b", "abc"],
+      rules: [
+        { from: /^b(?=(a)b(c)!)/u, to: "$1$&$2" },
+        { from: /abc(?=!)/u, to: "" },
+        { from: /^b/u, to: "" },
+        { from: "abc", to: "X" },
+      ],
+      expected: "X!",
+      exact: false,
+    },
+    {
       name: "pre-match prefix copied",
       chunks: ["HA", "B"],
       rules: [
@@ -6220,12 +6232,16 @@ it.each([false, true].flatMap((forward) => [false, true].map((extra) => ({ forwa
 
 it.each(
   [true, false].flatMap((late) =>
-    ["consumed", "direct", "lookahead", "generated", "inherited"].map((kind) => ({ late, kind })),
+    ["consumed", "direct", "lookahead", "generated", "inherited", "behind"].map((kind) => ({
+      late,
+      kind,
+    })),
   ),
 )("capture requires earlier prefix: late=$late kind=$kind", async ({ late, kind }) => {
   const inherited = kind === "inherited";
   const generated = kind === "generated";
-  const direct = kind !== "consumed" && !inherited;
+  const behind = kind === "behind";
+  const direct = kind !== "consumed" && !inherited && !behind;
   const lookahead = kind === "lookahead";
   const start = 1_800_000_000_000;
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
@@ -6234,27 +6250,32 @@ it.each(
   const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
     wrapStreamFnTextTransforms({
       streamFn: () => queue,
-      output: generated
+      output: behind
         ? [
-            { from: /^(H)A/u, to: "$1X" },
-            { from: "H", to: "" },
+            { from: /(?<=(H))(A):/u, to: "$1$2X" },
+            { from: /H|A(?!X):?/gu, to: "" },
           ]
-        : inherited
+        : generated
           ? [
-              { from: /^H(A)/u, to: "$1$1" },
-              { from: /^AA(B)/u, to: "$1:" },
+              { from: /^(H)A/u, to: "$1X" },
+              { from: "H", to: "" },
             ]
-          : lookahead
+          : inherited
             ? [
-                { from: /^H(?=(A))/u, to: "$1" },
-                { from: /^A$/u, to: "" },
+                { from: /^H(A)/u, to: "$1$1" },
+                { from: /^AA(B)/u, to: "$1:" },
               ]
-            : direct
+            : lookahead
               ? [
-                  { from: /^H(A)/u, to: "$1:" },
-                  { from: /^[HA]$/u, to: "" },
+                  { from: /^H(?=(A))/u, to: "$1" },
+                  { from: /^A$/u, to: "" },
                 ]
-              : [{ from: /^H(A):/u, to: "$1" }],
+              : direct
+                ? [
+                    { from: /^H(A)/u, to: "$1:" },
+                    { from: /^[HA]$/u, to: "" },
+                  ]
+                : [{ from: /^H(A):/u, to: "$1" }],
     }),
     {
       runId: "prefix",
@@ -6296,7 +6317,17 @@ it.each(
       seen.push([event.delta, Boolean(event.buffered)]);
     }
   }
-  const expected = inherited ? "B:!" : generated ? "X!" : lookahead ? "AA!" : direct ? "A:!" : "A!";
+  const expected = behind
+    ? "AX!"
+    : inherited
+      ? "B:!"
+      : generated
+        ? "X!"
+        : lookahead
+          ? "AA!"
+          : direct
+            ? "A:!"
+            : "A!";
   expect(seen).toEqual([[expected, false]]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
   expect(await exportedTiming()).toEqual(
@@ -6304,6 +6335,51 @@ it.each(
       ? { first: undefined, bound: 100, generation: undefined }
       : { first: direct ? 20 : 40, bound: undefined, generation: direct ? 100 : 80 },
   );
+});
+
+it.each([false, true])("shared sticky output rules: stacked=%s", async (stacked) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const source = createAssistantMessageEventStream();
+  const model = makeCompletionsModel();
+  const pattern = /./uy;
+  const x = { from: pattern, to: "X" };
+  const y = { from: pattern, to: "Y" };
+  const inner = wrapStreamFnTextTransforms({
+    streamFn: () => source,
+    output: stacked ? [x] : [x, y],
+  });
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    stacked ? wrapStreamFnTextTransforms({ streamFn: inner, output: [y] }) : inner,
+    {
+      runId: "sticky",
+      provider: model.provider,
+      model: model.id,
+      api: model.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "sticky",
+    },
+  )(model, { messages: [] });
+  for (const [ms, delta] of [
+    [20, "a"],
+    [40, "b"],
+  ] as const) {
+    clock.mockReturnValue(start + ms);
+    source.push({ type: "text_delta", contentIndex: 0, delta }, { trackTextAppends: true });
+  }
+  clock.mockReturnValue(start + 100);
+  const message = createAssistantOutput(model);
+  message.content = [];
+  finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
+  const seen = [];
+  for await (const event of stream) {
+    if (event.type === "text_delta") {
+      seen.push([event.delta, Boolean(event.buffered)]);
+    }
+  }
+  expect(seen).toEqual([["XY", false]]);
+  expect((await stream.result()).content).toEqual([]);
+  expect(await exportedTiming()).toEqual({ first: 20, bound: undefined, generation: 80 });
 });
 
 it.each([false, true])("complete replay of copied owner: needs fresh=%s", async (fresh) => {

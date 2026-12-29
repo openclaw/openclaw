@@ -308,6 +308,7 @@ function projectSlices(
   const slices: ProjectedSlice[] = [];
   let matchStart = 0;
   let requiredInput: number | undefined;
+  let requiredEnd: number | undefined;
   const append = (
     source: ProjectedSlice,
     end: number,
@@ -318,6 +319,7 @@ function projectSlices(
   ) => {
     const { owner } = source;
     const requiredFrom = Math.min(source.requiredFrom ?? owner, requiredInput ?? owner);
+    const requiredTo = Math.max(source.requiredTo ?? owner, requiredEnd ?? owner);
     let available = source.available;
     if (
       completion &&
@@ -337,13 +339,14 @@ function projectSlices(
     if (
       previous?.owner === owner &&
       previous.requiredFrom === requiredFrom &&
+      previous.requiredTo === requiredTo &&
       previous.available === available &&
       previous.offset === undefined &&
       offset === undefined
     ) {
       previous.end = end;
     } else {
-      slices.push({ owner, end, available, offset, requiredFrom, generated });
+      slices.push({ owner, end, available, offset, requiredFrom, requiredTo, generated });
     }
   };
   const sliceAt = (position: number) => {
@@ -382,6 +385,24 @@ function projectSlices(
           origin.offset === undefined ? undefined : origin.offset + Math.max(0, start - left);
         const generated =
           anchor === undefined ? undefined : [...(origin.generated ?? []), step, anchor];
+        if (generated) {
+          for (let k = first + 1; k < input.length && input[k - 1]!.end < end; k++) {
+            const current = input[k]!;
+            const previous = input[k - 1]!;
+            const previousStart = input[k - 2]?.end ?? 0;
+            if (
+              previous.generated !== current.generated ||
+              current.offset !== (previous.offset ?? 0) + previous.end - previousStart
+            ) {
+              generated.push(
+                -1,
+                previous.end - start,
+                current.offset ?? -1,
+                ...(current.generated ?? []),
+              );
+            }
+          }
+        }
         const offset = generated ? output - matchStart - shift : undefined;
         append(source, output + literalLength, undefined, offset, undefined, generated);
       }
@@ -419,11 +440,20 @@ function projectSlices(
     }
     cursor = end;
     matchStart = start;
-    for (let index = sliceAt(start); index < input.length; index++) {
+    let readStart = start;
+    let readEnd = end;
+    for (const span of spans) {
+      if (span && span[1] > span[0]) {
+        readStart = Math.min(readStart, span[0]);
+        readEnd = Math.max(readEnd, span[1]);
+      }
+    }
+    for (let index = sliceAt(readStart); index < input.length; index++) {
       const matched = input[index]!;
       const first = matched.requiredFrom ?? matched.owner;
       requiredInput = Math.min(requiredInput ?? first, first);
-      if (matched.end >= end) {
+      requiredEnd = Math.max(requiredEnd ?? 0, matched.requiredTo ?? matched.owner);
+      if (matched.end >= readEnd) {
         break;
       }
     }
@@ -449,6 +479,7 @@ function projectSlices(
       projectLiteral(text, start, literalEnd, to, start + shift, project);
     }
     requiredInput = undefined;
+    requiredEnd = undefined;
     shift += width - (end - start);
   }
   if (cursor < text.length) {
@@ -479,12 +510,12 @@ export function applyPluginTextReplacements(
   replacements?: PluginTextReplacement[],
   dataRanges?: RuntimeContextDataRange[],
   queuedPrefix?: QueuedPrefix,
+  independent?: PluginTextReplacement[],
 ): string {
   if (!replacements || replacements.length === 0 || !text) {
     return text;
   }
   let next = text;
-  const independent = queuedPrefix?.standalone ? copyReplacementState(replacements) : undefined;
   if (independent && queuedPrefix?.sourceStart !== undefined) {
     queuedPrefix.standaloneRange ??= { sourceStart: queuedPrefix.sourceStart };
   }
@@ -591,20 +622,22 @@ function transformContentText(
   return next;
 }
 
-function copyReplacementState(replacements: PluginTextReplacement[]) {
+function copyLayers(layers: PluginTextReplacement[][]) {
   const patterns = new Map<RegExp, RegExp>();
-  return replacements.map(({ from, to }) => {
-    if (typeof from === "string") {
-      return { from, to };
-    }
-    let copy = patterns.get(from);
-    if (!copy) {
-      copy = new RegExp(from.source, from.flags);
-      copy.lastIndex = from.lastIndex;
-      patterns.set(from, copy);
-    }
-    return { from: copy, to };
-  });
+  return layers.map((replacements) =>
+    replacements.map(({ from, to }) => {
+      if (typeof from === "string") {
+        return { from, to };
+      }
+      let copy = patterns.get(from);
+      if (!copy) {
+        copy = new RegExp(from.source, from.flags);
+        copy.lastIndex = from.lastIndex;
+        patterns.set(from, copy);
+      }
+      return { from: copy, to };
+    }),
+  );
 }
 
 function sharedSourceEnd(prefix: QueuedPrefix, start: number) {
@@ -643,9 +676,16 @@ function sharedSourceEnd(prefix: QueuedPrefix, start: number) {
 }
 
 function applyLayers(text: string, layers: PluginTextReplacement[][], prefix?: QueuedPrefix) {
+  const independent = prefix?.standalone ? copyLayers(layers) : undefined;
   let result = text;
-  for (const replacements of layers) {
-    result = applyPluginTextReplacements(result, replacements, undefined, prefix);
+  for (const [index, replacements] of layers.entries()) {
+    result = applyPluginTextReplacements(
+      result,
+      replacements,
+      undefined,
+      prefix,
+      independent?.[index],
+    );
   }
   return result;
 }
@@ -662,7 +702,7 @@ function transformAssistantEventText(
   copyAssistantEventTimes(event, next);
   if (next.type === "text_delta" && typeof next.delta === "string") {
     const timing = prepareAssistantTextProjection(next, observeTiming, (original) => {
-      const saved = layers.map(copyReplacementState);
+      const saved = copyLayers(layers);
       return () => transformAssistantEventText(original, saved, true);
     });
     const length = timing?.firstTextLength;
@@ -683,7 +723,7 @@ function transformAssistantEventText(
       (observeTiming || timing?.trackTextAppends === true) &&
       length !== undefined &&
       length < source.length
-        ? layers.map(copyReplacementState)
+        ? copyLayers(layers)
         : undefined;
     const rewritten = applyLayers(source, layers, prefix);
     next.delta = rewritten;
@@ -706,7 +746,7 @@ function transformAssistantEventText(
                   (arrivals && sourceEnd < source.length ? source.slice(0, sourceEnd) : undefined),
               };
               if (arrivals) {
-                applyLayers(source, initial.map(copyReplacementState), proven);
+                applyLayers(source, copyLayers(initial), proven);
                 for (const range of [proven, proven.standaloneRange]) {
                   if (sourceEnd <= sourceStart || (range?.sourceStart ?? 0) > outputStart) {
                     proven.length = 0;
@@ -726,13 +766,12 @@ function transformAssistantEventText(
                 proven.standalone ??
                 (sourceEnd === source.length
                   ? rewritten
-                  : applyLayers(source.slice(0, sourceEnd), initial.map(copyReplacementState)));
+                  : applyLayers(source.slice(0, sourceEnd), copyLayers(initial)));
               if (
                 proven.reconstructed &&
                 sourceStart > 0 &&
                 sourceEnd < source.length &&
-                early ===
-                  applyLayers(source.slice(0, sourceStart), initial.map(copyReplacementState))
+                early === applyLayers(source.slice(0, sourceStart), copyLayers(initial))
               ) {
                 return { text: early, end: 0 };
               }

@@ -79,6 +79,7 @@ export type AssistantTextSlice = {
   end: number;
   owner: number;
   requiredFrom?: number;
+  requiredTo?: number;
   available?: number[];
 };
 type TextArrival = {
@@ -204,8 +205,17 @@ function combineTextTiming(
         };
       }
     } else {
+      const snapshotOnly =
+        start.textAppends &&
+        !start.trackTextAppends &&
+        !end.trackTextAppends &&
+        !start.pendingOutput &&
+        !end.pendingOutput &&
+        end.snapshotAt === undefined &&
+        (start.snapshotAt !== undefined || start.textAppends.snapshotAt !== undefined);
       textAppends = {
         ...textArrival(end, suffixBuffered),
+        unverifiedText: snapshotOnly ? true : end.unverifiedText,
         end: prefix.length + suffixLength,
         previous: textAppends,
       };
@@ -548,7 +558,7 @@ export function updateAssistantTextPrefix(
     let live: TextAppend | undefined;
     let first: TextAppend | undefined;
     let foundLive = false;
-    for (const [i, { end, owner, available, requiredFrom }] of slices.entries()) {
+    for (const [i, { end, owner, available, requiredFrom, requiredTo }] of slices.entries()) {
       const inputIndex = originals.length - 1 - owner;
       const part = originals[inputIndex];
       const start = slices[i - 1]?.end ?? 0;
@@ -556,6 +566,11 @@ export function updateAssistantTextPrefix(
         continue;
       }
       const sourceStart = part.previous?.end ?? times.firstTextLength;
+      const requiresLive =
+        part.pendingOutput === "text" &&
+        originals
+          .slice(originals.length - 1 - (requiredTo ?? owner), inputIndex)
+          .some((input) => !input.pendingOutput);
       const availableBy = (index: number, firstAt: number) => {
         for (let j = requiredFrom ?? owner; j < index; j++) {
           const prerequisite = originals[originals.length - 1 - j];
@@ -578,6 +593,13 @@ export function updateAssistantTextPrefix(
             return prior?.arrival ? { ...result, arrival: prior.arrival } : result;
           }
         : undefined;
+      const sharesEarlierOutput = (
+        earlier: TextProjection,
+        later: TextProjection,
+        offset: number,
+      ) =>
+        earlier.text.length > offset &&
+        earlier.text.codePointAt(offset) === later.text.codePointAt(offset);
       const complete = (offset: number, origin: TextArrival): TextProjection | undefined => {
         if (available === undefined || !projectThrough) {
           return undefined;
@@ -602,7 +624,11 @@ export function updateAssistantTextPrefix(
               first: evidence.first,
               order: evidence.order,
               unverifiedText:
-                evidence.buffered || evidence.unverifiedText ? true : origin.unverifiedText,
+                evidence.buffered ||
+                evidence.unverifiedText ||
+                (end === offset + 1 && (candidate.text.codePointAt(offset) ?? 0) > 0xffff)
+                  ? true
+                  : origin.unverifiedText,
               snapshotAt: undefined,
               provisional: undefined,
             },
@@ -611,10 +637,19 @@ export function updateAssistantTextPrefix(
         return undefined;
       };
       const project = projectThrough
-        ? () => {
+        ? (): TextProjection => {
             const projected = projectThrough(part);
             const arrival = projected.arrival ?? part;
             if (projected.end > start && availableBy(owner, arrival.first)) {
+              if (
+                part.previous &&
+                part.previous.order !== part.order &&
+                requiredFrom !== undefined &&
+                requiredFrom < owner &&
+                sharesEarlierOutput(projectThrough(part.previous), projected, start)
+              ) {
+                return { ...projected, arrival: { ...textArrival(arrival), unverifiedText: true } };
+              }
               return projected;
             }
             return complete(start, arrival) ?? { ...projected, end: 0 };
@@ -628,7 +663,7 @@ export function updateAssistantTextPrefix(
           ...arrival,
           replayGroup: part.replayGroup,
           reconstructed: part.reconstructed,
-          pendingOutput: part.pendingOutput,
+          pendingOutput: requiresLive ? undefined : part.pendingOutput,
           end: limit,
           project: projection ? () => projection : project,
           previous: live,
@@ -665,7 +700,7 @@ export function updateAssistantTextPrefix(
           }
         }
       }
-      foundLive ||= !part.pendingOutput;
+      foundLive ||= !part.pendingOutput || requiresLive;
       retain(end, proof);
     }
     if (length === 0 && !live) {
