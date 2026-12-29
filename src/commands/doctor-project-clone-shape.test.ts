@@ -31,6 +31,7 @@ import {
 } from "../projects/project-registry.js";
 import { registerClonedProjectRegistry } from "../projects/project-registry.test-support.js";
 import { OpenClawStateLeaseError } from "../state/openclaw-state-lease-error.js";
+import type { OpenClawStateAsyncLeaseContext } from "../state/openclaw-state-lease.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
@@ -309,11 +310,15 @@ describe("doctor project clone shape", () => {
           `Run ${command} to fetch full history while retaining blob:none.`,
         );
       }
+      const lease: OpenClawStateAsyncLeaseContext = {
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+        assertOwned: async () => {},
+        renew: async () => {},
+      };
       using lifecycle = vi
         .spyOn(projectCheckout, "withProjectCheckoutLifecycle")
-        .mockImplementation(async (_root, _options, run) =>
-          run({ assertCurrent: () => {}, assertOwned: async () => {} } as never),
-        );
+        .mockImplementation(async (_root, _options, run) => run(lease));
       using unshallow = vi
         .spyOn(projectCloneRuntime, "unshallowProjectCheckout")
         .mockRejectedValue(new ProjectCloneError("clone_failed", "synthetic"));
