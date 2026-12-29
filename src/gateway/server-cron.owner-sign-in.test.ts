@@ -15,6 +15,10 @@ import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { CronHumanOwnerUnavailableError } from "../cron/human-owner.js";
 import * as isolatedAgent from "../cron/isolated-agent.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
+import {
+  bindLegacyPluginSdkResourceHost,
+  LegacyPluginSdkResourceHost,
+} from "../plugins/legacy-sdk-resource-host.js";
 import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
 import { ensureOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -284,7 +288,19 @@ it.each(["isolated turn", "session turn", "condition"] as const)(
           let cfg: OpenClawConfig;
           const allow = (scopes: string[]) => {
             cfg = {
-              agents: { entries: { main: { workspace: state.workspaceDir } } },
+              agents: {
+                defaults: { model: "openai/gpt-4.1" },
+                entries: { main: { workspace: state.workspaceDir } },
+              },
+              models: {
+                providers: {
+                  openai: {
+                    apiKey: "synthetic-automation-test-key",
+                    baseUrl: "http://127.0.0.1:9/v1",
+                    models: [],
+                  },
+                },
+              },
               cron: { triggers: { enabled: true } },
               gateway: {
                 auth: {
@@ -314,6 +330,8 @@ it.each(["isolated turn", "session turn", "condition"] as const)(
             resolveGatewayContext: () => context,
           });
           context.cron = cron;
+          const sdkResources = new LegacyPluginSdkResourceHost();
+          bindLegacyPluginSdkResourceHost(context.resolveGatewayContext, sdkResources);
           const sessionKey = "agent:main:garden";
           await replaceSessionEntry({ sessionKey }, { sessionId: "garden", updatedAt: 1 });
           const written = state.path("written.txt");
@@ -371,6 +389,7 @@ it.each(["isolated turn", "session turn", "condition"] as const)(
             expect(existsSync(written)).toBe(false);
           } finally {
             await cron.stopAndDrain?.();
+            await sdkResources.close();
           }
         },
       );

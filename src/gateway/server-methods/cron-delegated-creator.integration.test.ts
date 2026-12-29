@@ -110,28 +110,29 @@ it.each([
   },
 );
 
-it("asks for a new message when an automation cannot be saved from a turn", async () => {
-  const fixture = createCronFixture(undefined, config);
-  const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] });
-  client.internal = { isLocalClient: true };
-  const runId = "unconfirmed-cron";
-  const origin = { sessionKey: SESSION, delegatedCreatorProfileId: "causal-human" };
-  await inRun(
-    runId,
-    admission(runId, client),
-    async (_identity, admitted, creator) => {
-      bindGatewayContextResolver(admitted, () => fixture.context);
-      try {
-        const tools = await createCreatorTransportTools({
-          transport: "embedded",
-          config,
-          admitted,
-          creator,
-          requesterOrigin: origin,
-          senderIsOwner: true,
-        });
-        const [result] = await Promise.allSettled([
-          tools.invoke(AUTOMATIONS_TOOL_NAME, {
+it.each(["causal-human", undefined])(
+  "saves an automation without access when the turn does not carry any (person=%s)",
+  async (delegatedCreatorProfileId) => {
+    const fixture = createCronFixture(undefined, config);
+    const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] });
+    client.internal = { isLocalClient: true };
+    const runId = "unconfirmed-cron";
+    const origin = { sessionKey: SESSION, delegatedCreatorProfileId };
+    await inRun(
+      runId,
+      admission(runId, client),
+      async (_identity, admitted, creator) => {
+        bindGatewayContextResolver(admitted, () => fixture.context);
+        try {
+          const tools = await createCreatorTransportTools({
+            transport: "embedded",
+            config,
+            admitted,
+            creator,
+            requesterOrigin: origin,
+            senderIsOwner: true,
+          });
+          await tools.invoke(AUTOMATIONS_TOOL_NAME, {
             action: "add",
             job: {
               name: "Unconfirmed cron",
@@ -141,18 +142,16 @@ it("asks for a new message when an automation cannot be saved from a turn", asyn
               payload: { kind: "agentTurn", message: "Check status" },
               delivery: { mode: "none" },
             },
-          }),
-        ]);
-        expect(await fixture.read()).toEqual([]);
-        expect(result).toMatchObject({
-          status: "rejected",
-          reason: { message: expect.stringContaining("Send a new message and try again") },
-        });
-      } finally {
-        clearGatewayContextResolver(admitted);
-      }
-    },
-    undefined,
-    origin,
-  );
-});
+          });
+          expect(await fixture.read()).toMatchObject([
+            { ownerProfileId: delegatedCreatorProfileId ?? CREATOR.id, scopeLimit: [] },
+          ]);
+        } finally {
+          clearGatewayContextResolver(admitted);
+        }
+      },
+      undefined,
+      origin,
+    );
+  },
+);

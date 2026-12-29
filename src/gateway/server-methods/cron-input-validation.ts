@@ -6,7 +6,11 @@ import {
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
-import { attributeDelegatedSessionCreator } from "../../config/sessions/session-entry-provenance.js";
+import {
+  attributeDelegatedSessionCreator,
+  sessionCreatorProfileId,
+  sessionIsolationProfileId,
+} from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   assertValidCronAnnounceDelivery,
@@ -299,25 +303,24 @@ function resolveCronSaver(
   client: GatewayRequestHandlerOptions["client"],
   authority: AdmittedRunOperatorAuthority | undefined,
   callerScope: CronCallerScope | undefined,
+  createdActor?: CronStoredJob["createdActor"],
 ): CronSaver | undefined {
   const admitted = authority ?? client?.internal?.scheduledRequesterCeiling;
   const profileId =
     callerScope?.personalProfileId ??
     admitted?.profileId ??
     callerScope?.creatorProfileId ??
-    client?.authenticatedUserProfile?.profileId;
-  const scopes =
-    callerScope?.personalScopes ??
-    admitted?.scopes ??
-    (callerScope ? undefined : client?.connect?.scopes);
-  if (callerScope && !callerScope.manageAll && !scopes) {
-    throw new TypeError(
-      "OpenClaw could not confirm your access for this automation. Send a new message and try again, or use the Automations page.",
-    );
-  }
+    client?.authenticatedUserProfile?.profileId ??
+    sessionCreatorProfileId(createdActor) ??
+    sessionIsolationProfileId(createdActor);
   if (!profileId) {
     return undefined;
   }
+  const scopes =
+    callerScope?.personalScopes ??
+    admitted?.scopes ??
+    (callerScope ? undefined : client?.connect?.scopes) ??
+    (callerScope && !callerScope.manageAll ? [] : undefined);
   return {
     profileId,
     ...(scopes && !operatorScopeSatisfied("operator.admin", scopes)
@@ -407,7 +410,12 @@ export async function captureCronCreatorSession(
       }
     }
     return {
-      saver: resolveCronSaver(client, operatorAuthority, caller.callerScope ?? creatorScope),
+      saver: resolveCronSaver(
+        client,
+        operatorAuthority,
+        caller.callerScope ?? creatorScope,
+        creatorScope && !caller.callerScope ? createdActor : undefined,
+      ),
       admin: operatorAuthority?.grant.owner === true,
       operatorAuthority,
       release: captured?.release,
