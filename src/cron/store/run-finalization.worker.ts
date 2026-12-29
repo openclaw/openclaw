@@ -1,9 +1,5 @@
 import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
-import {
-  executeSqliteQuerySync,
-  executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
@@ -23,7 +19,6 @@ import {
 } from "../service/failure-alerts.js";
 import {
   isJobEnabled,
-  isRecurringTimeSchedule,
   recomputeSingleJobForMaintenance,
   resolveCronRestartRetryAtMs,
 } from "../service/jobs-scheduling.js";
@@ -351,77 +346,6 @@ export function finalizeCronRunsInWorker(
               : undefined;
             const eventPlan: CronRunEventPlan = { outcomeIndex, job };
             const checkAt = job.state.nextRunAtMs;
-            let triggeredCronRetryAfterMs: number | undefined;
-            if (
-              receipt &&
-              currentJob === job &&
-              job.state.runningReceiptId === receipt.receiptId &&
-              completed.request?.preserveCadence &&
-              (completed.hadPotentialSideEffects ||
-                (completed.status === "ok" && completed.triggerEval?.fired === true)) &&
-              !completed.interruptedByRestart &&
-              isJobEnabled(job) &&
-              isRecurringTimeSchedule(job.schedule) &&
-              job.trigger &&
-              job.pacing === undefined &&
-              job.state.pacedNextRunAtMs === undefined &&
-              job.state.startupCatchupAtMs === undefined &&
-              !job.state.restartResume &&
-              !job.state.restartRetryConsumed &&
-              job.state.lastRunStatus === "error" &&
-              checkAt !== undefined &&
-              checkAt > completed.request.scheduleOwnershipAtMs &&
-              (job.state.forcePreservedNextRunAtMs === undefined ||
-                job.state.forcePreservedNextRunAtMs === checkAt) &&
-              checkAt === completed.job.state.nextRunAtMs &&
-              job.state.scheduleActivatedAtMs === completed.job.state.scheduleActivatedAtMs &&
-              receipt.configRevision === captureCronJobConfigRevision(job) &&
-              receipt.configRevision === captureCronJobConfigRevision(completed.job)
-            ) {
-              const priorRuns = getNodeSqliteKysely<CronRunReceiptDatabase>(db)
-                .selectFrom("cron_run_receipts")
-                .select([
-                  "status",
-                  "request_run_id",
-                  "config_revision",
-                  "started_at_ms",
-                  "finished_at_ms",
-                ])
-                .where("store_key", "=", input.storeKey)
-                .where("job_id", "=", job.id)
-                .where("receipt_id", "!=", receipt.receiptId)
-                .where("status", "!=", "running")
-                .orderBy("cursor_id", "desc")
-                .limit(1);
-              const previous = executeSqliteQueryTakeFirstSync(db, priorRuns);
-              if (
-                previous?.status === "error" &&
-                previous.config_revision === receipt.configRevision &&
-                previous.started_at_ms === job.state.lastRunAtMs &&
-                previous.started_at_ms >= (job.state.scheduleActivatedAtMs ?? 0) &&
-                previous.started_at_ms < completed.startedAt &&
-                previous.finished_at_ms !== null &&
-                previous.finished_at_ms <= completed.startedAt &&
-                job.updatedAtMs === previous.finished_at_ms
-              ) {
-                const scheduled =
-                  previous.request_run_id === null
-                    ? previous
-                    : executeSqliteQueryTakeFirstSync(
-                        db,
-                        priorRuns.where("request_run_id", "is", null),
-                      );
-                if (
-                  scheduled?.status === "error" &&
-                  scheduled.config_revision === receipt.configRevision &&
-                  scheduled.started_at_ms >= (job.state.scheduleActivatedAtMs ?? 0) &&
-                  scheduled.finished_at_ms !== null &&
-                  scheduled.finished_at_ms <= completed.request.scheduleOwnershipAtMs
-                ) {
-                  triggeredCronRetryAfterMs = scheduled.finished_at_ms;
-                }
-              }
-            }
             const expiredSlot =
               completed.activeJobMarker?.scheduleMutated === true &&
               completed.job.trigger?.once === true &&
@@ -450,7 +374,6 @@ export function finalizeCronRunsInWorker(
                   job,
                   receiptId: receipt?.receiptId,
                 }),
-                triggeredCronRetryAfterMs,
               },
             );
             const resume = job.state.restartResume;

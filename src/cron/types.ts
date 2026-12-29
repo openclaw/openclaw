@@ -322,6 +322,12 @@ export type CronJobState = Omit<
   };
   pacedNextRunAtMs?: number;
   forcePreservedNextRunAtMs?: number;
+  pendingRetry?: {
+    retryAtMs: number;
+    occurrenceAtMs: number;
+    normalNextAtMs: number;
+    recordedAtMs: number;
+  };
   unreadNoticeThroughMs?: number;
   exposedNoticeThroughMs?: number;
   pluginCommandRuns?: number;

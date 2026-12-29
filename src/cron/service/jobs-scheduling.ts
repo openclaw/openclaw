@@ -56,6 +56,7 @@ const TIME_SCHEDULE_STATE_FIELDS = [
   "startupCatchupAtMs",
   "pacedNextRunAtMs",
   "forcePreservedNextRunAtMs",
+  "pendingRetry",
   "nextRunAtMs",
 ] as const;
 
@@ -129,6 +130,21 @@ export function resolveJobLastRunStatus(job: Pick<CronJob, "state">) {
 
 export function isRecurringTimeSchedule(schedule: CronSchedule): boolean {
   return schedule.kind === "every" || schedule.kind === "cron";
+}
+
+export function pendingCronRetry(job: CronJob) {
+  const retry = job.state.pendingRetry;
+  return retry &&
+    isJobEnabled(job) &&
+    isRecurringTimeSchedule(job.schedule) &&
+    retry.retryAtMs === job.state.nextRunAtMs &&
+    retry.recordedAtMs === job.updatedAtMs &&
+    isFiniteTimestamp(retry.occurrenceAtMs) &&
+    isFiniteTimestamp(retry.normalNextAtMs) &&
+    isFiniteTimestamp(retry.retryAtMs) &&
+    retry.occurrenceAtMs < retry.retryAtMs
+    ? retry
+    : undefined;
 }
 
 function lastRunAtMsForSchedule(job: CronJob): number | undefined {

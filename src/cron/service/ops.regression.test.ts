@@ -386,34 +386,83 @@ it.each([
   },
 );
 
-it("consumes a triggered interval preparation retry when Run Now succeeds", async () => {
+it.each(["direct", "quiet", "undelivered", "edited"] as const)(
+  "settles only the owned interval retry after Run Now (%s)",
+  async (scenario) => {
+    const start = Date.parse("2026-03-02T09:00:00Z");
+    let now = start;
+    const job = recurringJob("interval-retry", start, {
+      delivery:
+        scenario === "undelivered"
+          ? { mode: "announce", channel: "telegram", to: "123" }
+          : { mode: "none" },
+      trigger: { script: "return { fire: true }" },
+    });
+    const runner = vi
+      .fn<NonNullable<CronServiceDeps["runIsolatedAgentJob"]>>()
+      .mockImplementationOnce(async ({ waitForReplacement }) => {
+        await waitForReplacement?.(Promise.reject(new Error("publication rejected")));
+        return { status: "ok" };
+      });
+    if (scenario === "undelivered") {
+      runner.mockResolvedValueOnce({ status: "ok", delivered: false, deliveryAttempted: true });
+    }
+    if (scenario === "edited") {
+      runner.mockResolvedValueOnce({
+        status: "error",
+        executionStarted: false,
+        error: "safe failure",
+      });
+    }
+    runner.mockResolvedValue({ status: "ok", delivered: true });
+    const state = await prepareJob(job, {
+      nowMs: () => now,
+      evaluateCronTrigger: async () => ({
+        kind: "evaluated",
+        fire: scenario !== "quiet" || now !== start + 2000,
+      }),
+      runIsolatedAgentJob: runner,
+    });
+    const next = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state.nextRunAtMs;
+    await onTimer(state);
+    expect(await next()).toBe(start + 30000);
+    if (scenario === "edited") {
+      now += 1000;
+      await update(state, job.id, { state: { nextRunAtMs: start + 40000 } });
+    }
+    if (scenario !== "direct") {
+      now = start + 2000;
+      await run(state, job.id, "force");
+      expect(await next()).toBe(start + (scenario === "edited" ? 40000 : 30000));
+    }
+    now = start + 5000;
+    await run(state, job.id, "force");
+    now = start + 30000;
+    await onTimer(state);
+    expect(runner).toHaveBeenCalledTimes(scenario === "direct" || scenario === "quiet" ? 2 : 3);
+    expect(await next()).toBe(start + (scenario === "edited" ? 40000 : 60000));
+  },
+);
+
+it("preserves an unmarked early time from an older scheduler", async () => {
   const start = Date.parse("2026-03-02T09:00:00Z");
-  let now = start;
-  const job = recurringJob("interval-retry", start, {
+  const job = recurringJob("unmarked", start, {
     delivery: { mode: "none" },
-    trigger: { script: "return { fire: true }" },
+    state: {
+      nextRunAtMs: start + 30000,
+      lastRunAtMs: start,
+      lastRunStatus: "error",
+      consecutiveErrors: 1,
+    },
   });
-  const runner = vi
-    .fn<NonNullable<CronServiceDeps["runIsolatedAgentJob"]>>()
-    .mockImplementationOnce(async ({ waitForReplacement }) => {
-      await waitForReplacement?.(Promise.reject(new Error("publication rejected")));
-      return { status: "ok" };
-    })
-    .mockResolvedValue({ status: "ok" });
   const state = await prepareJob(job, {
-    nowMs: () => now,
-    evaluateCronTrigger: async () => ({ kind: "evaluated", fire: true }),
-    runIsolatedAgentJob: runner,
+    nowMs: () => start + 5000,
+    runIsolatedAgentJob: async () => ({ status: "ok" }),
   });
-  const next = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state.nextRunAtMs;
-  await onTimer(state);
-  expect(await next()).toBe(start + 30_000);
-  now += 2_000;
   await run(state, job.id, "force");
-  now = start + 30_000;
-  await onTimer(state);
-  expect(runner).toHaveBeenCalledTimes(2);
-  expect(await next()).toBe(start + 60_000);
+  expect((await loadCronStore(state.deps.storePath)).jobs[0]?.state.nextRunAtMs).toBe(
+    start + 30000,
+  );
 });
 
 it("manual due runs honor retry backoff while force can run the preserved occurrence", async () => {

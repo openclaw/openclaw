@@ -501,6 +501,7 @@ export function applyJobPatch(
     }
     const statePatch = { ...patch.state } as Partial<CronJobState>;
     delete statePatch.scheduleActivatedAtMs;
+    delete statePatch.pendingRetry;
     delete statePatch.oneShotEnded;
     delete statePatch.unreadNoticeThroughMs;
     delete statePatch.exposedNoticeThroughMs;
@@ -514,6 +515,7 @@ export function applyJobPatch(
     delete statePatch.streamSourceIdentity;
     assertCronJobStateTimestamps(statePatch);
     if (Object.hasOwn(statePatch, "nextRunAtMs")) {
+      delete job.state.pendingRetry;
       statePatch.forcePreservedNextRunAtMs = statePatch.nextRunAtMs;
     }
     job.state = { ...job.state, ...statePatch };

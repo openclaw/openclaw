@@ -44,6 +44,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   clearNoticeRefusal(state);
   delete state.pacedNextRunAtMs;
   delete state.forcePreservedNextRunAtMs;
+  delete state.pendingRetry;
   delete state.unreadNoticeThroughMs;
   delete state.exposedNoticeThroughMs;
   delete state.runningScheduleChangeId;

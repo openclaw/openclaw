@@ -302,31 +302,6 @@ function requestCronRunsInDatabase(
       delete job.state.startupCatchupAtMs;
       delete job.state.pacedNextRunAtMs;
       delete job.state.forcePreservedNextRunAtMs;
-    } else if (
-      request.preserveSchedule &&
-      job.schedule.kind === "every" &&
-      job.state.nextRunAtMs !== undefined &&
-      job.state.nextRunAtMs === job.state.forcePreservedNextRunAtMs &&
-      job.state.nextRunAtMs > input.nowMs
-    ) {
-      const scheduled = executeSqliteQueryTakeFirstSync(
-        db,
-        query(db)
-          .selectFrom("cron_run_receipts")
-          .select(["started_at_ms", "status"])
-          .where("store_key", "=", input.storeKey)
-          .where("job_id", "=", job.id)
-          .where("request_run_id", "is", null)
-          .where("started_at_ms", ">=", job.state.scheduleActivatedAtMs ?? 0)
-          .orderBy("started_at_ms", "desc")
-          .limit(1),
-      );
-      if (
-        scheduled?.status === "error" &&
-        job.state.nextRunAtMs < scheduled.started_at_ms + job.schedule.everyMs
-      ) {
-        delete job.state.forcePreservedNextRunAtMs;
-      }
     } else if (request.preserveSchedule) {
       const retained = isJobEnabled(job) ? undefined : resolveForcePreservedOneShotAtMs(job);
       retainManualOneShotOccurrence(job, request.scheduleOwnershipAtMs ?? input.nowMs);
@@ -570,6 +545,9 @@ function drainCronQueueInDatabase(
       transferCronEventInDatabase(db, job, context.event, runReceipt, input.nowMs);
     }
     delete job.state.queuedAtMs;
+    if (context.mode === "scheduled") {
+      delete job.state.pendingRetry;
+    }
     job.state.runningAtMs = runReceipt.startedAtMs;
     job.state.runningReceiptId = runReceipt.receiptId;
     delete job.state.runSlotWaitReceiptId;

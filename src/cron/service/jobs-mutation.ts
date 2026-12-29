@@ -144,6 +144,7 @@ export function finalizeUpdatedJob(params: {
     computeJobNextRunAtMs({ ...nextJob, enabled: true }, now);
   }
 
+  delete nextJob.state.pendingRetry;
   nextJob.updatedAtMs = now;
   const stoppingRun =
     !isJobEnabled(nextJob) &&
