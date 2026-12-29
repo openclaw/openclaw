@@ -411,6 +411,30 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         header: "2",
         expected: 12000,
       },
+      {
+        body: {
+          detail: { ...rejectedAttempt.details.error, message: "Request could not be processed" },
+        },
+        status: 503,
+        header: "2",
+        expected: 2000,
+        rejected: true,
+      },
+      {
+        body: { message: "Resource exhausted", detail: { message: "Try again in 12s" } },
+        status: 503,
+        header: "2",
+        expected: 12000,
+      },
+      {
+        body: {
+          message: "Resource exhausted",
+          detail: '503: [{"message":"Try again in 75s"},{"message":"Resource exhausted"}]',
+        },
+        status: 503,
+        header: "2",
+        expected: 2000,
+      },
       ...["body", "errorBody", "error"].flatMap((field) => [
         {
           body: { message: "Resource exhausted", [field]: JSON.stringify(attempt("12s").details) },

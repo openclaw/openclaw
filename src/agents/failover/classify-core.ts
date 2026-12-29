@@ -380,7 +380,6 @@ function classifySelectedProxyFailure(
   const labels = [
     signal.code,
     signal.errorType,
-    // Managed HTTP recovery uses the selected rejection. Keep independent outage labels.
     captured?.retryTimingResolved &&
     classifyFailoverReasonFromCode(selected.proxy.code) === "format"
       ? undefined

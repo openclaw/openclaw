@@ -446,6 +446,9 @@ export function resolveHttpResponseRetryFloorSeconds(params: HttpRetryInput): nu
   return resolveHttpResponseRetryAdvice(params).floorSeconds;
 }
 
+const HTTP_DIAGNOSTIC_FIELDS = ["error", "body", "errorBody", "detail"] as const;
+const HTTP_PROSE_FIELDS = ["message", ...HTTP_DIAGNOSTIC_FIELDS] as const;
+
 function normalizeHttpRetryRecord(
   value: unknown,
   remaining: number,
@@ -455,7 +458,7 @@ function normalizeHttpRetryRecord(
     return undefined;
   }
   const normalized = { ...record };
-  for (const key of ["error", "body", "errorBody"]) {
+  for (const key of HTTP_DIAGNOSTIC_FIELDS) {
     const field = timingDetails(record[key]);
     if (Array.isArray(field)) {
       delete normalized[key];
@@ -488,14 +491,13 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
   const body = normalizeHttpRetryRecord(decoded, 12);
   const records: Record<string, unknown>[] = [];
   let parameterRejected = false;
-  let hasHistory = false;
+  let attemptLabels: { code?: string; type?: string } | undefined;
   function collect(value: unknown, depth: number) {
     const envelope = asOptionalRecord(value);
     if (!envelope || depth > 4) {
       return;
     }
     const { payload, selectedAttempt, selectedPath } = selectedTimingRecord(envelope);
-    hasHistory ||= Boolean(selectedAttempt);
     for (const entry of [envelope, ...selectedPath]) {
       records.push(entry);
       const error = asOptionalRecord(entry.error);
@@ -503,8 +505,14 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
         records.push(error);
       }
     }
-    const nestedError = asOptionalRecord(timingDetails(payload.error));
-    const labels = [selectedAttempt, payload, nestedError];
+    const nestedError = asOptionalRecord(payload.error);
+    const labels = [nestedError, payload, selectedAttempt];
+    if (selectedAttempt && !attemptLabels) {
+      attemptLabels = {
+        code: labels.map((entry) => normalizeOptionalString(entry?.code)).find(Boolean),
+        type: labels.map((entry) => normalizeOptionalString(entry?.type)).find(Boolean),
+      };
+    }
     parameterRejected ||=
       labels.some(
         (entry) => normalizeLowercaseStringOrEmpty(entry?.code) === "unknown_parameter",
@@ -513,9 +521,9 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
         (entry) => normalizeLowercaseStringOrEmpty(entry?.type) === "invalid_request_error",
       ) &&
         labels.some((entry) => normalizeOptionalString(entry?.param)));
-    collect(nestedError, depth + 1);
-    collect(timingDetails(payload.body), depth + 1);
-    collect(timingDetails(payload.errorBody), depth + 1);
+    for (const key of HTTP_DIAGNOSTIC_FIELDS) {
+      collect(payload[key], depth + 1);
+    }
   }
   collect(body, 0);
   const messageDelay = (record: Record<string, unknown>, field: unknown) => {
@@ -529,21 +537,17 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     return maxDefined(parseRetryTextFloorSeconds(text, nowMs), googleRetryDelayTextSeconds(text));
   };
   const filter = (text: string) => withoutRejectedInput(text, { timing: true });
-  const fallback =
-    !Array.isArray(decoded) &&
-    !hasHistory &&
-    !records.some((record) => typeof record?.message === "string");
+  const fallback = !body && !Array.isArray(decoded);
   const floorSeconds = maxDefined(
     headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
     nestedRetryInfoSeconds(body),
-    ...records.flatMap((record) => [
-      messageDelay(record, record.message),
-      messageDelay(record, record.detail),
-    ]),
+    ...records.flatMap((record) =>
+      HTTP_PROSE_FIELDS.map((key) => messageDelay(record, record[key])),
+    ),
     fallback ? parseRetryTextFloorSeconds(filter(params.bodyText ?? ""), nowMs) : undefined,
     fallback ? parseGoogleRetryDelaySeconds(body ?? params.bodyText, filter) : undefined,
   );
-  return { floorSeconds, parameterRejected };
+  return { floorSeconds, parameterRejected, attemptLabels };
 }
 
 export function parseRetryAfterHttpDateMs(value: string, nowMs = Date.now()): number | undefined {

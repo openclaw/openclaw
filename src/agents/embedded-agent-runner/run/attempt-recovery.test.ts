@@ -725,6 +725,35 @@ describe("recoverEmbeddedRunAttempt", () => {
   const busy = { message: "Resource exhausted" };
   it.each([
     ["direct rejection", JSON.stringify({ error: rejectedParameter }), false],
+    [
+      "direct detail rejection",
+      JSON.stringify({
+        detail: { ...rejectedParameter, message: "Request could not be processed" },
+      }),
+      false,
+    ],
+    [
+      "stale wrapper usage type",
+      JSON.stringify({
+        error: { type: "usage_limit_reached", attempts: [{ status: 503, details: busy }] },
+      }),
+      true,
+    ],
+    [
+      "independent structured detail",
+      "503: " + JSON.stringify({ ...busy, detail: { message: "Try again in 12s" } }),
+      true,
+      503,
+      12000,
+    ],
+    [
+      "serialized competing detail",
+      JSON.stringify({
+        ...busy,
+        detail: "503: " + JSON.stringify([{ message: "Try again in 75s" }, busy]),
+      }),
+      true,
+    ],
     ["429 rejection", JSON.stringify({ error: rejectedParameter }), false, 429],
     ["ordinary 429", JSON.stringify(busy), true, 429],
     [

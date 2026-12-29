@@ -312,14 +312,15 @@ async function extractProviderErrorInfo(
       })
     : rawBody;
   const body = redactProviderErrorBody(safeBody);
+  const selected = retryAdvice?.attemptLabels;
+  const activeCode = selected?.code && redactSensitiveText(selected.code);
+  const activeType = selected?.type && redactSensitiveText(selected.type);
   try {
     const metadata = resolveProviderErrorPayloadMetadata(JSON.parse(safeBody));
-    const wrapperRejected = metadata.code?.trim().toLowerCase() === "unknown_parameter";
-    const activeCode = retryAdvice && wrapperRejected ? rejectionCode : metadata.code;
     return {
       detail: (metadata.detail && redactSensitiveText(metadata.detail)) || body,
-      code: rejectionCode ?? activeCode,
-      type: metadata.type,
+      code: rejectionCode ?? (selected ? activeCode : metadata.code),
+      type: selected ? activeType : metadata.type,
       retryAfterMs,
       body,
       requestId,
@@ -328,7 +329,8 @@ async function extractProviderErrorInfo(
     return {
       detail: body,
       body,
-      code: rejectionCode,
+      code: rejectionCode ?? activeCode,
+      type: activeType,
       requestId,
       retryAfterMs,
     };
