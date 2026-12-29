@@ -625,6 +625,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
             : undefined,
         supportsNativeAudio,
         videoViewOwner: input.abortSignal,
+        blockVideoFrames: input.settingsManager.getBlockImages(),
         // Responses has no video input. Other APIs keep "unknown" when the input list is not known.
         supportsNativeVideo:
           providerInput?.includes("video") ??

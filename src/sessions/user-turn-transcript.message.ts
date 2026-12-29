@@ -9,6 +9,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import {
   isMediaKind,
+  isVideoMediaFact,
   readPersistedMediaFacts,
   type MediaFact,
   type MediaFactInput,
@@ -85,7 +86,7 @@ function normalizeStructuredMediaEntryForTranscript(
     ...(media.audioCaption ? { audioCaption: media.audioCaption } : {}),
     ...(media.transcribed === true ? { transcribed: true } : {}),
     ...(messageId ? { messageId } : {}),
-    ...(media.source === "quote" ? { source: media.source } : {}),
+    ...(media.source === "quote" || media.source === "unknown" ? { source: media.source } : {}),
     ...(workspaceDir ? { workspaceDir } : {}),
     ...(media.hydrationSuppressed === true ? { hydrationSuppressed: true } : {}),
   };
@@ -123,7 +124,13 @@ export function buildPersistedUserTurnMediaInputsFromFields(
     set("audioUpload", fact.audioUpload);
     set("audioCaption", fact.audioCaption);
     set("origin", fact.origin);
-    set("source", fact.source);
+    set(
+      "source",
+      fact.source ??
+        (isVideoMediaFact(fact) && fields?.["__openclaw"]?.mediaSourceRecorded !== true
+          ? "unknown"
+          : undefined),
+    );
     set("sizeBytes", fact.sizeBytes);
     set("durationMs", fact.durationMs);
     set("width", fact.width);

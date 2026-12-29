@@ -593,6 +593,7 @@ type PromptMediaOptions = {
   preserveAudioHistory?: boolean;
   supportsNativeVideo?: boolean;
   videoViewOwner?: AbortSignal;
+  blockVideoFrames?: boolean;
   videoView?: ReturnType<typeof prepareVideoView>;
   signal?: AbortSignal;
   onCurrentTurnImageFailure?: (count: number) => void;
@@ -938,7 +939,7 @@ export async function materializeProviderContext(
     params.videoViewOwner &&
     params.supportsNativeVideo !== true &&
     params.context.tools?.some((tool) => tool.name === "video_view")
-      ? prepareVideoView(params.videoViewOwner)
+      ? prepareVideoView(params.videoViewOwner, params.blockVideoFrames)
       : undefined;
   const owner =
     params.supportsNativeAudio && (params.readAudioOwner ?? (videoView && params.videoViewOwner));

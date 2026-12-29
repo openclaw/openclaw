@@ -5,18 +5,24 @@ import type { ReadToolOptions } from "../sessions/tools/read.js";
 import type { AnyAgentTool } from "./common.js";
 
 type LoadVideo = (signal: AbortSignal) => Promise<Buffer>;
-type VideoSources = Map<string, LoadVideo>;
+type VideoSources = Map<string, { load: LoadVideo; blockImages: boolean }>;
 const turns = new WeakMap<AbortSignal, VideoSources>();
 
 /** Replaces the turn's readable videos; undefined when the turn has no video_view tool. */
-export function prepareVideoView(owner: AbortSignal) {
+export function prepareVideoView(owner: AbortSignal, blockImages = false) {
   const sources = turns.get(owner);
   sources?.clear();
   return (
     sources &&
     ((identity: string, load: LoadVideo): TextContent => {
       const ref = createHash("sha256").update(identity).digest("hex").slice(0, 24);
-      sources.set(ref, load);
+      sources.set(ref, { load, blockImages });
+      if (blockImages) {
+        return {
+          type: "text",
+          text: `Video attachment: Image reading is disabled. Only request sound with video_view if supported. source_ref=${ref}.`,
+        };
+      }
       return { type: "text", text: `Video attachment: use video_view with source_ref=${ref}.` };
     })
   );
@@ -50,10 +56,14 @@ export function createVideoViewTool({
     parameters,
     async execute(_callId, args, signal) {
       const { source_ref, show, start = 0, end, fps = 1 } = args as Static<typeof parameters>;
-      const load = turns.get(owner)?.get(source_ref);
-      if (!load) {
+      const source = turns.get(owner)?.get(source_ref);
+      if (!source) {
         throw new Error("Unknown video. Use a source_ref from this conversation.");
       }
+      if (show === "frames" && source.blockImages) {
+        throw new Error("Image reading is disabled.");
+      }
+      const { load } = source;
       if (show === "sound" && onAudio?.available?.() !== true) {
         throw new Error("The current model cannot hear sound. Use frames.");
       }

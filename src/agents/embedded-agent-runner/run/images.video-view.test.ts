@@ -96,3 +96,51 @@ it("leaves native video alone when the route has no input override", async () =>
   });
   expect(JSON.stringify(result.messages)).not.toContain("does not support native video");
 });
+
+it("keeps legacy clips unavailable when collected with a fresh clip", async () => {
+  const { buildPersistedUserTurnMediaInputsFromFields } =
+    await import("../../../sessions/user-turn-transcript.message.js");
+  const make = (id: string) =>
+    buildPersistedUserTurnMessage({
+      text: id,
+      media: [{ kind: "video", contentType: "video/mp4", url: `media://inbound/${id}.mp4` }],
+    });
+  const old = make("old");
+  const fresh = make("fresh");
+  if (old["__openclaw"]) {
+    delete old["__openclaw"].mediaSourceRecorded;
+  }
+  const combined = buildPersistedUserTurnMessage({
+    text: "collected",
+    media: [old, fresh].flatMap(buildPersistedUserTurnMediaInputsFromFields),
+  });
+  const owner = new AbortController().signal;
+  const tool = createVideoViewTool({ owner });
+  const offer = async (message: typeof combined) =>
+    JSON.stringify(
+      (
+        await materializeProviderContext({
+          context: { messages: [structuredClone(message)], tools: [tool] },
+          workspaceDir: process.cwd(),
+          supportsNativeVideo: false,
+          videoViewOwner: owner,
+        })
+      ).messages,
+    ).match(/source_ref=\w+/g);
+  const expected = await offer(fresh);
+  expect(expected).toHaveLength(1);
+  expect(await offer(combined)).toEqual(expected);
+});
+
+it("refuses frames before loading when image reading is disabled", async () => {
+  const owner = new AbortController().signal;
+  const tool = createVideoViewTool({ owner });
+  const load = vi.fn(async () => Buffer.alloc(0));
+  const notice = prepareVideoView(owner, true)!("media://inbound/clip.mp4", load).text;
+  expect(notice).toContain("Image reading is disabled");
+  const source_ref = notice.match(/source_ref=(\w+)/)?.[1];
+  await expect(tool.execute("read", { source_ref, show: "frames" })).rejects.toThrow(
+    "Image reading is disabled",
+  );
+  expect(load).not.toHaveBeenCalled();
+});
