@@ -7,12 +7,10 @@ import { resolveBundleMcpServerInstructions } from "../agents/agent-bundle-mcp-i
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
 import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
 import { validateToolExecutionParams } from "../agents/agent-tools.execution-validation.js";
-import {
-  hasMixedCliInput,
-  captureCliImageRequesterCheck,
-} from "../agents/cli-runner/input-attribution.js";
+import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { withAgentQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
+import { captureSubmittedImageCheck } from "../agents/image-completion-steering.js";
 import { withPreparedSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { toolPolicyNames } from "../agents/tool-operation-identity.js";
@@ -493,7 +491,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             const replyMatches = imageGrant?.captureImageRequesterCheck?.();
             const cliMatches =
               imageGrant &&
-              captureCliImageRequesterCheck(imageGrant.admittedRunContext.operationalRunInstance);
+              captureSubmittedImageCheck(imageGrant.admittedRunContext.operationalRunInstance);
             return {
               matches: () => replyMatches?.() !== false && cliMatches?.() === true,
               eligible: imageGrant?.sessionEventSteerEligible,

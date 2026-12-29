@@ -1,24 +1,29 @@
 import { expect, it, vi } from "vitest";
 import { bindMessageInjectionAdmission } from "../../auto-reply/reply/message-injection-authority.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import {
+  captureSubmittedImageCheck,
+  captureImageRequesterCheck,
+} from "../image-completion-steering.js";
 import { createOperationalRunInstanceRef } from "../operational-run-instance.js";
 import { createSteeredCliMessageInjection } from "./execute-plugin.steered-transcript.js";
-import {
-  captureCliImageRequesterCheck,
-  recordCliSubmittedInput,
-  hasMixedCliInput,
-} from "./input-attribution.js";
+import { recordCliSubmittedInput, hasMixedCliInput } from "./input-attribution.js";
 
 it("retires only definitively refused image contributors without restoring tool authority", () => {
   const run = createOperationalRunInstanceRef("run");
-  const submit = () => recordCliSubmittedInput(run, "opener", undefined, true, undefined);
+  const operation = {};
+  const submit = () =>
+    recordCliSubmittedInput(run, "opener", undefined, true, undefined, operation);
   const first = submit();
   const second = submit();
-  const eligible = captureCliImageRequesterCheck(run);
+  const eligible = captureSubmittedImageCheck(run);
+  const fallback = captureImageRequesterCheck(undefined, operation);
   first?.();
   expect(eligible()).toBe(false);
+  expect(fallback()).toBe(false);
   second?.();
   expect(eligible()).toBe(true);
+  expect(fallback()).toBe(true);
   expect(hasMixedCliInput(run)).toBe(true);
 });
 

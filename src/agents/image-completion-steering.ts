@@ -63,6 +63,28 @@ export function matchesImageSender(
   );
 }
 
+const submittedImageInputs = new WeakMap<object, Set<object>>();
+
+export function recordMixedImageInput(run: object, operation?: object) {
+  const input = {};
+  const owners = [run, operation].map((owner) => {
+    if (!owner) {
+      return undefined;
+    }
+    const inputs = submittedImageInputs.get(owner) ?? new Set<object>();
+    inputs.add(input);
+    submittedImageInputs.set(owner, inputs);
+    return inputs;
+  });
+  return () => owners.forEach((inputs) => inputs?.delete(input));
+}
+
+export function captureSubmittedImageCheck(owner: object | undefined) {
+  const inputs = owner && submittedImageInputs.get(owner);
+  const pending = Array.from(inputs ?? []);
+  return () => !pending.some((input) => inputs?.has(input));
+}
+
 export function captureImageRequesterCheck(
   origin: RequesterOrigin | undefined,
   operation: object | undefined,
@@ -78,5 +100,6 @@ export function captureImageRequesterCheck(
       blockers.push(attempt);
     }
   }
-  return () => blockers.every((attempt) => attempt.withdrawn);
+  const submitted = captureSubmittedImageCheck(operation);
+  return () => submitted() && blockers.every((attempt) => attempt.withdrawn);
 }
