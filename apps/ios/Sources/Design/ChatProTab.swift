@@ -29,14 +29,16 @@ extension EnvironmentValues {
     @Entry var openClawChatDrawerTrailingInset: CGFloat?
 }
 
-private struct ChatUncoveredAction: ViewModifier {
+private struct ChatPendingDesktopAction: ViewModifier {
     @OpenClawChatObscured private var isObscured
-    let isReady: Bool
+    let handoff: OpenClawQuestionDesktopHandoff?
     let action: () -> Void
 
     func body(content: Content) -> some View {
-        content.onChange(of: self.isReady && !self.isObscured) { _, canAct in
-            if canAct { self.action() }
+        // A request can become eligible while the sidebar is open. Observe the request
+        // and the cover together here so a drawer change need not redraw the transcript.
+        content.onChange(of: self.isObscured ? nil : self.handoff, initial: true) { _, handoff in
+            if handoff != nil { self.action() }
         }
     }
 }
@@ -214,18 +216,15 @@ struct ChatProTab: View {
                 self.hasOpenedVideoCall = false
             }
         }
-        .onAppear {
-            self.isChatVisible = true
-            self.presentPendingDesktopIfNeeded()
-        }
+        .onAppear { self.isChatVisible = true }
         .onDisappear { self.isChatVisible = false }
         .onChange(of: self.viewModel?.activeDesktopHandoffs ?? [], initial: true) { _, handoffs in
             if let desktopHandoff, !handoffs.contains(desktopHandoff) {
                 if self.showsQuestionDesktop { self.lastAutomaticallyPresentedDesktop = nil }
                 self.desktopHandoff = nil
                 self.hideQuestionDesktop()
+                self.presentPendingDesktopIfNeeded()
             }
-            self.presentPendingDesktopIfNeeded()
         }
         .onChange(of: self.appModel.pendingDesktopCommand) { _, intent in
             guard self.isCurrentRoute, let intent else { return }
@@ -254,7 +253,7 @@ struct ChatProTab: View {
         .onChange(of: self.isQuestionDesktopVisible, initial: true) { _, isVisible in
             self.onDesktopVisibilityChange?(isVisible)
         }
-        .modifier(ChatUncoveredAction(isReady: self.isReadyForQuestionDesktop) {
+        .modifier(ChatPendingDesktopAction(handoff: self.eligibleDesktopHandoffs.first) {
             self.presentPendingDesktopIfNeeded()
         })
         .task {
@@ -286,8 +285,11 @@ struct ChatProTab: View {
         self.isCurrentRoute && self.showsQuestionDesktop && self.hasCurrentQuestionDesktop
     }
 
-    private var pendingDesktopHandoffs: [OpenClawQuestionDesktopHandoff] {
-        self.viewModel?.pendingDesktopHandoffs ?? []
+    private var eligibleDesktopHandoffs: [OpenClawQuestionDesktopHandoff] {
+        guard self.isReadyForQuestionDesktop, let handoffs = self.viewModel?.pendingDesktopHandoffs,
+              !handoffs.isEmpty, self.appModel.chatPresentation.isCurrent(appModel: self.appModel)
+        else { return [] }
+        return handoffs
     }
 
     private var canPresentQuestionDesktop: Bool {
@@ -311,19 +313,22 @@ struct ChatProTab: View {
     }
 
     private func presentPendingDesktopIfNeeded() {
-        guard self.canPresentQuestionDesktop, !self.isQuestionDesktopVisible,
-              let handoff = self.pendingDesktopHandoffs.first,
+        guard !self.isChatObscured, !self.isQuestionDesktopVisible,
+              let handoff = self.eligibleDesktopHandoffs.first,
               handoff != self.lastAutomaticallyPresentedDesktop
         else { return }
-        self.openQuestionDesktop(handoff)
-        if self.showsQuestionDesktop { self.lastAutomaticallyPresentedDesktop = handoff }
+        // An expired command can leave the visibility flag set after its viewer is gone.
+        // Remember only a request we actually presented, so Back stays dismissed.
+        self.showQuestionDesktop(handoff)
+        self.lastAutomaticallyPresentedDesktop = handoff
     }
 
     private func openQuestionDesktop(_ handoff: OpenClawQuestionDesktopHandoff) {
-        guard self.canPresentQuestionDesktop,
-              self.appModel.chatPresentation.isCurrent(appModel: self.appModel),
-              self.pendingDesktopHandoffs.contains(handoff)
-        else { return }
+        guard !self.isChatObscured, self.eligibleDesktopHandoffs.contains(handoff) else { return }
+        self.showQuestionDesktop(handoff)
+    }
+
+    private func showQuestionDesktop(_ handoff: OpenClawQuestionDesktopHandoff) {
         self.desktopCommand = nil
         self.desktopHandoff = handoff
         self.desktopOwnerID = self.appModel.chatPresentation.presentationID

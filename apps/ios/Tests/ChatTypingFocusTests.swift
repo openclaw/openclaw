@@ -104,10 +104,14 @@ private struct ChatTypingRenderedOwner: View {
     var rootCover = RootSidebarPresentation(isPresented: false)
     let sidebar = RootSidebarPresentation(isPresented: false)
     let coverProbe = ChatTypingRenderProbe()
+    let desktopProbe = ChatTypingRenderProbe()
 
     var body: some View {
         NavigationStack {
-            ChatProTab(headerSidebarAction: nil, startFirstGatewaySetup: nil)
+            ChatProTab(
+                onDesktopVisibilityChange: { self.desktopProbe.record($0 ? 1 : 0) },
+                headerSidebarAction: nil,
+                startFirstGatewaySetup: nil)
         }
         .background(ChatTypingCoverBoundary(probe: self.coverProbe))
         .modifier(RootSidebarObscuredEnvironment(
@@ -439,7 +443,33 @@ final class ChatTypingFocusTests: XCTestCase {
         try await self.checkCommandDesktopReplacement(reconnect: true)
     }
 
-    private func checkCommandDesktopReplacement(reconnect: Bool) async throws {
+    func testFirstConnectionNotifiesTheRetainedChatOwner() throws {
+        let app = NodeAppModel()
+        app.enterScreenshotFixtureMode()
+        let owner = app.chatPresentation
+        owner.sync(appModel: app)
+        let model = try XCTUnwrap(owner.viewModel)
+        defer { model.detachTransport() }
+
+        app.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-desktop-session")
+        let probe = ChatTypingRenderProbe()
+        let current = withObservationTracking {
+            owner.isCurrent(appModel: app)
+        } onChange: {
+            MainActor.assumeIsolated { probe.record(1) }
+        }
+        XCTAssertFalse(current)
+        owner.sync(appModel: app)
+        XCTAssertTrue(owner.viewModel === model)
+        XCTAssertTrue(owner.isCurrent(appModel: app))
+        XCTAssertEqual(probe.renderedPhase, 1)
+    }
+
+    func testReconnectDefersConfirmedDesktopUntilChatOwnerIsCurrent() async throws {
+        try await self.checkCommandDesktopReplacement(reconnect: true, delayOwner: true)
+    }
+
+    private func checkCommandDesktopReplacement(reconnect: Bool, delayOwner: Bool = false) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
         let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
@@ -451,7 +481,8 @@ final class ChatTypingFocusTests: XCTestCase {
         } else {
             app.enterScreenshotFixtureMode()
         }
-        app.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-desktop-session")
+        let config = try Self.gatewayConfig(token: "synthetic-desktop-session")
+        app.activeGatewayConnectConfig = config
         let owner = app.chatPresentation
         owner.sync(appModel: app)
         let model = try XCTUnwrap(owner.viewModel)
@@ -513,7 +544,9 @@ final class ChatTypingFocusTests: XCTestCase {
             sessionKey: model.sessionKey,
             agentID: "main",
             authorityGeneration: app.operatorAuthorityGeneration)
-        ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view) != nil }
+        ChatTypingMainRunLoop.settle {
+            renderedOwner.desktopProbe.renderedPhase == 1 && Self.desktopWebView(in: controller.view) != nil
+        }
         let originalDesktop = try XCTUnwrap(Self.desktopWebView(in: controller.view))
         XCTAssertFalse(originalDesktop === commandDesktop)
 
@@ -530,7 +563,10 @@ final class ChatTypingFocusTests: XCTestCase {
             model.upsertQuestion(record)
             XCTAssertEqual(model.pendingDesktopHandoffs.first?.sourceID, "desktop-b")
             app.apply(.dropped, to: .operator, route: nil)
-            ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view) == nil }
+            owner.sync(appModel: app)
+            ChatTypingMainRunLoop.settle {
+                renderedOwner.desktopProbe.renderedPhase == 0 && Self.desktopWebView(in: controller.view) == nil
+            }
             app.apply(.connected(GatewaySessionInfo(hasAdminScope: true)), to: .operator, route: nil)
             XCTAssertTrue(model.pendingDesktopHandoffs.isEmpty)
         } else {
@@ -551,29 +587,50 @@ final class ChatTypingFocusTests: XCTestCase {
             authorityGeneration: app.operatorAuthorityGeneration)
         ChatTypingMainRunLoop.settle { app.pendingDesktopCommand == nil }
         XCTAssertNil(Self.desktopWebView(in: controller.view))
+        XCTAssertEqual(renderedOwner.desktopProbe.renderedPhase, 0)
+        XCTAssertEqual(model.pendingDesktopHandoffs.first?.sourceID, "desktop-b")
+        if delayOwner {
+            // RootTabs can still be reconciling the same route as the cover lifts.
+            // The stale owner must neither open nor consume this confirmed request.
+            app.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-pending-session")
+            XCTAssertEqual(owner.ownerID, app.chatViewModelOwnerID)
+            XCTAssertFalse(owner.isCurrent(appModel: app))
+        }
         rootCover.isPresented = false
         ChatTypingMainRunLoop.settle { renderedOwner.coverProbe.renderedPhase == 0 }
+        if delayOwner {
+            XCTAssertNil(Self.desktopWebView(in: controller.view))
+            XCTAssertEqual(renderedOwner.desktopProbe.renderedPhase, 0)
+            app.activeGatewayConnectConfig = config
+        }
+        XCTAssertTrue(owner.isCurrent(appModel: app))
         ChatTypingMainRunLoop.settle {
             guard let desktop = Self.desktopWebView(in: controller.view) else { return false }
-            return desktop !== originalDesktop
+            return renderedOwner.desktopProbe.renderedPhase == 1 && desktop !== originalDesktop
         }
-        func confirmAfterReconnect(file: StaticString = #filePath, line: UInt = #line) {
+        func confirmAfterReconnect(file: StaticString = #filePath, line: UInt = #line) async {
             app.apply(.dropped, to: .operator, route: nil)
-            ChatTypingMainRunLoop.settle(file: file, line: line) { Self.desktopWebView(in: controller.view) == nil }
+            owner.sync(appModel: app)
+            ChatTypingMainRunLoop.settle(file: file, line: line) {
+                renderedOwner.desktopProbe.renderedPhase == 0 && Self.desktopWebView(in: controller.view) == nil
+            }
             app.apply(.connected(GatewaySessionInfo(hasAdminScope: true)), to: .operator, route: nil)
-            XCTAssertTrue(model.pendingDesktopHandoffs.isEmpty)
+            owner.sync(appModel: app)
+            await model.bootstrapTask?.value
+            XCTAssertTrue(owner.viewModel === model, file: file, line: line)
+            XCTAssertTrue(model.pendingDesktopHandoffs.isEmpty, file: file, line: line)
             model.upsertQuestion(record)
         }
         if reconnect {
-            confirmAfterReconnect()
+            await confirmAfterReconnect()
             ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view)?.isHidden == false }
         }
         let questionDesktop = try XCTUnwrap(Self.desktopWebView(in: controller.view))
         try embeddedBack(questionDesktop)
-        ChatTypingMainRunLoop.settle { questionDesktop.isHidden }
+        ChatTypingMainRunLoop.settle { renderedOwner.desktopProbe.renderedPhase == 0 && questionDesktop.isHidden }
         XCTAssertTrue(Self.desktopWebView(in: controller.view) === questionDesktop)
         if reconnect {
-            confirmAfterReconnect()
+            await confirmAfterReconnect()
             rootCover.isPresented = true
             ChatTypingMainRunLoop.settle { renderedOwner.coverProbe.renderedPhase == 1 }
             rootCover.isPresented = false
