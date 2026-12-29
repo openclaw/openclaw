@@ -149,13 +149,32 @@ function markBuffered(event: object): void {
 }
 
 function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
+  let origin: TextArrival | undefined;
+  const retain = (arrival: TextArrival | undefined) => {
+    if (arrival?.snapshotAt === undefined || arrival.unverifiedText) {
+      return;
+    }
+    if (
+      !origin ||
+      (origin.provisional && !arrival.provisional) ||
+      (origin.provisional === arrival.provisional &&
+        arrival.snapshotAt < (origin.snapshotAt ?? Infinity))
+    ) {
+      origin = arrival;
+    }
+  };
+  retain(times);
+  retain(times.tail);
+  for (let part = times.liveAppend; part; part = part.previous) {
+    retain(part);
+  }
   return {
     first: times.last,
     last: times.last,
     order: times.lastOrder ?? times.order,
-    snapshotAt: times.snapshotAt ?? times.tail?.snapshotAt,
-    snapshotsSeen: times.snapshotsSeen,
-    provisional: times.snapshotAt !== undefined ? times.provisional : times.tail?.provisional,
+    snapshotAt: origin?.snapshotAt,
+    snapshotsSeen: origin?.snapshotsSeen ?? times.snapshotsSeen,
+    provisional: origin?.provisional,
     pendingOutput: times.pendingOutput,
   };
 }
@@ -290,7 +309,7 @@ export function updateAssistantTextPrefix(
           }
         : undefined;
       let proof = !first ? project?.() : undefined;
-      const unproven = proof !== undefined && proof.end <= start;
+      const unproven = !projectPrefix || (proof !== undefined && proof.end <= start);
       if (unproven && typeof event.delta === "string") {
         proof = { text: event.delta, end: event.delta.length };
       }
@@ -327,7 +346,11 @@ export function updateAssistantTextPrefix(
   const verified =
     length && projectPrefix ? projectPrefix(times.firstTextLength, 0, 0).end : length;
   if (verified === 0) {
-    assistantEventTimes.set(event, { ...unverifiedArrival(times), last: times.last });
+    assistantEventTimes.set(event, {
+      ...unverifiedArrival(times),
+      last: times.last,
+      pendingOutput: times.pendingOutput,
+    });
   } else if (times.firstTextLength !== verified) {
     assistantEventTimes.set(event, { ...times, firstTextLength: verified });
   }

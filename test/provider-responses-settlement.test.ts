@@ -4424,6 +4424,117 @@ it.each(
   },
 );
 
+it.each([
+  "pending",
+  "mixed forward",
+  "replay tracked",
+  "replay mixed",
+  "replay pending",
+  "replay confirmed",
+  "stable capture",
+  "stable literal before capture",
+  "stable named capture",
+])("retained queue evidence after transfer: %s", async (mode) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const model = makeCompletionsModel();
+  const source = createAssistantMessageEventStream();
+  const queue = createAssistantMessageEventStream();
+  const capture = mode.startsWith("stable");
+  const replay = mode.startsWith("replay");
+  const pending = mode === "pending";
+  const forward = mode === "mixed forward";
+  const before = mode === "stable literal before capture";
+  const transform = wrapStreamFnTextTransforms({
+    streamFn: () => source,
+    output: capture
+      ? [
+          {
+            from: /^(?<head>H)/u,
+            to: before ? ":$1" : mode === "stable named capture" ? "$<head>:" : "$1:",
+          },
+          { from: before ? ":H" : "H:", to: "" },
+        ]
+      : [{ from: forward ? /^pre$/u : "header", to: "" }],
+  });
+  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+    forward || replay ? () => queue : transform,
+    {
+      runId: "transfer",
+      provider: model.provider,
+      model: model.id,
+      api: model.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "transfer",
+    },
+  );
+  const stream = await invoke(model, { messages: [] });
+  const chunks = capture ? ["H", "answer", "!"] : forward ? ["pre", "fix"] : ["header", "answer"];
+  for (const [index, delta] of chunks.entries()) {
+    clock.mockReturnValue(start + 20 + index * 20);
+    const event = {
+      type: "text_delta" as const,
+      contentIndex: 0,
+      delta,
+      ...((mode === "replay mixed" && index === 0) || (forward && index === 1)
+        ? { buffered: true as const }
+        : {}),
+    };
+    if (pending) {
+      recordAssistantEventSnapshot(event, undefined, true, "text", 0);
+    }
+    const timestamp =
+      replay && index === 1 ? start + 35 : mode === "replay confirmed" ? start + 15 : undefined;
+    const provisional = mode === "replay pending" || (mode === "replay confirmed" && index === 0);
+    source.push(
+      event,
+      capture || (replay && mode !== "replay mixed")
+        ? {
+            trackTextAppends: true,
+            snapshotAt: timestamp,
+            ...(provisional ? { provisional: true as const } : {}),
+          }
+        : timestamp
+          ? { snapshotAt: timestamp }
+          : undefined,
+    );
+  }
+  if (forward || replay) {
+    const inner = forward ? await transform(model, { messages: [] }) : source;
+    const next = await inner[Symbol.asyncIterator]().next();
+    if (next.done || next.value.type !== "text_delta") {
+      throw new Error("missing forward");
+    }
+    const copy = { ...next.value };
+    copyAssistantEventTimes(next.value, copy, replay);
+    queue.push(copy);
+  }
+  clock.mockReturnValue(start + 100);
+  const message = createAssistantOutput(model);
+  message.content = pending ? [] : [{ type: "text", text: chunks.join("") }];
+  finalizeTransportStream({
+    stream: forward || replay ? queue : source,
+    output: message,
+    terminalAt: start + 100,
+  });
+  const delivered = [];
+  for await (const event of stream) {
+    if (event.type === "text_delta") {
+      delivered.push([event.delta, Boolean(event.buffered)]);
+    }
+  }
+  const expected = capture ? "answer!" : forward ? "prefix" : replay ? "headeranswer" : "answer";
+  expect(delivered).toEqual([[expected, replay]]);
+  expect((await stream.result()).content).toMatchObject(
+    pending ? [] : [{ type: "text", text: expected }],
+  );
+  expect(await exportedTiming()).toEqual({
+    first: capture ? 40 : undefined,
+    generation: capture ? 60 : undefined,
+    bound: pending || capture ? undefined : forward || mode === "replay pending" ? 40 : 35,
+  });
+});
+
 it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as const)(
   "queued transform preserves only surviving evidence: %s",
   async (mode) => {

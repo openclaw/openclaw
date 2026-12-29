@@ -169,6 +169,7 @@ function rewrittenPrefixLength(
   to: string,
   context?: string,
   sourceStart = 0,
+  explicitAppends = false,
 ) {
   const initial =
     typeof from === "string"
@@ -205,7 +206,11 @@ function rewrittenPrefixLength(
       );
       if (
         prior &&
-        (width.partial || (width.retained > 0 && !width.capture && width.copied !== width.retained))
+        (width.partial ||
+          (!explicitAppends &&
+            width.retained > 0 &&
+            !width.capture &&
+            width.copied !== width.retained))
       ) {
         return 0;
       }
@@ -236,6 +241,7 @@ type QueuedPrefix = {
   standalone?: string;
   liveRange?: number[];
   sourceStart?: number;
+  explicitAppends?: boolean;
   pending?: [number, number];
 };
 
@@ -263,6 +269,7 @@ export function applyPluginTextReplacements(
         to,
         queuedPrefix.standalone,
         queuedPrefix.sourceStart,
+        queuedPrefix.explicitAppends,
       );
       if (queuedPrefix.sourceStart || queuedPrefix.pending) {
         const start = queuedPrefix.sourceStart ?? 0;
@@ -419,6 +426,7 @@ function transformAssistantEventText(
               const proven: QueuedPrefix = {
                 length: sourceEnd,
                 sourceStart,
+                explicitAppends: timing?.trackTextAppends,
                 standalone:
                   standalone ??
                   (liveRange && sourceEnd < source.length ? source.slice(0, sourceEnd) : undefined),
