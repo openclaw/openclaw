@@ -79,7 +79,6 @@ type SnapshotPart = {
   index: number;
   refusal: boolean;
   itemId?: string;
-  appendSource?: unknown;
 };
 function sameIdentity(a: string | null | undefined, b: string | null | undefined) {
   return !a || !b || a === b;
@@ -200,9 +199,11 @@ function addTextRanges(
   if (!seed) {
     return;
   }
-  for (let at = part.indexOf(seed); at >= 0; at = part.indexOf(seed, at + seed.length)) {
-    ranges.push({ candidate, start: offset + at, end: offset + at + seed.length });
+  const at = part.indexOf(seed);
+  if (at < 0 || (at > 0 && part.includes(seed, at + 1))) {
+    return;
   }
+  ranges.push({ candidate, start: offset + at, end: offset + at + seed.length });
 }
 
 function settleTextRanges(
@@ -416,9 +417,6 @@ export function createResponsesOutputTracker(
       }
       for (const part of update ? [update] : content.map(sourcePart)) {
         if (typeof part.text === "string" && part.text) {
-          if (!update) {
-            part.appendSource = content[part.index];
-          }
           this.observeSnapshot(item, part, !update && content.length > 1);
         }
       }
@@ -546,18 +544,7 @@ export function createResponsesOutputTracker(
         }
         if (project) {
           if (contentIndex !== undefined) {
-            const accumulated = sourcePart(seed.appendSource, seed.index).text;
-            const appended =
-              accumulated.length > seed.text.length &&
-              accumulated.startsWith(seed.text) &&
-              part.text.startsWith(accumulated);
-            includeText(
-              contentIndex,
-              candidate,
-              appended ? seed.text : part.text,
-              offsets[part.index],
-              retained,
-            );
+            includeText(contentIndex, candidate, part.text, offsets[part.index], retained);
           }
         } else {
           candidate.confirmed = true;

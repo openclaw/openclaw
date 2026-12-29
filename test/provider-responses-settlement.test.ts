@@ -203,10 +203,10 @@ const textCases = [
     measure: true,
   })),
   ...[3, 2048].map((copies) => ({
-    outcome: `visible seed after ${copies} hidden copies`,
+    outcome: `later copy after ${copies} hidden copies`,
     raw: "draft:".repeat(copies) + "draft answer" + (copies > 3 ? "draft:".repeat(copies) : ""),
     id: "m",
-    bound: 20,
+    bound: 100,
     visible: "draft answer",
     transforms: [{ from: /draft:/g, to: "" }],
     measure: true,
@@ -231,13 +231,30 @@ const textCases = [
     transforms: [{ from: /$/, to: "." }],
   },
   {
-    outcome: "second seed occurrence remains visible",
+    outcome: "second seed occurrence first appears at settlement",
     raw: "draftdraftanswer",
     id: "m",
-    bound: 20,
+    bound: 100,
     visible: "draftanswer",
     transforms: [{ from: /draft/, to: "" }],
   },
+  ...[false, true].flatMap((removeFirst) =>
+    [false, true].map((live) => ({
+      outcome:
+        "cumulative duplicate " +
+        (removeFirst ? "remove seed" : "keep seed") +
+        " live=" +
+        String(live),
+      initial: "A",
+      raw: "AA",
+      id: "m",
+      live,
+      bound: removeFirst ? (live ? undefined : 100) : 20,
+      visible: "A",
+      transforms: [{ from: removeFirst ? "A" : /A$/u, to: "" }],
+      measure: true,
+    })),
+  ),
   {
     outcome: "retained prefix with suffix",
     raw: "draft answer",

@@ -563,7 +563,6 @@ export async function processResponsesStream<TApi extends Api>(
             index: event.content_index ?? slot.item.content.length,
             text: snapshotText(event.part),
             refusal: isRefusalPart(event.part),
-            appendSource: event.part,
           });
           slot.item.content.push(event.part);
         }

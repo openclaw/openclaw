@@ -8,6 +8,7 @@ import {
   type ProviderRequestObservation,
 } from "@openclaw/ai/internal/shared";
 import { notifyProviderStreamOpened } from "@openclaw/ai/transports";
+import { getAssistantEventTimes } from "@openclaw/llm-core/event-stream";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import {
   createAssistantMessageEventStream,
@@ -2142,6 +2143,70 @@ describe("model diagnostic lifecycle", () => {
         previewReads: inspect.mock.calls.length,
         argumentReads: read.mock.calls.length,
       }).toEqual({ previewReads: 0, argumentReads: 0 });
+    },
+  );
+
+  it.each([false, true])(
+    "avoids timing-only reads during byte accounting (enabled=%s)",
+    async (enabled) => {
+      resetDiagnosticEventsForTest();
+      setDiagnosticsEnabledForProcess(enabled);
+      const { ended } = hooks();
+      const onOutputDelta = vi.fn();
+      const onReplyUsage = vi.fn();
+      const raw = createAssistantMessageEventStream();
+      for (const delta of ["a", "b"]) {
+        raw.push({ type: "text_delta", contentIndex: 0, delta }, { trackTextAppends: true });
+      }
+      const text = await raw[Symbol.asyncIterator]().next();
+      if (text.done || text.value.type !== "text_delta") {
+        throw new Error("missing queued delta");
+      }
+      const tail = getAssistantEventTimes(text.value)?.textAppends;
+      if (!tail?.previous) {
+        throw new Error("missing tracked text");
+      }
+      const previous = tail.previous;
+      const reads = vi.fn(() => previous);
+      Object.defineProperty(tail, "previous", { configurable: true, get: reads });
+      const reply = makeAssistantMessageFixture({ stopReason: "stop", content: [] });
+      const inspect = vi.fn(() => reply.content);
+      const partial = {
+        ...reply,
+        get content() {
+          return inspect();
+        },
+      };
+      const terminal = { type: "done" as const, reason: "stop" as const, message: reply };
+      const source = createAssistantMessageEventStream();
+      source.push(text.value);
+      source.push({ type: "thinking_delta", contentIndex: 0, delta: "c", partial });
+      source.push(terminal);
+      source.end(reply);
+      reads.mockClear();
+      inspect.mockClear();
+      const stream = await wrap(() => source, { onOutputDelta, onReplyUsage })(responsesModel(), {
+        messages: [],
+      });
+      const deltas = [];
+      for await (const event of stream) {
+        if (event.type === "text_delta" || event.type === "thinking_delta") {
+          deltas.push(event.delta);
+        }
+      }
+      expect(deltas).toEqual(["ab", "c"]);
+      expect(await stream.result()).toBe(reply);
+      await waitForDiagnosticEventsDrained();
+      expect(ended).toHaveBeenCalledOnce();
+      expect(ended.mock.calls[0]?.[0]).toMatchObject({
+        responseStreamBytes: 3 + Buffer.byteLength(JSON.stringify(terminal)),
+      });
+      expect(onOutputDelta.mock.calls).toEqual([["text_delta"], ["thinking_delta"]]);
+      expect(onReplyUsage.mock.calls).toEqual([[reply.usage]]);
+      expect({
+        appendWalks: reads.mock.calls.length,
+        redactionReads: inspect.mock.calls.length,
+      }).toEqual({ appendWalks: 0, redactionReads: 0 });
     },
   );
 

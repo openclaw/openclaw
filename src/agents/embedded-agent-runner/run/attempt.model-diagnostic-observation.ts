@@ -659,6 +659,7 @@ export function createModelObserver(params: {
         timing,
       );
       if (
+        !observeTiming ||
         !output ||
         (isRecord(chunk) && chunk.type === "toolcall_delta") ||
         (isRecord(chunk) &&
