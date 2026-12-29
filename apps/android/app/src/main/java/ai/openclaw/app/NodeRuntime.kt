@@ -65,6 +65,7 @@ import ai.openclaw.app.gateway.decideGatewayTlsTrust
 import ai.openclaw.app.gateway.formatGatewayAuthority
 import ai.openclaw.app.gateway.gatewayNetworkConnectError
 import ai.openclaw.app.gateway.gatewayProxyDestination
+import ai.openclaw.app.gateway.gatewayReconnectDelayMs
 import ai.openclaw.app.gateway.gatewaySetupTlsMismatchError
 import ai.openclaw.app.gateway.isGatewayTlsSystemTrustCandidate
 import ai.openclaw.app.gateway.isTailscaleGatewayHost
@@ -3148,7 +3149,13 @@ class NodeRuntime internal constructor(
           synchronized(gatewayLifecycleIntentLock) { rediscoveredRetry() }
         }.distinctUntilChanged().collectLatest { retry ->
           val (connection, candidate) = retry ?: return@collectLatest
-          val probe = tlsProbeRunner.probe(candidate.host, candidate.port)
+          var attempt = 0
+          var probe = tlsProbeRunner.probe(candidate.host, candidate.port)
+          while (probe.fingerprintSha256 == null) {
+            delay(gatewayReconnectDelayMs(++attempt))
+            if (synchronized(gatewayLifecycleIntentLock) { rediscoveredRetry() } != retry) return@collectLatest
+            probe = tlsProbeRunner.probe(candidate.host, candidate.port)
+          }
           if (!probe.matchesPin(connection.tls?.expectedFingerprint)) return@collectLatest
           launchGatewayLifecycle {
             if (rediscoveredRetry() != retry) return@launchGatewayLifecycle
@@ -3788,8 +3795,11 @@ class NodeRuntime internal constructor(
     if (discovered.host == endpoint.host || discovered.port != endpoint.port) return null
     val entry = prefs.gatewayRegistry.activeEntry() ?: return null
     if (entry.kind != GatewayRegistryEntryKind.DISCOVERED || entry.stableId != endpoint.stableId) return null
-    if (prefs.loadGatewayTlsFingerprint(entry.stableId).isNullOrBlank()) return null
-    return endpoint.copy(host = discovered.host)
+    if (prefs.loadGatewayTlsFingerprint(entry.stableId).isNullOrBlank() || prefs.loadGatewayCredentials(entry.stableId).setupTlsFingerprint != null) return null
+    if (prefs.gatewayProxyPrincipal(entry.stableId) != null || prefs.hasStagedProxyEdit(entry.stableId) || prefs.loadGatewayCustomHeaders(entry.stableId).isNotEmpty()) return null
+    val candidate = endpoint.copy(host = discovered.host)
+    if (browserSessions?.isPending(entry.stableId) == true || browserAuthorization(endpoint) != null || browserAuthorization(candidate) != null) return null
+    return candidate
   }
 
   private fun GatewayTlsProbeResult.matchesPin(expected: String?): Boolean {
