@@ -397,7 +397,6 @@ class ChatHistoryReaderLayoutTest {
   private fun LazyListScope.messageRows(timeline: ChatTimeline) {
     items(count = timeline.items.size, key = { index -> chatTimelineItemKey(timeline.items[timeline.items.lastIndex - index]) }) { index ->
       val item = timeline.items[timeline.items.lastIndex - index]
-      Spacer(Modifier.height(12.dp))
       ChatReaderItem(chatTimelineItemKey(item)) {
         val anchor = rememberChatReaderAnchor()
         check(item is ChatTimelineItem.Message) { "Expected a final-answer row, got $item" }

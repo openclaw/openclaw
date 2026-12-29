@@ -1222,6 +1222,7 @@ class ChatComposerLayoutTest {
           composeRule.mainClock.advanceTimeBy(900)
           composeRule.waitForIdle()
           composeRule.onNodeWithText(marker, useUnmergedTree = true).assertDoesNotExist()
+          println("READER_EXPIRED_REPLY viewport=${readerTranscript().fetchSemanticsNode().boundsInRoot} other=${composeRule.onAllNodesWithText("Another reply.", useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }}")
           jumpToOtherReply()
           return@withReaderHistory
         }
