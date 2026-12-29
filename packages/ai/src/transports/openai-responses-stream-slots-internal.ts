@@ -737,11 +737,11 @@ export function createResponsesOutputTracker(
   let snapshotCount = 0;
   let candidates: Set<Snapshot> | undefined;
   const byItem = new WeakMap<object, SnapshotHistory>();
-  const canObserve = (item: object, part?: SnapshotPart) => {
+  const canObserve = (item: object) => {
     if (!snapshot?.confirmed) {
       return true;
     }
-    const first = part?.revision && candidates ? byItem.get(item)?.entries[0] : undefined;
+    const first = candidates ? byItem.get(item)?.entries[0] : undefined;
     return first !== undefined && first.ordinal < snapshot.ordinal;
   };
   const publishSnapshot = (next: Snapshot | undefined, ordinal = next?.ordinal) => {
@@ -889,7 +889,7 @@ export function createResponsesOutputTracker(
       content: readonly unknown[],
       update?: SnapshotPart,
     ) {
-      if (!options?.requestObservation || !canObserve(item, update)) {
+      if (!options?.requestObservation || !canObserve(item)) {
         return;
       }
       if (
@@ -902,12 +902,6 @@ export function createResponsesOutputTracker(
       }
       if (update && update.text && content.length && !byItem.has(item)) {
         byItem.set(item, { entries: [], current: new Map(content.map(sourcePart).entries()) });
-      }
-      if (update && !update.revision) {
-        const history = byItem.get(item);
-        if (history) {
-          history.lastIndex = update.index;
-        }
       }
       if (update?.revision && update.text === "") {
         const history = byItem.get(item);
@@ -931,6 +925,10 @@ export function createResponsesOutputTracker(
         if (typeof part.text === "string" && part.text) {
           this.observeSnapshot(item, part, !update && content.length > 1);
         }
+      }
+      const history = byItem.get(item);
+      if (history && !update?.revision) {
+        history.lastIndex = update?.index ?? content.length - 1;
       }
     },
     observeToolArguments(item: ResponsesOutputIdentityItem | undefined, value: unknown) {
@@ -960,7 +958,7 @@ export function createResponsesOutputTracker(
     observeSnapshot(item: ResponsesOutputIdentityItem, part: SnapshotPart, compactable = false) {
       if (
         !options?.requestObservation ||
-        !canObserve(item, part) ||
+        !canObserve(item) ||
         !sameIdentity(item.id, part.itemId)
       ) {
         return;
@@ -983,9 +981,6 @@ export function createResponsesOutputTracker(
           previous.next = source;
         }
         current.set(part.index, source);
-        if (!part.revision) {
-          history.lastIndex = part.index;
-        }
         candidate.source = source;
       }
       history.entries.push(candidate);

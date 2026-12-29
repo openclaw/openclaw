@@ -1174,6 +1174,8 @@ it.each(
               "readded done confirmed projected",
               "filled",
               "filled projected",
+              "unindexed",
+              "unindexed projected",
             );
           }
           if (!added.length) {
@@ -1196,7 +1198,8 @@ it.each(
     const competing = history.startsWith("competing");
     const cleared = history.startsWith("readded cleared");
     const revised = history.startsWith("readded done");
-    const filled = history.startsWith("filled");
+    const unindexed = history.startsWith("unindexed");
+    const filled = history.startsWith("filled") || unindexed;
     const { model, source, stream, requestObservation, projectSnapshotText } =
       await observeInterruptedResponses(projected ? "Status: " : undefined);
     const block = (text: string) => ({ type: "output_text", text, annotations: [] });
@@ -1257,7 +1260,15 @@ it.each(
             : { type: "response.content_part.done", part: block(sibling) }),
         };
       }
-      if (filled) {
+      if (unindexed) {
+        clock.mockReturnValue(start + 30);
+        yield {
+          type: "response.output_text.delta",
+          item_id: "text",
+          output_index: 0,
+          delta: "Status: ready!",
+        };
+      } else if (filled) {
         clock.mockReturnValue(start + 30);
         yield {
           type: "response.output_text.delta",
@@ -1393,6 +1404,9 @@ it.each(
     expect(deltas).toEqual(["live"]);
     if (interleaved) {
       expect(textDeltas).toContain(liveText);
+    }
+    if (unindexed) {
+      expect(textDeltas).toEqual([projected ? "ready!" : "Status: ready!"]);
     }
     expect((await stream.result()).content).toMatchObject([
       {
@@ -10377,6 +10391,17 @@ const displacedSnapshots: Array<{
     from: "unused",
     visible: "ready",
     bound: 80,
+  })),
+  ...[true, false].map((keep) => ({
+    name: "pending part after reasoning confirmation keep=" + String(keep),
+    seed: "ready",
+    delta: "",
+    confirmedReasoning: true,
+    later: "job ready",
+    raw: keep ? ["ready", "job ready"] : ["job ready"],
+    from: "job ",
+    visible: keep ? "readyready" : "ready",
+    bound: keep ? 20 : 40,
   })),
   {
     name: "near duplicate sibling grows",
