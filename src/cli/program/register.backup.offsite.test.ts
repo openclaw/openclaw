@@ -344,7 +344,8 @@ describe("offsite backup CLI", () => {
   });
 
   it("refuses uninitialized storage, then uploads, lists, verifies and stages an encrypted archive", async () => {
-    await withOpenClawTestState({ layout: "state-only" }, async (state) => {
+    const env = { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined };
+    await withOpenClawTestState({ layout: "state-only", env }, async (state) => {
       const destination = state.path("offsite");
       const scratchRoot = state.path("scratch");
       await fs.mkdir(scratchRoot);

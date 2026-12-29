@@ -70,6 +70,7 @@ export type CronRunExecutionParams = Pick<
       info: Pick<CronAgentExecutionPhaseUpdate, "phase"> &
         Partial<Omit<CronAgentExecutionPhaseUpdate, "jobId" | "phase">>,
     ) => void;
+    onPromptFailure?: (denial: CronCompletedPromptRun["carriedExecDenial"]) => void;
     onPromptCompleted?: (runs: readonly CronCompletedPromptRun[]) => void;
     beforeCandidate?: () => void;
     onFailedCandidateUsage?: (usage: NormalizedUsage | undefined) => void;

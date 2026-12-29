@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { spyOnScaledBackoffSleep } from "../../test/helpers/backoff-sleep.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
@@ -1295,7 +1296,16 @@ describe("a running command's result", () => {
       },
       finish: async (duringTurn?: Parameters<typeof wakesDuring>[1]) => {
         try {
-          return await wakesDuring(notify, duringTurn);
+          return await wakesDuring(() => {
+            if (processes.length < 2) {
+              return notify();
+            }
+            // The first scaled sleep can end before the second exit saves its result.
+            // Wait for the batch to register its wakes before either turn can start.
+            const notified = createDeferred();
+            backoffSleep?.waitBeforeNextSleep([notified.promise]);
+            return notify().finally(() => notified.resolve());
+          }, duringTurn);
         } finally {
           endTurn();
         }
@@ -1608,7 +1618,7 @@ describe("a running command's result", () => {
           const saved: ReturnType<typeof rows>[] = [];
           authorize.mockImplementationOnce(() => {
             saved.push(rows(exec));
-            backoffSleep?.waitBeforeNextRetry(saved);
+            backoffSleep?.waitBeforeNextSleep(saved);
             throw new GatewayOperatorAccessUnavailableError();
           });
           const [wake, ...others] = await exec.finish();
@@ -1936,7 +1946,7 @@ describe("a running command's result", () => {
                 .listSessionPendingInputs(exec.target)
                 .then(({ items }) => items.map(({ state }) => state)),
             );
-            backoffSleep?.waitBeforeNextRetry(saved);
+            backoffSleep?.waitBeforeNextSleep(saved);
             throw new GatewayOperatorAccessUnavailableError();
           });
           const [wake, ...others] = await exec.finish();
