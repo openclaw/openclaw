@@ -48,12 +48,12 @@ async function gatewayAllowsComputer(
   config: OpenClawConfig,
   checked?: ComputerUseCapabilityDescriptor,
 ) {
-  if (!config.tools?.gatewayPolicy) {
+  if (!checked && !config.tools?.gatewayPolicy) {
     return true;
   }
   const { applyGatewayToolPolicy, isGatewayToolAllowedWithoutAction } =
     await import("../agents/gateway-tool-policy.js");
-  if (isGatewayToolAllowedWithoutAction("computer", config)) {
+  if (config.tools?.gatewayPolicy && isGatewayToolAllowedWithoutAction("computer", config)) {
     return false;
   }
   const { availableComputerActions, createComputerToolSchema } =
@@ -61,8 +61,8 @@ async function gatewayAllowsComputer(
   const actions = checked
     ? availableComputerActions(checked.actions, true)
     : (await import("../plugins/computer-use-contract.js")).COMPUTER_USE_V2_ACTION_NAMES;
-  const { canStartComputerExecution } = await import("../agents/tools/computer-tool-request.js");
-  const starters = actions.filter(canStartComputerExecution);
+  const { canStartCuaExecution } = await import("../agents/tools/computer-tool-request.js");
+  const starters = actions.filter(canStartCuaExecution);
   if (!starters.length) {
     return false;
   }

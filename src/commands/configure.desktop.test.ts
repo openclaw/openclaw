@@ -185,7 +185,7 @@ it("requires a first computer action before proof and after provider discovery",
     expect(await read()).toEqual(dependent);
     expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
 
-    const unsupported = config(["set_value", "hold_key"]);
+    const unsupported = config(["set_value", "key"]);
     await restore(unsupported);
     await attempt(["allow"]);
     expect(check).toHaveBeenCalledOnce();
@@ -216,16 +216,27 @@ it("requires a first computer action before proof and after provider discovery",
 });
 
 it.each([
-  { actions: ["hold_key"], allowed: false },
-  { actions: ["left_mouse_down"], allowed: false },
-  { actions: ["left_mouse_down"], allowed: true, mouseDown: true },
-  { actions: ["hold_key", "get_window_state"], allowed: true },
-  { actions: ["wait"], allowed: true },
-  { actions: ["take_control"], allowed: true, host: true },
-  { actions: ["take_control", "screenshot"], allowed: true },
+  { actions: ["hold_key"], outcome: "blocked" },
+  { actions: ["left_mouse_down"], outcome: "blocked" },
+  { actions: ["left_mouse_down"], outcome: "blocked", mouseDown: true },
+  { actions: ["left_mouse_up", "scroll"], outcome: "blocked" },
+  { actions: ["hold_key", "get_window_state"], outcome: "blocked" },
+  { actions: ["set_value", "hold_key"], outcome: "blocked" },
+  { actions: ["launch_app", "kill_app", "bring_to_front", "invoke_menu"], outcome: "blocked" },
+  {
+    actions: ["get_browser_state", "browser_prepare", "browser_navigate", "browser_dialog"],
+    outcome: "blocked",
+  },
+  { actions: ["replay_trajectory"], outcome: "blocked" },
+  { actions: ["get_window_state", "key"], outcome: "unsupported" },
+  { actions: ["get_window_state", "type"], outcome: "allowed" },
+  { actions: ["scroll", "wait"], outcome: "allowed" },
+  { actions: ["wait"], outcome: "allowed" },
+  { actions: ["take_control"], outcome: "allowed", host: true },
+  { actions: ["take_control", "screenshot"], outcome: "allowed" },
 ])(
   "checks the verified provider before saving desktop access: %j",
-  async ({ actions, allowed, mouseDown, host }) => {
+  async ({ actions, outcome, mouseDown, host }) => {
     const config = {
       ...vision,
       ...(host ? { desktop: { host: { enabled: true } } } : {}),
@@ -236,7 +247,8 @@ it.each([
         mouseDown ? { ...checked, actions: [...checked.actions, "left_mouse_down"] } : checked,
       );
       const prompts = await attempt(["allow"]);
-      expect(check).toHaveBeenCalledOnce();
+      expect(check).toHaveBeenCalledTimes(outcome === "blocked" ? 0 : 1);
+      const allowed = outcome === "allowed";
       const saved = await read();
       expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(allowed);
       expect(
@@ -249,9 +261,11 @@ it.each([
       } else {
         expect(saved).toEqual(config);
         expect(prompts.note).toHaveBeenCalledWith(
-          expect.stringMatching(
-            /No supported computer action.*tools[.]gatewayPolicy.*No new OpenClaw approval was saved[.] .*OS permissions.*still apply/,
-          ),
+          outcome === "blocked"
+            ? expect.stringContaining("tool policy")
+            : expect.stringMatching(
+                /No supported computer action.*tools[.]gatewayPolicy.*No new OpenClaw approval was saved[.] .*OS permissions.*still apply/,
+              ),
           expect.any(String),
         );
       }

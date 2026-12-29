@@ -12,7 +12,6 @@ import {
   COMPUTER_STALE_OBSERVATION,
   COMPUTER_USE_V2_ACTION_NAMES,
 } from "../../plugins/computer-use-contract.js";
-import { ComputerActParamsSchema } from "../../plugins/computer-use-schemas.js";
 import { validateComputerActParams } from "../../plugins/computer-use-validators.generated.js";
 import { isStringOption } from "../../utils/string-readers.js";
 import { readFiniteNumberParam, readPositiveIntegerParam, readToolStringParam } from "./common.js";
@@ -69,16 +68,22 @@ export function computerActionNeedsFrame(
   );
 }
 
-export function canStartComputerExecution(action: ComputerUseV2ActionName): boolean {
-  return (
-    LOCAL_ACTIONS.has(action) ||
-    (!computerActionNeedsFrame(action, {}) &&
-      ComputerActParamsSchema.anyOf.some(
-        (variant) =>
-          variant.properties.action.enum.some((name) => name === action) &&
-          !variant.required?.some((key) => key === "observationId"),
-      ))
-  );
+const CUA_EXECUTION_STARTERS = new Set<ComputerUseV2ActionName>([
+  ...LOCAL_ACTIONS,
+  "type",
+  "key",
+  "list_apps",
+  "list_windows",
+  "get_accessibility_tree",
+  "get_cursor_position",
+  "escalate_scope",
+  "get_recording_state",
+  "start_recording",
+  "stop_recording",
+]);
+
+export function canStartCuaExecution(action: ComputerUseV2ActionName): boolean {
+  return CUA_EXECUTION_STARTERS.has(action);
 }
 
 function readCoordinate(
