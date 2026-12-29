@@ -247,7 +247,7 @@ function retainedPrefix(text: string, context: string, minimum: number) {
 }
 
 function textGap(source: string, destination: string, sourceStart: number, from: number) {
-  const leading = sharedPrefixLength(source, destination);
+  let leading = sharedPrefixLength(source, destination);
   let trailing = 0;
   const shared = Math.min(source.length, destination.length);
   while (
@@ -255,6 +255,11 @@ function textGap(source: string, destination: string, sourceStart: number, from:
     source[source.length - trailing - 1] === destination[destination.length - trailing - 1]
   ) {
     trailing++;
+  }
+  if (trailing > leading) {
+    leading = Math.min(leading, shared - trailing);
+  } else {
+    trailing = Math.min(trailing, shared - leading);
   }
   return { source, destination, sourceStart, from, leading, trailing };
 }
@@ -291,8 +296,8 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     return position;
   });
   if (positions.every(({ part, at }) => !part.text || at !== undefined)) {
-    return (seed: SnapshotPart, fragment: string, inside: number) => {
-      const position = positions[seed.index];
+    return (index: number, fragment: string, inside: number) => {
+      const position = positions[index];
       return position?.at !== undefined &&
         inside >= 0 &&
         position.part.text.startsWith(fragment, inside)
@@ -347,8 +352,8 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     );
     return gap;
   });
-  return (seed: SnapshotPart, fragment: string, inside: number) => {
-    const position = positions[seed.index];
+  return (index: number, fragment: string, inside: number) => {
+    const position = positions[index];
     if (!position || inside < 0 || !fragment || !position.part.text.startsWith(fragment, inside)) {
       return undefined;
     }
@@ -356,14 +361,14 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     const fits = (offset: number) =>
       runs.some(
         (run) =>
-          run.refusal === seed.refusal &&
+          run.refusal === part.refusal &&
           run.offset <= offset &&
           offset + fragment.length <= run.offset + run.text.length,
       );
     if (at !== undefined) {
       return fits(at + inside) ? at + inside : undefined;
     }
-    const window = gaps[seed.index];
+    const window = gaps[index];
     if (!window) {
       return undefined;
     }
@@ -378,7 +383,7 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     }
     const prefix = start + fragment.length <= leading;
     const suffix = start >= source.length - trailing;
-    if (prefix && (!suffix || leading >= trailing)) {
+    if (prefix) {
       return fits(from + start) ? from + start : undefined;
     }
     if (suffix) {
@@ -386,6 +391,60 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
       return fits(offset) ? offset : undefined;
     }
     return undefined;
+  };
+}
+
+function alignTextSnapshots(
+  original: SnapshotPart[],
+  entries: Snapshot[],
+  parts: SnapshotPart[],
+  itemId: string | null | undefined,
+) {
+  const settled = original.slice();
+  const revisions = new Map<
+    SnapshotPart,
+    { next: SnapshotPart; align: ReturnType<typeof alignTextParts> }
+  >();
+  for (const { part } of entries) {
+    if (
+      !part?.revision ||
+      !sameIdentity(part.itemId, itemId) ||
+      !Number.isSafeInteger(part.index) ||
+      part.index < 0 ||
+      part.index > settled.length
+    ) {
+      continue;
+    }
+    const prior = settled[part.index];
+    if (prior) {
+      revisions.set(prior, { next: part, align: alignTextParts([prior], [part]) });
+    }
+    settled[part.index] = part;
+  }
+  const terminal = alignTextParts(settled, parts);
+  return (seed: SnapshotPart, fragment: string, inside: number) => {
+    let source = seed.revision ? seed : original[seed.index];
+    if (!source || inside < 0) {
+      return undefined;
+    }
+    const offset = snapshotOffset(source, seed);
+    if (offset === undefined) {
+      return undefined;
+    }
+    let at = offset + inside;
+    while (source !== settled[seed.index]) {
+      const revision = revisions.get(source);
+      if (!revision) {
+        return undefined;
+      }
+      const next = revision.align(0, fragment, at);
+      if (next === undefined) {
+        return undefined;
+      }
+      source = revision.next;
+      at = next;
+    }
+    return terminal(seed.index, fragment, at);
   };
 }
 
@@ -720,19 +779,9 @@ export function createResponsesOutputTracker(
         project && "content" in item && Array.isArray(item.content)
           ? item.content.map(sourcePart)
           : undefined;
-      if (original) {
-        for (const { part } of entries) {
-          if (
-            part?.revision &&
-            sameIdentity(part.itemId, completed.id) &&
-            part.index >= 0 &&
-            part.index <= original.length
-          ) {
-            original[part.index] = part;
-          }
-        }
-      }
-      const alignment = original?.length ? alignTextParts(original, parts) : undefined;
+      const alignment = original
+        ? alignTextSnapshots(original, entries, parts, completed.id)
+        : undefined;
       let offset = 0;
       const offsets = parts.map((part) => {
         const start = offset;
@@ -746,10 +795,13 @@ export function createResponsesOutputTracker(
           continue;
         }
         const indexed = parts[seed.index];
-        const accumulated = original?.[seed.index];
-        const inside = accumulated && snapshotOffset(accumulated, seed);
-        if (project && contentIndex !== undefined && alignment && inside !== undefined) {
-          const at = alignment(seed, seed.text, inside);
+        if (
+          project &&
+          contentIndex !== undefined &&
+          alignment &&
+          (seed.revision || original?.[seed.index])
+        ) {
+          const at = alignment(seed, seed.text, 0);
           if (at !== undefined) {
             includeText(contentIndex, candidate, seed.text, at);
             continue;
@@ -757,7 +809,7 @@ export function createResponsesOutputTracker(
           trimmed ??= recoverTrimmedSeeds(entries, project);
           const fragment = trimmed.get(seed);
           const retainedAt = fragment
-            ? alignment(seed, fragment, inside + seed.text.indexOf(fragment))
+            ? alignment(seed, fragment, seed.text.indexOf(fragment))
             : undefined;
           if (fragment && retainedAt !== undefined) {
             includeText(contentIndex, candidate, fragment, retainedAt);
