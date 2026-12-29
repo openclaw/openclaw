@@ -155,11 +155,15 @@ export async function prepareSessionFileWorkspace(
   ) {
     const root = layout?.workspaceDir;
     roots = { ...roots, root, spawnedCwd: undefined, diffCwd: undefined, readScope: "root" };
-    if (historical && layout?.scopeKey === "shared" && prior?.fileRoot === layout.workspaceRoot) {
+    if (layout?.scopeKey === "shared") {
       previousHostRoot = layout.workspaceRoot;
     }
   }
-  if (historical && roots.root !== prior?.fileRoot && !previousHostRoot) {
+  if (
+    historical &&
+    roots.root !== prior?.fileRoot &&
+    (!previousHostRoot || previousHostRoot !== prior?.fileRoot)
+  ) {
     throw sessionMutationForbiddenError(
       "The original file source is no longer admitted by this conversation's policy.",
     );

@@ -93,7 +93,7 @@ async function requestSessionFile(
   return respond.mock.calls[0]!;
 }
 
-it("opens restored files from a project move recorded against the previous shared sandbox root", async () => {
+it("opens restored files in ordinary and moved chats from the previous shared sandbox root", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     vi.spyOn(containerEngine, "execContainer").mockImplementation(
       execEmptySandboxContainerInventory,
@@ -148,11 +148,15 @@ it("opens restored files from a project move recorded against the previous share
         through: watermark,
       },
     };
-    await upsertSessionEntryCore(target, moved);
     const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
     const read = (file: string) =>
       requestSessionFile(context, target.sessionKey, { messageEntryId, path: file });
-    for (const file of ["notes.md", path.join(root, "notes.md")]) {
+    const ordinary = await read(path.join(root, "notes.md"));
+    expect(ordinary[0]).toBe(true);
+    expect(ordinary[1].file.content).toBe("restored shared file");
+    expect((await read(privateFile))[0]).toBe(false);
+    await upsertSessionEntryCore(target, moved);
+    for (const file of ["notes.md", path.join(root, "notes.md"), path.join(shared, "notes.md")]) {
       const result = await read(file);
       expect(result[2]).toBeUndefined();
       expect(result[0]).toBe(true);
@@ -166,6 +170,13 @@ it("opens restored files from a project move recorded against the previous share
     ]) {
       expect((await read(file))[0]).toBe(false);
     }
+    await upsertSessionEntryCore(target, {
+      ...moved,
+      priorWorkspace: { ...moved.priorWorkspace, fileRoot: shared },
+    });
+    const movedAfterUpgrade = await read(path.join(root, "notes.md"));
+    expect(movedAfterUpgrade[0]).toBe(true);
+    expect(movedAfterUpgrade[1].file.content).toBe("restored shared file");
     await upsertSessionEntryCore(target, {
       ...moved,
       priorWorkspace: { ...moved.priorWorkspace, fileRoot: state.workspaceDir },
