@@ -346,7 +346,7 @@ afterAll(stop, 120_000);
 /** Cases without plugins share one Gateway. */
 const start = async (selected?: typeof plugins) => {
   plugins = selected;
-  const wanted = `${plugins}/${retention}/${contextWindow}/${timeoutSeconds}/${maxTokens}/${background}`;
+  const wanted = `${plugins}/${retention}/${contextWindow}/${timeoutSeconds}/${maxTokens}/${background}/${price.input}`;
   if (running !== wanted) {
     await stop();
     await chat.start();

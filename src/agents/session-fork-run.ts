@@ -948,9 +948,7 @@ async function runSessionForkInner(
     ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
   });
   let registered = false;
-  const sourceEntryIds =
-    params.onModelUsage &&
-    new Set(sessionManager[sessionManagerReadTranscriptBranch]().map(({ id }) => id));
+  const openedAt = Date.now();
   try {
     await waitForSessionParticipantRecording(source);
     const entry = await readSessionEntryReadOnlyInWorker({
@@ -1135,11 +1133,12 @@ async function runSessionForkInner(
   } finally {
     preparedRunAdmission.close();
     if (params.onModelUsage) {
-      for (const entry of sessionManager[sessionManagerReadTranscriptBranch]()) {
+      // A failed attempt leaves the active branch, so every entry of this run counts.
+      for (const entry of sessionManager.getEntries()) {
         if (
-          !sourceEntryIds?.has(entry.id) &&
           entry.type === "message" &&
-          entry.message.role === "assistant"
+          entry.message.role === "assistant" &&
+          Date.parse(entry.timestamp) >= openedAt
         ) {
           params.onModelUsage(entry.message.usage);
         }
