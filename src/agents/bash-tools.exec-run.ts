@@ -76,10 +76,11 @@ import {
 import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import { formatUnavailableWorkdirFailure, resolveExecWorkdir } from "./bash-tools.exec-workdir.js";
 import { createExecSchema, execSchema } from "./bash-tools.schemas.js";
-import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
+import { clampWithDefault } from "./bash-tools.shared.js";
 import { isAcceptedTurnHandoff } from "./embedded-agent-runner/run/attempt-sessions-yield.js";
 import {
   createExecToolExecutionTimeoutResolver,
+  resolveExecDefaultBackgroundMs,
   resolveExecLifetime,
   resolveExecTimeoutDefaults,
 } from "./exec-tool-timeout.js";
@@ -141,12 +142,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     }
     return storeEnvPromise;
   };
-  const defaultBackgroundMs = clampWithDefault(
-    defaults?.backgroundMs ?? readEnvInt("OPENCLAW_BASH_YIELD_MS", "PI_BASH_YIELD_MS"),
-    10_000,
-    10,
-    MAX_EXEC_YIELD_MS,
-  );
+  const defaultBackgroundMs = resolveExecDefaultBackgroundMs(defaults?.backgroundMs);
   const processToolAvailable = defaults?.processToolAvailabilityRef?.value ?? true;
   const backgroundAvailable = defaults?.allowBackground !== false && processToolAvailable;
   const [defaultTimeoutSec, serviceTimeoutSec] = resolveExecTimeoutDefaults(defaults);

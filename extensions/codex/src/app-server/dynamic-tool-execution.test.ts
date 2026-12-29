@@ -445,6 +445,23 @@ describe("dynamic tool execution helpers", () => {
     }
   });
 
+  it("keeps the Gateway approval window for a short foreground command", async () => {
+    vi.useFakeTimers();
+    const call = toolCall("gateway_exec", { command: "echo done", awaitResults: true });
+    const completed = textResponse("done");
+    const toolBridge = {
+      availableTools: [createTool("gateway_exec", { getExecutionTimeoutMs: () => 20_000 })],
+      handleToolCall: () =>
+        new Promise<CodexDynamicToolCallResponse>((resolve) => {
+          setTimeout(() => resolve(completed), 61_000);
+        }),
+    };
+    const timeoutMs = resolveDynamicToolCallTimeoutMs({ call, config: undefined, toolBridge });
+    const response = executeTool({ call, toolBridge, timeoutMs });
+    await vi.advanceTimersByTimeAsync(61_000);
+    await expect(response).resolves.toEqual(completed);
+  });
+
   it("preserves foreground node execution with timeoutSeconds=900", async () => {
     const completionMs = 690_000;
     vi.useFakeTimers();

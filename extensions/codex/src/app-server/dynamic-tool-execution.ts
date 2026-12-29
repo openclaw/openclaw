@@ -408,10 +408,15 @@ export function resolveDynamicToolCallTimeoutMs(params: {
     .find((tool) => tool.name === params.call.tool)
     ?.getExecutionTimeoutMs?.(params.call.arguments);
   if (executionTimeoutMs !== undefined) {
-    return addSafeTimeoutDelayGraceMs(
+    const timeoutMs = addSafeTimeoutDelayGraceMs(
       executionTimeoutMs,
       CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
     );
+    return params.call.tool === "exec" ||
+      params.call.tool === "gateway_exec" ||
+      params.call.tool === "sandbox_exec"
+      ? Math.max(CODEX_DYNAMIC_TOOL_TIMEOUT_MS, timeoutMs)
+      : timeoutMs;
   }
   if (
     params.call.tool === "openclaw" ||

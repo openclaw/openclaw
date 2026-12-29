@@ -40,7 +40,7 @@ The maximum is 600 seconds (`600000` ms). These tools have their own limits:
 | Delegated `openclaw`                          | 930 seconds (`930000` ms), which includes 10 minutes for approval. The model can't change it                                                                       |
 | `github_publish`                              | 210 seconds for `upload_evidence`, 630 seconds for other actions                                                                                                   |
 | Crabbox                                       | 20 minutes to create, 10 minutes to shut down, and the command's own limit for remote commands, plus preparation and 30 seconds                                    |
-| Foreground `exec` without a per-call timeout  | With `awaitResults: true` or no process handle available, the configured exec timeout (default 1800 seconds) plus 30 seconds                                       |
+| `exec` without a per-call timeout             | Gateway and sandbox calls get at least 90 seconds. Allow the command timeout (default 1800 seconds) or time to yield a handle, plus 30 seconds.                    |
 | `node_exec`                                   | `timeoutSeconds`, otherwise the exec tool's default (1800 seconds). `0` turns off the command timer. Approval in the [Mac app](/platforms/mac/xpc) gets extra time |
 | `autoreview`                                  | The time left in the parent turn. In `/btw`, the ten-minute limit                                                                                                  |
 

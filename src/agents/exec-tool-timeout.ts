@@ -2,8 +2,21 @@ import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { EXEC_HOST_RESPONSE_GRACE_MS } from "../infra/exec-host-timeout.js";
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
+import { MAX_EXEC_YIELD_MS } from "./bash-tools.exec-output.js";
 import { resolveRequestedExecTarget } from "./bash-tools.exec-target.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
+
+const DEFAULT_EXEC_YIELD_MS = 10_000;
+
+export function resolveExecDefaultBackgroundMs(backgroundMs?: number) {
+  return clampWithDefault(
+    backgroundMs ?? readEnvInt("OPENCLAW_BASH_YIELD_MS", "PI_BASH_YIELD_MS"),
+    DEFAULT_EXEC_YIELD_MS,
+    10,
+    MAX_EXEC_YIELD_MS,
+  );
+}
 
 function resolveExecDefaultTimeoutSec(timeoutSec?: number): number {
   return timeoutSec && timeoutSec > 0 ? timeoutSec : 1800;
@@ -80,24 +93,39 @@ export function resolveNodeExecTimeouts(
 export function createExecToolExecutionTimeoutResolver(
   defaults?: Pick<
     ExecToolDefaults,
-    "host" | "timeoutSec" | "allowBackground" | "processToolAvailabilityRef"
+    "host" | "backgroundMs" | "timeoutSec" | "allowBackground" | "processToolAvailabilityRef"
   >,
 ): (args: unknown) => number | undefined {
   const defaultTimeoutSec = resolveExecDefaultTimeoutSec(defaults?.timeoutSec);
   const defaultHost = defaults?.host;
+  const defaultBackgroundMs = resolveExecDefaultBackgroundMs(defaults?.backgroundMs);
   return (args) => {
     const params = asNonArrayRecord(args);
     const requestedHost = resolveRequestedExecTarget(params);
     const host = requestedHost && requestedHost !== "auto" ? requestedHost : defaultHost;
     if (host !== "node") {
-      if (params.background === true || params.timeoutSeconds != null || params.timeoutMs != null) {
+      if (params.timeoutSeconds != null || params.timeoutMs != null) {
         return undefined;
       }
-      const mustWait =
+      const processAvailable = defaults?.processToolAvailabilityRef?.value !== false;
+      if (params.background === true && processAvailable) {
+        return undefined;
+      }
+      const timeoutMs = defaultTimeoutSec * 1_000;
+      if (
+        !processAvailable ||
         params.awaitResults === true ||
-        defaults?.allowBackground === false ||
-        defaults?.processToolAvailabilityRef?.value === false;
-      return mustWait ? defaultTimeoutSec * 1_000 : undefined;
+        defaults?.allowBackground === false
+      ) {
+        return timeoutMs;
+      }
+      const yieldMs = clampWithDefault(
+        typeof params.yieldMs === "number" ? params.yieldMs : undefined,
+        defaultBackgroundMs,
+        10,
+        MAX_EXEC_YIELD_MS,
+      );
+      return yieldMs > DEFAULT_EXEC_YIELD_MS ? Math.min(timeoutMs, yieldMs) : undefined;
     }
     return resolveNodeExecTimeouts(
       typeof params.timeoutSeconds === "number" ? params.timeoutSeconds : undefined,

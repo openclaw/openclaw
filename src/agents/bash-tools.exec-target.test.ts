@@ -195,8 +195,11 @@ it("uses the exec default for foreground calls that cannot return a process hand
   const args = { command: "echo ready" };
   expect(tool.getExecutionTimeoutMs?.(args)).toBeUndefined();
   expect(tool.getExecutionTimeoutMs?.({ ...args, awaitResults: true })).toBe(300_000);
+  expect(tool.getExecutionTimeoutMs?.({ ...args, yieldMs: 120_000 })).toBe(120_000);
+  expect(tool.getExecutionTimeoutMs?.({ ...args, background: true })).toBeUndefined();
   processToolAvailabilityRef.value = false;
   expect(tool.getExecutionTimeoutMs?.(args)).toBe(300_000);
+  expect(tool.getExecutionTimeoutMs?.({ ...args, background: true })).toBe(300_000);
   expect(tool.getExecutionTimeoutMs?.({ ...args, timeoutSeconds: 25 })).toBeUndefined();
 });
 
