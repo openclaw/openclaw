@@ -410,6 +410,60 @@ describe("agent loop repeat guard", () => {
     );
   });
 
+  it.each([
+    { phase: "final_answer", endTurn: true, expectedRequests: 2 },
+    { phase: undefined, endTurn: undefined, expectedRequests: 2 },
+    { phase: "commentary", endTurn: undefined, expectedRequests: 3 },
+    { phase: "final_answer", endTurn: false, expectedRequests: 3 },
+  ])(
+    "only recovers an unfinished reply after a blocked async call ($phase, endTurn=$endTurn)",
+    async ({ phase, endTurn, expectedRequests }) => {
+      const executed: string[] = [];
+      const blocked: AgentToolCall = { ...makeCall("read", "blocked"), async: true };
+      const text = {
+        type: "text" as const,
+        text: "Streamed text",
+        textSignature: phase ? JSON.stringify({ v: 1, id: "msg", phase }) : undefined,
+      };
+      let step = 0;
+      const { agent, requests } = captureAgent([makeTool("read", executed)], {
+        streamFn: () => {
+          if (++step === 1) {
+            return reply(
+              makeAssistantMessage(
+                Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+              ),
+            );
+          }
+          if (step === 2) {
+            return reply(
+              { ...makeAssistantMessage([blocked, text]), stopReason: "stop", endTurn },
+              [
+                { type: "start", partial: makeAssistantMessage([]) },
+                {
+                  type: "toolcall_end",
+                  contentIndex: 0,
+                  toolCall: blocked,
+                  partial: makeAssistantMessage([blocked]),
+                },
+              ],
+            );
+          }
+          return reply(makeAssistantMessage(answer));
+        },
+      });
+      setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+      await agent.prompt("start");
+      expect(executed).toHaveLength(19);
+      expect(requests).toHaveLength(expectedRequests);
+      const final = agent.state.messages.findLast((message) => message.role === "assistant");
+      expect(final).toMatchObject({
+        stopReason: "stop",
+        content: expectedRequests === 2 ? [text] : answer,
+      });
+    },
+  );
+
   it("keeps tool authorization checks during recovery", async () => {
     const executed: string[] = [];
     const { agent, requests } = captureAgent(

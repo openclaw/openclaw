@@ -1,3 +1,4 @@
+import { hasFinalAnswerAfterToolCalls } from "@openclaw/ai/internal/shared";
 import type { AssistantMessage } from "@openclaw/llm-core";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import type {
@@ -115,10 +116,12 @@ export function combineExecutedToolBatches(
   let repeatStop = batches.find((batch) => batch.repeatStop)?.repeatStop;
   let terminate = batches.every((batch) => batch.terminate) || completesToolTurn;
   if (repeatStop && recovery) {
-    if (!batches.every((batch) => batch.repeatStop)) {
+    if (completesToolTurn || hasFinalAnswerAfterToolCalls(message)) {
+      terminate = true;
+      repeatStop = undefined;
+    } else if (!batches.every((batch) => batch.repeatStop)) {
       repeatStop = undefined;
     } else if (
-      !completesToolTurn &&
       !fatal &&
       message.stopReason !== "error" &&
       message.stopReason !== "aborted" &&

@@ -1,5 +1,6 @@
-import { REPETITIVE_OUTPUT_ERROR_CODE } from "@openclaw/llm-core/types";
+import { REPETITIVE_OUTPUT_ERROR_CODE, type AssistantMessage } from "@openclaw/llm-core/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { parseOpenAIResponsesTextSignature } from "./utils/text-signature.js";
 
 type AssistantTurnLike = {
   role?: unknown;
@@ -7,6 +8,20 @@ type AssistantTurnLike = {
   errorCode?: unknown;
   content?: unknown;
 };
+
+export function hasFinalAnswerAfterToolCalls(message: AssistantMessage): boolean {
+  if (message.stopReason !== "stop" || message.endTurn === false) {
+    return false;
+  }
+  const lastCall = message.content.findLastIndex((block) => block.type === "toolCall");
+  return message.content.some(
+    (block, index) =>
+      index > lastCall &&
+      block.type === "text" &&
+      block.text.trim().length > 0 &&
+      parseOpenAIResponsesTextSignature(block.textSignature)?.phase !== "commentary",
+  );
+}
 
 export function hasOnlyAssistantReasoningContent(message: AssistantTurnLike): boolean {
   if (message.role !== "assistant") {
