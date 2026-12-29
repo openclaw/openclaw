@@ -336,7 +336,9 @@ function createTelegramDispatchReplyOptions(
             });
             return queued.then(async () => {
               const answerStream = turn.answerLane.stream;
-              await answerStream?.waitForInFlight();
+              if (answerStream && answerStream.messageId() === undefined) {
+                await answerStream.waitForInFlight();
+              }
               const providerMessageId = answerStream?.messageId();
               return typeof providerMessageId === "number" && Number.isFinite(providerMessageId);
             });
