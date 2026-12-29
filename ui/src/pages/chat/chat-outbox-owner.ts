@@ -655,43 +655,41 @@ class ChatOutboxGatewayOwner {
   }
 
   setPaused(
-    host: Host,
+    host: Composer & { chatQueue?: readonly ChatQueueItem[] },
     scope: Scope,
     changed: ReadonlySet<string>,
     parked: ReadonlySet<string>,
   ): void {
     if (!changed.size) {
+      this.publish();
       return;
     }
-    this.state(host);
     const key = storedChatOutboxScopeKey(scope);
     const durable = read(host, scope)?.queue ?? [];
     const durableIds = new Set(durable.map((item) => item.id));
-    const apply = (item: ChatQueueItem) => {
-      if (changed.has(item.id)) {
-        item.sendPaused = parked.has(item.id) ? true : undefined;
-      }
-    };
     const rebase = (committed: boolean) => {
-      for (const state of this.hosts.values()) {
-        for (const item of state.byScope.get(key)?.queue ?? []) {
-          if (
-            parked.has(item.id) ||
-            (committed && durableIds.has(item.id)) ||
-            this.staged.get(item)?.active
-          ) {
-            apply(item);
-          }
+      const apply = (item: ChatQueueItem, local = false) => {
+        const paused = parked.has(item.id);
+        if (changed.has(item.id) && (paused || local || (committed && durableIds.has(item.id)))) {
+          item.sendPaused = paused ? true : undefined;
         }
-      }
-      for (const { item } of this.live.get(key)?.values() ?? []) {
-        if (parked.has(item.id) || (committed && durableIds.has(item.id))) {
+      };
+      for (const item of host.chatQueue ?? []) {
+        if (durableIds.has(item.id)) {
           apply(item);
         }
       }
+      for (const state of this.hosts.values()) {
+        for (const item of state.byScope.get(key)?.queue ?? []) {
+          apply(item, this.staged.get(item)?.active);
+        }
+      }
+      for (const { item } of this.live.get(key)?.values() ?? []) {
+        apply(item);
+      }
       for (const entry of this.volatile.values()) {
         if (storedChatOutboxScopeKey(entry.scope) === key) {
-          apply(entry.item);
+          apply(entry.item, true);
         }
       }
     };
@@ -701,21 +699,21 @@ class ChatOutboxGatewayOwner {
         expected: item,
         next: { ...item, sendPaused: parked.has(item.id) ? (true as const) : undefined },
       }));
-    if (!updates.length) {
-      rebase(true);
+    if (
+      updates.length &&
+      updateStoredChatComposerQueueItems(
+        host,
+        scope.sessionKey,
+        updates,
+        scope.agentId,
+        undefined,
+        () => rebase(true),
+      ) === "committed"
+    ) {
       return;
     }
-    const outcome = updateStoredChatComposerQueueItems(
-      host,
-      scope.sessionKey,
-      updates,
-      scope.agentId,
-      undefined,
-      () => rebase(true),
-    );
-    if (outcome !== "committed") {
-      rebase(false);
-    }
+    rebase(updates.length === 0);
+    this.publish();
   }
 
   update(

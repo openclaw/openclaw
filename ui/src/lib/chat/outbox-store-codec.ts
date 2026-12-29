@@ -158,12 +158,12 @@ export function normalizeStoredQueueItem(
   if (!isRecord(entry)) {
     return null;
   }
+  const paused = entry.sendPaused === true && entry.sendRequestStartedAtMs === undefined;
   const pausedState = entry.sendPausedState;
   const sendState =
-    entry.sendPaused === true &&
+    paused &&
     entry.sendState === "held" &&
     !entry.sendAttempts &&
-    entry.sendRequestStartedAtMs === undefined &&
     (pausedState === null ||
       pausedState === "waiting-idle" ||
       pausedState === "waiting-reconnect" ||
@@ -380,11 +380,7 @@ export function normalizeStoredQueueItem(
   if (agentId) {
     item.agentId = normalizeAgentId(agentId);
   }
-  if (
-    entry.sendPaused === true &&
-    !item.sendAttempts &&
-    entry.sendRequestStartedAtMs === undefined
-  ) {
+  if (paused && !item.sendAttempts) {
     item.sendPaused = true;
   }
   const attempted =

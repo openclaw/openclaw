@@ -6,7 +6,7 @@ import {
 } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
-import { type ChatOutboxHost, chatOutboxItemMatchesPane } from "./chat-outbox-owner.projection.ts";
+import { chatOutboxItemMatchesPane } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 
 type Host = ChatComposerScope & { sessionKey: string; chatQueue?: readonly ChatQueueItem[] };
@@ -24,22 +24,6 @@ function pauseKey(host: ChatComposerScope, scope: StoredChatOutboxScope): string
 
 function paneScope(host: Host): StoredChatOutboxScope {
   return resolveStoredUiConversationIdentity(host, host.sessionKey);
-}
-
-function hasChatQueue(host: Host): host is ChatOutboxHost {
-  return Array.isArray(host.chatQueue);
-}
-
-function persistChatQueuePause(
-  host: Host,
-  scope: StoredChatOutboxScope,
-  changed: ReadonlySet<string>,
-  parked: ReadonlySet<string>,
-): void {
-  if (!hasChatQueue(host)) {
-    return;
-  }
-  chatOutboxOwner(host).setPaused(host, scope, changed, parked);
 }
 
 export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScope(host)): void {
@@ -68,8 +52,7 @@ export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScop
   } else {
     parkedRows.delete(key);
   }
-  persistChatQueuePause(host, scope, changed, rows);
-  chatOutboxOwner(host).publish(hasChatQueue(host) ? host : undefined);
+  chatOutboxOwner(host).setPaused(host, scope, changed, rows);
 }
 
 export function parkedChatQueueRows(
@@ -122,6 +105,5 @@ export function resumeParkedChatQueueItem(
   } else {
     parkedRows.delete(key);
   }
-  persistChatQueuePause(host, scope, new Set([id]), rows);
-  chatOutboxOwner(host).publish(hasChatQueue(host) ? host : undefined);
+  chatOutboxOwner(host).setPaused(host, scope, new Set([id]), rows);
 }
