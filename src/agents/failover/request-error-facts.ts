@@ -11,7 +11,7 @@ import {
   isPublicProviderFailureCode,
 } from "../../shared/assistant-error-format.js";
 import { classifyProviderRuntimeFailureKind } from "../embedded-agent-helpers/provider-runtime-failure.js";
-import { describeFailoverError, isFailoverError } from "../failover-error.js";
+import { describeFailoverError, isFailoverError, isTimeoutError } from "../failover-error.js";
 import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import { MODEL_FALLBACK_SKIPPED_CODE } from "../model-fallback.types.js";
 import {
@@ -56,7 +56,8 @@ export function resolveReplyFailoverFacts(
   const interrupted =
     providerStatus === undefined &&
     !described.timeout &&
-    isPlainRequestAbort(rawError, described.code);
+    isPlainRequestAbort(rawError, described.code) &&
+    (route !== undefined || !isTimeoutError(error));
   const providerRuntimeFailureKind =
     route &&
     classifyProviderRuntimeFailureKind(
