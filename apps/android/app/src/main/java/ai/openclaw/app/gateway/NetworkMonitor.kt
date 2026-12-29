@@ -24,7 +24,6 @@ internal class NetworkMonitor(
       override fun onAvailable(network: Network) = notifyAvailable()
     }
 
-  /** Android can make an already attached network the default, which [callback] never reports. */
   private val defaultCallback =
     object : ConnectivityManager.NetworkCallback() {
       private var current: Network? = null
