@@ -238,18 +238,25 @@ describe("LabsPage", () => {
     },
   );
 
-  it("directs an administrator to Plugins when enabling ONNX needs review", async () => {
+  it.each([
+    [
+      gatewayRequestError("INVALID_REQUEST", "Capability consent required", {
+        details: buildCapabilityConsentErrorDetails({ pluginId: "onnx", reviewToken: "review" }),
+      }),
+      "In Plugins, review",
+    ],
+    [gatewayRequestError("UNAVAILABLE", "Busy", { retryable: true }), "Try turning on"],
+  ] as const)("shows ONNX recovery beside the switch for %s", async (error, message) => {
     const request = vi
       .fn()
       .mockResolvedValueOnce({ plugins: [{ id: "onnx", installed: true, enabled: false }] })
-      .mockRejectedValueOnce(
-        gatewayRequestError("INVALID_REQUEST", "Capability consent required", {
-          details: buildCapabilityConsentErrorDetails({ pluginId: "onnx", reviewToken: "review" }),
-        }),
-      );
+      .mockRejectedValueOnce(error);
     const { page, runtimeConfig } = await mountPage({}, request);
     changeToggle(labToggle(page, "Local embeddings"), true);
-    await waitForSolid(() => expect(page.textContent).toContain("In Plugins, review"));
+    await waitForSolid(() => {
+      const row = labRow(page, "Local embeddings");
+      expect(row.querySelector('[role="alert"]')?.textContent).toContain(message);
+    });
     expect(labToggle(page, "Local embeddings").checked).toBe(false);
     expect(runtimeConfig.patch).not.toHaveBeenCalled();
   });

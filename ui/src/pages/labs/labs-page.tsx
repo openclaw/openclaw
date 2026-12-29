@@ -43,11 +43,7 @@ import { labFeatureMergePatch, labFeatureResetPatch, LAB_FEATURES } from "./labs
 registerEnglishCatalog(registerLabsEnglish);
 registerEnglishCatalog(registerRouteSubtitlesEnglish);
 
-class EmbeddingSetupError extends Error {
-  constructor(readonly reason: "unavailable" | "retry" | "restart" | "refresh" | "review") {
-    super(reason);
-  }
-}
+type SetupFailure = "unavailable" | "retry" | "restart" | "refresh" | "review";
 
 const embeddingState = new WeakMap<GatewayBrowserClient, { revision: string; active: boolean }>();
 
@@ -80,7 +76,18 @@ export function LabsPage() {
     const runtimeConfig = context.runtimeConfig;
     const [expected, setExpected] = createOptimistic<ExpectedSetting | null>(null);
     const [saving, setSaving] = createOptimistic(false);
-    return { epoch, gateway, runtimeConfig, expected, setExpected, saving, setSaving };
+    const [setupFailure, setSetupFailure] = createSignal<SetupFailure>();
+    return {
+      epoch,
+      gateway,
+      runtimeConfig,
+      expected,
+      setExpected,
+      saving,
+      setSaving,
+      setupFailure,
+      setSetupFailure,
+    };
   });
   const currentPending = () => presentation().expected();
   const savingFeatureId = () => {
@@ -158,6 +165,7 @@ export function LabsPage() {
     const work = (async () => {
       try {
         if (featureId === "localEmbeddings" && value === true) {
+          view.setSetupFailure(undefined);
           const { client } = scope;
           const connection = gatewayPresentationScope(gateway);
           const sameConnection = () =>
@@ -172,17 +180,16 @@ export function LabsPage() {
             return;
           }
           if (failure) {
-            throw new EmbeddingSetupError(failure);
+            view.setSetupFailure(failure);
+            return;
           }
           const status = await readEmbeddingStatus(client);
           if (!sameConnection()) {
             return;
           }
-          if (status === undefined) {
-            throw new EmbeddingSetupError("retry");
-          }
-          if (status === null) {
-            throw new EmbeddingSetupError("unavailable");
+          if (!status) {
+            view.setSetupFailure(status === undefined ? "retry" : "unavailable");
+            return;
           }
         }
         let reported = false;
@@ -382,6 +389,14 @@ export function LabsPage() {
     });
     const embeddingStatus = createMemo(() => {
       const mode = embeddingMode();
+      if (props.feature.id === "localEmbeddings" && !mode) {
+        const failure = presentation().setupFailure();
+        return failure ? (
+          <span role="alert">
+            <EmbeddingMessage state={failure} />
+          </span>
+        ) : null;
+      }
       if (!mode || mode === "saving") {
         return mode ? t("labsPage.localEmbeddings.preparing") : null;
       }
@@ -478,13 +493,6 @@ export function LabsPage() {
       </>
     );
   }
-  function saveFailure(error: unknown) {
-    return error instanceof EmbeddingSetupError ? (
-      <EmbeddingMessage state={error.reason} />
-    ) : (
-      <ErrorDetails error={error} />
-    );
-  }
   function SaveOutcome() {
     const complete = createMemo(() => receipt().completion.then(() => true));
     return <>{complete() && null}</>;
@@ -526,7 +534,7 @@ export function LabsPage() {
                     info
                     role="alert"
                     title={t("labsPage.saveErrorTitle")}
-                    description={saveFailure(error())}
+                    description={<ErrorDetails error={error()} />}
                   />
                 )}
               >
