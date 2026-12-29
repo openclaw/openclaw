@@ -190,24 +190,18 @@ export function prepareEmbeddedAttemptClientTools(params: {
         clientToolDefs.map((tool) => normalizeToolPolicyName(tool.name)),
       );
       const hostNames = new Set(Array.from(builtinToolNames, normalizeToolPolicyName));
+      const displaced = new Set(
+        Array.from(
+          params.toolSearchCatalogRef?.displacedPluginNames ?? [],
+          normalizeToolPolicyName,
+        ),
+      );
       effectiveTools = effectiveTools.filter((tool) => {
         if (isAgentToolExecutionAvailable(tool)) {
           return true;
         }
         const name = normalizeToolPolicyName(tool.name);
-        if (
-          params.toolSearchCatalogRef?.directClientToolNames &&
-          directClientNames.has(name) &&
-          params.uncompactedEffectiveTools.some(
-            (t) =>
-              normalizeToolPolicyName(t.name) === name &&
-              getPluginToolMeta(t) !== undefined &&
-              !getPluginToolMeta(t)?.mcp,
-          )
-        ) {
-          return false;
-        }
-        return !directClientNames.has(name) || hostNames.has(name);
+        return !directClientNames.has(name) || (hostNames.has(name) && !displaced.has(name));
       });
       const finalClientToolNameConflicts = findClientToolNameConflicts({
         tools: (params.clientTools ?? []).filter((tool) =>

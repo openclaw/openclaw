@@ -98,10 +98,13 @@ export function selectAlwaysLoadedPluginToolNames(
     }
   }
   const loaded: string[] = [];
+  const variableNames =
+    publishedNames &&
+    Array.from(publishedNames).some(([name, names]) => names.some((alias) => alias !== name));
   let adjustment = 0;
   const charge = (request: { name: string; bytes: number }, available: number) => {
     let next = 0;
-    if (project && publishedNames) {
+    if (project && publishedNames && variableNames) {
       const aliases = publishedNames.get(request.name);
       const onlyName = aliases?.length === 1 ? aliases[0] : undefined;
       const minimum =
