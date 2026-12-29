@@ -434,6 +434,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       return false;
     }
     probe.on("error", () => {});
+    let answered = false;
     const check = async () => {
       await probe.connect();
       const { rows } = await probe.query<{ working: boolean }>(
@@ -441,26 +442,23 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
           "FROM pg_stat_activity WHERE pid = $1",
         [pid],
       );
+      answered = true;
       return rows[0]?.working === true;
     };
     let bound: ReturnType<typeof setTimeout> | undefined;
-    let expired = false;
     try {
       return await Promise.race([
         check().catch(() => false),
         new Promise<false>((resolve) => {
-          bound = setTimeout(() => {
-            expired = true;
-            resolve(false);
-          }, TRANSPORT_TIMEOUT_MS);
+          bound = setTimeout(() => resolve(false), TRANSPORT_TIMEOUT_MS);
         }),
       ]);
     } finally {
       clearTimeout(bound);
-      if (expired) {
-        probe.connection.stream.destroy();
-      } else {
+      if (answered) {
         void probe.end().catch(() => {});
+      } else {
+        probe.connection.stream.destroy();
       }
     }
   }

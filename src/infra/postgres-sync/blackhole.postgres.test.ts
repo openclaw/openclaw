@@ -15,6 +15,7 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
   it.each([
     { mode: "commit", label: "commit connection" },
     { mode: "stalled", label: "commit connection behind a stalled status check" },
+    { mode: "rejected", label: "commit connection whose status check is rejected at startup" },
     { mode: "unreadable", label: "commit connection whose status check cannot start" },
     { mode: "idle", label: "idle connection" },
   ])(
@@ -23,7 +24,7 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
       const schema = `${harness.prefix}_${mode}`;
       const target = new URL(harness.connection!);
       const directory = harness.directories.make("pg-blackhole-");
-      const signal = new SharedArrayBuffer(8);
+      const signal = new SharedArrayBuffer(12);
       const proxyState = new Int32Array(signal);
       const proxy = new Worker(
         `const net = require("node:net");
@@ -34,6 +35,14 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
          const original = accepted++ === 0;
          if (!original && workerData.stall) {
            Atomics.add(dropped, 1, 1);
+           Atomics.add(dropped, 2, 1);
+           if (workerData.stall === "rejected") {
+             const fields = Buffer.from("SFATAL\0C28000\0Mrejected\0\0");
+             const header = Buffer.alloc(5);
+             header.write("E");
+             header.writeUInt32BE(fields.length + 4, 1);
+             downstream.once("data", () => downstream.write(Buffer.concat([header, fields])));
+           }
            downstream.on("close", () => Atomics.sub(dropped, 1, 1));
            downstream.on("error", () => downstream.destroy());
            downstream.on("end", () => setTimeout(() => downstream.write(Buffer.from([0])), 100));
@@ -54,7 +63,7 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
           eval: true,
           workerData: {
             signal,
-            stall: mode === "stalled",
+            stall: mode === "stalled" || mode === "rejected" ? mode : false,
             path: `${directory}/.s.PGSQL.5432`,
             target: target.searchParams.get("host")?.startsWith("/")
               ? { path: `${target.searchParams.get("host")}/.s.PGSQL.${target.port || 5432}` }
@@ -142,6 +151,9 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
           });
         }
         expect(Atomics.load(proxyState, 1)).toBe(0);
+        if (mode === "stalled" || mode === "rejected") {
+          expect(Atomics.load(proxyState, 2)).toBeGreaterThan(0);
+        }
         expect(
           peers.map((db) => run(() => db.query("SELECT pg_backend_pid() AS pid").rows)),
         ).toEqual(peerPids);
