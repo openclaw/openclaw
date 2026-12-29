@@ -368,11 +368,22 @@ it.each(
 
 it.each(
   (["text_end", "message_end"] as const).flatMap((blockReplyBreak) =>
-    (["none", "sync", "async"] as const).map((lookup) => ({ blockReplyBreak, lookup })),
+    (
+      [
+        { lookup: "none", outcome: "unfinished" },
+        ...(["sync", "async"] as const).flatMap((lookup) =>
+          (["unfinished", "lead-only", "terminal", "silent"] as const).map((outcome) => ({
+            lookup,
+            outcome,
+          })),
+        ),
+      ] as const
+    ).map(({ lookup, outcome }) => ({ blockReplyBreak, lookup, outcome })),
   ),
 )(
-  "withholds an unfinished recovery response ($blockReplyBreak, lookup=$lookup)",
-  async ({ blockReplyBreak, lookup }) => {
+  "settles $outcome recovery text after the last call ($blockReplyBreak, lookup=$lookup)",
+  async ({ blockReplyBreak, lookup, outcome }) => {
+    const terminal = outcome === "terminal" || outcome === "silent";
     const sent: string[] = [];
     const { emit, subscription } = createSubscribedSessionHarness({
       runId: "open-recovery-" + blockReplyBreak,
@@ -389,7 +400,17 @@ it.each(
     const { agent, requests } = captureAgent(
       [
         { ...makeTool("read", reads), parameters: Type.Object({ path: Type.String() }) },
-        makeTool("lookup", lookups),
+        {
+          ...makeTool("lookup"),
+          execute: async () => {
+            lookups.push("lookup");
+            return {
+              content: [{ type: "text" as const, text: "lookup result" }],
+              details: {},
+              terminate: terminal,
+            };
+          },
+        },
       ],
       {
         initialState: { model },
@@ -404,6 +425,21 @@ it.each(
             return responsesStream("resp_denied", [syncLookup(19)]);
           }
           if (requests.length === 3) {
+            if (outcome !== "unfinished") {
+              return responsesStream("resp_lookup", [
+                finalAnswer("msg_lead", "Checking now."),
+                { ...lookupCall, async: lookup === "async" },
+                ...(terminal
+                  ? [
+                      finalAnswer(
+                        "msg_terminal",
+                        outcome === "silent" ? "NO_REPLY" : answer,
+                        outcome === "silent" ? null : "final_answer",
+                      ),
+                    ]
+                  : []),
+              ]);
+            }
             return responsesStream("resp_progress", {
               items:
                 lookup !== "none"
@@ -425,10 +461,18 @@ it.each(
       await subscription.waitForPendingEvents();
     });
     await agent.prompt("Check the counter.");
-    expect(sent).toEqual([answer]);
-    expect(requests).toHaveLength(4);
+    expect(sent).toEqual(outcome === "silent" ? [] : [answer]);
+    expect(requests).toHaveLength(terminal ? 3 : 4);
     expect(reads).toHaveLength(19);
     expect(lookups).toEqual(lookup === "none" ? [] : ["lookup"]);
+    if (terminal) {
+      expect(agent.state.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        stopReason: "stop",
+        content: [expect.objectContaining({ text: outcome === "silent" ? "NO_REPLY" : answer })],
+      });
+      return;
+    }
     if (lookup !== "none") {
       expect(requests[3]).toContainEqual(
         expect.objectContaining({
@@ -437,6 +481,13 @@ it.each(
           content: [{ type: "text", text: "lookup result" }],
         }),
       );
+    }
+    if (outcome === "lead-only") {
+      expect(agent.state.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [expect.objectContaining({ text: answer })],
+      });
+      return;
     }
     expect(requests[3]).toContainEqual(
       expect.objectContaining({
