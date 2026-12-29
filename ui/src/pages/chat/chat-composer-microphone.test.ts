@@ -454,19 +454,20 @@ it.each(["submitting", "waiting-reconnect"] as const)("defers voice on %s", asyn
 });
 
 it.each([
-  { text: "Review", sendState: "held" },
-  { text: "/compact", sendState: "failed", localCommandName: "compact" },
-  { text: "Offline", sendState: "failed", offlineTarget: "guarded" },
-] as const)("offers Talk when %o blocks an unpaused idle follow-up", async (blocker) => {
+  [{ text: "Review", sendState: "held" }, "waiting-idle"],
+  [{ text: "Review", sendState: "held" }, "waiting-reconnect"],
+  [{ text: "/compact", sendState: "failed", localCommandName: "compact" }, "waiting-idle"],
+  [{ text: "Offline", sendState: "failed", offlineTarget: "guarded" }, "waiting-idle"],
+] as const)("offers Talk when %o blocks an unpaused %s row", async (blocker, sendState) => {
   const { props, mount } = scopedVoice();
   const { pane, state } = createTestChatPane({ client: props.gatewayClient });
   const head = { id: "one", createdAt: 1, ...blocker };
-  state.chatQueue = [head, { id: "two", text: "Next", createdAt: 2, sendState: "waiting-idle" }];
+  state.chatQueue = [head, { id: "two", text: "Next", createdAt: 2, sendState, sendRunId: "next" }];
   const v = await mount(pane.render().layout!.primary.chat);
   await v.check(1, 2);
   expect(v.methods()).toEqual(["talk.catalog", "talk.config"]);
   expect(v.props.pausedQueueIds?.size).toBe(0);
-  expect(state.chatQueue.map((row) => row.sendState)).toEqual([head.sendState, "waiting-idle"]);
+  expect(state.chatQueue.map((row) => row.sendState)).toEqual([head.sendState, sendState]);
 });
 
 it("rechecks Talk with only paused follow-ups and leaves them paused", async () => {
@@ -491,7 +492,6 @@ it.each(["settled", "pending", "unavailable", "menu"])("mixed metadata: %s", asy
   }
   v.change("main", true);
   v.read.resolve(await catalogClient(ready, true).request("talk.catalog"));
-  await v.read.promise;
   const calls = reply === "menu" ? 4 : 2;
   await v.check(Number(ready), calls);
   v.request.mockImplementation(catalogClient(!ready, !ready).request);

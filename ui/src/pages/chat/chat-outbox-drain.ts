@@ -270,18 +270,18 @@ async function reconcileStoredChatOutboxHead(
   );
 }
 
-export function hasAdvancingChatQueue(host: ChatHost): boolean {
+export function findAdvancingChatInput(host: ChatHost): ChatQueueItem | undefined {
   const blocked = new Set<string | undefined>();
-  const head = chatOutboxHead(host, host.chatQueue, (item) => {
+  return chatOutboxHead(host, host.chatQueue, (item) => {
     const { sendState, sessionKey = host.sessionKey, agentId } = item;
     const key = chatOutboxConversationKey(host, { sessionKey, agentId }, item);
     if (sendState === "held" || sendState === "failed") {
       blocked.add(key);
       return false;
     }
-    return sendState !== "waiting-idle" || !key || !blocked.has(key);
+    const waiting = sendState === "waiting-idle" || sendState === "waiting-reconnect";
+    return !waiting || !key || !blocked.has(key);
   });
-  return head !== undefined;
 }
 
 export function chatOutboxItemWaits(
