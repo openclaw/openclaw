@@ -918,6 +918,54 @@ it("chooses a readiness agent without limiting approval or prompting for Off", a
   });
 });
 
+it("shows only safe Mac preparation guidance for hosted setup and explicit repair", async () => {
+  await withHostedDesktop(async ({ start, check, context, file }) => {
+    const { withMockedPlatform } = await import("../../test-utils/vitest-spies.js");
+    const mac = await import("../desktop/mac-gateway-desktop.js");
+    const diagnostic = "COMPUTER_DRIVER_UNAVAILABLE: private fixture download";
+    useFullDesktopSetup(context, file);
+    const failedSetup = (action?: string) =>
+      withMockedPlatform("darwin", async () => {
+        const setup = await start(action);
+        let result = await setup.next("allow");
+        while (result.step?.type === "progress") {
+          result = await setup.next();
+        }
+        expect(result.step?.type).toBe("note");
+        expect(result.step?.message).not.toContain("private fixture");
+        expect((await setup.next()).step?.initialValue).toBe("skip");
+        return { setup, message: result.step?.message };
+      });
+    check.mockRejectedValueOnce(new Error(diagnostic));
+    const full = await failedSetup();
+    expect(full.message).not.toContain("network connection");
+    expect((await full.setup.next("skip")).done).toBe(true);
+    check.mockRejectedValueOnce(Object.assign(new Error(diagnostic), { reason: "download" }));
+    const { setup, message } = await failedSetup("setup");
+    expect(message).toContain("network connection");
+    expect(message).not.toMatch(/Accessibility|Screen Recording/);
+    let saved = await setup.next("retry");
+    while (saved.step?.type === "progress") {
+      saved = await setup.next();
+    }
+    expect(saved.desktopOutcome).toBe("saved");
+    await withMockedPlatform("darwin", async () => {
+      using inspect = vi.spyOn(mac, "inspectMacGatewayDesktop").mockResolvedValue("unverified");
+      using repair = vi
+        .spyOn(mac, "repairMacGatewayDesktop")
+        .mockRejectedValue(Object.assign(new Error(diagnostic), { reason: "install" }));
+      const wizard = await start("repair");
+      const note = await wizard.next("repair");
+      expect(note.step?.message).toContain("Update OpenClaw on the Gateway Mac");
+      expect(note.step?.message).not.toMatch(/private fixture|Accessibility|Screen Recording/);
+      expect(await wizard.next()).toMatchObject({ status: "error", desktopOutcome: "unchanged" });
+      expect(inspect).toHaveBeenCalledOnce();
+      expect(repair).toHaveBeenCalledOnce();
+      expect(check).toHaveBeenCalledTimes(3);
+    });
+  });
+});
+
 it("distinguishes cached helper recovery before and after approval without exposing diagnostics", async () => {
   await withHostedDesktop(async ({ start, check }) => {
     const error = Object.assign(new Error("private fixture"), { reason: "cached" });

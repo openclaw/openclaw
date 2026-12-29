@@ -641,11 +641,21 @@ export async function setupGatewayDesktop(params: {
       if (process.platform !== "darwin" || resolveIsConfigReadOnly()) {
         throw new Error("Desktop repair unavailable");
       }
-      const { inspectMacGatewayDesktop, repairMacGatewayDesktop } =
+      const { inspectMacGatewayDesktop, repairMacGatewayDesktop, macHelperPreparationGuidance } =
         await import("../gateway/desktop/mac-gateway-desktop.js");
       effects.assertCurrent();
-      if ((await inspectMacGatewayDesktop(effects)) !== "verified") {
-        await repairMacGatewayDesktop({ ...effects, repairConfirmed: true, requireConsent });
+      try {
+        if ((await inspectMacGatewayDesktop(effects)) !== "verified") {
+          await repairMacGatewayDesktop({ ...effects, repairConfirmed: true, requireConsent });
+        }
+      } catch (error) {
+        effects.assertCurrent();
+        const advice = macHelperPreparationGuidance(error);
+        if (advice) {
+          await requireConsent();
+          await prompter.note(advice, title);
+        }
+        throw error;
       }
       repairPending = false;
       await requireConsent();
@@ -688,6 +698,13 @@ export async function setupGatewayDesktop(params: {
         step: permission ?? (step && checkGuidance.has(step) ? step : "provider"),
       });
       effects.assertCurrent();
+      const hostedMac =
+        process.platform === "darwin" && Boolean(params.action || scope?.onDesktopCommit);
+      if (hostedMac && !step) {
+        const { macHelperPreparationGuidance } =
+          await import("../gateway/desktop/mac-gateway-desktop.js");
+        failure = macHelperPreparationGuidance(error);
+      }
       if (reason === "cached") {
         const { cachedHelperGuidance } = await import("../gateway/desktop/mac-gateway-desktop.js");
         failure =
@@ -695,17 +712,18 @@ export async function setupGatewayDesktop(params: {
             ? "Could not verify the installed desktop helper. Finish without another test, then choose Repair in Settings → Gateway → Computer Control on the Gateway Mac. The previous helper will be kept."
             : cachedHelperGuidance();
       } else {
-        failure =
+        failure ??=
           (params.action &&
             reason === "windowsCleanupUnconfirmed" &&
             "Could not confirm Windows desktop cleanup. Verify that the previous desktop helper has stopped, then restart the Gateway. If you cannot verify this, restart Windows instead.") ||
-          (params.action && permission && permissionGuidance[permission]) ||
+          ((params.action || hostedMac) && permission && permissionGuidance[permission]) ||
           (params.action &&
             process.platform === "linux" &&
             (step === "window" || step === "capture" || !step) &&
             "Sign in to an X11 (Xorg) desktop on the Gateway computer. Wayland is not supported. Unlock the screen and keep the test window visible on the main display. If it still fails, ask your administrator to check desktop accessibility and the test window requirements.") ||
           (step && checkGuidance.get(step)) ||
           (!params.action &&
+            !hostedMac &&
             message.startsWith("COMPUTER_DRIVER_UNAVAILABLE: ") &&
             terminalText`${message.slice("COMPUTER_DRIVER_UNAVAILABLE: ".length)}`) ||
           (process.platform === "darwin"

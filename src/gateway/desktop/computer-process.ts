@@ -181,7 +181,9 @@ export function startComputerHostProcess(params: {
           const { reason } = failure;
           if (
             (process.platform === "darwin" &&
-              (reason === "cached" ||
+              (reason === "download" ||
+                reason === "install" ||
+                reason === "cached" ||
                 reason === "accessibility" ||
                 reason === "screenRecording" ||
                 reason === "eventPosting")) ||

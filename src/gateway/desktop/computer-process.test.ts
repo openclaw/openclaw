@@ -301,6 +301,8 @@ describe("Gateway computer process", () => {
     ["screenRecording", "screenRecording"],
     ["eventPosting", "eventPosting"],
     ["cached", "cached"],
+    ["download", "download"],
+    ["install", "install"],
     ["console", undefined],
     ["/fixture/diagnostic", undefined],
     [undefined, undefined],
