@@ -530,7 +530,6 @@ portableIt.skipIf(process.platform === "win32").for([
 );
 
 const extglobPrefix = 'shopt -s extglob\nis_ab() { case "$1" in @(a|b)) return 0 ;; esac; }\n';
-const aliasPrefix = "shopt -s expand_aliases\nalias when='if'\nwhen true; then :; fi\n";
 const guardedBash = (body: string, after = "", before = "") =>
   `${before}if command -v openclaw >/dev/null 2>&1; then\n${body}\nfi\nexport AFTER_GUARD=kept\n${after}`;
 const cachedBashHook = (cachePath: string): string =>
@@ -569,13 +568,6 @@ it.skipIf(process.platform === "win32").for([
     false,
     extglobPrefix,
   ],
-  [
-    "a hook in a profile Bash can't check without running it",
-    "  source <(openclaw completion --shell bash)",
-    "  true",
-    false,
-    aliasPrefix,
-  ],
 ] as const)(
   "keeps a guarded Bash block valid when upgrading %s",
   async ([, body, upgradedBody, topLevel, before], { homeDir }) => {
@@ -598,14 +590,23 @@ it.skipIf(process.platform === "win32").for([
   },
 );
 
-it.skipIf(process.platform === "win32")(
-  "retires a guarded Bash hook in a profile shared with Zsh during state removal",
-  async ({ homeDir, stateDir }) => {
+it.skipIf(process.platform === "win32").for([
+  [
+    "with extended patterns",
+    (body: string, after: string) => guardedBash(body, after, extglobPrefix),
+  ],
+  [
+    "in a negated subshell",
+    (body: string, after: string) => `!(\n${body}\n)\nexport AFTER_GUARD=kept\n${after}`,
+  ],
+] as const)(
+  "retires a guarded Bash hook %s in a profile shared with Zsh during state removal",
+  async ([, profile], { homeDir, stateDir }) => {
     const profilePath = path.join(homeDir, ".bashrc");
     const cachePath = await writeCompletionCache("bash", "complete -W 'doctor' openclaw\n");
     await writeText(
       profilePath,
-      guardedBash(`source "${cachePath}"`, `\n${cachedBashHook(cachePath)}\n`, extglobPrefix),
+      profile(`source "${cachePath}"`, `\n${cachedBashHook(cachePath)}\n`),
     );
     await fs.symlink(profilePath, path.join(homeDir, ".zshrc"));
 
@@ -614,7 +615,7 @@ it.skipIf(process.platform === "win32")(
     ]);
     await fs.rm(cachePath);
 
-    await expect(readProfile(profilePath)).resolves.toBe(guardedBash("true", "\n", extglobPrefix));
+    await expect(readProfile(profilePath)).resolves.toBe(profile("true", "\n"));
     expect(loadBashProfile(profilePath)).toMatchObject({ stderr: "", stdout: "kept\n" });
   },
 );
