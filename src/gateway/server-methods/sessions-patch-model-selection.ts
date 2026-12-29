@@ -1,3 +1,4 @@
+import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { AgentRuntimeRestrictionErrorDetails } from "../../../packages/gateway-protocol/src/agent-runtime-restriction-error-details.js";
 import {
   ErrorCodes,
@@ -19,6 +20,7 @@ import {
 } from "../../agents/harness/execution-environment.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import type { AgentHarnessImplementation } from "../../agents/harness/types.js";
+import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import {
@@ -189,7 +191,17 @@ export function resolveSessionPatchModelSelection(params: {
   | { ok: false; error: string } {
   const { cfg, agentId } = params;
   const defaultProvider = params.defaultProvider ?? DEFAULT_PROVIDER;
-  const { model: modelWithoutProfile, profile } = splitTrailingAuthProfile(params.raw);
+  const raw = params.raw.trim();
+  const requested = raw.includes("@") ? parseProviderModelRef(raw) : null;
+  // The picker sends full catalog IDs. Only an exact match owns the @ as part of the ID.
+  const literal =
+    requested &&
+    findModelInCatalog(params.catalog, requested.provider, requested.model)?.id === requested.model
+      ? requested
+      : undefined;
+  const { model: modelWithoutProfile, profile } = literal
+    ? { model: raw, profile: undefined }
+    : splitTrailingAuthProfile(raw);
   const configuredDefault = resolveDefaultModelForAgent({ cfg, agentId });
   const isDefault = (ref: ModelRef) =>
     ref.provider === configuredDefault?.provider && ref.model === configuredDefault.model;
@@ -202,8 +214,8 @@ export function resolveSessionPatchModelSelection(params: {
       params.subagentModelHint ??
       (params.defaultModel && { provider: defaultProvider, model: params.defaultModel }),
   };
-  if (params.preparedModelSelection) {
-    const ref = params.preparedModelSelection;
+  const ref = params.preparedModelSelection ?? literal;
+  if (ref) {
     if (modelWithoutProfile !== `${ref.provider}/${ref.model}`) {
       return { ok: false, error: "Resolved spawn model does not match the requested model." };
     }
@@ -389,7 +401,8 @@ export async function prepareSessionPatchRuntimeSelection(params: {
         })
       : undefined;
     const requestedProfile =
-      typeof params.patch.model === "string"
+      typeof params.patch.model === "string" &&
+      params.patch.model.trim() !== `${model.provider}/${model.model}`
         ? splitTrailingAuthProfile(params.patch.model).profile
         : undefined;
     const preservesRuntimeSelection =

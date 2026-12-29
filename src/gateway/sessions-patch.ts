@@ -601,7 +601,8 @@ function* projectSessionPatchSteps(
       }
       if (
         typeof patch.agentRuntime === "string" &&
-        splitTrailingAuthProfile(raw ?? "").model !== `${selection.provider}/${selection.model}`
+        (selection.profile ? splitTrailingAuthProfile(raw ?? "").model : raw?.trim()) !==
+          `${selection.provider}/${selection.model}`
       ) {
         return invalid("agentRuntime requires an explicit provider/model selection using full IDs");
       }
