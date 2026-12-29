@@ -4,10 +4,7 @@ import {
   withSessionSendLaunchRestriction,
   type SessionSendLaunchRestriction,
 } from "../../gateway/session-send-delivery.js";
-import {
-  getRpcSourceForGateway,
-  getRpcSourceIdentity,
-} from "../../sessions/session-controller.rpc-sources.js";
+import { readRpcSourceLaunchRestriction } from "../../sessions/session-controller.rpc-sources.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import {
   mergeAcceptedSessionSpawnsForRun,
@@ -170,21 +167,17 @@ export async function dispatchSessionsSendFollowup(
       sessionId: sender.sessionId,
       storePath: options.requesterSession?.storePath,
       runId: options.requesterTurnRunId,
-      liveRestriction: () => {
-        if (!instance || instance.runId !== options.requesterTurnRunId) {
-          return undefined;
-        }
-        const live = getRpcSourceForGateway(instance.runId, caller?.gatewayContextResolver);
-        if (live?.adapter.operationalRunInstance !== instance) {
-          return undefined;
-        }
-        const identity = getRpcSourceIdentity(live);
-        return identity.sessionKey === options.requesterSessionKey &&
-          identity.sessionId === sender.sessionId &&
-          identity.agentId === options.requesterAgentId
-          ? live.adapter.subagentLaunchOrigin
-          : undefined;
-      },
+      liveRestriction: () =>
+        readRpcSourceLaunchRestriction(
+          options.requesterTurnRunId,
+          {
+            agentId: options.requesterAgentId,
+            sessionKey: options.requesterSessionKey,
+            sessionId: sender.sessionId,
+          },
+          instance,
+          caller?.gatewayContextResolver,
+        ),
       sharedWith: peer ? { agentId, sessionKey, entry: peer } : undefined,
     });
     if (prepared === undefined && options.ownChild) {

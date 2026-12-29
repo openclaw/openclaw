@@ -13,6 +13,7 @@ import {
 } from "../../../routing/session-key.js";
 import { forEachRpcSource } from "../../../sessions/session-controller.rpc-sources.js";
 import type { SessionTarget } from "../../../sessions/session-controller.target.js";
+import { getOwnedExecYieldWait, hasOwnedExecYieldWait } from "../../bash-process-registry.js";
 import { resolveTaskLaunchAdmission } from "../../child-admission.js";
 import { hasOutstandingSubagentCompletion } from "../registry/subagent-delivery-state.js";
 import {
@@ -149,21 +150,23 @@ function inheritedBinding(
   if (saved) {
     return saved;
   }
-  const registered = subagentRuns.get(runId);
-  if (
-    registered?.childSessionKey !== sessionKey ||
-    registered.childAgentId !== agentId ||
-    registered.childSessionIdentity?.sessionId !== entry.sessionId
-  ) {
-    return undefined;
-  }
+  const run = subagentRuns.get(runId);
+  const registered =
+    run?.childSessionKey === sessionKey &&
+    run.childAgentId === agentId &&
+    run.childSessionIdentity?.sessionId === entry.sessionId
+      ? run
+      : undefined;
   if (entry.subagentLaunchHistoryPruned === "untracked-turn") {
-    return registered.restrictedLaunchOrigin &&
-      !entry.subagentTaskLaunches?.some((row) => row.taskId === runId)
-      ? restrictedBinding(registered.restrictedLaunchOrigin)
+    const restriction =
+      registered?.restrictedLaunchOrigin ??
+      getOwnedExecYieldWait(runId, { agentId, sessionKey, sessionId: entry.sessionId })
+        ?.restrictedOrigin;
+    return restriction && !entry.subagentTaskLaunches?.some((row) => row.taskId === runId)
+      ? restrictedBinding(restriction)
       : undefined;
   }
-  return registered.launchOrigin ? { origin: registered.launchOrigin } : undefined;
+  return registered?.launchOrigin ? { origin: registered.launchOrigin } : undefined;
 }
 
 function activeTaskIds(entry: InternalSessionEntry, owner: SubagentLaunchOrigin) {
@@ -210,7 +213,7 @@ function taskHistoryPatch(
   const next = retainReplayable(
     others,
     (row) => row.taskId,
-    (id) => (active ??= activeTaskIds(entry, owner)).has(id),
+    (id) => (active ??= activeTaskIds(entry, owner)).has(id) || hasOwnedExecYieldWait(id, owner),
   );
   if (next.length >= DEDUPE_MAX) {
     return null;

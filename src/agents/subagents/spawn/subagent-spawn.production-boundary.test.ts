@@ -698,13 +698,6 @@ describe("recursive spawn production boundary", () => {
         };
         if (path === "host resume") {
           const { emitAgentEvent } = await import("../../../infra/agent-events.js");
-          const { prepareSystemAgentRunAdmission } = await import("../../admitted-run-context.js");
-          const { createMinimalRunAgentTurnParams } =
-            await import("../../../auto-reply/reply/agent-runner-execution.test-support.js");
-          const { prepareReplySubagentContinuation } =
-            await import("../../../auto-reply/reply/agent-runner-subagent.js");
-          const { bindGatewayContextResolver } =
-            await import("../../../plugins/runtime/gateway-request-scope.js");
           const resumed = "relay-resumed";
           expect(subagentRuns.get("relay")).toMatchObject({
             childSessionKey: child.target.sessionKey,
@@ -720,49 +713,13 @@ describe("recursive spawn production boundary", () => {
             expect(subagentRuns.get("relay")?.pauseReason).toBe("sessions_yield"),
           );
           await idleRelay();
-          const turn = createMinimalRunAgentTurnParams();
-          turn.sessionKey = child.target.sessionKey;
-          turn.storePath = bound.storePath;
-          turn.getActiveSessionEntry = () => readSession(bound, child.target.sessionKey);
-          const run = turn.followupRun.run;
-          run.agentId = child.target.agentId;
-          run.sessionId = child.target.sessionId;
-          run.inputProvenance = { kind: "internal_system", sourceTool: "exec" };
-          run.internalEventExecution = {
-            resumesRunId: "relay",
-            onStarted: vi.fn(),
-            onTerminal: vi.fn(),
-          };
-          const admission = prepareSystemAgentRunAdmission(bound.cfg, resumed, run.agentId, "exec");
-          const resumedClaim = expectDefined(
-            claimAgentRunContext(
-              resumed,
-              { ...child.target, resumesRunId: "relay" },
-              { trackOwner: true },
-            ),
-            "exec wake",
-          );
-          onTestFinished(() => {
-            admission.close();
-            releaseAgentRunContext(resumed, resumedClaim);
-          });
-          await withPluginRuntimeGatewayRequestScope(
-            {
-              context,
-              resolveGatewayContext: bound.resolveGatewayContext,
-              isWebchatConnect: () => false,
-            },
-            () => prepareReplySubagentContinuation(turn, resumed, bound.cfg, admission),
-          );
+          source = await resumeCommand(bound, child.target, "relay", resumed);
           expect(subagentRuns.has("relay")).toBe(false);
           expect(subagentRuns.get(resumed)).toMatchObject({
             taskRunId: "relay",
             childSessionKey: child.target.sessionKey,
             requesterTurnRunId: parentRunId,
           });
-          const admittedRunContext = await admission.admit("embedded");
-          bindGatewayContextResolver(admittedRunContext, bound.resolveGatewayContext);
-          source = { ...child.target, runId: resumed, admittedRunContext };
           expect(await reserve(child.target, resumed, "after-resume")).toEqual(denied);
           expect(readSession(bound, child.target.sessionKey)?.subagentLaunchTurns).toHaveLength(
             DEDUPE_MAX,
@@ -948,7 +905,240 @@ describe("recursive spawn production boundary", () => {
     }
   });
 
-  it("retains a pinned worker follow-up only while its accepted child is live", async () => {
+  type LaunchTarget = { agentId: string; sessionKey: string; sessionId: string };
+  type BoundParent = Awaited<ReturnType<typeof createSpawnBoundaryParent>>;
+
+  async function resumeCommand(
+    bound: BoundParent,
+    child: LaunchTarget,
+    previous: string,
+    resumed: string,
+  ) {
+    const { prepareSystemAgentRunAdmission } = await import("../../admitted-run-context.js");
+    const { createMinimalRunAgentTurnParams } =
+      await import("../../../auto-reply/reply/agent-runner-execution.test-support.js");
+    const { prepareReplySubagentContinuation } =
+      await import("../../../auto-reply/reply/agent-runner-subagent.js");
+    const { bindGatewayContextResolver } =
+      await import("../../../plugins/runtime/gateway-request-scope.js");
+    const turn = createMinimalRunAgentTurnParams();
+    turn.sessionKey = child.sessionKey;
+    turn.storePath = bound.storePath;
+    turn.getActiveSessionEntry = () => readSession(bound, child.sessionKey);
+    const run = turn.followupRun.run;
+    run.agentId = child.agentId;
+    run.sessionId = child.sessionId;
+    run.inputProvenance = { kind: "internal_system", sourceTool: "exec" };
+    run.internalEventExecution = {
+      resumesRunId: previous,
+      onStarted: vi.fn(),
+      onTerminal: vi.fn(),
+    };
+    const admission = prepareSystemAgentRunAdmission(bound.cfg, resumed, run.agentId, "exec");
+    const resumedClaim = expectDefined(
+      claimAgentRunContext(resumed, { ...child, resumesRunId: previous }, { trackOwner: true }),
+      "exec wake",
+    );
+    const close = () => {
+      admission.close();
+      releaseAgentRunContext(resumed, resumedClaim);
+    };
+    onTestFinished(close);
+    await withPluginRuntimeGatewayRequestScope(
+      {
+        context: bound.resolveGatewayContext(),
+        resolveGatewayContext: bound.resolveGatewayContext,
+        isWebchatConnect: () => false,
+      },
+      () => prepareReplySubagentContinuation(turn, resumed, bound.cfg, admission),
+    );
+    const admittedRunContext = await admission.admit("embedded");
+    bindGatewayContextResolver(admittedRunContext, bound.resolveGatewayContext);
+    return { ...child, runId: resumed, admittedRunContext, close };
+  }
+
+  async function armCommand(
+    bound: BoundParent,
+    owner: LaunchTarget,
+    runId: string,
+    admittedRunContext: BoundParent["admitted"],
+  ) {
+    const { createProcessSessionFixture } =
+      await import("../../bash-process-registry.test-helpers.js");
+    const { addSession, deleteSession, listOwnedYieldWaits, settleNotifyOnExit } =
+      await import("../../bash-process-registry.js");
+    const { prepareExecExitNotification, maybeNotifyOnExit } =
+      await import("../../bash-tools.exec-notify.js");
+    const { settleExecProcessExit } = await import("../../bash-tools.exec-settlement.js");
+    const { createRequesterYieldCallback } =
+      await import("../../openclaw-tools.requester-yield.js");
+    const handoff = await import("../../../auto-reply/reply/session-event-handoff.js");
+    const { createDeferred } = await import("../../../../test/helpers/promise.js");
+    const settled = createDeferred<{
+      status: "completed";
+      executionStarted: true;
+      delivered: true;
+    }>();
+    const finish = () =>
+      settled.resolve({ status: "completed", executionStarted: true, delivered: true });
+    const child = owner.sessionKey !== bound.parentSessionKey;
+    const proc = createProcessSessionFixture({ id: "wait-" + owner.sessionId, backgrounded: true });
+    Object.assign(proc, {
+      agentId: owner.agentId,
+      sessionKey: owner.sessionKey,
+      startedByRunId: runId,
+      requiredSubagentHandoff: child,
+    });
+    const waits = () => listOwnedYieldWaits(runId);
+    onTestFinished(() => {
+      finish();
+      settleNotifyOnExit(proc);
+      deleteSession(proc.id);
+    });
+    const caller = createAdmittedGatewayToolCallerIdentity({
+      agentId: owner.agentId,
+      sessionKey: owner.sessionKey,
+      admittedRunContext,
+    });
+    await withPluginRuntimeGatewayRequestScope(
+      {
+        context: bound.resolveGatewayContext(),
+        resolveGatewayContext: bound.resolveGatewayContext,
+        isWebchatConnect: () => false,
+      },
+      () =>
+        withGatewayToolCallerIdentity(caller, async () => {
+          await prepareExecExitNotification(proc, child, true);
+          expect(proc.notifySessionTarget).toMatchObject({
+            agentId: owner.agentId,
+            sessionKey: owner.sessionKey,
+            sessionId: owner.sessionId,
+          });
+          addSession(proc);
+          const claim = createRequesterYieldCallback({
+            requesterTurnRunId: runId,
+            requesterSessionKey: owner.sessionKey,
+            requesterAgentId: owner.agentId,
+            sessionId: owner.sessionId,
+          });
+          expect(await claim?.()).toEqual({ execWakeArmed: true });
+        }),
+    );
+    expect(waits()).toContain(proc);
+    return {
+      async exit() {
+        using enqueue = vi.spyOn(handoff, "enqueueSessionEventForHost").mockReturnValue({
+          id: "command-wake",
+          cancel: () => true,
+          accepted: Promise.resolve({ ok: true }),
+          settled: settled.promise,
+        });
+        proc.finalizing = true;
+        await settleExecProcessExit({
+          session: proc,
+          outcome: {
+            status: "completed",
+            exitCode: 0,
+            exitSignal: null,
+            durationMs: Date.now() - proc.startedAt,
+            aggregated: "",
+            timedOut: false,
+          },
+          notifyOnExit: (session, status) =>
+            maybeNotifyOnExit(session, status, child, bound.resolveGatewayContext),
+          failureOutcome: (error) => {
+            throw error;
+          },
+        });
+        await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce(), { timeout: 5000 });
+        const wake = expectDefined(enqueue.mock.calls[0]?.[1], "exec handoff");
+        expect(wake).toMatchObject({
+          source: "exec",
+          sessionKey: owner.sessionKey,
+          resumesRunId: runId,
+        });
+        expect(proc.notifySessionTarget).toBeUndefined();
+        expect(waits()).toContain(proc);
+        return expectDefined(wake.resumesRunId, "wake owner");
+      },
+      async settle() {
+        finish();
+        await vi.waitFor(() => expect(waits()).toHaveLength(0), { timeout: 5000 });
+      },
+    };
+  }
+
+  it("retains an unspent task only while a command owes its exec wake", async () => {
+    const { prepareLaunchTurn, reserveTaskLaunch } = await import("./subagent-launch-budget.js");
+    const bound = await createFollowupParent(1);
+    const { runtime } = await createBoundGateway(bound);
+    const root = {
+      agentId: "main",
+      sessionKey: bound.parentSessionKey,
+      sessionId: "parent-session",
+      storePath: bound.storePath,
+    };
+    const read = () => readSession(bound, root.sessionKey);
+    const rows = () => read()?.subagentTaskLaunches;
+    const receipt = () => rows()?.find((row) => row.taskId === parentRunId);
+    const fresh = (runId: string) => prepareLaunchTurn({ ...root, runId, userTurn: true });
+    const pressure = async (batch: number) => {
+      for (let i = 0; i < 32; i++) {
+        await fresh(`later-${batch}-${i}`);
+      }
+    };
+    const failures: unknown[] = [];
+    try {
+      await fresh("unrelated");
+      const original = expectDefined(await fresh(parentRunId), "unspent root");
+      expect(receipt()?.requests).toEqual([]);
+      const cmd = await armCommand(bound, root, parentRunId, bound.admitted);
+      bound.admission.close();
+      bound.parent.cleanup();
+      expect(getRpcSource(parentRunId)).toBeUndefined();
+      expect(hasLiveAgentRunContext(parentRunId)).toBe(false);
+      const now = Date.now;
+      using clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 360_000);
+      await pressure(1);
+      expect(rows()?.some((row) => row.taskId === "unrelated")).toBe(false);
+      expect.soft(receipt()?.requests).toEqual([]);
+      const previous = await cmd.exit();
+      await fresh("pending-handoff");
+      expect(receipt()?.requests).toEqual([]);
+      const wake = await resumeCommand(bound, root, previous, "resumed-root");
+      const launch = (requestId: string) =>
+        reserveTaskLaunch({ ...root, entry: read(), turnId: wake.runId, limit: 1, requestId });
+      const first = await launch("first");
+      expect(first).toMatchObject({ origin: original });
+      if ("error" in first) {
+        throw new Error(first.error);
+      }
+      first.dispatch();
+      expect(await launch("extra")).toEqual({
+        error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+      });
+      expect(receipt()?.requests).toHaveLength(1);
+      wake.close();
+      expect(hasLiveAgentRunContext(wake.runId)).toBe(false);
+      await cmd.settle();
+      clock.mockImplementation(() => now() + 720_000);
+      await pressure(2);
+      expect(receipt()).toBeUndefined();
+      expect(rows()).toHaveLength(32);
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      failures.push(...(await closeBoundGateway(bound, runtime)));
+      throwBoundFailures(failures);
+    }
+  });
+
+  it("retains a pinned worker follow-up only while its accepted child is live", () =>
+    pinnedFollowup(false));
+  it("keeps a full pinned worker child on its task across an exec wake and replay", () =>
+    pinnedFollowup(true));
+
+  async function pinnedFollowup(overflow: boolean) {
     const { DEDUPE_TTL_MS } = await import("../../../gateway/server-constants.js");
     const { executeWorkerSessionSend } =
       await import("../../../gateway/worker-environments/worker-session-tool-send.js");
@@ -964,6 +1154,7 @@ describe("recursive spawn production boundary", () => {
     const { reserveTaskLaunch, prepareLaunchTurn } = await import("./subagent-launch-budget.js");
     await boundSpawnFixture.configure((cfg) => ({
       ...cfg,
+      ...(overflow ? { tools: { ...cfg.tools, sessions: { visibility: "agent" as const } } } : {}),
       agents: {
         ...cfg.agents,
         defaults: {
@@ -1026,6 +1217,52 @@ describe("recursive spawn production boundary", () => {
         spawnedBy: parentKey,
         spawnDepth: 1,
       });
+      const peer = {
+        ...parent,
+        sessionKey: "agent:main:dashboard:current-peer",
+        sessionId: "current-peer",
+      };
+      const other = {
+        ...parent,
+        sessionKey: "agent:main:dashboard:older-peer",
+        sessionId: "older-peer",
+      };
+      if (overflow) {
+        const { DEDUPE_MAX } = await import("../../../gateway/server-constants.js");
+        const earlier = await reserveTaskLaunch({
+          ...parent,
+          entry: readParent(),
+          limit: 2,
+          turnId: "older",
+          requestId: "older-child",
+        });
+        if ("error" in earlier) {
+          throw new Error(earlier.error);
+        }
+        earlier.dispatch();
+        const updatedAt = Date.now();
+        await upsertSessionEntryCore(child, {
+          subagentLaunchTurns: Array.from({ length: DEDUPE_MAX }, (_, i) => ({
+            runId: "older-" + i,
+            origin: earlier.origin,
+            updatedAt,
+          })),
+        });
+        for (const [target, origin] of [
+          [peer, first.origin],
+          [other, earlier.origin],
+        ] as const) {
+          await upsertSessionEntryCore(target, {
+            sessionId: target.sessionId,
+            updatedAt,
+            parentSessionKey: parentKey,
+            parentSessionId: parent.sessionId,
+            spawnedBy: parentKey,
+            spawnDepth: 1,
+            subagentLaunchTurns: [{ runId: target.sessionId, origin, updatedAt }],
+          });
+        }
+      }
       const { createSessionRowProjection } =
         await import("../../../gateway/session-row-projection.js");
       const { bindSessionRowProjection } =
@@ -1113,6 +1350,75 @@ describe("recursive spawn production boundary", () => {
       expect(hasLiveAgentRunContext(parentRunId)).toBe(false);
       const live = expectDefined(getRpcSource(followup), "admitted worker follow-up");
       expect(subagentRuns.has(followup)).toBe(false);
+      if (overflow) {
+        const { DEDUPE_MAX } = await import("../../../gateway/server-constants.js");
+        const current = () => readSession(bound, childKey);
+        expect(current()?.subagentLaunchHistoryPruned).toBe("untracked-turn");
+        expect(current()?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
+        expect(live.adapter.subagentLaunchOrigin).toEqual(first.origin);
+        const params = expectDefined(runEmbeddedAgent.mock.calls[0]?.[0], "pinned child");
+        const admitted = await resolvePreparedRunAdmission({
+          runId: params.runId,
+          runtimeKind: "embedded",
+          admittedRunContext: params.admittedRunContext,
+          preparedRunAdmission: params.preparedRunAdmission,
+        });
+        const cmd = await armCommand(bound, child, followup, admitted);
+        held.finish();
+        await live.input.settlement.promise;
+        expect(getRpcSource(followup)).toBeUndefined();
+        const previous = await cmd.exit();
+        const source = await resumeCommand(bound, child, previous, "pinned-exec-resume");
+        expect(subagentRuns.has(source.runId)).toBe(false);
+        expect(current()?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
+        const denied = { error: expect.stringContaining("cannot safely track this continuation") };
+        expect(
+          await reserveTaskLaunch({
+            ...child,
+            entry: current(),
+            turnId: source.runId,
+            requestId: "blocked",
+            limit: 2,
+          }),
+        ).toEqual(denied);
+        for (const [target, id, calls] of [
+          [peer, "same-task", 2],
+          [other, "different-task", 3],
+        ] as const) {
+          const recipient = holdModelRun(bound, "received");
+          const send = () => sendFollowup(bound, target.sessionKey, id, source);
+          try {
+            expect((await send()).details).toMatchObject({ status: "accepted", runId: id });
+            await waitForEmbeddedRun(bound, id, recipient.started, calls);
+            const recipientRun = expectDefined(getRpcSource(id), "relay recipient");
+            recipient.finish();
+            await recipientRun.input.settlement.promise;
+            expect((await send()).details).toMatchObject({ status: "accepted", runId: id });
+            expect(runEmbeddedAgent).toHaveBeenCalledTimes(calls);
+          } finally {
+            recipient.finish();
+          }
+        }
+        const attempt = (target: typeof child, turnId: string) =>
+          reserveTaskLaunch({
+            ...target,
+            turnId,
+            requestId: "helper",
+            limit: 2,
+            entry: readSession(bound, target.sessionKey),
+          });
+        expect([
+          await attempt(peer, "same-task"),
+          await attempt(other, "different-task"),
+        ]).toMatchObject([
+          denied,
+          { origin: { taskId: "different-task", sessionKey: other.sessionKey } },
+        ]);
+        expect(task()?.requests).toHaveLength(1);
+        expect(subagentRuns.has(followup)).toBe(false);
+        await cmd.settle();
+        return;
+      }
       expect(readSession(bound, childKey)?.subagentLaunchTurns).toContainEqual(
         expect.objectContaining({ runId: followup, origin: first.origin }),
       );
@@ -1149,7 +1455,7 @@ describe("recursive spawn production boundary", () => {
       failures.push(...(await closeBoundGateway(bound, runtime, followup)));
       throwBoundFailures(failures);
     }
-  });
+  }
 
   registerNativePluginSpawnCases(boundSpawnFixture);
   registerCollectorResultSpawnCases(boundSpawnFixture);

@@ -58,6 +58,7 @@ import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-
 import { wrapExternalContent } from "../security/external-content.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { owe, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
+import { readRpcSourceLaunchRestriction } from "../sessions/session-controller.rpc-sources.js";
 import {
   isCronRunSessionKey,
   isOneShotRunSessionKey,
@@ -179,7 +180,17 @@ export async function awaitExecsForYield(
     ) {
       session.resumeOwnerRunId = runId;
     }
-    const write = markProcessAwaitedByYield(session, runId);
+    const caller = getGatewayToolCallerIdentity();
+    const restriction =
+      runId && session.resumeOwnerRunId === runId && session.notifySessionTarget
+        ? readRpcSourceLaunchRestriction(
+            runId,
+            session.notifySessionTarget,
+            caller?.operationalRunInstance,
+            caller?.gatewayContextResolver,
+          )
+        : undefined;
+    const write = markProcessAwaitedByYield(session, runId, restriction);
     if (write) {
       writes.push(write);
     }
