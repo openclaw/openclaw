@@ -294,9 +294,10 @@ async function startInstallGateway(params: {
     runtimeEnvPatch: {
       NPM_CONFIG_REGISTRY: params.registryBaseUrl,
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+      OTEL_SDK_DISABLED: "false",
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `${params.envTraceEndpoint}/v1/traces`,
-      ...(params.nodeOptions ? { NODE_OPTIONS: params.nodeOptions } : {}),
-      ...(params.nodeOptions ? { OPENCLAW_OTEL_PRELOADED: "1" } : {}),
+      NODE_OPTIONS: params.nodeOptions,
+      OPENCLAW_OTEL_PRELOADED: params.nodeOptions ? "1" : undefined,
     },
   });
 }
@@ -506,7 +507,7 @@ describe("managed diagnostics-otel install runtime", () => {
         [
           'import { NodeSDK } from "@opentelemetry/sdk-node";',
           'import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";',
-          `const sdk = new NodeSDK({ traceExporter: new OTLPTraceExporter({ url: ${JSON.stringify(`${receiver.baseUrl}/v1/traces`)} }) });`,
+          `const sdk = new NodeSDK({ traceExporter: new OTLPTraceExporter({ url: ${JSON.stringify(`${receiver.baseUrl}/v1/traces`)} }), metricReaders: [], logRecordProcessors: [] });`,
           "sdk.start();",
           "globalThis.__openclawQaPreloadedOtelSdk = sdk;",
         ].join("\n"),
