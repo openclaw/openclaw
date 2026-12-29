@@ -283,6 +283,8 @@ export type ChatItem =
       tone?: "danger";
       systemEvent?: "info";
       collapsedBody?: true;
+      /** Places the notice in the transcript column, instead of centered, with this spacing. */
+      columnStyle?: string;
       showTimestamp?: true;
       handoffBoundary?: true;
       activityBoundary?: true;
@@ -403,6 +405,7 @@ export type MessageGroup = {
   role: string;
   senderLabel?: string | null;
   senderSession?: { sessionKey?: string; agentId?: string; label?: string } | null;
+  recipientSession?: MessageGroup["senderSession"];
   sender?: SenderIdentity;
   suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];
