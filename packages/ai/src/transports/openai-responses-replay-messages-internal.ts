@@ -714,8 +714,12 @@ function convertResponsesMessagesWithStyle(
           msg.turnId,
           msg.responseId,
         ]);
-        for (const item of output) {
-          if ("role" in item && item.role === "assistant") {
+        const firstReply = msg.openclawSplitAnswer
+          ? output.findLastIndex((item) => item.type === "function_call") + 1
+          : 0;
+        for (let index = firstReply; index < output.length; index++) {
+          const item = output[index];
+          if (item && "role" in item && item.role === "assistant") {
             completed.set(item, source);
           }
         }

@@ -1,5 +1,8 @@
 import type { AssistantMessage, Context, Model, ToolResultMessage } from "@openclaw/llm-core";
-import type { ResponseOutputItem } from "openai/resources/responses/responses.js";
+import type {
+  ResponseInputItem,
+  ResponseOutputItem,
+} from "openai/resources/responses/responses.js";
 import { expect, it } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { transformProviderMessages } from "../provider-transcript-transform.js";
@@ -413,6 +416,33 @@ it.each([
       new Set(["openai"]),
     );
     expectTypes(separate, ["message", "function_call", "function_call_output", "message"]);
+  },
+);
+
+it.each([true, false])(
+  "records only a settled split answer as a completed reply (endTurn=%s)",
+  (endTurn) => {
+    const prefix = asyncPrefix("resp_denied");
+    prefix.content.unshift({
+      type: "text",
+      text: "Checking.",
+      textSignature: encodeTextSignatureV1("msg_progress", "commentary"),
+    });
+    const tail = {
+      ...answer("Done.", "resp_denied", "msg_final"),
+      endTurn,
+      openclawSplitAnswer: true as const,
+    };
+    const result = makeTextToolResult("call_async|fc_async", "lookup", "Blocked", true, 2);
+    const completedReplies = new Map<ResponseInputItem, string>();
+    const input = convertResponsesMessages(
+      model,
+      { messages: [user("question"), prefix, result, tail] },
+      new Set(["openai"]),
+      { completedReplies },
+    );
+    expectTypes(input, ["message", "message", "function_call", "message", "function_call_output"]);
+    expect([...completedReplies.keys()]).toEqual(endTurn ? [input[3]] : []);
   },
 );
 

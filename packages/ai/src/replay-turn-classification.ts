@@ -66,8 +66,7 @@ export function restoreSplitResponses(messages: Context["messages"]): Context["m
       continue;
     }
     restored.length = start;
-    const { openclawSplitAnswer: _, ...original } = tail;
-    restored.push({ ...original, stopReason: "toolUse", content: content.concat(tail.content) });
+    restored.push({ ...tail, content: content.concat(tail.content) });
     for (const result of results) {
       restored.push(result);
     }
