@@ -313,6 +313,7 @@ describe("prepareEmbeddedAttemptStream", () => {
       session: projected.session,
       toolSearchCatalogRef: projected.toolSearchCatalogRef,
       onModelUsage: projected.onModelUsage,
+      onContextAccountingEvent: projected.onContextAccountingEvent,
       messageChannel: projected.messageChannel,
       hookRunner: projected.hookRunner,
       reasoningMode: projected.reasoningMode,

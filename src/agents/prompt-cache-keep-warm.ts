@@ -454,7 +454,7 @@ async function readPlan(
   const inputAt = turnInput?.type === "message" ? turnInput.message.timestamp : undefined;
   let turnStartedAt = typeof inputAt === "number" ? inputAt : anchorAt;
   let interactionAt = entry.lastInteractionAt;
-  if (handoff) {
+  if (handoff && settledWindow === undefined) {
     const origin = await readHandoffOrigin(branch, settled.index, candidate);
     if (!origin) {
       return "not interactive";
@@ -470,10 +470,11 @@ async function readPlan(
     entry.forkSource.entryId === undefined &&
     isExplicitChatFork(candidate.sessionKey, entry.createdVia, entry.spawnDepth);
   // A handoff's next turn is its children's results, which an idle summary must not compact.
+  // An early summary keeps everything after its reply, so those results stay in full.
   const summaryCandidate =
-    !handoff &&
     idleEnabled &&
-    (settledWindow !== undefined || promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS);
+    (settledWindow !== undefined ||
+      (!handoff && promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS));
   // The plan reads a bounded suffix. Where a switch view it missed would make every ping
   // ineligible (a copied chat's, or an automation session's on its way to a summary), the
   // whole history is checked before the first ping.
