@@ -1,11 +1,14 @@
+import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { describe, expect, it } from "vitest";
 import {
   captureAgent,
+  finishMessageStream,
   makeAssistantMessage,
   makeCall,
   makeLabeledTool,
   makeTool,
   reply,
+  startToolCalls,
 } from "./agent-loop.test-support.js";
 import {
   internalToolRepeatArguments,
@@ -461,6 +464,52 @@ describe("agent loop repeat guard", () => {
         stopReason: "stop",
         content: expectedRequests === 2 ? [text] : answer,
       });
+    },
+  );
+
+  it.each(["error", "aborted"] as const)(
+    "preserves provider %s after a blocked async call",
+    async (stopReason) => {
+      const response = createAssistantMessageEventStream();
+      const executed: string[] = [];
+      const blocked: AgentToolCall = { ...makeCall("read", "blocked"), async: true };
+      let step = 0;
+      const { agent, requests } = captureAgent([makeTool("read", executed)], {
+        streamFn: () => {
+          if (++step === 1) {
+            return reply(
+              makeAssistantMessage(
+                Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+              ),
+            );
+          }
+          if (step > 2) {
+            throw new Error("unexpected retry");
+          }
+          startToolCalls(response, [blocked]);
+          return response;
+        },
+      });
+      setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+      agent.subscribe((event) => {
+        if (
+          event.type === "message_end" &&
+          event.message.role === "toolResult" &&
+          event.message.toolCallId === "blocked"
+        ) {
+          finishMessageStream(response, {
+            ...makeAssistantMessage([blocked]),
+            stopReason,
+            errorMessage: "provider interrupted",
+          });
+        }
+      });
+      await agent.prompt("start");
+      expect(executed).toHaveLength(19);
+      expect(requests).toHaveLength(2);
+      expect(
+        agent.state.messages.findLast((message) => message.role === "assistant"),
+      ).toMatchObject({ stopReason, errorMessage: "provider interrupted" });
     },
   );
 

@@ -116,17 +116,17 @@ export function combineExecutedToolBatches(
   let repeatStop = batches.find((batch) => batch.repeatStop)?.repeatStop;
   let terminate = batches.every((batch) => batch.terminate) || completesToolTurn;
   if (repeatStop && recovery) {
-    if (completesToolTurn || hasFinalAnswerAfterToolCalls(message)) {
+    if (
+      completesToolTurn ||
+      message.stopReason === "error" ||
+      message.stopReason === "aborted" ||
+      hasFinalAnswerAfterToolCalls(message)
+    ) {
       terminate = true;
       repeatStop = undefined;
     } else if (!batches.every((batch) => batch.repeatStop)) {
       repeatStop = undefined;
-    } else if (
-      !fatal &&
-      message.stopReason !== "error" &&
-      message.stopReason !== "aborted" &&
-      recovery.attempts < recovery.limit
-    ) {
+    } else if (!fatal && recovery.attempts < recovery.limit) {
       recovery.attempts++;
       recovery.pendingCallId = messages.at(-1)?.toolCallId ?? repeatStop.toolCallId;
       terminate = false;
