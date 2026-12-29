@@ -9334,6 +9334,7 @@ const displacedSnapshots: Array<{
   trailing?: string;
   revised?: string;
   reversed?: boolean;
+  initializeAgain?: boolean;
   confirmedReasoning?: boolean;
   interleaved?: string;
   refusal?: boolean;
@@ -9913,6 +9914,36 @@ const displacedSnapshots: Array<{
     visible: "answer",
     bound: 20,
   },
+  ...[1, 2, 3].map((copies) => ({
+    name: "removed accumulated copies=" + String(copies),
+    seed: "draft",
+    delta: ":internal",
+    raw: "draft answer\n" + Array<string>(copies).fill("draft:internal").join(" / ") + "!",
+    from: /draft:internal/gu,
+    visible: "draft answer\n" + " / ".repeat(copies - 1) + "!",
+    bound: undefined,
+  })),
+  {
+    name: "initialize existing seed before delta",
+    seed: "answer",
+    delta: "!",
+    initializeAgain: true,
+    raw: "answer!",
+    from: "!",
+    delivered: "",
+    visible: "answer",
+    bound: 20,
+  },
+  ...["Header\nanswer!", ["Header\n", "answer!"]].map((raw, index) => ({
+    name: "reordered unique parts " + String(index),
+    seed: "answer",
+    delta: "!",
+    later: "Header\n",
+    raw,
+    from: "Header\n",
+    visible: "answer!",
+    bound: 20,
+  })),
   {
     name: "near duplicate sibling grows",
     seed: "AB",
@@ -10152,6 +10183,16 @@ it.each(
             part: block("header"),
           };
         }
+      }
+      if (example.initializeAgain) {
+        clock.mockReturnValue(start + 40);
+        yield {
+          type: "response.content_part.added",
+          output_index: 0,
+          item_id: "m",
+          content_index: 0,
+          part: block(""),
+        };
       }
       const thought = {
         type: "reasoning",

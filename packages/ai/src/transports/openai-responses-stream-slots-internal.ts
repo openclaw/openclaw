@@ -128,9 +128,15 @@ function sourceParts(content: readonly unknown[], history?: SnapshotHistory, ter
     while (parts.length < index) {
       parts.push(sourcePart(undefined, parts.length));
     }
-    parts[index] = history?.cleared?.has(index)
+    const prior = parts[index];
+    const next = history?.cleared?.has(index)
       ? sourcePart(undefined, index)
       : (history?.interleaved?.[index] ?? sourcePart(part, index));
+    if (prior?.text && prior.refusal === next.refusal && !next.text.startsWith(prior.text)) {
+      parts[index] = { index, refusal: prior.refusal, text: prior.text + next.text };
+    } else {
+      parts[index] = next;
+    }
   }
   return parts;
 }
@@ -384,6 +390,7 @@ function alignTextParts(input: SnapshotPart[], after: SnapshotPart[]) {
         : undefined;
     };
   }
+  let crossed = false;
   positions.reduceRight(
     (next, position) => {
       const { part, base } = position;
@@ -433,11 +440,37 @@ function alignTextParts(input: SnapshotPart[], after: SnapshotPart[]) {
         position.at = at;
         return { base, at, indexed };
       }
+      crossed ||= at !== undefined && at + part.text.length > next.at;
       position.at = undefined;
       return next;
     },
     { base: raw.length, at: final.length, indexed: false },
   );
+  if (crossed) {
+    const located: { index: number; start: number; end: number }[] = [];
+    for (const [index, { part, base }] of positions.entries()) {
+      const start = uniquePosition(final, part.text);
+      if (
+        start === undefined ||
+        uniquePosition(raw, part.text) !== base ||
+        !accepts(part, start, part.text.length)
+      ) {
+        break;
+      }
+      located.push({ index, start, end: start + part.text.length });
+    }
+    if (located.length === positions.length) {
+      located.sort((a, b) => a.start - b.start);
+      if (located.every(({ start }, i) => start >= (located[i - 1]?.end ?? 0))) {
+        for (const { index, start } of located) {
+          const position = positions[index];
+          if (position) {
+            position.at = start;
+          }
+        }
+      }
+    }
+  }
   let previousSourceEnd = 0;
   let previousTargetEnd = 0;
   let gap: ReturnType<typeof textGap> | undefined;
@@ -489,6 +522,9 @@ function alignTextParts(input: SnapshotPart[], after: SnapshotPart[]) {
       const offset = uniquePosition(available, retained);
       if (offset !== undefined && fits(from + left + offset)) {
         return from + left + offset;
+      }
+      if (retained.length > fragment.length && !available.startsWith(retained)) {
+        return undefined;
       }
     }
     const prefix = start + fragment.length <= leading;
