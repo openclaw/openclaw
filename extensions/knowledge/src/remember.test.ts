@@ -390,38 +390,41 @@ it("reads legacy checkpoint parts and rolls over without editing a full checkpoi
   });
 });
 
-it("keeps a distinct tab-separated session whose key ends in punctuation during rollover", async () => {
-  const f = await fixture();
-  const through = 1_800_000_000_000;
-  const sessionKey = "agent:main:notes";
-  const neighbor = { sessionKey: sessionKey + ".", updatedAt: through - 1 };
-  const old = `${sessionKey}\t${new Date(through - 1).toISOString()}\t`;
-  const otherRow = `${neighbor.sessionKey}\t${new Date(neighbor.updatedAt).toISOString()}\t`;
-  for (const [title, body] of [
-    [checkpointTitle, old + "\n" + "x".repeat(10_000)],
-    [checkpointTitle + " · Part 2", otherRow],
-  ] as const) {
-    await f.service.save_page({ title, body, type: "note", requestId: randomUUID() }, f.owner);
-  }
-  const sources = [{ sessionKey, updatedAt: through }, neighbor];
-  const input = { sessionKey, through, lessons: [] };
-  const result = await f.service.finish_conversation(input, f.owner);
-  const saved = (await f.record(result.items![0]!.id)).record!;
-  expect(saved.title).toBe(checkpointTitle + " · Part 2");
-  expect(saved.body?.split("\n")).toContain(otherRow);
-  expect(await f.service.finish_conversation(input, f.owner)).toMatchObject({
-    alreadyPublished: true,
-    requestId: result.requestId,
-  });
-  const plan = {
-    pending: [],
-    covered: [
-      { ...sources[0], through },
-      { ...neighbor, through: neighbor.updatedAt },
-    ],
-  };
-  expect(await f.service.plan_conversations({ sources }, f.owner)).toMatchObject(plan);
-});
+it.each(["", "\t"])(
+  "keeps a distinct tab-separated session whose key ends in punctuation during rollover (suffix %j)",
+  async (suffix) => {
+    const f = await fixture();
+    const through = 1_800_000_000_000;
+    const sessionKey = "agent:main:notes";
+    const neighbor = { sessionKey: sessionKey + ".", updatedAt: through - 1 };
+    const old = `${sessionKey}\t${new Date(through - 1).toISOString()}\t`;
+    const otherRow = `${neighbor.sessionKey}\t${new Date(neighbor.updatedAt).toISOString()}${suffix}`;
+    for (const [title, body] of [
+      [checkpointTitle, old + "\n" + "x".repeat(10_000)],
+      [checkpointTitle + " · Part 2", otherRow],
+    ] as const) {
+      await f.service.save_page({ title, body, type: "note", requestId: randomUUID() }, f.owner);
+    }
+    const sources = [{ sessionKey, updatedAt: through }, neighbor];
+    const input = { sessionKey, through, lessons: [] };
+    const result = await f.service.finish_conversation(input, f.owner);
+    const saved = (await f.record(result.items![0]!.id)).record!;
+    expect(saved.title).toBe(checkpointTitle + " · Part 2");
+    expect(saved.body?.split("\n")).toContain(otherRow);
+    expect(await f.service.finish_conversation(input, f.owner)).toMatchObject({
+      alreadyPublished: true,
+      requestId: result.requestId,
+    });
+    const plan = {
+      pending: [],
+      covered: [
+        { ...sources[0], through },
+        { ...neighbor, through: neighbor.updatedAt },
+      ],
+    };
+    expect(await f.service.plan_conversations({ sources }, f.owner)).toMatchObject(plan);
+  },
+);
 
 it("plans unread history when a stale marker in the root matches the listing again", async () => {
   const f = await fixture();
@@ -768,6 +771,59 @@ it.each([
   });
 });
 
+it.each(["`KEY`", "**KEY**", '"KEY"', "[KEY]", "KEY:", "KEY."])(
+  "reads a decorated legacy key in a tab row without overwriting it (%s)",
+  async (spelling) => {
+    const f = await fixture();
+    const sessionKey = "agent:main:decorated";
+    const through = 1_800_000_000_000;
+    const updatedAt = through + 10;
+    const legacyRow = [
+      spelling.replace("KEY", sessionKey),
+      new Date(through).toISOString(),
+      "",
+    ].join("\t");
+    await f.service.save_page(
+      { title: checkpointTitle, body: legacyRow, type: "note", requestId: randomUUID() },
+      f.owner,
+    );
+    expect(
+      await f.service.plan_conversations({ sources: [{ sessionKey, updatedAt }] }, f.owner),
+    ).toMatchObject({ pending: [sessionKey], previousCursors: [{ sessionKey, through }] });
+    const result = await f.service.finish_conversation(
+      { sessionKey, through: updatedAt, lessons: [] },
+      f.owner,
+    );
+    expect((await f.record(result.items![0]!.id)).record!.body?.split("\n")).toContain(legacyRow);
+    expect(
+      await f.service.plan_conversations({ sources: [{ sessionKey, updatedAt }] }, f.owner),
+    ).toMatchObject({ pending: [], covered: [{ sessionKey, through: updatedAt }] });
+  },
+);
+
+it.each(["dated footer", "tab remark"])(
+  "plans unrelated chats alongside a valid cursor with a %s",
+  async (layout) => {
+    const f = await fixture();
+    const sessionKey = "agent:main:with-reminder";
+    const other = { sessionKey: "agent:main:unrelated", updatedAt: 1_800_000_000_001 };
+    const through = 1_800_000_000_000;
+    const stamp = new Date(through).toISOString();
+    const body =
+      layout === "dated footer"
+        ? `${sessionKey}\t${stamp}\n- ${sessionKey} — 1 tool message skipped\n\nLast processed: ${new Date(through + 1).toISOString()}`
+        : [sessionKey, stamp, through + 10, randomUUID(), "(1 tool message skipped)"].join("\t");
+    const updatedAt = layout === "dated footer" ? through : through + 10;
+    await f.service.save_page(
+      { title: checkpointTitle, body, type: "note", requestId: randomUUID() },
+      f.owner,
+    );
+    expect(
+      await f.service.plan_conversations({ sources: [{ sessionKey, updatedAt }, other] }, f.owner),
+    ).toMatchObject({ pending: [other.sessionKey], covered: [{ sessionKey, through }] });
+  },
+);
+
 it("retains a verified cursor beside an unqualified skip time", async () => {
   const f = await fixture();
   const sessionKey = "agent:main:legacy";
@@ -791,6 +847,7 @@ it("rejects unresolved skip progress in planning and finishing", async () => {
   const f = await fixture();
   const through = 1_800_000_000_000;
   const cases = [
+    "skipped\nreason:\tempty\n  through: 2027-01-15T08:00:00.000Z",
     "skipped\n  reason: empty\n  through: 2027-01-15T08:00:00.000Z",
     "skipped\n\n  through: 2027-01-15T08:00:00.000Z",
     "skipped\n  reason: empty\n\n  metadata: legacy\n  through: 2027-01-15T08:00:00.000Z",

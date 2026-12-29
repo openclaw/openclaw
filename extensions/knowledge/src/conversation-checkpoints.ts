@@ -49,17 +49,43 @@ function progressLine(line: string) {
   return progressField.test(line.replace(timestamp, "").replace(/[\s|`"'*_:=—–-]/gu, ""));
 }
 
+function tabCursor(line: string) {
+  const [key, stamp, activity, requestId, refreshId] = line.split("\t", 5);
+  const through = Date.parse(stamp ?? "");
+  if (!key || /\s/u.test(key) || !Number.isFinite(through)) {
+    return;
+  }
+  return {
+    key,
+    legacyAlias: !activity && !requestId && !refreshId,
+    through,
+    listedAt: activity && Number.isSafeInteger(Number(activity)) ? Number(activity) : undefined,
+    requestId,
+    refreshId,
+  };
+}
+
 function skipEvidence(lines: string[], index: number, remaining: string) {
   const dates = times(remaining);
   let annotated = /\d/u.test(remaining) || progressLabel.test(remaining);
+  let separated = false;
   for (let i = index + 1; i < lines.length; i++) {
     const next = lines[i]!;
-    if (tokens(next).some((t) => t.startsWith("agent:"))) {
+    if (!next.trim()) {
+      separated = true;
+      continue;
+    }
+    if ((separated && !/^\s/u.test(next)) || tokens(next).some((t) => t.startsWith("agent:"))) {
       break;
     }
+    separated = false;
     if (progressLine(next)) {
       dates.push(...times(next));
-    } else if (/^(?:\S+\t|[-*+] |#)/u.test(next) && !progressLabel.test(next)) {
+    } else if (
+      /^(?:\S+\t|[-*+] |#)/u.test(next) &&
+      !/^\p{L}[\p{L}\d_-]*:\t/u.test(next) &&
+      !progressLabel.test(next)
+    ) {
       break;
     }
     annotated ||= /\d/u.test(next) || progressLabel.test(next);
@@ -67,26 +93,26 @@ function skipEvidence(lines: string[], index: number, remaining: string) {
   return { dates, annotated };
 }
 
-function readPage({ lines }: Page, key: string, positions: number[]) {
+function readPage({ lines }: Page, key: string, positions: number[], hasExact: boolean) {
   const entries: Entry[] = [];
   const rows: number[] = [];
   let uncertain = false;
   let skippedAt = -Infinity;
   for (const index of positions) {
     const line = lines[index]!;
-    const [column, stamp, activity, requestId, refreshId] = line.split("\t");
-    const remaining = line.replaceAll(key, "");
-    const tabTime = Date.parse(stamp ?? "");
-    if (column === key && Number.isFinite(tabTime) && !skipped.test(remaining)) {
-      entries.push({
-        through: tabTime,
-        listedAt: activity && Number.isSafeInteger(Number(activity)) ? Number(activity) : undefined,
-        requestId,
-        refreshId,
-      });
-      rows.push(index);
+    const tab = tabCursor(line);
+    if (tab) {
+      if (tab.key === key) {
+        const { through, listedAt, requestId, refreshId } = tab;
+        entries.push({ through, listedAt, requestId, refreshId });
+        rows.push(index);
+      } else if (!hasExact) {
+        // A legacy alias supplies a boundary, but its row may belong to a distinct key.
+        entries.push({ through: tab.through });
+      }
       continue;
     }
+    const remaining = line.replaceAll(key, "");
     if (
       tokens(line).some(
         (t) => t.startsWith("agent:") && t !== key && t !== key + ":" && t !== key + ".",
@@ -190,6 +216,7 @@ function replaceOrAppend({ page: { note, lines }, rows }: Location, row: string)
 
 export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receipts: Receipts) {
   const index = new Map<string, Map<Page, number[]>>();
+  const exactKeys = new Set<string>();
   let last: Page | undefined;
   let nextPart = 1;
   for (const [part, note] of [...notes].toSorted(([a], [b]) => b - a)) {
@@ -198,22 +225,18 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     nextPart = Math.max(nextPart, part + 1);
     for (const [n, line] of page.lines.entries()) {
       const keys = new Set<string>();
-      const [column, stamp, activity] = line.split("\t", 3);
-      if (
-        column &&
-        stamp &&
-        activity !== undefined &&
-        Number.isFinite(Date.parse(stamp)) &&
-        !/\s/u.test(column)
-      ) {
-        keys.add(column);
-      } else {
-        for (const token of tokens(line)) {
-          if (token) {
-            keys.add(token);
-            if (/[:.]$/u.test(token)) {
-              keys.add(token.slice(0, -1));
-            }
+      const exact = tabCursor(line);
+      if (exact) {
+        exactKeys.add(exact.key);
+        keys.add(exact.key);
+      }
+      // Marker- or receipt-bearing rows always belong to their exact session.
+      const legacyTokens = !exact || exact.legacyAlias ? tokens(exact?.key ?? line) : [];
+      for (const token of legacyTokens) {
+        if (token) {
+          keys.add(token);
+          if (/[:.]$/u.test(token)) {
+            keys.add(token.slice(0, -1));
           }
         }
       }
@@ -233,7 +256,7 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     let legacyListedAt: number | undefined;
     const entries: Entry[] = [];
     for (const [page, positions] of index.get(key) ?? []) {
-      const parsed = readPage(page, key, positions);
+      const parsed = readPage(page, key, positions, exactKeys.has(key));
       skippedAt = Math.max(skippedAt, parsed.skippedAt);
       if (parsed.through === undefined) {
         continue;

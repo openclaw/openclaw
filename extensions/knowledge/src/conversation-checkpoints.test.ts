@@ -53,6 +53,14 @@ it.each(["", ":", ".", " —"])(
   },
 );
 
+it("does not borrow a cursor from a neighboring structured key", () => {
+  const neighbor = key + ".";
+  const page = note(1, [neighbor, iso, through + 5, "receipt"].join("\t"));
+  const find = conversationCheckpoints(new Map([[1, page]]), receipts);
+  expect(find(key).cursor).toBeUndefined();
+  expect(find(neighbor).cursor?.through).toBe(through);
+});
+
 it("uses a verified observation only for its own window and marker, regardless of part order", () => {
   for (const [id, marker, refresh, verified] of [
     ["original", 5, "verified", true],
