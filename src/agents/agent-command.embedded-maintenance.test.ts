@@ -817,13 +817,14 @@ describe("agentCommand embedded maintenance", () => {
   });
 
   it.each([
-    { runner: "cli", expiry: false },
-    { runner: "embedded", expiry: false },
-    { runner: "cli", expiry: true },
+    { runner: "cli", expiry: false, hasAnswer: true },
+    { runner: "cli", expiry: false, hasAnswer: false },
+    { runner: "embedded", expiry: false, hasAnswer: true },
+    { runner: "cli", expiry: true, hasAnswer: true },
   ] as const)(
-    "preserves $runner local maintenance failure policy (expiry: $expiry)",
-    async ({ runner, expiry }) => {
-      const sessionId = `${runner}-background-failure-${expiry}`;
+    "preserves $runner local maintenance failure policy (expiry: $expiry, answer: $hasAnswer)",
+    async ({ runner, expiry, hasAnswer }) => {
+      const sessionId = `${runner}-background-failure-${expiry}-${hasAnswer}`;
       const sessionKey = `agent:main:explicit:${sessionId}`;
       if (expiry) {
         vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
@@ -831,7 +832,13 @@ describe("agentCommand embedded maintenance", () => {
       try {
         state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
           params.onSuccessfulAuthProfile?.({});
-          return makeResult({ sessionId, text: "local final", runner, agentHarnessId: "openclaw" });
+          return makeResult({
+            sessionId,
+            text: hasAnswer ? "local final" : "",
+            ...(hasAnswer ? {} : { payloads: [] }),
+            runner,
+            agentHarnessId: "openclaw",
+          });
         });
         const compact =
           runner === "embedded"
@@ -855,12 +862,13 @@ describe("agentCommand embedded maintenance", () => {
           deliver: false,
           ...(expiry ? { timeout: "1" } : {}),
         });
-        if (runner === "cli" && !expiry) {
+        if (!hasAnswer) {
           await expect(command).rejects.toThrow("Summarization failed: Connection error");
           expect(state.deliverAgentCommandResultMock).not.toHaveBeenCalled();
         } else {
           await command;
           await waitForSessionMaintenance(sessionKey);
+          expect(state.deliverAgentCommandResultMock).toHaveBeenCalledOnce();
           expect(state.deliverAgentCommandResultMock).toHaveBeenCalledWith(
             expect.objectContaining({
               opts: expect.objectContaining({ json: true, deliver: false }),
