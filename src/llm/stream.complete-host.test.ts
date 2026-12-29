@@ -473,7 +473,10 @@ it("does not install an account gate from unselected provider retry advice", asy
       { message: "Too many requests" },
     ],
   };
-  const decided = makeAgentAssistantMessage(projectProviderError(rawError, undefined, null));
+  const decided = makeAgentAssistantMessage({
+    content: [],
+    ...projectProviderError(rawError, undefined, null),
+  });
   expect(decided.retryAfterMs).toBeUndefined();
   const observer = request().observe;
   expect(observer).toBeDefined();
