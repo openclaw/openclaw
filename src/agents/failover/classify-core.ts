@@ -308,15 +308,15 @@ function proxyDiagnosticReason(raw: string | ProxyDiagnostic, provider: string |
   if (code || isServerFailure(type)) {
     return code ?? type;
   }
+  if (!status || (serverStatus && typeof raw !== "string" && raw.paramEvidence === "rejected")) {
+    return reason ?? classifyCoreFailoverReasonFromErrorType(info?.code, false) ?? type;
+  }
   if (!serverStatus) {
     return reason ?? type;
   }
   // Keep the independent HTTP status unless its own diagnostic confirms a
   // rejection. Generic labels and incidental wording can also describe outages.
   const label = prose && REJECTED_LABEL.exec(prose)?.[0];
-  if (typeof raw !== "string" && raw.paramEvidence === "rejected") {
-    return reason ?? classifyCoreFailoverReasonFromErrorType(info?.code, false) ?? type;
-  }
   const field = typeof raw === "string" ? info?.param : raw.paramEvidence;
   if (
     reason === "format" ||

@@ -720,6 +720,18 @@ describe("formatAssistantErrorText", () => {
     const field = { type, param: "mode", message: quote };
     for (const padding of ["", "x".repeat(800)]) {
       for (const [detail, reason] of [
+        [{ error: { code: "server_error", message: "Dependency incident." } }, "server_error"],
+        [{ error: { code: "upstream_error", message: "Dependency incident." } }, "server_error"],
+        [{ error: { message: "Dependency incident." } }, "format"],
+        [
+          "HTTP 422 " +
+            JSON.stringify({
+              param: "mode",
+              message: 'Invalid value: "ordinary"',
+              code: "server_error",
+            }),
+          "format",
+        ],
         [{ status: 503, param: "mode", message: 'Invalid value: "ordinary"' }, "format"],
         [{ status: 503, param: "mode", message: quote }, "format"],
         [{ status: 503, error: { param: "mode", message: quote } }, "format"],
