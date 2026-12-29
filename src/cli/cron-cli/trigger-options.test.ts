@@ -139,6 +139,10 @@ it.each`
   ${{ "stream-cwd": "/new-stream", "on-exit-cwd": "/repo" }}            | ${"--on-exit-cwd requires --on-exit"}
   ${{ "on-exit": "./watch.sh", every: "5m" }}                           | ${"Choose at most one schedule change"}
   ${{ "stream-batch-ms": "100", tz: "UTC" }}                            | ${"not valid with stream schedule edits"}
+  ${{ model: " ", name: "Renamed" }}                                    | ${"--model must not be blank"}
+  ${{ model: "", name: "Renamed" }}                                     | ${"--model must not be blank"}
+  ${{ thinking: " ", name: "Renamed" }}                                 | ${"--thinking must not be blank"}
+  ${{ thinking: "", name: "Renamed" }}                                  | ${"--thinking must not be blank"}
 `(
   "rejects $options before Gateway access",
   ({ options, message }: { options: EditCase["options"]; message: string }) =>
@@ -149,6 +153,8 @@ it.each`
   args                                                                             | message                                     | root
   ${["edit", "job-1", "--enable", "--disable", "--json"]}                          | ${"Choose --enable or --disable, not both"} | ${"cron"}
   ${["create", "--name", "fixture", ...onExitArgs, "--on-exit-cwd", "", "--json"]} | ${"--on-exit-cwd must not be blank"}        | ${"automations"}
+  ${["edit", "job-1", "--model", " ", "--name", "Renamed", "--json"]}              | ${"--model must not be blank"}              | ${"automations"}
+  ${["edit", "job-1", "--thinking", " ", "--name", "Renamed", "--json"]}           | ${"--thinking must not be blank"}           | ${"automations"}
 `(
   "preserves $root JSON validation errors",
   ({ args, message, root }: { args: string[]; message: string; root: string }) =>

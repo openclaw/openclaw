@@ -324,8 +324,10 @@ export function registerCronEditCommand(cron: Command) {
               throw new CronCliError(`Use --${flag} or --clear-${flag}, not both`);
             }
           }
-          const model = opts.clearModel ? null : normalizeOptionalString(opts.model);
-          const thinking = opts.clearThinking ? null : normalizeOptionalString(opts.thinking);
+          const model = opts.clearModel ? null : parseCronStringOption(opts.model, "--model");
+          const thinking = opts.clearThinking
+            ? null
+            : parseCronStringOption(opts.thinking, "--thinking");
           const fallbacks = opts.clearFallbacks
             ? null
             : parseCronStringList(readStringValue(opts.fallbacks));
