@@ -426,18 +426,21 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
           { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
           { apiKey: "fixture-key", openclawProviderRetryManaged: managed, maxRetryDelayMs: 2_000 },
         );
-        const result = stream.result();
+        const completed = vi.fn();
+        const result = stream.result().then(completed);
         const retries = !managed && expected <= 2000;
+        await vi.advanceTimersByTimeAsync(0);
         await vi.advanceTimersByTimeAsync(Math.min(expected, 2000) - 1);
         expect(guardedFetch).toHaveBeenCalledOnce();
         await vi.advanceTimersByTimeAsync(1);
-        await expect(result).resolves.toMatchObject(
+        expect(completed.mock.calls[0]?.[0]).toMatchObject(
           managed
             ? { stopReason: "error", retryAfterMs: expected }
             : retries
               ? completedResponse
               : { stopReason: "error" },
         );
+        await result;
         expect(guardedFetch).toHaveBeenCalledTimes(retries ? 2 : 1);
       }
     },

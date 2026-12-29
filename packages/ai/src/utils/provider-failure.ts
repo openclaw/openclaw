@@ -72,7 +72,7 @@ function cleanDiagnostic(
   depth: number,
   { rejected, timing }: DiagnosticFilter,
 ): string {
-  const envelope = safeParseJsonRecord(json);
+  const envelope = asOptionalRecord(timingDetails(json));
   if (!envelope) {
     return json;
   }
@@ -547,7 +547,6 @@ export function timingDetails(details: unknown) {
       ? ((details.trimStart().startsWith("[") ? safeParseJson(details) : readDiagnostic(details)) ??
         details)
       : details;
-  // A single response identifies one diagnostic. Never select a winner from a batch.
   return Array.isArray(value) && value.length === 1 ? ownDataValue(value, "0") : value;
 }
 

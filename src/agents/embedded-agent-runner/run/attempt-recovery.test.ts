@@ -718,6 +718,9 @@ describe("recoverEmbeddedRunAttempt", () => {
 
   const pacingNow = Date.parse("2026-06-11T00:00:00.000Z");
   const shortWait = { "retry-after": "2" };
+  const rejectedBatch = JSON.stringify([
+    { param: "mode", message: 'Invalid value: "Retry after 75s"' },
+  ]);
   const rejectedWindow = 'Invalid value for mode: "daily request limit"';
   const projectedWindow = (error: Error): TransportDropScenario => ({
     assistant: buildEmbeddedRunnerAssistant({ ...projectProviderError(error), content: [] }),
@@ -767,6 +770,18 @@ describe("recoverEmbeddedRunAttempt", () => {
       ),
     ],
     [2000, projectedWindow(providerError(shortWait, rejectedWindow))],
+    [
+      2000,
+      {
+        assistant: buildEmbeddedRunnerAssistant({
+          stopReason: "error",
+          errorMessage: `429 Too many requests: ${rejectedBatch}`,
+          errorBody: rejectedBatch,
+          retryAfterMs: 2000,
+        }),
+      },
+      true,
+    ],
     [
       2000,
       projectedWindow(

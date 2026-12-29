@@ -341,7 +341,13 @@ export function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
       visit(attempt);
     }
     for (const child of ["error", "body", "errorBody", "detail", "details"]) {
-      visit(ownDataValue(value, child), child);
+      const field = ownDataValue(value, child);
+      // A serialized response owns its own attempt history, just like a parsed response.
+      if (child === "error" && typeof field === "string") {
+        visit(timingDetails(field));
+      } else {
+        visit(field, child);
+      }
     }
   }
   visit(snapshot);
@@ -454,7 +460,6 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
     return maxDefined(parseRetryTextFloorSeconds(text, nowMs), googleRetryDelayTextSeconds(text));
   };
   const filter = (text: string) => withoutRejectedInput(text, { timing: true });
-  // Re-scanning a serialized history would restore waits from superseded attempts.
   const fallback =
     path.length <= 1 && !records.some((record) => typeof record?.message === "string");
   return maxDefined(

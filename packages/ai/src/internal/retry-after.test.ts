@@ -246,6 +246,12 @@ describe("resolveHttpResponseRetryFloorSeconds", () => {
   it.each([
     ["no evidence", {}, "", undefined],
     [
+      "typed wait inside a serialized error beside a headline",
+      { "retry-after": "2" },
+      JSON.stringify({ message: "Resource exhausted", error: retryInfo("12s") }),
+      12,
+    ],
+    [
       "independent proxy floor",
       { "retry-after": "2" },
       JSON.stringify({
