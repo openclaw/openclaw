@@ -204,9 +204,6 @@ export async function installPluginFromSourceDir<
   if (packageRejection) {
     return packageRejection;
   }
-  if (params.requireExistingNativeTarget && !nativePackageManifest) {
-    return { ok: false, error: "Updating a native plugin requires a native plugin package." };
-  }
   if (!nativePackageManifest && !params.repairDependencies) {
     const bundleResult = await installBundleFromSourceDir(params);
     if (bundleResult) {
@@ -299,7 +296,6 @@ async function installPluginFromPackageDir(
       timeoutMs,
       workTimeoutMs,
       mode: effectiveMode,
-      requireExistingTarget: params.requireExistingNativeTarget,
       dryRun,
       prepareOnly: params.prepareOnly,
       copyErrorPrefix: "failed to copy plugin",
@@ -401,7 +397,6 @@ async function processPluginArchive<
           expectedPluginId: params.expectedPluginId,
           trustedSourceLinkedOfficialInstall: params.trustedSourceLinkedOfficialInstall,
           requirePluginManifest: true,
-          requireExistingNativeTarget: params.requireExistingNativeTarget,
           installPolicyRequest,
           onPluginArtifactInspect: params.onPluginArtifactInspect,
           onPluginArtifactAccept: params.onPluginArtifactAccept,

@@ -1,5 +1,4 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { PluginInstallRecord } from "../config/types.plugins.js";
 import type { ClawHubTrustErrorCode } from "../infra/clawhub-install-trust.js";
 import { isPackageVersionDowngrade } from "../infra/package-update-utils.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
@@ -16,7 +15,6 @@ import {
 import type { installPluginFromNpmSpec } from "./install.js";
 import type { installPluginFromMarketplace } from "./marketplace.js";
 import { formatOfflinePluginUpdateHint } from "./offline-plugin-update-hint.js";
-import type { LocalPluginUpdate } from "./update-local.js";
 import {
   resolveExactNpmSpecVersion,
   resolveNewerExactPinnedClawHubDefaultLine,
@@ -24,6 +22,7 @@ import {
   type PluginUpdateIntegrityDriftParams,
   type PluginUpdateLogger,
   type PluginUpdateOutcome,
+  type UpdatablePluginInstallRecord,
 } from "./update-source.js";
 
 export function formatNewerExactPinnedNpmDefaultLineMessage(params: {
@@ -158,7 +157,7 @@ type PluginUpdateAttemptResult = {
 
 type PluginUpdateVersionOutcomeParams = {
   pluginId: string;
-  record: PluginInstallRecord;
+  record: UpdatablePluginInstallRecord;
   result: PluginUpdateSuccess;
   currentVersion?: string;
   nextVersion?: string;
@@ -260,9 +259,8 @@ export async function buildPluginUpdateVersionOutcome(
 }
 
 export async function runPluginUpdateAttempt(params: {
-  localUpdate?: LocalPluginUpdate;
   pluginId: string;
-  record: PluginInstallRecord;
+  record: UpdatablePluginInstallRecord;
   config: OpenClawConfig;
   dryRun: boolean;
   effectiveSpec?: string;
@@ -349,18 +347,6 @@ export async function runPluginUpdateAttempt(params: {
         });
       },
       isRetryable: (attempt) => !attempt.ok && isUnavailableClawHubTarget(attempt),
-    });
-  } else if (params.record.source === "path" || params.record.source === "archive") {
-    if (!params.localUpdate) {
-      throw new Error("A local update requires a verified installed copy.");
-    }
-    const { installPluginFromPath } = await import("./install.js");
-    result = await installPluginFromPath({
-      path: params.localUpdate.path,
-      installPolicyRequest: params.localUpdate.installPolicyRequest,
-      requireExistingNativeTarget: true,
-      requirePluginManifest: true,
-      ...commonInstallOptions,
     });
   } else if (params.record.source === "git") {
     const { installPluginFromGitSpec } = await import("./git-install.js");

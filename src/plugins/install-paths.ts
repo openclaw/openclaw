@@ -19,8 +19,6 @@ import { resolveActivePluginInstallDir } from "./install-root-context.js";
 
 export { safeDirName as safePluginInstallFileName };
 
-export const PLUGIN_ARTIFACT_IMPORT_DIR = "imports/plugins";
-
 export function encodePluginInstallDirName(pluginId: string): string {
   const trimmed = pluginId.trim();
   if (!trimmed.includes("/")) {

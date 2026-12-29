@@ -9,7 +9,6 @@ import type { PluginAcceptedDeclaredSurface } from "../config/types.plugins.js";
 import { DEFAULT_MAX_ENTRIES, extractArchive, resolvePackedRootDir } from "../infra/archive.js";
 import { root, type Root } from "../infra/fs-safe.js";
 import { withInstallWorkspace } from "../infra/install-source-utils.js";
-import { PLUGIN_ARTIFACT_IMPORT_DIR as ARTIFACT_IMPORT_DIR } from "../plugins/install-paths.js";
 import { loadPluginManifest, resolvePackageExtensionEntries } from "../plugins/manifest.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -26,6 +25,7 @@ const MAX_ARTIFACT_BYTES = 32 * 1024 * 1024;
 const MAX_REVIEW_CHARS = 3_000;
 const MAX_PENDING_ARTIFACTS = 8;
 const ARTIFACT_REVIEW_TTL_MS = 60 * 60_000;
+const ARTIFACT_IMPORT_DIR = "imports/plugins";
 const PENDING_ARTIFACT_DIR = `${ARTIFACT_IMPORT_DIR}/pending`;
 
 type ArtifactReview = {

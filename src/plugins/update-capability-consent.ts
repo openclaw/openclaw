@@ -26,7 +26,6 @@ export function preparePluginUpdateCapabilityConsent(params: {
   const consent = createManagedPluginArtifactConsentHandler({
     config: params.config,
     source: params.record.source,
-    requireCapabilityConsent: params.record.source === "path" || params.record.source === "archive",
     spec: params.record.spec,
     expectedIntegrity: params.expectedIntegrity,
     previousRecords: {

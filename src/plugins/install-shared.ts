@@ -307,7 +307,6 @@ export async function installPluginDirectoryIntoExtensions(params: {
   dryRun: boolean;
   prepareOnly?: boolean;
   publishDependenciesOnly?: boolean;
-  requireExistingTarget?: boolean;
   copyErrorPrefix: string;
   hasDeps: boolean;
   sourceHardlinks?: "package-manager" | "reject";
@@ -346,9 +345,6 @@ export async function installPluginDirectoryIntoExtensions(params: {
     return availability;
   }
 
-  if (params.requireExistingTarget && params.mode !== "update") {
-    return { ok: false, error: "Required plugin update target disappeared." };
-  }
   if (params.dryRun) {
     await params.onPluginArtifactInspect?.({
       pluginId: params.pluginId,
@@ -388,7 +384,6 @@ export async function installPluginDirectoryIntoExtensions(params: {
     sourceArchivePath: params.sourceArchivePath,
     targetDir: params.publishDependenciesOnly ? path.join(targetDir, "node_modules") : targetDir,
     publishDependenciesOnly: params.publishDependenciesOnly,
-    requireExistingTarget: params.requireExistingTarget,
     mode: params.mode,
     timeoutMs: params.timeoutMs,
     workTimeoutMs: params.workTimeoutMs,

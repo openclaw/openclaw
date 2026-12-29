@@ -50,19 +50,10 @@ export type PluginUpdateLogger = {
 export function createStablePluginUpdateVersionPolicy(params: {
   pluginId: string;
   currentVersion?: string;
-  requireNewer?: boolean;
   minimumStableVersion?: string;
   logger: PluginUpdateLogger;
 }) {
   const error = (version: string | undefined): string | undefined => {
-    if (
-      params.requireNewer &&
-      (!version ||
-        !params.currentVersion ||
-        comparePackageUpdateVersions(version, params.currentVersion) <= 0)
-    ) {
-      return `Keeping "${params.pluginId}" at ${params.currentVersion}: a local update requires a newer version. Review a reinstall separately.`;
-    }
     if (
       params.minimumStableVersion &&
       (!version ||
@@ -79,7 +70,7 @@ export function createStablePluginUpdateVersionPolicy(params: {
     beforeCommit:
       (commit: PluginInstallArtifactConsentHandler): PluginInstallArtifactConsentHandler =>
       async (artifact) => {
-        if (params.requireNewer || params.minimumStableVersion) {
+        if (params.minimumStableVersion) {
           const stableError = error(await readInstalledPackageVersion(artifact.stagedArtifactDir));
           if (stableError) {
             params.logger.warn?.(stableError);
@@ -161,7 +152,6 @@ export type UpdateInstalledPluginsParams = {
   logger?: PluginUpdateLogger;
   pluginIds?: string[];
   skipIds?: Set<string>;
-  explicitLocalUpdate?: boolean;
   skipDisabledPlugins?: boolean;
   syncOfficialPluginInstalls?: boolean;
   retainOnUnavailable?: boolean;
