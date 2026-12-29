@@ -578,7 +578,7 @@ export function projectChatTranscript(
   }
   if (
     subagents.running > 0 &&
-    parentIdle &&
+    (parentIdle || props.runFinalizing) &&
     !subagents.wait &&
     !workingIndicator &&
     !searchFiltering

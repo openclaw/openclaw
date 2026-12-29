@@ -12,7 +12,7 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import type { ControlUiSessionFixture } from "../test-helpers/control-ui-session-fixtures.ts";
 import { closeChatDetails, openChatDetails } from "./chat-details.test-support.ts";
-import { chatEvent, sendChat } from "./chat-flow-fixtures.test-support.ts";
+import { chatDelta, chatEvent, sendChat } from "./chat-flow-fixtures.test-support.ts";
 import { requireString, textContent } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { sessionsListResponse } from "./session-management.test-support.ts";
@@ -666,10 +666,8 @@ suite.define(() => {
           message: { role: "assistant", content: answerText, timestamp: now + 65_000 },
         });
         await waitLine.waitFor({ state: "hidden" });
-        await page
-          .locator(".chat-pane-cache__pane--active .chat-working-indicator")
-          .waitFor({ state: "detached" });
-        expect(await indicator.count()).toBe(0);
+        await expect.poll(() => indicator.allTextContents()).toEqual(["1 subagent running"]);
+        expect(await activePane.locator(".chat-reading-indicator").count()).toBe(0);
         const visibleAnswer = activePane
           .locator(".chat-text")
           .getByText(answerText, { exact: true });
@@ -826,6 +824,11 @@ suite.define(() => {
         await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
 
         const replyText = "Your upload speed is 40 Mbps. The price comparison is still running.";
+        await gateway.emitGatewayEvent("chat", chatDelta(runId, replyText, parent.key));
+        await pane.locator(".chat-text").getByText(replyText, { exact: true }).waitFor();
+        await claw.waitFor({ state: "detached" });
+        await stop.waitFor();
+        await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
         const reply = {
           role: "assistant",
           content: replyText,
