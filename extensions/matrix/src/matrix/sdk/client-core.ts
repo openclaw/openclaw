@@ -2,6 +2,7 @@ import type { RoomMessageEventContent } from "matrix-js-sdk/lib/@types/events.js
 import { EventType, MatrixError, MsgType, Preset } from "matrix-js-sdk/lib/matrix.js";
 import { EventStatus } from "matrix-js-sdk/lib/models/event-status.js";
 import type { Direction } from "matrix-js-sdk/lib/models/event-timeline.js";
+import type { ChannelMessageUnknownSendContext } from "openclaw/plugin-sdk/channel-outbound";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import type { MatrixSyncIngressHandler } from "../client/file-sync-store.js";
 import { formatMatrixErrorReason, rethrowMatrixRoomPreparationError } from "../errors.js";
@@ -182,6 +183,7 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     content: MessageEventContent,
     transactionId?: string,
     beforeWireDispatch?: (dispatch: MatrixMessageWireDispatch) => Promise<void>,
+    unknownSendContext?: ChannelMessageUnknownSendContext,
   ): Promise<string> {
     const assertCurrent = captureMatrixSendContext(this)?.assertCurrent;
     const wireTransactionId = transactionId ?? this.client.makeTxnId();
@@ -238,7 +240,8 @@ export abstract class MatrixClientCore extends MatrixClientBase {
           }).catch((error: unknown) => {
             if (
               !sendStarted ||
-              this.messageWireDispatchGuards.hasSingleWireRefusal(wireTransactionId)
+              (!unknownSendContext &&
+                this.messageWireDispatchGuards.hasSingleWireRefusal(wireTransactionId))
             ) {
               rethrowMatrixRoomPreparationError(error);
             }

@@ -44,6 +44,7 @@ it.each([
   "wire",
   "wire-ambiguous",
   "saved-wire-ambiguous",
+  "saved-client-replaced",
   "media",
   "saved",
   "saved-settlement-failure",
@@ -51,7 +52,8 @@ it.each([
 ] as const)(
   "recovers production Matrix plugin %s with queue ordering and database reopen",
   async (mode) => {
-    const ambiguousWire = mode === "wire-ambiguous" || mode === "saved-wire-ambiguous";
+    const savedWire = mode === "saved-wire-ambiguous" || mode === "saved-client-replaced";
+    const ambiguousWire = mode === "wire-ambiguous" || savedWire;
     const room = "!room:example.org";
     const user = "@bot:example.org";
     const token = "synthetic-production-loopback";
@@ -250,7 +252,7 @@ it.each([
           let savedPlan: { transactionId: string; planExists(): Promise<boolean> } | undefined;
           if (
             mode === "saved" ||
-            mode === "saved-wire-ambiguous" ||
+            savedWire ||
             mode === "saved-settlement-failure" ||
             mode === "transient"
           ) {
@@ -310,7 +312,7 @@ it.each([
               },
             });
           }
-          if (mode === "saved-wire-ambiguous" && retainedPlan) {
+          if (savedWire && retainedPlan) {
             expect(planRetainedBeforeRetry).toBe(true);
             expect(wirePaths[0]).toContain(retainedPlan.transactionId);
             expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, later, stateDir)).toBe(
@@ -330,7 +332,7 @@ it.each([
             expect(sends).toBe(
               mode === "transient"
                 ? 0
-                : mode === "saved-wire-ambiguous"
+                : savedWire
                   ? 2
                   : ambiguousWire
                     ? 3
@@ -350,8 +352,30 @@ it.each([
               ? vi.spyOn(Date, "now")
               : undefined;
           clock?.mockReturnValue(Date.now() + 60_000);
-          fault = false;
+          let replacementClientRecovery: unknown;
+          fault = mode === "saved-client-replaced";
+          if (mode === "saved-client-replaced") {
+            const fixture = recoveryFixture;
+            await instance.run(() => fixture.stop());
+          }
           await drain();
+          if (mode === "saved-client-replaced" && retainedPlan) {
+            expect(wireStatuses).toEqual([503, 403, 403]);
+            expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir)).toBe(
+              "pending",
+            );
+            expect(await instance.run(() => retainedPlan.planExists())).toBe(true);
+            expect(wirePaths[2]).toBe(wirePaths[0]);
+            replacementClientRecovery = {
+              wireStatuses: [...wireStatuses],
+              first: getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir),
+              later: getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, later, stateDir),
+              planRetained: await instance.run(() => retainedPlan.planExists()),
+              sameTransaction: wirePaths[2] === wirePaths[0],
+            };
+            clock?.mockReturnValue(Date.now() + 60_000);
+            await drain();
+          }
           expect(
             getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir),
             JSON.stringify({ warnings: log.warn.mock.calls, info: log.info.mock.calls }),
@@ -365,19 +389,24 @@ it.each([
           );
           expect(sends).toBe(
             ambiguousWire
-              ? 4
+              ? mode === "saved-client-replaced"
+                ? 5
+                : 4
               : mode === "transient" || mode === "wire" || mode === "saved-settlement-failure"
                 ? 2
                 : 1,
           );
-          const recoveredWirePath = wirePaths[mode === "saved-wire-ambiguous" ? 2 : 3];
+          const recoveredWirePath =
+            wirePaths[mode === "saved-client-replaced" ? 3 : savedWire ? 2 : 3];
           if (ambiguousWire) {
             expect([wirePaths[0], wirePaths[1], recoveredWirePath]).toEqual([
               wirePaths[0],
               wirePaths[0],
               wirePaths[0],
             ]);
-            expect(wirePaths[mode === "saved-wire-ambiguous" ? 3 : 2]).not.toBe(wirePaths[0]);
+            expect(wirePaths[mode === "saved-client-replaced" ? 4 : savedWire ? 3 : 2]).not.toBe(
+              wirePaths[0],
+            );
           }
           if (mode === "saved-settlement-failure" && retainedPlan) {
             expect(
@@ -389,6 +418,7 @@ it.each([
             "matrix-recovery-proof " +
               JSON.stringify({
                 scenario: mode,
+                replacementClientRecovery,
                 wireStatuses,
                 roomChecks: checks,
                 uploads,
@@ -403,7 +433,11 @@ it.each([
                   ? wirePaths[0] === wirePaths[1] && wirePaths[0] === recoveredWirePath
                   : null,
                 recoveryClockAdvancedMs:
-                  ambiguousWire || mode === "saved-settlement-failure" ? 60000 : 0,
+                  mode === "saved-client-replaced"
+                    ? 120000
+                    : ambiguousWire || mode === "saved-settlement-failure"
+                      ? 60000
+                      : 0,
               }),
           );
         } finally {

@@ -401,6 +401,7 @@ export async function reconcileMatrixUnknownSend(
                   dispatch,
                 });
               },
+              ctx,
             );
             if (!results.has(messageId)) {
               const replyToId = resolveMatrixReplyToEventId(event.content);
