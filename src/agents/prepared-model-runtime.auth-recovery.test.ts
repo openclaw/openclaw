@@ -922,7 +922,7 @@ describe("prepared model auth publication", () => {
     const snapshots = await vi.importActual<typeof import("./auth-profiles/runtime-snapshots.js")>(
       "./auth-profiles/runtime-snapshots.js",
     );
-    const agentDir = fixture.agentInput("default").agentDir;
+    const agentDir = fixture.agentInput("default", {}).agentDir;
     const oauth = (index: number, accountId = "account-1") => ({
       type: "oauth" as const,
       provider: "test",

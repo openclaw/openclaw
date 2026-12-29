@@ -88,7 +88,7 @@ async function replaceOwnersAfterOAuthRenewalNow(
     host.getPendingReplacement() ||
     [...affected].some(
       ({ pending, provenance }) =>
-        pending || provenance === "explicit" || provenance === "standalone",
+        pending !== undefined || provenance === "explicit" || provenance === "standalone",
     )
   ) {
     return false;

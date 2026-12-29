@@ -362,10 +362,10 @@ it("announces an agent's own renewal once, after its runtime store is current", 
     const renewed = oauth("renewed");
     const events: Array<{ oauthRenewal?: string; current: boolean }> = [];
     const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
-      const credential = snapshot(agentDir)?.profiles[profileId];
+      const current = snapshot(agentDir)?.profiles[profileId];
       events.push({
         oauthRenewal: event.oauthRenewal,
-        current: credential?.type === "oauth" && credential.access === renewed.access,
+        current: current?.type === "oauth" && current.access === renewed.access,
       });
     });
     try {
