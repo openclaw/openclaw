@@ -336,7 +336,7 @@ export async function readSessionHistoryPageInWorker(
         accountingTarget,
         capturedRequest.params.options,
       );
-      if (accounting) {
+      if (accounting && !capturedRequest.params.options.includeContextBoundary) {
         return accounting;
       }
     }

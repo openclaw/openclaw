@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { resolveDefaultAgentId } from "../../agents/agent-scope-config.js";
 import { MemoryFlushToolsUnavailableError } from "../../agents/agent-tools.memory-flush.js";
@@ -56,7 +57,6 @@ import {
 } from "./memory-flush-plan.js";
 import {
   estimatePromptTokensForMemoryFlush,
-  hasAlreadyFlushedForCurrentCompaction,
   resolveCompactionThreshold,
   resolveProjectedPromptTokens,
   shouldRunPreflightCompaction,
@@ -106,7 +106,28 @@ export async function runMemoryFlushIfNeeded(
 
   const flushRunId = crypto.randomUUID();
   let flushRunRegistered = false;
-  const recordFailure = (error: unknown) => recordMemoryFlushFailure(error, params, entry);
+  const transcriptSource = {
+    agentId: params.followupRun.run.agentId,
+    sessionId: params.followupRun.run.sessionId,
+    sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
+    storePath: params.storePath,
+    abortSignal,
+  };
+  let compactionCount = entry?.compactionCount ?? 0;
+  const resolveCycle = async () => {
+    const { contextBoundary } = await readSessionLogSnapshot({
+      ...transcriptSource,
+      includeByteSize: false,
+      includeContextBoundary: true,
+      includeUsage: false,
+    });
+    if (contextBoundary) {
+      const cycle = sha256HexPrefixCore(`${contextBoundary}\0${compactionCount}`, 12);
+      compactionCount = 2 ** 48 + Number.parseInt(cycle, 16);
+    }
+  };
+  const recordFailure = (error: unknown) =>
+    recordMemoryFlushFailure(error, params, compactionCount, entry);
   const contextWindowTokens = Math.min(
     resolveFollowupContextTokens(runtimeParams, runtimeId),
     params.recoveryContextTokenBudget ?? Number.POSITIVE_INFINITY,
@@ -115,6 +136,7 @@ export async function runMemoryFlushIfNeeded(
   try {
     memoryFlushResolution = resolveMemoryFlushPlanForRun({ cfg: params.cfg, contextWindowTokens });
   } catch (error) {
+    await resolveCycle();
     return await recordFailure(error);
   }
   if (!memoryFlushResolution) {
@@ -125,7 +147,8 @@ export async function runMemoryFlushIfNeeded(
     return { sessionEntry: entry, outcome: "skipped" };
   }
 
-  if (!entry || hasAlreadyFlushedForCurrentCompaction(entry)) {
+  await resolveCycle();
+  if (!entry || entry.memoryFlush?.compactionCount === compactionCount) {
     assertMemoryFlushCurrent();
     return { sessionEntry: entry, outcome: "skipped" };
   }
@@ -151,14 +174,10 @@ export async function runMemoryFlushIfNeeded(
 
   const forceFlushTranscriptBytes = memoryFlushPlan.forceFlushTranscriptBytes;
   const sessionLogSnapshot = await readSessionLogSnapshot({
-    agentId: params.followupRun.run.agentId,
-    sessionId: params.followupRun.run.sessionId,
-    sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
-    storePath: params.storePath,
+    ...transcriptSource,
     includeByteSize: asPositiveFiniteNumber(forceFlushTranscriptBytes) !== undefined,
     includeTurnTaint: true,
     includeUsage: shouldReadTranscript,
-    abortSignal,
   });
   assertMemoryFlushCurrent();
   const transcriptByteSize = sessionLogSnapshot.byteSize;
@@ -221,6 +240,7 @@ export async function runMemoryFlushIfNeeded(
       ...params,
       sessionEntry: entry,
       flushRunId,
+      compactionCount,
       resolution: memoryFlushResolution,
       sandboxToolPolicy,
       abortSignal,
@@ -254,7 +274,6 @@ export async function runMemoryFlushIfNeeded(
     sessionFile: memorySession.sessionFile,
     abortSignal: stallGuard?.signal ?? abortSignal,
   });
-  const flushedCompactionCount = entry?.compactionCount ?? 0;
   let visibleErrorPayloads: ReplyPayload[] = [];
   const parentRunId = params.opts?.runId;
   if (parentRunId) {
@@ -424,7 +443,7 @@ export async function runMemoryFlushIfNeeded(
     }
     return params.compactionPending
       ? { sessionEntry: entry, outcome: "completed" }
-      : await recordMemoryFlushSuccess(params, flushedCompactionCount, entry);
+      : await recordMemoryFlushSuccess(params, compactionCount, entry);
   } catch (error) {
     if (error instanceof MemoryFlushToolsUnavailableError) {
       memoryFlushLog.debug(error.message);
