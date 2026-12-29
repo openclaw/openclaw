@@ -133,9 +133,10 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     emitEvent(host, "prompt", 1, "lifecycle", { phase: "start" });
     expect(host.chatRunContinuation ?? null).toBeNull();
     emitEvent(host, "wake", 1, "lifecycle", start);
-    expect(host.chatRunContinuation).toEqual({ runId: "wake", source: "exec" });
+    const wake = { runId: "wake", source: "exec", startedAt: TOOL_STREAM_TEST_NOW };
+    expect(host.chatRunContinuation).toEqual(wake);
     emitEvent(host, "wake", 2, "lifecycle", { phase: "start" });
-    expect(host.chatRunContinuation).toEqual({ runId: "wake", source: "exec" });
+    expect(host.chatRunContinuation).toEqual(wake);
     emitEvent(host, "next", 1, "lifecycle", { phase: "start" });
     expect(host.chatRunContinuation).toBeNull();
   });
@@ -157,7 +158,7 @@ describe("app-tool-stream fallback lifecycle handling", () => {
       sessionKey: host.sessionKey,
       chatMessages: [],
       chatContextHandoff: host.chatContextHandoff,
-      chatRunContinuation: { runId: "wake", source: "exec" },
+      chatRunContinuation: { runId: "wake", source: "exec", startedAt: 0 },
     };
     reduceChatSessionProjection(owner, { type: "sessionReset" });
     expect(owner.chatContextHandoff).toBeNull();

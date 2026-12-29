@@ -569,6 +569,19 @@ it("keeps other chats going when the provider refuses one early summary as too l
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
+it("keeps other chats going when the provider refuses one idle summary as too long", async () => {
+  contextWindow = 400_000;
+  await start();
+  const key = "agent:main:idle-too-long";
+  summaries = "too long";
+  await fill(key, 250_000);
+  const { idle } = await runIdleSummary(key);
+  await idle;
+  expect(requests).toEqual(["answer", "summary"]);
+  expect([...promptCacheKeepWarmState.providerBackoffUntil.keys()]).toEqual([]);
+  expect(promptCacheKeepWarmState.earlyPausedUntil.size).toBe(1);
+}, 180_000);
+
 it("answers the next message as before when the provider counts the output against the window", async () => {
   const run = async (enabled: boolean) => {
     background = enabled;
@@ -987,7 +1000,7 @@ const runIdleSummary = async (key: string) => {
   vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 245_000 });
   const due = { ...candidate, dueAtMs: 0 };
   promptCacheKeepWarmState.candidates.set(`main\0${key}`, due);
-  promptCacheKeepWarmState.recovered = true;
+  promptCacheKeepWarmState.recoverAtMs = Infinity;
   vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
   const idle = runPromptCacheKeepWarm(signal);
   // The Gateway's own pass must not take the same chat.
@@ -1243,7 +1256,7 @@ it("sends no more pings after a summary that missed the cache", async () => {
   held.shift()?.();
   await until(() => expect(stored(key)?.idleSummary).toBeDefined());
   await settled();
-  expect(promptCacheKeepWarmState.candidates.has(`main\0${key}`)).toBe(false);
+  expect(promptCacheKeepWarmState.candidates.get(`main\0${key}`)?.dueAtMs).toBe(Infinity);
 }, 180_000);
 
 it("saves no early notes for a chat that started over during the summary", async () => {

@@ -22,6 +22,7 @@ export type PromptCacheKeepWarmCandidate = {
   sessionKey: string;
   storePath: string;
   dueAtMs: number;
+  forgetAtMs?: number;
 };
 
 type SummarizedPrefix = {
@@ -314,7 +315,9 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     /** Chats whose last early summary was unusable, by the time of the next attempt. */
     earlyPausedUntil: new Map<string, number>(),
     notedSkips: new Map<string, string>(),
-    recovered: false,
+    recoverAtMs: 0,
+    recoverUntilMs: 0,
+    unreadStores: new Set<{ agentId: string; storePath: string }>(),
   }),
 );
 
@@ -325,9 +328,14 @@ sessionChanges.subscribeFacts((change) => {
 });
 
 export function clearPromptCacheKeepWarmState(): void {
-  promptCacheKeepWarmState.candidates.clear();
+  for (const [key, candidate] of promptCacheKeepWarmState.candidates) {
+    if (candidate.dueAtMs !== Infinity) {
+      promptCacheKeepWarmState.candidates.delete(key);
+    }
+  }
   promptCacheKeepWarmState.held.clear();
   promptCacheKeepWarmState.notedSkips.clear();
+  promptCacheKeepWarmState.recoverAtMs = 0;
 }
 
 export function resolvePromptCacheKeepWarmLeadMs(ttlMs: number): number {

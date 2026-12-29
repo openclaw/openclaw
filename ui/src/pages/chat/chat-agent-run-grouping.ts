@@ -29,6 +29,8 @@ type AgentRunFramePart =
   | ActivityRunRenderItem
   | StreamRunRenderItem;
 
+type FrameWake = { source: ProjectedContinuationSource; timestamp: number };
+
 export type AgentRunFrameRenderItem = {
   kind: "agent-run-frame";
   key: string;
@@ -40,6 +42,7 @@ export type AgentRunFrameRenderItem = {
     | { kind: "interrupted" }
     | { kind: "failed" };
   parts: AgentRunFramePart[];
+  wakes?: ReadonlyMap<AgentRunFramePart, FrameWake>;
   fragment?: {
     source: AgentRunFrameRenderItem;
     first: boolean;
@@ -184,19 +187,24 @@ export function coalesceAgentRunFrames(
   let opened: { runId: string; boundaryId: string | undefined } | undefined;
   let resuming = false;
   let afterHandoff = false;
-  let wake: ProjectedContinuationSource | undefined;
+  let wake: FrameWake | undefined;
+  let wakes = new Map<AgentRunFramePart, FrameWake>();
   const addPart = (item: AgentRunFramePart) => {
     const last = parts.at(-1);
     const joined =
-      afterHandoff && last && (!wake || (wake === "exec" && opts.showToolCalls !== false))
+      afterHandoff && last && (!wake || (wake.source === "exec" && opts.showToolCalls !== false))
         ? joinActivityRuns(last, item)
         : undefined;
+    const opening = joined ? last && wakes.get(last) : wake;
     afterHandoff = false;
     wake = undefined;
     if (joined) {
       parts[parts.length - 1] = joined;
     } else {
       parts.push(item);
+    }
+    if (opening) {
+      wakes.set(joined ?? item, opening);
     }
   };
   const flush = (failed = false) => {
@@ -249,9 +257,11 @@ export function coalesceAgentRunFrames(
             ? { kind: "interrupted" }
             : { kind: "completed", actionOwner },
       parts,
+      ...(wakes.size > 0 ? { wakes } : {}),
       ...(detachedGroups.length > 0 ? { detachedGroups } : {}),
     });
     parts = [];
+    wakes = new Map();
     runId = undefined;
   };
   for (const item of items) {
@@ -265,7 +275,9 @@ export function coalesceAgentRunFrames(
       opened ??= { runId, boundaryId };
       resuming = true;
       afterHandoff = true;
-      wake = item.continuationSource ?? wake;
+      if (item.continuationSource) {
+        wake = { source: item.continuationSource, timestamp: item.timestamp };
+      }
       continue;
     }
     if (
