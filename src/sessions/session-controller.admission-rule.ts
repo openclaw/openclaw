@@ -56,7 +56,6 @@ export function evaluateTurnAdmission(
       claim.mailbox.owner !== entry ||
       mailbox !== claim.mailbox ||
       mailbox.claim !== claim ||
-      claim.releaseRequested ||
       claim.released ||
       claim.operation ||
       claim.inputs.some(
