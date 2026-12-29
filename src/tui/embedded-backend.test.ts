@@ -792,6 +792,29 @@ describe("EmbeddedTuiBackend", () => {
     flushMicrotasks,
   });
 
+  it("projects thinking choices from the catalog already used to validate a patch", async () => {
+    const catalog: ModelCatalogEntry[] = [
+      { id: "model", name: "Model", provider: "fixture", api: "openai-completions" },
+    ];
+    loadPreparedModelCatalogMock.mockReturnValue(catalog);
+    projectSessionsPatchEntryMock.mockImplementationOnce(
+      async ({ loadGatewayModelCatalogSnapshot }) => {
+        await loadGatewayModelCatalogSnapshot();
+        return { ok: true, entry: { thinkingLevel: "high" } };
+      },
+    );
+    const backend = startBackend(new EmbeddedTuiBackend());
+    await backend.patchSession({ key: "agent:work:main", thinkingLevel: "high" });
+    expect(projectSessionPatchResultMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelCatalog: catalog,
+        modelCatalogRouteVariants: catalog,
+      }),
+    );
+    expect(loadPreparedModelCatalogMock).toHaveBeenCalledTimes(1);
+    await backend.stop();
+  });
+
   it("rejects a missing harness-owned session before a local patch can create it", async () => {
     const sessionKey = "agent:main:harness:codex:supervision:missing-patch";
     projectSessionsPatchEntryMock.mockResolvedValueOnce({
@@ -1375,6 +1398,24 @@ describe("EmbeddedTuiBackend", () => {
       config: cfg,
       workspaceDir: "/tmp/openclaw-agent-main",
     });
+  });
+
+  it("lists models for the selected session override instead of the agent default", async () => {
+    const entry = { providerOverride: "fixture", modelOverride: "saved" };
+    loadSessionEntryMock.mockImplementation((key, opts) => localSessionEntry(key, opts, { entry }));
+    buildModelsListResultMock.mockImplementation(async ({ readScope }) => {
+      const id = readScope?.sessionEntry?.modelOverride ?? "default";
+      return { models: [{ provider: "fixture", id, name: id }] };
+    });
+    const backend = startBackend(new EmbeddedTuiBackend());
+    await expect(
+      backend.listModels({ agentId: "work", sessionKey: "global" }),
+    ).resolves.toMatchObject([{ id: "saved" }]);
+    expect(loadSessionEntryMock).toHaveBeenCalledWith("global", { agentId: "work" });
+    await expect(backend.listModels({ agentId: "work" })).resolves.toMatchObject([
+      { id: "default" },
+    ]);
+    await backend.stop();
   });
 
   it("waits for the newest publication before returning model choices", async () => {

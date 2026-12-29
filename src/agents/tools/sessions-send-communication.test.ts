@@ -418,7 +418,7 @@ describe("sessions_send communication boundary", () => {
       }
       const input = () => operation(run, endpoint("peer"));
       if (kind === "linked source") {
-        await denied(input(), "lineage changed");
+        await denied(input(), "deleted or replaced");
       } else {
         await delivered(input());
         state.config.session = { communication: { send: "never" } };
@@ -691,8 +691,39 @@ describe("sessions_send communication boundary", () => {
             parentSessionId: previousSessionId ?? "missing-original",
           }),
         ),
-        "The child's parent session lineage changed; re-spawn the child.",
+        "Session agent:main:child cannot exchange messages: a session it was created from was deleted or replaced.",
       );
+    },
+  );
+  it.each(["send", "receive"] as const)(
+    "applies the creator's current %s setting to every session created from it",
+    async (direction) => {
+      let newest = endpoint("creator");
+      for (const name of ["first", "second"]) {
+        newest = endpoint(name, {
+          $creatorSession: {
+            sessionKey: newest.sessionKey,
+            sessionId: newest.entry!.sessionId,
+            requesterSenderIsOwner: false,
+            spawnDepth: 1,
+          },
+          communication: { [direction]: "always" },
+        });
+      }
+      const input = () => {
+        const next = direction === "send" ? operation(newest) : operation(undefined, newest);
+        next.callGateway.mockClear();
+        return next;
+      };
+      endpoint("creator", { communication: { [direction]: "ask" } });
+      await delivered(input());
+      expect(state.approve.mock.calls.map(([{ approval }]) => approval)).toEqual([
+        { direction, endpoint: expect.objectContaining({ sessionKey: "agent:main:creator" }) },
+      ]);
+      endpoint("creator", { communication: { [direction]: "never" } });
+      await denied(input(), `${direction} is disabled for agent:main:creator`);
+      state.rows.delete("agent:main:creator");
+      await denied(input(), "a session it was created from was deleted or replaced");
     },
   );
   it("does not request fresh consent during durable delivery recovery", async () => {
