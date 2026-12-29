@@ -184,6 +184,40 @@ const desktopHello = (scope: string) => {
   };
 };
 
+const pendingDesktop = {
+  ...desktopStatus.desktop,
+  selection: "on",
+  target: "interactive",
+  pendingApplication: true,
+  approval: "valid",
+  availability: "unknown",
+  actions: ["test", "off"],
+  lastTest: { outcome: "passed", atMs: 1000 },
+};
+
+it("keeps pending desktop guidance on reopening Settings until runtime catches up", async () => {
+  const idle = { ...pendingDesktop, pendingApplication: undefined };
+  const status = vi
+    .fn()
+    .mockResolvedValueOnce({ desktop: pendingDesktop })
+    .mockResolvedValue({ desktop: idle });
+  const current = source(
+    createTestGatewayClient(async (method: string) =>
+      method === "computer.status" ? status() : deviceSystemInfo,
+    ),
+  );
+  publish(current, { hello: desktopHello("operator.admin") });
+  const { page } = await mount(current.gateway);
+  await waitForPage(() => expect(findButton(page, "Turn off")?.disabled).toBe(false));
+  expect(page.textContent).toContain("restart the Gateway");
+  expect(page.textContent).not.toContain("On · Availability unknown");
+  expect(findButton(page, "Enable")).toBeUndefined();
+  findButton(page, "Refresh Computer Control")!.click();
+  await waitForPage(() => expect(page.textContent).toContain("On · Availability unknown"));
+  expect(page.textContent).not.toContain("restart the Gateway");
+  expect(status).toHaveBeenCalledTimes(2);
+});
+
 const receiptStates = [
   "stale",
   "failed",
@@ -194,6 +228,7 @@ const receiptStates = [
   "off",
   "interrupted",
   "remote-off",
+  "pending-replacement",
   "idle",
   "unavailable",
   "missing",
@@ -224,6 +259,9 @@ it.each(receiptStates)(
           lastTest: { outcome: "passed", atMs: 1000 },
         },
       });
+    }
+    if (state === "pending-replacement") {
+      readStatus.mockResolvedValueOnce({ desktop: pendingDesktop });
     }
     if (state === "remote-off") {
       readStatus
@@ -316,6 +354,12 @@ it.each(receiptStates)(
     expect(button(revoke)?.disabled).toBe(false);
     expect(page.textContent).not.toContain("Not set up");
     const off = button(revoke)!;
+    if (state === "pending-replacement") {
+      await waitForPage(() => expect(page.textContent).toContain("Passed"));
+      expect(page.textContent).toContain("restart the Gateway");
+      expect(page.textContent).not.toContain("Ask an agent");
+      expect(page.textContent).not.toContain("On · Availability unknown");
+    }
     if (["idle", "unavailable", "missing"].includes(state)) {
       await waitForPage(() => expect(page.textContent).toContain("Passed"));
       expect(page.textContent).not.toContain("restart the Gateway");

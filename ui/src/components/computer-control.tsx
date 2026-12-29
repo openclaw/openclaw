@@ -73,17 +73,25 @@ export function ComputerControl(props: { onContinue?: () => void }) {
   const message = () => current()?.message;
   const offState = () => current()?.offState;
   const saved = () => current()?.saved;
+  const pendingApplication = () => {
+    const status = desktop();
+    return (
+      status?.selection === "on" &&
+      status.approval === "valid" &&
+      (status.pendingApplication || status.target === "none")
+    );
+  };
   const savedNext = () => {
     const status = desktop();
-    if (status?.selection === "on" && status.approval === "valid") {
-      if (status.target === "none") {
-        return t("connection.computer.savedPending");
-      }
-      if (status.target === "interactive" && status.availability !== "unavailable") {
-        return status.availability === "unknown"
-          ? t("connection.computer.savedIdle")
-          : t("connection.computer.savedNext");
-      }
+    if (
+      status?.selection === "on" &&
+      status.approval === "valid" &&
+      status.target === "interactive" &&
+      status.availability !== "unavailable"
+    ) {
+      return status.availability === "unknown"
+        ? t("connection.computer.savedIdle")
+        : t("connection.computer.savedNext");
     }
     return t("connection.computer.checkStatus");
   };
@@ -137,18 +145,20 @@ export function ComputerControl(props: { onContinue?: () => void }) {
                 }
               >
                 <div class="muted">
-                  {status().selection === "unset" && status().target !== "none"
-                    ? t(`connection.computer.availability.${status().availability}`)
-                    : status().selection === "on" && status().approval !== "valid"
-                      ? t(
-                          status().approval === "missing"
-                            ? "connection.computer.approvalMissing"
-                            : "connection.computer.approvalUnknown",
-                        )
-                      : t(`connection.computer.selection.${status().selection}`)}
+                  {pendingApplication()
+                    ? t("connection.computer.savedPending")
+                    : status().selection === "unset" && status().target !== "none"
+                      ? t(`connection.computer.availability.${status().availability}`)
+                      : status().selection === "on" && status().approval !== "valid"
+                        ? t(
+                            status().approval === "missing"
+                              ? "connection.computer.approvalMissing"
+                              : "connection.computer.approvalUnknown",
+                          )
+                        : t(`connection.computer.selection.${status().selection}`)}
                   <Show
                     when={
-                      status().target !== "none" &&
+                      !pendingApplication() &&
                       status().selection === "on" &&
                       status().approval === "valid"
                     }
@@ -256,7 +266,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
         {(key) => (
           <div class="muted" role="status">
             {t(`connection.computer.result.${key()}`)}
-            <Show when={key() === "saved"}> {savedNext()}</Show>
+            <Show when={key() === "saved" && !pendingApplication()}> {savedNext()}</Show>
             <Show when={key() === "cleared" && !desktop()}>
               {" "}
               {t("connection.computer.checkStatus")}
