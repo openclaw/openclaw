@@ -3,6 +3,7 @@ import { RateLimitError, readDiscordRateLimitBucket, readRetryAfter } from "./re
 import {
   createBucketKey,
   createRouteKey,
+  isInteractionCallback,
   readHeaderNumber,
   readResetAt,
   resolveRateLimitResetAt,
@@ -20,6 +21,7 @@ type ScheduledRequest<TData> = {
   priority: RequestPriority;
   query?: RequestQuery;
   routeKey: string;
+  retryAt?: number;
   retryCount: number;
   state: ScheduledRequestState;
   signal?: AbortSignal;
@@ -63,6 +65,7 @@ function countPending<TData>(bucket: BucketState<TData>): number {
 export class RestScheduler<TData> {
   private activeWorkers = 0;
   private buckets = new Map<string, BucketState<TData>>();
+  private drainAt = 0;
   private drainTimer: NodeJS.Timeout | undefined;
   private globalRateLimitUntil = 0;
   private laneCursor = 0;
@@ -226,9 +229,12 @@ export class RestScheduler<TData> {
   }
 
   private scheduleDrain(delayMs = 0): void {
-    if (this.drainTimer) {
+    const drainAt = Date.now() + delayMs;
+    if (this.drainTimer && this.drainAt <= drainAt) {
       return;
     }
+    clearTimeout(this.drainTimer);
+    this.drainAt = drainAt;
     this.drainTimer = setTimeout(
       () => {
         this.drainTimer = undefined;
@@ -262,8 +268,9 @@ export class RestScheduler<TData> {
     | { bucket: BucketState<TData>; queued: ScheduledRequest<TData>; waitMs?: never }
     | { bucket?: never; queued?: never; waitMs?: number } {
     const now = Date.now();
-    if (this.globalRateLimitUntil > now) {
-      return { waitMs: this.globalRateLimitUntil - now };
+    const globalWaitMs = this.globalRateLimitUntil - now;
+    if (globalWaitMs > 0 && this.queuedByLane.critical === 0) {
+      return { waitMs: globalWaitMs };
     }
     for (const [key, bucket] of this.buckets) {
       if (bucket.active !== 0 || countPending(bucket) > 0) {
@@ -291,18 +298,20 @@ export class RestScheduler<TData> {
       }
       for (const bucket of buckets) {
         const queue = bucket.pending[lane];
-        if (queue.length === 0 || bucket.active > 0) {
+        const queued = queue[0];
+        if (!queued || bucket.active > 0) {
           continue;
         }
-        const waitMs = this.getBucketWaitMs(bucket, now);
+        const waitMs = Math.max(
+          this.getBucketWaitMs(bucket, now),
+          (queued.retryAt ?? 0) - now,
+          globalWaitMs > 0 && !isInteractionCallback(queued.routeKey) ? globalWaitMs : 0,
+        );
         if (waitMs > 0) {
           nextDelayMs = Math.min(nextDelayMs ?? waitMs, waitMs);
           continue;
         }
-        const queued = queue.shift();
-        if (!queued) {
-          continue;
-        }
+        queue.shift();
         queued.state = "dispatched";
         this.queuedByLane[lane] = Math.max(0, this.queuedByLane[lane] - 1);
         this.laneCursor = (this.laneCursor + laneOffset + 1) % laneSchedule.length;
@@ -319,7 +328,7 @@ export class RestScheduler<TData> {
     try {
       queued.resolve(await this.executor(queued));
     } catch (error) {
-      if (error instanceof RateLimitError && this.requeueRateLimitedRequest(queued)) {
+      if (error instanceof RateLimitError && this.requeueRateLimitedRequest(queued, error)) {
         return;
       }
       queued.reject(error instanceof Error ? error : new Error(String(error)));
@@ -330,11 +339,17 @@ export class RestScheduler<TData> {
     }
   }
 
-  private requeueRateLimitedRequest(queued: ScheduledRequest<TData>): boolean {
+  private requeueRateLimitedRequest(
+    queued: ScheduledRequest<TData>,
+    error: RateLimitError,
+  ): boolean {
     if (queued.signal?.aborted || queued.retryCount >= MAX_RATE_LIMIT_RETRIES) {
       return false;
     }
     const bucketKey = this.routeBuckets.get(queued.routeKey) ?? queued.routeKey;
+    if (isInteractionCallback(queued.routeKey)) {
+      queued.retryAt = resolveRateLimitResetAt(error.retryAfter * 1000);
+    }
     queued.retryCount += 1;
     queued.state = "queued";
     this.getBucket(bucketKey).pending[queued.priority].push(queued);

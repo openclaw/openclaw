@@ -158,6 +158,49 @@ describe("RequestClient", () => {
     },
   );
 
+  it.each(["route", "global"])(
+    "lets callbacks through a bot pause but respects their own %s limit",
+    async (scope) => {
+      vi.useFakeTimers({ now: 0 });
+      const callback = "/interactions/123/token/callback";
+      const other = "/interactions/456/token/callback";
+      const followUp = "/webhooks/123/token";
+      const sent: string[] = [];
+      const client = requestClient(async (input, init) => {
+        const path = new URL(new Request(input).url).pathname.slice("/api/v10".length);
+        sent.push(`${init?.method} ${path}`);
+        if (sent.length === 1) {
+          return rateLimitResponse(5, { "X-RateLimit-Global": "true" });
+        }
+        if (sent.length === 2) {
+          return scope === "route"
+            ? rateLimitResponse(0.05, { "X-RateLimit-Reset-After": "0.1" })
+            : rateLimitResponse(0.1, {}, true);
+        }
+        return createJsonResponse({});
+      });
+
+      const request = client.get(messagePath);
+      await vi.advanceTimersByTimeAsync(0);
+      const paused = [client.post(followUp), client.get(callback)];
+      const first = client.post(callback);
+      await vi.advanceTimersByTimeAsync(0);
+      const second = client.post(other);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(sent).toEqual([`GET ${messagePath}`, `POST ${callback}`, `POST ${other}`]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sent).toHaveLength(4);
+      expect(sent.at(-1)).toBe(`POST ${callback}`);
+      await vi.advanceTimersByTimeAsync(4_899);
+      expect(sent).toHaveLength(4);
+      await vi.advanceTimersByTimeAsync(1);
+      await Promise.all([request, first, second, ...paused]);
+      expect(sent.slice(4).toSorted()).toEqual(
+        [`GET ${messagePath}`, `POST ${followUp}`, `GET ${callback}`].toSorted(),
+      );
+    },
+  );
+
   it.each([
     { body: "9007199254741", header: "7", expected: 7 },
     { body: "1e3", header: "9007199254741", expected: 1 },
