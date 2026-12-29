@@ -123,7 +123,9 @@ This applies to the plugin's own servers, not an operator-configured replacement
 Marked tools from all plugins share a 13,000-byte budget. A tool that does not fit stays
 deferred, and the Gateway log names it.
 
-When `tools.toolSearch` sets `include` or `exclude`, plugin hints are ignored.
+When `tools.toolSearch` sets `include`, plugin hints are ignored. With only `exclude`,
+native plugin tools keep their hints and excluded tools stay loaded as well. Marked tools
+from a plugin's MCP servers stay deferred unless excluded.
 
 ## MCP tool directory
 
