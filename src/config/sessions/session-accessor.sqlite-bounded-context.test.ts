@@ -826,7 +826,9 @@ it.for([
       targetId: "summary",
       appendParentId: "summary",
     },
-  ].map((event) => ({ ...event, timestamp: "2026-08-30T00:00:00.000Z", appendMode: "side" }));
+  ].map((event) =>
+    Object.assign(event, { timestamp: "2026-08-30T00:00:00.000Z", appendMode: "side" }),
+  );
   const header = { type: "session", version: CURRENT_SESSION_VERSION, id: scope.sessionId };
   await withTranscriptWriteSequence(scope, (writer) =>
     writer.replaceEvents([header, ...testCase.order.map((index) => chat[index]!)]),
