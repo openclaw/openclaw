@@ -13,6 +13,7 @@ import {
   setActivePane,
   setPaneSession,
   singlePaneLayout,
+  splitColumnWidths,
 } from "./split-layout.ts";
 
 const makePane = <Id extends string | number>(id: Id, sessionKey: string) => ({ id, sessionKey });
@@ -179,5 +180,28 @@ describe("chat split layout", () => {
     expect(panes.columns[1]?.panes).toBe(layout.columns[1]?.panes);
     expect(panes.columnWeights).toBe(layout.columnWeights);
     expect(resizePanes(layout, "c2", 0, 0.5)).toBe(layout);
+  });
+
+  it("honors split-column minimums when projecting widths across folds", () => {
+    const options = { minWidth: 320, dividers: 2 * 6 };
+    expect(splitColumnWidths(1652, [0.7, 0.15, 0.15], options)).toEqual([
+      1000,
+      320,
+      320,
+    ]);
+    expect(splitColumnWidths(2052, [0.7, 0.15, 0.15], options)).toEqual([
+      1400,
+      320,
+      320,
+    ]);
+    expect(splitColumnWidths(1800, [0.5, 0.5], { minWidth: 320, dividers: 6 })).toEqual([
+      897,
+      897,
+    ]);
+    expect(splitColumnWidths(1000, [1])).toEqual([1000]);
+    expect(splitColumnWidths(400, [0.5, 0.5], { minWidth: 320, dividers: 6 })).toEqual([
+      320,
+      320,
+    ]);
   });
 });

@@ -107,46 +107,28 @@ export function hasSessionShellDock() {
   return [...openDocks].some(({ prefix }) => prefix === "terminal" || prefix === "assistant");
 }
 
-// Browser, Desktop and Link Reader unmount on session routes. Only these
-// shell docks can still need the space gained by auto-collapsing navigation.
-export function hasSessionRightDock() {
-  return chatPanelWidth() > 0 || hasSessionShellDock();
-}
-
-type ChatPanelFootprint = {
-  width: number;
-  fraction: number;
-  project: (paneWidth: number) => number;
-  key: unknown;
-};
-
 export type ChatPanelReservation = {
   readonly width: number;
-  readonly fraction: number;
+  readonly paneWidth: (centerWidth: number) => number;
+  readonly paneKey?: unknown;
   readonly project: (paneWidth: number) => number;
   readonly key: unknown;
 };
 
-const chatPanels = new Map<Element, ChatPanelFootprint>();
+const chatPanels = new Map<Element, ChatPanelReservation>();
 const chatPanelListeners = new Set<() => void>();
 
 export function chatPanelWidth() {
   return Math.max(0, ...[...chatPanels.values()].map(({ width }) => width));
 }
 
-export function chatPanelAvailableWidth(centerWidth: number) {
-  let available = centerWidth;
-  for (const { fraction, project } of chatPanels.values()) {
-    available = Math.min(available, centerWidth * fraction - project(centerWidth * fraction));
-  }
-  return available;
-}
-
 export function chatPanelCollapseWidth(centerWidth: number, foldedCenterWidth: number) {
   let available: number | null = null;
-  for (const { fraction, project } of chatPanels.values()) {
-    const openWidth = centerWidth * fraction - project(centerWidth * fraction);
-    const foldedWidth = foldedCenterWidth * fraction - project(foldedCenterWidth * fraction);
+  for (const { paneWidth, project } of chatPanels.values()) {
+    const openPane = paneWidth(centerWidth);
+    const foldedPane = paneWidth(foldedCenterWidth);
+    const openWidth = openPane - project(openPane);
+    const foldedWidth = foldedPane - project(foldedPane);
     if (foldedWidth > openWidth) {
       available = available === null ? openWidth : Math.min(available, openWidth);
     }
@@ -162,11 +144,15 @@ export function reserveChatPanel(chat: Element, reservation: ChatPanelReservatio
     }
     chatPanels.delete(chat);
   } else {
-    const { width, fraction, project, key } = reservation;
-    if (previous?.width === width && previous.fraction === fraction && previous.key === key) {
+    const { width, paneWidth, paneKey, project, key } = reservation;
+    if (
+      previous?.width === width &&
+      previous.paneKey === paneKey &&
+      previous.key === key
+    ) {
       return;
     }
-    chatPanels.set(chat, { width, fraction, project, key });
+    chatPanels.set(chat, { width, paneWidth, paneKey, project, key });
   }
   chatPanelListeners.forEach((listener) => listener());
 }

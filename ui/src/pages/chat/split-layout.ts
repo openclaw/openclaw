@@ -25,6 +25,55 @@ export function singlePaneLayout(
 }
 
 const MIN_PAIR_SHARE = 0.15;
+export const SPLIT_COLUMN_MIN_WIDTH_PX = 320;
+export const SPLIT_DIVIDER_WIDTH_PX = 6;
+
+function splitWeights(weights: readonly number[]): number[] {
+  return weights.map((weight) => (Number.isFinite(weight) && weight > 0 ? weight : 1));
+}
+
+export function splitColumnWidths(
+  totalWidth: number,
+  weights: readonly number[],
+  options: { minWidth?: number; dividers?: number } = {},
+): number[] {
+  const total = Math.max(0, Number.isFinite(totalWidth) ? totalWidth : 0);
+  if (weights.length === 0) {
+    return [];
+  }
+  if (weights.length === 1) {
+    return [total];
+  }
+  const content = Math.max(0, total - Math.max(0, options.dividers ?? 0));
+  const minWidth = Math.min(options.minWidth ?? SPLIT_COLUMN_MIN_WIDTH_PX, total);
+  const widths = new Array<number>(weights.length).fill(0);
+  let remaining = content;
+  let free = splitWeights(weights).map((weight, index) => ({ index, weight }));
+  while (free.length > 0) {
+    const weightSum = free.reduce((sum, item) => sum + item.weight, 0);
+    const nextFree: typeof free = [];
+    let frozenWidth = 0;
+    for (const item of free) {
+      const proposed = remaining * (item.weight / weightSum);
+      if (proposed < minWidth) {
+        widths[item.index] = minWidth;
+        frozenWidth += minWidth;
+      } else {
+        widths[item.index] = proposed;
+        nextFree.push(item);
+      }
+    }
+    if (frozenWidth === 0) {
+      break;
+    }
+    if (nextFree.length === 0) {
+      break;
+    }
+    remaining -= frozenWidth;
+    free = nextFree;
+  }
+  return widths;
+}
 
 export function splitRatio(weights: number[], index: number, context: string): number {
   const before = expectDefined(weights[index], `${context} before divider`);

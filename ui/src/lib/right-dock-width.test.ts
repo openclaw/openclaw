@@ -1,16 +1,12 @@
 /* @vitest-environment jsdom */
 
 import { describe, expect, it } from "vitest";
-import {
-  fitSidebarLayout,
-  SIDEBAR_DIVIDER_WIDTH_PX,
-} from "../pages/chat/sidebar-layout-geometry.ts";
+import { projectSidebarPanelWidth } from "../pages/chat/components/chat-sidebar-region-geometry.ts";
+import { splitColumnWidths } from "../pages/chat/split-layout.ts";
 import type { SidebarLayout } from "../pages/chat/sidebar-layout-types.ts";
 import {
-  chatPanelAvailableWidth,
   chatPanelCollapseWidth,
   chatPanelWidth,
-  hasSessionRightDock,
   hasSessionShellDock,
   onChatPanelResize,
   reserveChatPanel,
@@ -37,13 +33,6 @@ function chatLayout(width: number): SidebarLayout {
   };
 }
 
-function mainConversationProjection(layout: SidebarLayout) {
-  return (paneWidth: number) => {
-    const column = fitSidebarLayout(layout, paneWidth)?.columns[0];
-    return column ? Math.min(paneWidth, column.width + SIDEBAR_DIVIDER_WIDTH_PX) : paneWidth;
-  };
-}
-
 function swappedConversationLayout(width: number): SidebarLayout {
   return {
     columns: [
@@ -64,42 +53,49 @@ function swappedConversationLayout(width: number): SidebarLayout {
   };
 }
 
-function sideConversationProjection(layout: SidebarLayout) {
-  return (paneWidth: number) => {
-    const column = fitSidebarLayout(layout, paneWidth)?.columns[0];
-    return column ? paneWidth - Math.min(paneWidth, column.width) : paneWidth;
-  };
-}
+const paneWidth = (centerWidth: number) => centerWidth;
+const halfPaneWidth = (centerWidth: number) => centerWidth * 0.5;
 
 describe("chat panel navigation fit", () => {
   it("projects the affected split column instead of the total chat page width", () => {
     const chat = document.createElement("div");
     const layout = chatLayout(430);
-    const project = mainConversationProjection(layout);
 
     try {
-      reserveChatPanel(chat, { width: 430, fraction: 0.5, project, key: layout });
+      reserveChatPanel(chat, {
+        width: 430,
+        paneWidth: halfPaneWidth,
+        project: (pane) => projectSidebarPanelWidth(layout, pane, true),
+        key: layout,
+      });
       expect(chatPanelWidth()).toBe(430);
-      expect(hasSessionRightDock()).toBe(true);
-      expect(chatPanelAvailableWidth(1520)).toBe(318);
-      expect(chatPanelAvailableWidth(1780)).toBe(448);
+      expect(chatPanelCollapseWidth(1520, 1780)).toBe(318);
     } finally {
       reserveChatPanel(chat, null);
     }
-    expect(chatPanelAvailableWidth(1520)).toBe(1520);
+    expect(chatPanelCollapseWidth(1520, 1780)).toBeNull();
   });
 
   it("recalculates a saved wide dock at the width Sessions would leave", () => {
     const chat = document.createElement("div");
     const layout = chatLayout(900);
-    const project = mainConversationProjection(layout);
 
     try {
-      reserveChatPanel(chat, { width: 839, fraction: 1, project: () => 839, key: "measured" });
-      expect(chatPanelAvailableWidth(1120)).toBeLessThan(400);
+      reserveChatPanel(chat, {
+        width: 839,
+        paneWidth,
+        project: () => 839,
+        key: "measured",
+      });
+      expect(chatPanelCollapseWidth(1120, 1378)).toBe(281);
 
-      reserveChatPanel(chat, { width: 839, fraction: 1, project, key: layout });
-      expect(chatPanelAvailableWidth(1120)).toBe(436);
+      reserveChatPanel(chat, {
+        width: 839,
+        paneWidth,
+        project: (pane) => projectSidebarPanelWidth(layout, pane, true),
+        key: layout,
+      });
+      expect(chatPanelCollapseWidth(1120, 1378)).toBe(436);
     } finally {
       reserveChatPanel(chat, null);
     }
@@ -108,12 +104,33 @@ describe("chat panel navigation fit", () => {
   it("projects a clamped side conversation track from its layout", () => {
     const chat = document.createElement("div");
     const layout = chatLayout(430);
-    const sideProjection = sideConversationProjection(layout);
 
     try {
-      reserveChatPanel(chat, { width: 324, fraction: 1, project: sideProjection, key: layout });
-      expect(chatPanelAvailableWidth(690)).toBe(366);
-      expect(chatPanelAvailableWidth(948)).toBe(430);
+      reserveChatPanel(chat, {
+        width: 324,
+        paneWidth,
+        project: (pane) => projectSidebarPanelWidth(layout, pane, false),
+        key: layout,
+      });
+      expect(chatPanelCollapseWidth(690, 948)).toBe(366);
+    } finally {
+      reserveChatPanel(chat, null);
+    }
+  });
+
+  it("uses the rendered saved layout when the pane is below the fit budget", () => {
+    const chat = document.createElement("div");
+    const layout = swappedConversationLayout(270);
+
+    try {
+      expect(projectSidebarPanelWidth(layout, 573, false)).toBe(303);
+      reserveChatPanel(chat, {
+        width: 270,
+        paneWidth,
+        project: (pane) => projectSidebarPanelWidth(layout, pane, false),
+        key: layout,
+      });
+      expect(chatPanelCollapseWidth(573, 831)).toBeNull();
     } finally {
       reserveChatPanel(chat, null);
     }
@@ -124,29 +141,48 @@ describe("chat panel navigation fit", () => {
     const growing = document.createElement("div");
     const fixedLayout = swappedConversationLayout(390);
     const growingLayout = chatLayout(393);
-    const fixedProject = sideConversationProjection(fixedLayout);
-    const growingProject = mainConversationProjection(growingLayout);
 
     try {
       reserveChatPanel(fixed, {
         width: 390,
-        fraction: 0.5,
-        project: fixedProject,
+        paneWidth: halfPaneWidth,
+        project: (pane) => projectSidebarPanelWidth(fixedLayout, pane, false),
         key: fixedLayout,
       });
       expect(chatPanelCollapseWidth(1600, 1800)).toBeNull();
 
       reserveChatPanel(growing, {
         width: 395,
-        fraction: 0.5,
-        project: growingProject,
+        paneWidth: halfPaneWidth,
+        project: (pane) => projectSidebarPanelWidth(growingLayout, pane, true),
         key: growingLayout,
       });
-      expect(chatPanelAvailableWidth(1600)).toBe(390);
       expect(chatPanelCollapseWidth(1600, 1800)).toBe(395);
     } finally {
       reserveChatPanel(fixed, null);
       reserveChatPanel(growing, null);
+    }
+  });
+
+  it("projects split-column minimums from the center width instead of a post-fold share", () => {
+    const chat = document.createElement("div");
+    const layout = chatLayout(900);
+    const splitPaneWidth = (centerWidth: number) =>
+      splitColumnWidths(centerWidth, [0.7, 0.15, 0.15], {
+        minWidth: 320,
+        dividers: 2 * 6,
+      })[0] ?? centerWidth;
+
+    try {
+      reserveChatPanel(chat, {
+        width: 600,
+        paneWidth: splitPaneWidth,
+        project: (pane) => projectSidebarPanelWidth(layout, pane, true),
+        key: layout,
+      });
+      expect(chatPanelCollapseWidth(1652, 2052)).toBe(388);
+    } finally {
+      reserveChatPanel(chat, null);
     }
   });
 
@@ -161,8 +197,14 @@ describe("chat panel navigation fit", () => {
     };
 
     try {
-      reserveChatPanel(chat, { width: 430, fraction: 1, project: () => 430, key: "chat" });
-      expect(hasSessionRightDock()).toBe(true);
+      expect(hasSessionShellDock()).toBe(false);
+      reserveChatPanel(chat, {
+        width: 430,
+        paneWidth,
+        project: (pane) => projectSidebarPanelWidth(chatLayout(430), pane, true),
+        key: "chat",
+      });
+      expect(chatPanelWidth()).toBe(430);
       expect(hasSessionShellDock()).toBe(false);
       reserveRightDock(terminal, true);
       expect(hasSessionShellDock()).toBe(true);
@@ -170,21 +212,31 @@ describe("chat panel navigation fit", () => {
       reserveChatPanel(chat, null);
       reserveRightDock(terminal, false);
     }
+    expect(hasSessionShellDock()).toBe(false);
   });
 
-  it("notifies fit listeners when any affected pane changes", () => {
+  it("notifies fit listeners only when an affected pane changes", () => {
     const first = document.createElement("div");
     const second = document.createElement("div");
     let updates = 0;
     const unsubscribe = onChatPanelResize(() => updates++);
+    const reservation = (width: number, key: string) => ({
+      width,
+      paneWidth,
+      paneKey: "pane",
+      project: () => 0,
+      key,
+    });
     try {
-      reserveChatPanel(first, { width: 430, fraction: 1, project: () => 430, key: "first" });
-      reserveChatPanel(second, { width: 200, fraction: 1, project: () => 200, key: "second" });
+      reserveChatPanel(first, reservation(430, "first"));
+      reserveChatPanel(second, reservation(200, "second"));
       expect(chatPanelWidth()).toBe(430);
       expect(updates).toBe(2);
-      reserveChatPanel(second, { width: 240, fraction: 1, project: () => 240, key: "second" });
+      reserveChatPanel(second, reservation(200, "second"));
+      expect(updates).toBe(2);
+      reserveChatPanel(second, reservation(240, "second"));
       expect(updates).toBe(3);
-      expect(chatPanelAvailableWidth(900)).toBe(470);
+      expect(chatPanelCollapseWidth(900, 1000)).toBe(900);
     } finally {
       reserveChatPanel(first, null);
       reserveChatPanel(second, null);

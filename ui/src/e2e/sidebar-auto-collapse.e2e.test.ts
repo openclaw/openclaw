@@ -270,6 +270,73 @@ suite.define(() => {
     );
   });
 
+  it("keeps split Sessions stable when neighboring columns clamp to minimum tracks", async () => {
+    const keys = ["agent:main:wide", "agent:main:left", "agent:main:right"] as const;
+    const layout: SidebarLayout = {
+      columns: [
+        {
+          id: "side-panel-column",
+          side: "right",
+          panels: [
+            { id: "conversation", slot: "conversation" },
+            { id: "workspace", slot: "workspace" },
+          ],
+          activePanelId: "workspace",
+          width: 900,
+          height: 360,
+        },
+      ],
+      mainPanelId: "conversation",
+      open: true,
+    };
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 2104, height: HEIGHT } },
+      async ({ page }) => {
+        await seedChatSettings(page, suite.server.baseUrl, {
+          navWidth: 400,
+          sidebarSessionLayouts: { [keys[0]]: layout },
+          chatSplitLayout: {
+            activePaneId: "p1",
+            columnWeights: [0.7, 0.15, 0.15],
+            columns: keys.map((key, index) => ({
+              id: `c${index + 1}`,
+              paneWeights: [1],
+              panes: [{ id: `p${index + 1}`, sessionKey: key }],
+            })),
+          },
+        });
+        await installMockGateway(page, {
+          sessionKey: keys[0],
+          sessions: keys.map((key) => ({
+            key,
+            label: key,
+            kind: "direct",
+            updatedAt: Date.now(),
+          })),
+          featureMethods: ["chat.metadata", "chat.startup", "chat.history", "chat.send"],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, keys[0]));
+        const cells = page.locator(".chat-split-view__cell");
+        await expect.poll(() => cells.count()).toBe(3);
+        const wide = cells.first();
+        await wide.locator(".sidebar-region--side-visible").waitFor();
+        await waitForPanelGeometry(page, wide.locator(".sidebar-region").first());
+        await expectSidebar(page, "collapsed");
+        await expect.poll(() => conversationWidth(wide)).toBeGreaterThan(500);
+
+        await resize(page, 2300);
+        await expectSidebar(page, "open");
+        await expect.poll(() => conversationWidth(wide)).toBeGreaterThan(432);
+
+        await resize(page, 2104);
+        await expectSidebar(page, "collapsed");
+        await twoFrames(page);
+        await expectSidebar(page, "collapsed");
+        await expect.poll(() => conversationWidth(wide)).toBeGreaterThan(500);
+      },
+    );
+  });
+
   it("releases the panel width when the panel expands or docks below", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 991, height: 878 } },
@@ -529,7 +596,7 @@ suite.define(() => {
     );
   });
 
-  it("keeps Sessions when a fixed swapped side track fits the shell width", async () => {
+  it("keeps Sessions when a fixed swapped side track below the fit budget cannot gain width", async () => {
     const layout: SidebarLayout = {
       columns: [
         {
@@ -551,6 +618,7 @@ suite.define(() => {
       { ...createControlUiE2eContextOptions(), viewport: { width: 905, height: HEIGHT } },
       async ({ page }) => {
         await seedChatSettings(page, suite.server.baseUrl, {
+          navWidth: 280,
           sidebarSessionLayouts: { [SESSION_KEY]: layout },
         });
         await openChat(page);
