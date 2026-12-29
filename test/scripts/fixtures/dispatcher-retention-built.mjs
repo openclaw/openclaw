@@ -34,13 +34,14 @@ try {
     const gatewayExit = result.stderr.match(
       /No measurement; gateway exit=(\d+|SIG[A-Z]+|null)/u,
     )?.[1];
-    const reason = result.stderr.includes("isolated Gateway never became ready")
-      ? "Gateway readiness timed out"
-      : `gatewayExit=${gatewayExit ?? "unknown"}`;
+    assert.ok(
+      !result.stderr.includes("isolated Gateway never became ready"),
+      `${label}: Gateway readiness timed out`,
+    );
     assert.equal(
       result.status,
       exit,
-      `${label}: exit=${result.status} expected=${exit}, ${reason}, report=${existsSync(file)}, snapshot=${existsSync(snapshot)}`,
+      `${label}: exit=${result.status} expected=${exit}, gatewayExit=${gatewayExit ?? "unknown"}, report=${existsSync(file)}, snapshot=${existsSync(snapshot)}`,
     );
     if (exit) {
       assert.ok(
