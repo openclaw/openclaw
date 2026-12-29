@@ -113,7 +113,7 @@ export async function probeGatewayStatus(opts: {
   token?: string;
   password?: string;
   config?: OpenClawConfig;
-  localStartupEligible?: boolean;
+  checkLocalStartup?: () => Promise<boolean>;
   tlsFingerprint?: string;
   timeoutMs: number;
   signal?: AbortSignal;
@@ -127,11 +127,15 @@ export async function probeGatewayStatus(opts: {
   const kind = opts.requireRpc ? "read" : "connect";
   const localTarget =
     !opts.urlOverride &&
-    (opts.localPortOverride !== undefined ||
-      opts.url !== process.env.OPENCLAW_GATEWAY_URL?.trim()) &&
-    (opts.localStartupEligible ?? resolveGatewayProbeTarget(opts.config ?? {}).mode !== "remote");
+    (opts.localPortOverride !== undefined || opts.url !== process.env.OPENCLAW_GATEWAY_URL?.trim());
   const startupTarget = async (code: string) =>
-    localTarget && code === "ECONNREFUSED" && !opts.json && canSuggestGatewayStartup();
+    localTarget &&
+    code === "ECONNREFUSED" &&
+    !opts.json &&
+    (opts.checkLocalStartup
+      ? await opts.checkLocalStartup()
+      : resolveGatewayProbeTarget(opts.config ?? {}).mode !== "remote") &&
+    canSuggestGatewayStartup();
   let auth: GatewayProbeAuthSummary | undefined;
   let server: GatewayProbeServerSummary | undefined;
   let eventLoop: HelloOk["snapshot"]["health"]["eventLoop"] | undefined;
@@ -249,7 +253,7 @@ export async function probeGatewayStatus(opts: {
       ...(result.connectSocketCode
         ? {
             connectSocketCode: result.connectSocketCode,
-            localTarget: await startupTarget(result.connectSocketCode),
+            localTarget: !result.gatewayReached && (await startupTarget(result.connectSocketCode)),
           }
         : {}),
       ...(result.error === "timeout" && !result.close ? { timedOut: true as const } : {}),
@@ -281,7 +285,8 @@ export async function probeGatewayStatus(opts: {
       ...(isGatewayTransportError(err) && err.socketCode
         ? {
             connectSocketCode: err.socketCode,
-            localTarget: await startupTarget(err.socketCode),
+            localTarget:
+              !gatewayReached && !err.requestDispatched && (await startupTarget(err.socketCode)),
             ...(err.requestDispatched !== undefined
               ? { requestDispatched: err.requestDispatched }
               : {}),

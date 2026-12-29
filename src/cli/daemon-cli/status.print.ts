@@ -36,7 +36,10 @@ import {
 import { defaultRuntime } from "../../runtime.js";
 import { displayPath } from "../../utils.js";
 import { formatCliCommand } from "../command-format.js";
-import { formatLocalGatewayStartHint } from "../gateway-start-hint.js";
+import {
+  formatLocalGatewayStartHint,
+  isStoppedGatewayServiceTarget,
+} from "../gateway-start-hint.js";
 import { formatServiceCommand, quoteCliArg } from "../quote-cli-arg.js";
 import {
   createCliStatusTextStyles,
@@ -61,6 +64,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   if (opts.json) {
     const {
       localTarget: _local,
+      startupVersion: _startupVersion,
       connectSocketCode: _code,
       requestDispatched: _sent,
       ...publicRpc
@@ -419,15 +423,15 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         (!status.portCli || status.gateway.portSource === "cli")
       ) {
         const { port, portSource } = status.gateway;
-        const stoppedService =
-          service.targetRole === "target" &&
-          serviceLoaded &&
-          runtimeStatus === "stopped" &&
-          !service.runtime?.missingUnit &&
-          portSource !== "cli";
+        const stoppedService = isStoppedGatewayServiceTarget({
+          target: service.targetRole === "target",
+          loaded: serviceLoaded,
+          runtime: service.runtime,
+          portSource,
+        });
         const checkPort = portSource !== "env/config" ? port : undefined;
         defaultRuntime.error(
-          `  ${infoText(formatLocalGatewayStartHint(checkPort, stoppedService))}`,
+          `  ${infoText(formatLocalGatewayStartHint({ port: checkPort, stoppedService, lastTouchedVersion: rpc.startupVersion }))}`,
         );
       }
     }

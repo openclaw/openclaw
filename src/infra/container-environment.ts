@@ -4,15 +4,14 @@ import { parseTcpPort } from "./tcp-port.js";
 
 let containerEnvironmentCache: boolean | undefined;
 
-export function isContainerEnvironment(): boolean {
-  return (containerEnvironmentCache ??= detectContainerEnvironment());
+export function isContainerEnvironment(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (
+    Boolean(env.FLY_MACHINE_ID?.trim() && env.FLY_APP_NAME?.trim()) ||
+    (containerEnvironmentCache ??= detectContainerEnvironment())
+  );
 }
 
 function detectContainerEnvironment(): boolean {
-  if (process.env.FLY_MACHINE_ID?.trim() && process.env.FLY_APP_NAME?.trim()) {
-    return true;
-  }
-
   for (const sentinelPath of ["/.dockerenv", "/run/.containerenv", "/var/run/.containerenv"]) {
     try {
       fs.accessSync(sentinelPath, fs.constants.F_OK);

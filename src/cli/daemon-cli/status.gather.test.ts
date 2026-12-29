@@ -583,7 +583,7 @@ describe("gatherDaemonStatus", () => {
         gatewayEdgeAuthValueForTarget({ config: input.config, targetUrl: input.url }),
       ).toBeUndefined();
       expect(input.config.gateway?.mode).toBe("local");
-      expect(input.localStartupEligible).toBe(false);
+      expect(await input.checkLocalStartup?.()).toBe(false);
       expect(input.config.gateway?.remote).toEqual({
         url: remoteUrl,
         edgeAuth,
@@ -601,13 +601,14 @@ describe("gatherDaemonStatus", () => {
     async ({ args }) => {
       setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
       setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+      serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
       daemonLoadedConfig = cliLoadedConfig = { gateway: { mode: "local", bind: "loopback" } };
       serviceReadCommand.mockResolvedValueOnce({
         programArguments: ["/bin/node", "cli", "gateway", "--port", "18789", ...args],
         environment: daemonEnvironment,
       });
       await gatherStatus({ probe: true, deep: true });
-      expect(probeInput().localStartupEligible).toBe(args.length === 0);
+      expect(await probeInput().checkLocalStartup?.()).toBe(args.length === 0);
     },
   );
   it.each([
@@ -631,7 +632,10 @@ describe("gatherDaemonStatus", () => {
     async (_source, password, installed, expected) => {
       setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
       setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
-      setTestEnvValue("OPENCLAW_GATEWAY_PASSWORD", "shell-only");
+      serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
+      if (!installed) {
+        setTestEnvValue("OPENCLAW_GATEWAY_PASSWORD", "shell-only");
+      }
       daemonLoadedConfig = {
         env: { vars: { SERVICE_TEST_PASSWORD: "from-config" } },
         gateway: { mode: "local", bind: "loopback", auth: { mode: "password", password } },
@@ -644,7 +648,7 @@ describe("gatherDaemonStatus", () => {
         },
       });
       await gatherStatus({ deep: true });
-      expect(probeInput().localStartupEligible).toBe(expected);
+      expect(await probeInput().checkLocalStartup?.()).toBe(expected);
     },
   );
   it.each([undefined, "local", "remote"])(
@@ -652,6 +656,7 @@ describe("gatherDaemonStatus", () => {
     async (mode) => {
       setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
       setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+      serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
       setTestEnvValue("GATEWAY_MODE", "local");
       daemonLoadedConfig = { gateway: { mode: "${GATEWAY_MODE}", bind: "loopback" } };
       serviceReadCommand.mockResolvedValueOnce({
@@ -659,7 +664,7 @@ describe("gatherDaemonStatus", () => {
         environment: { ...daemonEnvironment, ...(mode ? { GATEWAY_MODE: mode } : {}) },
       });
       await gatherStatus();
-      expect(probeInput().localStartupEligible).toBe(mode === "local");
+      expect(await probeInput().checkLocalStartup?.()).toBe(mode === "local");
     },
   );
   it("withholds startup for a different service state directory sharing the config", async () => {
@@ -670,28 +675,40 @@ describe("gatherDaemonStatus", () => {
       environment: daemonEnvironment,
     });
     await gatherStatus({ probe: true, deep: true });
-    expect(probeInput().localStartupEligible).toBe(false);
+    expect(await probeInput().checkLocalStartup?.()).toBe(false);
   });
-  it("does not assume a host bind for a service in a Fly environment", async () => {
-    daemonLoadedConfig = cliLoadedConfig = { gateway: { mode: "local" } };
-    serviceReadCommand.mockResolvedValueOnce({
-      programArguments: ["/bin/node", "cli", "gateway", "--port", "18789"],
-      environment: { ...daemonEnvironment, FLY_MACHINE_ID: "test", FLY_APP_NAME: "test" },
-    });
-    await gatherStatus({ probe: true, deep: true });
-    expect(probeInput().localStartupEligible).toBe(false);
-  });
+  it.each([undefined, "serve"] as const)(
+    "uses the Fly service bind default for Tailscale %s",
+    async (mode) => {
+      setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
+      setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+      serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
+      daemonLoadedConfig = cliLoadedConfig = {
+        gateway: {
+          mode: "local",
+          auth: { mode: "token", token: "fixture-token" },
+          tailscale: { mode },
+        },
+      };
+      serviceReadCommand.mockResolvedValueOnce({
+        programArguments: ["/bin/node", "cli", "gateway", "--port", "18789"],
+        environment: { ...daemonEnvironment, FLY_MACHINE_ID: "test", FLY_APP_NAME: "test" },
+      });
+      await gatherStatus({ probe: true, deep: true });
+      expect(await probeInput().checkLocalStartup?.()).toBe(mode === "serve");
+    },
+  );
   it("withholds foreground advice when the caller needs a wider bind", async () => {
     daemonLoadedConfig = { gateway: { mode: "local", bind: "loopback" } };
     cliLoadedConfig = { gateway: { mode: "local", bind: "lan" } };
     await gatherStatus({ probe: true, deep: true });
-    expect(probeInput().localStartupEligible).toBe(false);
+    expect(await probeInput().checkLocalStartup?.()).toBe(false);
   });
   it("does not offer a local start when only the service resolves local mode", async () => {
     daemonLoadedConfig = { gateway: { mode: "local" } };
     cliLoadedConfig = { gateway: { mode: "remote" } };
     await gatherStatus({ probe: true, deep: true });
-    expect(probeInput().localStartupEligible).toBe(false);
+    expect(await probeInput().checkLocalStartup?.()).toBe(false);
   });
   it.each([
     {
@@ -702,7 +719,7 @@ describe("gatherDaemonStatus", () => {
   ])("keeps startup eligibility false for $name", async ({ config }) => {
     daemonLoadedConfig = config;
     await gatherStatus({ probe: true });
-    expect(probeInput().localStartupEligible).toBe(false);
+    expect(await probeInput().checkLocalStartup?.()).toBe(false);
   });
 
   it.each(
@@ -976,9 +993,9 @@ describe("gatherDaemonStatus", () => {
         url: "wss://127.0.0.1:19002",
         token: "local-token",
         tlsFingerprint: "sha256:11:22:33:44",
-        localStartupEligible: false,
       }),
     );
+    expect(await probeInput().checkLocalStartup?.()).toBe(false);
   });
 
   it.each([

@@ -1,7 +1,9 @@
 import { createConfigRuntimeEnv } from "../config/config-env-vars.js";
+import { resolveFutureConfigActionBlock } from "../config/future-version-guard.js";
 import { resolveGatewayPort } from "../config/paths.js";
 import { resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.js";
+import type { GatewayServiceRuntime } from "../daemon/service-runtime.js";
 import type { GatewayServiceCommandConfig } from "../daemon/service-types.js";
 import { hasAmbiguousGatewayAuthModeConfig } from "../gateway/auth-mode-policy.js";
 import { resolveGatewayAuthForConfig } from "../gateway/auth-resolve.js";
@@ -16,6 +18,21 @@ import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { isBuiltInDefaultSecretProviderRef } from "../secrets/ref-contract.js";
 import { isUnsafeGatewayTailscaleNoAuth } from "../shared/gateway-tailscale-auth-policy.js";
 import { formatCliCommand } from "./command-format.js";
+
+export function isStoppedGatewayServiceTarget(params: {
+  target: boolean;
+  loaded: boolean;
+  runtime?: GatewayServiceRuntime;
+  portSource?: string;
+}) {
+  return (
+    params.target &&
+    params.loaded &&
+    params.runtime?.status === "stopped" &&
+    !params.runtime.missingUnit &&
+    params.portSource !== "cli"
+  );
+}
 
 export async function isGatewayServiceStartupEligible(params: {
   command: GatewayServiceCommandConfig;
@@ -55,11 +72,8 @@ export function isLoopbackGatewayStartupEligible(
   const gateway = cfg.gateway;
   if (
     gateway?.mode !== "local" ||
-    (gateway.bind ?? defaultGatewayBindMode(gateway.tailscale?.mode)) !== "loopback"
+    (gateway.bind ?? defaultGatewayBindMode(gateway.tailscale?.mode, env)) !== "loopback"
   ) {
-    return false;
-  }
-  if (!gateway.bind && env.FLY_APP_NAME?.trim() && env.FLY_MACHINE_ID?.trim()) {
     return false;
   }
   const { auth, tailscale } = gateway;
@@ -130,9 +144,24 @@ export async function canSuggestGatewayStartup(
   }
 }
 
-export function formatLocalGatewayStartHint(port?: number, stoppedService = false): string {
+export function formatLocalGatewayStartHint(params: {
+  port?: number;
+  stoppedService?: boolean;
+  lastTouchedVersion?: string;
+}): string {
+  const { port, stoppedService, lastTouchedVersion } = params;
   if (isGatewayExternallySupervised()) {
     return formatExternalSupervisorActionRequired("start the Gateway");
+  }
+  const serviceMode = Boolean(stoppedService || process.env.OPENCLAW_SERVICE_MARKER?.trim());
+  const block = resolveFutureConfigActionBlock({
+    action: serviceMode ? "start the gateway service" : "run gateway state preparation",
+    config: { meta: { lastTouchedVersion } },
+    env: serviceMode ? {} : process.env,
+    serviceMode,
+  });
+  if (block) {
+    return [block.message, block.hints[0]].join(" ");
   }
   const command = stoppedService
     ? "openclaw gateway start"

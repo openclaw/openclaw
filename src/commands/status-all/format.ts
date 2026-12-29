@@ -134,7 +134,7 @@ function formatStatusServiceValue(params: StatusManagedService): string {
 export function buildStatusOverviewSurfaceRows(params: {
   configDiagnostics?: BestEffortConfigSnapshot["configDiagnostics"];
   differentGatewayFolders?: { cli: string; gateway: string };
-  cfg: Pick<OpenClawConfig, "update" | "gateway" | "telemetry" | "database">;
+  cfg: Pick<OpenClawConfig, "update" | "gateway" | "telemetry" | "database" | "meta">;
   update: UpdateCheckResult;
   tailscaleMode: string;
   tailscaleDns?: string | null;
@@ -192,15 +192,22 @@ export function buildStatusOverviewSurfaceRows(params: {
   const authText = params.gatewayReachable
     ? `auth ${formatGatewayAuthUsed(params.gatewayProbeAuth)}`
     : "";
+  const startupCommand = params.gatewayProbe?.startupCommand;
   const startHint =
     !params.gatewayReachable &&
     !params.remoteUrlMissing &&
     !params.configDiagnostics &&
     !params.gatewayProbe?.startupPhase &&
-    isLoopbackGatewayStartupEligible(params.cfg) &&
     params.gatewayConnection.urlSource === "local loopback" &&
-    params.gatewayProbe?.startupCommand
-      ? formatLocalGatewayStartHint(undefined, params.gatewayProbe.startupCommand === "start")
+    startupCommand &&
+    (startupCommand === "start"
+      ? params.cfg.gateway?.mode === "local" &&
+        (!params.cfg.gateway.bind || params.cfg.gateway.bind === "loopback")
+      : isLoopbackGatewayStartupEligible(params.cfg))
+      ? formatLocalGatewayStartHint({
+          stoppedService: startupCommand === "start",
+          lastTouchedVersion: params.cfg.meta?.lastTouchedVersion,
+        })
       : null;
   const modeLabel = `${params.gatewayMode}${params.remoteUrlMissing ? " (remote.url missing)" : ""}`;
   const gatewaySelfValue = formatGatewaySelfSummary(params.gatewaySelf);

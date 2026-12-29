@@ -252,11 +252,14 @@ export async function resolveGatewayBindHost(
   return "0.0.0.0";
 }
 
-export function defaultGatewayBindMode(tailscaleMode?: string): GatewayBindMode {
+export function defaultGatewayBindMode(
+  tailscaleMode?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): GatewayBindMode {
   if (tailscaleMode && tailscaleMode !== "off") {
     return "loopback";
   }
-  return isContainerEnvironment() ? "auto" : "loopback";
+  return isContainerEnvironment(env) ? "auto" : "loopback";
 }
 
 async function canBindToHost(host: string): Promise<boolean> {

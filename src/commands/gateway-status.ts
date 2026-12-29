@@ -585,7 +585,9 @@ export async function gatewayStatusCommand(
       result.probe.connectSocketCode === "ECONNREFUSED" &&
       (await canSuggestGatewayStartup())
     ) {
-      runtime.log(`  ${colorize(rich, theme.info, formatLocalGatewayStartHint(portOverride))}`);
+      runtime.log(
+        `  ${colorize(rich, theme.info, formatLocalGatewayStartHint({ port: portOverride, lastTouchedVersion: cfg.meta?.lastTouchedVersion }))}`,
+      );
     }
     if (result.target.tunnel?.kind === "ssh") {
       runtime.log(

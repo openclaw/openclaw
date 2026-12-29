@@ -512,6 +512,24 @@ describe("gateway-status command", () => {
       opts: {},
       expected: "gateway run",
     },
+    {
+      name: "Fly with Tailscale Serve",
+      config: {
+        gateway: {
+          mode: "local" as const,
+          tailscale: { mode: "serve" as const },
+          auth: { mode: "token" as const, token: "fixture-token" },
+        },
+      },
+      opts: {},
+      expected: "gateway run",
+    },
+    {
+      name: "newer config",
+      config: { ...localGatewayConfig(), meta: { lastTouchedVersion: "2099.1.1" } },
+      opts: {},
+      expected: null,
+    },
     { name: "live owner", config: localGatewayConfig(), opts: {}, expected: null },
     { name: "unverified lock", config: localGatewayConfig(), opts: {}, expected: null },
     { name: "active lock", config: localGatewayConfig(), opts: {}, expected: null },
@@ -564,6 +582,8 @@ describe("gateway-status command", () => {
         OPENCLAW_GATEWAY_TOKEN: undefined,
         MISSING_GATEWAY_TOKEN: undefined,
         MISSING_GATEWAY_PASSWORD: undefined,
+        FLY_MACHINE_ID: name === "Fly with Tailscale Serve" ? "instance" : undefined,
+        FLY_APP_NAME: name === "Fly with Tailscale Serve" ? "app" : undefined,
         OPENCLAW_GATEWAY_URL: opts.port ? "ws://remote.example:18789" : undefined,
       },
       async () => {
@@ -571,6 +591,10 @@ describe("gateway-status command", () => {
       },
     );
     const text = capture.runtimeLogs.join("\n");
+    if (name === "newer config") {
+      expect(text).toContain("Run the newer openclaw binary");
+      expect(text).not.toContain("OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS");
+    }
     if (expected) {
       expect(text).toContain(expected + "`.");
     } else {

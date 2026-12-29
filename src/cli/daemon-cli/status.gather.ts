@@ -52,6 +52,7 @@ import { resolveGatewayLocalPortOverride } from "../gateway-port-option.js";
 import {
   isGatewayServiceStartupEligible,
   isLoopbackGatewayStartupEligible,
+  isStoppedGatewayServiceTarget,
 } from "../gateway-start-hint.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
 import { formatGatewayServiceInstallationDrift, type GatewayCrashHistory } from "./shared.js";
@@ -430,32 +431,46 @@ async function gatherDaemonStatusImpl(
   const shouldProbe =
     opts.probe &&
     (!opts.probeForPluginVersionOnly || !doctorRead || canInspectRestartPluginVersions);
-  const localStartupEligible =
-    shouldProbe &&
-    !opts.rpc.json &&
-    !hasUrlOverride &&
-    !configMismatch &&
-    cliConfigSummary.valid &&
-    daemonConfigSummary.valid &&
-    isLoopbackGatewayStartupEligible(cliCfg) &&
-    (!serviceTargetsProbe ||
-      (daemonPort === summary.cliPort &&
-        resolveStateDir(mergedDaemonEnv) === resolveStateDir(process.env) &&
-        (!loaded || Boolean(targetServiceCommand)))) &&
-    (!targetServiceCommand ||
+  const stoppedService = isStoppedGatewayServiceTarget({
+    target: serviceTargetsProbe,
+    loaded,
+    runtime,
+    portSource: gateway.portSource,
+  });
+  const checkLocalStartup = async () => {
+    if (
+      hasUrlOverride ||
+      configMismatch ||
+      !cliConfigSummary.valid ||
+      !daemonConfigSummary.valid ||
+      cliCfg.gateway?.mode !== "local" ||
+      (serviceTargetsProbe &&
+        (daemonPort !== summary.cliPort ||
+          resolveStateDir(mergedDaemonEnv) !== resolveStateDir(process.env) ||
+          (loaded && !targetServiceCommand)))
+    ) {
+      return false;
+    }
+    if (!stoppedService) {
+      return isLoopbackGatewayStartupEligible(cliCfg);
+    }
+    return Boolean(
+      targetServiceCommand &&
       (await isGatewayServiceStartupEligible({
         command: targetServiceCommand,
         port: daemonPort,
         configPath: daemonConfigSummary.path,
         staticConfig: staticDaemonConfig,
-      }).catch(() => false)));
+      }).catch(() => false)),
+    );
+  };
   const rpc = shouldProbe
     ? await import("./probe.js").then(({ probeGatewayStatus }) =>
         probeGatewayStatus({
           url: probeUrl,
           ...(probeUrlOverride ? { urlOverride: probeUrlOverride } : {}),
           localPortOverride,
-          localStartupEligible,
+          checkLocalStartup,
           token: daemonProbeAuth?.token,
           password: daemonProbeAuth?.password,
           config: {
@@ -713,6 +728,9 @@ async function gatherDaemonStatusImpl(
       ? {
           rpc: {
             ...rpc,
+            ...("localTarget" in rpc && rpc.localTarget
+              ? { startupVersion: (stoppedService ? daemonCfg : cliCfg).meta?.lastTouchedVersion }
+              : {}),
             url: gateway.probeUrl,
             ...(rpcAuthWarning ? { authWarning: rpcAuthWarning } : {}),
           },

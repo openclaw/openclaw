@@ -215,10 +215,12 @@ describe("Gateway reachability over real sockets", () => {
     async (requireRpc) => {
       await createState();
       const url = await closedLoopbackUrl();
+      const checkLocalStartup = vi.fn(async () => true);
       for (const urlOverride of [undefined, url]) {
         const rpc = await probeGatewayStatus({
           url,
           urlOverride,
+          checkLocalStartup,
           token: "synthetic-token",
           config: { gateway: { mode: "local" } },
           timeoutMs: 2_000,
@@ -230,8 +232,30 @@ describe("Gateway reachability over real sockets", () => {
           localTarget: !urlOverride,
         });
       }
+      await probeGatewayStatus({
+        url,
+        checkLocalStartup,
+        json: true,
+        timeoutMs: 2_000,
+        requireRpc,
+      });
+      expect(checkLocalStartup).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("does not check installed launch settings on a successful probe", async () => {
+    await createState();
+    const url = await createListener((ws) => serveStatus(ws, []));
+    const checkLocalStartup = vi.fn(async () => true);
+    const rpc = await probeGatewayStatus({
+      url,
+      checkLocalStartup,
+      config: { gateway: { mode: "local", auth: { mode: "none" } } },
+      timeoutMs: 2_000,
+    });
+    expect(rpc.ok).toBe(true);
+    expect(checkLocalStartup).not.toHaveBeenCalled();
+  });
 
   it("withholds startup advice while a foreground owner holds the refused port", async () => {
     await createState();

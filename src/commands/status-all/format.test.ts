@@ -221,6 +221,30 @@ describe("status-all format", () => {
     }).toContain("Start it with `openclaw gateway start`.");
   });
 
+  it("uses the verified service credentials only for the service command", () => {
+    const params = {
+      ...refusedLocalGateway,
+      cfg: { gateway: { ...refusedLocalGateway.cfg.gateway, auth: { mode: "password" as const } } },
+    };
+    row("Gateway", params).not.toContain("Start it with");
+    row("Gateway", { ...params, gatewayProbe: { startupCommand: "start" as const } }).toContain(
+      "Start it with `openclaw gateway start`.",
+    );
+  });
+
+  it.each(["run", "start"] as const)(
+    "shows recovery when a newer config blocks %s",
+    (startupCommand) => {
+      const params = {
+        ...refusedLocalGateway,
+        cfg: { ...refusedLocalGateway.cfg, meta: { lastTouchedVersion: "2099.1.1" } },
+        gatewayProbe: { startupCommand },
+      };
+      row("Gateway", params).toContain("Run the newer openclaw binary");
+      row("Gateway", params).not.toContain("Start it with");
+    },
+  );
+
   it.each([
     {
       name: "invalid local config",

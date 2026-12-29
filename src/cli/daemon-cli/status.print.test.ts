@@ -384,7 +384,7 @@ describe("printDaemonStatus", () => {
 
   it("keeps startup evidence out of gateway status JSON", () => {
     printDaemonStatus(
-      { gateway, rpc: { ...refusedRpc, requestDispatched: false } },
+      { gateway, rpc: { ...refusedRpc, requestDispatched: false, startupVersion: "2099.1.1" } },
       { json: true },
     );
     expect(runtime.writeJson).toHaveBeenCalledWith(
@@ -465,6 +465,18 @@ describe("printDaemonStatus", () => {
     });
     expect(output() + output(runtime.error)).toContain("CLI config resolves gateway port=18790");
     expect(output(runtime.error)).not.toContain("Start it with");
+  });
+
+  it("shows recovery instead of a service command blocked by a newer config", () => {
+    withEnv({ OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: "1" }, () => {
+      printDaemonStatus({
+        gateway,
+        service: { targetRole: "target", runtime: { status: "stopped" } },
+        rpc: { ...refusedRpc, startupVersion: "2099.1.1" },
+      });
+      expect(output(runtime.error)).toContain("Run the newer openclaw binary");
+      expect(output(runtime.error)).not.toContain("Start it with");
+    });
   });
 
   it("defers startup to an external supervisor", () => {

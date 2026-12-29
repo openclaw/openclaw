@@ -20,18 +20,21 @@ import {
   restoreRestartHealthMocks,
 } from "./restart-health.test-helpers.js";
 
-const { readRuntime, readCommand, isAbsent, isDefaultInstallIdentity } = vi.hoisted(() => ({
-  readCommand: vi.fn<GatewayService["readCommand"]>(),
-  readRuntime: vi.fn<GatewayService["readRuntime"]>(),
-  isAbsent: vi.fn<NonNullable<GatewayService["isAbsent"]>>(),
-  isDefaultInstallIdentity: vi.fn(() => true),
-}));
+const { readRuntime, readCommand, isAbsent, isLoaded, isDefaultInstallIdentity } = vi.hoisted(
+  () => ({
+    readCommand: vi.fn<GatewayService["readCommand"]>(),
+    isLoaded: vi.fn<GatewayService["isLoaded"]>(),
+    readRuntime: vi.fn<GatewayService["readRuntime"]>(),
+    isAbsent: vi.fn<NonNullable<GatewayService["isAbsent"]>>(),
+    isDefaultInstallIdentity: vi.fn(() => true),
+  }),
+);
 vi.mock("../../config/paths.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/paths.js")>()),
   isDefaultInstallIdentity,
 }));
 vi.mock("../../daemon/service.js", () => ({
-  resolveGatewayService: () => ({ readRuntime, readCommand, isAbsent }),
+  resolveGatewayService: () => ({ readRuntime, readCommand, isAbsent, isLoaded }),
 }));
 vi.mock("./status.config.js", () => ({
   readDaemonStatusConfig: async ({ env }: { env: NodeJS.ProcessEnv }) => ({
@@ -113,6 +116,7 @@ beforeEach(() => {
   readRuntime.mockReset().mockResolvedValue({ status: "stopped" });
   readCommand.mockReset().mockResolvedValue(nativeCommand);
   isAbsent.mockReset().mockResolvedValue(false);
+  isLoaded.mockReset().mockResolvedValue(true);
   isDefaultInstallIdentity.mockReset().mockReturnValue(true);
   vi.stubEnv("OPENCLAW_GATEWAY_URL", undefined);
   vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
@@ -159,6 +163,41 @@ it.each([
     expect(Boolean(result?.canStartService)).toBe(expected);
   },
 );
+
+it.each([true, false])(
+  "checks the unit-only password for a stopped service (enabled=%s)",
+  async (enabled) => {
+    isLoaded.mockResolvedValue(enabled);
+    vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", undefined);
+    readCommand.mockResolvedValue({
+      ...nativeCommand,
+      environment: {
+        GATEWAY_MODE: "local",
+        GATEWAY_AUTH_MODE: "password",
+        OPENCLAW_GATEWAY_PASSWORD: "only-in-service",
+      },
+    });
+    const result = await waitForReadiness({
+      config: { gateway: { mode: "local", auth: { mode: "password" } } },
+      checkServiceStart: true,
+      timeoutMs: 60_000,
+    });
+    expect(result?.waitOutcome).toBe("stopped-free");
+    expect(Boolean(result?.canStartService)).toBe(enabled);
+    expectNoCalls(callGateway, requestStartupProbe);
+  },
+);
+
+it("skips unauthenticated readiness probes for a running password-protected service", async () => {
+  readRuntime.mockResolvedValue({ status: "running" });
+  await expect(
+    waitForReadiness({
+      config: { gateway: { mode: "local", auth: { mode: "password" } } },
+      checkServiceStart: true,
+    }),
+  ).resolves.toBeUndefined();
+  expectNoCalls(callGateway, requestStartupProbe, isLoaded);
+});
 
 it.each([22_000, 61_000])(
   "charges %d ms of authentication preparation to the caller's absolute deadline",
