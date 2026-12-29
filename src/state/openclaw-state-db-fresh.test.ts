@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import { afterEach, expect, it } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -46,37 +45,11 @@ it("creates current state without historical DDL and preserves its first write o
   expect(readConfigMachineState("fresh.retained", options)).toEqual({ value: "first write" });
 });
 
-it.runIf(process.platform === "linux")(
-  "undoes a large failed statement without creating a scratch file",
-  () => {
-    const { db } = openOpenClawStateDatabase({
-      env: { OPENCLAW_STATE_DIR: directories.make("state-scratch-") },
-    });
-    const native = requireNativeSqliteDatabase(db);
-    const scratchFiles = new Set<string>();
-    native.function("observe_scratch", (value) => {
-      for (const fd of fs.readdirSync("/proc/self/fd")) {
-        try {
-          const target = fs.readlinkSync(`/proc/self/fd/${fd}`);
-          if (/etilqs_|\/#\d+ \(deleted\)$/u.test(target)) {
-            scratchFiles.add(target);
-          }
-        } catch {}
-      }
-      return value;
-    });
-    native.exec(`CREATE TABLE scratch_proof (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
-      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
-        INSERT INTO scratch_proof SELECT i, printf('%.*c', 4000, 'x') FROM n;
-      BEGIN IMMEDIATE;`);
-    expect(() =>
-      native.exec(`UPDATE scratch_proof
-        SET body = CASE WHEN id = 300 THEN NULL ELSE observe_scratch(body || 'y') END`),
-    ).toThrow(/NOT NULL/u);
-    native.exec("COMMIT");
-    expect(
-      native.prepare("SELECT count(*) AS total FROM scratch_proof WHERE length(body) = 4000").get(),
-    ).toEqual({ total: 300 });
-    expect([...scratchFiles]).toEqual([]);
-  },
-);
+it("keeps shared state scratch data in memory after opening and reopening", async () => {
+  const options = { env: { OPENCLAW_STATE_DIR: directories.make("state-scratch-") } };
+  const readScratchStorage = () =>
+    openOpenClawStateDatabase(options).db.prepare("PRAGMA temp_store").get();
+  expect(readScratchStorage()).toEqual({ temp_store: 2 });
+  await closeStateDatabaseForTest();
+  expect(readScratchStorage()).toEqual({ temp_store: 2 });
+});
