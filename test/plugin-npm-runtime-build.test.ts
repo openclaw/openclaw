@@ -14,6 +14,7 @@ import {
   type PluginPackageJson,
 } from "../scripts/lib/plugin-npm-runtime-build.mts";
 import { collectModuleSpecifiers } from "../scripts/root-dependency-ownership-audit.mts";
+import { listDirectoryTreeStrictSync } from "../src/infra/directory-walk.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../src/infra/runtime-worker-url.js";
 import { defineBundledChannelSetupEntry } from "../src/plugin-sdk/channel-entry-contract.js";
 import { createCommandTest } from "./helpers/command-fixture.js";
@@ -458,11 +459,13 @@ it("includes top-level public runtime surfaces", () => {
 
 it("packages Firecrawl tool schemas without a runtime TypeBox dependency", async () => {
   const plan = await buildRuntime(copyPluginBuildFixture("firecrawl"));
-  const imports = fs
-    .readdirSync(plan.outDir, { recursive: true })
-    .filter((file) => /\.[cm]?js$/u.test(file))
-    .flatMap((file) => [...collectModuleSpecifiers(readSource(plan.outDir, file))]);
-  expect(imports.filter((id) => id === "typebox" || id.startsWith("typebox/"))).toEqual([]);
+  for (const { dirent, relativePath } of listDirectoryTreeStrictSync(plan.outDir)) {
+    if (dirent.isFile() && /\.[cm]?js$/u.test(relativePath)) {
+      for (const id of collectModuleSpecifiers(readSource(plan.outDir, relativePath))) {
+        expect(id).not.toMatch(/^typebox(?:\/|$)/u);
+      }
+    }
+  }
   expect(plan.packageJson.dependencies?.typebox).toBeUndefined();
 });
 
