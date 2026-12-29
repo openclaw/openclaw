@@ -8,6 +8,7 @@ import {
 } from "../cli/gateway-cli/pre-bootstrap.js";
 import { createConfigIO } from "../config/io.factory.js";
 import { ExitError } from "../runtime.js";
+import { writeConfigMachineStateAsync } from "../state/config-machine-state-async.js";
 import { readConfigMachineState } from "../state/config-machine-state.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -251,13 +252,17 @@ it("keeps a config edit made between reading and saving the repair", async () =>
   });
 });
 
-it("leaves a config alone that replaced the admitted one before the repair was saved", async () => {
+it.each(["same", "new"])("leaves a replaced config alone on the %s build", async (build) => {
   await withConvergedNotesPlugin(async ({ configPath, render, start }) => {
     const replacement = render({ title: "third", retired: true }, "remote");
     await fs.writeFile(configPath, render({ title: "second", retired: true }));
-    await expect(start(() => fs.writeFile(configPath, replacement))).rejects.toMatchObject({
-      code: 1,
-    });
+    if (build === "new") {
+      await writeConfigMachineStateAsync("state.upgrade.convergedBuild", "earlier-build");
+      await closeOpenClawStateDatabaseAsync();
+    }
+    await expect(start(() => fs.writeFile(configPath, replacement))).rejects.toThrow(
+      "config changed during startup",
+    );
     expect(await fs.readFile(configPath, "utf8")).toBe(replacement);
   });
 });

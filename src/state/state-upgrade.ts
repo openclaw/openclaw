@@ -148,6 +148,16 @@ export async function upgradeStateDirectory(params: {
       return { configIO: io, ...(await io.readConfigFileSnapshotForWrite()) };
     },
   );
+  const configChange =
+    params.configRepairSource &&
+    describeConfigSnapshotInputChange(params.configRepairSource, snapshot, {
+      compareResolvedConfig: false,
+    });
+  if (configChange) {
+    throw new Error(
+      `The selected config changed during startup (${configChange}). Retry startup so the new config can be validated.`,
+    );
+  }
   const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
   const inventory = await measureStateUpgradeStep("database-inventory", () =>
     withDatabaseEngineSelection(initialSelection, () =>
@@ -174,12 +184,7 @@ export async function upgradeStateDirectory(params: {
   }
   const convergenceNeeded = !buildId || convergedBuild !== buildId;
   const configRepairNeeded =
-    convergenceNeeded ||
-    !snapshot.valid ||
-    (params.configRepairSource !== undefined &&
-      !describeConfigSnapshotInputChange(params.configRepairSource, snapshot, {
-        compareResolvedConfig: false,
-      }));
+    convergenceNeeded || !snapshot.valid || params.configRepairSource !== undefined;
   let heartbeatMigration:
     | {
         config: NonNullable<
