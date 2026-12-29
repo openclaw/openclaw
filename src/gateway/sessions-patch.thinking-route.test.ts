@@ -14,11 +14,12 @@ import {
 test.each([
   { api: "openai-completions", baseUrl: "https://other.invalid/v1" },
   { api: "openai-responses", baseUrl: "https://demo.invalid/v1" },
+  { api: "anthropic-messages", baseUrl: "https://demo.invalid" },
 ])(
   "validates effort against the configured endpoint instead of $api at $baseUrl",
   async (other) => {
     const model = { id: "x", name: "X", reasoning: true };
-    const api = "openai-completions";
+    const api = other.api === "anthropic-messages" ? "anthropic-messages" : "openai-completions";
     const cfg: OpenClawConfig = {
       agents: { defaults: { model: "demo/x" } },
       models: {

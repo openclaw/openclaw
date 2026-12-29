@@ -1,7 +1,7 @@
 import { findModelCatalogEntry } from "../agents/model-catalog-lookup.js";
 import { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-view.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
-import { modelTransportRoutesPhysicallyMatch } from "../agents/model-compat-catalog.js";
+import { normalizeCatalogRouteBaseUrl } from "../agents/model-compat-catalog.js";
 import { resolveThinkingProfile } from "../auto-reply/thinking.js";
 
 export function resolveSessionPatchThinkingProfile(params: {
@@ -23,14 +23,17 @@ export function resolveSessionPatchThinkingProfile(params: {
           runtimeId: agentRuntime,
         })
       : undefined;
-  // A discovered API route can precede the configured endpoint in the same runtime.
+  const endpoint = normalizeCatalogRouteBaseUrl(logical?.baseUrl);
   const selected =
     agentRuntime === "openclaw" &&
-    logical?.baseUrl &&
+    endpoint &&
+    logical &&
     !logical.nativeRuntime &&
     !runtime?.entry.nativeRuntime
-      ? (runtime?.variants.find((route) => modelTransportRoutesPhysicallyMatch(route, logical)) ??
-        logical)
+      ? (runtime?.variants.find(
+          (route) =>
+            route.api === logical.api && normalizeCatalogRouteBaseUrl(route.baseUrl) === endpoint,
+        ) ?? logical)
       : runtime?.entry;
   return resolveThinkingProfile({
     provider,
