@@ -50,7 +50,11 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
     factory: (...args: never[]) => unknown,
     resultCallbacks?: "tool" | readonly PropertyKey[],
   ): void;
-  retainWork(reason?: PluginRetentionReason, canHandOver?: () => boolean): PluginWorkRelease;
+  retainWork(
+    reason?: PluginRetentionReason,
+    canHandOver?: () => boolean,
+    canYield?: () => boolean,
+  ): PluginWorkRelease;
   retentionSnapshot(options?: { limit?: number; includeOwners?: boolean }): PluginRetentionSnapshot;
   readonly retainedWorkCount: number;
   readonly ordinaryCallCount: number;

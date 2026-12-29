@@ -306,15 +306,18 @@ export function createPreparedModelRuntimeLease(
   const registryByInstance = lifetime.instances;
   const registry = registryByInstance?.values().next().value;
   const refresh = captureAgentPluginRuntimeRefresh();
+  const canYield = (instance: PluginInstanceHandle): boolean =>
+    scope?.canYieldPreparedWork(instance) === true;
   const work = createRuntimePluginWork(
     "prepared-generation-lease",
     (pluginId, yieldHold) => handover(pluginId, yieldHold),
-    (prepared) => scope?.canHandOver() === true || (prepared && !refresh.isOwned()),
+    () => scope?.canHandOver() === true,
+    canYield,
   );
   const handover = captureTurnHandoverRequest(
     new Set(registryByInstance?.values()),
     () => scope?.pendingReplacementInstances ?? [],
-    (instance) => scope?.canYieldPreparedWork(instance) === true,
+    canYield,
   );
   const scope =
     registryByInstance && registry

@@ -260,6 +260,14 @@ it("keeps an admitted tool callable until its turn reaches the handover step", a
       control.bindConsumer(() => true);
       await using lease = await acquire(input);
       lease.run(() => instance.run(() => {}));
+      let retryReady = false;
+      const waiting = instance
+        .waitForCurrentWork(AbortSignal.timeout(5000), { beforeReservation: true })
+        .then(() => {
+          retryReady = true;
+        });
+      await nextTurn();
+      expect(retryReady).toBe(false);
       const cancel = instance.reserveReplacement();
       try {
         await nextTurn();
@@ -274,6 +282,9 @@ it("keeps an admitted tool callable until its turn reaches the handover step", a
         cancel();
         instance.resume();
       }
+      await lease[Symbol.asyncDispose]();
+      await waiting;
+      expect(retryReady).toBe(true);
     });
   } finally {
     turn.close();

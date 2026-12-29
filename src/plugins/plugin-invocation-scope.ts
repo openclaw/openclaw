@@ -113,7 +113,7 @@ export class PluginInvocationScope {
 
   readonly canYieldPreparedWork = (instance: PluginInstanceHandle): boolean =>
     !this.released &&
-    this.ownTurn?.() === true &&
+    (!this.ownTurn || this.ownTurn()) &&
     this.work?.prepared?.has(instance) === true &&
     !this.consumers?.has(instance) &&
     !this.parent?.retainedInstances?.includes(instance);

@@ -31,8 +31,8 @@ export function retainRuntimePluginWork(
 export function createRuntimePluginWork(
   reason: PluginRetentionReason,
   onReplacementRequested?: (pluginId: string, yieldHold: () => void) => void,
-  canHandOver: ((prepared: boolean) => boolean) | undefined = onReplacementRequested &&
-    (() => true),
+  canHandOver = onReplacementRequested && (() => true),
+  canYield?: (instance: PluginInstanceHandle) => boolean,
 ) {
   const holds = new Map<PluginInstanceHandle, PluginWorkRelease>();
   const watchers = new Map<PluginInstanceHandle, () => void>();
@@ -60,10 +60,8 @@ export function createRuntimePluginWork(
     if (deferred) {
       prepared.add(instance);
     }
-    holds.set(
-      instance,
-      instance.retainWork(reason, canHandOver && (() => canHandOver(prepared.has(instance)))),
-    );
+    const yieldable = canYield && (() => canYield(instance));
+    holds.set(instance, instance.retainWork(reason, canHandOver, yieldable));
     if (!onReplacementRequested || watchers.has(instance)) {
       return;
     }
