@@ -137,7 +137,7 @@ export function createSessionActions(context: SessionActionContext) {
     return true;
   };
 
-  const applyAgentsResult = (result: TuiAgentsList) => {
+  const applyAgentsResult = async (result: TuiAgentsList) => {
     state.agentDefaultId = normalizeAgentId(result.defaultId);
     state.sessionMainKey = normalizeMainKey(result.mainKey);
     state.sessionScope = result.scope ?? state.sessionScope;
@@ -171,7 +171,11 @@ export function createSessionActions(context: SessionActionContext) {
       const nextAgentId =
         state.agents[0]?.id ?? normalizeAgentId(result.defaultId ?? state.currentAgentId);
       if (nextAgentId !== state.currentAgentId) {
-        applySessionSelection(resolveSessionSelection(undefined, nextAgentId));
+        if (state.isConnected) {
+          await setSession("", nextAgentId);
+        } else {
+          applySessionSelection(resolveSessionSelection(undefined, nextAgentId));
+        }
         return;
       }
     }
@@ -186,7 +190,7 @@ export function createSessionActions(context: SessionActionContext) {
     try {
       const result = await (prefetched ?? client.listAgents());
       if (ownsRefresh()) {
-        applyAgentsResult(result);
+        await applyAgentsResult(result);
       }
       return true;
     } catch (error) {

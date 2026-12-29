@@ -212,6 +212,7 @@ function bindIdentityEdit(tool: AnyAgentTool, ctx: HookContext): AnyAgentTool {
       const owner = hasGatewayOwnerToolAuthority(ctx.requester?.senderIsOwner, operatorAuthority);
       const notice = await saveAgentIdentityEdit(
         cfg,
+        gateway,
         caller.agentId,
         { filePath: identity, ...change },
         owner && !hasMixedCliInput(caller.operationalRunInstance)

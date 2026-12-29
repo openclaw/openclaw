@@ -14,11 +14,7 @@ import {
   listAgentEntries,
   pruneAgentConfig,
 } from "../../commands/agents.config.js";
-import {
-  mutateConfigFileWithRetry,
-  readConfigFileSnapshot,
-  transformConfigFileWithRetry,
-} from "../../config/config.js";
+import { mutateConfigFileWithRetry, transformConfigFileWithRetry } from "../../config/config.js";
 import { containsEnvVarReference } from "../../config/env-substitution.js";
 import type { ConfigWriteOptions } from "../../config/io.js";
 import {
@@ -30,6 +26,7 @@ import { resolveSessionTranscriptsDirForAgent } from "../../config/sessions.js";
 import type { AgentConfig } from "../../config/types.agents.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
+import type { GatewayRequestContext } from "./types.js";
 
 type AgentDeleteMutationResult = {
   workspaceDir: string;
@@ -111,7 +108,7 @@ export async function updateAgentConfigEntry(
     validate?: (cfg: OpenClawConfig) => void;
   },
   writeOptions?: ConfigWriteOptions,
-): Promise<void> {
+) {
   const selectionModules = params.agentRuntime
     ? await Promise.all([
         import("../../agents/model-runtime-choice.js"),
@@ -120,7 +117,7 @@ export async function updateAgentConfigEntry(
       ])
     : undefined;
   let validateSelection: (() => string | undefined) | undefined;
-  await mutateConfigFileWithRetry({
+  return mutateConfigFileWithRetry({
     afterWrite: { mode: "auto" },
     writeOptions: copyRuntimeConfigWriteApplication(writeOptions, {
       ...(params.identity ? { allowConfigSizeDrop: true } : {}),
@@ -177,6 +174,7 @@ export async function updateAgentConfigEntry(
 
 export async function saveAgentIdentityEdit(
   cfg: OpenClawConfig,
+  gateway: Pick<GatewayRequestContext, "getRuntimeConfig" | "getAcceptedConfigSource">,
   agentId: string,
   edit: { filePath: string; before?: string; content: string },
   assertCurrent: (() => void) | undefined,
@@ -203,18 +201,24 @@ export async function saveAgentIdentityEdit(
   }
   const failed =
     "I couldn’t confirm the name in agent settings. Check the saved name before confirming the rename.";
-  const pending =
-    "The name was saved in settings. Restart the Gateway to apply it before confirming the live name.";
-  const confirmed = "OpenClaw saved the new name in agent settings.";
-  const savedNotice = live ? confirmed : pending;
-  const checkSavedName = async () => {
-    const saved = await readConfigFileSnapshot();
-    return saved.valid && resolveAgentConfig(saved.sourceConfig, agentId)?.identity?.name === name
-      ? savedNotice
-      : failed;
+  const moved =
+    "The agent’s workspace changed. Settings were left unchanged. Retry the rename in the current workspace.";
+  const savedNotice = (saved?: OpenClawConfig, recovery = false) => {
+    if (!saved || resolveAgentConfig(saved, agentId)?.identity?.name !== name) {
+      return failed;
+    }
+    if (resolveAgentWorkspaceDir(saved, agentId) !== dir) {
+      return moved;
+    }
+    if (resolveAgentConfig(gateway.getRuntimeConfig(), agentId)?.identity?.name !== name) {
+      return "The name was saved in settings. Restart the Gateway to apply it before confirming the live name.";
+    }
+    return recovery
+      ? "The new name is saved and live. Restart the Gateway to recover from a reload error."
+      : "OpenClaw saved the new name in agent settings.";
   };
   if (before === undefined || before === name) {
-    return checkSavedName();
+    return savedNotice(gateway.getAcceptedConfigSource?.());
   }
   const file = await readWorkspaceFileWithGuards({
     workspaceDir: dir,
@@ -227,36 +231,41 @@ export async function saveAgentIdentityEdit(
   const application = createRuntimeConfigWriteApplication(
     captureGatewayRootWorkAdmissionContinuationScope()?.run,
   );
-  let alreadySaved = false;
+  let refusal = failed;
   try {
-    await updateAgentConfigEntry(
+    const committed = await updateAgentConfigEntry(
       {
         agentId,
         identity: { name },
         assertCurrent,
         validate: (latest) => {
           if (resolveAgentWorkspaceDir(latest, agentId) !== dir || getAgentWorkspaceAccess(dir)) {
+            refusal = moved;
             throw new AgentConfigPreconditionError("Agent workspace changed");
           }
           const current = resolveAgentConfig(latest, agentId)?.identity?.name;
           if (current === name || (current !== previous && current !== before)) {
-            alreadySaved = current === name;
+            refusal = current === name ? savedNotice(latest) : failed;
             throw new AgentConfigPreconditionError("Agent identity changed");
           }
         },
       },
       attachRuntimeConfigWriteApplication({}, application),
     );
+    const status = application.claimed ? await application.result : "unclaimed";
+    if (status === "superseded") {
+      return failed;
+    }
+    return savedNotice(
+      committed.persistedSourceConfig ?? committed.nextConfig,
+      status === "applied-restart-required",
+    );
   } catch (error) {
-    if (alreadySaved && error instanceof AgentConfigPreconditionError) {
-      return savedNotice;
+    if (error instanceof AgentConfigPreconditionError) {
+      return refusal;
     }
     throw new Error(failed, { cause: error });
   }
-  if (!application.claimed || (await application.result) !== "applied") {
-    return checkSavedName();
-  }
-  return confirmed;
 }
 
 export async function deleteAgentConfigEntry(params: {

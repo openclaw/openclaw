@@ -193,6 +193,7 @@ type GatewayKernelContext = {
   restartLoopBreakerTripped?: boolean;
   channelAdmissionAudit?: import("../../channels/message-access/admission-evidence.js").ChannelAdmissionAudit;
   getCommittedRuntimeConfig?: () => OpenClawConfig;
+  getAcceptedConfigSource?: () => OpenClawConfig;
   sessionRowProjectionOwner?: object;
   ensureSessionRowProjection?: () => Promise<void>;
   isConfigReloadSettled: () => boolean;

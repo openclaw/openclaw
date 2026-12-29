@@ -38,7 +38,10 @@ let stopApplyingConfig: (() => void) | undefined;
 beforeEach(async () => {
   await getHarness().server.startupSettled;
   stopApplyingConfig = registerRuntimeConfigWriteListener((event) => {
-    getRuntimeConfigWriteApplication(event)?.claim()?.settle("applied");
+    const recovery = event.sourceConfig.agents?.entries?.main?.identity?.name === "Nova";
+    getRuntimeConfigWriteApplication(event)
+      ?.claim()
+      ?.settle(recovery ? "applied-restart-required" : "applied");
   });
 });
 afterEach(() => {
@@ -169,7 +172,9 @@ test("fresh setup waits for the first chat and saves the chosen name from the wo
         type: "text",
         text: superseded
           ? expect.stringContaining("couldn’t confirm")
-          : "OpenClaw saved the new name in agent settings.",
+          : name === "Nova"
+            ? expect.stringContaining("saved and live. Restart the Gateway to recover")
+            : "OpenClaw saved the new name in agent settings.",
       });
       const expected = superseded ? before : name;
       expect.soft(await rpcReq(ws, "agents.list", {})).toMatchObject({

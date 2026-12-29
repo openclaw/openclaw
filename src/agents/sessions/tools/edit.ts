@@ -164,6 +164,7 @@ export function createEditTool(
             );
             assertFileToolNotAborted(signal);
             if (!plan.changed) {
+              fileWriteObserver.getStore()?.(absolutePath)?.record(rawContent, rawContent);
               return textResult(plan.message, { changed: false } satisfies EditToolDetails);
             }
             editCount = plan.editCount;

@@ -233,16 +233,20 @@ describe("runTui progressive non-blocking startup", () => {
         ["main", "Clawtrice", "Robin"],
         ["main.identity.name", "Nova", "Robin"],
         ["other.identity", "Nova", "Pip"],
+        ["other", "Nova", undefined],
       ] as const) {
         vi.mocked(ctrl.backend.listAgents).mockResolvedValue({
           defaultId: "main",
           mainKey: "main",
           scope: "per-sender",
-          agents: [
-            { id: "main", name: main },
-            { id: "other", name: other },
-          ],
+          agents: [{ id: "main", name: main }, ...(other ? [{ id: "other", name: other }] : [])],
         });
+        if (!other) {
+          vi.mocked(ctrl.backend.loadHistory).mockResolvedValue({
+            messages: [{ role: "assistant", content: [{ type: "text", text: "back in main" }] }],
+            sessionInfo: { key: "agent:main:main" },
+          });
+        }
         ctrl.backend.onEvent?.({
           event: "config.changed",
           payload: { changedPaths: [`agents.entries.${field}`] },
@@ -260,6 +264,8 @@ describe("runTui progressive non-blocking startup", () => {
           subscription.resolve();
           await vi.waitFor(() => expect(term.renderedText()).toContain("local ready"));
           expect(term.renderedText()).not.toContain("agent main (Molty)");
+        } else if (!other) {
+          await vi.waitFor(() => expect(term.renderedText()).toContain("back in main"));
         }
       }
     } finally {

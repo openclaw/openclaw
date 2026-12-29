@@ -625,6 +625,7 @@ async function commitPatchHunks(
     }
     const existing = await fileOps.readFile(target.resolved);
     if (normalizeUpdateComparison(existing) === normalizeUpdateComparison(applied)) {
+      fileWriteObserver.getStore()?.(target.resolved)?.record(existing, existing);
       noOpPaths.add(target.display);
     } else {
       noOpPaths.delete(target.display);
