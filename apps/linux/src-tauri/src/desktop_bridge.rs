@@ -183,7 +183,7 @@ impl Bridge {
                 let gateway = app.state::<GatewayClient>();
                 let state = app.state::<DesktopState>();
                 let outcome = match action.as_str() {
-                    "dashboard" => state.present_dashboard(&app, Some(generation)).map(|_| ()),
+                    "dashboard" => state.present_dashboard(&app, Some(generation)),
                     "session" => {
                         state.show_desktop_session(&app, generation, &session_key, &agent_id)
                     }
@@ -224,17 +224,17 @@ pub(crate) fn present_dashboard(
     gateway: &GatewayClient,
     operations: &GatewayOperationQueue,
     panel_generation: Option<u64>,
-    restore: impl FnOnce() -> Result<bool, String>,
+    present: impl FnOnce(bool) -> Result<bool, String>,
     focus: impl FnOnce(),
-) -> Result<bool, String> {
+) -> Result<(), String> {
     let generation = panel_generation.unwrap_or_else(|| gateway.desktop_state().0);
     // A panel action can wait in the UI queue while the selected Gateway changes.
     // Keep both restoration and focus on the route that admitted it.
-    operations.with_remote_edit_state(|editing| {
+    operations.present_or_connect(|editing| {
         gateway.with_desktop_route(generation, |_| {
             // The submitting page owns Save and Retry failures. Keep it visible
             // until the attempt settles, even if the original Gateway is ready.
-            let handled = editing || (gateway.desktop_state().1 && restore()?);
+            let handled = editing || present(gateway.desktop_state().1)?;
             if panel_generation.is_some() {
                 // Only the tray uses Back, reload and Connect as fallbacks.
                 focus();
@@ -371,14 +371,14 @@ mod tests {
         let preserve = || {
             for panel in [None, Some(generation)] {
                 let mut focused = false;
-                assert!(present_dashboard(
+                present_dashboard(
                     &fixture.client,
                     &operations,
                     panel,
-                    || panic!("the submitting editor must stay open"),
+                    |_| panic!("the submitting editor must stay open"),
                     || focused = true,
                 )
-                .unwrap());
+                .unwrap();
                 assert_eq!(focused, panel.is_some());
             }
         };
@@ -398,14 +398,19 @@ mod tests {
             retry.await.err().as_deref(),
             Some("fixture connection failed")
         );
-        assert!(!present_dashboard(
+        let mut presented = false;
+        present_dashboard(
             &fixture.client,
             &operations,
             None,
-            || Ok(false),
-            || unreachable!()
+            |ready| {
+                presented = ready;
+                Ok(true)
+            },
+            || unreachable!(),
         )
-        .unwrap());
+        .unwrap();
+        assert!(presented);
     }
 
     #[tokio::test]
@@ -419,37 +424,22 @@ mod tests {
             &fixture.client,
             &operations,
             Some(old),
-            || unreachable!(),
+            |_| unreachable!(),
             || unreachable!()
         )
         .is_err());
 
         let mut focused = false;
-        assert!(present_dashboard(
+        present_dashboard(
             &fixture.client,
             &operations,
             Some(current),
-            || Ok(false),
-            || focused = true
+            |_| Ok(false),
+            || focused = true,
         )
-        .unwrap());
+        .unwrap();
         assert!(focused);
-        assert!(!present_dashboard(
-            &fixture.client,
-            &operations,
-            None,
-            || Ok(false),
-            || unreachable!()
-        )
-        .unwrap());
-        assert!(present_dashboard(
-            &fixture.client,
-            &operations,
-            None,
-            || Ok(true),
-            || unreachable!()
-        )
-        .unwrap());
+        assert_eq!(operations.current_selection(), 0);
     }
 
     #[test]

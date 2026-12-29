@@ -857,50 +857,49 @@ impl DesktopState {
         &self,
         app: &AppHandle,
         panel_generation: Option<u64>,
-    ) -> Result<bool, String> {
+    ) -> Result<(), String> {
         if self.is_quitting() {
-            return Ok(true);
+            return Ok(());
         }
-        let handled = {
+        let mut monitor = None;
+        {
             // As in connection publication, lock navigation before selection and route.
             let mut navigation = self.inner.navigation.lock().expect("navigation");
             let client = app.state::<gateway_ws::GatewayClient>();
+            let windows = app.state::<gateway_windows::GatewayWindows>();
             desktop_bridge::present_dashboard(
                 &client,
                 &app.state::<GatewayOperationQueue>(),
                 panel_generation,
-                || {
-                    let Some(url) = app.get_webview("main").and_then(|view| view.url().ok()) else {
+                |ready| {
+                    if ready {
+                        if let Some(url) = app.get_webview("main").and_then(|view| view.url().ok())
+                        {
+                            if navigation.reopen_failed_remote(
+                                &url,
+                                &self.local_url("remoteError"),
+                                &self.local_url("connectionSettings"),
+                                || windows.restore_remote_main(app, &client),
+                            )? {
+                                return Ok(true);
+                            }
+                        }
+                    }
+                    if panel_generation.is_some() {
                         return Ok(false);
-                    };
-                    navigation.reopen_failed_remote(
-                        &url,
-                        &self.local_url("remoteError"),
-                        &self.local_url("connectionSettings"),
-                        || {
-                            app.state::<gateway_windows::GatewayWindows>()
-                                .restore_remote_main(app, &client)
-                        },
-                    )
+                    }
+                    if navigation.settings_return.is_some() {
+                        monitor = self.return_from_connection_settings(app, &mut navigation)?;
+                        return Ok(true);
+                    }
+                    // Failed remote startup retains its recovery presentation.
+                    Ok(windows.present_main_dashboard(app)? || navigation.remote_dashboard)
                 },
                 || tray::show_window(app),
-            )?
-        };
-        if handled
-            || self.return_from_connection_settings(app)?
-            || app
-                .state::<gateway_windows::GatewayWindows>()
-                .present_main_dashboard(app)?
-        {
-            return Ok(true);
+            )?;
         }
-        // Settings and failed remote startup retain their recovery presentation.
-        Ok(self
-            .inner
-            .navigation
-            .lock()
-            .expect("navigation")
-            .remote_dashboard)
+        self.resume_local_watchdog(app, monitor);
+        Ok(())
     }
 
     fn on_main<T: Send + 'static>(
@@ -1633,10 +1632,15 @@ impl DesktopState {
             .unwrap_or_else(|| Err("Another connection is now using this window.".to_string()))
     }
 
-    pub(crate) fn return_from_connection_settings(&self, app: &AppHandle) -> Result<bool, String> {
-        let mut navigation = self.inner.navigation.lock().expect("navigation");
+    fn return_from_connection_settings(
+        &self,
+        app: &AppHandle,
+        navigation: &mut NavigationState,
+    ) -> Result<Option<u64>, String> {
         let Some(previous) = navigation.settings_return.as_ref() else {
-            return Ok(false);
+            return Err(
+                "The previous page is unavailable. Retry or edit the connection.".to_string(),
+            );
         };
         if self.is_quitting() || previous.generation != navigation.watch_generation {
             return Err("The previous page is no longer available.".to_string());
@@ -1662,10 +1666,7 @@ impl DesktopState {
                     .map_err(|_| "Could not return to OpenClaw. Try again.".to_string())?;
             }
         }
-        let monitor = navigation.finish_settings_return();
-        drop(navigation);
-        self.resume_local_watchdog(app, monitor);
-        Ok(true)
+        Ok(navigation.finish_settings_return())
     }
 
     #[cfg(target_os = "linux")]
@@ -3724,11 +3725,12 @@ async fn close_connection_settings(
     state: State<'_, DesktopState>,
 ) -> Result<(), String> {
     state.on_main(&app, |state, app| {
-        if state.return_from_connection_settings(&app)? {
-            Ok(())
-        } else {
-            Err("The previous page is unavailable. Retry or edit the connection.".to_string())
-        }
+        let monitor = {
+            let mut navigation = state.inner.navigation.lock().expect("navigation");
+            state.return_from_connection_settings(&app, &mut navigation)?
+        };
+        state.resume_local_watchdog(&app, monitor);
+        Ok(())
     })
 }
 

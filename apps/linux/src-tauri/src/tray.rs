@@ -371,15 +371,9 @@ pub fn open_dashboard(app: &AppHandle) {
             }
             let presented = state.present_dashboard(&current_app, None);
             show_window(&current_app);
-            match presented {
-                Ok(true) => {}
-                Ok(false) => current_app
-                    .state::<GatewayOperationQueue>()
-                    .submit_connect(),
-                Err(error) => {
-                    eprintln!("{error}");
-                    crate::notify::notify(&current_app, "OpenClaw", &error);
-                }
+            if let Err(error) = presented {
+                eprintln!("{error}");
+                crate::notify::notify(&current_app, "OpenClaw", &error);
             }
         }) {
             eprintln!("Could not open the dashboard: {error}");

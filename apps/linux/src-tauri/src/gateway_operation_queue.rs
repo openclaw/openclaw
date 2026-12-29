@@ -116,10 +116,17 @@ impl GatewayOperationQueue {
     }
 
     #[cfg(any(target_os = "linux", test))]
-    pub(crate) fn with_remote_edit_state<T>(&self, present: impl FnOnce(bool) -> T) -> T {
-        // Serialize Open with admission just as we serialize Settings and publication.
-        let selection = self.selection.lock().expect("selection");
-        present(selection.remote_edit_pending)
+    pub(crate) fn present_or_connect(
+        &self,
+        present: impl FnOnce(bool) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        // Serialize the entire Open action with Save and Retry. Even the tray's
+        // final Connect fallback must not supersede an edit admitted after Open.
+        let mut selection = self.selection.lock().expect("selection");
+        if !present(selection.remote_edit_pending)? {
+            self.submit_locked(&mut selection, GatewayOperation::Connect, None)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn invalidate_recovery(&self) {
@@ -130,6 +137,7 @@ impl GatewayOperationQueue {
         self.submit_detached(GatewayOperation::RecoverRemote { child_id });
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     pub(crate) fn submit_connect(&self) {
         self.submit_detached(GatewayOperation::Connect);
     }
@@ -167,9 +175,18 @@ impl GatewayOperationQueue {
         operation: GatewayOperation,
         reply: Option<oneshot::Sender<Result<GatewaySnapshot, String>>>,
     ) -> Result<(), String> {
+        let mut selection = self.selection.lock().expect("selection");
+        self.submit_locked(&mut selection, operation, reply)
+    }
+
+    fn submit_locked(
+        &self,
+        selection: &mut Selection,
+        operation: GatewayOperation,
+        reply: Option<oneshot::Sender<Result<GatewaySnapshot, String>>>,
+    ) -> Result<(), String> {
         // Recovery follows the latest explicit intent in FIFO order without
         // replacing it; explicit submissions invalidate older automatic work.
-        let mut selection = self.selection.lock().expect("selection");
         if !matches!(operation, GatewayOperation::RecoverRemote { .. }) {
             selection.advance();
         }
@@ -204,6 +221,33 @@ mod tests {
     enum ObservedOperation {
         Stop,
         Connect,
+    }
+
+    #[test]
+    fn open_keeps_admission_locked_through_the_tray_fallback() {
+        let (sender, receiver) = mpsc::channel();
+        let queue = GatewayOperationQueue::new(
+            move |op, selection| {
+                assert!(matches!(op, GatewayOperation::Connect));
+                sender.send(selection).unwrap();
+                Ok(crate::gateway::GatewaySnapshot::remote_opening())
+            },
+            |_| unreachable!(),
+        );
+        for handled in [true, false] {
+            queue
+                .present_or_connect(|editing| {
+                    assert!(!editing);
+                    assert!(matches!(
+                        queue.selection.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ));
+                    Ok(handled)
+                })
+                .unwrap();
+            assert_eq!(queue.current_selection(), u64::from(!handled));
+        }
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(1)).unwrap(), 1);
     }
 
     #[test]
