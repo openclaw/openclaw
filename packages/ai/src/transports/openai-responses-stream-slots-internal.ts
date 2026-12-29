@@ -204,6 +204,45 @@ function contiguousTextParts(parts: SnapshotPart[]) {
   return runs;
 }
 
+function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
+  const raw = before.map((part) => part.text).join("");
+  const final = after.map((part) => part.text).join("");
+  const shared = Math.min(raw.length, final.length);
+  let prefix = 0;
+  while (prefix < shared && raw[prefix] === final[prefix]) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (suffix < shared && raw[raw.length - suffix - 1] === final[final.length - suffix - 1]) {
+    suffix++;
+  }
+  if (suffix > prefix) {
+    prefix = Math.min(prefix, shared - suffix);
+  } else {
+    suffix = Math.min(suffix, shared - prefix);
+  }
+  let offset = 0;
+  const offsets = before.map((part) => {
+    const at = offset;
+    offset += part.text.length;
+    return at;
+  });
+  return {
+    raw,
+    unchanged: raw === final,
+    locate(index: number, length: number) {
+      const start = offsets[index];
+      if (start === undefined) {
+        return undefined;
+      }
+      if (start + length <= prefix) {
+        return start;
+      }
+      return start >= raw.length - suffix ? start + final.length - raw.length : undefined;
+    },
+  };
+}
+
 function addTextRanges(
   ranges: TextRange[],
   candidate: Snapshot,
@@ -539,10 +578,13 @@ export function createResponsesOutputTracker(
         ? [{ text: content, index: 0, refusal: false }]
         : content.map(sourcePart);
       let trimmed: Map<SnapshotPart, string> | undefined;
-      let runs: ReturnType<typeof contiguousTextParts> | undefined;
       const project = reasoning ? undefined : options?.projectSnapshotText;
-      const original: readonly unknown[] | undefined =
-        project && "content" in item && Array.isArray(item.content) ? item.content : undefined;
+      const original: SnapshotPart[] | undefined =
+        project && "content" in item && Array.isArray(item.content)
+          ? item.content.map(sourcePart)
+          : undefined;
+      const alignment = original?.length ? alignTextParts(original, parts) : undefined;
+      let runs: ReturnType<typeof contiguousTextParts> | undefined;
       let offset = 0;
       const offsets = parts.map((part) => {
         const start = offset;
@@ -556,38 +598,52 @@ export function createResponsesOutputTracker(
           continue;
         }
         const indexed = parts[seed.index];
-        const accumulated = original && sourcePart(original[seed.index], seed.index);
+        const accumulated = original?.[seed.index];
         if (
           project &&
           contentIndex !== undefined &&
+          alignment &&
           accumulated &&
           accumulated.refusal === seed.refusal &&
-          accumulated.text.length > seed.text.length &&
-          accumulated.text.startsWith(seed.text)
+          accumulated.text.startsWith(seed.text) &&
+          (alignment.unchanged || accumulated.text.length > seed.text.length)
         ) {
-          if (indexed?.refusal === seed.refusal && indexed.text.startsWith(accumulated.text)) {
-            includeText(contentIndex, candidate, seed.text, offsets[seed.index]);
+          const at = alignment.locate(seed.index, seed.text.length);
+          runs ??= contiguousTextParts(parts);
+          if (
+            at !== undefined &&
+            runs.some(
+              (run) =>
+                run.refusal === seed.refusal &&
+                run.offset <= at &&
+                at + seed.text.length <= run.offset + run.text.length,
+            )
+          ) {
+            includeText(contentIndex, candidate, seed.text, at);
             continue;
           }
-          runs ??= contiguousTextParts(parts);
           let found = false;
-          for (const run of runs) {
-            if (run.refusal === seed.refusal && run.text.includes(accumulated.text)) {
-              includeText(
-                contentIndex,
-                candidate,
-                run.text,
-                run.offset,
-                seed.text,
-                accumulated.text,
-              );
-              found = true;
+          if (
+            alignment.raw.indexOf(accumulated.text) === alignment.raw.lastIndexOf(accumulated.text)
+          ) {
+            for (const run of runs) {
+              if (run.refusal === seed.refusal && run.text.includes(accumulated.text)) {
+                includeText(
+                  contentIndex,
+                  candidate,
+                  run.text,
+                  run.offset,
+                  seed.text,
+                  accumulated.text,
+                );
+                found = true;
+              }
             }
           }
           if (found) {
             continue;
           }
-          if (!indexed?.text.startsWith(seed.text) || accumulated.text.includes(seed.text, 1)) {
+          if (indexed?.text.includes(seed.text)) {
             candidates.delete(candidate);
             continue;
           }

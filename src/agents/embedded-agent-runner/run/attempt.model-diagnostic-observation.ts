@@ -557,6 +557,7 @@ function observeModelResponse(
 function modelCallResultOutput(
   result: unknown,
   deferredTools?: ReadonlySet<number>,
+  observeTiming = true,
 ): "semantic" | "reasoning" | "async-tool" | undefined {
   try {
     if (
@@ -584,6 +585,9 @@ function modelCallResultOutput(
       )
     ) {
       return "semantic";
+    }
+    if (!observeTiming) {
+      return undefined;
     }
     if (
       result.content.some(
@@ -706,12 +710,15 @@ export function createModelObserver(params: {
         "result",
         params.captureByteStats,
       );
-      const output = modelCallResultOutput(result);
+      const observeTiming = request.observeOutputTiming === true;
+      const output = modelCallResultOutput(result, undefined, observeTiming);
       state.resultObserved = true;
-      const independent = request.deferredToolIndices
-        ? modelCallResultOutput(result, request.deferredToolIndices)
-        : output;
-      state.terminalBoundMs = independent ? (state.terminalBoundMs ?? elapsed) : undefined;
+      if (observeTiming) {
+        const independent = request.deferredToolIndices
+          ? modelCallResultOutput(result, request.deferredToolIndices)
+          : output;
+        state.terminalBoundMs = independent ? (state.terminalBoundMs ?? elapsed) : undefined;
+      }
       if (!state.semanticProgressEmitted && output === "semantic") {
         state.semanticProgressEmitted = true;
         emitCoreSemanticRunProgressDiagnosticEvent(

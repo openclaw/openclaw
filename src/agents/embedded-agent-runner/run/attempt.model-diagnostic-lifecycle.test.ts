@@ -2171,7 +2171,18 @@ describe("model diagnostic lifecycle", () => {
       const previous = tail.previous;
       const reads = vi.fn(() => previous);
       Object.defineProperty(tail, "previous", { configurable: true, get: reads });
-      const reply = makeAssistantMessageFixture({ stopReason: "stop", content: [] });
+      const readReasoning = vi.fn(() => "c");
+      const reply = makeAssistantMessageFixture({
+        stopReason: "stop",
+        content: [
+          {
+            type: "thinking",
+            get thinking() {
+              return readReasoning();
+            },
+          },
+        ],
+      });
       const inspect = vi.fn(() => reply.content);
       const partial = {
         ...reply,
@@ -2204,7 +2215,9 @@ describe("model diagnostic lifecycle", () => {
       expect(deltas).toEqual(["ab", "c"]);
       const scansBeforeResult = terminalScans.mock.calls.length;
       terminalScans.mockRestore();
+      readReasoning.mockClear();
       expect(await stream.result()).toBe(reply);
+      expect(readReasoning).not.toHaveBeenCalled();
       await waitForDiagnosticEventsDrained();
       expect(ended).toHaveBeenCalledOnce();
       expect(ended.mock.calls[0]?.[0]).toMatchObject({

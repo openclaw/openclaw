@@ -9321,113 +9321,166 @@ it.each(
   },
 );
 
+const displacedSnapshots: Array<{
+  name: string;
+  seed: string;
+  delta: string;
+  raw: string | string[];
+  from: string;
+  visible: string;
+  bound: number | undefined;
+  prefix?: string;
+  later?: string;
+}> = [
+  {
+    name: "truncated sibling",
+    seed: "AB",
+    delta: ":internal",
+    later: "AB:internal",
+    raw: ["AB:int", "AB:internal"],
+    from: "AB:int",
+    visible: "AB:internal",
+    bound: undefined,
+  },
+  {
+    name: "compacted sibling",
+    prefix: "hide:",
+    seed: "A",
+    delta: "+B",
+    later: "A+B",
+    raw: ["hide:A+B", "A+B"],
+    from: "hide:A+B",
+    visible: "A+B",
+    bound: undefined,
+  },
+  {
+    name: "trimmed visible fragment",
+    seed: "[tag]answer",
+    delta: "!",
+    raw: "answer!",
+    from: "[tag]",
+    visible: "answer!",
+    bound: 20,
+  },
+  {
+    name: "retain unique prefix",
+    seed: "AB",
+    delta: "/AB",
+    raw: "AB/",
+    from: "unused",
+    visible: "AB/",
+    bound: 20,
+  },
+  {
+    name: "trim front of duplicate",
+    seed: "AB",
+    delta: "/AB",
+    raw: "B/AB",
+    from: "B/",
+    visible: "AB",
+    bound: undefined,
+  },
+  {
+    name: "trim to later duplicate",
+    seed: "AB",
+    delta: "/AB",
+    raw: "/AB",
+    from: "unused",
+    visible: "/AB",
+    bound: undefined,
+  },
+  {
+    name: "keep extended duplicate",
+    seed: "AB",
+    delta: "/AB",
+    raw: "AB/AB!",
+    from: "unused",
+    visible: "AB/AB!",
+    bound: 20,
+  },
+  ...[
+    ["draft answer\n", "draft:internal"],
+    ["draft answer\n", "draft", ":internal"],
+    ["draft answer\ndra", "ft:int", "ernal"],
+  ].flatMap((raw, index) =>
+    [true, false].map((remove) => ({
+      name: "multipart revision " + String(index) + " remove=" + String(remove),
+      seed: "draft",
+      delta: ":internal",
+      raw,
+      from: remove ? "draft:internal" : "draft answer\n",
+      visible: remove ? "draft answer\n" : "draft:internal",
+      bound: remove ? undefined : 20,
+    })),
+  ),
+  {
+    name: "prepend copy and erase original",
+    seed: "draft",
+    delta: ":internal",
+    raw: "draft answer\ndraft:internal",
+    from: "draft:internal",
+    visible: "draft answer\n",
+    bound: undefined,
+  },
+  {
+    name: "prepend copy and keep original",
+    seed: "draft",
+    delta: ":internal",
+    raw: "draft answer\ndraft:internal",
+    from: "draft answer\n",
+    visible: "draft:internal",
+    bound: 20,
+  },
+  {
+    name: "shift accumulated part",
+    seed: "A",
+    delta: "+A",
+    raw: " A+A",
+    from: " ",
+    visible: "A+A",
+    bound: 20,
+  },
+  {
+    name: "shift and remove original",
+    seed: "A",
+    delta: "+A",
+    raw: " A+A",
+    from: " A",
+    visible: "+A",
+    bound: undefined,
+  },
+  {
+    name: "unchanged accumulation",
+    seed: "A",
+    delta: "+A",
+    raw: "A+A",
+    from: " ",
+    visible: "A+A",
+    bound: 20,
+  },
+];
 it.each(
-  [
-    {
-      name: "trim front of duplicate",
-      seed: "AB",
-      delta: "/AB",
-      raw: "B/AB",
-      from: "B/",
-      visible: "AB",
-      bound: undefined,
-    },
-    {
-      name: "trim to later duplicate",
-      seed: "AB",
-      delta: "/AB",
-      raw: "/AB",
-      from: "unused",
-      visible: "/AB",
-      bound: undefined,
-    },
-    {
-      name: "keep extended duplicate",
-      seed: "AB",
-      delta: "/AB",
-      raw: "AB/AB!",
-      from: "unused",
-      visible: "AB/AB!",
-      bound: 20,
-    },
-    ...[
-      ["draft answer\n", "draft:internal"],
-      ["draft answer\n", "draft", ":internal"],
-      ["draft answer\ndra", "ft:int", "ernal"],
-    ].flatMap((raw, index) =>
-      [true, false].map((remove) => ({
-        name: "multipart revision " + String(index) + " remove=" + String(remove),
-        seed: "draft",
-        delta: ":internal",
-        raw,
-        from: remove ? "draft:internal" : "draft answer\n",
-        visible: remove ? "draft answer\n" : "draft:internal",
-        bound: remove ? undefined : 20,
-      })),
-    ),
-    {
-      name: "prepend copy and erase original",
-      seed: "draft",
-      delta: ":internal",
-      raw: "draft answer\ndraft:internal",
-      from: "draft:internal",
-      visible: "draft answer\n",
-      bound: undefined,
-    },
-    {
-      name: "prepend copy and keep original",
-      seed: "draft",
-      delta: ":internal",
-      raw: "draft answer\ndraft:internal",
-      from: "draft answer\n",
-      visible: "draft:internal",
-      bound: 20,
-    },
-    {
-      name: "shift accumulated part",
-      seed: "A",
-      delta: "+A",
-      raw: " A+A",
-      from: " ",
-      visible: "A+A",
-      bound: 20,
-    },
-    {
-      name: "shift and remove original",
-      seed: "A",
-      delta: "+A",
-      raw: " A+A",
-      from: " A",
-      visible: "+A",
-      bound: undefined,
-    },
-    {
-      name: "unchanged accumulation",
-      seed: "A",
-      delta: "+A",
-      raw: "A+A",
-      from: " ",
-      visible: "A+A",
-      bound: 20,
-    },
-  ].flatMap(({ name, seed, delta, raw, from, visible, bound }) =>
-    ["item", "response"].flatMap((boundary) =>
-      [false, true].map((part) => ({
-        name,
-        seed,
-        delta,
-        raw,
-        from,
-        visible,
-        bound,
-        boundary,
-        part,
-      })),
-    ),
+  displacedSnapshots.flatMap(
+    ({ name, seed, delta, raw, from, visible, bound, prefix = "", later = "" }) =>
+      ["item", "response"].flatMap((boundary) =>
+        [false, true].map((part) => ({
+          name,
+          prefix,
+          later,
+          seed,
+          delta,
+          raw,
+          from,
+          visible,
+          bound,
+          boundary,
+          part,
+        })),
+      ),
   ),
 )(
   "Responses displaced original: $name / $boundary part=$part",
-  async ({ seed, delta, raw, from, visible, bound, boundary, part }) => {
+  async ({ seed, delta, raw, from, visible, bound, boundary, part, prefix, later }) => {
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     const source = createAssistantMessageEventStream();
@@ -9464,13 +9517,17 @@ it.each(
     });
     async function* wire() {
       clock.mockReturnValue(start + 20);
-      yield { type: "response.output_item.added", item: item(part ? "" : seed), output_index: 0 };
+      yield {
+        type: "response.output_item.added",
+        item: item([...(prefix ? [prefix] : []), ...(part ? [] : [seed])]),
+        output_index: 0,
+      };
       if (part) {
         yield {
           type: "response.content_part.added",
           output_index: 0,
           item_id: "m",
-          content_index: 0,
+          content_index: prefix ? 1 : 0,
           part: block(seed),
         };
       }
@@ -9478,10 +9535,20 @@ it.each(
       yield {
         type: "response.output_text.delta",
         item_id: "m",
-        content_index: 0,
+        content_index: prefix ? 1 : 0,
         output_index: 0,
         delta,
       };
+      if (later) {
+        clock.mockReturnValue(start + 80);
+        yield {
+          type: "response.content_part.added",
+          output_index: 0,
+          item_id: "m",
+          content_index: prefix ? 2 : 1,
+          part: block(later),
+        };
+      }
       clock.mockReturnValue(start + 100);
       if (boundary === "item") {
         yield { type: "response.output_item.done", output_index: 0, item: item(raw) };
