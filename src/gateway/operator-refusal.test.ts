@@ -77,8 +77,6 @@ const SENTENCES = {
     "OpenClaw did not start this request. This chat can only create automations for the agent you’re talking to. Create it on the Automations page and choose the other agent. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#creating-an-automation-for-another-agent).",
   "automation-turn-limited":
     "OpenClaw did not start this request. This turn has limited access to automations. If you can normally do this in this chat, ask again when the chat is idle. Otherwise, use the Automations page if you have access.",
-  "automation-subscription-unavailable":
-    "OpenClaw did not start this request. The saved subscription is unavailable. Sign in again under Models or choose another account for this automation. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/payloads#inference-account-continuity)",
   "automation-account-missing":
     "OpenClaw did not start this request. Its pinned inference account no longer exists. Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
   "automation-channel-and-gateway":

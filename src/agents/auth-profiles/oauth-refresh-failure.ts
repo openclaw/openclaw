@@ -30,7 +30,6 @@ type OAuthRefreshFailure = {
   provider: string | null;
   profileId?: string;
   reason: OAuthRefreshFailureReason | null;
-  retryable?: boolean;
   status?: number;
   summary?: string;
 };
@@ -472,7 +471,6 @@ export function classifyOAuthRefreshFailureError(err: unknown): OAuthRefreshFail
         provider: sanitizeOAuthRefreshFailureProvider(candidate.provider),
         ...(profileId ? { profileId } : {}),
         reason: candidate.reason,
-        ...(candidate.retryable ? { retryable: true } : {}),
         ...(candidate.status ? { status: candidate.status } : {}),
         ...(candidate.summary ? { summary: candidate.summary } : {}),
       };

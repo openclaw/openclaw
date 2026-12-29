@@ -14,7 +14,6 @@ import {
   resolveUsableCustomProviderApiKey,
 } from "./model-auth-provider-config.js";
 import { resolveFallbackRateLimitModel } from "./model-fallback-rate-limit-model.js";
-import type { RunWithModelFallbackParams } from "./model-fallback-runner.types.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
@@ -37,7 +36,6 @@ type RateLimitContext = {
   sessionId?: string;
   sessionKey?: string;
   userLockedAuthProfileId?: string;
-  resolveCandidatePin?: RunWithModelFallbackParams<unknown>["resolveCandidatePin"];
   authStore: AuthProfileStore | null;
   resolveAgentHarnessRuntimeOverride?: (provider: string, model: string) => string | undefined;
 };
@@ -170,17 +168,7 @@ function prepareFallbackCandidateAuth(
   if (allowTransientCooldownProbe && runtime !== "openclaw" && runtime !== "auto") {
     return undefined;
   }
-  const pin = params.resolveCandidatePin?.(
-    candidate,
-    authStore ? { store: authStore, cfg } : undefined,
-  );
-  if (pin === null) {
-    return null;
-  }
-  const authProfileId = resolveFallbackAuthProfileId({
-    ...params,
-    userLockedAuthProfileId: pin ?? params.userLockedAuthProfileId,
-  });
+  const authProfileId = resolveFallbackAuthProfileId(params);
   if (authProfileId && !authStore?.profiles[authProfileId]) {
     return undefined;
   }
@@ -206,16 +194,12 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
   const { candidate, cfg, authStore } = params;
   try {
     const auth = prepareFallbackCandidateAuth(params, true);
-    if (auth === null) {
-      return { eligible: false };
-    }
     if (!auth?.model) {
       return { eligible: true };
     }
     const { model, prepared } = auth;
     const authScope = prepared.plan.forwardedAuthProfileId;
     if (
-      !params.resolveCandidatePin &&
       candidate.routeOrigin !== "requested" &&
       params.sessionId &&
       isFallbackCandidateSkipped(
@@ -276,6 +260,6 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
     }
     return { eligible: true, ...(Number.isFinite(retryAt) ? { retryAt } : {}) };
   } catch (error) {
-    return { eligible: Boolean(params.resolveCandidatePin) || !isFailoverError(error) };
+    return { eligible: !isFailoverError(error) };
   }
 }

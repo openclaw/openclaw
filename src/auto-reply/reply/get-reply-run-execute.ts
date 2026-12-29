@@ -659,7 +659,6 @@ export async function executePreparedReplyRun(
       autoFallbackPrimaryProbe: params.autoFallbackPrimaryProbe,
       authProfileId,
       authProfileIdSource,
-      configuredProfileId: opts?.scheduledAutomation ? params.configuredProfileId : undefined,
       thinkingCatalog,
       preparedModelProfile,
       thinkLevel: resolvedThinkLevel,

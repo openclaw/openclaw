@@ -33,6 +33,7 @@ import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import { resolveModelRouteIntent } from "../model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import { authProfilesLog } from "./constants.js";
+import { hasUsableOAuthCredential } from "./credential-state.js";
 import { createSelectedAuthProfileUnavailableError } from "./selection-error.js";
 import { resolveSessionAuthProfilePreference } from "./selection-preference.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./source-check.js";
@@ -544,6 +545,17 @@ async function resolveSessionAuthProfileOverride(
   if (!next) {
     return { profileId: current, store };
   }
+  const saved = params.preferredSubscriptionId;
+  if (saved && store.profiles[next]?.type === "api_key" && order.includes(saved)) {
+    const credential = store.profiles[saved];
+    if (
+      profileAuthRequirement({ cfg, store, profileId: saved }) === "subscription" &&
+      (credential?.type !== "oauth" || hasUsableOAuthCredential(credential)) &&
+      !isProfileInCooldown(store, saved, undefined, params.modelId)
+    ) {
+      return { profileId: saved, store };
+    }
+  }
   const shouldPersist =
     next !== sessionEntry.authProfileOverride || sessionEntry.authProfileOverrideSource !== "auto";
   if (shouldPersist) {
@@ -572,6 +584,7 @@ export async function resolveSessionAuthSelection(params: {
   modelId: string;
   agentId: string;
   configuredProfileId?: string;
+  preferredSubscriptionId?: string;
   nativeAuthProfileIds?: readonly string[];
   agentDir: string;
   reader?: SessionEntryCohortReader;

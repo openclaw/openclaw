@@ -449,7 +449,6 @@ it.for([
   "scheduled-gmail-default",
   "scheduled-account-cross-provider",
   "scheduled-account-same-provider",
-  "scheduled-account-subscription",
   "scheduled-failure-transport",
   "scheduled-failure-agent",
   "scheduled-failure-context-overflow",
@@ -475,7 +474,6 @@ it.for([
         const gmail = scenario === "scheduled-gmail-default";
         const locked = scenario === "scheduled-subagent-locked";
         const scheduledAccount = scenario.startsWith("scheduled-account-");
-        const subscription = scenario === "scheduled-account-subscription";
         const scheduledProvider =
           scenario === "scheduled-account-cross-provider" ? "mock-other" : "mock-openai";
         const explicitScheduledModel =
@@ -514,13 +512,6 @@ it.for([
                 type: "api_key",
                 provider: "mock-openai",
                 key: "synthetic-conversation-key",
-              },
-              "mock-openai:subscription": {
-                type: "oauth",
-                provider: "mock-openai",
-                access: "synthetic-access",
-                refresh: "synthetic-refresh",
-                expires: Date.now() + 3_600_000,
               },
               "mock-other:automation": {
                 type: "api_key",
@@ -649,9 +640,7 @@ it.for([
             message: "Background exec completed",
             ...(gmail ? { externalContentSource: "gmail" as const } : {}),
             ...(locked ? { fallbacks: ["mock-openai/gpt-5.6-sol"] } : {}),
-            ...(explicitScheduledModel && !subscription
-              ? { model: `${scheduledProvider}/gpt-5.6-sol` }
-              : {}),
+            ...(explicitScheduledModel ? { model: `${scheduledProvider}/gpt-5.6-sol` } : {}),
             ...(scenario === "scheduled-model-malformed" ? { model: "openai/" } : {}),
           };
           completion = enqueueSessionEventForHost("Background exec completed", {
@@ -674,14 +663,6 @@ it.for([
                       wakeMode: "now",
                       payload,
                     }),
-                    inferenceBinding: subscription
-                      ? {
-                          source: "auto",
-                          provider: "mock-openai",
-                          profileId: "mock-openai:subscription",
-                          authRequirement: "subscription",
-                        }
-                      : undefined,
                   },
                   operatorAuthority,
                   assertCurrent: () => {
@@ -713,8 +694,6 @@ it.for([
             const nextDefaults = { ...defaults };
             if (scenario === "scheduled-model-revoked") {
               nextDefaults.modelPolicy = { allow: ["mock-openai/gpt-5.6-luna"] };
-            } else if (subscription) {
-              nextDefaults.model = "mock-openai/gpt-5.6-sol@mock-openai:subscription";
             } else if (scheduledSubagent) {
               nextDefaults.subagents = {
                 model: {
@@ -802,9 +781,8 @@ it.for([
           if (executes && !failure) {
             expect(prompts[1]).toContain("Background exec completed");
           }
-          const selectedProfile = subscription
-            ? "mock-openai:subscription"
-            : scheduledProvider === "mock-openai"
+          const selectedProfile =
+            scheduledProvider === "mock-openai"
               ? "mock-openai:conversation"
               : "mock-other:automation";
           if (scenario === "scheduled-control" || scheduledSubagent || gmail || scheduledAccount) {

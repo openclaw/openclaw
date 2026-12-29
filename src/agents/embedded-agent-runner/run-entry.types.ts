@@ -9,7 +9,6 @@ import type { ContextEngineLogicalTurnLease } from "../harness/context-engine-lo
 import type { ContextEngineTurnAttemptFacts } from "../harness/context-engine-turn-outbox.js";
 import type { ModelFallbackProbeOptions } from "../model-fallback-attempt.js";
 import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
-import type { RunWithModelFallbackParams } from "../model-fallback-runner.types.js";
 import type {
   FallbackAttempt,
   ModelFallbackAttemptProvenance,
@@ -88,7 +87,6 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     provider: string;
     model: string;
     requestedRouteResolution?: ModelFallbackRouteResolution;
-    requestedProfileId?: string;
     fallbacksOverride?: string[];
     agentDir?: string;
     sessionEntry?: SessionEntry;
@@ -97,8 +95,7 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
     cyberAccessProgram?: CyberAccessProgram;
     onCliSlotSuspension?: (suspension: SessionSuspensionParams) => void;
-  } & ModelManifestNormalizationContext &
-    Pick<RunWithModelFallbackParams<unknown>, "resolveCandidatePin" | "onAttemptFailure">;
+  } & ModelManifestNormalizationContext;
   identity: {
     runId: string;
     agentId: string;

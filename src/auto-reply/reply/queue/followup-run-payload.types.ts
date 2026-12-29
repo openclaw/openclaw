@@ -123,7 +123,6 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   originatingChatType?: string;
   run: QueuedAgentRunParams & {
     scheduledAutomation?: ScheduledSessionAutomation;
-    configuredProfileId?: string;
     bootstrapContextMode?: GetReplyOptions["bootstrapContextMode"];
     internalEventExecution?: SessionEventExecution;
     sessionEventOrigin?: { deliver?: false };

@@ -6,11 +6,9 @@ import {
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { classifyOAuthRefreshFailure } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveUserTimezone } from "../../agents/date-time.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
-import { SAVED_ACCOUNT_ROUTE_UNAVAILABLE } from "../../agents/model-fallback.types.js";
 import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-recovery.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
@@ -36,7 +34,6 @@ import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { cronRefusalHashInput } from "../operator-source-error.js";
-import { resolveCronExecutionRetryHint } from "../retry-hint.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
 import { formatCronScriptFailure } from "../script-failure.js";
@@ -970,7 +967,7 @@ export function finalizeAutomationChecks(
 function maybeEmitFailureAlert(
   state: CronJobPolicyContext,
   params: {
-    job: CronStoredJob;
+    job: CronJob;
     alertConfig: ResolvedFailureAlert | null;
     status: "error" | "skipped";
     error?: string;
@@ -1002,20 +999,6 @@ function maybeEmitFailureAlert(
   const terminal = params.terminalOneShot === true;
   const endedOneTime = terminal && params.job.schedule.kind === "at";
   const alertConfig = params.alertConfig;
-  const signInFailure = isSignInFailure(params.errorReason);
-  const savedSubscription = params.job.inferenceBinding?.authRequirement === "subscription";
-  const refusal = savedSubscription ? readOperatorRefusalCause(params.error) : undefined;
-  const missingSubscription =
-    refusal === "automation-account-missing" || refusal === "automation-subscription-unavailable";
-  const plainSessionNotice =
-    savedSubscription &&
-    (signInFailure ||
-      missingSubscription ||
-      params.errorReason === "context_overflow" ||
-      resolveCronExecutionRetryHint({ classifiedReason: params.errorReason, error: undefined })
-        .retryable ||
-      params.error?.includes(SAVED_ACCOUNT_ROUTE_UNAVAILABLE) ||
-      Boolean(params.error && classifyOAuthRefreshFailure(params.error)));
   const missingCreatorChannel =
     params.failureNotificationDetail?.kind === "missing-creator-channel";
   // A private run outcome shares the incident and reminder policy. It neither
@@ -1054,7 +1037,7 @@ function maybeEmitFailureAlert(
     if (
       !alertConfig &&
       params.status === "error" &&
-      (signInFailure || missingSubscription) &&
+      isSignInFailure(params.errorReason) &&
       (terminal || isJobEnabled(params.job)) &&
       params.job.failureAlert !== false &&
       resolveCronFailureAlertDefaults(
@@ -1080,18 +1063,12 @@ function maybeEmitFailureAlert(
       const accessHint = keyHint ?? accountHint ?? login?.hint;
       params.deferredNotifications.push({
         kind: "auto-disabled",
-        ...(plainSessionNotice
-          ? { noticeMode: "post-or-queue" as const }
-          : { skipRepairAfterPost: true as const }),
+        skipRepairAfterPost: true,
         job: cronNotificationJob(params.job),
-        text: (missingSubscription ||
-        params.terminalAuthRecovery !== undefined ||
-        params.errorReason === "auth_permanent"
+        text: (params.terminalAuthRecovery !== undefined || params.errorReason === "auth_permanent"
           ? [
               `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
-              ...(missingSubscription
-                ? [operatorRefusalGuidance(refusal)]
-                : cronFailureDetailLines("auth_permanent")),
+              ...cronFailureDetailLines("auth_permanent"),
               ...(endedOneTime ? [ONE_TIME_RUN_ENDED] : []),
               ...(accessHint ? [accessHint] : []),
             ]
@@ -1120,7 +1097,7 @@ function maybeEmitFailureAlert(
     return;
   }
   const repairPending = prior?.signature?.split("~")[0] === REPAIR_SIGNATURE;
-  const needsOwnerAction = signInFailure || plainSessionNotice || missingCreatorChannel;
+  const needsOwnerAction = isSignInFailure(params.errorReason) || missingCreatorChannel;
   const repair =
     ownerConversation &&
     !needsOwnerAction &&
@@ -1157,7 +1134,7 @@ function maybeEmitFailureAlert(
   }
   const sessionNotice: CronSessionNotice = missingCreatorChannel
     ? { noticeMode: "owner-post" }
-    : plainSessionNotice || params.hadPotentialSideEffects || transportOnly
+    : params.hadPotentialSideEffects || transportOnly
       ? { noticeMode: "post-or-queue" }
       : ownerConversation
         ? { skipRepairAfterPost: true }

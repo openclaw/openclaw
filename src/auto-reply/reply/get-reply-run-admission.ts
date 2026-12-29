@@ -16,7 +16,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
-  resolveCronSubscriptionPin,
+  resolveCronSavedSubscriptionId,
 } from "../../cron/inference-binding.js";
 import { transferredCronAuthContext } from "../../cron/owner-transfer-account.js";
 import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
@@ -411,9 +411,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     const job = opts?.scheduledAutomation?.job;
     const payloadModel = job?.payload.kind === "agentTurn" ? job.payload.model : undefined;
     const payloadPin = payloadModel ? splitTrailingAuthProfile(payloadModel).profile : undefined;
-    const subscriptionPin = resolveCronSubscriptionPin(job, provider, params.configuredProfileId);
-    const jobPin =
-      (payloadPin === params.configuredProfileId ? payloadPin : undefined) ?? subscriptionPin;
+    const jobPin = payloadPin === params.configuredProfileId ? payloadPin : undefined;
     const legacyProfileId = jobPin ? undefined : resolveCronLegacyPinnedProfileId(job, provider);
     const configuredProfileId = jobPin ?? legacyProfileId ?? params.configuredProfileId;
     if (
@@ -435,10 +433,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       opts?.scheduledAutomation !== undefined ||
       modelState.operatorModelOverride === true;
     const authSessionKey = shouldUseEphemeralSession ? (sessionKey ?? sessionIdFinal) : sessionKey;
-    const authSessionEntry =
-      !resolveCronSubscriptionPin(job, provider) && preparedSessionState.sessionEntry
-        ? { ...preparedSessionState.sessionEntry }
-        : undefined;
+    const authSessionEntry = preparedSessionState.sessionEntry
+      ? { ...preparedSessionState.sessionEntry }
+      : undefined;
     if (params.autoFallbackPrimaryProbe && authSessionEntry) {
       clearAutoFallbackPrimaryProbeSelection(authSessionEntry);
     }
@@ -456,6 +453,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         modelId: model,
         agentId,
         configuredProfileId: selectedProfileId,
+        preferredSubscriptionId: resolveCronSavedSubscriptionId(job, provider),
         agentDir,
         reader:
           providedReplyOperation?.key === authSessionKey
@@ -477,13 +475,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         ),
       });
     const selection = await selectAuth(configuredProfileId).catch((error: unknown) => {
-      if (
-        subscriptionPin &&
-        job?.inferenceBinding?.source === "auto" &&
-        isMissingCronPinnedProfile(error, subscriptionPin)
-      ) {
-        return { profileId: subscriptionPin, source: "user" as const, routeRequirement: undefined };
-      }
       if (isMissingCronPinnedProfile(error, legacyProfileId)) {
         logWarn(
           `[cron:${job?.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,

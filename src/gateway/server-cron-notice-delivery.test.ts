@@ -32,7 +32,6 @@ import {
 } from "../plugins/runtime.js";
 import {
   getActiveGatewayRootWorkCount,
-  runWithGatewayDetachedWorkContinuation,
   waitForGatewayRootWorkIdle,
 } from "../process/gateway-work-admission.js";
 import * as sessionNotice from "../sessions/session-notice.js";
@@ -206,61 +205,6 @@ it("posts a scheduled job's sign-in notice to its owner without starting another
   ]);
   expect(handoff).not.toHaveBeenCalled();
 });
-
-it("posts both plain notices in an unopened main chat without starting a turn", async () => {
-  const { job, resolver } = await createNoticeFixture();
-  using handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
-  const { pending } = await runWithGatewayDetachedWorkContinuation(async () => ({
-    pending: Promise.all(
-      [NOTICE, NOTICE.replace("Health check", "Daily check")].map(async (text) =>
-        resolver.enqueueSessionEvent(text, {
-          agentId: "main",
-          jobId: job.id,
-          createIfMissing: true,
-          skipRepairAfterPost: true,
-          noticeMode: "post-or-queue",
-        }),
-      ),
-    ),
-  }));
-  await expect(pending).resolves.toEqual([{ ok: true }, { ok: true }]);
-  expect(await shownNoticeRoles("agent:main:main")).toEqual(["assistant", "assistant"]);
-  expect(handoff).not.toHaveBeenCalled();
-});
-
-it.each(["direct", "group"] as const)(
-  "keeps a first sign-in notice private when a %s chat opens during delivery",
-  async (chatType) => {
-    const { job, context, resolver } = await createNoticeFixture();
-    const sessionKey = "agent:main:main";
-    const target = await cronJobTurnTarget.captureCronJobTurnTarget({
-      job,
-      agentId: "main",
-      sessionKey,
-      context,
-      purpose: "notice",
-    });
-    using capture = vi.spyOn(cronJobTurnTarget, "captureCronJobTurnTarget");
-    capture.mockResolvedValueOnce(target);
-    replaceSessionEntrySync(
-      { agentId: "main", sessionKey },
-      { sessionId: "first-chat", chatType, updatedAt: 1 },
-    );
-    const pending = resolver.enqueueSessionEvent(NOTICE, {
-      agentId: "main",
-      jobId: job.id,
-      createIfMissing: true,
-      noticeMode: "post-or-queue",
-    });
-    if (chatType === "direct") {
-      await expect(pending).resolves.toEqual({ ok: true });
-      expect(await shownNoticeRoles(sessionKey)).toEqual(["assistant"]);
-    } else {
-      await expect(pending).rejects.toMatchObject({ code: "SESSION_DELIVERY_GENERATION_REVOKED" });
-      expect(await shownNoticeRoles(sessionKey)).toEqual([]);
-    }
-  },
-);
 
 it.each(["failed", "no exact session"] as const)(
   "keeps a possible-write notice visible without a model turn when direct posting has %s",

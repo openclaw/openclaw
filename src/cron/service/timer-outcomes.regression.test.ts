@@ -1085,59 +1085,6 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
 });
 
 it.each([
-  ["missing", undefined, "openclaw automations edit"],
-  ["replaced", undefined, "The saved subscription is unavailable. Sign in again"],
-  ["expired", "auth_permanent", undefined],
-  ["model-incompatible", "route_unavailable", undefined],
-  ["overloaded", "overloaded", undefined],
-  ["overflow", "context_overflow", "The input was too large for the model."],
-] as const)(
-  "reports a %s saved subscription without starting a model turn",
-  async (kind, reason, expected) => {
-    const owner = reason && reason !== "auth_permanent";
-    const enqueueSessionEvent = vi.fn();
-    const { state, apply, deferredNotifications } = outcomeFixture(
-      startedAt,
-      {
-        agentId: "main",
-        delivery: { mode: "none" },
-        ...(kind === "overloaded" ? { state: { consecutiveErrors: 3 } } : {}),
-        ...(owner ? { owner: { sessionKey: "agent:main:dashboard:owner" } } : {}),
-        inferenceBinding: {
-          source: "auto",
-          provider: "openai",
-          profileId: "openai:subscriber",
-          authRequirement: "subscription",
-        },
-      },
-      { enqueueSessionEvent },
-    );
-    const errors = {
-      missing: normalizeCronRunErrorText(refuseMissingCronPinnedAccount(new Error())),
-      expired: "Refresh token expired",
-      "model-incompatible":
-        "This model is unavailable with your saved accounts. Choose another model or account.",
-      overloaded: "Busy",
-      overflow: "Context length exceeded",
-    };
-    apply({
-      status: "error",
-      error:
-        kind === "replaced"
-          ? operatorRefusalText("automation-subscription-unavailable")
-          : errors[kind],
-      errorClassification: reason ? { kind: "reason", reason } : undefined,
-    });
-    expect(deferredNotifications).toMatchObject([{ noticeMode: "post-or-queue" }]);
-    await runPostPersistCronNotifications(state, deferredNotifications);
-    expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining(expected ?? 'Automation "outcome" failed'),
-      expect.objectContaining({ noticeMode: "post-or-queue" }),
-    );
-  },
-);
-
-it.each([
   { order: "after", after: 1, owner: undefined },
   { order: "after", after: 1, owner: { sessionKey: "agent:main:dashboard:owner" } },
   { order: "before", after: 1, owner: undefined },

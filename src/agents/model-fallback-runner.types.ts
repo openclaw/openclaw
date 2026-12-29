@@ -1,6 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
-import type { AuthProfileStore } from "./auth-profiles/types.js";
 import type {
   ModelFallbackErrorHandler,
   ModelFallbackResultClassifier,
@@ -9,7 +8,6 @@ import type {
   ModelFallbackStepHandler,
 } from "./model-fallback-attempt.js";
 import type {
-  FallbackAttempt,
   ModelFallbackCandidate,
   ModelFallbackRouteResolution,
 } from "./model-fallback.types.js";
@@ -25,23 +23,12 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   stickySessionFallback?: boolean;
   stickyRefusalFallback?: boolean;
   userLockedAuthProfileId?: string;
-  resolveCandidatePin?: (
-    candidate: ModelFallbackCandidate,
-    auth?: { store: AuthProfileStore; cfg: OpenClawConfig | undefined },
-    remaining?: readonly ModelFallbackCandidate[],
-  ) => string | null | undefined;
-  onAttemptFailure?: (
-    attempt: FallbackAttempt,
-    error: unknown,
-    pin?: string,
-  ) => "retry" | "stop" | undefined;
   resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
   prepareCandidateChain?: (candidates: readonly ModelFallbackCandidate[]) => Promise<void> | void;
   lane?: string;
   agentDir?: string;
   fallbacksOverride?: string[];
   requestedRouteResolution?: ModelFallbackRouteResolution;
-  requestedProfileId?: string;
   run: ModelFallbackRunFn<T>;
   onError?: ModelFallbackErrorHandler;
   onFallbackStep?: ModelFallbackStepHandler;

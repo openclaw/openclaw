@@ -104,13 +104,12 @@ If chat can't renew Gateway access, pause the job under **Automations**. Recreat
 
 ### Inference account continuity
 
-Jobs without a saved subscription follow chat account order. Main-session events use that session's model. Tool and delivery accounts stay separate.
+Scheduled runs follow the agent's chat settings and fallbacks. An update won't switch a job from a working saved subscription to an API key just because chat prefers the key. Main-session system events use the main session's model. Tool and delivery accounts are separate.
 
-- If the provider refuses renewal, the job tries another eligible subscription on the same model unless you pinned the account. The saved choice stays unchanged.
-- For jobs with saved subscriptions, naming a fallback key (`--fallbacks "openai/gpt-4o@openai:work"`) allows charges even after expiry. Saving a key alone doesn’t.
-- If recovery fails, sign in again. The job stays enabled.
+To pin an account, use `model@profile`, for example `openclaw automations edit <jobId> --model "openai/gpt-4.1@work"`. List accounts with `openclaw gateway call models.authStatus`. For Claude CLI's native login, select `anthropic/<model>@anthropic:claude-cli`.
 
-List accounts with `openclaw gateway call models.authStatus`. Pin one with `openclaw automations edit <jobId> --model "openai/gpt-4.1@work"` or use `anthropic/<model>@anthropic:claude-cli` for Claude CLI. Unpin with `--model <provider/model>`.
+- A pinned run uses only that account. If the profile no longer exists, the run stops before inference; choose another profile or remove the pin with `--model <provider/model>`.
+- If no account can run the job, the run fails with the provider's sign-in error and the job stays enabled.
 
 Model precedence for isolated jobs, highest first:
 

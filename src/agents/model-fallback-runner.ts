@@ -65,7 +65,6 @@ import { TranscriptContinuationUnsupportedError } from "./model-fallback-transcr
 import {
   isProviderRefusalFallbackAttempt,
   MODEL_FALLBACK_SKIPPED_CODE,
-  SAVED_ACCOUNT_ROUTE_UNAVAILABLE,
   type FallbackAttempt,
   type ModelFallbackCandidate,
 } from "./model-fallback.types.js";
@@ -131,9 +130,7 @@ async function runWithModelFallbackInternal<T>(
   const authRuntime =
     !params.skipAuthProfileRuntime &&
     params.cfg &&
-    (params.resolveCandidatePin ||
-      userLockedAuthProfileId ||
-      (await hasAnyAuthProfileStoreSourceAsync(params.agentDir)))
+    (userLockedAuthProfileId || (await hasAnyAuthProfileStoreSourceAsync(params.agentDir)))
       ? await modelFallbackAuthRuntimeLoader.load()
       : null;
   const authStore = authRuntime
@@ -152,7 +149,6 @@ async function runWithModelFallbackInternal<T>(
   const attempts: FallbackAttempt[] = [...(stickyFallback?.attempts ?? []), ...rateLimit.attempts];
   const profileIdsByCandidate = new Map<ModelFallbackCandidate, string[]>();
   let lastError: unknown;
-  let stopped = false;
   let requestedModelMemoryNotice: typeof MODEL_MEMORY_FAILURE_NOTICE | undefined;
   let transcriptRejection:
     | { provider: string; model: string; error: TranscriptContinuationUnsupportedError }
@@ -215,14 +211,8 @@ async function runWithModelFallbackInternal<T>(
     fallbackConfigured: hasFallbackCandidates,
   };
 
-  for (let i = 0; ; i += 1) {
-    if (stopped) {
-      break;
-    }
+  for (let i = 0; i < candidates.length || (await params.startsOver?.()); i += 1) {
     if (i >= candidates.length) {
-      if (!(await params.startsOver?.())) {
-        break;
-      }
       i = 0;
       attempts.length = 0;
       tlsFailedProviders.clear();
@@ -272,71 +262,40 @@ async function runWithModelFallbackInternal<T>(
     const observeCandidateDecision = (
       decision: ModelFallbackDecisionParams["decision"],
       extra: Partial<ModelFallbackDecisionParams> = {},
-    ) =>
-      observeDecision({
-        decision,
-        ...candObs,
-        ...extra,
-        ...(stopped ? { nextCandidate: undefined } : {}),
-      });
-    let pin = candidate.configuredFallbackProfileId;
+    ) => observeDecision({ decision, ...candObs, ...extra });
     let candidateAuthProfileReason: FallbackAttempt["authProfileReason"];
     const pushSkippedAttempt = (
       reason: FailoverReason,
       details: Omit<FallbackAttempt, "provider" | "model" | "reason" | "code">,
-    ) => {
-      const attempt: FallbackAttempt = {
+    ) =>
+      attempts.push({
         ...candidateRef,
         ...details,
         ...(candidateAuthProfileReason ? { authProfileReason: candidateAuthProfileReason } : {}),
         reason,
         code: MODEL_FALLBACK_SKIPPED_CODE,
-      };
-      attempts.push(attempt);
-      stopped = params.onAttemptFailure?.(attempt, undefined, pin) === "stop";
-    };
+      });
     const recordFailure = async (error: unknown, next: ModelFallbackCandidate | undefined) => {
-      let retry = false;
-      if (params.onAttemptFailure) {
-        const { reason, message } = describeFailoverError(error);
-        const action = params.onAttemptFailure(
-          { ...candidateRef, reason, error: message },
-          error,
-          pin,
-        );
-        stopped = action === "stop";
-        retry = action === "retry";
-      }
       await observeFailedCandidate({
         attempts,
         ...candObs,
         error,
-        nextCandidate: stopped ? undefined : retry ? candidate : next,
+        nextCandidate: next,
         authProfileReason: candidateAuthProfileReason,
       });
       await params.onError?.({ ...candidateRef, error, ...attemptContext });
-      return retry;
     };
 
     let candidateAuthProfileIds: string[] | undefined;
     let quotaRequiresAuthPreparation = false;
     let eligiblePin: string | undefined;
     if (authRuntime && authStore) {
-      const profiles = plan.profilesFor(
+      const { authSelection, profileIds, unavailableReason, pin } = plan.profilesFor(
         candidate,
         authStore,
-        params.resolveCandidatePin ? candidates.slice(nextCandidateIndex) : undefined,
         authRuntime,
       );
-      if (profiles === null) {
-        const error = SAVED_ACCOUNT_ROUTE_UNAVAILABLE;
-        pushSkippedAttempt("route_unavailable", { error, authProfileReason: "incompatible" });
-        await observeCandidateDecision("skip_candidate", { reason: "route_unavailable", error });
-        continue;
-      }
-      const { authSelection, profileIds, unavailableReason } = profiles;
-      eligiblePin = profiles.pin;
-      pin = eligiblePin ?? pin;
+      eligiblePin = pin;
       candidateAuthProfileReason =
         unavailableReason &&
         !eligiblePin &&
@@ -357,7 +316,6 @@ async function runWithModelFallbackInternal<T>(
         profileIdsByCandidate.set(candidate, candidateAuthProfileIds);
       }
     }
-    const dispatchPin = params.resolveCandidatePin ? pin : candidate.configuredFallbackProfileId;
     const candidateAuthScope = resolveFallbackAuthScope({
       userLockedAuthProfileId: eligiblePin,
       profileIds: candidateAuthProfileIds,
@@ -475,7 +433,9 @@ async function runWithModelFallbackInternal<T>(
         options: {
           ...runOptions,
           ...(attempts.length ? { previousAttempts: attempts.slice() } : {}),
-          ...(dispatchPin ? { configuredFallbackProfileId: dispatchPin } : {}),
+          ...(candidate.configuredFallbackProfileId
+            ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
+            : {}),
           isFinalFallbackAttempt: rateLimit.isFinalAttempt(candidates, i, tlsFailedProviders),
           modelRoutingProvenance: {
             requestedProvider: params.provider,
@@ -688,16 +648,13 @@ async function runWithModelFallbackInternal<T>(
       requestedModelMemoryNotice = MODEL_MEMORY_FAILURE_NOTICE;
     }
     lastError = normalized;
-    if (await recordFailure(normalized, candidates[failedNextCandidateIndex])) {
-      params.abortSignal?.throwIfAborted();
-      i -= 1;
-    } else if (failedNextCandidateIndex > i + 1) {
+    await recordFailure(normalized, candidates[failedNextCandidateIndex]);
+    if (failedNextCandidateIndex > i + 1) {
       i = failedNextCandidateIndex - 1;
     }
   }
 
   if (
-    !stopped &&
     transcriptRejection &&
     !(exhaustionResult && attempts.some(isProviderRefusalFallbackAttempt))
   ) {
@@ -709,7 +666,7 @@ async function runWithModelFallbackInternal<T>(
     throw transcriptRejection.error;
   }
 
-  if (!stopped && exhaustionResult) {
+  if (exhaustionResult) {
     const selected =
       latestClassifiedResult && params.mergeExhaustedResult
         ? {
@@ -729,7 +686,7 @@ async function runWithModelFallbackInternal<T>(
     };
   }
 
-  if (!stopped && isAgentHarnessPreflightError(lastError)) {
+  if (isAgentHarnessPreflightError(lastError)) {
     throw lastError;
   }
   if (operatorAuthority?.modelPolicy && attempts.length === 0) {

@@ -33,7 +33,6 @@ type Selection = Pick<
   | "agentId"
   | "agentDir"
   | "resolveConfiguredAuthProfileId"
-  | "resolveCandidatePin"
   | "sessionKey"
   | "sessionId"
   | "provider"
@@ -42,7 +41,6 @@ type Selection = Pick<
   | "userLockedAuthProfileId"
   | "fallbacksOverride"
   | "requestedRouteResolution"
-  | "requestedProfileId"
   | "resolveAgentHarnessRuntimeOverride"
 > & {
   onEligibilityChangeAt?: (at: number) => void;
@@ -55,9 +53,7 @@ export function planModelFallback(
 ) {
   const chain = resolveModelCandidateChain(params);
   const allowed = operatorModelPolicy ? chain.filter(operatorModelPolicy.allows) : chain;
-  const stickyFallback = params.resolveCandidatePin
-    ? undefined
-    : planStickySessionFallback(params, allowed);
+  const stickyFallback = planStickySessionFallback(params, allowed);
   const candidates = stickyFallback?.candidates ?? allowed;
   const requestedCandidate = candidates.find((candidate) => candidate.routeOrigin === "requested");
   return {
@@ -74,7 +70,6 @@ export function planModelFallback(
     profilesFor(
       candidate: ModelFallbackCandidate,
       authStore: AuthProfileStore,
-      remaining?: readonly ModelFallbackCandidate[],
       authRuntime?: ModelFallbackAuthRuntime,
     ) {
       const auth = authRuntime ?? {
@@ -82,12 +77,8 @@ export function planModelFallback(
         resolveAuthProfileOrderWithMetadata,
       };
       const authSelection = { cfg: params.cfg, store: authStore, provider: candidate.provider };
-      const candidatePin = params.resolveCandidatePin?.(candidate, authSelection, remaining);
-      if (candidatePin === null) {
-        return null;
-      }
       const eligiblePin = [
-        candidatePin ?? params.userLockedAuthProfileId?.trim(),
+        params.userLockedAuthProfileId?.trim(),
         candidate.configuredFallbackProfileId,
       ].find(
         (profileId) =>
@@ -114,9 +105,7 @@ export function planModelFallback(
           });
       let profileIds = profileOrder?.profileIds ?? [];
       if (eligiblePin) {
-        profileIds = params.resolveCandidatePin
-          ? [eligiblePin]
-          : [...new Set([eligiblePin, ...profileIds])];
+        profileIds = [...new Set([eligiblePin, ...profileIds])];
       }
       return {
         authSelection,
@@ -148,19 +137,9 @@ export function previewModelFallbackAttempt(
   );
   const { authStore, sessionId } = params;
   const { candidates } = plan.orderByRateLimit(authStore);
-  for (const [index, candidate] of candidates.entries()) {
+  for (const candidate of candidates) {
     const role = plan.roleFor(candidate);
-    const profiles =
-      authStore && params.cfg
-        ? plan.profilesFor(
-            candidate,
-            authStore,
-            params.resolveCandidatePin ? candidates.slice(index + 1) : undefined,
-          )
-        : undefined;
-    if (profiles === null) {
-      continue;
-    }
+    const profiles = authStore && params.cfg ? plan.profilesFor(candidate, authStore) : undefined;
     const profileIds =
       profiles?.profileIds.length &&
       !planFallbackCandidateHarnessAuth({ ...params, ...candidate }).skipsProviderAuthCooldown
