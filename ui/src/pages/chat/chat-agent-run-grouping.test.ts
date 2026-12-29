@@ -155,6 +155,9 @@ describe("coalesceAgentRunFrames", () => {
     const runId = "run-heartbeat-handoff";
     const stream = streamRun(runId, `send:${runId}`, "reading:heartbeat-handoff");
     const live = requireFrame(coalesceAgentRunFrames([userBoundary(runId), stream])[1]);
+    const tool = group("tool", "check", runId);
+    const rows = coalesceAgentRunFrames([userBoundary(), assistant("previous", {}), tool, stream]);
+    expect(rows.slice(2)).toMatchObject([{ key: live.key, parts: [tool, stream] }]);
     const persistedBoundary = group("assistant", "persisted-after-heartbeat", runId, {
       api: "cli",
       idempotencyKey: `cli-assistant:${runId}`,

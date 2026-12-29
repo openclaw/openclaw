@@ -356,6 +356,9 @@ export function coalesceAgentRunFrames(
       chatItemGroups(item).some(groupEndsRunInFailure);
     if (runId && runId !== candidateRunId) {
       flush();
+      if (boundaryId) {
+        boundaryId = candidateBoundaryId ?? `send:${candidateRunId}`;
+      }
     }
     runId = candidateRunId;
     addPart(item);
