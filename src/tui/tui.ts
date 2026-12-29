@@ -2429,7 +2429,26 @@ async function runConfiguredTui(
     return undefined;
   });
 
+  const handleConfigChanged = (payload: unknown) => {
+    const paths = asOptionalObjectRecord(payload)?.changedPaths;
+    const entry = `agents.entries.${state.currentAgentId}`;
+    if (
+      !Array.isArray(paths) ||
+      !["name", "identity", "identity.name"].some((key) => paths.includes(`${entry}.${key}`))
+    ) {
+      return;
+    }
+    const generation = connectionGeneration;
+    const current = () => isCurrentConnection(generation);
+    void refreshAgents(current).then(() => {
+      if (current()) {
+        tui.requestRender();
+      }
+    });
+  };
+
   const eventHandlers = new Map([
+    ["config.changed", handleConfigChanged],
     ["chat", handleChatEvent],
     ["chat.side_result", handleBtwEvent],
     ["agent", handleAgentEvent],

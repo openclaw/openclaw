@@ -4,7 +4,10 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
+import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
+import { createHostWorkspaceEditTool } from "../agents/agent-tools.read.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { registerRuntimeConfigWriteListener } from "../config/runtime-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
@@ -14,6 +17,7 @@ import { MOLTY_IDENTITY } from "../shared/first-run-welcome.js";
 import { agentsHandlers } from "./server-methods/agents.js";
 import * as chatSend from "./server-methods/chat-send-handler.js";
 import { setupSessionCreateTestHarness } from "./server.sessions.create.test-support.js";
+import { writeGatewayConfig } from "./test-helpers.config-runtime.js";
 import {
   dispatchInboundMessageMock,
   gatewayReplyMock,
@@ -41,10 +45,12 @@ afterEach(() => {
   testState.agentsConfig = undefined;
 });
 
-test("fresh setup opens an empty saved welcome without dispatching or replaying", async ({
+test("fresh setup waits for the first chat and saves the chosen name from the workspace", async ({
   signal,
 }) => {
-  await createSessionStoreDir();
+  const { dir } = await createSessionStoreDir();
+  const workspace = path.join(dir, "workspace");
+  await writeGatewayConfig({ agents: { defaults: { workspace } } });
   const { ws } = await openClient();
   try {
     const list = () => rpcReq(ws, "sessions.list", { excludeSystem: true, excludeCron: true });
@@ -81,6 +87,57 @@ test("fresh setup opens an empty saved welcome without dispatching or replaying"
       `data:image/svg+xml;base64,${(await fs.readFile("apps/macos/Icon.icon/Assets/molty.svg")).toString("base64")}`,
     );
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+
+    const file = path.join(workspace, "IDENTITY.md");
+    await fs.appendFile(file, "\n- Vibe: Friendly\n");
+    for (const [chat, before, name] of [
+      [sessionKey, "Molty", "Clawtrice"],
+      ["agent:main:main", "Clawtrice", "Nova"],
+    ] as const) {
+      gatewayReplyMock.mockImplementationOnce(async (ctx, opts) => {
+        const edit = wrapToolWithBeforeToolCallHook(createHostWorkspaceEditTool(workspace), {
+          agentId: "main",
+          trigger: "user",
+          workspaceDir: workspace,
+          requester: { senderIsOwner: ctx.TurnGrant?.owner },
+        });
+        await withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey: chat,
+            operatorAuthority: opts?.operatorAuthority,
+            receiptAuthority: () => signal.throwIfAborted(),
+          },
+          () =>
+            edit.execute(`edit-${name}`, {
+              path: "IDENTITY.md",
+              edits: [{ oldText: `- Name: ${before}`, newText: `- Name: ${name}` }],
+            }),
+        );
+        return { text: "Saved." };
+      });
+      const runId = `welcome-rename-${name}`;
+      expect(
+        await rpcReq(ws, "chat.send", {
+          sessionKey: chat,
+          idempotencyKey: runId,
+          message: `I'd like to call you ${name}.`,
+        }),
+      ).toMatchObject({ ok: true });
+      expect(await rpcReq(ws, "agent.wait", { runId }, signal)).toMatchObject({
+        ok: true,
+        payload: { status: "ok" },
+      });
+      const saved = await fs.readFile(file, "utf8");
+      expect(saved).toContain(`- Name: ${name}`);
+      expect(saved).toContain("- Vibe: Friendly");
+      expect.soft(await rpcReq(ws, "agents.list", {})).toMatchObject({
+        payload: { agents: [{ id: "main", name, identity: { name } }] },
+      });
+      expect.soft(await rpcReq(ws, "agent.identity.get", { agentId: "main" })).toMatchObject({
+        payload: { name, avatar: MOLTY_IDENTITY.avatar },
+      });
+    }
   } finally {
     await closeGatewayTestWebSocket(ws);
   }

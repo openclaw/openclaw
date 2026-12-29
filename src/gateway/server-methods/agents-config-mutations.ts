@@ -1,7 +1,13 @@
+import path from "node:path";
 import { createAgent } from "../../agents/agent-create.js";
 import { hasAgentRosterProperty, tryResolveSoleAgentId } from "../../agents/agent-roster.js";
+import { resolveAgentConfig } from "../../agents/agent-scope-config.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
+import { parseIdentityMarkdown, sanitizeAgentIdentityLine } from "../../agents/identity-file.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
+import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
+import { DEFAULT_IDENTITY_FILENAME } from "../../agents/workspace-bootstrap-policy.js";
+import { readWorkspaceFileWithGuards } from "../../agents/workspace-file-read.js";
 import {
   applyAgentConfig,
   findAgentEntryIndex,
@@ -9,11 +15,17 @@ import {
   pruneAgentConfig,
 } from "../../commands/agents.config.js";
 import { mutateConfigFileWithRetry, transformConfigFileWithRetry } from "../../config/config.js";
+import { containsEnvVarReference } from "../../config/env-substitution.js";
 import type { ConfigWriteOptions } from "../../config/io.js";
-import { copyRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
+import {
+  attachRuntimeConfigWriteApplication,
+  copyRuntimeConfigWriteApplication,
+  createRuntimeConfigWriteApplication,
+} from "../../config/runtime-write-application.js";
 import { resolveSessionTranscriptsDirForAgent } from "../../config/sessions.js";
 import type { AgentConfig } from "../../config/types.agents.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 
 type AgentDeleteMutationResult = {
   workspaceDir: string;
@@ -90,7 +102,10 @@ export function createAgentConfigEntry(
 }
 
 export async function updateAgentConfigEntry(
-  params: AgentConfigUpdate & { assertCurrent?: () => void },
+  params: AgentConfigUpdate & {
+    assertCurrent?: () => void;
+    validate?: (cfg: OpenClawConfig) => void;
+  },
   writeOptions?: ConfigWriteOptions,
 ): Promise<void> {
   const selectionModules = params.agentRuntime
@@ -115,6 +130,7 @@ export async function updateAgentConfigEntry(
     }),
     mutate: async (draft) => {
       validateSelection = undefined;
+      params.validate?.(draft);
       const configured = isConfiguredAgent(draft, params.agentId);
       if (!configured && !isImplicitAgentModelUpdate(draft, params)) {
         throw new AgentConfigPreconditionError(`agent "${params.agentId}" not found`);
@@ -153,6 +169,83 @@ export async function updateAgentConfigEntry(
       Object.assign(draft, latestNextConfig);
     },
   });
+}
+
+export async function prepareAgentIdentityEdit(
+  cfg: OpenClawConfig,
+  agentId: string,
+  assertCurrent: (() => void) | undefined,
+) {
+  const previous = resolveAgentConfig(cfg, agentId)?.identity?.name;
+  const dir = resolveAgentWorkspaceDir(cfg, agentId);
+  if (!isConfiguredAgent(cfg, agentId) || getAgentWorkspaceAccess(dir)) {
+    return;
+  }
+  const readName = async () => {
+    const file = await readWorkspaceFileWithGuards({
+      workspaceDir: dir,
+      filePath: path.join(dir, DEFAULT_IDENTITY_FILENAME),
+      rejectAliases: true,
+    });
+    if (!file.ok && file.reason !== "path") {
+      return null;
+    }
+    return file.ok ? parseIdentityMarkdown(file.content)?.name : undefined;
+  };
+  const before = await readName();
+  return async () => {
+    const updated = await readName();
+    if (before === null || updated === null) {
+      return "Could not verify the agent name. Do not report a successful rename.";
+    }
+    if (!updated || updated === previous) {
+      return undefined;
+    }
+    if (!assertCurrent) {
+      return "The name in IDENTITY.md differs from agent settings. Only the owner can save the new name in settings.";
+    }
+    if (updated === before) {
+      return `The name in IDENTITY.md is unchanged and differs from settings. If the user asked to save that name, run openclaw agents set-identity --agent ${agentId} --name "<name>" with the name safely quoted. Confirm only on success.`;
+    }
+    const name = sanitizeAgentIdentityLine(updated);
+    const failed = "The identity file changed, but I couldn’t confirm the name in agent settings.";
+    if (containsEnvVarReference(name)) {
+      throw new Error(failed);
+    }
+    const application = createRuntimeConfigWriteApplication(
+      captureGatewayRootWorkAdmissionContinuationScope()?.run,
+    );
+    let alreadySaved = false;
+    try {
+      await updateAgentConfigEntry(
+        {
+          agentId,
+          identity: { name },
+          assertCurrent,
+          validate: (latest) => {
+            if (resolveAgentWorkspaceDir(latest, agentId) !== dir || getAgentWorkspaceAccess(dir)) {
+              throw new AgentConfigPreconditionError("Agent workspace changed");
+            }
+            const current = resolveAgentConfig(latest, agentId)?.identity?.name;
+            if (current !== previous) {
+              alreadySaved = current === name;
+              throw new AgentConfigPreconditionError("Agent identity changed");
+            }
+          },
+        },
+        attachRuntimeConfigWriteApplication({}, application),
+      );
+    } catch (error) {
+      if (alreadySaved && error instanceof AgentConfigPreconditionError) {
+        return undefined;
+      }
+      throw new Error(failed, { cause: error });
+    }
+    if (!application.claimed || (await application.result) !== "applied") {
+      throw new Error(failed);
+    }
+    return "OpenClaw saved the new name in agent settings.";
+  };
 }
 
 export async function deleteAgentConfigEntry(params: {

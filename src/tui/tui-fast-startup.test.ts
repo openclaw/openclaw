@@ -218,6 +218,37 @@ describe("runTui progressive non-blocking startup", () => {
     expect(term.stopped).toBe(true);
   });
 
+  it("shows a renamed agent in the footer without reconnecting", async () => {
+    const { ctrl, runPromise, term } = await startTui("agent:main:main");
+    ctrl.backend.onConnected?.();
+    ctrl.resolveAgents();
+    ctrl.resolveMainHistory();
+    try {
+      await vi.waitFor(() => expect(term.renderedText()).toContain("local ready"));
+      for (const [field, name] of [
+        ["identity", "Clawtrice"],
+        ["identity.name", "Nova"],
+      ] as const) {
+        vi.mocked(ctrl.backend.listAgents).mockResolvedValue({
+          defaultId: "main",
+          mainKey: "main",
+          scope: "per-sender",
+          agents: [{ id: "main", name }],
+        });
+        ctrl.backend.onEvent?.({
+          event: "config.changed",
+          payload: { changedPaths: [`agents.entries.main.${field}`] },
+        });
+        await vi.waitFor(() =>
+          expect(term.renderedText()).toContain(`agent main (${name}) | session main`),
+        );
+      }
+    } finally {
+      term.emitInput("\u0004");
+      await runPromise;
+    }
+  });
+
   it("queues a prompt submitted while connecting/hydrating and sends it once after history loads", async () => {
     const { ctrl, runPromise, term } = await startTui("agent:main:main");
 

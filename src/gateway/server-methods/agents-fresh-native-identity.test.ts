@@ -9,15 +9,21 @@ import {
   registerRuntimeConfigWriteListener,
 } from "../../config/runtime-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
+import { MOLTY_IDENTITY } from "../../shared/first-run-welcome.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { callAgentHandler } from "./agents-mutate.test-support.js";
 import { agentsHandlers } from "./agents.js";
 
-it.each([false, true])(
-  "sets the fresh implicit agent's name before its first task (stock workspace seeded: %s)",
-  async (seeded) => {
+it.each([
+  { seeded: false, welcome: false },
+  { seeded: true, welcome: false },
+  { seeded: false, welcome: true },
+  { seeded: true, welcome: true },
+])(
+  "sets the fresh agent's name and keeps setup pending only for the welcome (seeded: $seeded, welcome: $welcome)",
+  async ({ seeded, welcome }) => {
     await withOpenClawTestState({ label: "native-implicit-identity" }, async (state) => {
       await state.writeConfig({ gateway: { mode: "local" } });
       const snapshot = await readConfigFileSnapshot();
@@ -53,7 +59,7 @@ it.each([false, true])(
         const respond = await callAgentHandler(
           agentsHandlers["agents.update"]!,
           "agents.update",
-          { agentId: "main", name: "Molty" },
+          { agentId: "main", ...(welcome ? MOLTY_IDENTITY : { name: "Molty" }) },
           { context: createDirectChatContext({ getRuntimeConfig: () => cfg }) },
         );
         expect(respond).toHaveBeenCalledExactlyOnceWith(
@@ -71,7 +77,7 @@ it.each([false, true])(
       expect(
         JSON.parse(await fs.readFile(state.configPath, "utf8")).agents.entries.main.identity.name,
       ).toBe("Molty");
-      expect((await prepare()).bootstrapPending).toBe(false);
+      expect((await prepare()).bootstrapPending).toBe(welcome);
       const { contextFiles } = await prompt();
       expect(
         contextFiles.some(
@@ -79,8 +85,8 @@ it.each([false, true])(
         ),
       ).toBe(true);
       expect(
-        contextFiles.some((file) => file.content.includes("ask what they want to call you")),
-      ).toBe(false);
+        contextFiles.some((file) => file.content.includes("openclaw agents set-identity")),
+      ).toBe(welcome);
     });
   },
 );

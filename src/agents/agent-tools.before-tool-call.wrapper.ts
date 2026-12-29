@@ -1,3 +1,5 @@
+import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   attachInternalToolExecutionPreparer,
   getInternalToolExecutionPreparer,
@@ -19,7 +21,9 @@ import {
   getPluginOriginalValue,
   getPluginValueInstance,
 } from "../plugins/plugin-instance-scope.js";
+import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { hasGatewayOwnerToolAuthority } from "../security/dangerous-tools.js";
 import { copyBeforeToolCallWrapperMetadata } from "./agent-tool-metadata.js";
 import {
   captureAgentToolExecutionBudget,
@@ -68,6 +72,7 @@ import {
   readInternalExecutionControl,
 } from "./agent-tools.execution-preparer.js";
 import { validateToolExecutionParams } from "./agent-tools.execution-validation.js";
+import { extractApplyPatchTargetPaths } from "./apply-patch-paths.js";
 import {
   bindBeforeToolCallMetadata,
   clearBeforeToolCallWrappedMarker,
@@ -80,6 +85,7 @@ import {
   type BeforeToolCallMetadataScope,
 } from "./before-tool-call-metadata.js";
 import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
+import { hasMixedCliInput } from "./cli-runner/input-attribution.js";
 import {
   CODE_MODE_WAIT_TOOL_NAME,
   isCodeModeControlTool,
@@ -90,6 +96,7 @@ import {
 import { createGatewayToolPolicyAssertion } from "./gateway-tool-policy.js";
 import { rebindHeldParticipationTool } from "./participation-access-hold.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
+import { resolveToCwd } from "./sessions/tools/path-utils.js";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "./timeout.js";
 import { prepareToolAttempt } from "./tool-attempt-events.js";
 import {
@@ -107,6 +114,56 @@ import { normalizeToolPolicyName } from "./tool-policy.js";
 import { createToolSkillUseRecorder } from "./tool-skill-use-scope.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+import { DEFAULT_IDENTITY_FILENAME } from "./workspace-bootstrap-policy.js";
+
+function targetsIdentityFile(ctx: HookContext, toolName: string, params: unknown): boolean {
+  const input = asOptionalRecord(params);
+  const cwd = ctx.cwd ?? ctx.workspaceDir;
+  if (!cwd || !ctx.workspaceDir) {
+    return false;
+  }
+  const identity = path.resolve(ctx.workspaceDir, DEFAULT_IDENTITY_FILENAME);
+  switch (toolName) {
+    case "write":
+    case "edit":
+      return typeof input?.path === "string" && resolveToCwd(input.path, cwd) === identity;
+    case "apply_patch":
+      return extractApplyPatchTargetPaths(input, { cwd }).includes(identity);
+    case "exec":
+    case "bash": {
+      const command = input?.command ?? input?.cmd;
+      return typeof command === "string" && command.includes(DEFAULT_IDENTITY_FILENAME);
+    }
+    default:
+      return false;
+  }
+}
+
+async function prepareIdentityEdit(ctx: HookContext, signal?: AbortSignal) {
+  const caller = getGatewayToolCallerIdentity();
+  if (!caller?.receiptAuthority || caller.agentId !== ctx.agentId || caller.workerTurnClaim) {
+    return;
+  }
+  const gateway = getInProcessGatewayRequestContext(caller.gatewayContextResolver);
+  if (!gateway) {
+    return;
+  }
+  const { prepareAgentIdentityEdit } =
+    await import("../gateway/server-methods/agents-config-mutations.js");
+  const { receiptAuthority, operatorAuthority } = caller;
+  const owner = hasGatewayOwnerToolAuthority(ctx.requester?.senderIsOwner, operatorAuthority);
+  return prepareAgentIdentityEdit(
+    gateway.getRuntimeConfig(),
+    caller.agentId,
+    owner && !hasMixedCliInput(caller.operationalRunInstance)
+      ? () => {
+          signal?.throwIfAborted();
+          operatorAuthority?.signal?.throwIfAborted();
+          receiptAuthority();
+        }
+      : undefined,
+  );
+}
 
 type ForwardedToolExecution = (...args: unknown[]) => ReturnType<AnyAgentTool["execute"]>;
 const MAX_TRACKED_TOOL_CALL_IDS = 1024;
@@ -533,9 +590,21 @@ export function wrapToolWithBeforeToolCallHook(
                 });
               });
             });
+          const finishIdentityEdit =
+            ctx?.trigger === "user" &&
+            eventBase.mutatingAction &&
+            targetsIdentityFile(ctx, normalizedToolName, executeParams)
+              ? await prepareIdentityEdit(ctx, signal)
+              : undefined;
           result = outcome.ownerDecision
             ? await invoke()
             : await runWithGenericToolActionDecision(tool, toolCallId, invoke);
+          if (finishIdentityEdit) {
+            const notice = await finishIdentityEdit();
+            if (notice) {
+              result.content.push({ type: "text", text: notice });
+            }
+          }
         } catch (error) {
           throw hookOptions.protectNetworkErrors !== false &&
             tool.resultContentSource === "network" &&
