@@ -106,6 +106,12 @@ function unknownCommandsAttention(unknown: UnknownCommands): SidebarAttentionIte
     dismissal: {
       kind: "openClawIdUnknownCommands",
       signature: `${unknown.endedAccess}\n${unknown.count}`,
+      coveredBy: (dismissed) => {
+        const [access, count] = dismissed.split("\n");
+        return (
+          access === unknown.endedAccess && unknown.count !== null && unknown.count <= Number(count)
+        );
+      },
     },
     signature,
     label: text.label,
