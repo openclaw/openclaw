@@ -319,7 +319,7 @@ function sealedRetirement(f: ReturnType<typeof fixture>, key = "a".repeat(64)) {
   expect(result.status, result.stderr).toBe(0);
   const plan = JSON.parse(result.stdout);
   const canonical = createHash("sha256").update(JSON.stringify(plan)).digest("base64url");
-  const bytes = JSON.stringify(Object.fromEntries(Object.entries(plan).reverse()), null, 2);
+  const bytes = JSON.stringify(Object.fromEntries(Object.entries(plan).toReversed()), null, 2);
   const path = join(f.home, "retirement.json");
   writeFileSync(path, bytes);
   const sha = createHash("sha256").update(bytes).digest("hex");
@@ -383,19 +383,20 @@ retireAnchorDependencies(anchor, () => fs.rmSync(anchor.path, { recursive: true 
 
   it("restores without evicting that key in the same sweep or changing the four-newest ranking", () => {
     const f = fixture();
-    const keys = [..."abcdef"].map((letter) => letter.repeat(64));
-    for (const key of keys) {
-      createSettledPrCacheEntry(f.cache, key);
+    const key = "a".repeat(64);
+    const remainingKeys = ["b", "c", "d", "e", "f"].map((letter) => letter.repeat(64));
+    for (const entryKey of [key, ...remainingKeys]) {
+      createSettledPrCacheEntry(f.cache, entryKey);
     }
     const sealed = sealedRetirement(f);
-    renameSync(join(f.cache, keys[0]), sealed.staged);
-    const dryRun = operatorRetirement(f, "--dry-run", "--key", keys[0]);
+    renameSync(join(f.cache, key), sealed.staged);
+    const dryRun = operatorRetirement(f, "--dry-run", "--key", key);
     expect(dryRun.status).not.toBe(0);
     expect(existsSync(sealed.staged)).toBe(true);
     sweep(f.cache);
-    expect(prCacheEntries(f.cache).toSorted()).toEqual([keys[0], ...keys.slice(2)]);
+    expect(prCacheEntries(f.cache).toSorted()).toEqual([key, ...remainingKeys.slice(1)]);
     expect(existsSync(sealed.staged)).toBe(false);
-    const restored = operatorRetirement(f, "--dry-run", "--key", keys[0]);
+    const restored = operatorRetirement(f, "--dry-run", "--key", key);
     expect(restored.status, restored.stderr).toBe(0);
     expect(JSON.parse(restored.stdout)).toEqual(sealed.plan);
   });
@@ -504,7 +505,10 @@ retireDependencyCache(${JSON.stringify(sealed.path)}, ${JSON.stringify(sealed.sh
           ).run(
             join(f.cache, "retired-fixture"),
             "a".repeat(64),
-            ...Object.values(sealed.plan.installation),
+            sealed.plan.installation.dev,
+            sealed.plan.installation.ino,
+            sealed.plan.installation.uid,
+            sealed.plan.installation.mode,
           );
         }
       } finally {
