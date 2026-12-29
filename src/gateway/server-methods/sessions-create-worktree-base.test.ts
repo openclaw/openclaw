@@ -194,6 +194,7 @@ test.each([
     expect(checkout).toHaveBeenCalledWith(
       expect.objectContaining({
         checkoutCommit: (await git(workspace, "rev-parse", "main")).stdout.trim(),
+        checkoutFromRef: true,
         runSetupScript: false,
       }),
     );
@@ -1089,9 +1090,14 @@ test.each(["fresh", "late reuse", "wrong origin", "requested port"] as const)(
   },
 );
 
-test.each(["local", "remote", "incognito"] as const)(
-  "chat.send keeps an accepted %s base pinned after setup fails and its branch moves",
-  async (source) => {
+test.each([
+  ["chat.send", "local"],
+  ["chat.send", "remote"],
+  ["chat.send", "incognito"],
+  ["sessions.create", "local"],
+] as const)(
+  "%s keeps an accepted %s base pinned after setup fails and its branch moves",
+  async (method, source) => {
     const { workspace, storePath: durablePath } = await workspaceFixture("pinned-worktree-base");
     const incognito = source === "incognito";
     const storePath = incognito
@@ -1099,6 +1105,7 @@ test.each(["local", "remote", "incognito"] as const)(
       : durablePath;
     await git(workspace, "branch", "base");
     const acceptedCommit = (await git(workspace, "rev-parse", "base")).stdout.trim();
+    using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
     using setup = await observeSetup(workspace);
     if (source === "remote") {
       await git(workspace, "config", "protocol.https.allow", "never");
@@ -1137,10 +1144,28 @@ test.each(["local", "remote", "incognito"] as const)(
         },
       });
       expect(await managedWorktrees.findLiveByOwner("session", sessionKey)).toBeUndefined();
+      expect(checkout).toHaveBeenCalledWith(
+        expect.objectContaining({
+          baseRef: "base",
+          checkoutCommit: acceptedCommit,
+          checkoutFromRef: true,
+        }),
+      );
       await git(workspace, "commit", "--allow-empty", "-m", "move base");
       await git(workspace, "branch", "-f", "base", "HEAD");
-      await sendRun(sessionKey, "retry", "retry-pinned-base", options);
+      if (method === "sessions.create") {
+        await requestOk(method, { agentId: "main", key: sessionKey, message: "retry" }, options);
+      } else {
+        await sendRun(sessionKey, "retry", "retry-pinned-base", options);
+      }
       await settleWorkspaceRuns(context, storePath, sessionKey);
+      expect(checkout).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          baseRef: "base",
+          checkoutCommit: acceptedCommit,
+          checkoutFromRef: false,
+        }),
+      );
       expect(setup.start).toHaveBeenCalledOnce();
       expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
       const worktree = await managedWorktrees.findLiveByOwner("session", sessionKey);

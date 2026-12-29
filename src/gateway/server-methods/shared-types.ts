@@ -559,6 +559,8 @@ export type GatewayRequestHandlerOptions = Omit<
     assertCurrent: () => void;
     resolveOnly?: true;
   }) => Promise<void>;
+  /** Commit resolved for this opening turn, never a pin loaded from an earlier attempt. */
+  resolvedWorktreeBase?: string;
   sessionCreationOperation?: import("../../config/sessions/session-creation-operation.js").SessionCreationOperation;
   withSessionTurnAuthority?: <T>(
     target: { sessionKey: string; agentId?: string; sessionId: string },
