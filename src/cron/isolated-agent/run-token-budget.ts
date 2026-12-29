@@ -22,8 +22,6 @@ export class CronTokenBudgetReachedError extends Error {
   }
 }
 
-export type CronRunTokenBudget = ReturnType<typeof createCronRunTokenBudget>;
-
 export function createCronRunTokenBudget(params: {
   tokenBudget: number | undefined;
   stop: (error: CronTokenBudgetReachedError) => void;

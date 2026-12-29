@@ -1,5 +1,3 @@
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -9,6 +7,7 @@ import {
   clearMemoryPluginState,
   registerMemoryCapability,
 } from "../../plugins/memory-state.test-fixtures.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import { createModifiedMemoryFlushPlan } from "./agent-runner-memory.test-support.js";
 import {
@@ -43,6 +42,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => clearMemoryPluginState());
+const storeDirs = useSessionStoreTempDirs(afterEach, "unreadable-history-");
 
 function runAccounting(
   alreadyFlushed: boolean,
@@ -125,7 +125,7 @@ it.each([
         attempts: [],
       });
     }
-    const workspaceDir = await mkdtemp(path.join(tmpdir(), "unreadable-history-"));
+    const workspaceDir = storeDirs.make();
     const storePath = path.join(workspaceDir, "sessions.json");
     const sessionKey = "agent:main:main";
     await writeTestSessionStore(storePath, sessionKey, {
