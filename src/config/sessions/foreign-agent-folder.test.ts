@@ -6,6 +6,7 @@ import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-d
 import { repairLegacySessionEntryStates } from "../../commands/doctor-session-delivery-state.js";
 import { listOrphanAgentDirs } from "../../commands/doctor-state-integrity.orphan-dirs.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
@@ -316,6 +317,15 @@ it("upgrades an unused folder under its registered owner", async () => {
   const cfg: OpenClawConfig = { agents: { entries: { main: {}, ext: {} } } };
   const { targets } = await discoverDatabases(stateDir, cfg, env);
   expect(targets.find((target) => target.path === database)?.agentId).toBe("ext");
+});
+
+it("holds an unreadable second folder back under its own name", async () => {
+  const { env, stateDir, database } = await createDatabases({ formerext: "ext", ext: "ext" });
+  fs.writeFileSync(database, "not a database".repeat(100));
+  const cfg: OpenClawConfig = { agents: { entries: { main: {}, ext: {} } } };
+  await discoverDatabases(stateDir, cfg, env, { skipCorruptAgentStores: true });
+  expect(readAgentDatabaseAdmissionRefusal("formerext", { env })?.paths).toEqual([database]);
+  expect(readAgentDatabaseAdmissionRefusal("ext", { env })).toBeUndefined();
 });
 
 it("upgrades a new agent whose folder was once registered to another agent", async () => {

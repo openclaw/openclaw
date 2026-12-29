@@ -278,7 +278,8 @@ export async function discoverDatabases(
     const owners = registeredAgents.filter((it) => it.path === file).map((it) => it.agentId);
     const agentId = owners.includes(name) ? name : (owners[0] ?? name);
     if (!retainedAgentIds.has(agentId)) {
-      await add("agent", file, agentId);
+      await add("agent", file, name);
+      Object.assign(targets.find((it) => it.path === path.resolve(file)) ?? {}, { agentId });
     }
   }
   const configuredAgents = resolveConfiguredAgentDatabaseTargets(config, {

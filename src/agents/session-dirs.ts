@@ -16,10 +16,17 @@ export function isLeftoverFolder(folder: string): boolean {
   const siblingDatabase = (id: string) =>
     path.join(path.dirname(folder), id, "agent", "openclaw-agent.sqlite");
   const pathname = siblingDatabase(path.basename(folder));
-  if (agentEngineInput() || seen.has(pathname) || !fsSync.existsSync(pathname)) {
-    return false;
-  }
   try {
+    if (
+      agentEngineInput() ||
+      seen.has(pathname) ||
+      !fsSync.existsSync(pathname) ||
+      fsSync
+        .readdirSync(path.dirname(folder))
+        .filter((it) => fsSync.existsSync(siblingDatabase(it))).length < 2
+    ) {
+      return false;
+    }
     const inspection = inspectOpenClawAgentDatabaseOwner(pathname);
     const owner = inspection.status === "owned" ? inspection.agentId : undefined;
     if (owner === normalizeAgentId(path.basename(folder))) {
