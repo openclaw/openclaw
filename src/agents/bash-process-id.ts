@@ -4,10 +4,6 @@ import { createSessionSlug } from "./session-slug.js";
 
 const bootId = randomBytes(6).toString("hex");
 
-export function isCurrentBootProcessId(id: string): boolean {
-  return id.endsWith(`:${bootId}`);
-}
-
 export function createProcessSessionId(): string {
   return `${createSessionSlug((slug) => isProcessSessionIdTaken(`${slug}:${bootId}`))}:${bootId}`;
 }

@@ -179,7 +179,7 @@ After a crash, detached processes may survive. Check for them before you repeat 
 
 - `process` sees commands from its own session and parent sessions of the same agent. It does not see sibling sessions or other agents. Participants can only list, poll, and read logs.
 - `kill` returns `cancellationRequested: true` before the process has stopped. Use `poll` to confirm. `finalizationFailed: true` means cleanup failed.
-- `poll` and `log` also accept a session ID without the suffix after `:`, when it matches one visible command started since the last Gateway restart. Other actions need the full ID.
+- Use the full session ID, including the suffix after `:`. If you leave the suffix out, `process` does nothing and lists the full IDs of the matching commands you can access.
 - An unknown session ID does not prove that the process stopped.
 - `waitingForInput` appears when a session accepts input and has been idle for 15 seconds. Read `log` first, then send input.
 - `log` without `offset` and `limit` returns the last 200 lines. With only `offset`, it returns everything from that line.

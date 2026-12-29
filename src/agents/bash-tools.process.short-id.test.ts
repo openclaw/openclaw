@@ -1,13 +1,20 @@
-import { afterEach, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
 import { resolveCronPayloadOutcome } from "../cron/isolated-agent/helpers.js";
 import { resetDiagnosticSessionStateForTest } from "../logging/diagnostic-session-state.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createProcessSessionId } from "./bash-process-id.js";
 import {
   addSession,
   appendOutput,
+  getFinishedSession,
   getSession,
   markExited,
+  recordNotifyOnExitRemoval,
   type ProcessSession,
 } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
@@ -15,9 +22,11 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import { createProcessTool } from "./bash-tools.process.js";
 import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
 import { getTextContent } from "./test-helpers/agent-tools-fs-helpers.js";
+import { isToolResultError } from "./tool-result-error.js";
 import { createToolTerminalObserver } from "./tool-terminal-outcome.js";
 
 const OLD_BOOT = "000000000000";
+const UNKNOWN = "no-such-command";
 const scope = { scopeKey: "caller" };
 
 afterEach(() => {
@@ -36,99 +45,103 @@ function start(overrides: Partial<ProcessSession> = {}) {
   return { session, id, shortId: id.slice(0, id.lastIndexOf(":")) };
 }
 
-const call = (action: string, sessionId: string, extra: Record<string, unknown> = {}) =>
-  createProcessTool(scope).execute(action, { action, sessionId, ...extra });
+type Result = Awaited<ReturnType<ReturnType<typeof createProcessTool>["execute"]>>;
+const call = (action: string, sessionId: string) =>
+  createProcessTool(scope).execute(action, { action, sessionId });
 
-async function expectMissing(action: string, sessionId: string, hiddenId?: string) {
-  const result = await call(action, sessionId);
-  expect(result.details).toMatchObject({ status: "failed" });
-  expect(getTextContent(result)).toContain(`Process ${sessionId} is no longer tracked`);
-  if (hiddenId) {
-    expect(JSON.stringify(result)).not.toContain(hiddenId);
-  }
-  return result;
+function expectSameAsUnknown(result: Result, sessionId: string, unknown: Result) {
+  expect(getTextContent(unknown)).toContain(`Process ${UNKNOWN} is no longer tracked`);
+  expect(JSON.stringify(result).replaceAll(sessionId, "ID")).toBe(
+    JSON.stringify(unknown).replaceAll(UNKNOWN, "ID"),
+  );
 }
 
-test.each(["poll", "log"])("%s accepts a short ID and returns the full one", async (action) => {
-  const { session, id, shortId } = start();
-
-  const running = await call(action, shortId);
-  expect(running.details).toMatchObject({ status: "running", sessionId: id });
-  expect(getTextContent(running)).toContain("command output");
-  expect(JSON.stringify(running.content)).toContain(`${shortId} matched ${id} (npm test)`);
-
-  appendOutput(session, "stdout", "last line\n");
-  markExited(session, 0, null, "completed");
-  const finished = await call(action, shortId);
-  expect(finished.details).toMatchObject({ status: "completed", sessionId: id, exitCode: 0 });
-  expect(getTextContent(finished)).toContain("last line");
-  acknowledgeInternalToolResult(finished);
-
-  const full = await call(action, id);
-  expect(full.details).toMatchObject({ status: "completed", sessionId: id });
-  expect(JSON.stringify(full.content)).not.toContain("matched");
-});
-
-test.each(["kill", "clear", "write", "send-keys", "submit", "paste"])(
-  "%s needs the full ID",
+test.each(["poll", "log", "kill", "clear", "write", "send-keys", "submit", "paste"])(
+  "%s answers a short ID with the full one and does nothing",
   async (action) => {
     const { session, id, shortId } = start();
-    await expectMissing(action, shortId, id);
+    const result = await call(action, shortId);
+    expect(result.details).toMatchObject({ status: "failed" });
+    expect(getTextContent(result)).toBe(
+      `${shortId} is not a full session ID. Matching command: ${id} (npm test), running. Check that it is the one you mean, then retry with the full ID.`,
+    );
     expect(getSession(id)).toBe(session);
     expect(session.cancellationRequested).not.toBe(true);
+    expect(getTextContent(await call("poll", id))).toContain("command output");
   },
 );
 
-test("refuses a short ID shared with a service that survived a restart", async () => {
-  const { id, shortId } = start();
-  const survivor = start({ id: `${shortId}:${OLD_BOOT}` });
+test.each(["poll", "log", "clear"])(
+  "%s by short ID keeps a finished command's output and completion notice",
+  async (action) => {
+    const { session, id, shortId } = start();
+    markExited(session, 0, null, "completed");
+    const removeNotice = vi.fn(() => true);
+    recordNotifyOnExitRemoval(session, removeNotice);
 
-  await expectMissing("poll", shortId, id);
-  expect((await call("poll", survivor.id)).details).toMatchObject({ sessionId: survivor.id });
+    const refused = await call(action, shortId);
+    acknowledgeInternalToolResult(refused);
+    expect(getTextContent(refused)).toContain(`${id} (npm test), completed.`);
+    expect(getFinishedSession(id)).toBe(session);
+    expect(removeNotice).not.toHaveBeenCalled();
+
+    const full = await call("poll", id);
+    expect(getTextContent(full)).toContain("command output");
+    acknowledgeInternalToolResult(full);
+    expect(removeNotice).toHaveBeenCalledOnce();
+  },
+);
+
+test("lists every match, including a service kept from before a restart", async () => {
+  const { id, shortId } = start();
+  const kept = start({ id: `${shortId}:${OLD_BOOT}`, command: "npm run serve" });
+  const text = getTextContent(await call("poll", shortId));
+  expect(text).toContain("Matching commands: ");
+  expect(text).toContain(`${id} (npm test), running`);
+  expect(text).toContain(`${kept.id} (npm run), running`);
 });
 
-test("refuses a short ID that only matches a command from another boot", async () => {
+test("names a single match kept from before a restart", async () => {
   const { id } = start({ id: `calm-dune:${OLD_BOOT}` });
-  await expectMissing("poll", "calm-dune", id);
-});
-
-test("does not match a different boot suffix or part of a name", async () => {
-  const { id, shortId } = start();
-  const otherBoot = await call("poll", `${shortId}:${OLD_BOOT}`);
-  expect(otherBoot.details).toMatchObject({ status: "failed" });
-  expect(getTextContent(otherBoot)).toContain("was started before the Gateway restarted");
-  await expectMissing("poll", shortId.slice(0, -1), id);
-});
-
-test("answers the same for an out-of-scope short ID and an unknown one", async () => {
-  const { id, shortId } = start({ scopeKey: "someone-else" });
-  const hidden = await expectMissing("poll", shortId, id);
-  const unknown = await expectMissing("poll", "no-such-command");
-  expect(JSON.stringify(hidden).replaceAll(shortId, "ID")).toBe(
-    JSON.stringify(unknown).replaceAll("no-such-command", "ID"),
+  expect(getTextContent(await call("poll", "calm-dune"))).toContain(
+    `Matching command: ${id} (npm test), running.`,
   );
 });
 
-test("an out-of-scope command does not make a caller's short ID ambiguous", async () => {
-  const { id, shortId } = start();
-  start({ id: `${shortId}:${OLD_BOOT}`, scopeKey: "someone-else" });
-  expect((await call("poll", shortId)).details).toMatchObject({ sessionId: id });
+test("keeps the existing answer for other suffixes, partial names and hidden commands", async () => {
+  const { shortId } = start();
+  const hidden = start({ scopeKey: "someone-else" });
+  const unknown = await call("poll", UNKNOWN);
+  expect(getTextContent(await call("poll", `${shortId}:${OLD_BOOT}`))).toContain(
+    "was started before the Gateway restarted",
+  );
+  const partial = shortId.slice(0, -1);
+  expectSameAsUnknown(await call("poll", partial), partial, unknown);
+  expectSameAsUnknown(await call("poll", hidden.shortId), hidden.shortId, unknown);
 });
 
-test("a short-ID poll does not fail a quiet scheduled run", async () => {
+test.each([
+  ["succeeds after a retry with the full ID", true],
+  ["still fails without a retry", false],
+])("a quiet scheduled run %s", async (_name, retry) => {
   const { shortId } = start();
-  const args = { action: "poll", sessionId: shortId };
-  const result = await call("poll", shortId);
   const observe = createToolTerminalObserver("run");
-  const failed = (result.details as { status: string }).status === "failed";
-  observe({
-    toolName: "process",
-    arguments: args,
-    executionStarted: true,
-    ...(failed
-      ? { outcome: "failure", failure: { error: getTextContent(result) } }
-      : { outcome: "success" }),
-  });
+  const poll = async (sessionId: string) => {
+    const result = await call("poll", sessionId);
+    observe({
+      toolName: "process",
+      arguments: { action: "poll", sessionId },
+      executionStarted: true,
+      ...(isToolResultError(result)
+        ? { outcome: "failure", failure: { error: getTextContent(result) } }
+        : { outcome: "success" }),
+    });
+    return getTextContent(result) ?? "";
+  };
+  const offered = /Matching command: (\S+)/.exec(await poll(shortId))?.[1];
+  if (retry) {
+    await poll(offered ?? "");
+  }
   const { lastToolError } = observe({
     toolName: "exec",
     arguments: { command: "true" },
@@ -140,6 +153,85 @@ test("a short-ID poll does not fail a quiet scheduled run", async () => {
     assistantTexts: ["NO_REPLY"],
     lastToolError,
   });
-  expect(payloads).toEqual([]);
-  expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(false);
+  expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(!retry);
+});
+
+describe("with a parent session", () => {
+  const parent = "agent:main:short-id-parent";
+  const child = "agent:main:subagent:short-id-child";
+  const own = { scopeKey: child, agentId: "main" };
+  const parents = { scopeKey: parent, agentId: "main" };
+  let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
+
+  beforeAll(async () => {
+    state = await createOpenClawTestState({ label: "process-short-id" });
+    setRuntimeConfigSnapshot({});
+    openOpenClawStateDatabase();
+    for (const [sessionKey, parentSessionKey] of [
+      [parent, undefined],
+      [child, parent],
+    ] as const) {
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey },
+        { sessionId: sessionKey, updatedAt: 1, parentSessionKey },
+      );
+    }
+  });
+  afterAll(async () => {
+    await state.cleanup();
+  });
+
+  const pollAsChild = (sessionId: string, includeAncestors = true) =>
+    createProcessTool({
+      scopeKey: child,
+      sessionKey: child,
+      agentId: "main",
+      includeAncestors,
+    }).execute("poll", { action: "poll", sessionId });
+  const failingReads = () =>
+    vi
+      .spyOn(sessionReads, "withSessionEntryReadOnlyInWorker")
+      .mockRejectedValue(new Error("chain read failed"));
+
+  test("names an own command without reading the parent chain", async () => {
+    const { id, shortId } = start(own);
+    using reads = failingReads();
+    expect(getTextContent(await pollAsChild(shortId))).toContain(`Matching command: ${id} `);
+    expect(reads).not.toHaveBeenCalled();
+  });
+
+  test("names own and parent commands and reads each session in the chain once", async () => {
+    const { id, shortId } = start(own);
+    const other = start({ ...parents, id: `${shortId}:${OLD_BOOT}` });
+    using reads = vi.spyOn(sessionReads, "withSessionEntryReadOnlyInWorker");
+    const text = getTextContent(await pollAsChild(shortId));
+    expect(text).toContain(id);
+    expect(text).toContain(other.id);
+    expect(reads.mock.calls.map(([target]) => target.sessionKey)).toEqual([child, parent]);
+  });
+
+  test("hides a parent's command from a caller without parent access", async () => {
+    const { shortId } = start(parents);
+    expectSameAsUnknown(
+      await pollAsChild(shortId, false),
+      shortId,
+      await pollAsChild(UNKNOWN, false),
+    );
+  });
+
+  test("names only own commands when the parent chain cannot be read", async () => {
+    const { id, shortId } = start(own);
+    const other = start({ ...parents, id: `${shortId}:${OLD_BOOT}` });
+    const parentOnly = start(parents);
+    using reads = failingReads();
+    const text = getTextContent(await pollAsChild(shortId));
+    expect(text).toContain(`Matching command: ${id} `);
+    expect(text).not.toContain(other.id);
+    expect(reads).toHaveBeenCalledOnce();
+    expectSameAsUnknown(
+      await pollAsChild(parentOnly.shortId),
+      parentOnly.shortId,
+      await pollAsChild(UNKNOWN),
+    );
+  });
 });
