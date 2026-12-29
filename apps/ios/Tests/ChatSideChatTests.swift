@@ -1,10 +1,52 @@
 import Foundation
 import OpenClawKit
+import OpenClawProtocol
 import Testing
 @testable import OpenClaw
 @testable import OpenClawChatUI
 
 struct ChatSideChatTests {
+    @Test(arguments: [false, true])
+    @MainActor func `quoted Side Chat follows the current roster without changing parent focus`(
+        incognito: Bool) throws
+    {
+        let app = NodeAppModel()
+        app.connectedGatewayID = "quoted-side-" + UUID().uuidString
+        try #require(app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil))
+        defer { app.voiceWake.stop() }
+        let bravo = AgentSummary(id: "bravo")
+        let charlie = AgentSummary(id: "charlie")
+        app.gatewayDefaultAgentId = "alpha"
+        app.gatewayAgents = [bravo, charlie]
+        let parent = app.chatSessionKey
+        let key = "agent:bravo:dashboard:child"
+        let side = ChatSideChatVisit(key: key, appModel: app, incognito: incognito).model
+        defer { side.detachTransport() }
+        let focus = ChatExcerptFocus()
+        app.gatewayAgents = []
+        #expect(!focus.startNewChat(in: side))
+        #expect(side.sessionKey == key)
+        app.gatewayAgents = [charlie]
+        try #require(focus.startNewChat(in: side))
+        let quote = OpenClawChatReplyTarget(messageID: UUID(), excerpt: "Chosen words", senderLabel: "Writer")
+        side.replyTarget = quote
+        #expect(side.currentSessionTarget.agentID == nil)
+        #expect(OpenClawChatSessionKey.agentID(from: side.currentSessionTarget.sessionKey) == "charlie")
+        #expect(ChatSideChatVisit.agentID(for: side) == "charlie")
+        #expect(side.newChatDraft?.excerptFocus === focus)
+        #expect(side.replyTarget == quote)
+        #expect(app.selectedAgentId == nil)
+        #expect(app.chatSessionKey == "agent:charlie:main")
+        #expect(parent == "agent:bravo:main")
+        if incognito {
+            #expect(side.outbox == nil)
+            #expect(side.composerDraftStore == nil)
+        }
+        try #require(app.apply(.dropped, to: .operator, route: nil))
+        #expect(!app.isOperatorGatewayConnected)
+        #expect(!focus.startNewChat(in: side))
+    }
+
     @Test func `side chat immediately follows new chat for a saved chat only`() {
         let saved = ChatActionsMenu.sections(
             isMainChat: false,

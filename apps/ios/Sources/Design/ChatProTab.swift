@@ -671,7 +671,9 @@ struct ChatProTab: View {
             .sheet(item: self.$sideChat) { visit in
                 ChatSideChatSheet(
                     visit: visit,
-                    assistantName: self.agentDisplayName,
+                    assistantName: ChatSideChatVisit.agentID(for: visit.model)
+                        .map(self.appModel.chatAgentDisplayName) ??
+                        self.agentDisplayName,
                     userAccent: self.chatUserAccent,
                     options: self.chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible))
                     .environment(\.openClawChatSessionLinkAvailable) { url in

@@ -58,6 +58,10 @@ struct ChatSideChatVisit: Identifiable {
     let id = UUID()
     let model: OpenClawChatViewModel
 
+    static func agentID(for model: OpenClawChatViewModel) -> String? {
+        OpenClawChatSessionKey.agentID(from: model.sessionKey) ?? model.currentSessionTarget.agentID
+    }
+
     init(key: String, appModel: NodeAppModel, incognito: Bool) {
         let isPrivate = incognito || OpenClawChatSessionEntry(key: key).isIncognitoSession
         let store = isPrivate ? nil : appModel.makeChatOfflineStore()
@@ -74,6 +78,22 @@ struct ChatSideChatVisit: Identifiable {
             transcriptCache: store,
             outbox: store)
         self.model.statusStrip.toasts = appModel.toasts
+        // Keep the excerpt on this sheet's transport and storage, never the parent composer.
+        let generation = appModel.operatorAuthorityGeneration
+        self.model.openNewChatDraft = { [weak appModel, weak model = self.model] focusComposer in
+            guard let appModel, let model, !model.isQuestionAuthorityRetired,
+                  appModel.chatViewModelOwnerID == owner, appModel.operatorAuthorityGeneration == generation,
+                  appModel.isOperatorGatewayConnected else { return false }
+            let agents = appModel.displayAgents
+            let current = Self.agentID(for: model)
+            guard let target = agents.first(where: { $0.id == current })?.id ??
+                agents.first(where: { $0.id == appModel.activeAgentID })?.id
+            else {
+                appModel.toasts.post(.failure(String(localized: "Couldn’t start a new chat. Try again.")))
+                return false
+            }
+            return model.startNewChatDraft(fallbackAgentID: target, focusComposer: focusComposer)
+        }
     }
 }
 
@@ -85,7 +105,8 @@ struct ChatSideChatSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private var title: String {
-        ChatSideChat.title(self.visit.model.activeSessionEntry().flatMap {
+        if self.visit.model.isNewChatDraft { return ChatSideChat.title(self.assistantName) }
+        return ChatSideChat.title(self.visit.model.activeSessionEntry().flatMap {
             SessionPresentation.title($0, includesRoutingFallback: false)
         })
     }
@@ -106,7 +127,7 @@ struct ChatSideChatSheet: View {
                     AnyView(
                         ChatSessionApproval(
                             sessionKey: self.visit.model.sessionKey,
-                            agentID: self.visit.model.currentSessionTarget.agentID,
+                            agentID: ChatSideChatVisit.agentID(for: self.visit.model),
                             agentName: self.assistantName)
                             .id(self.visit.model.sessionKey)))
                 .openClawChatComposerPanels(viewModel: self.visit.model)

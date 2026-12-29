@@ -442,6 +442,72 @@ struct ChatSessionRoutingRestoreTests {
         #expect(!app.allowsChatSubmission(in: chat))
     }
 
+    @Test @MainActor func `restored Main follows an allowed Home but qualified links stay explicit`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let owner = app.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        app.gatewayDefaultAgentId = "alpha"
+        app.openChat(sessionKey: "main")
+        app.gatewayAgents = [AgentSummary(id: "bravo"), AgentSummary(id: "charlie")]
+        owner.sync(appModel: app, restoring: [])
+        let home = try #require(owner.viewModel)
+        #expect(app.selectedAgentId == nil)
+        #expect(home.sessionKey == "agent:bravo:main")
+        #expect(app.chatDeliveryAgentId == "bravo")
+        #expect(app.allowsChatSubmission(in: home))
+        app.openChat(sessionKey: "agent:alpha:main")
+        owner.sync(appModel: app)
+        let linked = try #require(owner.viewModel)
+        #expect(linked.sessionKey == "agent:alpha:main")
+        #expect(!app.allowsChatSubmission(in: linked))
+    }
+
+    @Test @MainActor func `a removed draft stays editable but cannot queue offline`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let owner = app.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        app.gatewayDefaultAgentId = "alpha"
+        let bravo = AgentSummary(id: "bravo")
+        let charlie = AgentSummary(id: "charlie")
+        app.gatewayAgents = [bravo, charlie]
+        owner.sync(appModel: app, restoring: [])
+        let home = try #require(owner.viewModel)
+        try #require(app.startNewChatDraft(in: home))
+        owner.sync(appModel: app)
+        let draft = try #require(owner.viewModel)
+        let key = draft.sessionKey
+        draft.input = "Keep"
+        app.gatewayAgents = [charlie]
+        #expect(!app.allowsChatSubmission(in: draft))
+        app.apply(.dropped, to: .operator, route: nil)
+        owner.sync(appModel: app)
+        #expect(app.hasVerifiedChatOfflineRoutingIdentity)
+        #expect(owner.viewModel === draft)
+        #expect(!app.allowsChatSubmission(in: draft))
+        #expect(app.needsDraftAgent(in: draft))
+        draft.input += " editing"
+        #expect(draft.sessionKey == key)
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        app.gatewayAgents = [bravo, charlie]
+        owner.sync(appModel: app)
+        #expect(app.allowsChatSubmission(in: draft))
+        #expect(draft.input == "Keep editing")
+    }
+
     @Test @MainActor func `a confirmed empty roster blocks offline Home and New Chat until access returns`() async throws {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
