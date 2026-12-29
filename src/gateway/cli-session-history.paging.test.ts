@@ -829,7 +829,7 @@ describe.each([
             return readPreparedPage(params, cli);
           });
           const direct = await readChatHistoryMessageFromReaders(
-            { ...params, messageId: "stopped" },
+            { ...params, sessionId: scope.sessionId, messageId: "stopped" },
             readers,
           );
           expect(direct.found).toBe(true);
