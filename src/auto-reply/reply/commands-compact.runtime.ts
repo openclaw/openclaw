@@ -71,6 +71,7 @@ export {
   SessionMutationPreemptTimeoutError,
   waitForSessionControllerSettlement,
 } from "../../sessions/session-controller.lifecycle.js";
+export { consumeReplyOperationCompactionReplay } from "../../sessions/reply-operation-compaction-replay.js";
 export { isReplyOperationAbortable } from "../../sessions/session-controller.state.js";
 export { resolveFreshSessionTotalTokens } from "../../config/sessions.js";
 export { enqueueSystemEvent } from "../../infra/system-events.js";
