@@ -85,12 +85,28 @@ suite.define(() => {
           ".chat-controls__effort-trigger .chat-controls__inline-select-label",
         );
         await label.waitFor();
+        const trigger = composer.locator(".chat-controls__effort-trigger");
+        expect(await trigger.getAttribute("title")).toContain((await label.textContent())!.trim());
+        const long = "A much longer provider effort label";
         const positions = [];
-        for (const text of ["Off", "Default", "Medium", "Minimal", "Extra high", "Adaptive"]) {
+        for (const text of [
+          "Off",
+          "Default",
+          "Medium",
+          "Minimal",
+          "Extra high",
+          "Adaptive",
+          long,
+        ]) {
           await label.evaluate((element, value) => (element.textContent = value), text);
           positions.push((await model.boundingBox())!.x);
         }
         expect(new Set(positions)).toEqual(new Set([positions[0]]));
+        const clipped = await label.evaluate((element) => ({
+          hidden: element.scrollWidth > element.clientWidth,
+          textOverflow: getComputedStyle(element).textOverflow,
+        }));
+        expect(clipped).toEqual({ hidden: true, textOverflow: "ellipsis" });
       });
     },
   );
