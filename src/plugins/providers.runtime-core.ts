@@ -277,6 +277,7 @@ export function createProviderRegistryResolver(dependencies: {
         env: params.env,
         workspaceDir: params.workspaceDir,
         applyAutoEnable: params.applyAutoEnable ?? true,
+        scopedAllowlist: !params.config?.plugins?.allow?.length,
         discovery: snapshot.discovery,
         manifestRegistry: snapshot.manifestRegistry,
         onlyPluginIds,
@@ -658,11 +659,9 @@ export function createProviderRegistryResolver(dependencies: {
       }
       if (params.mode === "runtime") {
         const request = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
-        const requestContext = getPluginRuntimeLoadContext(request);
+        const ctx = getPluginRuntimeLoadContext(request);
         for (const registry of [
-          requestContext && requestContext.workspaceDir === inputs.workspaceDir
-            ? request
-            : undefined,
+          ctx && ctx.workspaceDir === inputs.workspaceDir ? request : undefined,
           getLoadedRuntimePluginRegistry({ env: inputs.env, workspaceDir: inputs.workspaceDir }),
         ]) {
           if (registry) {
@@ -685,6 +684,7 @@ export function createProviderRegistryResolver(dependencies: {
             }) ?? {},
           env: inputs.env,
           manifestRegistry: snapshot.manifestRegistry,
+          scopedAllowlist: !params.config?.plugins?.allow?.length,
           assertCurrent,
         });
         assertCurrent();

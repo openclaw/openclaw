@@ -106,6 +106,7 @@ export type ConfiguredPluginAutoEnableParams = {
   env: NodeJS.ProcessEnv;
   registry: PluginManifestRegistry;
   configuredChannelIds?: readonly string[];
+  scopedAllowlist?: boolean;
 };
 
 export function resolveConfiguredChannelAutoEnableCandidates(

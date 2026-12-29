@@ -80,6 +80,42 @@ vi.mock("../plugins/setup-registry.js", () => ({
   resolvePluginSetupRegistryAsync: setupRegistryMock.resolvePluginSetupRegistryAsync,
 }));
 
+it.each([true, false])(
+  "limits unrelated setup probes only for a synthetic allowlist (scoped=%s)",
+  async (scopedAllowlist) => {
+    const params = {
+      config: {
+        plugins: {
+          allow: ["owner"],
+          entries: {
+            owner: { enabled: true },
+            helper: { enabled: true, config: {} },
+            disabled: { enabled: false },
+            pending: { config: {} },
+          },
+        },
+      },
+      manifestRegistry: makeRegistry(
+        ["owner", "helper", "disabled", "pending"].map((id) => ({ id, channels: [] })),
+      ),
+      env: makeIsolatedEnv(),
+      scopedAllowlist,
+    };
+    const expected = expect.objectContaining({
+      pluginIds: scopedAllowlist ? ["pending"] : ["helper", "pending"],
+    });
+    setupRegistryMock.resolvePluginSetupAutoEnableReasons.mockClear();
+    setupRegistryMock.resolvePluginSetupRegistryAsync.mockClear();
+    applyPluginAutoEnable(params);
+    expect(setupRegistryMock.resolvePluginSetupAutoEnableReasons).toHaveBeenCalledWith(expected);
+    setupRegistryMock.resolvePluginSetupAutoEnableReasons.mockClear();
+    await applyPluginAutoEnableAsync(params);
+    expect(setupRegistryMock.resolvePluginSetupRegistryAsync).toHaveBeenCalledWith(expected);
+    expect(setupRegistryMock.resolvePluginSetupAutoEnableReasons).toHaveBeenCalledWith(expected);
+    expect(params.config.plugins.allow).toEqual(["owner"]);
+  },
+);
+
 it("prepares the selected setup probes before applying auto-enable policy", async () => {
   const prepared = createDeferred();
   setupRegistryMock.resolvePluginSetupRegistryAsync.mockReturnValueOnce(prepared.promise);
