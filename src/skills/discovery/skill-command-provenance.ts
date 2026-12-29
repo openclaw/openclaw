@@ -24,11 +24,15 @@ export function recordNamedBundleCommand(command: SkillCommandSpec): SkillComman
   return command;
 }
 
+export function isNamedBundleCommand(command: SkillCommandSpec): boolean {
+  return namedBundleCommands.has(command);
+}
+
 export function skillCommandCatalogKey(command: SkillCommandSpec): string {
   if (!command.sourceFilePath) {
     return normalizeOptionalLowercaseString(command.skillName) ?? command.name;
   }
-  return namedBundleCommands.has(command)
+  return isNamedBundleCommand(command)
     ? `${command.sourceFilePath}\0${command.skillName}`
     : command.sourceFilePath;
 }
