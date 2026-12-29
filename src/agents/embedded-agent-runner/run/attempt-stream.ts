@@ -407,6 +407,7 @@ export function installEmbeddedAttemptStreamGuards(
       (attempt.modelRun
         ? modelRunOutputObservers.get(attempt.admittedRunContext.operationalRunInstance)
         : undefined),
+    onReplyUsage: attempt.onReplyUsage,
     onTerminal: () => {
       modelResponseTerminal = true;
     },

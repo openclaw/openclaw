@@ -1,8 +1,10 @@
 import {
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunContext,
+  type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
 import { readPersonalCronGrant } from "../agents/cron-creator-authority-context.js";
+import { participationAllowsTool } from "../agents/participation-ceiling.js";
 import {
   isInternalOwnerRequester,
   resolveRequesterToolPolicies,
@@ -149,7 +151,11 @@ export function resolveGatewaySenderAuthority(
 
 type GatewayScheduledToolAccess = Readonly<{
   toolOptions: ReturnType<typeof readScheduledToolOptions> & { cronSelfRemoveOnlyJobId?: string };
-  ownerOnlyDeny: (senderIsOwner: boolean | undefined, sessionPortal: boolean) => string[];
+  ownerOnlyDeny: (
+    senderIsOwner: boolean | undefined,
+    sessionPortal: boolean,
+    childAuthority?: AdmittedRunOperatorAuthority,
+  ) => string[];
 }>;
 
 function resolveGatewayScheduledToolAccess(
@@ -173,12 +179,17 @@ function resolveGatewayScheduledToolAccess(
       ...readScheduledToolOptions(params.admittedRunContext, params.toolsAllow),
       ...(selfJobId ? { cronSelfRemoveOnlyJobId: selfJobId } : {}),
     },
-    ownerOnlyDeny: (senderIsOwner, sessionPortal) => [
+    ownerOnlyDeny: (senderIsOwner, sessionPortal, childAuthority) => [
       ...resolveGatewayOwnerOnlyToolDenylist(
         surface === "http" ? senderIsOwner === true : senderIsOwner,
+        childAuthority,
       ).filter(
         (name) =>
           name !== "sessions" &&
+          !(
+            childAuthority?.participationCeiling &&
+            participationAllowsTool(childAuthority.participationCeiling, name)
+          ) &&
           (name !== "portal" || !sessionPortal) &&
           (name !== AUTOMATIONS_TOOL_NAME || !hasAutomationGrant),
       ),
