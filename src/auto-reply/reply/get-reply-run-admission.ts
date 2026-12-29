@@ -23,7 +23,10 @@ import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.j
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { logWarn } from "../../logger.js";
-import { replyRunInterruptTargetOperation } from "../../sessions/session-controller.contracts.js";
+import {
+  replyRunInterruptTargetOperation,
+  waitsForChatResult,
+} from "../../sessions/session-controller.contracts.js";
 import {
   REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
   getSessionControllerOperation,
@@ -559,7 +562,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   const activeRunQueueAction = resolveActiveRunQueueAction({
     hasQueuedFollowups,
     interrupt: activeRunQueueMode === "interrupt" && !isRoomEvent,
-    isActive,
+    isActive: isActive || (sourceInput !== undefined && waitsForChatResult(sourceInput)),
     shouldFollowup,
     resetTriggered: effectiveResetTriggered,
   });

@@ -19,6 +19,7 @@ import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { waitsForChatResult } from "../../sessions/session-controller.contracts.js";
 import {
   markSessionControllerInputQueuedBehindStuckRun,
   notifySessionControllerInputSteering,
@@ -310,7 +311,7 @@ export async function runReplyAgent(
     const activeRunQueueAction = resolveActiveRunQueueAction({
       hasQueuedFollowups,
       interrupt: resolvedQueue.mode === "interrupt",
-      isActive: isActive || questionRequesterMismatch,
+      isActive: isActive || questionRequesterMismatch || waitsForChatResult(controllerInput),
       shouldFollowup: shouldFollowup || shouldQueueUnavailableSteer || questionRequesterMismatch,
       resetTriggered,
     });

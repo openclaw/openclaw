@@ -567,8 +567,10 @@ it("finishes committed Stop cleanup before reporting a failed durable wake write
     remove: vi.fn(),
     finalize: async () => {},
     drain: async () => {},
-    setWakeRetired: async () => {
-      throw failure;
+    setWakeRetired: async (retired) => {
+      if (retired) {
+        throw failure;
+      }
     },
   };
   addSession(service);

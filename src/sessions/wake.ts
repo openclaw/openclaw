@@ -65,6 +65,7 @@ export type OwedWake = {
    */
   admit: (share: ShareAdmission) => Promise<Admission>;
   options?: Pick<SessionEventOptions, "deliveryContext" | "resumesRunId">;
+  onStartFailed?: () => void;
   /** The session the result came from; Stop looks for it there. */
   sessionId: string;
 };
@@ -77,7 +78,12 @@ type OwedWakeReceipt = {
 };
 
 /** One producer's claim on a waiting result. Folded results carry the claims of all their parts. */
-type Part = { withdrawn: boolean; settled: Deferred<boolean> };
+type Part = {
+  withdrawn: boolean;
+  settled: Deferred<boolean>;
+  onStartFailed?: () => void;
+};
+class TurnDeferredError extends Error {}
 type Waiting = Omit<OwedWake, "admit"> & {
   /** The checks of every folded part. Each attempt runs them all, so a retry never gains rights. */
   admits: ReadonlySet<OwedWake["admit"]>;
@@ -124,7 +130,11 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
     wake.owed.to.sessionKey,
     wake.requester,
   ]);
-  const part: Part = { withdrawn: false, settled: createDeferredCore() };
+  const part: Part = {
+    withdrawn: false,
+    settled: createDeferredCore(),
+    onStartFailed: wake.onStartFailed,
+  };
   const gateway = getGatewayRestartDrainSignal();
   const loops = loopsByGateway.get(gateway) ?? new Map<string, Waiting[]>();
   loopsByGateway.set(gateway, loops);
@@ -195,6 +205,9 @@ async function wakeUntilEmpty(waiting: Waiting[], gateway: AbortSignal, onEnd: (
     } catch (error) {
       for (const item of waiting) {
         item.taken = false;
+        if (!(error instanceof TurnDeferredError)) {
+          item.parts.forEach((part) => part.onStartFailed?.());
+        }
       }
       // Once the wait stops growing, the reason has been logged often enough.
       if (delayMs < MAX_RETRY_MS) {
@@ -243,7 +256,7 @@ async function wakeOnce(
       return await end(waiting, head, stopCause(ownersOf(head)));
     }
     if (outcome.admissionDeferred) {
-      throw new Error(outcome.error ?? "the turn did not start");
+      throw new TurnDeferredError(outcome.error ?? "the turn did not start");
     }
     if (outcome.status === "completed") {
       // The turn ran and refused the result. Asking again would only repeat that turn.
