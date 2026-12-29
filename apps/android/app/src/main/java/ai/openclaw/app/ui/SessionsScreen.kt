@@ -50,6 +50,8 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.UnfoldLess
+import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -169,6 +171,7 @@ internal fun SessionsScreen(
       currentSessionKey = chatSessionKey,
       nowMs = sessionStatusNowMs,
     )
+  val parentRows = sections.flatMap { it.entries }.filter { it.hasChildren }
   // Stored group names stay offered as move targets even while they have no members.
   val categories =
     ((sessions + searchState.entries).mapNotNull { it.category?.trim()?.takeIf(String::isNotEmpty) } + storedGroups)
@@ -273,7 +276,7 @@ internal fun SessionsScreen(
       item {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
           Surface(
-            modifier = Modifier.widthIn(min = 140.dp, max = 180.dp).heightIn(min = 36.dp),
+            modifier = Modifier.weight(1f, fill = false).widthIn(min = 140.dp, max = 180.dp).heightIn(min = 36.dp),
             shape = RoundedCornerShape(ClawTheme.radii.row),
             color = Color.Transparent,
             contentColor = ClawTheme.colors.textMuted,
@@ -332,17 +335,24 @@ internal fun SessionsScreen(
               }
             }
           }
-          Surface(
-            onClick = { compactLayout = !compactLayout },
-            modifier = Modifier.size(ClawTheme.spacing.touchTarget).semantics { stateDescription = layoutDescription },
-            shape = RoundedCornerShape(7.dp),
-            color = Color.Transparent,
-            contentColor = ClawTheme.colors.text,
-            border = BorderStroke(1.dp, ClawTheme.colors.borderStrong),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(imageVector = Icons.Default.Storage, contentDescription = nativeString("Toggle thread layout"), modifier = Modifier.size(14.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
+            if (parentRows.isNotEmpty()) {
+              val anyExpanded = parentRows.any { it.session.key !in collapsedSessionKeys }
+              SessionsToolbarButton(
+                icon = if (anyExpanded) Icons.Default.UnfoldLess else Icons.Default.UnfoldMore,
+                contentDescription = if (anyExpanded) nativeString("Collapse all threads") else nativeString("Expand all threads"),
+                onClick = {
+                  val parentKeys = sessionParentLinks(visibleSessions).values.toSet()
+                  collapsedSessionKeys = if (anyExpanded) collapsedSessionKeys + parentKeys else collapsedSessionKeys - parentKeys
+                },
+              )
             }
+            SessionsToolbarButton(
+              icon = Icons.Default.Storage,
+              contentDescription = nativeString("Toggle thread layout"),
+              onClick = { compactLayout = !compactLayout },
+              modifier = Modifier.semantics { stateDescription = layoutDescription },
+            )
           }
         }
       }
@@ -1355,6 +1365,27 @@ internal fun SessionDescendantSignals(
           tint = signal.color,
         )
       }
+    }
+  }
+}
+
+@Composable
+private fun SessionsToolbarButton(
+  icon: ImageVector,
+  contentDescription: String,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    onClick = onClick,
+    modifier = modifier.size(ClawTheme.spacing.touchTarget),
+    shape = RoundedCornerShape(7.dp),
+    color = Color.Transparent,
+    contentColor = ClawTheme.colors.text,
+    border = BorderStroke(1.dp, ClawTheme.colors.borderStrong),
+  ) {
+    Box(contentAlignment = Alignment.Center) {
+      Icon(imageVector = icon, contentDescription = contentDescription, modifier = Modifier.size(14.dp))
     }
   }
 }
