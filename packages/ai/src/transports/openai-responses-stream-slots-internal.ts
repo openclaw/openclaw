@@ -189,6 +189,21 @@ function recoverTrimmedParts(
   }
 }
 
+function contiguousTextParts(parts: SnapshotPart[]) {
+  const runs: { refusal: boolean; offset: number; text: string }[] = [];
+  let offset = 0;
+  for (const part of parts) {
+    const previous = runs.at(-1);
+    if (previous && previous.refusal === part.refusal) {
+      previous.text += part.text;
+    } else {
+      runs.push({ refusal: part.refusal, offset, text: part.text });
+    }
+    offset += part.text.length;
+  }
+  return runs;
+}
+
 function addTextRanges(
   ranges: TextRange[],
   candidate: Snapshot,
@@ -200,13 +215,10 @@ function addTextRanges(
   if (!seed) {
     return;
   }
-  const source =
-    accumulated && accumulated.length > seed.length && part.includes(accumulated)
-      ? accumulated
-      : seed;
+  const source = accumulated ?? seed;
   for (let at = part.indexOf(source); at >= 0; at = part.indexOf(source, at + 1)) {
     ranges.push({ candidate, start: offset + at, end: offset + at + seed.length });
-    if (at === 0 && (!accumulated || part.startsWith(accumulated))) {
+    if (at === 0 && !accumulated) {
       break;
     }
   }
@@ -527,6 +539,7 @@ export function createResponsesOutputTracker(
         ? [{ text: content, index: 0, refusal: false }]
         : content.map(sourcePart);
       let trimmed: Map<SnapshotPart, string> | undefined;
+      let runs: ReturnType<typeof contiguousTextParts> | undefined;
       const project = reasoning ? undefined : options?.projectSnapshotText;
       const original: readonly unknown[] | undefined =
         project && "content" in item && Array.isArray(item.content) ? item.content : undefined;
@@ -543,6 +556,42 @@ export function createResponsesOutputTracker(
           continue;
         }
         const indexed = parts[seed.index];
+        const accumulated = original && sourcePart(original[seed.index], seed.index);
+        if (
+          project &&
+          contentIndex !== undefined &&
+          accumulated &&
+          accumulated.refusal === seed.refusal &&
+          accumulated.text.length > seed.text.length &&
+          accumulated.text.startsWith(seed.text)
+        ) {
+          if (indexed?.refusal === seed.refusal && indexed.text.startsWith(accumulated.text)) {
+            includeText(contentIndex, candidate, seed.text, offsets[seed.index]);
+            continue;
+          }
+          runs ??= contiguousTextParts(parts);
+          let found = false;
+          for (const run of runs) {
+            if (run.refusal === seed.refusal && run.text.includes(accumulated.text)) {
+              includeText(
+                contentIndex,
+                candidate,
+                run.text,
+                run.offset,
+                seed.text,
+                accumulated.text,
+              );
+              found = true;
+            }
+          }
+          if (found) {
+            continue;
+          }
+          if (!indexed?.text.startsWith(seed.text) || accumulated.text.includes(seed.text, 1)) {
+            candidates.delete(candidate);
+            continue;
+          }
+        }
         const part =
           indexed ?? (candidate.compactable && parts.length === 1 ? parts[0] : undefined);
         if (!part?.text || part.refusal !== seed.refusal) {
@@ -560,19 +609,7 @@ export function createResponsesOutputTracker(
         }
         if (project) {
           if (contentIndex !== undefined) {
-            const accumulated = sourcePart(original?.[seed.index], seed.index);
-            includeText(
-              contentIndex,
-              candidate,
-              part.text,
-              offsets[part.index],
-              retained,
-              accumulated.refusal === seed.refusal &&
-                retained === seed.text &&
-                accumulated.text.startsWith(retained)
-                ? accumulated.text
-                : undefined,
-            );
+            includeText(contentIndex, candidate, part.text, offsets[part.index], retained);
           }
         } else {
           candidate.confirmed = true;

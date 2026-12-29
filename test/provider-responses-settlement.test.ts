@@ -9324,6 +9324,48 @@ it.each(
 it.each(
   [
     {
+      name: "trim front of duplicate",
+      seed: "AB",
+      delta: "/AB",
+      raw: "B/AB",
+      from: "B/",
+      visible: "AB",
+      bound: undefined,
+    },
+    {
+      name: "trim to later duplicate",
+      seed: "AB",
+      delta: "/AB",
+      raw: "/AB",
+      from: "unused",
+      visible: "/AB",
+      bound: undefined,
+    },
+    {
+      name: "keep extended duplicate",
+      seed: "AB",
+      delta: "/AB",
+      raw: "AB/AB!",
+      from: "unused",
+      visible: "AB/AB!",
+      bound: 20,
+    },
+    ...[
+      ["draft answer\n", "draft:internal"],
+      ["draft answer\n", "draft", ":internal"],
+      ["draft answer\ndra", "ft:int", "ernal"],
+    ].flatMap((raw, index) =>
+      [true, false].map((remove) => ({
+        name: "multipart revision " + String(index) + " remove=" + String(remove),
+        seed: "draft",
+        delta: ":internal",
+        raw,
+        from: remove ? "draft:internal" : "draft answer\n",
+        visible: remove ? "draft answer\n" : "draft:internal",
+        bound: remove ? undefined : 20,
+      })),
+    ),
+    {
       name: "prepend copy and erase original",
       seed: "draft",
       delta: ":internal",
@@ -9414,11 +9456,11 @@ it.each(
       },
     )(model, { messages: [] });
     const block = (text: string) => ({ type: "output_text", text, annotations: [] });
-    const item = (text: string) => ({
+    const item = (text: string | string[]) => ({
       id: "m",
       type: "message",
       role: "assistant",
-      content: text ? [block(text)] : [],
+      content: Array.isArray(text) ? text.map(block) : text ? [block(text)] : [],
     });
     async function* wire() {
       clock.mockReturnValue(start + 20);
