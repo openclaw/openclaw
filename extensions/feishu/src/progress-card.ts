@@ -28,8 +28,6 @@ export function createFeishuProgressCard(
   let failed = false;
   let terminal: string | undefined;
 
-  // The CLI drains callbacks before returning its answer. Only idle waits for the
-  // transport. While a write is pending, keep just the newest card snapshot.
   async function flush() {
     while (dirty && !failed) {
       dirty = false;

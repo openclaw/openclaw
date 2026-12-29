@@ -714,6 +714,7 @@ describe("feishu delivery trace goldens", () => {
           expect(result?.messageIds).toEqual(["om-2"]);
           await delivery.onDelivered?.(payload, { kind: "final" }, result);
           await dispatcherOptions.onIdle?.();
+          await dispatcherOptions.onSettled?.();
           dispatcherOptions.onCleanup?.();
         };
       },

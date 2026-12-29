@@ -250,17 +250,20 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   const hookRunner = getGlobalHookRunner();
   const modifyingHooksRegistered =
     hookRunner?.hasHooks("reply_payload_sending") || hookRunner?.hasHooks("message_sending");
+  const createProgress = () =>
+    createFeishuProgressCard(
+      replyTarget,
+      resolveCardHeader(agentId, identity),
+      (operation, category) =>
+        params.runtime.error(
+          `feishu[${account.accountId}]: progress card ${operation} failed (${category})`,
+        ),
+    );
   const progress =
     canStream && streamMode === "progress" && !modifyingHooksRegistered
-      ? createFeishuProgressCard(
-          replyTarget,
-          resolveCardHeader(agentId, identity),
-          (operation, category) =>
-            params.runtime.error(
-              `feishu[${account.accountId}]: progress card ${operation} failed (${category})`,
-            ),
-        )
+      ? createProgress()
       : undefined;
+  let queuedProgress: typeof progress;
   let progressOutcome: AgentRunTerminalOutcome | undefined;
   let answerSent = false;
   const previewStreamingEnabled = streamingEnabled && !modifyingHooksRegistered;
@@ -780,6 +783,22 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     }
   };
 
+  function closeProgress(
+    card: NonNullable<typeof progress>,
+    outcome?: AgentRunTerminalOutcome,
+    delivered = false,
+  ) {
+    return card.close(
+      outcome === "aborted"
+        ? "Cancelled."
+        : outcome === "failed"
+          ? "⚠️ Stopped with an error."
+          : delivered
+            ? "✅ Reply sent separately."
+            : "Progress ended.",
+    );
+  }
+
   function queueIdleSideEffects(): Promise<void> {
     idleRequestedForReply = true;
     progress?.stop();
@@ -789,14 +808,12 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     const nextIdleSideEffects = idleSideEffectsPromise.then(async () => {
       try {
         if (progress) {
-          await progress.close(
-            progressOutcome === "aborted"
-              ? "Cancelled."
-              : replyOutcome?.kind === "failed" || progressOutcome === "failed"
-                ? "⚠️ Stopped with an error."
-                : answerSent
-                  ? "✅ Reply sent separately."
-                  : "Progress ended.",
+          await closeProgress(
+            progress,
+            progressOutcome !== "aborted" && replyOutcome?.kind === "failed"
+              ? "failed"
+              : progressOutcome,
+            answerSent,
           );
           return;
         }
@@ -948,7 +965,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       }
       await typingCallbacks?.onReplyStart?.();
     },
-    onIdle: queueIdleSideEffects,
+    ...(progress ? { onSettled: queueIdleSideEffects } : { onIdle: queueIdleSideEffects }),
     onCleanup: () => {
       typingCallbacks?.onCleanup?.();
     },
@@ -963,7 +980,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     params.runtime.error(
       `feishu[${account.accountId}] ${info.kind} reply failed: ${String(error)}`,
     );
-    // A failed tool or block delivery does not settle the turn. Idle owns the card.
     if (progress) {
       return;
     }
@@ -978,13 +994,17 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     onDelivered: (payload, info, result) => {
       if (result?.visibleReplySent) {
         visibleReplySent = true;
-        if (info.kind === "final") {
-          if (progress && isReplyPayloadTerminalContent(payload)) {
-            answerSent = true;
-            if (payload.isError && progressOutcome !== "aborted") {
-              progressOutcome = "failed";
-            }
+        if (
+          progress &&
+          (info.kind === "final" || info.kind === "block") &&
+          isReplyPayloadTerminalContent(payload)
+        ) {
+          answerSent = true;
+          if (payload.isError && progressOutcome !== "aborted") {
+            progressOutcome = "failed";
           }
+        }
+        if (info.kind === "final") {
           replyOutcome = undefined;
         }
         return;
@@ -1261,7 +1281,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         }
       },
       onAgentRunTerminalOutcome: (outcome: AgentRunTerminalOutcome) => {
-        if (progress) {
+        if (progress && !queuedProgress) {
           if (
             outcome === "aborted" ||
             (progressOutcome !== "aborted" && progressOutcome !== "failed")
@@ -1281,6 +1301,16 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       disableBlockStreaming: !coreBlockStreamingEnabled,
       preserveProgressCallbackStartOrder: previewStreamingEnabled || progress ? true : undefined,
       ...(progress && {
+        onQueuedFollowupAdmitted: () => {
+          queuedProgress = createProgress();
+        },
+        onQueuedFollowupSettled: async (outcome?: AgentRunTerminalOutcome, delivered?: boolean) => {
+          const card = queuedProgress;
+          queuedProgress = undefined;
+          if (card) {
+            await closeProgress(card, outcome, delivered);
+          }
+        },
         progressRequiresReply: true,
         commentaryProgressEnabled: true,
         commentaryPayloadsEnabled: true,
@@ -1349,7 +1379,10 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             }
             return false;
           }
-        : progress?.onItemEvent,
+        : progress
+          ? (item: Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0]) =>
+              (queuedProgress ?? progress).onItemEvent(item)
+          : undefined,
       onAssistantMessageStart: previewStreamingEnabled
         ? (assistantMessageIndex?: number) => {
             snapshotBaseText = streamText ? `${streamText}\n\n` : "";

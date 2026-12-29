@@ -272,11 +272,12 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
     function progressTurn(
       overrides: Partial<ReplyDispatcherArgs> = {},
       renderMode: "auto" | "raw" | "card" = "auto",
+      block = false,
     ) {
       resolveFeishuAccountMock.mockReturnValue(
         createReplyAccount("auto", "off", "feishu", {
           renderMode,
-          streaming: { mode: "progress" },
+          streaming: { mode: "progress", block: { enabled: block } },
         }),
       );
       sendMessageFeishuMock.mockResolvedValue({ messageId: "om_answer" });
@@ -286,6 +287,87 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
         reply.onItemEvent?.({ kind: "preamble", itemId, progressText });
       return { result, options, reply, step };
     }
+
+    it("starts a new card for an admitted follow-up and waits for its own delivery", async () => {
+      const { options, reply, step } = progressTurn();
+      sendCardFeishuMock
+        .mockResolvedValueOnce({ messageId: "om_first" })
+        .mockResolvedValueOnce({ messageId: "om_second" });
+      await step("First");
+      await options.onSettled?.();
+      await reply.onQueuedFollowupAdmitted?.();
+      await step("Second");
+      await options.onSettled?.();
+      await reply.onQueuedFollowupSettled?.("completed", true);
+      await step("Late");
+      expect(sendCardFeishuMock).toHaveBeenCalledTimes(2);
+      expect(editMessageFeishuMock).toHaveBeenCalledTimes(2);
+      expect(editMessageFeishuMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          messageId: "om_second",
+          card: expect.objectContaining({
+            body: {
+              elements: [{ tag: "markdown", content: "💬 Second\n\n✅ Reply sent separately." }],
+            },
+          }),
+        }),
+      );
+    });
+
+    it.each([
+      ["completed", false, "Progress ended."],
+      ["aborted", true, "Cancelled."],
+      ["failed", true, "⚠️ Stopped with an error."],
+    ] as const)(
+      "closes a queued %s turn with its own outcome",
+      async (outcome, delivered, status) => {
+        const { options, reply, step } = progressTurn();
+        await options.onSettled?.();
+        await reply.onQueuedFollowupAdmitted?.();
+        await step("Queued");
+        await reply.onQueuedFollowupSettled?.(outcome, delivered);
+        await reply.onQueuedFollowupSettled?.("completed", true);
+        await step("After settlement");
+        expectCardEdit("om_card", "💬 Queued\n\n" + status);
+        expect(editMessageFeishuMock).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("keeps settlement pending after the answer receipt until the closing edit finishes", async () => {
+      const { options, step } = progressTurn();
+      const edit = gate<void>();
+      editMessageFeishuMock.mockImplementationOnce(edit.wait);
+      await step("First");
+      const payload = { text: "Report" };
+      const result = await options.final(payload);
+      await options.onDelivered?.(payload, { kind: "final" }, result);
+      expect(result?.messageIds).toEqual(["om_answer"]);
+      let done = false;
+      const idle = options.onIdle?.();
+      const settled = Promise.resolve(options.onSettled?.()).then(() => {
+        done = true;
+      });
+      await edit.started;
+      await Promise.resolve();
+      const early = done;
+      edit.resolve();
+      await Promise.all([idle, settled]);
+      expect(early).toBe(false);
+      expect(done).toBe(true);
+    });
+
+    it("recognizes an accepted answer block when core deduplicates the final", async () => {
+      const { reply, options, step } = progressTurn({}, "auto", true);
+      await step("Started");
+      const payload = { text: "Report" };
+      const result = await options.block(payload);
+      expect(result?.visibleReplySent).toBe(true);
+      await options.onDelivered?.(payload, { kind: "block" }, result);
+      reply.onAgentRunTerminalOutcome?.("completed");
+      await options.onSettled?.();
+      expectCardEdit("om_card", "💬 Started\n\n✅ Reply sent separately.");
+      expect(sendMessageFeishuMock).toHaveBeenCalledTimes(1);
+    });
 
     it("does not create a card for a short reply or non-public progress", async () => {
       const { options, reply } = progressTurn({ allowReasoningPreview: true }, "card");
@@ -309,7 +391,7 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
         await reply.onItemEvent?.(event);
       }
       await options.final({ text: "OK" });
-      await options.onIdle?.();
+      await options.onSettled?.();
       expect(sendCardFeishuMock).not.toHaveBeenCalled();
       expect(sendStructuredCardFeishuMock).toHaveBeenCalledTimes(1);
       expect(streamingInstances).toHaveLength(0);
@@ -348,7 +430,7 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
           await step("Second");
         }
         const result = await options.final({ text: "Report", mediaUrl: imageUrl });
-        await options.onIdle?.();
+        await options.onSettled?.();
         expect(sendCardFeishuMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target));
         expect(editMessageFeishuMock).toHaveBeenCalledTimes(phase === "create" ? 0 : 1);
         expect(sendMessageFeishuMock).toHaveBeenCalledExactlyOnceWith(
@@ -374,7 +456,7 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
         }),
       );
       await step("Checking");
-      await options.onIdle?.();
+      await options.onSettled?.();
       expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
         expect.stringMatching(/progress card create failed \(missing receipt\)$/),
       );
@@ -387,7 +469,7 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
         await step("Step " + i);
       }
       await step("<think>private</think>" + "界".repeat(130));
-      await options.onIdle?.();
+      await options.onSettled?.();
       const lines = [
         "Step 2",
         "Step 3",
@@ -423,7 +505,7 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
       const result = await options.final(payload);
       expect(result?.messageIds).toEqual(["om_answer"]);
       await options.onDelivered?.(payload, { kind: "final" }, result);
-      const idle = options.onIdle?.();
+      const idle = options.onSettled?.();
       edit.resolve();
       await Promise.all([second, third, idle]);
       expect(editMessageFeishuMock).toHaveBeenCalledTimes(2);
@@ -460,7 +542,7 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
       } finally {
         create.resolve({ messageId: "om_progress" });
         await drain;
-        await options.onIdle?.();
+        await options.onSettled?.();
       }
       expect(editMessageFeishuMock).toHaveBeenCalledOnce();
     });
@@ -475,7 +557,7 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
         const payload = { text: "Report" };
         const delivered = await options.final(payload);
         await options.onDelivered?.(payload, { kind: "final" }, delivered);
-        await options.onIdle?.();
+        await options.onSettled?.();
         expect(editMessageFeishuMock).toHaveBeenLastCalledWith(
           expect.objectContaining({
             card: expect.objectContaining({
@@ -499,8 +581,8 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
       reply.onAgentRunTerminalOutcome("aborted");
       await step("Too late");
       expect((await options.final({ text: "Stale" }))?.visibleReplySent).toBe(false);
-      await options.onIdle?.();
-      await options.onIdle?.();
+      await options.onSettled?.();
+      await options.onSettled?.();
       await step("Still late");
       expect(await result.ensureNoVisibleReplyFallback("cancelled")).toBe(false);
       expectNoStaticReply();
@@ -515,7 +597,7 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
       sendMessageFeishuMock.mockRejectedValueOnce(error);
       await expect(options.final({ text: "Report" })).rejects.toThrow("final rejected");
       await options.onError?.(error, { kind: "final" });
-      await options.onIdle?.();
+      await options.onSettled?.();
       expectCardEdit("om_card", "💬 Started\n\n⚠️ Stopped with an error.");
       expect(await result.ensureNoVisibleReplyFallback("failed")).toBe(true);
       expect(sendMessageFeishuMock).toHaveBeenCalledTimes(2);
@@ -536,7 +618,7 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
       await options.final({ text: "Report" });
       await step("Late");
       await options.final({ text: "Report" });
-      await options.onIdle?.();
+      await options.onSettled?.();
       expect(sendMessageFeishuMock).toHaveBeenCalledTimes(1);
       expect(sendCardFeishuMock).toHaveBeenCalledTimes(1);
       expect(editMessageFeishuMock).toHaveBeenCalledTimes(2);
