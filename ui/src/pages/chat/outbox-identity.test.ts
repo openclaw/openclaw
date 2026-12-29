@@ -11,6 +11,7 @@ import {
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes as listOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import { retireStoredComposerDrafts } from "../../lib/chat/outbox-store-retirement.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import {
   captureChatOutboxAdmission as captureAdmission,
@@ -512,6 +513,53 @@ it("retains a recorded opaque destination through stored updates and reload", ()
   expect(Object.values(reopened.sessions).flatMap((session) => session.queue ?? [])).toMatchObject([
     next,
   ]);
+});
+
+it.each([
+  ["$ab", "$Ab"],
+  ["$Ab", "$ab"],
+])("keeps queued messages for the other Matrix thread when deleting %s", (deleted, kept) => {
+  const base = "agent:main:matrix:direct:@alice:example.org:thread:";
+  const deletedKey = base + deleted;
+  const routingSessionKey = base + kept;
+  const first = queueItem({
+    id: "first",
+    routingSessionKey,
+    sendRunId: "first-run",
+    attachments: [{ id: "image", mimeType: "image/png" }],
+    attachmentPayload: { key: "payload", recoveryScope: state.client.recoveryScope, tabId: "tab" },
+  });
+  const last = queueItem({ id: "last", routingSessionKey });
+  const host = { ...state, sessionKey: routingSessionKey };
+  admit(host, first);
+  admit({ ...state, sessionKey: deletedKey }, queueItem({ routingSessionKey: deletedKey }));
+  admit(host, last);
+
+  const result = retireStoredComposerDrafts(state, [
+    { key: deletedKey, agentId: "main", retireBeforeRevision: 2 },
+  ]);
+
+  expect(result.storageFailed).toBe(false);
+  expect(listOutboxes(state)).toMatchObject([{ queue: [first, last] }]);
+});
+
+it.each(["$ab", "$Ab"])("keeps a newer draft and message when cleanup of %s is delayed", (id) => {
+  const routingSessionKey = `agent:main:matrix:direct:@alice:example.org:thread:${id}`;
+  const host = { ...state, sessionKey: routingSessionKey };
+  admit(host, queueItem({ routingSessionKey }));
+  expect(persistComposer(host)).toBe(true);
+  const newer = queueItem({ id: "newer", routingSessionKey, createdAt: 3 });
+  admit(host, newer);
+
+  const result = retireStoredComposerDrafts(state, [
+    { key: routingSessionKey, agentId: "main", retireBeforeRevision: 2 },
+  ]);
+
+  expect(result.storageFailed).toBe(false);
+  expect(loadComposer(host, routingSessionKey).snapshot).toMatchObject({
+    draft: host.chatMessage,
+    queue: [newer],
+  });
 });
 
 it("treats destination and physical-session changes as different delivery versions", () => {

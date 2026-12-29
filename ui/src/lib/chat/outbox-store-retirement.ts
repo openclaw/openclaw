@@ -1,6 +1,14 @@
 import { getSafeSessionStorage } from "../../local-storage.ts";
 import type { SessionState } from "../sessions/session-capability.ts";
 import {
+  areUiSessionKeysEquivalent,
+  resolveStoredUiConversationIdentity,
+} from "../sessions/session-key.ts";
+import {
+  hasValidQueuedRoutingSessionKey,
+  sameQueuedDeliveryVersion,
+} from "./outbox-store-codec.ts";
+import {
   nextDraftRevision,
   readDraftRevisionState,
   rememberDraftAttempt,
@@ -50,7 +58,7 @@ export function retireStoredComposerDrafts(
     minimumRevision: number;
     retireBeforeRevision: number;
   }[] = [];
-  const written: Array<{ storeSessionKey: string; revision: number }> = [];
+  const written = new Set<string>();
   let visibleChanged = false;
   try {
     const store = readStoredOutboxStore(storage, storageTarget);
@@ -59,6 +67,26 @@ export function retireStoredComposerDrafts(
         return { gatewayOwner: storageTarget.gatewayOwner, retirements, storageFailed: true };
       }
       const scope = { sessionKey: target.key, agentId: target.agentId };
+      const stored = resolveStoredUiConversationIdentity(state, target.key, target.agentId);
+      for (const sessionKey of new Set([target.key, stored.sessionKey])) {
+        const outboxScope = { sessionKey, agentId: target.agentId };
+        const outboxKey = storedChatOutboxScopeKey(outboxScope);
+        const outbox = store.sessions[outboxKey];
+        if (!outbox?.queue) {
+          continue;
+        }
+        const remaining = outbox.queue.filter(
+          (item) =>
+            item.createdAt >= target.retireBeforeRevision ||
+            !hasValidQueuedRoutingSessionKey(item, outboxScope) ||
+            !areUiSessionKeysEquivalent(item.routingSessionKey ?? sessionKey, target.key),
+        );
+        if (remaining.length !== outbox.queue.length) {
+          outbox.queue = remaining.length ? remaining : undefined;
+          written.add(outboxKey);
+          visibleChanged = true;
+        }
+      }
       const storeSessionKey = storedChatOutboxScopeKey(scope);
       const session = store.sessions[storeSessionKey];
       const storedRevision = session?.draftRevision ?? 0;
@@ -72,15 +100,15 @@ export function retireStoredComposerDrafts(
       if (storedRevision < target.retireBeforeRevision) {
         minimumRevision = nextDraftRevision(Math.max(currentRevision, target.retireBeforeRevision));
         rememberDraftAttempt(storage, storageTarget.key, storeSessionKey, minimumRevision);
-        visibleChanged ||= Boolean(session?.draft) || Boolean(session?.queue?.length);
+        visibleChanged ||= Boolean(session?.draft);
         store.sessions[storeSessionKey] = {
+          ...(session?.queue
+            ? { queue: session.queue, awaitingDefaults: session.awaitingDefaults }
+            : {}),
           draftRevision: minimumRevision,
           updatedAt: Date.now(),
         };
-        written.push({
-          storeSessionKey,
-          revision: minimumRevision,
-        });
+        written.add(storeSessionKey);
       }
       retirements.push({
         scope,
@@ -88,21 +116,24 @@ export function retireStoredComposerDrafts(
         retireBeforeRevision: target.retireBeforeRevision,
       });
     }
-    if (written.length === 0) {
+    if (written.size === 0) {
       return { gatewayOwner: storageTarget.gatewayOwner, retirements, storageFailed: false };
     }
     writeStoredOutboxStore(storage, storageTarget, store);
     const persisted = readStoredOutboxStore(storage, storageTarget);
-    for (const { storeSessionKey, revision } of written) {
+    for (const storeSessionKey of written) {
+      const expected = store.sessions[storeSessionKey];
       const session = persisted.sessions[storeSessionKey];
+      const queue = session?.queue ?? [];
       if (
-        session?.draftRevision !== revision ||
-        Boolean(session.draft) ||
-        Boolean(session.queue?.length)
+        session?.draftRevision !== expected?.draftRevision ||
+        session?.draft !== expected?.draft ||
+        queue.length !== (expected?.queue?.length ?? 0) ||
+        expected?.queue?.some((item, i) => !queue[i] || !sameQueuedDeliveryVersion(item, queue[i]))
       ) {
         return { gatewayOwner: storageTarget.gatewayOwner, retirements, storageFailed: true };
       }
-      rememberDraftRevision(storage, storageTarget.key, storeSessionKey, revision);
+      rememberDraftRevision(storage, storageTarget.key, storeSessionKey, expected?.draftRevision);
     }
     if (visibleChanged) {
       notifyStoredChatOutboxChanges();
