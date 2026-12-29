@@ -217,7 +217,7 @@ packageExtensionsChecksum: sha256-Ye6z7F2vC959e8DSagPL0tdFvsFRP/vTPYeR02bY6G8=
 patchedDependencies:
   '@clawdbot/lobster@2026.10.1': 36da4e799df27fa8f53d56b362bd818ffb6faccfd8d83832390bd87588cae2c0
   '@discord/embedded-app-sdk@2.5.0': 016b529034315344702f9c7ac79ce5538b0934cf55381229946597b54343fdfd
-  '@homebridge/ciao@1.4.2': c01023ccfed91b70b64921640a1ac064fef0e083853bf9423ff79713d9876b78
+  '@homebridge/ciao@1.4.0': c0736bab6153d8f02386a00cc4f81007f61df30e7ac7bdfcb6a71da6f2c7fecf
   '@novnc/novnc@1.7.0': bfde0e1bda172da3525f9f5014d85ad28073325b74f09609084598a65d2f412d
   '@shinyoshiaki/binary-data@0.6.1': 231e04c1ca6a2f66dda30dfe23c1178d2df9fbc2161d9eac7689e3a751a85a9b
   acorn@8.19.0: 2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a
@@ -265,8 +265,8 @@ importers:
         specifier: 1.2.1
         version: 1.2.1(grammy@1.48.0(supports-color@10.2.2))
       '@homebridge/ciao':
-        specifier: 1.4.2
-        version: 1.4.2(patch_hash=c01023ccfed91b70b64921640a1ac064fef0e083853bf9423ff79713d9876b78)(supports-color@10.2.2)
+        specifier: 1.4.0
+        version: 1.4.0(patch_hash=c0736bab6153d8f02386a00cc4f81007f61df30e7ac7bdfcb6a71da6f2c7fecf)(supports-color@10.2.2)
       '@lydell/node-pty':
         specifier: 1.2.0-beta.19
         version: 1.2.0-beta.19
@@ -909,8 +909,8 @@ importers:
   extensions/bonjour:
     dependencies:
       '@homebridge/ciao':
-        specifier: 1.4.2
-        version: 1.4.2(patch_hash=c01023ccfed91b70b64921640a1ac064fef0e083853bf9423ff79713d9876b78)(supports-color@10.2.2)
+        specifier: 1.4.0
+        version: 1.4.0(patch_hash=c0736bab6153d8f02386a00cc4f81007f61df30e7ac7bdfcb6a71da6f2c7fecf)(supports-color@10.2.2)
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -4523,9 +4523,9 @@ packages:
   '@hapi/topo@6.0.2':
     resolution: {integrity: sha512-KR3rD5inZbGMrHmgPxsJ9dbi6zEK+C3ZwUwTa+eMwWLz7oijWUTWD2pMSNNYJAU6Qq+65NkxXjqHr/7LM2Xkqg==}
 
-  '@homebridge/ciao@1.4.2':
-    resolution: {integrity: sha512-8MNFOk6P7QIg7HypbQSv3t7gQk0AOEcNO06UV3sbbI3Xpy2G7GfsJ5F00xU5oQWyWn51HZ4YyZTh4EqJ7DciqQ==}
-    engines: {node: ^22.12.0 || ^24 || ^26}
+  '@homebridge/ciao@1.4.0':
+    resolution: {integrity: sha512-y3KXxXv3Ct9JJEwHamEmEcZCxLjKG4YJm+FYrRPVcV6nSsTJt/pTFNYRzbvm7FrV2Rd0FyHgwzBfSyL36OQHVw==}
+    engines: {node: '>=22'}
     hasBin: true
 
   '@hono/node-server@2.1.11':
@@ -12478,7 +12478,7 @@ snapshots:
     dependencies:
       '@hapi/hoek': 11.0.7
 
-  '@homebridge/ciao@1.4.2(patch_hash=c01023ccfed91b70b64921640a1ac064fef0e083853bf9423ff79713d9876b78)(supports-color@10.2.2)':
+  '@homebridge/ciao@1.4.0(patch_hash=c0736bab6153d8f02386a00cc4f81007f61df30e7ac7bdfcb6a71da6f2c7fecf)(supports-color@10.2.2)':
     dependencies:
       debug: 4.4.3(supports-color@10.2.2)
       fast-deep-equal: 3.1.3

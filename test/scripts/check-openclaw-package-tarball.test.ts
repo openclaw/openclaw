@@ -1102,7 +1102,7 @@ syncBuiltinESMExports();
     {
       name: "accepts registry Ciao when Bonjour imports its package root",
       files: { "dist/index.js": 'export const load = () => import("@homebridge/ciao");\n' },
-      options: { packageJson: { dependencies: { "@homebridge/ciao": "1.4.2" } } },
+      options: { packageJson: { dependencies: { "@homebridge/ciao": "1.4.0" } } },
       status: 0,
     },
     {
@@ -1110,7 +1110,7 @@ syncBuiltinESMExports();
       files: {
         "dist/index.js": 'export const load = () => import("@homebridge/ciao/native.js");\n',
       },
-      options: { packageJson: { dependencies: { "@homebridge/ciao": "1.4.2" } } },
+      options: { packageJson: { dependencies: { "@homebridge/ciao": "1.4.0" } } },
       status: "nonzero",
       stderr: [
         "package.json dependencies.@homebridge/ciao must be listed in bundleDependencies because its patched runtime must not be replaced by the registry package",

@@ -1,8 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import ciao from "@homebridge/ciao/package.json" with { type: "json" };
+import { subset } from "semver";
 import { afterEach, expect, it } from "vitest";
 import { parse } from "yaml";
+import packageJson from "../../package.json" with { type: "json" };
 import { collectPackagePatchViolations } from "../../scripts/check-package-patches.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv, writeJsonFile } from "../helpers/temp-repo.js";
@@ -37,7 +40,7 @@ function makeRepo() {
 it("allows approved pnpm patches together", () => {
   const approvedPatches = [
     ["acorn@8.19.0", "patches/acorn@8.19.0.patch"],
-    ["@homebridge/ciao@1.4.2", "patches/@homebridge__ciao@1.4.2.patch"],
+    ["@homebridge/ciao@1.4.0", "patches/@homebridge__ciao@1.4.0.patch"],
     ["proper-lockfile@4.1.2", "patches/proper-lockfile@4.1.2.patch"],
     ["@clawdbot/lobster@2026.10.1", "patches/@clawdbot__lobster@2026.10.1.patch"],
     ["@shinyoshiaki/binary-data@0.6.1", "patches/@shinyoshiaki__binary-data@0.6.1.patch"],
@@ -130,6 +133,11 @@ it.each([
   rmSync(path.join(dir, file));
 
   expect(collectPackagePatchViolations(dir)).toEqual([]);
+});
+
+it("keeps strict source installs compatible with OpenClaw's Node range", () => {
+  // pnpm checks Ciao before it applies the patch, even when both distributions bundle it.
+  expect(subset(packageJson.engines.node, ciao.engines.node)).toBe(true);
 });
 
 it("keeps Dependabot version updates off exactly the patched packages and their exact pins", () => {

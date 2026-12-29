@@ -7,7 +7,7 @@
     "@homebridge/ciao"
   ],
   "dependencies": {
-    "@homebridge/ciao": "1.4.2"
+    "@homebridge/ciao": "1.4.0"
   },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"

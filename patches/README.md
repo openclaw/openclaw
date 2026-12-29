@@ -362,7 +362,7 @@ and check which version Playwright bundles.
 Remove this hunk when `extensions/browser/src/browser/playwright-import.test.ts`
 passes with the published dependency.
 
-`@homebridge/ciao@1.4.2` still installs `source-map-support` at its package root
+`@homebridge/ciao@1.4.0` still installs `source-map-support` at its package root
 and writes diagnostics to the process console. The `@homebridge/ciao/native.js`
 entry skips registration. Bonjour passes its plugin logger to `getResponder`
 so each advertiser owns its diagnostics. Callers without a logger still share
@@ -375,16 +375,22 @@ service until probing succeeds. Bonjour then updates the `lanHost` TXT
 record before Ciao announces the new SRV target.
 
 [Ciao 1.4.0](https://github.com/homebridge/ciao/releases/tag/v1.4.0) closes
-sockets when shutdown overlaps binding and no longer loads the root entry
-through `CiaoService`. The patch no longer changes that import or macOS
-Wi-Fi detection. [Ciao 1.4.1](https://github.com/homebridge/ciao/releases/tag/v1.4.1)
-rejects TXT entries over 255 bytes when creating or updating a service.
+sockets when shutdown overlaps binding. Its compiled service no longer
+imports the root entry, and the patch no longer changes macOS Wi-Fi detection.
+
+Keep 1.4.0 until a newer release covers [OpenClaw’s Node range](../package.json).
+[1.4.1 and 1.4.2](https://github.com/homebridge/ciao/blob/v1.4.2/package.json)
+exclude Node 27, so a frozen pnpm install with `engineStrict` fails before
+applying the patch. The patch includes the two
+[1.4.1](https://github.com/homebridge/ciao/releases/tag/v1.4.1) changes
+that report reannouncement errors through the logger instead of exiting
+the Gateway. Bonjour still enforces the 255-byte TXT entry limit.
 
 The JavaScript, declarations, and source maps were regenerated from
-[the published source](https://github.com/homebridge/ciao/tree/d55359c92c1529d505a7d449257fa3de2889d24b)
+[the published source](https://github.com/homebridge/ciao/tree/b99f900f93820967e67f5fc9953765b46abc3e51)
 with its locked TypeScript 6.0.3. Check the unmodified build against npm first.
 The patch SHA-256 is
-`c01023ccfed91b70b64921640a1ac064fef0e083853bf9423ff79713d9876b78`.
+`c0736bab6153d8f02386a00cc4f81007f61df30e7ac7bdfcb6a71da6f2c7fecf`.
 
 Track [upstream support for a native entry and per-responder logging](https://github.com/homebridge/ciao/issues/87).
 Remove the patch and its registration when Ciao supports both, preserves
