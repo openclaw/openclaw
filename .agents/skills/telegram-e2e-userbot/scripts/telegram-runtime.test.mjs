@@ -79,7 +79,7 @@ spec.loader.exec_module(driver)
             "-B",
             "-c",
             loader +
-              `entry = driver.TDLIB_PREBUILT[(driver.platform.system().lower(), driver.platform.machine().lower())]
+              `entry = driver.pinned_tdlib_archive()
 p = driver.TDLIB_CACHE_ROOT / entry[2][:16] / "package" / entry[1]
 p.parent.mkdir(parents=True)
 p.write_bytes(b"already-verified-cache-fixture")

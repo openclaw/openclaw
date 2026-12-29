@@ -1721,15 +1721,19 @@ const nodeTestShards = targetNodeTestShards
       cpu_budget: capacity?.cpuBudget ?? shard.cpuBudget,
       predicted_seconds: shard.predictedTestSeconds ?? shard.predictedSeconds,
       targets: shard.targets,
-      requires_go: shardRequiresTests(shard, ["test/scripts/docs-i18n.test.ts"], (plan) => {
-        if (
-          plan.configs?.length &&
-          plan.configs.every((config) => knownToolingConfigs.has(config))
-        ) {
-          return plan.configs.includes(goToolingConfig);
-        }
-        return (plan.shard_name ?? plan.shardName).startsWith("core-tooling");
-      }),
+      requires_go: shardRequiresTests(
+        shard,
+        ["test/scripts/docs-i18n.test.ts", "test/scripts/install-smoke-candidate-payload.test.ts"],
+        (plan) => {
+          if (
+            plan.configs?.length &&
+            plan.configs.every((config) => knownToolingConfigs.has(config))
+          ) {
+            return plan.configs.includes(goToolingConfig);
+          }
+          return (plan.shard_name ?? plan.shardName).startsWith("core-tooling");
+        },
+      ),
       requires_ripgrep: shardRequiresTests(
         shard,
         [

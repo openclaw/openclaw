@@ -175,12 +175,12 @@ partial clones and makes heavy commands in a shared clone take turns. It is not 
 
 ### Commands exec rejects
 
-Every mode, including `full`, rejects commands that `exec` cannot check:
+These checks run before approval in every mode, including `full`.
 
-- **Control characters:** carriage returns, vertical tabs, or form feeds outside quotes. Convert CRLF to LF, or use `printf '\r'`. Windows
-  accepts CRLF.
-- **Size:** more than 131,072 characters, or more than two shell wrappers such as `bash -c` inside each other. Use a script file.
-- **All commands**, if the command parser cannot load. Restart OpenClaw. If that fails, reinstall or update it.
+- **Ambiguous command boundaries.** Quote literal arguments or split commands. Redirect after a POSIX test, as in `[ -f report ] > log`.
+- **Unquoted carriage returns, vertical tabs, or form feeds.** Use `printf '\r'` or convert CRLF to LF (Windows accepts CRLF).
+- **Over 131,072 characters or more than two nested shell wrappers.** Use a script.
+- **Parser unavailable.** Restart OpenClaw, then reinstall or update if needed.
 
 ### Long-running work and output
 
@@ -247,17 +247,17 @@ These modes do not apply to ACP harnesses started with `sessions_spawn`. To bloc
 To require approval for one run, send `/exec ask=always` with your message. For a whole session, use
 [session permission modes](/gateway/permission-modes).
 
-In `auto` mode, a reviewer model decides on each command that the allowlist does not cover:
+In `auto` mode, a reviewer model decides on commands the allowlist misses:
 
 - `allow` runs a low- or medium-risk command once.
 - `deny` gives the agent a reason. It must choose something safer or ask you.
-- `ask` asks a human. This also happens when the reviewer fails or times out.
+- `ask` asks a human, as does a reviewer failure or timeout. Collector subagents and plugin forks can't ask, so the command is denied.
 
 The reviewer sees the command and the names of environment variables, but not their values and not the conversation. Some commands always go to
 a human, such as `bash -lc ...`, `env` with assignments, and Codex app-server commands. See
 [Interpreter/runtime commands](/tools/exec-approvals#interpreter%2Fruntime-commands).
 
-Revoking the host policy blocks a command that has not started. It does not stop a running one.
+Revoking the host policy blocks commands that haven't started, not running ones.
 
 ### Inline eval (`strictInlineEval`)
 

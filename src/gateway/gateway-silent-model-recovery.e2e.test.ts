@@ -33,6 +33,8 @@ const ANSWER = "The note was saved once.";
 const EARLIER_ANSWER = "Saving the note now completes your request.";
 const ANSWERING_PRIMARY = "answering-primary";
 const UNREACHABLE_PRIMARY = "unreachable-primary";
+const OVERLOADED_PRIMARY = "overloaded-primary";
+const OVERLOAD_NOTICE = /(?:is|temporarily) overloaded\b/;
 
 type Scenario = {
   backup: "answers" | "silent" | "refuses" | "none";
@@ -44,6 +46,7 @@ type Scenario = {
   toolStaysInBackground?: boolean;
   pausedProgramThenDrop?: boolean;
   primaryUnreachable?: boolean;
+  overloadWaitsSeconds?: readonly number[];
 };
 
 function anthropicStream(events: Array<{ type: string } & Record<string, unknown>>): string {
@@ -103,7 +106,11 @@ function scenarioAgent({
   answersWithTool,
   pausedProgramThenDrop,
   primaryUnreachable,
+  overloadWaitsSeconds,
 }: Scenario): string {
+  if (overloadWaitsSeconds) {
+    return backup === "none" ? "overloaded-solo" : "overloaded";
+  }
   if (primaryUnreachable) {
     return backup === "refuses" ? "unreachable-refused" : "unreachable";
   }
@@ -198,6 +205,22 @@ async function startSuite() {
             response.end(JSON.stringify({ error: { message: "Synthetic sign-in failure" } }));
             return;
           }
+          if (model === OVERLOADED_PRIMARY && requests.length > 1) {
+            const waits = scenario.overloadWaitsSeconds ?? [];
+            response.writeHead(503, {
+              "content-type": "application/json",
+              "retry-after": String(waits[requests.length - 2] ?? waits.at(-1)),
+            });
+            response.end(
+              JSON.stringify({
+                error: {
+                  message: "Synthetic servers are overloaded",
+                  code: "server_is_overloaded",
+                },
+              }),
+            );
+            return;
+          }
           if (model === ANSWERING_PRIMARY) {
             const id = `response-${requests.length}`;
             const output =
@@ -280,6 +303,7 @@ async function startSuite() {
   const refusingPrimaryRef = `${REFUSING_PRIMARY}/${REFUSING_PRIMARY}`;
   const refusingBackupRef = `${REFUSING_BACKUP}/${REFUSING_BACKUP}`;
   const unreachablePrimaryRef = `${UNREACHABLE_PRIMARY}/${UNREACHABLE_PRIMARY}`;
+  const overloadedPrimaryRef = `${OVERLOADED_PRIMARY}/${OVERLOADED_PRIMARY}`;
   const answeringPrimaryRef = `openai/${ANSWERING_PRIMARY}`;
   const refusedAgent = (fallbacks: string[]) => ({
     workspace: state.workspaceDir,
@@ -333,6 +357,14 @@ async function startSuite() {
           workspace: state.workspaceDir,
           model: { primary: unreachablePrimaryRef, fallbacks: [refusingBackupRef] },
         },
+        overloaded: {
+          workspace: state.workspaceDir,
+          model: { primary: overloadedPrimaryRef, fallbacks: [backupRef] },
+        },
+        "overloaded-solo": {
+          workspace: state.workspaceDir,
+          model: { primary: overloadedPrimaryRef, fallbacks: [] },
+        },
         paused: { ...refusedAgent([backupRef]), tools: { codeMode: true } },
         answered: {
           workspace: state.workspaceDir,
@@ -350,6 +382,7 @@ async function startSuite() {
           [answeringPrimaryRef]: params,
           [refusingPrimaryRef]: {},
           [unreachablePrimaryRef]: params,
+          [overloadedPrimaryRef]: params,
           [refusingBackupRef]: {},
         },
       },
@@ -361,6 +394,7 @@ async function startSuite() {
         [PRIMARY]: provider(PRIMARY),
         [BACKUP]: provider(BACKUP),
         [UNREACHABLE_PRIMARY]: provider(UNREACHABLE_PRIMARY),
+        [OVERLOADED_PRIMARY]: provider(OVERLOADED_PRIMARY),
         openai: {
           baseUrl: `http://127.0.0.1:${claim.port}/backend-api/codex`,
           api: "openai-chatgpt-responses",
@@ -725,5 +759,45 @@ it.each(["refuses", "answers"] as const)(
     );
     expect(shownInHistory).toHaveLength(1);
     expect(outcome.shown).not.toMatch(/category|revise the request/i);
+  },
+);
+
+it.each([
+  { name: "at once when the stated wait is too long", overloadWaitsSeconds: [320], retries: 0 },
+  { name: "after a short wait does not help", overloadWaitsSeconds: [1, 320], retries: 1 },
+])(
+  "finishes on the backup when the model is overloaded after a tool: $name",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async ({ overloadWaitsSeconds, retries }) => {
+    const outcome = await runSilentTurn({ route: "chat", backup: "answers", overloadWaitsSeconds });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual([
+      OVERLOADED_PRIMARY,
+      ...Array.from({ length: retries + 1 }, () => OVERLOADED_PRIMARY),
+      BACKUP,
+    ]);
+    expect(outcome.lastBody.split('"function_call_output"')).toHaveLength(2);
+    expect(outcome.status).toBe("ok");
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+    expect(outcome.shown).not.toMatch(OVERLOAD_NOTICE);
+  },
+);
+
+it.each<[string, Omit<Scenario, "route">]>([
+  ["a command is still running", { backup: "answers", toolStaysInBackground: true }],
+  ["no backup is configured", { backup: "none" }],
+])(
+  "shows the overload after a tool when %s",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (_name, scenario) => {
+    const outcome = await runSilentTurn({
+      ...scenario,
+      route: "chat",
+      overloadWaitsSeconds: [320],
+    });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual([OVERLOADED_PRIMARY, OVERLOADED_PRIMARY]);
+    expect(outcome.shown).toContain('"failoverReason":"overloaded"');
+    expect(outcome.shown).toMatch(OVERLOAD_NOTICE);
   },
 );

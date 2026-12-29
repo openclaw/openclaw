@@ -688,6 +688,22 @@ test("a result read while combining fails is withheld and the other still arrive
   await expect(second.settled).resolves.toBe(false);
 });
 
+test("a restart during backoff keeps only the unread result after a failed withdrawal", async () => {
+  const admitted = createDeferredCore<{ target: SessionEventTarget }>();
+  const read = owed("read", { admit: () => admitted.promise });
+  const unread = owed("unread", { sourceRunId: "another" });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(read.withdraw()).toBe(true);
+  vi.mocked(owedStore.withhold).mockRejectedValueOnce(new Error("storage unavailable"));
+  admitted.resolve({ target });
+  await vi.advanceTimersByTimeAsync(0);
+  gatewayWork.markGatewayRestartDraining();
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(Promise.all([read.settled, unread.settled])).resolves.toEqual([false, false]);
+  expect(turns()).toEqual([]);
+  expect([...rows.keys()]).toEqual(["unread"]);
+});
+
 test("a restart leaves every result for the next start", async () => {
   const results = ["a", "b", "c"].map((id) => owed(id));
   gatewayWork.markGatewayRestartDraining();

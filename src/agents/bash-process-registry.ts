@@ -36,6 +36,7 @@ import type { ExecOutputTrimPlan } from "./bash-tools.exec-output-trim.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
+import { isSuccessfulExecExit } from "./tool-error-summary.js";
 
 export { tail } from "./bash-process-output.js";
 
@@ -62,9 +63,12 @@ type NotifyOnExitRemoval = () => boolean;
 
 type PollOutput = { output: string; outputDropped: boolean };
 
+type DurableReadMark = { readonly from: number; commit: () => void };
+
 type PendingPollDelivery = PollOutput & {
   scope: object;
   recovery?: PendingStreams | PollOutput;
+  markRead?: DurableReadMark;
 };
 
 export interface ProcessSession {
@@ -87,6 +91,7 @@ export interface ProcessSession {
     remove: () => void;
     finalize: () => Promise<void>;
     drain: () => Promise<void>;
+    markRead?: (covering?: DurableReadMark) => DurableReadMark;
   };
   startedByRunId?: string;
   startedByTaskRunId?: string;
@@ -548,6 +553,24 @@ export function getSession(id: string) {
   return runningSessions.get(id);
 }
 
+// An interested caller may outlive process clear or output eviction. Do not retain the session.
+const exitReceipts = new WeakMap<ProcessSession, { succeeded: boolean }>();
+
+export function trackProcessExit(
+  id: string,
+  owner: ExecChat,
+): Readonly<{ succeeded: boolean }> | undefined {
+  const session = runningSessions.get(id) ?? finishedSessions.get(id);
+  if (!session || !matchesProcessOwner(session, owner)) {
+    return undefined;
+  }
+  const receipt = exitReceipts.get(session) ?? {
+    succeeded: !session.finalizing && isSuccessfulExecExit(session.terminalStatus, session),
+  };
+  exitReceipts.set(session, receipt);
+  return receipt;
+}
+
 export function getFinishedSession(id: string) {
   return finishedSessions.get(id);
 }
@@ -601,7 +624,12 @@ function pendingStreamCap(session: ProcessSession) {
   );
 }
 
-export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr", chunk: string) {
+export function appendOutput(
+  session: ProcessSession,
+  stream: "stdout" | "stderr",
+  chunk: string,
+  alreadyRead = false,
+) {
   if (!chunk || typeof session.pendingOutput === "string") {
     return;
   }
@@ -612,24 +640,28 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
       "utf16le",
     ),
   };
-  const pending = session.pendingOutput[stream];
-  pending.append(ownedChunk, pendingStreamCap(session), chunk.length);
-  const pendingChars = pending.length;
-  if (pending.dropped) {
-    session.truncated = true;
-    session.pendingOutputDropped = true;
-  }
-  if (stream === "stdout") {
-    session.pendingStdoutChars = pendingChars;
-  } else {
-    session.pendingStderrChars = pendingChars;
+  if (!alreadyRead) {
+    const pending = session.pendingOutput[stream];
+    pending.append(ownedChunk, pendingStreamCap(session), chunk.length);
+    const pendingChars = pending.length;
+    if (pending.dropped) {
+      session.truncated = true;
+      session.pendingOutputDropped = true;
+    }
+    if (stream === "stdout") {
+      session.pendingStdoutChars = pendingChars;
+    } else {
+      session.pendingStderrChars = pendingChars;
+    }
   }
   session.totalOutputChars += chunk.length;
   session.hasNonWhitespaceOutput ||= chunk.trimStart().length > 0;
   session.outputFile?.write(chunk);
   session.output.append(ownedChunk, session.maxOutputChars, chunk.length);
   session.truncated ||= session.output.dropped;
-  wakeSessionPolls(session);
+  if (!alreadyRead) {
+    wakeSessionPolls(session);
+  }
   if (session.backgrounded) {
     queueProcessChange(session);
   }
@@ -653,7 +685,11 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
     if (delivery && typeof session.pendingOutput === "string") {
       delivery.recovery = undefined;
     }
-    return { ...drainSession(session), acknowledge() {} };
+    const drained = drainSession(session);
+    if (drained.output.length > 0 || drained.outputDropped) {
+      session.durable?.markRead?.();
+    }
+    return { ...drained, acknowledge() {} };
   }
   if (delivery) {
     if (delivery.scope === scope) {
@@ -665,16 +701,23 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
       delivery.recovery = undefined;
       drainSession(session);
       session.truncated ||= recovery.outputDropped;
-      delivery = { ...recovery, scope };
+      delivery = { ...recovery, scope, markRead: session.durable?.markRead?.(delivery.markRead) };
       session.pendingPollDelivery = delivery;
     }
   } else {
     const pending = session.pendingOutput;
+    const markRead = session.durable?.markRead?.();
     const drained = drainSession(session);
     if (drained.output.length === 0 && !drained.outputDropped) {
+      markRead?.commit();
       return { ...drained, acknowledge() {} };
     }
-    delivery = { ...drained, scope, recovery: typeof pending === "string" ? undefined : pending };
+    delivery = {
+      ...drained,
+      scope,
+      recovery: typeof pending === "string" ? undefined : pending,
+      markRead,
+    };
     session.pendingPollDelivery = delivery;
   }
   const receipt = delivery;
@@ -685,6 +728,7 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
       if (session.pendingPollDelivery === receipt) {
         receipt.recovery = undefined;
         session.pendingPollDelivery = undefined;
+        receipt.markRead?.commit();
       }
     },
   };
@@ -771,6 +815,10 @@ export function markExited(
 
 export function settleExecSessionFinalization(session: ProcessSession): void {
   session.finalizing = false;
+  const receipt = exitReceipts.get(session);
+  if (receipt) {
+    receipt.succeeded = isSuccessfulExecExit(session.terminalStatus, session);
+  }
   if (!pendingYieldWakes.has(session)) {
     releaseYieldWaiter(session);
   }

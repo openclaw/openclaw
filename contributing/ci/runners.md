@@ -547,11 +547,15 @@ Mantis scenario dispatch and QA actor/ref validation also use `ubuntu-24.04`.
 The QA controls honor their `runner_group` input. Reusable live/E2E and QA
 profile runtime jobs are prepared to use Boat when
 `OPENCLAW_CI_RUNNER_BACKEND=boat`. Existing source and actor admission still
-apply. The full Node Gateway build uses `boat-large` (8 vCPU, 16 GiB)
-for both scheduled and manual validations. On a machine with 15.61 GiB of
-usable memory, the private QA build took 435 seconds and peaked at 9.91 GiB.
-Packing took 15 seconds. Gateway tests stay on `boat-xlarge` as a group
-because the sequencer redistributes files across shards by estimated runtime.
+apply. On Boat, the full Node Gateway build and all four test shards use
+`boat-large` (8 vCPU, 16 GiB) for scheduled and manual validations.
+
+At `3ba346277d3c`, all four shard commands ran one at a time on the same warm
+8-vCPU, 16-GiB machine. Each used two workers and a fresh restore of the full
+build. The longest test command took 42 minutes 46 seconds and at least
+5.8 GiB of memory stayed available during each command. These timings exclude
+runner setup and artifact handling. Measure all four shards when changing
+capacity because the sequencer redistributes files by estimated runtime.
 The remaining repo E2E jobs and live/E2E jobs with the xlarge selector use
 `boat-xlarge` (16 vCPU, 32 GiB). Medium live/E2E and QA profile jobs use
 `boat` (4 vCPU, 8 GiB). Explicit hosted overrides and

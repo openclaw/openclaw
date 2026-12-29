@@ -6,7 +6,6 @@ import {
   asToolParamsRecord,
   jsonResult,
   resolveMemorySearchSourceConfig,
-  resolveRememberAcrossConversations,
   type MemoryPluginRuntime,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
@@ -42,6 +41,7 @@ import {
 } from "./src/memory/lifecycle.js";
 import { closeAllMemorySearchManagers } from "./src/memory/manager-runtime-loader.js";
 import type { MemoryCoreRuntimeHost } from "./src/memory/runtime-host.js";
+import { shouldIndexSessions } from "./src/memory/session-index-readers.js";
 import { registerSessionBackfillGatewayMethods } from "./src/session-backfill-gateway.js";
 
 type MemoryToolsModule = typeof import("./src/tools.js");
@@ -422,18 +422,25 @@ export default definePluginEntry({
           "agents",
           "models.providers",
           "session.dmScope",
+          "tools.allow",
+          "tools.alsoAllow",
+          "tools.deny",
+          "tools.profile",
+          "tools.sandbox.tools",
           "bindings",
+          "plugins.entries.active-memory",
+          "plugins.entries.voice-call",
         ],
       },
-      start({ config, logger }) {
+      async start({ config, logger }) {
         const configured = listAgentIds(config);
         const agentIds = retainMemoryIndexingAgents(configured);
         if (previousIndexConfig) {
           for (const agentId of configured) {
             if (
               !agentIds.includes(agentId) &&
-              !resolveRememberAcrossConversations(previousIndexConfig, agentId) &&
-              resolveRememberAcrossConversations(config, agentId)
+              !(await shouldIndexSessions(previousIndexConfig, agentId)) &&
+              (await shouldIndexSessions(config, agentId))
             ) {
               agentIds.push(agentId);
             }

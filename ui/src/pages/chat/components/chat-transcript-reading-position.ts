@@ -35,6 +35,7 @@ type ReadingPositionHost = {
   readonly scrollElement: HTMLDivElement | null;
   readonly contentElement: HTMLDivElement | null;
   readonly followsEnd: boolean;
+  readonly canFollowEnd: boolean;
 };
 
 type Anchor = {
@@ -216,6 +217,7 @@ export class TranscriptReadingPosition {
     if (!element?.clientHeight) {
       return;
     }
+    this.reveal();
     const { virtualizer, offsetState, layout, initialRange } = this.host;
     if (!initialRange.pending) {
       offsetState.syncNativeOffset?.(true);
@@ -567,6 +569,23 @@ export class TranscriptReadingPosition {
     return mounted(row) ? row.getBoundingClientRect().top + anchor.rowOffset : null;
   }
 
+  hide(): void {
+    const { offsetState } = this.host;
+    offsetState.hiddenOffset ??= offsetState.readNativeOffset?.() ?? null;
+  }
+
+  reveal(): void {
+    const { offsetState, initialRange } = this.host;
+    const offset = offsetState.hiddenOffset;
+    if (offset === null || !this.host.scrollElement?.clientHeight) {
+      return;
+    }
+    offsetState.hiddenOffset = null;
+    if (!initialRange.pending && (!offsetState.hasPendingCommand || this.host.canFollowEnd)) {
+      this.scrollTo(this.host.canFollowEnd ? "end" : offset, offset);
+    }
+  }
+
   queueReconcile(): void {
     this.host.renderer.queueAfterCommit(this.reconcile);
   }
@@ -576,6 +595,7 @@ export class TranscriptReadingPosition {
     if (!element?.clientHeight) {
       return;
     }
+    this.reveal();
     this.host.measureMountedRows();
     stickTranscriptBlock(element, this.host.renderer);
     const { offsetState, virtualizer } = this.host;
@@ -801,12 +821,12 @@ export class TranscriptReadingPosition {
     }
   }
 
-  private scrollTo(target: number | "end"): void {
+  private scrollTo(target: number | "end", from?: number): void {
     const element = this.host.scrollElement;
     if (!element) {
       return;
     }
-    const before = element.scrollTop;
+    const before = from ?? element.scrollTop;
     if (target !== "end" && target > (maxTranscriptScrollOffset(element) ?? 0)) {
       this.commitRange(target + element.clientHeight + this.host.layout.rowShift);
     }

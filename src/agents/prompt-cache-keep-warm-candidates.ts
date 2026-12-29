@@ -1,13 +1,15 @@
 import { preparedSessionTargetRelation } from "../config/sessions/prepared-session-store.js";
 import type { captureSessionModelContextView } from "../config/sessions/session-model-context-view.js";
+import { readCommittedTranscriptPrefix } from "../config/sessions/session-transcript-authority.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import {
   sessionModelContextMemoryOwner,
   type SessionTranscriptTargetBinding,
 } from "../config/sessions/transcript-target-binding.js";
+import { getSqliteDatabaseAdmissionIdentityForPath } from "../infra/sqlite-database-admission.js";
 import { classifySessionKeyShape, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import { isPromptCacheKeepWarmSessionKey } from "../sessions/prompt-cache-recovery.js";
-import type { SessionRowChange } from "../sessions/session-row-changes.js";
+import { sessionChanges, type SessionRowChange } from "../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { CompactionResult } from "./runtime/index.js";
 
@@ -20,10 +22,15 @@ export type PromptCacheKeepWarmCandidate = {
   sessionKey: string;
   storePath: string;
   dueAtMs: number;
+  forgetAtMs?: number;
 };
 
-export type PromptCacheIdleCompaction = {
+type SummarizedPrefix = {
   source: TranscriptEntryAnchor;
+  earlierGenerations?: ReadonlySet<string>;
+};
+
+export type PromptCacheIdleCompaction = SummarizedPrefix & {
   route: { provider: string; model: string; authProfileId?: string };
   expiresAt: number;
   endedAt: number;
@@ -47,6 +54,8 @@ export type EarlySummary = {
   route: { provider: string; model: string };
   /** The summary request now at the provider; absent while one is queued. */
   sent?: SummaryRequest;
+  /** When the provider last sent part of the summary. */
+  progressedAt?: number;
   cancel: () => void;
   /** Cancels the summary when its chat was reset or deleted. */
   cancelIfReplaced: () => void;
@@ -79,7 +88,34 @@ type PreparedSlot = {
   idle?: PromptCacheIdleCompaction;
   /** A replacement is being written, so the slot outlives the summary it still holds. */
   replacing?: boolean;
+  writing?: SummarizedPrefix;
 };
+
+type SessionKeyChange = Extract<SessionRowChange, { sessionKey: string }>;
+
+function changedAgentId({ agentId, sessionKey }: SessionKeyChange) {
+  return (
+    agentId ??
+    (classifySessionKeyShape(sessionKey) === "agent"
+      ? resolveAgentIdFromSessionKey(sessionKey)
+      : undefined)
+  );
+}
+
+function followPrefix(prefix: SummarizedPrefix, change: SessionRowChange) {
+  const identity = getSqliteDatabaseAdmissionIdentityForPath(prefix.source.storePath)?.key;
+  const committed =
+    identity &&
+    readCommittedTranscriptPrefix(change, prefix.source, identity.slice("file:".length));
+  if (committed) {
+    prefix.earlierGenerations = new Set([
+      ...(prefix.earlierGenerations ?? []),
+      prefix.source.generation,
+    ]);
+    prefix.source = { ...prefix.source, generation: committed.generation };
+  }
+  return Boolean(committed);
+}
 
 // A summary no longer held leaves its session row too.
 function release(idle: PromptCacheIdleCompaction) {
@@ -123,17 +159,62 @@ class HeldIdleCompactions {
     }
   }
 
-  prepare(key: string, target: SessionTranscriptTargetBinding, databasePath?: string) {
+  follow(change: SessionKeyChange) {
+    const agentId = changedAgentId(change);
+    const keys = agentId
+      ? [promptCacheKeepWarmCandidateKey(agentId, change.sessionKey)]
+      : new Set(
+          [...this.#prepared.keys(), ...this.#appends.keys()].filter((key) =>
+            key.endsWith(promptCacheKeepWarmCandidateKey("", change.sessionKey)),
+          ),
+        );
+    for (const key of keys) {
+      const summaries = new Set(this.#appends.get(key));
+      for (const { idle, writing } of this.#prepared.get(key) ?? []) {
+        if (writing) {
+          followPrefix(writing, change);
+        }
+        if (idle) {
+          summaries.add(idle);
+        }
+      }
+      for (const idle of summaries) {
+        if (followPrefix(idle, change) && idle.row && !idle.pendingAppend) {
+          void import("./prompt-cache-idle-summary-store.js").then(({ persistIdleSummary }) =>
+            this.#holds(key, idle) ? persistIdleSummary(idle) : undefined,
+          );
+        }
+      }
+    }
+  }
+
+  #holds(key: string, idle: PromptCacheIdleCompaction) {
+    return [...(this.#prepared.get(key) ?? [])].some((slot) => slot.idle === idle);
+  }
+
+  prepare(
+    key: string,
+    target: SessionTranscriptTargetBinding,
+    databasePath?: string,
+    source?: TranscriptEntryAnchor,
+  ) {
     const slots = this.#prepared.get(key) ?? new Set<PreparedSlot>();
     const previous = this.#slot(key, target, databasePath);
     const replaced = previous?.idle;
-    const slot: PreparedSlot = { target, databasePath, idle: replaced, replacing: true };
+    const slot: PreparedSlot = {
+      target,
+      databasePath,
+      idle: replaced,
+      replacing: true,
+      ...(source ? { writing: { source } } : {}),
+    };
     if (previous) {
       slots.delete(previous);
     }
     slots.add(slot);
     this.#prepared.set(key, slots);
     return {
+      prefix: slot.writing,
       hold: (idle: PromptCacheIdleCompaction) => {
         const current = this.get(key, target);
         if (
@@ -145,6 +226,7 @@ class HeldIdleCompactions {
       },
       [Symbol.dispose]: () => {
         slot.replacing = false;
+        delete slot.writing;
         if (!slot.idle) {
           this.#remove(key, slot);
         }
@@ -222,14 +304,27 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     /** Chats whose last early summary was unusable, by the time of the next attempt. */
     earlyPausedUntil: new Map<string, number>(),
     notedSkips: new Map<string, string>(),
-    recovered: false,
+    recoverAtMs: 0,
+    recoverUntilMs: 0,
+    unreadStores: new Set<{ agentId: string; storePath: string }>(),
   }),
 );
 
+sessionChanges.subscribeFacts((change) => {
+  if (!("all" in change) && change.scope === "transcript") {
+    promptCacheKeepWarmState.held.follow(change);
+  }
+});
+
 export function clearPromptCacheKeepWarmState(): void {
-  promptCacheKeepWarmState.candidates.clear();
+  for (const [key, candidate] of promptCacheKeepWarmState.candidates) {
+    if (candidate.dueAtMs !== Infinity) {
+      promptCacheKeepWarmState.candidates.delete(key);
+    }
+  }
   promptCacheKeepWarmState.held.clear();
   promptCacheKeepWarmState.notedSkips.clear();
+  promptCacheKeepWarmState.recoverAtMs = 0;
 }
 
 export function resolvePromptCacheKeepWarmLeadMs(ttlMs: number): number {
@@ -248,11 +343,14 @@ export function notePromptCacheKeepWarmChange(
     return undefined;
   }
   const { sessionKey, storePath, facts } = change;
+  const agentId = changedAgentId(change);
+  if (!agentId) {
+    return undefined;
+  }
   if (
     facts?.kind === "removed" ||
     (facts && "lifecycleChanged" in facts && facts.lifecycleChanged)
   ) {
-    const agentId = change.agentId ?? resolveAgentIdFromSessionKey(sessionKey);
     promptCacheKeepWarmState.early
       .get(promptCacheKeepWarmCandidateKey(agentId, sessionKey))
       ?.cancelIfReplaced();
@@ -263,10 +361,6 @@ export function notePromptCacheKeepWarmChange(
   if (!isPromptCacheKeepWarmSessionKey(sessionKey)) {
     return undefined;
   }
-  if (!change.agentId && classifySessionKeyShape(sessionKey) !== "agent") {
-    return undefined;
-  }
-  const agentId = change.agentId ?? resolveAgentIdFromSessionKey(sessionKey);
   const key = promptCacheKeepWarmCandidateKey(agentId, sessionKey);
   const dueAtMs = now + MIN_WARM_TTL_MS - resolvePromptCacheKeepWarmLeadMs(MAX_WARM_TTL_MS);
   promptCacheKeepWarmState.candidates.set(key, { agentId, sessionKey, storePath, dueAtMs });

@@ -3421,8 +3421,14 @@ describe("ci workflow guards", () => {
       shard_name: "core-tooling-1",
     };
     const goTest = "test/scripts/docs-i18n.test.ts";
+    const payloadTest = "test/scripts/install-smoke-candidate-payload.test.ts";
+    const workflowTest = "test/scripts/install-smoke-no-push-workflow.test.ts";
     const otherTest = "test/scripts/ci-git-owner.test.ts";
     const selections = [
+      { includePatterns: [payloadTest] },
+      { targets: [payloadTest] },
+      { groups: [{ ...tooling, targets: [payloadTest, workflowTest] }] },
+      { includePatterns: [workflowTest] },
       { includePatterns: [goTest] },
       { includePatterns: [otherTest] },
       { includePatterns: ["test/scripts/docs-*.test.ts"] },
@@ -3498,6 +3504,10 @@ describe("ci workflow guards", () => {
       include: { requires_go: boolean }[];
     };
     expect(matrix.include.map((row) => row.requires_go)).toEqual([
+      true,
+      true,
+      true,
+      false,
       true,
       false,
       true,

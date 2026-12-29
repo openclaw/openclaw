@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -11,6 +11,10 @@ import {
   makePluginLoaderTempDir,
   writePlugin,
 } from "./loader.test-fixtures.js";
+import {
+  createPluginGenerationMetrics,
+  withPluginGenerationMetrics,
+} from "./plugin-generation-metrics.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import {
   resolveLoadedProviderPluginsForHooks,
@@ -120,6 +124,44 @@ afterEach(clearPluginLoaderCache);
 afterAll(cleanupPluginLoaderFixturesForTest);
 
 describe("provider selection registration coverage", () => {
+  it.each(["sync", "async"] as const)(
+    "resolves a provider through the %s lookup without preparing other enabled plugins",
+    async (route) => {
+      const { snapshot, helperSource, query } = fixture("setup");
+      const root = path.dirname(helperSource);
+      const dependency = path.join(root, "node_modules", "helper-dependency");
+      mkdirSync(dependency, { recursive: true });
+      writeFileSync(
+        path.join(root, "package.json"),
+        '{"name":"helper-owner","dependencies":{"helper-dependency":"1"}}',
+      );
+      writeFileSync(path.join(dependency, "package.json"), '{"name":"helper-dependency"}');
+      const params = {
+        config: {
+          plugins: {
+            entries: {
+              ...query.config.plugins.entries,
+              "helper-owner": { enabled: true, config: {} },
+            },
+          },
+        },
+        env: {},
+        pluginMetadataSnapshot: snapshot,
+        providerRefs: ["other-provider"],
+      };
+      const metrics = createPluginGenerationMetrics();
+      const selected = await withPluginGenerationMetrics(metrics, async () =>
+        route === "sync"
+          ? labels(resolvePluginProvidersCore(params))
+          : withPluginProviders({ ...params, mode: "runtime" }, async (providers) =>
+              labels(providers),
+            ),
+      );
+      expect(selected).toEqual(["Other"]);
+      expect(metrics.dependencyFiles).toBe(0);
+    },
+  );
+
   it.each(["active", "request", "unowned request", "disabled", "replaced"] as const)(
     "uses a %s runtime alias owner only as an independent inspection hint",
     async (state) => {
