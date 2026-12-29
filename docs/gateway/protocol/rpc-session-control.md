@@ -406,6 +406,10 @@ thinking steps can exceed `limit`. Send one of these as `cursor`, instead of `of
 | `deltaCursor`                | Catch up from the last page. Returns `{ kind: "delta", messages, deltaCursor, sessionInfo, inFlightRun? }`; apply each message like a live `session.message`. `{ kind: "reset" }` means fetch a normal page: the cursor is stale, or over 200 events behind. |
 | `olderCursor`, `newerCursor` | Page in one direction with the same `sessionKey` and `agentId`. Continue through empty pages while the cursor is present. `windowReset: true` means reopen the history.                                                                                      |
 
+- A latest page without a `deltaCursor`, such as a Claude Code chat, returns one check value per
+  message in `stateRevision.messages` when you send `knownState`. Send that list back as
+  `knownState.messages`: messages you already have then arrive as a number, their zero-based
+  position in the list you sent.
 - An oversized message arrives as a reference with its `__openclaw.id` and
   `truncated: true`. Read it with `chat.message.get` (`sessionKey`, `agentId?`,
   `messageId`, and the page's `sessionId`). `maxChars` allows up to 8,000,000

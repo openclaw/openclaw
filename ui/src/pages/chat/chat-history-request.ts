@@ -117,6 +117,36 @@ const sharedChatHistoryRequests = new WeakMap<
   WeakMap<object, Map<string, SharedChatHistoryRequest>>
 >();
 
+type ReceivedHistoryRows = {
+  client: GatewayBrowserClient;
+  target: string;
+  digests: string[];
+  messages: unknown[];
+};
+
+const receivedHistoryRows = new WeakMap<object, ReceivedHistoryRows>();
+
+function expandHistoryRowReferences(
+  answer: ChatHistoryResponse,
+  held: ReceivedHistoryRows | undefined,
+): { response: ChatHistoryResponse; digests?: string[] } | undefined {
+  if (isHistoryCursor(answer) || !answer.stateRevision?.messages || !answer.messages) {
+    return { response: answer };
+  }
+  const { messages: digests, ...stateRevision } = answer.stateRevision;
+  const messages: unknown[] = [];
+  for (const row of answer.messages) {
+    if (typeof row !== "number") {
+      messages.push(row);
+    } else if (held && Number.isInteger(row) && row >= 0 && row < held.messages.length) {
+      messages.push(held.messages[row]);
+    } else {
+      return undefined;
+    }
+  }
+  return { response: { ...answer, messages, stateRevision }, digests };
+}
+
 type SharedChatHistoryArgs = [
   client: GatewayBrowserClient,
   requestKey: string,
@@ -242,14 +272,41 @@ export function requestSharedHistory(
       if (initial && !initial.result.ok) {
         throw new GatewayRequestError(initial.result.error);
       }
-      const response = attachHistoryActivity(
-        initial?.result.ok
-          ? (initial.result.payload as ChatHistoryResponse) // SAFETY: canonical chat.startup payload.
-          : await client.request<ChatHistoryResponse>(method, params, {
-              signal: retain ? controller.signal : signal,
-              timeoutMs: retain ? CHAT_HISTORY_RETRY_WINDOW_MS : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
-            }),
-      );
+      const target = JSON.stringify([client.connectionGeneration, sessionKey, requestAgentId]);
+      const prior = cursor === undefined ? receivedHistoryRows.get(consumerOwner) : undefined;
+      const held = prior?.client === client && prior.target === target ? prior : undefined;
+      const read = (known?: ReceivedHistoryRows) =>
+        client.request<ChatHistoryResponse>(
+          method,
+          known
+            ? { ...params, knownState: { ...params.knownState, messages: known.digests } }
+            : params,
+          {
+            signal: retain ? controller.signal : signal,
+            timeoutMs: retain ? CHAT_HISTORY_RETRY_WINDOW_MS : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+          },
+        );
+      const answer = initial?.result.ok
+        ? (initial.result.payload as ChatHistoryResponse) // SAFETY: canonical chat.startup payload.
+        : await read(held);
+      const expanded =
+        expandHistoryRowReferences(answer, initial ? undefined : held) ??
+        expandHistoryRowReferences(await read(), undefined);
+      if (!expanded) {
+        throw new Error("chat.history referenced rows that were never sent");
+      }
+      const { digests, response: received } = expanded;
+      if (digests && !isHistoryCursor(received) && received.messages) {
+        for (const entry of subscribers) {
+          receivedHistoryRows.set(entry.owner, {
+            client,
+            target,
+            digests,
+            messages: received.messages,
+          });
+        }
+      }
+      const response = attachHistoryActivity(received);
       if (!(isHistoryCursor(response) && response.kind === "reset") && historyState) {
         const unchanged = (key: keyof ChatHistoryState["stateRevision"]) =>
           response.stateRevision?.[key] &&
