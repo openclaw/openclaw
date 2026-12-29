@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getMockCallOutput } from "../cli/test-runtime-capture.js";
 import { createNonExitingRuntimeEnv } from "../test-utils/plugin-runtime-env.js";
 import { sessionsForceKillCommand } from "./sessions-force-kill.js";
@@ -38,8 +38,6 @@ describe("sessionsForceKillCommand", () => {
     mocks.callGateway.mockReset();
     runtime = createNonExitingRuntimeEnv();
   });
-
-  afterEach(() => vi.unstubAllEnvs());
 
   it.each([
     undefined,
