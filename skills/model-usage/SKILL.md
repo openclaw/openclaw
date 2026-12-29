@@ -6,6 +6,7 @@ metadata:
     "openclaw":
       {
         "emoji": "📊",
+        "sandboxRuntime": "node",
         "os": ["darwin", "linux"],
         "requires": { "bins": ["codexbar"] },
         "install":

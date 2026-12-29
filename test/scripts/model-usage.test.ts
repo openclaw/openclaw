@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { evaluateRuntimeEligibility } from "../../src/shared/config-eval.js";
+import { collectBundledSandboxSkills } from "../../src/skills/loading/bundled-sandbox-runtime.js";
 import {
   parseSkillFrontmatter,
   resolveSkillManifestMetadata,
@@ -48,10 +49,12 @@ describe("bundled model-usage helper", () => {
     "retains CodexBar eligibility across runtime installations for $bins",
     ({ bins, eligible }) => {
       const available = new Set(bins);
-      const metadata = resolveSkillManifestMetadata(
-        parseSkillFrontmatter(fs.readFileSync("skills/model-usage/SKILL.md", "utf8")),
+      const frontmatter = parseSkillFrontmatter(
+        fs.readFileSync("skills/model-usage/SKILL.md", "utf8"),
       );
+      const metadata = resolveSkillManifestMetadata(frontmatter);
       expect(metadata).toBeDefined();
+      expect(metadata?.sandboxRuntime).toBe("node");
       expect(
         evaluateRuntimeEligibility({
           ...metadata,
@@ -63,6 +66,18 @@ describe("bundled model-usage helper", () => {
       ).toBe(eligible);
     },
   );
+  it("includes the bundled helper in the packaged sandbox runtime manifest", async () => {
+    const packageRoot = createTempDir("model-usage-package-");
+    fs.cpSync("skills/model-usage", path.join(packageRoot, "skills", "model-usage"), {
+      recursive: true,
+    });
+    expect((await collectBundledSandboxSkills(packageRoot)).skills).toEqual({
+      "skills/model-usage": {
+        name: "model-usage",
+        revision: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      },
+    });
+  });
   it("reviews a BOM-prefixed UTF-8 upload outside the source checkout with no external commands", () => {
     const result = run(
       ["--provider", "claude", "--input", "-", "--format", "json", "--pretty"],

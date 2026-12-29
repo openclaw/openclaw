@@ -90,12 +90,15 @@ async function open(
   const sandbox = await (
     startInBackground ? resolveSandboxContextBeforeStart : resolveSandboxContext
   )({
-    config: createConfig({
-      backend: "podman",
-      scope: "session",
-      workspaceAccess: "rw",
-      docker,
-    }),
+    config: createConfig(
+      {
+        backend: "podman",
+        scope: "session",
+        workspaceAccess: "rw",
+        docker,
+      },
+      { skills: { allowBundled: [] } },
+    ),
     sessionKey: "agent:main:main",
     workspaceDir,
     ...(assertCurrent ? { assertCurrent } : {}),

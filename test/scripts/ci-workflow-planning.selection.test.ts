@@ -3269,23 +3269,23 @@ describe("ci workflow guards", () => {
 });
 
 it.each([
-  { paths: ["skills/tmux/scripts/test_helpers.py"], expected: ["skills"] },
+  { paths: ["skills/model-usage/scripts/model_usage.py"], expected: ["skills/model-usage"] },
   { paths: ["skills/skill-creator/scripts/quick_validate.py"], expected: ["skills/skill-creator"] },
   {
     paths: [
-      "skills/tmux/scripts/test_helpers.py",
+      "skills/model-usage/scripts/model_usage.py",
       "skills/skill-creator/scripts/quick_validate.py",
     ],
-    expected: ["skills"],
+    expected: ["skills/model-usage", "skills/skill-creator"],
   },
   { paths: ["skills/pyproject.toml"], expected: ["skills"] },
   { paths: ["skills/unknown/scripts/module.py"], expected: ["skills"] },
-  { paths: ["skills/skill-creator/scripts/missing.py"], expected: ["skills"], missing: true },
+  { paths: ["skills/model-usage/scripts/missing.py"], expected: ["skills"], missing: true },
   {
-    paths: ["skills/tmux/scripts/test_helpers.py", "scripts/example.mjs"],
+    paths: ["skills/model-usage/scripts/model_usage.py", "scripts/example.mjs"],
     expected: ["skills"],
   },
-  { paths: ["skills/tmux/scripts/test_helpers.py"], expected: ["skills"], full: true },
+  { paths: ["skills/model-usage/scripts/model_usage.py"], expected: ["skills"], full: true },
   { paths: null, expected: ["skills"], full: true },
 ])("routes Python checks to $expected", ({ paths, expected, full = false, missing = false }) => {
   const result = runBundledManifest({
