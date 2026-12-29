@@ -9334,6 +9334,8 @@ const displacedSnapshots: Array<{
   trailing?: string;
   revised?: string;
   reversed?: boolean;
+  interleaved?: string;
+  refusal?: boolean;
   delivered?: string;
   revisionIndex?: number;
   revision?: "output_text" | "content_part";
@@ -9815,6 +9817,48 @@ const displacedSnapshots: Array<{
     visible: remove ? "OK\nfinal" : "OK\nOK\nfinal",
     bound: remove ? 80 : 20,
   })),
+  ...[true, false].flatMap((remove) => [
+    {
+      name: "single terminal part preserves adjacent context remove=" + String(remove),
+      seed: "draft",
+      delta: "",
+      later: ":internal",
+      raw: "draft public\ndraft:internal",
+      from: remove ? "draft:internal" : "draft public\n",
+      visible: remove ? "draft public\n" : "draft:internal",
+      bound: remove ? 100 : 20,
+    },
+    {
+      name: "ambiguous suffix duplicate remove first=" + String(remove),
+      seed: "draft",
+      delta: "",
+      raw: "Final: draft / draft",
+      from: remove ? "Final: draft / " : " / draft",
+      visible: remove ? "draft" : "Final: draft",
+      bound: 100,
+    },
+    {
+      name: "interleaved indexed delta remove=" + String(remove),
+      seed: "draft",
+      delta: ":internal",
+      interleaved: "footer",
+      raw: ["draft public\n", "draft:internal", "footer"],
+      from: remove ? "draft:internal" : "draft public\n",
+      visible: (remove ? "draft public\n" : "draft:internal") + "footer",
+      bound: remove ? 40 : 20,
+    },
+  ]),
+  {
+    name: "refusal cannot reserve retained output text",
+    seed: "answer",
+    delta: "",
+    later: "answer.",
+    refusal: true,
+    raw: "answer.",
+    from: ".",
+    visible: "answer",
+    bound: 20,
+  },
   {
     name: "near duplicate sibling grows",
     seed: "AB",
@@ -10055,6 +10099,16 @@ it.each(
           };
         }
       }
+      if (example.interleaved) {
+        clock.mockReturnValue(start + 40);
+        yield {
+          type: "response.content_part.added",
+          output_index: 0,
+          item_id: "m",
+          content_index: 1,
+          part: block(example.interleaved),
+        };
+      }
       if (delta) {
         clock.mockReturnValue(start + 60);
         yield {
@@ -10087,7 +10141,7 @@ it.each(
           output_index: 0,
           item_id: "m",
           content_index: (prefix ? 2 : 1) + i,
-          part: block(sibling),
+          part: example.refusal ? { type: "refusal", refusal: sibling } : block(sibling),
         };
       }
       clock.mockReturnValue(start + 100);

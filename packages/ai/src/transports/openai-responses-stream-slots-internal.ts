@@ -114,6 +114,7 @@ type SnapshotHistory = {
   entries: Snapshot[];
   cleared?: Set<number>;
   wireIndices?: Map<number, number>;
+  interleaved?: SnapshotPart[];
 };
 
 function sourceParts(content: readonly unknown[], history?: SnapshotHistory, terminalCount = 0) {
@@ -127,7 +128,9 @@ function sourceParts(content: readonly unknown[], history?: SnapshotHistory, ter
     while (parts.length < index) {
       parts.push(sourcePart(undefined, parts.length));
     }
-    parts[index] = sourcePart(history?.cleared?.has(index) ? undefined : part, index);
+    parts[index] = history?.cleared?.has(index)
+      ? sourcePart(undefined, index)
+      : (history?.interleaved?.[index] ?? sourcePart(part, index));
   }
   return parts;
 }
@@ -308,6 +311,13 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
   const raw = before.map((part) => part.text).join("");
   const final = after.map((part) => part.text).join("");
   const runs = contiguousTextParts(after);
+  const accepts = (part: SnapshotPart, offset: number, length: number) =>
+    runs.some(
+      (run) =>
+        run.refusal === part.refusal &&
+        run.offset <= offset &&
+        offset + length <= run.offset + run.text.length,
+    );
   let embedded = uniquePosition(final, raw);
   let sourceOffset = 0;
   let target = 0;
@@ -365,6 +375,7 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
         const occurrence = embedded + base;
         if (
           at === undefined ||
+          !next.indexed ||
           occurrence < at ||
           occurrence + part.text.length > position.indexedEnd
         ) {
@@ -386,7 +397,8 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
         at !== undefined &&
         part.text &&
         (embedded !== undefined || at >= position.reservedEnd) &&
-        at + part.text.length <= next.at
+        at + part.text.length <= next.at &&
+        accepts(part, at, part.text.length)
       ) {
         const indexed = position.at === at;
         position.at = at;
@@ -421,13 +433,7 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
       return undefined;
     }
     const { part, base, at, to } = position;
-    const fits = (offset: number) =>
-      runs.some(
-        (run) =>
-          run.refusal === part.refusal &&
-          run.offset <= offset &&
-          offset + fragment.length <= run.offset + run.text.length,
-      );
+    const fits = (offset: number) => accepts(part, offset, fragment.length);
     if (at !== undefined) {
       return fits(at + inside) ? at + inside : undefined;
     }
@@ -461,7 +467,10 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     if (prefix) {
       return fits(from + start) ? from + start : undefined;
     }
-    if (suffix) {
+    if (
+      suffix &&
+      uniquePosition(destination, source.slice(source.length - trailing)) !== undefined
+    ) {
       const offset = to - source.length + start;
       return fits(offset) ? offset : undefined;
     }
@@ -720,12 +729,32 @@ export function createResponsesOutputTracker(
     return output;
   };
   return {
-    beforeTextDelta(item: ResponsesOutputIdentityItem, content: readonly unknown[]) {
+    beforeTextDelta(
+      item: ResponsesOutputIdentityItem,
+      content: readonly unknown[],
+      event: { type: string; delta: string; content_index?: number },
+    ) {
       const project = options?.projectSnapshotText;
       if (!project || !options?.requestObservation) {
         return;
       }
       const history = byItem.get(item);
+      if (history) {
+        const last = history.wireIndices?.get(content.length - 1) ?? content.length - 1;
+        const index = event.content_index ?? last;
+        if (
+          history.interleaved ||
+          (index !== last && Number.isSafeInteger(index) && index >= 0 && index < content.length)
+        ) {
+          if (!history.interleaved || history.interleaved.length < content.length) {
+            history.interleaved = sourceParts(content, history);
+          }
+          const part = history.interleaved[index];
+          if (part && part.refusal === (event.type === "response.refusal.delta")) {
+            part.text += event.delta;
+          }
+        }
+      }
       const entries = history?.entries;
       const owner = entries?.[0];
       if (!entries || !owner?.projected || owner.previewAt !== undefined) {

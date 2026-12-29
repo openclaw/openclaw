@@ -587,7 +587,7 @@ export async function processResponsesStream<TApi extends Api>(
           continue;
         }
         slot.item.content ||= [];
-        outputs.beforeTextDelta(slot.item, slot.item.content);
+        outputs.beforeTextDelta(slot.item, slot.item.content, event);
         let lastPart = slot.item.content[slot.item.content.length - 1];
         if (event.type === "response.refusal.delta") {
           if (lastPart?.type !== "refusal") {
