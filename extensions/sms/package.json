@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/sms",
-  "version": "2026.12.22",
+  "version": "2026.12.23",
   "description": "OpenClaw SMS/MMS channel plugin for Twilio messages.",
   "repository": {
     "type": "git",
@@ -126,10 +126,10 @@
       }
     },
     "compat": {
-      "pluginApi": ">=2026.12.22"
+      "pluginApi": ">=2026.12.23"
     },
     "build": {
-      "openclawVersion": "2026.12.22",
+      "openclawVersion": "2026.12.23",
       "bundledDist": false
     },
     "install": {
