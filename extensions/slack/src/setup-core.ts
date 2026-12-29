@@ -30,6 +30,8 @@ import {
   buildSlackSetupLines,
   SLACK_CHANNEL as channel,
   setSlackChannelAllowlist,
+  patchSlackSetupAccount,
+  type SlackSetupChannelAllowlist,
 } from "./setup-shared.js";
 
 const t = createSetupTranslator();
@@ -419,23 +421,27 @@ export function createSlackSetupWizardBase(handlers: {
       ...buildSlackAllowFromPrompt(),
       resolveEntries: handlers.resolveAllowFromEntries,
     }),
-    groupAccess: createAccountScopedGroupAccessSection({
-      channel,
-      label: t("wizard.slack.channelsLabel"),
-      placeholder: "#general, #private, C123",
-      currentPolicy: ({ cfg, accountId }) =>
-        inspectSlackAccount({ cfg, accountId }).config.groupPolicy ?? "allowlist",
-      currentEntries: ({ cfg, accountId }) =>
-        Object.entries(inspectSlackAccount({ cfg, accountId }).config.channels ?? {})
-          .filter(([, value]) => value?.enabled !== false)
-          .map(([key]) => key),
-      updatePrompt: ({ cfg, accountId }) =>
-        Boolean(inspectSlackAccount({ cfg, accountId }).config.channels),
-      resolveAllowlist: handlers.resolveGroupAllowlist,
-      fallbackResolved: (entries) => entries,
-      applyAllowlist: ({ cfg, accountId, resolved }) =>
-        setSlackChannelAllowlist(cfg, accountId, resolved),
-    }),
+    groupAccess: {
+      ...createAccountScopedGroupAccessSection<SlackSetupChannelAllowlist>({
+        channel,
+        label: t("wizard.slack.channelsLabel"),
+        placeholder: "#general, #private, C123",
+        currentPolicy: ({ cfg, accountId }) =>
+          inspectSlackAccount({ cfg, accountId }).config.groupPolicy ?? "allowlist",
+        currentEntries: ({ cfg, accountId }) =>
+          Object.entries(inspectSlackAccount({ cfg, accountId }).config.channels ?? {})
+            .filter(([, value]) => value?.enabled !== false)
+            .map(([key]) => key),
+        updatePrompt: ({ cfg, accountId }) =>
+          Boolean(inspectSlackAccount({ cfg, accountId }).config.channels),
+        resolveAllowlist: handlers.resolveGroupAllowlist,
+        fallbackResolved: (entries) => ({ entries, resolved: [] }),
+        applyAllowlist: ({ cfg, accountId, resolved }) =>
+          setSlackChannelAllowlist(cfg, accountId, resolved.entries, resolved.resolved),
+      }),
+      setPolicy: ({ cfg, accountId, policy }) =>
+        patchSlackSetupAccount(cfg, accountId, { groupPolicy: policy }),
+    },
     disable: (cfg: OpenClawConfig) => setSetupChannelEnabled(cfg, channel, false),
   } satisfies ChannelSetupWizard;
 }
@@ -445,6 +451,6 @@ export function createSlackSetupWizardProxy(
   return createAllowlistSetupWizardProxy({
     loadWizard: async () => (await loadWizard()).slackSetupWizard,
     createBase: createSlackSetupWizardBase,
-    fallbackResolvedGroupAllowlist: (entries) => entries,
+    fallbackResolvedGroupAllowlist: (entries) => ({ entries, resolved: [] }),
   });
 }

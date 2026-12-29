@@ -3,7 +3,6 @@ import {
   noteChannelLookupFailure,
   noteChannelLookupSummary,
   patchChannelConfigForAccount,
-  resolveEntriesWithOptionalToken,
   resolveSetupAccountId,
   createSetupTranslator,
   type OpenClawConfig,
@@ -12,10 +11,9 @@ import {
   type WizardPrompter,
   type ChannelSetupWizard,
 } from "openclaw/plugin-sdk/setup-runtime";
-import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { inspectSlackAccount, type InspectedSlackAccount } from "./account-inspect.js";
 import { resolveDefaultSlackAccountId, resolveSlackAccountAllowFrom } from "./accounts.js";
-import { resolveSlackChannelAllowlist } from "./resolve-channels.js";
+import { resolveSlackChannelAllowlist, type SlackChannelResolution } from "./resolve-channels.js";
 import { resolveSlackUserAllowlist } from "./resolve-users.js";
 import { createSlackSetupWizardBase } from "./setup-core.js";
 import { buildSlackAllowFromPrompt, SLACK_CHANNEL as channel } from "./setup-shared.js";
@@ -84,29 +82,26 @@ async function resolveSlackGroupAllowlist(params: {
   entries: string[];
   prompter: { note: (message: string, title?: string) => Promise<void> };
 }) {
-  let keys = params.entries;
+  let resolved: SlackChannelResolution[] = [];
   const accountWithTokens = inspectSlackAccount({
     cfg: params.cfg,
     accountId: params.accountId,
   });
   const auth = resolveSlackSetupAuth(accountWithTokens, params.credentialValues) || "";
-  if (params.entries.length > 0) {
+  const entries = [
+    ...new Set([...Object.keys(accountWithTokens.config.channels ?? {}), ...params.entries]),
+  ].filter((entry) => entry !== "*");
+  if (entries.length > 0) {
     try {
-      const resolved = await resolveEntriesWithOptionalToken<{
-        input: string;
-        resolved: boolean;
-        id?: string;
-      }>({
+      resolved = await resolveSlackChannelAllowlist({
         token: auth,
-        entries: params.entries,
-        buildWithoutToken: (input) => ({ input, resolved: false, id: undefined }),
-        resolveEntries: resolveSlackChannelAllowlist,
+        entries,
       });
-      const resolvedKeys = resolved
+      const selected = resolved.filter((entry) => params.entries.includes(entry.input));
+      const resolvedKeys = selected
         .filter((entry) => entry.resolved && entry.id)
         .map((entry) => entry.id as string);
-      const unresolved = resolved.filter((entry) => !entry.resolved).map((entry) => entry.input);
-      keys = [...resolvedKeys, ...normalizeStringEntries(unresolved)];
+      const unresolved = selected.filter((entry) => !entry.resolved).map((entry) => entry.input);
       await noteChannelLookupSummary({
         prompter: params.prompter,
         label: t("wizard.slack.channelsLabel"),
@@ -121,7 +116,7 @@ async function resolveSlackGroupAllowlist(params: {
       });
     }
   }
-  return keys;
+  return { entries: params.entries, resolved };
 }
 
 export const slackSetupWizard: ChannelSetupWizard = createSlackSetupWizardBase({

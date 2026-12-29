@@ -1,16 +1,26 @@
 import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveAccountEntry } from "openclaw/plugin-sdk/routing";
+import { patchScopedAccountConfig } from "openclaw/plugin-sdk/setup";
 import {
   createSetupTranslator,
+  DEFAULT_ACCOUNT_ID,
   parseMentionOrPrefixedId,
   patchChannelConfigForAccount,
 } from "openclaw/plugin-sdk/setup-runtime";
 import { formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { isSlackSetupAccountConfigured } from "./account-configured.js";
-import type { ResolvedSlackAccount } from "./accounts.js";
+import { mergeSlackAccountConfig, type ResolvedSlackAccount } from "./accounts.js";
 import { DEFAULT_SLACK_SUGGESTED_PROMPTS } from "./channel-meta.js";
+import type { SlackChannelResolution } from "./resolve-channels.js";
+import { parseSlackTarget, type SlackTarget } from "./target-parsing.js";
 
 export const SLACK_CHANNEL = "slack" as const;
+
+export type SlackSetupChannelAllowlist = {
+  entries: string[];
+  resolved: SlackChannelResolution[];
+};
 
 export function buildSlackAllowFromPrompt() {
   const t = createSetupTranslator();
@@ -137,18 +147,71 @@ export function buildSlackSetupLines(): string[] {
   ];
 }
 
+export function patchSlackSetupAccount(
+  cfg: OpenClawConfig,
+  accountId: string,
+  patch: Record<string, unknown>,
+): OpenClawConfig {
+  if (
+    accountId === DEFAULT_ACCOUNT_ID &&
+    resolveAccountEntry(cfg.channels?.slack?.accounts, accountId)
+  ) {
+    return patchScopedAccountConfig({
+      cfg,
+      channelKey: SLACK_CHANNEL,
+      accountId,
+      scopeDefaultToAccounts: true,
+      patch,
+    });
+  }
+  return patchChannelConfigForAccount({ cfg, channel: SLACK_CHANNEL, accountId, patch });
+}
+
 export function setSlackChannelAllowlist(
   cfg: OpenClawConfig,
   accountId: string,
   channelKeys: string[],
+  resolved: SlackChannelResolution[],
 ): OpenClawConfig {
-  const channels = Object.fromEntries(channelKeys.map((key) => [key, { enabled: true }]));
-  return patchChannelConfigForAccount({
-    cfg,
-    channel: SLACK_CHANNEL,
-    accountId,
-    patch: { channels },
-  });
+  const previous = mergeSlackAccountConfig(cfg, accountId).channels ?? {};
+  const targets = new Map<string, SlackTarget>();
+  for (const entry of resolved) {
+    if (entry.resolved && entry.id) {
+      const target = parseSlackTarget(entry.id);
+      if (target) {
+        targets.set(entry.input, target);
+      }
+    }
+  }
+  const previousKeys = Object.keys(previous);
+  if (previousKeys.some((key) => key !== "*" && !targets.has(key))) {
+    throw new Error(
+      `Could not identify every saved Slack channel. Channel access changes were not saved. Check the channel names and Slack access, then try again. ${formatDocsLink("/channels/slack/access-control", "Learn more")}`,
+    );
+  }
+  const overlaps = (left: string, right: string) => {
+    const a = targets.get(left);
+    const b = targets.get(right);
+    return Boolean(
+      a &&
+      b &&
+      a.id.toLowerCase() === b.id.toLowerCase() &&
+      (!a.teamId || !b.teamId || a.teamId.toLowerCase() === b.teamId.toLowerCase()),
+    );
+  };
+  const channels = new Map(
+    Object.entries(previous).filter(
+      ([key, entry]) =>
+        entry.enabled === false ||
+        channelKeys.some((input) => input === key || overlaps(input, key)),
+    ),
+  );
+  for (const input of channelKeys) {
+    if (!previousKeys.some((key) => input === key || overlaps(input, key))) {
+      channels.set(targets.get(input)?.raw ?? input, { enabled: true });
+    }
+  }
+  return patchSlackSetupAccount(cfg, accountId, { channels: Object.fromEntries(channels) });
 }
 
 export function describeSlackSetupAccount(account: ResolvedSlackAccount) {

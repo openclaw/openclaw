@@ -77,10 +77,13 @@ export async function resolveSlackChannelAllowlist(params: {
     workspace: resolveWorkspaceQualifiedSlackTarget(input, "channel"),
     parsed: parseSlackChannelMention(input),
   }));
-  if (entries.every(({ workspace, parsed }) => workspace || parsed.id)) {
+  if (!params.token || entries.every(({ workspace, parsed }) => workspace || parsed.id)) {
     return entries.map(
       ({ input, workspace, parsed }) =>
-        workspace ?? { input, resolved: true, id: parsed.id, name: parsed.name },
+        workspace ??
+        (parsed.id
+          ? { input, resolved: true, id: parsed.id, name: parsed.name }
+          : { input, resolved: false }),
     );
   }
   const client = params.client ?? createSlackLookupClient(params.token);
