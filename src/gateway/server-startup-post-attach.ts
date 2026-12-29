@@ -488,13 +488,12 @@ export async function startGatewayPostAttachRuntime(params: {
             ),
         });
       } finally {
-        if (startDurableProcesses && !durableStartup && !durableStopped) { {
+        if (startDurableProcesses && !durableStartup && !durableStopped) {
           (await import("../agents/bash-process-control.js")).failRestoringServices(
             new Error("Background commands were not restored when the Gateway started."),
             signal.aborted || params.isClosing?.() === true,
           );
-        }
-      }
+            }
     })
     .catch((err: unknown) => {
       params.log.warn(`gateway sidecars failed to start: ${String(err)}`);
