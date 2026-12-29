@@ -1,6 +1,6 @@
 import { noteActiveCronJobOperator } from "../cron/active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
-import { resolveScheduledRequester } from "../cron/execution-context.js";
+import { checksCronOwnerAtStart, resolveScheduledRequester } from "../cron/execution-context.js";
 import { CronHostRefusalError } from "../cron/host-refusal.js";
 import {
   assertCronOccurrenceHumanOwner,
@@ -20,13 +20,21 @@ export async function admitCronHostRun(params: {
   assertCurrent?: () => void;
   signal?: AbortSignal;
   sandboxed?: boolean;
+  watcher?: true;
 }) {
   const { job, context } = params;
   const assertCurrent = () => {
     params.signal?.throwIfAborted();
     params.assertCurrent?.();
   };
-  const requester = resolveScheduledRequester(job);
+  if (params.watcher ? !job.accessSource : !checksCronOwnerAtStart(job)) {
+    return undefined;
+  }
+  const sender = job.accessSource?.watcher;
+  const requester =
+    typeof sender === "object"
+      ? { kind: "channel" as const, requester: sender }
+      : resolveScheduledRequester(job);
   if (requester.kind === "unknown") {
     return undefined;
   }
@@ -36,7 +44,7 @@ export async function admitCronHostRun(params: {
     }
     assertCurrent();
     await assertCronOccurrenceHumanOwner(job);
-    await assertCronOwnerSignIn(job, context);
+    await assertRequesterSignIn(requester, context);
     const config = (context.getCommittedRuntimeConfig ?? context.getRuntimeConfig)();
     const admission = await admitScheduledHostRequester({
       config,
@@ -65,7 +73,15 @@ export async function assertCronOwnerSignIn(
   job: CronStoredJob,
   context: GatewayRequestContext | undefined,
 ): Promise<void> {
-  const requester = resolveScheduledRequester(job);
+  if (checksCronOwnerAtStart(job)) {
+    await assertRequesterSignIn(resolveScheduledRequester(job), context);
+  }
+}
+
+async function assertRequesterSignIn(
+  requester: ReturnType<typeof resolveScheduledRequester>,
+  context: GatewayRequestContext | undefined,
+): Promise<void> {
   if (!context || requester.kind !== "profile") {
     return;
   }

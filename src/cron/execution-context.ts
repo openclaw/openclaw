@@ -174,6 +174,10 @@ type BuilderJob = Pick<
   | "runtimeAuthorityRecoveryRequired"
 >;
 
+export function checksCronOwnerAtStart(job: Pick<CronStoredJob, "accessSource">): boolean {
+  return job.accessSource !== undefined && !job.accessSource.watcher;
+}
+
 export function resolveScheduledRequester(
   job: Pick<
     CronStoredJob,

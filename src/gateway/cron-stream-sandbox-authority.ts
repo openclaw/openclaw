@@ -284,6 +284,7 @@ export async function prepareCronStreamSandboxAuthority(params: {
       context: params.context,
       assertCurrent: assertAuthorityCurrent,
       sandboxed: true,
+      watcher: true,
     });
     if (!operator) {
       throw new Error("This sandbox stream has no owner. Assign it to a person first.");

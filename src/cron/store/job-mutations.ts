@@ -182,7 +182,7 @@ export function planCronJobMutation(
     return plan;
   }
   if (mutation.kind === "suspend-openclaw-id") {
-    const affected = new Set(selectOpenClawIdJobs(previous.jobs, mutation.profileIds));
+    const affected = new Set(selectOpenClawIdJobs(previous.jobs, mutation.lineage));
     next.jobs = previous.jobs.map((job) => {
       if (job.openClawIdSuspension || !affected.has(job)) {
         return job;

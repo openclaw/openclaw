@@ -52,7 +52,6 @@ export type CronJobMutation =
   | {
       kind: "suspend-openclaw-id";
       lineage: import("../service/openclaw-id-impact.js").OpenClawIdScheduleLineage;
-      profileIds: ReadonlySet<string>;
     }
   | {
       kind: "add";

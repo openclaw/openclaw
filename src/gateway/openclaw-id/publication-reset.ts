@@ -79,7 +79,7 @@ function impact(trust: ClientTrust, source: ResetSource, cron: ResetScheduler, i
       cron.suspendOpenClawIdJobs &&
       cron.prepareStoreKey,
   );
-  const affected = selectOpenClawIdJobs(jobs)?.map(({ id, updatedAtMs, enabled }) => ({
+  const affected = selectOpenClawIdJobs(jobs, { ...trust.binding, v: 2 }).map(({ id, updatedAtMs, enabled }) => ({
     id,
     updatedAtMs,
     enabled,

@@ -6,10 +6,6 @@ import { sameScheduleLineage } from "../../gateway/openclaw-id/schedule-lineage.
 import { scheduleLineageSchema } from "../../gateway/openclaw-id/tunnel-principal-schema.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import {
-  listResidentOpenClawIdProfileIds,
-  prepareUserProfileCatalog,
-} from "../../state/user-profile-list.js";
-import {
   type CronActiveJobMarker,
   noteActiveCronJobRemoval,
   onCronJobInactive,
@@ -92,7 +88,6 @@ export async function suspendOpenClawIdJobs(
   if (preparation) {
     await preparation;
   }
-  const profiles = await prepareUserProfileCatalog({ env: state.deps.env });
   const source = captureCronServiceMutationSource(state);
   const result = { enabled: 0, disabled: 0, stopRequested: 0 };
   const jobs = await locked(state, async () => {
@@ -104,17 +99,13 @@ export async function suspendOpenClawIdJobs(
     };
     check();
     source.assertCurrent();
-    const profileIds = listResidentOpenClawIdProfileIds({ env: state.deps.env });
-    if (!profileIds) {
-      throw new Error("User profile catalog is not ready");
-    }
     const affected: CronStoredJob[] = [];
     await persistCronJobMutation({
       state,
       source,
       method: "cron.update",
       assertCurrent: check,
-      jobMutation: { kind: "suspend-openclaw-id", lineage, profileIds },
+      jobMutation: { kind: "suspend-openclaw-id", lineage },
       jobMutationSnapshot: {
         nowMs: state.deps.nowMs(),
         scheduler: await captureCronSchedulerSnapshot(state),
@@ -143,7 +134,7 @@ export async function suspendOpenClawIdJobs(
       },
     });
     return affected;
-  }).finally(profiles.release);
+  });
   await Promise.all(
     jobs.map(async (job) => {
       await state.deps.stopSuspendedWatcher?.(job);

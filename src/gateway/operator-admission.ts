@@ -1000,7 +1000,7 @@ export async function admitScheduledRequesterGrant(
       }
     | { kind: "profile"; profileId: string; scopeLimit?: readonly string[] },
   recoveryGrant?: import("../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef,
-  startScope: "operator.cron" | "operator.write" = "operator.cron",
+  startScope: "operator.cron" | "operator.write" | null = "operator.cron",
 ): Promise<
   | {
       grant: TurnGrant;
@@ -1061,10 +1061,12 @@ export async function admitScheduledRequesterGrant(
       const current = captureResidentUserProfileAccess(profileId).readCurrentFacts();
       enforced = isOperatorRoleEnforcedFor(config, operatorRoleSubject(current));
       if (!enforced) {
-        const access = resolveGatewayOperatorAccessAuthority(current.profileId, config, {
-          grant: recoveryGrant,
-          requireLivePolicySet: recoveryGrant !== undefined,
-        });
+        const access =
+          startScope &&
+          resolveGatewayOperatorAccessAuthority(current.profileId, config, {
+            grant: recoveryGrant,
+            requireLivePolicySet: recoveryGrant !== undefined,
+          });
         const gatewayAccessGrant = access ? access.gatewayAccessGrant : null;
         return requester.scopeLimit
           ? limitScheduledRequester(current.profileId, requester.scopeLimit, gatewayAccessGrant)
@@ -1086,6 +1088,7 @@ export async function admitScheduledRequesterGrant(
     );
     admitted.release();
     if (
+      startScope &&
       admitted.authority.rolePolicy &&
       !operatorScopeSatisfied(startScope, admitted.authority.scopes)
     ) {

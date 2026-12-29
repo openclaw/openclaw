@@ -430,11 +430,18 @@ export type CronToolsAllowProvenance =
         }
     ));
 
+export type CronAccessSource = {
+  kind: "gateway" | "openclaw-id";
+  lineage?: import("../gateway/openclaw-id/schedule-lineage.js").ScheduleLineage;
+  watcher?: "owner" | CronAuthenticatedChannelRequester;
+};
+
 export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {
   openClawIdSuspension?: import("../gateway/openclaw-id/schedule-lineage.js").ScheduleLineage & {
     wasEnabled: boolean;
   };
   scopeLimit?: string[];
+  accessSource?: CronAccessSource;
   ownerTransferPending?: true;
   pluginCommand?: PluginCommandSchedule;
   inferenceBinding?: import("./inference-binding.js").CronInferenceBinding;

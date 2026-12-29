@@ -246,9 +246,6 @@ export class CronService implements CronServiceContract {
       return undefined;
     }
     const scheduledJobs = selectOpenClawIdJobs(store.jobs);
-    if (!scheduledJobs) {
-      return undefined;
-    }
     const source = captureCronServiceMutationSource(this.state);
     source.assertCurrent();
     return await stopScheduledWorkAndWait({

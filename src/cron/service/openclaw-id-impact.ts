@@ -1,6 +1,7 @@
-import type { ScheduleLineage } from "../../gateway/openclaw-id/schedule-lineage.js";
-import { listResidentOpenClawIdProfileIds } from "../../state/user-profile-list.js";
-import { resolveScheduledRequester } from "../execution-context.js";
+import {
+  sameScheduleLineage,
+  type ScheduleLineage,
+} from "../../gateway/openclaw-id/schedule-lineage.js";
 import type { CronStoredJob } from "../types.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 
@@ -17,14 +18,12 @@ export function suspendedCronProfile(job: CronStoredJob) {
 
 export function selectOpenClawIdJobs(
   jobs: readonly CronStoredJob[],
-  profileIds = listResidentOpenClawIdProfileIds(),
+  lineage?: ScheduleLineage,
 ) {
-  return (
-    profileIds &&
-    jobs.filter((job) => {
-      const requester = resolveScheduledRequester(job);
-      return requester.kind === "profile" && profileIds.has(requester.profileId);
-    })
+  return jobs.filter(
+    ({ accessSource: source }) =>
+      source?.kind === "openclaw-id" &&
+      (!lineage || !source.lineage || sameScheduleLineage(source.lineage, lineage)),
   );
 }
 
@@ -36,17 +35,15 @@ export function blockedByOpenClawIdReset(
   if (current.openClawIdSuspension || queued?.openClawIdSuspension) {
     return true;
   }
+  const lineage = state.deps.retiringOpenClawIdLineage?.();
   return (
-    state.deps.retiringOpenClawIdLineage?.() !== undefined &&
-    selectOpenClawIdJobs(queued ? [current, queued] : [current])?.length !== 0
+    lineage !== undefined &&
+    selectOpenClawIdJobs(queued ? [current, queued] : [current], lineage).length > 0
   );
 }
 
 export function countOpenClawIdJobs(jobs: readonly CronStoredJob[]) {
   const affected = selectOpenClawIdJobs(jobs);
-  if (!affected) {
-    return null;
-  }
   const enabled = affected.filter(isJobEnabled).length;
   return { enabled, disabled: affected.length - enabled };
 }

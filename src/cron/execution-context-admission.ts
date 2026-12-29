@@ -28,6 +28,7 @@ import { resolveCronCreatorActor } from "./creator-actor.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
 import {
   buildScheduledExecutionContext,
+  checksCronOwnerAtStart,
   classifyScheduledParent,
   resolveScheduledPrincipal,
   resolveScheduledRequester,
@@ -236,11 +237,13 @@ export async function admitScheduledOccurrence(
       run.agentId,
       requester,
       undefined,
-      job.payload.kind === "command" ||
-        job.schedule.kind === "on-exit" ||
-        job.schedule.kind === "stream"
-        ? "operator.write"
-        : "operator.cron",
+      !checksCronOwnerAtStart(job)
+        ? null
+        : job.payload.kind === "command" ||
+            job.schedule.kind === "on-exit" ||
+            job.schedule.kind === "stream"
+          ? "operator.write"
+          : "operator.cron",
     );
     noteActiveCronJobOperator(
       job.id,

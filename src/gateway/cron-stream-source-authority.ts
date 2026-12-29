@@ -50,7 +50,7 @@ export async function prepareCronStreamSourceAuthority(params: {
         throw new Error("Native stream source identity is no longer current.");
       }
     };
-    if (!(await admitCronHostRun({ job, context, assertCurrent }))) {
+    if (!(await admitCronHostRun({ job, context, assertCurrent, watcher: true }))) {
       throw new Error("Native stream has no owner.");
     }
     return {

@@ -1,4 +1,9 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  pickScheduleLineage,
+  type ScheduleLineage,
+} from "../../gateway/openclaw-id/schedule-lineage.js";
+import type { CronAccessSource } from "../types.js";
 
 const GUEST_JOB_ERROR =
   "This automation was created by a guest. Guests can no longer run automations. An owner can review and enable it.";
@@ -23,6 +28,40 @@ function savedSnapshot(value: unknown): Record<string, unknown> | undefined {
     return savedSnapshot(value.source);
   }
   return isRecord(value.snapshot) ? value.snapshot : value;
+}
+
+function savedAccessSource(
+  snapshots: readonly Record<string, unknown>[],
+  streamSource: unknown,
+  watcherOnly: boolean,
+): CronAccessSource {
+  const principals = snapshots.map((snapshot) => snapshot.openclawIdPrincipal).filter(isRecord);
+  const authority = principals.map((principal) => principal.authority).find(isRecord);
+  const tunnel = snapshots.some(
+    ({ authPolicy }) =>
+      isRecord(authPolicy) &&
+      isRecord(authPolicy.browserOrigin) &&
+      Boolean(authPolicy.browserOrigin.openclawIdTunnel),
+  );
+  const sender =
+    isRecord(streamSource) && streamSource.kind === "channel-owner" && isRecord(streamSource.sender)
+      ? streamSource.sender
+      : undefined;
+  const channel = text(sender?.channelId);
+  const senderId = text(sender?.senderId);
+  const accountId = text(sender?.accountId);
+  return {
+    kind: authority || tunnel ? "openclaw-id" : "gateway",
+    ...(authority ? { lineage: pickScheduleLineage(authority as ScheduleLineage) } : {}),
+    ...(watcherOnly
+      ? {
+          watcher:
+            channel && senderId
+              ? { channel, senderId, ...(accountId ? { accountId } : {}) }
+              : ("owner" as const),
+        }
+      : {}),
+  };
 }
 
 export function retireSavedCronLogin(config: Record<string, unknown>): {
@@ -79,6 +118,15 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
       ...(payload?.kind === "operatorScript" ? { payload: { ...payload, kind: "script" } } : {}),
       ...(ownerProfileId ? { ownerProfileId } : {}),
       ...(scopeLimit ? { scopeLimit } : {}),
+      ...(snapshots.length || requiresOperatorSource || payload?.kind === "operatorScript"
+        ? {
+            accessSource: savedAccessSource(
+              snapshots,
+              streamOperatorSource,
+              snapshots.length > 0 && operatorSource === undefined,
+            ),
+          }
+        : {}),
       ...(ownerTransferPending && !useTransferredOwnerAccount
         ? { ownerTransferPending: true }
         : {}),

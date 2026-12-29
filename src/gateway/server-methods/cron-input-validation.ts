@@ -52,6 +52,7 @@ import {
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { prepareUserChannelIdentityAuthority } from "../../state/user-channel-identity-operations.js";
 import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
+import { pickScheduleLineage } from "../openclaw-id/schedule-lineage.js";
 import { operatorRefusalText } from "../operator-refusal.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
@@ -335,8 +336,17 @@ function resolveCronSaver(
       : currentJob?.ownerProfileId === profileId
         ? currentJob.scopeLimit
         : ["operator.cron"]);
+  const principal = (authority ?? client?.internal)?.openclawIdPrincipal;
   return {
     profileId,
+    ...(principal
+      ? {
+          accessSource: {
+            kind: "openclaw-id" as const,
+            ...(principal.authority ? { lineage: pickScheduleLineage(principal.authority) } : {}),
+          },
+        }
+      : {}),
     ...(scopes && !operatorScopeSatisfied("operator.admin", scopes)
       ? { scopeLimit: [...scopes] }
       : {}),
