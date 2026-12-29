@@ -708,6 +708,9 @@ export async function prepareSessionEventTargetForHost(
             throw new GatewayOperatorAccessUnavailableError();
           }
         }
+        if (requester.kind === "profile") {
+          throw error;
+        }
         return undefined;
       });
       scope.scheduledRequester = {

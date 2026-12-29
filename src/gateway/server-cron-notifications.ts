@@ -114,7 +114,7 @@ async function runGatewayCronFailureRepair(
       agentId,
       sessionKey: request.sessionKey,
       context,
-      purpose: "notice",
+      purpose: "followup",
     });
     const receipt = enqueueSessionEventForHost(request.message, {
       agentId,
