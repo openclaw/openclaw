@@ -6,6 +6,7 @@ import {
   getAdmittedRunDelegatedAuthority,
 } from "../../agents/admitted-run-context.js";
 import { persistAuthProfileBatch } from "../../agents/auth-profiles/upsert-with-lock.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import {
   bindCronRequesterGrant,
   createCronCreatorAuthorityCapability,
@@ -33,7 +34,7 @@ import { linkUserChannelIdentity } from "../../state/user-channel-identities.js"
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
-import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
   mintAgentRuntimeIdentityToken,
   verifyAgentRuntimeIdentityToken,

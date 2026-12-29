@@ -363,13 +363,15 @@ describe("CronService failure alerts", () => {
         listedOwnerOnly: true,
         to: undefined,
         payload: {
-          text: expect.stringMatching(/"Garden check"[^]*Add them back to commands\.ownerAllowFrom/),
+          text: expect.stringMatching(
+            /"Garden check"[^]*Add them back to commands\.ownerAllowFrom/,
+          ),
         },
       });
       await runJob(job, 2, waiting);
       vi.setSystemTime(Date.now() + 3 * 24 * 60 * 60_000);
       await runJob(job, 2, waiting);
-      await runJob(job, 2, { status: "ok" });
+      await runJob(job, 2, { status: "ok", delivered: true });
       await runJob(job, 3, waiting);
     }));
 

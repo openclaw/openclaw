@@ -241,7 +241,7 @@ it("waits until a running command has ended when its owner's OpenClaw ID is unli
               timeoutSeconds: 60,
             },
           },
-          { saver: { profileId: profile.id } },
+          { saver: { profileId: profile.id, accessSource: { kind: "openclaw-id" } } },
         );
         const running = cron.run(job.id, "force");
         const pid = await vi.waitFor(
