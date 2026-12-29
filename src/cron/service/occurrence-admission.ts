@@ -1,3 +1,5 @@
+import { formatErrorMessage } from "../../infra/errors.js";
+import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import {
   buildScheduledParentPauseNotice,
   type ScheduledOccurrence,
@@ -20,6 +22,25 @@ export async function admitCronOccurrence(
     return unadmittedScheduledOccurrence("occurrence admission is not configured");
   }
   return await state.deps.admitScheduledOccurrence({ job });
+}
+
+export async function refuseGuestOccurrence(
+  occurrence: ScheduledOccurrence,
+  agentId: string,
+): Promise<CronJobExecutionResult | undefined> {
+  try {
+    (await occurrence.admitGuest?.(agentId))?.release();
+    return undefined;
+  } catch (error) {
+    return {
+      status: "error",
+      error: formatErrorMessage(error),
+      executionStarted: false,
+      errorClassification: {
+        kind: isOperatorAuthorityUnavailable(error) ? "transient-preflight" : "permanent",
+      },
+    };
+  }
 }
 
 export function resolvePausedOccurrence(

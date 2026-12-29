@@ -345,7 +345,11 @@ export function buildGatewayCronService(params: {
     listConfiguredChannels: () => listConfiguredMessageChannels(getRuntimeConfig()),
     admitScheduledOccurrence: async ({ job }) => {
       await assertCronOwnerSignIn(job, scheduledGatewayContextResolver?.());
-      return await admitGatewayCronOccurrence(job, resolveCronAgent);
+      return await admitGatewayCronOccurrence(
+        job,
+        resolveCronAgent,
+        scheduledGatewayContextResolver,
+      );
     },
     ...(scriptRuntime ? { evaluateCronTrigger: scriptRuntime.evaluateTrigger } : {}),
     ...(defaultAgentId ? { defaultAgentId } : {}),

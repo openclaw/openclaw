@@ -21,7 +21,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
 import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
-import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
@@ -58,6 +57,7 @@ type OccurrenceAdmissionParams = {
   agentId: string;
   trigger: "cron" | "event";
   ingressBoundary?: string;
+  resolveGatewayContext?: import("../gateway/server-methods/types.js").GatewayContextResolver;
 };
 
 function ingressFor(boundary: string | undefined): ScheduledAdmissionFacts["ingress"] {
@@ -234,12 +234,17 @@ export async function admitScheduledOccurrence(
     if (!job.guestLimit) {
       return undefined;
     }
+    if (job.payload.kind !== "agentTurn" || job.trigger) {
+      throw new TypeError(
+        operatorRefusalText("automation-script-source-unsupported", "run this automation"),
+      );
+    }
     const { admitCronGuest } = await import("../gateway/operator-run-recovery.js");
     return admitCronGuest(
       job.guestLimit.profileId,
       agentId,
       job.guestLimit,
-      getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext?.(),
+      params.resolveGatewayContext?.(),
     );
   };
   const admitRequester = async (run: Parameters<ScheduledOccurrence["admitRequester"]>[0]) => {
@@ -269,6 +274,7 @@ export async function admitScheduledOccurrence(
     ...(pause ? { pause } : {}),
     ...(childParent ? { childParent } : {}),
     ownerSender: () => ownerSender,
+    admitGuest,
     async admitRequester(run) {
       if (job.guestLimit) {
         (await admitGuest(run.agentId))?.release();
@@ -287,7 +293,7 @@ export async function admitScheduledOccurrence(
       let verifiedJobOwner = false;
       let ownerChecked = false;
       try {
-        guest = await admitGuest(run.agentId);
+        guest = run.operatorAuthority ? undefined : await admitGuest(run.agentId);
         run = guest ? { ...run, operatorAuthority: guest.authority } : run;
         const requesterAdmission = await admitRequester(run);
         if (

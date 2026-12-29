@@ -131,13 +131,14 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
     payload?.kind === "agentTurn" || payload?.kind === "accessAgentTurn"
       ? boundSessionParticipationSchema.safeParse(savedGuestLimit).data
       : undefined;
-  const disabledError = savedGuestLimit !== undefined && !guestLimit
-    ? GUEST_JOB_ERROR
-    : !ownerProfileId &&
-        provenance?.channelRequester === undefined &&
-        typeof accessSource?.watcher !== "object"
-      ? UNKNOWN_PERSON_ERROR
-      : undefined;
+  const disabledError =
+    savedGuestLimit !== undefined && !guestLimit
+      ? GUEST_JOB_ERROR
+      : !ownerProfileId &&
+          provenance?.channelRequester === undefined &&
+          typeof accessSource?.watcher !== "object"
+        ? UNKNOWN_PERSON_ERROR
+        : undefined;
   return {
     config: {
       ...job,

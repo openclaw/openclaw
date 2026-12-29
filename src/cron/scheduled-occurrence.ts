@@ -56,6 +56,9 @@ export type ScheduledOccurrence = Readonly<{
     assertCurrent: () => void;
     signal?: AbortSignal;
   }>;
+  admitGuest?: (
+    agentId: string,
+  ) => Promise<{ authority: AdmittedRunOperatorAuthority; release: () => void } | undefined>;
   admitRequester: (
     run: Pick<ScheduledOccurrenceRun, "agentId" | "operatorAuthority">,
   ) => Promise<void>;

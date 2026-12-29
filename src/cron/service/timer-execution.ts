@@ -31,7 +31,7 @@ import type {
 } from "../types.js";
 import { abortErrorMessage, cronAbortErrorClassification } from "./execution-errors.js";
 import { waitForCronExecutionIdle } from "./execution-idle.js";
-import { admitCronOccurrence, resolvePausedOccurrence } from "./occurrence-admission.js";
+import { admitCronOccurrence, refuseGuestOccurrence, resolvePausedOccurrence } from "./occurrence-admission.js";
 import {
   describeCronHostExecutionRestriction,
   type CronServiceState,
@@ -305,6 +305,10 @@ export async function executeJobCore(
     const paused = resolvePausedOccurrence(job, occurrence);
     if (paused) {
       return paused;
+    }
+    const refused = job.guestLimit && (await refuseGuestOccurrence(occurrence, agentId!));
+    if (refused) {
+      return refused;
     }
     assertCurrent();
     let effectiveJob = job;

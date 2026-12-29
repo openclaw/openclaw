@@ -31,7 +31,10 @@ import {
 } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
-import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./server-methods/types.js";
+import type {
+  GatewayRequestContext,
+  GatewayRequestHandlerOptions,
+} from "./server-methods/types.js";
 import type { GatewayAuthenticatedUserProfile } from "./server/client-identity-types.js";
 import { prepareRecoveredParticipation } from "./session-participation-recovery.js";
 

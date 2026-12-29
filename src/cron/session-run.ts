@@ -88,6 +88,7 @@ export async function runCronSessionTurn(
   let noticesStarted = false;
   let exposure: Promise<void> | undefined;
   let noticePreflightFailure: CronRunErrorClassification | undefined;
+  let guest: Awaited<ReturnType<NonNullable<typeof params.occurrence.admitGuest>>>;
   const assertCurrent = () => {
     params.assertCurrent();
     if (!noticesStarted) {
@@ -100,9 +101,14 @@ export async function runCronSessionTurn(
     assertCurrent();
     const policy = normalizeCronScheduledToolPolicy(job.scheduledToolPolicy);
     const requester = resolveScheduledRequester(job);
+    guest = await params.occurrence.admitGuest?.(params.agentId);
     const expectedTarget = await captureSessionEventTarget(params.agentId, params.sessionKey, {
       assertCurrent,
-      ...(requester.kind === "unknown" ? {} : { scheduledRequester: requester }),
+      ...(guest
+        ? { operatorAuthority: guest.authority }
+        : requester.kind === "unknown"
+          ? {}
+          : { scheduledRequester: requester }),
     });
     assertCurrent();
     const requestedChat = delivery?.deliveryRequested && delivery.deliveryPlan.mode !== "webhook";
@@ -444,6 +450,7 @@ export async function runCronSessionTurn(
       ...(result.nextCheckMs !== undefined ? { nextCheck: { delayMs: result.nextCheckMs } } : {}),
     };
   } finally {
+    guest?.release();
     if (batch) {
       scheduledNoticePreparations.delete(assertCurrent);
     }
