@@ -423,7 +423,6 @@ function prepareStream(
     internalEvents: attempt.internalEvents,
     compactionCountOwner: attempt.compactionCountOwner,
     onContextAccountingEvent: (event) => {
-      // The placeholder reply that ends a yielded turn made no request, so the last count stands.
       if (
         event.kind === "model" &&
         event.contextTokens === undefined &&
