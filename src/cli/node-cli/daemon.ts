@@ -189,7 +189,17 @@ function formatNodeStateSelectors(
   env: Record<string, string | undefined>,
   stateDir: string,
   configPath: string | undefined,
-  defaultConfigPath = resolveConfigPath({}, stateDir),
+  // The config a shell gets from the state selectors alone, including any
+  // OPENCLAW_CONFIG_PATH the state directory's .env selects. Only omit the
+  // config selector when that already names the service's file.
+  defaultConfigPath = resolveConfigPath(
+    resolveStartupEnv({
+      ...(env.HOME ? { HOME: env.HOME } : {}),
+      ...(env.OPENCLAW_HOME ? { OPENCLAW_HOME: env.OPENCLAW_HOME } : {}),
+      OPENCLAW_STATE_DIR: stateDir,
+    }),
+    stateDir,
+  ),
 ): string[] {
   return [
     ...(env.OPENCLAW_HOME ? [`OPENCLAW_HOME=${quoteCliArg(env.OPENCLAW_HOME)}`] : []),
@@ -214,7 +224,11 @@ function resolveStartupEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 function relativeConfigPath(env: NodeJS.ProcessEnv): string | undefined {
   const selector = env.OPENCLAW_CONFIG_PATH?.trim();
-  return selector && !path.isAbsolute(selector) && !selector.startsWith("~") ? selector : undefined;
+  // Only "~" and "~/..." are home-relative; a literal "~node.json" is a
+  // relative file name resolved from the working directory.
+  return selector && !path.isAbsolute(selector) && !/^~(?:[/\\]|$)/u.test(selector)
+    ? selector
+    : undefined;
 }
 
 function resolveServiceConfigPath(
@@ -272,7 +286,25 @@ function checkNodeServiceConfig(
     return "unknown";
   }
   const serviceConfig = resolveServiceConfigPath(serviceEnv, managed, effective);
+  const shellConfig = resolveConfigPath(process.env);
+  const canonical = (file: string) => {
+    const real = normalizePathForComparison(file);
+    return real !== path.resolve(file)
+      ? real
+      : path.join(normalizePathForComparison(path.dirname(file)), path.basename(file));
+  };
   if (serviceConfig === null) {
+    // The working directory cannot be confirmed (for example it is
+    // temporarily missing), but a shell that already names the file the
+    // relative path resolves to from that directory keeps the config.
+    const relative = relativeConfigPath(resolveStartupEnv(serviceEnv));
+    if (
+      relative &&
+      managed.workingDirectory &&
+      canonical(path.resolve(managed.workingDirectory, relative)) === canonical(shellConfig)
+    ) {
+      return "same";
+    }
     return {
       message: `The node service reads its config from a relative OPENCLAW_CONFIG_PATH, but its working directory ${managed.workingDirectory} could not be confirmed. The service was not changed.`,
       hints: [
@@ -283,13 +315,6 @@ function checkNodeServiceConfig(
   if (!serviceConfig) {
     return "unknown";
   }
-  const shellConfig = resolveConfigPath(process.env);
-  const canonical = (file: string) => {
-    const real = normalizePathForComparison(file);
-    return real !== path.resolve(file)
-      ? real
-      : path.join(normalizePathForComparison(path.dirname(file)), path.basename(file));
-  };
   if (canonical(serviceConfig) === canonical(shellConfig)) {
     return "same";
   }
