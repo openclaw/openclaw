@@ -22,6 +22,7 @@ import { isUpdateDoctorLintPass } from "../commands/doctor/shared/update-phase.j
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
+import { withPluginLoadDiagnostics } from "../plugins/load-diagnostics.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
@@ -89,30 +90,26 @@ async function canHarnessServeModel(params: {
   );
   const loaded = !shared;
   if (!shared) {
-    const acquisition = acquirePluginRegistryForInspection({
-      config: cfg,
-      env,
-      workspaceDir,
-      onlyPluginIds,
-    });
+    // Report failures below as findings: the loader's own log and Doctor's load
+    // report would repeat them, and the latter would fail the whole command.
+    const ignore = () => {};
+    const acquisition = withPluginLoadDiagnostics(() =>
+      acquirePluginRegistryForInspection({
+        config: cfg,
+        env,
+        workspaceDir,
+        onlyPluginIds,
+        logger: { debug: ignore, info: ignore, warn: ignore, error: ignore },
+      }),
+    );
     shared = { sources, acquisition };
     inspections.push(shared);
   }
   const { registry } = await shared.acquisition;
   if (loaded) {
     for (const id of onlyPluginIds) {
-      const failed = registry.plugins.some(
-        (plugin) => plugin.id === id && plugin.status === "error",
-      );
       const reasons = registry.diagnostics
-        .filter(
-          (entry) =>
-            entry.pluginId === id &&
-            entry.level === "error" &&
-            (!failed ||
-              entry.code === "plugin-state-migration" ||
-              entry.code === "plugin-verification"),
-        )
+        .filter((entry) => entry.pluginId === id && entry.level === "error")
         .map((entry) => entry.message);
       for (const reason of new Set(reasons)) {
         findings.push(harnessInspectionFinding(`Plugin ${id} was not fully loaded`, reason));

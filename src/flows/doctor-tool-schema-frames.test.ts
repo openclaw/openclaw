@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { collectPluginLoadHealthFindings } from "../commands/doctor-workspace-status.js";
 import { createDoctorPluginMetadataSnapshotScope } from "../commands/doctor/shared/plugin-metadata-snapshot-scope.js";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordDeferredPluginMigrations } from "../infra/deferred-plugin-migrations.js";
+import { resetLogger, setLoggerOverride } from "../logging/logger.js";
+import { loggingState } from "../logging/state.js";
 import { withPluginLoadDiagnostics } from "../plugins/load-diagnostics.js";
 import { createPluginCache, getPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
@@ -451,6 +452,11 @@ it.each([
           registrations++;
         };
         process.on(event, count);
+        const lines: string[] = [];
+        const log = (line: unknown) => lines.push(String(line));
+        const rawConsole = loggingState.rawConsole;
+        setLoggerOverride({ level: "info", consoleLevel: "info", file: state.path("doctor.log") });
+        loggingState.rawConsole = { log, info: log, warn: log, error: log };
         try {
           const { findings, loadDiagnostics } = await withPluginLoadDiagnostics(
             async (observed) => ({
@@ -459,16 +465,16 @@ it.each([
             }),
           );
           if (failure) {
-            const lines: string[] = [];
-            const log = (line: unknown) => lines.push(String(line));
             showDoctorHealthSummary({
               runtime: { log, error: log, exit: () => {} },
-              healthFindings: [...collectPluginLoadHealthFindings(loadDiagnostics), ...findings],
+              healthFindings: [...findings],
             });
             const output = lines.join("\n");
             expect(output.split(failure)).toHaveLength(2);
             expect(output).not.toContain("registration error");
             expect(output).toContain("could not prepare its selected model context");
+            // Doctor exits nonzero for collected load errors; a model check must not add any.
+            expect(loadDiagnostics).toEqual([]);
           } else {
             expect(findings.map((finding) => finding.errorCode)).toEqual([
               "harness-model-deferred",
@@ -478,6 +484,9 @@ it.each([
           }
         } finally {
           process.off(event, count);
+          loggingState.rawConsole = rawConsole;
+          setLoggerOverride(null);
+          resetLogger();
         }
       },
     );
