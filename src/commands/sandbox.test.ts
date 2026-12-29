@@ -228,7 +228,7 @@ describe("sandboxRecreateCommand", () => {
         expect(runtime.error).not.toHaveBeenCalled();
         expect(remove).not.toHaveBeenCalled();
       }
-      const pending = new PassThrough();
+      const pending = Object.assign(new PassThrough(), { unref: vi.fn() });
       setStdin(pending);
       runtime.log.mockClear();
       const interrupted = recreate({ all: true, browser });
@@ -239,6 +239,7 @@ describe("sandboxRecreateCommand", () => {
         pending.end();
         await interrupted;
       }
+      expect(pending.unref).toHaveBeenCalledOnce();
       expect(runtime.error).not.toHaveBeenCalled();
       expect(remove).not.toHaveBeenCalled();
       await input("y");

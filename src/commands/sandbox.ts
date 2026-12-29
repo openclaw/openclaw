@@ -70,6 +70,7 @@ async function confirmRecreate(): Promise<boolean | symbol | undefined> {
       throw error;
     } finally {
       input.pause();
+      input.unref?.();
     }
     const answer = Buffer.concat(chunks).toString("utf8").trim().toLowerCase();
     if (answer === "y" || answer === "yes") {
