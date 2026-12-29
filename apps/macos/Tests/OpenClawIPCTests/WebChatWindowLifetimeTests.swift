@@ -195,7 +195,7 @@ struct WebChatWindowLifetimeTests {
                 let holdPreparation = LockIsolated(false)
                 let store = GatewayEndpointStoreTests().makeStore(
                     sourceSnapshot: {
-                        try await GatewayEndpointStore._testLiveSourceSnapshot(state: state)
+                        try await GatewayEndpointStore._testLiveSourceSnapshot(state: state, beforeConfigRead: {})
                     },
                     preparePrimaryGateway: { source in
                         prepared.withValue { $0.append(source.deviceAuthGatewayID) }

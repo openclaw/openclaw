@@ -60,17 +60,22 @@ actor RemoteTunnelManager {
         return (true, active.tunnel.localPort)
     }
 
-    func controlTunnelRouteIfRunning(ifCurrent: @Sendable () async -> Bool = { true }) async -> Route? {
+    func controlTunnelRouteIfRunning(
+        matching expectedConfiguration: RemotePortTunnel.Configuration? = nil,
+        ifCurrent: @Sendable () async -> Bool = { true }) async -> Route?
+    {
         let lifecycleGeneration = self.lifecycleGeneration
         guard await ifCurrent(), !self.isShutDown, self.retirementInFlight == nil,
               self.lifecycleGeneration == lifecycleGeneration
         else { return nil }
         guard let configuration = try? RemotePortTunnel.configuration()
         else {
+            guard expectedConfiguration == nil else { return nil }
             self.beginRetirement()
             await self.waitForRetirement()
             return nil
         }
+        guard expectedConfiguration == nil || expectedConfiguration == configuration else { return nil }
         switch await self.lookupControlTunnelRoute(
             configuration: configuration,
             lifecycleGeneration: lifecycleGeneration,
@@ -96,8 +101,12 @@ actor RemoteTunnelManager {
         await self.waitForRetirement()
     }
 
-    func isCurrentRoute(_ route: Route, ifCurrent: @Sendable () async -> Bool = { true }) async -> Bool {
-        await self.controlTunnelRouteIfRunning {
+    func isCurrentRoute(
+        _ route: Route,
+        matching expectedConfiguration: RemotePortTunnel.Configuration? = nil,
+        ifCurrent: @Sendable () async -> Bool = { true }) async -> Bool
+    {
+        await self.controlTunnelRouteIfRunning(matching: expectedConfiguration) {
             await self.admitsRoute(route, ifCurrent: ifCurrent)
         } == route
     }

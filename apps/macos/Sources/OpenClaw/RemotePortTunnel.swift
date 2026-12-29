@@ -94,7 +94,10 @@ final class RemotePortTunnel: @unchecked Sendable {
     }
 
     static func configuration() throws -> Configuration {
-        let root = OpenClawConfigFile.loadDict()
+        try self.configuration(root: OpenClawConfigFile.loadDict())
+    }
+
+    static func configuration(root: [String: Any]) throws -> Configuration {
         let settings = CommandResolver.connectionSettings(configRoot: root)
         guard settings.mode == .remote,
               GatewayRemoteConfig.resolveTransportResolution(root: root).transport == .ssh,

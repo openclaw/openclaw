@@ -94,6 +94,7 @@ actor GatewayEndpointStore {
         /// Invalidates a suspended SSH lookup when its desired route changes.
         let sshRouteIdentity: SSHRouteIdentity?
         var remoteSecretInputs: Data?
+        var sshConfiguration: RemotePortTunnel.Configuration?
     }
 
     struct Deps {
@@ -101,9 +102,11 @@ actor GatewayEndpointStore {
         let password: @Sendable () -> String?
         let localPort: @Sendable () -> Int
         let localUnavailableReason: @Sendable () -> String?
-        let remoteRouteIfRunning: @Sendable (@escaping @Sendable () async -> Bool) async -> RemoteTunnelManager.Route?
+        let remoteRouteIfRunning: @Sendable (
+            RemotePortTunnel.Configuration?, @escaping @Sendable () async -> Bool) async -> RemoteTunnelManager.Route?
         let remoteRouteIsCurrent: @Sendable (
-            RemoteTunnelManager.Route, @escaping @Sendable () async -> Bool) async -> Bool
+            RemoteTunnelManager.Route, RemotePortTunnel.Configuration?, @escaping @Sendable () async -> Bool) async
+            -> Bool
         let canStartRemoteTunnel: @Sendable () -> Bool
         let ensureRemoteTunnel: @Sendable (@escaping @Sendable () async -> Bool) async throws -> RemoteTunnelManager
             .Route
@@ -120,8 +123,16 @@ actor GatewayEndpointStore {
             password: { GatewayEndpointStore.resolveGatewayCredential(.password) },
             localPort: { GatewayEnvironment.gatewayPort() },
             localUnavailableReason: { GatewayEnvironment.profileGatewayPortConflict() },
-            remoteRouteIfRunning: { await RemoteTunnelManager.shared.controlTunnelRouteIfRunning(ifCurrent: $0) },
-            remoteRouteIsCurrent: { await RemoteTunnelManager.shared.isCurrentRoute($0, ifCurrent: $1) },
+            remoteRouteIfRunning: { configuration, admitted in
+                guard let configuration else { return nil }
+                return await RemoteTunnelManager.shared.controlTunnelRouteIfRunning(
+                    matching: configuration, ifCurrent: admitted)
+            },
+            remoteRouteIsCurrent: { route, configuration, admitted in
+                guard let configuration else { return false }
+                return await RemoteTunnelManager.shared.isCurrentRoute(
+                    route, matching: configuration, ifCurrent: admitted)
+            },
             canStartRemoteTunnel: { GatewayEndpointStore.primaryAppLaunchAdmitted.withValue { $0 } },
             ensureRemoteTunnel: { try await RemoteTunnelManager.shared.ensureControlTunnelRoute(ifCurrent: $0) },
             preparePrimaryGateway: { source in
@@ -556,6 +567,15 @@ actor GatewayEndpointStore {
         return matches && self.sourceMatchesCurrentState(source, generation: generation)
     }
 
+    private func sourceAdmitsTunnel(_ source: SourceSnapshot, generation: UInt64) async -> Bool {
+        guard await self.sourceIsCurrent(source, generation: generation),
+              let canonical = try? await self.deps.sourceSnapshot(),
+              source.hasSameConnectionIdentity(as: canonical),
+              source.sshConfiguration == canonical.sshConfiguration
+        else { return false }
+        return await self.sourceIsCurrent(source, generation: generation)
+    }
+
     private func resolveSource(_ source: SourceSnapshot, generation: UInt64) async throws {
         guard self.sourceMatchesCurrentState(source, generation: generation) else { return }
         switch source.mode {
@@ -602,8 +622,8 @@ actor GatewayEndpointStore {
                 return
             }
             let endpointBeforeLookup = self.resolvedEndpoint
-            let route = await deps.remoteRouteIfRunning {
-                await self.sourceIsCurrent(source, generation: generation)
+            let route = await deps.remoteRouteIfRunning(source.sshConfiguration) {
+                await self.sourceAdmitsTunnel(source, generation: generation)
             }
             guard await self.sourceIsCurrent(source, generation: generation) else { return }
             // An overlapping ensure owns completion. Its new endpoint also wins
@@ -618,7 +638,7 @@ actor GatewayEndpointStore {
             }
             let url = URL(string: "\(source.scheme)://127.0.0.1:\(Int(route.localPort))")!
             _ = try await self.publishReadyEndpoint(
-                source: source, url: url, generation: generation, routeAuthority: route.generation)
+                source: source, url: url, generation: generation, tunnelRoute: route)
         case .unconfigured:
             self.cancelRemoteEnsure()
             self.setState(.unavailable(mode: .unconfigured, reason: "Gateway not configured"))
@@ -635,7 +655,7 @@ actor GatewayEndpointStore {
         guard source.remoteTransport == .ssh else { return }
         let admittedRevision = self.routeRevision
         await self.deps.stopRemoteTunnel {
-            await self.sourceIsCurrent(source, generation: generation) && self.routeRevision == admittedRevision
+            await self.sourceAdmitsTunnel(source, generation: generation) && self.routeRevision == admittedRevision
         }
         guard await self.sourceIsCurrent(source, generation: generation) else { throw CancellationError() }
         _ = try await self.ensureRemoteEndpoint(source: source, generation: generation)
@@ -802,11 +822,11 @@ actor GatewayEndpointStore {
                       await self.sourceIsCurrent(source, generation: generation)
                 else { throw CancellationError() }
                 let route = try await self.deps.ensureRemoteTunnel {
-                    await self.sourceIsCurrent(source, generation: generation)
+                    await self.sourceAdmitsTunnel(source, generation: generation)
                 }
                 try Task.checkCancellation()
-                let routeIsCurrent = await self.deps.remoteRouteIsCurrent(route) {
-                    await self.sourceIsCurrent(source, generation: generation)
+                let routeIsCurrent = await self.deps.remoteRouteIsCurrent(route, source.sshConfiguration) {
+                    await self.sourceAdmitsTunnel(source, generation: generation)
                 }
                 guard await self.sourceIsCurrent(source, generation: generation),
                       self.remoteEnsure?.token == token
@@ -815,7 +835,7 @@ actor GatewayEndpointStore {
 
                 let url = URL(string: "\(source.scheme)://127.0.0.1:\(Int(route.localPort))")!
                 return try await self.publishReadyEndpoint(
-                    source: source, url: url, generation: generation, routeAuthority: route.generation)
+                    source: source, url: url, generation: generation, tunnelRoute: route)
             }
         } catch {
             guard await self.sourceIsCurrent(source, generation: generation),
@@ -908,13 +928,30 @@ actor GatewayEndpointStore {
         url: URL,
         generation: UInt64,
         routeAuthority: UInt64? = nil,
+        tunnelRoute: RemoteTunnelManager.Route? = nil,
         openClawIDTransport: GatewayConnection.OpenClawIDTransport? = nil) async throws -> GatewayConnection
         .EndpointSnapshot
     {
+        let publicationRevision = self.routeRevision
+        let publicationEnsureToken = self.remoteEnsure?.token
         guard await self.sourceIsCurrent(source, generation: generation),
               await self.deps.preparePrimaryGateway(source),
-              await self.sourceIsCurrent(source, generation: generation)
+              await self.sourceIsCurrent(source, generation: generation),
+              self.routeRevision == publicationRevision,
+              self.remoteEnsure?.token == publicationEnsureToken,
+              source.mode != .local || self.localUnavailableReason == nil
         else { throw CancellationError() }
+        if let tunnelRoute {
+            guard await self.deps.remoteRouteIsCurrent(tunnelRoute, source.sshConfiguration, {
+                await self.sourceAdmitsTunnel(source, generation: generation)
+            }) else { throw CancellationError() }
+        }
+        guard self.sourceMatchesCurrentState(source, generation: generation),
+              self.routeRevision == publicationRevision,
+              self.remoteEnsure?.token == publicationEnsureToken,
+              source.mode != .local || self.localUnavailableReason == nil
+        else { throw CancellationError() }
+        let routeAuthority = tunnelRoute?.generation ?? routeAuthority
         // SourceSnapshot owns route credentials and identity. Publish every ready
         // path through one derivation so local, direct, and tunnel routes cannot drift.
         // The OpenClaw ID tunnel key is the credential; configured shared secrets belong
@@ -1133,6 +1170,9 @@ extension GatewayEndpointStore {
             directRemoteURL: remoteResolution.directURL,
             remoteTLSFingerprint: isRemote ? GatewayRemoteConfig.resolveTLSFingerprint(root: root) : nil,
             sshRouteIdentity: sshRouteIdentity)
+        if isRemote, remoteResolution.transport == .ssh {
+            source.sshConfiguration = try? RemotePortTunnel.configuration(root: root)
+        }
         if isRemote, source.token == nil, source.password == nil,
            let gateway = root["gateway"] as? [String: Any],
            let remote = gateway["remote"] as? [String: Any],

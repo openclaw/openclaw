@@ -205,7 +205,9 @@ struct GatewayEndpointStoreTests {
             }
             try config(port: 19789).write(to: configURL)
             let state = AppState(preview: true)
-            let originalSource = try await GatewayEndpointStore._testLiveSourceSnapshot(state: state)
+            let originalSource = try await GatewayEndpointStore._testLiveSourceSnapshot(
+                state: state,
+                beforeConfigRead: {})
             #expect(originalSource.mode == .remote)
             #expect(originalSource.sshRouteIdentity?.effectiveRemotePort == (explicitRemotePort ? 19989 : 19789))
             let sourceGate = GatewayEndpointSourceGate(originalSource)
@@ -226,7 +228,7 @@ struct GatewayEndpointStoreTests {
                 })
             let original = try await store.requireEndpoint()
             try config(port: 19889).write(to: configURL)
-            let replacement = try await GatewayEndpointStore._testLiveSourceSnapshot(state: state)
+            let replacement = try await GatewayEndpointStore._testLiveSourceSnapshot(state: state, beforeConfigRead: {})
             #expect(replacement.sshRouteIdentity?.effectiveRemotePort == (explicitRemotePort ? 19989 : 19889))
             #expect((originalSource.sshRouteIdentity == replacement.sshRouteIdentity) == explicitRemotePort)
             await sourceGate.update(replacement)
@@ -347,11 +349,11 @@ struct GatewayEndpointStoreTests {
             password: { nil },
             localPort: { 18789 },
             localUnavailableReason: { nil },
-            remoteRouteIfRunning: { admitted in
+            remoteRouteIfRunning: { _, admitted in
                 guard await admitted() else { return nil }
                 return await remoteRouteIfRunning()
             },
-            remoteRouteIsCurrent: { route, admitted in
+            remoteRouteIsCurrent: { route, _, admitted in
                 guard await admitted() else { return false }
                 return await remoteRouteIsCurrent(route)
             },
@@ -1277,6 +1279,159 @@ extension GatewayEndpointStoreTests {
         }
     }
 
+    @MainActor
+    @Test(arguments: [false, true])
+    func `pending local readiness cannot override a foreign port owner`(initiallyReady: Bool) async throws {
+        try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
+            let source = self.source(mode: .local)
+            let holdNext = LockIsolated(false)
+            let entered = LockIsolated(false)
+            let preparing = AsyncTestSignal()
+            let release = AsyncTestGate()
+            defer { release.open() }
+            let store = self.makeStore(sourceSnapshot: { source }, preparePrimaryGateway: { _ in
+                if holdNext.withValue({ let hold = $0
+                    $0 = false
+                    return hold })
+                {
+                    entered.setValue(true)
+                    preparing.notify()
+                    await release.wait()
+                }
+                return true
+            })
+            if initiallyReady { _ = try await store.requireEndpoint() }
+            holdNext.setValue(true)
+            let pending = Task { try await store.requireEndpoint() }
+            defer { pending.cancel() }
+            try await preparing.wait("pending local publication") { entered.value }
+            await store.setLocalUnavailableReason("Profile port conflict")
+            let unavailable = await store.currentState()
+            release.open()
+            await #expect(throws: CancellationError.self) { try await pending.value }
+            #expect(await store.currentState() == unavailable)
+            await #expect(throws: GatewayEndpointStore.LocalEndpointUnavailable.self) {
+                try await store.requireEndpoint()
+            }
+            await store.setLocalUnavailableReason(nil)
+            #expect(try await store.requireEndpoint().config.url.host == "127.0.0.1")
+        }
+    }
+
+    @MainActor
+    @Test(arguments: [false, true])
+    func `pending SSH publication cannot replace a newer physical route`(publishSuccessor: Bool) async throws {
+        try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
+            let source = self.source(mode: .remote)
+            let originalRoute = RemoteTunnelManager.Route(localPort: 49218, generation: 7)
+            let successorRoute = RemoteTunnelManager.Route(localPort: 49219, generation: 8)
+            let running = LockIsolated<RemoteTunnelManager.Route?>(originalRoute)
+            let holdNext = LockIsolated(false)
+            let entered = LockIsolated(false)
+            let preparing = AsyncTestSignal()
+            let release = AsyncTestGate()
+            defer { release.open() }
+            let store = self.makeStore(
+                sourceSnapshot: { source },
+                remoteRouteIfRunning: { running.value },
+                remoteRouteIsCurrent: { running.value == $0 },
+                ensureRemoteTunnel: {
+                    running.setValue(successorRoute)
+                    return successorRoute
+                },
+                preparePrimaryGateway: { _ in
+                    if holdNext.withValue({ let hold = $0
+                        $0 = false
+                        return hold })
+                    {
+                        entered.setValue(true)
+                        preparing.notify()
+                        await release.wait()
+                    }
+                    return true
+                })
+            let original = try await store.requireEndpoint()
+            holdNext.setValue(true)
+            let pending = Task { try await store.requireEndpoint() }
+            defer { pending.cancel() }
+            try await preparing.wait("pending SSH publication") { entered.value }
+            if publishSuccessor {
+                running.setValue(nil)
+                #expect(try await store.ensureRemoteControlTunnel() == successorRoute.localPort)
+            } else {
+                running.setValue(successorRoute)
+            }
+            let revision = store.routeRevision
+            release.open()
+            await #expect(throws: CancellationError.self) { try await pending.value }
+            #expect(store.routeRevision == revision)
+            let fresh = try await store.requireEndpoint()
+            #expect(fresh.routeAuthority == 8)
+            #expect(fresh.config.url.port == 49219)
+            #expect(fresh.revision != original.revision)
+        }
+    }
+
+    @MainActor
+    @Test func `canonical SSH edit refuses observation before the watcher advances`() async throws {
+        let configURL = URL(fileURLWithPath: TestIsolation.tempConfigPath())
+        defer { try? FileManager.default.removeItem(at: configURL) }
+        func config(target: String) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["gateway": [
+                "mode": "remote", "remote": ["transport": "ssh", "sshTarget": target, "token": "synthetic-token"],
+            ]])
+        }
+        try config(target: "operator@gateway-a.example.test").write(to: configURL)
+        let replacementConfig = try config(target: "operator@gateway-b.example.test")
+        try await TestIsolation.withIsolatedState(env: [
+            "OPENCLAW_CONFIG_PATH": configURL.path, "OPENCLAW_GATEWAY_PORT": nil,
+            "OPENCLAW_GATEWAY_TOKEN": nil, "OPENCLAW_GATEWAY_PASSWORD": nil,
+        ], defaults: [connectionModeKey: "unconfigured"]) {
+            let state = AppState(preview: true)
+            let generation = state.gatewayRoutingGeneration
+            let editPending = LockIsolated(true)
+            let effects = LockIsolated(0)
+            let route = RemoteTunnelManager.Route(localPort: 49219, generation: 8)
+            let store = GatewayEndpointStore(deps: .init(
+                token: { nil },
+                password: { nil },
+                localPort: { 18789 },
+                localUnavailableReason: { nil },
+                remoteRouteIfRunning: { expected, admitted in
+                    if editPending.withValue({ let edit = $0
+                        $0 = false
+                        return edit })
+                    {
+                        try? replacementConfig.write(to: configURL)
+                    }
+                    guard await admitted(), let actual = try? RemotePortTunnel.configuration(), expected == actual
+                    else { return nil }
+                    effects.withValue { $0 += 1 }
+                    return route
+                },
+                remoteRouteIsCurrent: { observed, expected, admitted in
+                    guard await admitted(), let actual = try? RemotePortTunnel.configuration() else { return false }
+                    return observed == route && expected == actual
+                },
+                canStartRemoteTunnel: { false },
+                ensureRemoteTunnel: { _ in throw CancellationError() },
+                liveSourceIsCurrent: { source in
+                    await MainActor.run { state.gatewayRoutingGeneration == source.routingGeneration }
+                },
+                sourceSnapshot: {
+                    try await GatewayEndpointStore._testLiveSourceSnapshot(state: state, beforeConfigRead: {})
+                }))
+            await #expect(throws: CancellationError.self) { try await store.requireEndpoint() }
+            #expect(state.gatewayRoutingGeneration == generation)
+            #expect(state.remoteTarget == "operator@gateway-a.example.test")
+            #expect(effects.value == 0)
+            let fresh = try await store.requireEndpoint()
+            #expect(fresh.routeAuthority == 8)
+            #expect(effects.value == 1)
+            #expect(fresh.sourceSelection?.sshConfiguration?.target.host == "gateway-b.example.test")
+        }
+    }
+
     @Test func `refused chat preparation cannot return an earlier ready endpoint`() async throws {
         try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
             let source = self.source(mode: .local)
@@ -1303,12 +1458,12 @@ extension GatewayEndpointStoreTests {
                 password: { nil },
                 localPort: { 18789 },
                 localUnavailableReason: { nil },
-                remoteRouteIfRunning: { admitted in
+                remoteRouteIfRunning: { _, admitted in
                     if entrypoint == "observation" { await sourceGate.update(replacement) }
                     guard await admitted() else { return nil }
                     return nil
                 },
-                remoteRouteIsCurrent: { observed, admitted in
+                remoteRouteIsCurrent: { observed, _, admitted in
                     #expect(observed == route)
                     await sourceGate.update(replacement)
                     guard await admitted() else { return false }

@@ -29,6 +29,7 @@ nonisolated(unsafe) var nextPID: pid_t = 100
 nonisolated(unsafe) var creationEntered: AsyncStream<Void>.Continuation?
 nonisolated(unsafe) var creationRelease: AsyncStream<Void>?
 nonisolated(unsafe) var configurationFailure = false
+nonisolated(unsafe) var configuredRemotePort = 18789
 nonisolated(unsafe) var listenerEntered: AsyncStream<Void>.Continuation?
 nonisolated(unsafe) var listenerRelease: AsyncStream<Void>?
 
@@ -99,7 +100,7 @@ final class RemotePortTunnel: @unchecked Sendable {
 
     static func configuration() throws -> Configuration {
         if configurationFailure { throw POSIXError(.EINVAL) }
-        return Configuration(remotePort: 18789, reservedLocalPorts: [])
+        return Configuration(remotePort: configuredRemotePort, reservedLocalPorts: [])
     }
 
     static func create(configuration _: Configuration) async throws -> RemotePortTunnel {
@@ -165,6 +166,8 @@ enum RemoteTunnelManagerFixture {
         await self.quitDuringSandboxStartupEndsBothTunnelsPromptly()
         await self.sourceAdmissionCannotStopASuccessor()
         await self.staleRouteCheckLeavesSuccessorUntouched()
+        await self.observationCannotAdoptAnExternallyChangedSelection(successorRunning: false)
+        await self.observationCannotAdoptAnExternallyChangedSelection(successorRunning: true)
         await self.refusedObservationLeavesRouteUntouched(entrypoint: "running")
         await self.refusedObservationLeavesRouteUntouched(entrypoint: "current")
         await self.refusedObservationLeavesRouteUntouched(entrypoint: "invalid")
@@ -202,6 +205,7 @@ enum RemoteTunnelManagerFixture {
         creationEntered = nil
         creationRelease = nil
         configurationFailure = false
+        configuredRemotePort = 18789
         listenerEntered = nil
         listenerRelease = nil
     }
@@ -398,6 +402,36 @@ enum RemoteTunnelManagerFixture {
         self.expect(controlTunnels.last?.isRunning == true, "queued observation stopped its successor")
         let fresh = try? await manager.ensureControlTunnelRoute()
         self.expect(fresh != nil && fresh == successor, "successor could not be reused after stale observation")
+        await manager.shutdown()
+    }
+
+    private static func observationCannotAdoptAnExternallyChangedSelection(successorRunning: Bool) async {
+        self.reset()
+        let manager = RemoteTunnelManager()
+        var selectedRoute = try? await manager.ensureControlTunnelRoute()
+        let captured = try? RemotePortTunnel.configuration()
+        self.expect(captured?.remotePort == 18789, "watcher-delay fixture did not capture selection A")
+        configuredRemotePort = 18889
+        if successorRunning { selectedRoute = try? await manager.ensureControlTunnelRoute() }
+        let selected = controlTunnels.last
+        sandboxPortAvailable = true
+        sandboxForwardSucceeds = true
+        let observed = await manager.controlTunnelRouteIfRunning(matching: captured, ifCurrent: { true })
+        if let selectedRoute {
+            let current = await manager.isCurrentRoute(selectedRoute, matching: captured, ifCurrent: { true })
+            self.expect(!current, "stale verification adopted the changed canonical selection")
+        }
+        await self.settle()
+        self.expect(observed == nil, "stale observation adopted the changed canonical selection")
+        self.expect(
+            selected?.isRunning == true,
+            "watcher-delayed observation retired a tunnel without selection admission")
+        self.expect(sandboxForwardAttempts == 0, "watcher-delayed observation refreshed the successor forward")
+        let fresh = try? await manager.ensureControlTunnelRoute()
+        self.expect(fresh != nil, "fresh request could not resolve the changed selection")
+        let currentConfiguration = try? RemotePortTunnel.configuration()
+        let admitted = await manager.controlTunnelRouteIfRunning(matching: currentConfiguration, ifCurrent: { true })
+        self.expect(admitted != nil && admitted == fresh, "fresh configuration-bound observation lost the route")
         await manager.shutdown()
     }
 
