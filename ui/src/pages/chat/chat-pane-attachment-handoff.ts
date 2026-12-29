@@ -1,12 +1,12 @@
 import { chatInputOwnerForContext, type ChatInputRegion } from "../../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
-import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
-import { storageTargetForGateway } from "../../lib/chat/outbox-store.ts";
 import {
-  resolveUiConversationIdentity,
-  resolveStoredUiConversationIdentity,
-} from "../../lib/sessions/session-key.ts";
+  resolveChatDraftScope,
+  storedChatOutboxScopeKey,
+} from "../../lib/chat/outbox-store-scope.ts";
+import { storageTargetForGateway } from "../../lib/chat/outbox-store.ts";
+import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { takeCreatedComposer } from "../new-session/creation-composer-registry.ts";
 import type { CreationComposerTransfer } from "../new-session/creation-composer.ts";
 import {
@@ -328,7 +328,7 @@ export function restorePaneStagedAttachments(
   };
   const currentFallback =
     state.chatComposerFallbackByScope[
-      storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(state, state.sessionKey))
+      storedChatOutboxScopeKey(resolveChatDraftScope(state, state.sessionKey))
     ];
   if (current && currentFallback?.storageFailed) {
     reportChatComposerDraftStorageError(state);
@@ -370,10 +370,7 @@ export function preparePaneStagedAttachments(
     goalMode: state.chatGoalDraftMode,
     replyTarget: state.chatReplyTarget,
     draftRevision,
-    incognito: isIncognitoComposerScope(
-      state,
-      resolveStoredUiConversationIdentity(state, state.sessionKey),
-    ),
+    incognito: isIncognitoComposerScope(state, resolveChatDraftScope(state, state.sessionKey)),
   });
 }
 

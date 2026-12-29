@@ -1,8 +1,12 @@
+import { matrixDmThreadEventId } from "@openclaw/session-url-contract";
 import { readOfflineStorageScope, type OfflineStorageClient } from "../../app/boot-record.ts";
 import {
   DEFAULT_AGENT_ID,
   DEFAULT_MAIN_KEY,
   parseAgentSessionKey,
+  resolveStoredUiConversationIdentity,
+  resolveUiConversationIdentity,
+  type UiSessionDefaultsHost,
 } from "../sessions/session-key.ts";
 import type { ChatQueueItem } from "./chat-types.ts";
 
@@ -34,6 +38,30 @@ export function storedChatOutboxScopeKey(scope: StoredChatOutboxScope): string {
       ? UNRESOLVED_GLOBAL_AGENT_SCOPE
       : DEFAULT_AGENT_ID);
   return `${scope.sessionKey}\u0000agent:${agentScope}`;
+}
+
+export const CHAT_DRAFT_PREFIX = "\u0000draft:";
+
+export function needsSeparateDraftKey(sessionKey: string): boolean {
+  const eventId = sessionKey.includes("$") && matrixDmThreadEventId(sessionKey);
+  return Boolean(
+    eventId && eventId.toLowerCase() !== eventId.toUpperCase() && parseAgentSessionKey(sessionKey),
+  );
+}
+
+export function resolveChatDraftScope(
+  host: UiSessionDefaultsHost,
+  sessionKey: string,
+  agentId?: string,
+): StoredChatOutboxScope {
+  return needsSeparateDraftKey(sessionKey.trim())
+    ? resolveUiConversationIdentity(host, sessionKey, agentId)
+    : resolveStoredUiConversationIdentity(host, sessionKey, agentId);
+}
+
+export function storedChatDraftScopeKey(scope: StoredChatOutboxScope): string {
+  const key = storedChatOutboxScopeKey(scope);
+  return needsSeparateDraftKey(scope.sessionKey) ? CHAT_DRAFT_PREFIX + key : key;
 }
 
 type RecoveryHost = {

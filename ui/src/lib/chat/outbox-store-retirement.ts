@@ -6,10 +6,9 @@ import {
   rememberDraftAttempt,
   rememberDraftRevision,
 } from "./outbox-store-draft-state.ts";
-import type { StoredChatOutboxScope } from "./outbox-store-scope.ts";
+import { storedChatDraftScopeKey, type StoredChatOutboxScope } from "./outbox-store-scope.ts";
 import {
   storageTargetForComposer,
-  storedChatOutboxScopeKey,
   writeStoredOutboxStore,
   readStoredOutboxStore,
   notifyStoredChatOutboxChanges,
@@ -59,7 +58,7 @@ export function retireStoredComposerDrafts(
         return { gatewayOwner: storageTarget.gatewayOwner, retirements, storageFailed: true };
       }
       const scope = { sessionKey: target.key, agentId: target.agentId };
-      const storeSessionKey = storedChatOutboxScopeKey(scope);
+      const storeSessionKey = storedChatDraftScopeKey(scope);
       const session = store.sessions[storeSessionKey];
       const storedRevision = session?.draftRevision ?? 0;
       const currentRevision = readDraftRevisionState(

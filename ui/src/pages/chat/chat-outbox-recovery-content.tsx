@@ -2,6 +2,7 @@ import { createMemo, For } from "solid-js";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { registerChatOutboxRecoveryEnglish } from "../../i18n/locales/en-chat-outbox-recovery.ts";
 import type { discardChatOutboxRecovery } from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
+import { needsSeparateDraftKey } from "../../lib/chat/outbox-store-scope.ts";
 import {
   parseStoredChatOutboxScope,
   storedChatOutboxScopeKey,
@@ -95,7 +96,7 @@ function* executeRecoveryMutation(context: RecoveryMutationContext): ReturnType<
     setError(t("chat.outboxRecoveryConflict"));
     return undefined;
   }
-  const durableScope = { ...owner, scopeKey: `chat:v3:${destination.storeSessionKey}` };
+  const durableScope = { ...owner, scopeKey: `chat:v3:${destination.draftKey}` };
   const store: Awaited<ReturnType<typeof loadDraftStore>> = yield loadDraftStore();
   const before: Awaited<ReturnType<typeof store.readDurableComposerDraft>> =
     yield store.readDurableComposerDraft(durableScope);
@@ -238,6 +239,7 @@ function RecoveryRow(props: {
       : undefined;
     const source =
       scope &&
+      !needsSeparateDraftKey(scope.sessionKey) &&
       !["global", "main"].includes(scope.sessionKey) &&
       (!currentScope || storedChatOutboxScopeKey(scope) !== storedChatOutboxScopeKey(currentScope))
         ? props.host?.sessionsResult?.sessions.find((row) => row.key === scope.sessionKey)

@@ -45,6 +45,20 @@ type RecoveryProps = {
   onRestored?: () => void;
 };
 
+function isMirroredDraft(entry: ChatOutboxRecoveryEntry, draft: DurableComposerRecoveryEntry) {
+  return (
+    entry.id.startsWith("draft:") &&
+    !entry.session.queue?.length &&
+    entry.owner.gatewayOwner === draft.owner.gatewayOwner &&
+    entry.owner.recoveryScope === draft.owner.recoveryScope &&
+    draft.scopeKey === `chat:v3:${entry.sourceScopeKey}` &&
+    draft.revision === entry.session.draftRevision &&
+    draft.attachmentVersion !== undefined &&
+    draft.attachmentVersion === entry.session.draftAttachmentVersion &&
+    draft.text === (entry.session.draft ?? "")
+  );
+}
+
 function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLElement) {
   const [entries, setEntries] = createSignal<ChatOutboxRecoveryEntry[]>([]);
   const [drafts, setDrafts] = createSignal<DurableComposerRecoveryEntry[]>([]);
@@ -140,9 +154,18 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
         );
       }
     };
+    let blocked: Set<string> | undefined;
+    const publishEntries = () =>
+      setEntries(
+        (recovery?.entries ?? []).filter(
+          (entry) =>
+            !entry.id.startsWith("draft:") ||
+            (blocked && !blocked.has(`chat:v3:${entry.sourceScopeKey}`)),
+        ),
+      );
     try {
       recovery = host ? readChatOutboxRecovery(host) : null;
-      setEntries(recovery?.entries ?? []);
+      publishEntries();
     } catch {
       storageFailed = true;
     }
@@ -156,7 +179,28 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
         if (result?.status === "storage-failed") {
           storageFailed = true;
         } else {
-          setDrafts(result?.entries ?? []);
+          const stored = result?.entries ?? [];
+          const unavailable = new Set<string>();
+          const mirrors = recovery?.entries.filter((entry) =>
+            stored.some((draft) => isMirroredDraft(entry, draft)),
+          );
+          if (host && mirrors?.length) {
+            const { discardChatOutboxRecovery } =
+              await import("../../lib/chat/outbox-recovery-mutations.runtime.ts");
+            if (!isCurrent()) {
+              return;
+            }
+            for (const mirror of mirrors) {
+              if (discardChatOutboxRecovery(host, mirror, isCurrent) !== "discarded") {
+                unavailable.add(`chat:v3:${mirror.sourceScopeKey}`);
+                storageFailed = true;
+              }
+            }
+            recovery = readChatOutboxRecovery(host);
+          }
+          blocked = unavailable;
+          publishEntries();
+          setDrafts(stored.filter((draft) => !unavailable.has(draft.scopeKey)));
         }
       } catch {
         storageFailed = true;
@@ -180,7 +224,7 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
           recovery = readChatOutboxRecovery(host);
         }
         storageFailed ||= result === "storage-failed";
-        setEntries(recovery.entries);
+        publishEntries();
       }
     } catch {
       storageFailed = true;

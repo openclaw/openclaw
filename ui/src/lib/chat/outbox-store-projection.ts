@@ -2,7 +2,10 @@ import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-
 import { notifyListeners } from "../../../../src/shared/listeners.js";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { getSafeSessionStorage } from "../../local-storage.ts";
-import { resolveStoredUiConversationIdentity } from "../sessions/session-key.ts";
+import {
+  resolveStoredUiConversationIdentity,
+  resolveUiConversationIdentity,
+} from "../sessions/session-key.ts";
 import { compareChatQueueOrder } from "./chat-queue-order.ts";
 import type { ChatQueueItem, DurableChatDraftPresence } from "./chat-types.ts";
 import { subscribeDurableComposerDraftChanges } from "./composer-draft-changes.ts";
@@ -14,7 +17,11 @@ import {
   subscribeChatOutboxAttentionChanges,
 } from "./outbox-owner-registry.ts";
 import type { StoredComposerSession } from "./outbox-store-codec.ts";
-import { outboxPayloadMatchesOwner } from "./outbox-store-scope.ts";
+import {
+  needsSeparateDraftKey,
+  outboxPayloadMatchesOwner,
+  CHAT_DRAFT_PREFIX,
+} from "./outbox-store-scope.ts";
 import type { StoredChatOutboxScope } from "./outbox-store-scope.ts";
 import {
   hasStoredComposerDraftInput,
@@ -200,7 +207,7 @@ export function createStoredChatOutboxReader() {
 
 function listStoredComposerRows(state: ChatComposerScope): {
   available: boolean;
-  rows: Array<{ scope: StoredChatOutboxScope; session: StoredComposerSession }>;
+  rows: Array<{ scopeKey: string; scope: StoredChatOutboxScope; session: StoredComposerSession }>;
 } {
   const storage = getSafeSessionStorage();
   if (!storage) {
@@ -218,6 +225,7 @@ function listStoredComposerRows(state: ChatComposerScope): {
       return scope
         ? [
             {
+              scopeKey: key,
               scope,
               session: {
                 ...session,
@@ -297,10 +305,13 @@ function summarizeStoredChatOutboxes(
   const drafts = new Map<string, DurableChatDraftPresence>();
   const scopes = new Map<string, StoredChatOutboxScope>();
   const attentionOwner = chatOutboxAttentionOwners.get(outboxOwnerKey(state));
-  for (const { scope, session } of listStoredComposerRows(state).rows) {
+  for (const { scopeKey: key, scope, session } of listStoredComposerRows(state).rows) {
     const scopeKey = storedChatOutboxScopeKey(scope);
     scopes.set(scopeKey, scope);
-    if (!isIncognitoSessionKey(scope.sessionKey)) {
+    if (
+      !isIncognitoSessionKey(scope.sessionKey) &&
+      (key.startsWith(CHAT_DRAFT_PREFIX) || !needsSeparateDraftKey(scope.sessionKey))
+    ) {
       drafts.set(scopeKey, {
         revision: session.draftRevision ?? 0,
         active: hasStoredComposerDraftInput(session),
@@ -326,13 +337,13 @@ function summarizeStoredChatOutboxes(
       idsByScope.set(scopeKey, ids);
     }
   }
-  for (const [scopeKey, durable] of durablePresence ?? []) {
-    const scope = parseStoredChatOutboxScope(scopeKey);
-    if (
-      scope &&
-      !isIncognitoSessionKey(scope.sessionKey) &&
-      durable.revision >= (drafts.get(scopeKey)?.revision ?? 0)
-    ) {
+  for (const [key, durable] of durablePresence ?? []) {
+    const scope = parseStoredChatOutboxScope(key);
+    if (!scope || isIncognitoSessionKey(scope.sessionKey)) {
+      continue;
+    }
+    const scopeKey = storedChatOutboxScopeKey(scope);
+    if (durable.revision >= (drafts.get(scopeKey)?.revision ?? 0)) {
       drafts.set(scopeKey, durable);
       scopes.set(scopeKey, scope);
     }
@@ -349,17 +360,21 @@ function summarizeStoredChatOutboxes(
   // holds at most the session keys the sidebar asked about since the last outbox, draft or
   // connection change, is pruned to the roster when its membership changes
   // (retainSessions), and is dropped with the summary on the next such change.
-  const scopeKeys = new Map<string, string>();
-  const sessionScopeKey = (sessionKey: string) => {
-    let scopeKey = scopeKeys.get(sessionKey);
-    if (scopeKey === undefined) {
+  const scopeKeys = new Map<string, { outbox: string; draft: string }>();
+  const sessionScopeKeys = (sessionKey: string) => {
+    let keys = scopeKeys.get(sessionKey);
+    if (!keys) {
       const identity = resolveStoredUiConversationIdentity(state, sessionKey);
-      scopeKey = markedSessionKeys.has(identity.sessionKey)
+      const outbox = markedSessionKeys.has(identity.sessionKey)
         ? storedChatOutboxScopeKey(identity)
         : "";
-      scopeKeys.set(sessionKey, scopeKey);
+      const draft = needsSeparateDraftKey(identity.sessionKey)
+        ? storedChatOutboxScopeKey(resolveUiConversationIdentity(state, sessionKey))
+        : outbox;
+      keys = { outbox, draft };
+      scopeKeys.set(sessionKey, keys);
     }
-    return scopeKey;
+    return keys;
   };
   const hasActiveDraft = [...drafts.values()].some((draft) => draft.active);
   const hasAttention = [...idsByScope.values()].some((ids) => ids.attention.size > 0);
@@ -384,9 +399,9 @@ function summarizeStoredChatOutboxes(
           outboxAttentionCount: attentionCount(key),
         })),
       attentionCountForSession: (sessionKey: string) =>
-        hasAttention ? attentionCount(sessionScopeKey(sessionKey)) : 0,
+        hasAttention ? attentionCount(sessionScopeKeys(sessionKey).outbox) : 0,
       hasSessionDraft: (sessionKey: string) =>
-        hasActiveDraft && Boolean(drafts.get(sessionScopeKey(sessionKey))?.active),
+        hasActiveDraft && Boolean(drafts.get(sessionScopeKeys(sessionKey).draft)?.active),
       retainSessions: (sessionKeys: ReadonlySet<string>) => {
         for (const sessionKey of scopeKeys.keys()) {
           if (!sessionKeys.has(sessionKey)) {

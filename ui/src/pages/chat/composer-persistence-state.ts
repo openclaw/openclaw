@@ -9,14 +9,17 @@ import type {
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
 import type { readDraftRevisionState } from "../../lib/chat/outbox-store-draft-state.ts";
-import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
+import {
+  resolveChatDraftScope,
+  storedChatDraftScopeKey,
+  type StoredChatOutboxScope,
+} from "../../lib/chat/outbox-store-scope.ts";
 import {
   storedChatOutboxScopeKey,
   storageTargetForGateway,
   storageTargetForComposer,
   type ChatComposerScope,
 } from "../../lib/chat/outbox-store.ts";
-import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import type { DurableChatComposerSnapshot } from "./durable-composer-persistence.ts";
 import type { ChatDraftWithRecall } from "./input-history.ts";
 
@@ -118,7 +121,7 @@ export function retainCreatedIncognitoComposerScope(
   const owner = captureChatComposerOwner(state);
   createdPrivateScopes.set(state, {
     isCurrent: isCurrent ?? (() => isChatComposerOwnerCurrent(state, owner)),
-    key: storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(state, state.sessionKey)),
+    key: storedChatOutboxScopeKey(resolveChatDraftScope(state, state.sessionKey)),
   });
 }
 
@@ -133,7 +136,7 @@ export function isIncognitoComposerScope(
     Boolean(
       state.selectedChatSessionIncognito &&
       state.sessionKey &&
-      storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(state, state.sessionKey)) ===
+      storedChatOutboxScopeKey(resolveChatDraftScope(state, state.sessionKey)) ===
         storedChatOutboxScopeKey(scope),
     )
   );
@@ -141,7 +144,7 @@ export function isIncognitoComposerScope(
 
 export function resolveChatComposerDurableScope(
   state: DurableChatComposerPersistenceState,
-  scope: StoredChatOutboxScope = resolveStoredUiConversationIdentity(state, state.sessionKey),
+  scope: StoredChatOutboxScope = resolveChatDraftScope(state, state.sessionKey),
 ) {
   const recoveryScope = readOfflineStorageScope(state);
   if (!recoveryScope) {
@@ -150,6 +153,6 @@ export function resolveChatComposerDurableScope(
   return {
     gatewayOwner: storageTargetForComposer(state).gatewayOwner,
     recoveryScope,
-    scopeKey: `chat:v3:${storedChatOutboxScopeKey(scope)}`,
+    scopeKey: `chat:v3:${storedChatDraftScopeKey(scope)}`,
   };
 }

@@ -22,6 +22,7 @@ import {
   transactionComplete,
 } from "./control-ui-database.runtime.ts";
 import { restoreGoalDraft, storeGoalDraft } from "./goal-draft.ts";
+import { CHAT_DRAFT_PREFIX, needsSeparateDraftKey } from "./outbox-store-scope.ts";
 import { parseStoredChatOutboxScope, storedChatOutboxScopeKey } from "./outbox-store.ts";
 
 export type {
@@ -199,7 +200,8 @@ export async function listDurableChatDraftPresence(
           if (
             record.gatewayOwner !== owner.gatewayOwner ||
             record.recoveryScope !== owner.recoveryScope ||
-            !record.scopeKey.startsWith(CHAT_SCOPE_PREFIX)
+            !record.scopeKey.startsWith(CHAT_SCOPE_PREFIX) ||
+            isFoldedChatDraft(record)
           ) {
             return;
           }
@@ -282,11 +284,30 @@ function isLegacyChatDraft(record: StoredDurableComposerDraft): boolean {
   );
 }
 
+function isFoldedChatDraft(record: StoredDurableComposerDraft): boolean {
+  if (!record.scopeKey.startsWith(CHAT_SCOPE_PREFIX) || !record.scopeKey.includes("$")) {
+    return false;
+  }
+  const key = record.scopeKey.slice(CHAT_SCOPE_PREFIX.length);
+  const scope = !key.startsWith(CHAT_DRAFT_PREFIX) && parseStoredChatOutboxScope(key);
+  return Boolean(scope && needsSeparateDraftKey(scope.sessionKey));
+}
+
+function isRecoverableChatDraft(record: StoredDurableComposerDraft): boolean {
+  return (
+    isLegacyChatDraft(record) ||
+    (isFoldedChatDraft(record) &&
+      isActiveDraft(record) &&
+      record.updatedAt > Date.now() - DRAFT_EXPIRY_MS)
+  );
+}
+
 export type DurableComposerRecoveryEntry = {
   owner: Pick<DurableComposerDraftScope, "gatewayOwner" | "recoveryScope">;
   scopeKey: string;
   revision: number;
   writeId: string;
+  attachmentVersion?: string;
   updatedAt: number;
   text: string;
   goalMode?: ChatGoalDraftMode;
@@ -308,9 +329,10 @@ export async function prepareDurableComposerRecovery(
       store.index(OWNER_INDEX).openCursor(ownerKey(owner)),
       store.transaction,
       (record) => {
-        if (isLegacyChatDraft(record)) {
+        if (isRecoverableChatDraft(record)) {
           sources.push(record.key);
-        } else if (isActiveDraft(record)) {
+        }
+        if (isActiveDraft(record) && !isLegacyChatDraft(record)) {
           activeCount++;
         }
       },
@@ -328,8 +350,13 @@ export async function prepareDurableComposerRecovery(
       ) {
         throw new Error("Composer recovery owner mismatch");
       }
-      const originalScope = parseStoredChatOutboxScope(record.scopeKey);
-      const identifiable = originalScope && !["global", "main"].includes(originalScope.sessionKey);
+      const originalScope = record.scopeKey.startsWith(CHAT_SCOPE_PREFIX)
+        ? null
+        : parseStoredChatOutboxScope(record.scopeKey);
+      const identifiable =
+        originalScope &&
+        !needsSeparateDraftKey(originalScope.sessionKey) &&
+        !["global", "main"].includes(originalScope.sessionKey);
       const scope = {
         ...owner,
         scopeKey: `${CHAT_SCOPE_PREFIX}${originalScope ? storedChatOutboxScopeKey(originalScope) : record.scopeKey}`,
@@ -366,6 +393,7 @@ export async function prepareDurableComposerRecovery(
           scopeKey: record.scopeKey,
           revision: record.revision,
           writeId: record.writeId,
+          ...(record.attachmentVersion ? { attachmentVersion: record.attachmentVersion } : {}),
           updatedAt: record.updatedAt,
           text: record.text,
           ...(record.goalMode ? { goalMode: restoreGoalDraft(record) } : {}),
@@ -403,7 +431,7 @@ export async function discardDurableComposerRecovery(
     const original = parseStoredDraft(await requestResult(store.get(recordKey(scope))));
     if (
       !original ||
-      !isLegacyChatDraft(original) ||
+      !isRecoverableChatDraft(original) ||
       original.gatewayOwner !== owner.gatewayOwner ||
       original.recoveryScope !== owner.recoveryScope ||
       original.scopeKey !== source.scopeKey ||
@@ -439,7 +467,9 @@ export async function restoreDurableComposerRecovery(
     if (
       !isCurrent() ||
       !original ||
-      !isLegacyChatDraft(original) ||
+      !isRecoverableChatDraft(original) ||
+      source.owner.gatewayOwner !== destination.gatewayOwner ||
+      source.owner.recoveryScope !== destination.recoveryScope ||
       original.gatewayOwner !== destination.gatewayOwner ||
       original.recoveryScope !== destination.recoveryScope ||
       original.revision !== source.revision ||

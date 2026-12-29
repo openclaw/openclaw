@@ -5,10 +5,12 @@ import {
   listDurableChatDraftPresence,
   prepareDurableComposerRecovery,
   readDurableComposerDraft,
+  restoreDurableComposerRecovery,
   subscribeDurableComposerDraftChanges,
   writeDurableComposerDraft,
 } from "./composer-draft-store.runtime.ts";
 import { requestResult, transactionComplete } from "./control-ui-database.runtime.ts";
+import { storedChatDraftScopeKey } from "./outbox-store-scope.ts";
 
 const state = vi.hoisted(() => ({ database: undefined as IDBDatabase | undefined }));
 vi.mock("./control-ui-database.runtime.ts", async (importOriginal) => ({
@@ -303,6 +305,40 @@ it.each(server.browser === "webkit" ? [true] : [false, true])(
     expect(await prepareDurableComposerRecovery(owner)).toEqual(result);
   },
 );
+
+it("requires confirmation before restoring a case-folded Matrix file into either thread", async () => {
+  const legacy = "chat:v3:agent:main:main:thread:$ab\u0000agent:main";
+  const original = record(legacy, { text: "", attachments: [attachment(true)] });
+  const destination = {
+    ...owner,
+    scopeKey: `chat:v3:${storedChatDraftScopeKey({ sessionKey: "agent:main:main:thread:$Ab" })}`,
+  };
+  await seed([original]);
+  const result = await prepareDurableComposerRecovery(owner);
+  assert(result.status === "ready");
+  expect(result.entries.map((entry) => entry.scopeKey)).toEqual([legacy]);
+  expect(await prepareDurableComposerRecovery(owner)).toEqual(result);
+  expect(await listDurableChatDraftPresence(owner)).toEqual({
+    status: "ready",
+    presence: new Map(),
+  });
+  const restore = (current: boolean) =>
+    restoreDurableComposerRecovery(destination, result.entries[0]!, 0, undefined, () => current, 0);
+  expect((await restore(false)).status).toBe("conflict");
+  const otherOwner = { ...result.entries[0]!, owner: { ...owner, recoveryScope: "other" } };
+  expect(
+    (await restoreDurableComposerRecovery(destination, otherOwner, 0, undefined, () => true, 0))
+      .status,
+  ).toBe("conflict");
+  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+    throw new DOMException("Full", "QuotaExceededError");
+  });
+  expect((await restore(true)).status).toBe("storage-failed");
+  expect(await stored(legacy)).toEqual(original);
+  expect((await restore(true)).status).toBe("persisted");
+  expect((await stored(destination.scopeKey))?.attachments).toEqual(original.attachments);
+  expect(await prepareDurableComposerRecovery(owner)).toEqual({ status: "ready", entries: [] });
+});
 
 it("counts every active draft before migrating earlier legacy keys", async () => {
   const legacy = record(firstLegacyScope);

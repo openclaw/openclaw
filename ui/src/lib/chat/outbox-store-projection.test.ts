@@ -13,6 +13,8 @@ import {
 } from "./control-ui-database.runtime.ts";
 import type { StoredComposerSession } from "./outbox-store-codec.ts";
 import { createStoredChatOutboxReader } from "./outbox-store-projection.ts";
+import { retireStoredComposerDrafts } from "./outbox-store-retirement.ts";
+import { outboxStorageScope, storedChatDraftScopeKey } from "./outbox-store-scope.ts";
 import {
   readStoredOutboxStore,
   storedChatOutboxScopeKey,
@@ -30,7 +32,7 @@ const state = () => ({
   client: { recoveryScope: owner.recoveryScope, recoveryScopeReady: true },
 });
 const key = (name: string) => `agent:main:${name}`;
-const storedKey = (name: string) => storedChatOutboxScopeKey({ sessionKey: key(name) });
+const storedKey = (name: string) => storedChatDraftScopeKey({ sessionKey: key(name) });
 const scope = (name: string) => ({ ...owner, scopeKey: `chat:v3:${storedKey(name)}` });
 const cleanups: (() => void)[] = [];
 const unsubscribeAll = () => cleanups.splice(0).forEach((cleanup) => cleanup());
@@ -177,6 +179,35 @@ it("scrubs old private failure markers without removing submitted or ordinary re
     recovery: { held: { session: { queue: [submitted] } } },
     retiredFailureRuns: { [ordinaryScope]: ordinaryMarkers },
   });
+});
+
+it("marks and retires Matrix drafts independently of event ID case", () => {
+  const first = "main:thread:$Ab";
+  const second = "main:thread:$ab";
+  const read = () => createStoredChatOutboxReader().read(state());
+  seedTab({ [first]: { draft: "First" } });
+  expectDrafts(read(), { [first]: true, [second]: false });
+  seedTab({ [first]: { draft: "First" }, [second]: { draft: "Second" } });
+  expectDrafts(read(), { [first]: true, [second]: true });
+  retireStoredComposerDrafts(state(), [{ key: key(first), retireBeforeRevision: 2 }]);
+  expectDrafts(read(), { [first]: false, [second]: true });
+});
+
+it("publishes one sidebar row for a Matrix draft and a failed queued message", () => {
+  const host = state();
+  const sessionKey = key("main:thread:$ab");
+  const target = storageTargetForComposer(host);
+  seedTab({ "main:thread:$ab": { draft: "Draft" } });
+  const store = readStoredOutboxStore(sessionStorage, target);
+  const item = { id: "prior", text: "Retry", createdAt: 1, storageScope: outboxStorageScope(host) };
+  store.sessions[storedChatOutboxScopeKey({ sessionKey })] = {
+    updatedAt: 1,
+    queue: [{ ...item, sendState: "failed" }],
+  };
+  writeStoredOutboxStore(sessionStorage, target, store);
+  expect(createStoredChatOutboxReader().read(host).sessions).toEqual([
+    { sessionKey, agentId: "main", hasComposerDraft: true, outboxAttentionCount: 1 },
+  ]);
 });
 
 it("resolves each asked session once and prunes sessions that left the roster", () => {

@@ -520,10 +520,30 @@ it("persists empty goal selection and versions cancellation", () => {
   persistence.stop();
 });
 
-it("restores updates replays and clears a Matrix draft without changing its stored scope", async () => {
+it("ignores a Matrix draft read that finishes after switching event ID case", async () => {
+  const first = "agent:main:main:thread:$Ab";
+  const second = "agent:main:main:thread:$ab";
+  const state = createState({ sessionKey: first, chatMessage: "First" });
+  expect(persist(state, first)).toBe(true);
+  expect(persist(state, second, { draft: "Second" })).toBe(true);
+  const { pending, read, persistence } = pendingRestore(state);
+  await settleStorage();
+  const restoring = persistence.restoring;
+  state.sessionKey = second;
+  state.agentsList = { defaultId: "main", mainKey: "main", scope: "per-sender" };
+  read.mockResolvedValue(missing);
+  persistence.restore();
+  persistence.persistChangedState();
+  pending.resolve(foundDraft("Late first draft", { revision: Date.now() + 1000 }));
+  await restoring;
+  await persistence.restoring;
+  expect(state.chatMessage).toBe("Second");
+  expect(load(state, first).snapshot?.draft).toBe("First");
+});
+
+it("restores, updates and clears only the selected Matrix draft", async () => {
   const sessionKey = "agent:main:main:thread:$Ab";
-  const storedKey = sessionKey.toLowerCase();
-  const scopeKey = `chat:v3:${storedKey}\u0000agent:main`;
+  const sibling = "agent:main:main:thread:$ab";
   const attachment = {
     id: "restored-file",
     mimeType: "text/plain",
@@ -534,9 +554,10 @@ it("restores updates replays and clears a Matrix draft without changing its stor
     blob: new Blob(["a"], { type: "text/plain" }),
   };
   vi.spyOn(blobDataUrl, "readBlobAsDataUrl").mockResolvedValue(attachment.dataUrl);
-  const seed = createState({ sessionKey: storedKey, chatMessage: "Saved Matrix draft" });
-  expect(persist(seed, storedKey, { draftRevision: 7 })).toBe(true);
   const state = createState({ sessionKey });
+  expect(persist(state, sessionKey, { draft: "Saved Matrix draft", draftRevision: 7 })).toBe(true);
+  expect(load(state, sibling).snapshot).toBeNull();
+  expect(persist(state, sibling, { draft: "Sibling" })).toBe(true);
   const read = draftRead().mockResolvedValue(
     foundDraft("Saved Matrix draft", {
       revision: 7,
@@ -550,7 +571,8 @@ it("restores updates replays and clears a Matrix draft without changing its stor
   persistence.start();
   await persistence.restoring;
   await settleStorage();
-  expect(read).toHaveBeenCalledWith(expect.objectContaining({ scopeKey }));
+  const scopeKey = read.mock.calls[0]?.[0].scopeKey;
+  expect(scopeKey).toContain(sessionKey);
   expect(state).toMatchObject({
     chatMessage: "Saved Matrix draft",
     chatAttachments: [
@@ -598,6 +620,7 @@ it("restores updates replays and clears a Matrix draft without changing its stor
   await settleStorage();
   expectWrite(expect.objectContaining({ scopeKey }), { text: "", attachments: [] });
   expect(vi.mocked(write).mock.calls.every(([scope]) => scope.scopeKey === scopeKey)).toBe(true);
+  expect(load(reloaded, sibling).snapshot?.draft).toBe("Sibling");
 });
 
 it("rejects another public destination without changing the unverified private selection", async () => {

@@ -28,6 +28,8 @@ import { observeDraftRevision, rememberDraftRevision } from "./outbox-store-draf
 import { retireRemovedOutboxPayloads } from "./outbox-store-payload-retirement.ts";
 import {
   storedChatOutboxScopeKey,
+  CHAT_DRAFT_PREFIX,
+  needsSeparateDraftKey,
   UNRESOLVED_GLOBAL_AGENT_SCOPE,
   type ComposerStorageTarget,
   type StoredChatOutboxScope,
@@ -205,7 +207,10 @@ export function parseStoredChatOutboxScope(key: string): StoredChatOutboxScope |
   if (index < 1) {
     return null;
   }
-  const sessionKey = key.slice(0, index);
+  const sessionKey = key.slice(
+    key.startsWith(CHAT_DRAFT_PREFIX) ? CHAT_DRAFT_PREFIX.length : 0,
+    index,
+  );
   const agentScope = key.slice(index + separator.length);
   const parsedAgentId = parseAgentSessionKey(sessionKey)?.agentId;
   if (parsedAgentId && normalizeAgentId(agentScope) !== normalizeAgentId(parsedAgentId)) {
@@ -457,14 +462,27 @@ export function readStoredOutboxStore(
       throw new Error("Chat outbox owner or version mismatch");
     }
     for (const [key, value] of Object.entries(store.sessions)) {
-      const session = normalizeStoredSession(value, parseStoredChatOutboxScope(key) ?? undefined);
+      const scope = parseStoredChatOutboxScope(key);
+      const session = normalizeStoredSession(value, scope ?? undefined);
       if (!session) {
         throw new Error("Invalid chat outbox record");
       }
-      stripPrivateQueueRetirement(
-        session.queue,
-        isIncognitoSessionKey(parseStoredChatOutboxScope(key)?.sessionKey),
-      );
+      stripPrivateQueueRetirement(session.queue, isIncognitoSessionKey(scope?.sessionKey));
+      if (
+        target.recoveryScope &&
+        scope &&
+        !key.startsWith(CHAT_DRAFT_PREFIX) &&
+        needsSeparateDraftKey(scope.sessionKey) &&
+        hasStoredComposerDraftInput(session)
+      ) {
+        const { queue: _, ...draft } = session;
+        holdComposerRecovery(store, `draft:${key}:${session.draftRevision}`, 4, key, draft);
+        if (!session.queue?.length) {
+          delete store.sessions[key];
+          continue;
+        }
+        clearStoredComposerDraftInput(session);
+      }
       store.sessions[key] = session;
       observeDraftRevision(session.draftRevision);
       rememberDraftRevision(storage, target.key, key, session.draftRevision);

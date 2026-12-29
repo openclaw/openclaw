@@ -223,6 +223,48 @@ it("keeps a storage error visible until a background refresh succeeds", async ()
   }
 });
 
+it("holds both copies of a folded Matrix draft until mirror cleanup succeeds", async () => {
+  const { host, element } = await mountRecovery();
+  const target = storageTargetForComposer(host);
+  const key = "agent:main:main:thread:$ab\u0000agent:main";
+  const caption = "Original Matrix caption";
+  const queue = [{ id: "prior", text: "Submitted", createdAt: 1 }];
+  const state = readStoredOutboxStore(sessionStorage, target);
+  state.sessions[key] = {
+    draft: caption,
+    draftRevision: 1,
+    draftAttachmentVersion: "file",
+    updatedAt: 1,
+    queue,
+  };
+  sessionStorage.setItem(target.key, JSON.stringify(state));
+  const draft = {
+    owner: { gatewayOwner: target.gatewayOwner, recoveryScope: target.recoveryScope! },
+    scopeKey: `chat:v3:${key}`,
+    revision: 1,
+    writeId: "saved",
+    attachmentVersion: "file",
+    updatedAt: 1,
+    text: caption,
+    attachmentNames: ["image.png"],
+  };
+  recoveryIo.prepare.mockResolvedValue({ status: "ready", entries: [draft] });
+  const before = sessionStorage.getItem(target.key);
+  vi.spyOn(sessionStorage, "setItem").mockImplementationOnce(() => {
+    throw new Error("quota");
+  });
+  notifyStoredChatOutboxChanges();
+  await waitForSolid(() => expect(element.querySelector('[role="alert"]')).not.toBeNull());
+  expect(sessionStorage.getItem(target.key)).toBe(before);
+  expect(element.textContent).not.toContain(caption);
+
+  notifyStoredChatOutboxChanges();
+  await waitForSolid(() => expect(element.querySelector('[role="alert"]')).toBeNull());
+  const previews = [...element.querySelectorAll(".chat-outbox-recovery__preview")];
+  expect(previews.filter((row) => row.textContent === caption)).toHaveLength(1);
+  expect(readStoredOutboxStore(sessionStorage, target).sessions[key]?.queue).toMatchObject(queue);
+});
+
 it("keeps recovered draft rows mounted while refreshing their storage", async () => {
   const entry = {
     owner: { gatewayOwner: "ws://recovery-owner.test", recoveryScope: "owner" },

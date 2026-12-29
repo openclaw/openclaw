@@ -4,7 +4,7 @@ import { deleteStoredChatSessionSnapshots } from "../../pages/chat/session-snaps
 import { showToast } from "../toast.ts";
 import { retireDurableComposerDrafts } from "./composer-draft-store.runtime.ts";
 import { retireStoredComposerDrafts } from "./outbox-store-retirement.ts";
-import { storedChatOutboxScopeKey } from "./outbox-store.ts";
+import { storedChatDraftScopeKey } from "./outbox-store-scope.ts";
 
 export async function retireDeletedComposerDrafts(
   context: ApplicationContext,
@@ -42,7 +42,7 @@ export async function retireDeletedComposerDrafts(
       targets,
     );
     const retirements = stored.retirements.map((retirement) => ({
-      scopeKey: `chat:v3:${storedChatOutboxScopeKey(retirement.scope)}`,
+      scopeKey: `chat:v3:${storedChatDraftScopeKey(retirement.scope)}`,
       minimumRevision: retirement.minimumRevision,
       retireBeforeRevision: retirement.retireBeforeRevision,
     }));

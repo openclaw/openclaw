@@ -24,7 +24,11 @@ import {
 } from "./outbox-recovery.ts";
 import { hasValidQueuedRoutingSessionKey } from "./outbox-store-codec.ts";
 import { nextDraftRevision, readDraftRevisionState } from "./outbox-store-draft-state.ts";
-import { outboxPayloadCanRecover } from "./outbox-store-scope.ts";
+import {
+  outboxPayloadCanRecover,
+  storedChatDraftScopeKey,
+  needsSeparateDraftKey,
+} from "./outbox-store-scope.ts";
 import type { ComposerStorageTarget, StoredChatOutboxScope } from "./outbox-store-scope.ts";
 import {
   hasStoredComposerDraftInput,
@@ -106,17 +110,23 @@ export function captureChatOutboxRecoveryDestination(
   const store = planPendingComposerSessions(original, state) ?? original;
   // Bare stored addresses keep their original spelling even when live routing normalizes it.
   const liveScope = resolveUiConversationIdentity(state, scope.sessionKey, scope.agentId);
-  const storeSessionKey = storedChatOutboxScopeKey(
-    resolveStoredUiConversationIdentity(state, scope.sessionKey, scope.agentId),
-  );
-  const session = store.sessions[storeSessionKey] ?? null;
+  const stored = resolveStoredUiConversationIdentity(state, scope.sessionKey, scope.agentId);
+  const storeSessionKey = storedChatOutboxScopeKey(stored);
+  const draftKey = needsSeparateDraftKey(stored.sessionKey)
+    ? storedChatDraftScopeKey(liveScope)
+    : storeSessionKey;
+  const session = store.sessions[draftKey] ?? null;
   return {
     scope,
     liveScope,
     storeSessionKey,
+    draftKey,
     gatewayOwner: target.gatewayOwner,
     recoveryScope,
     session: JSON.stringify(session),
+    ...(draftKey !== storeSessionKey
+      ? { queue: JSON.stringify(store.sessions[storeSessionKey]?.queue) }
+      : {}),
     input: JSON.stringify([
       state.sessionKey,
       state.currentSessionId,
@@ -128,7 +138,7 @@ export function captureChatOutboxRecoveryDestination(
       state.chatAttachments,
       state.chatQueue,
     ]),
-    revision: readDraftRevisionState(storage, target.key, storeSessionKey, session?.draftRevision)
+    revision: readDraftRevisionState(storage, target.key, draftKey, session?.draftRevision)
       .latestAttempt,
   };
 }
@@ -276,12 +286,10 @@ function consumeChatOutboxRecovery(
         destination.scope.agentId,
       );
       const key = storedChatOutboxScopeKey(scope);
-      const session = store.sessions[key];
+      const session = store.sessions[destination.draftKey];
       return key !== destination.storeSessionKey ||
-        session?.draft ||
-        session?.goalMode ||
-        session?.replyTarget ||
-        session?.queue?.length
+        (session && hasStoredComposerDraftInput(session)) ||
+        store.sessions[key]?.queue?.length
         ? null
         : { scope, key };
     };
@@ -374,7 +382,7 @@ function consumeChatOutboxRecovery(
         storedChatOutboxScopeKey(
           resolveStoredUiConversationIdentity(state, source.sessionKey, source.agentId),
         ) !== key;
-      store.sessions[key] = {
+      const restoredSession = {
         ...session,
         awaitingDefaults: undefined,
         draftRevision: nextDraftRevision(
@@ -466,6 +474,18 @@ function consumeChatOutboxRecovery(
           return restored;
         }),
       };
+      if (destination.draftKey === key) {
+        store.sessions[key] = restoredSession;
+      } else {
+        const { queue, ...draft } = restoredSession;
+        if (queue?.length) {
+          store.sessions[key] = { updatedAt: session.updatedAt, queue };
+        }
+        if (hasStoredComposerDraftInput(draft)) {
+          key = destination.draftKey;
+          store.sessions[key] = draft;
+        }
+      }
     }
     const current = store.recovery[recoveryId]!;
     const remainingQueue = delivered

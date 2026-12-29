@@ -2,7 +2,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
-import { storedChatOutboxScopeKey } from "../lib/chat/outbox-store.ts";
+import { storedChatDraftScopeKey } from "../lib/chat/outbox-store-scope.ts";
 import {
   resolveUiConversationIdentity,
   type UiSessionDefaultsHost,
@@ -107,7 +107,7 @@ async function waitForCommittedAttachmentDraft(
   const storedScope = resolveUiConversationIdentity(defaults, sessionKey);
   await waitForCommittedComposerDraft(
     page,
-    `chat:v3:${storedChatOutboxScopeKey(storedScope)}`,
+    `chat:v3:${storedChatDraftScopeKey(storedScope)}`,
     text,
     1,
   );
@@ -680,6 +680,39 @@ suite.define(() => {
         ],
         message: text,
         sessionKey,
+      });
+    });
+  });
+
+  it("keeps an unsent Matrix file out of a sibling thread's send", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const lower = "agent:main:matrix:direct:@alice:example.org:thread:$ab";
+      const upper = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+      const gateway = await installMockGateway(page, {
+        sessionKey: lower,
+        sessions: [lower, upper].map((key) => ({ key, kind: "direct", updatedAt: 1 })),
+      });
+      const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
+      const composer = pane.locator(".agent-chat__composer-combobox textarea");
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, lower));
+      await pastePng(composer);
+      await waitForCommittedAttachmentDraft(page, lower, "");
+
+      await navigateToControlUiSession(page, upper);
+      await composer.fill("Only here");
+      await composer.press("Enter");
+      const send = await gateway.waitForRequest("chat.send");
+      expect(send.params).toMatchObject({ sessionKey: upper, message: "Only here" });
+      expect(send.params).not.toHaveProperty("attachments");
+
+      await navigateToControlUiSession(page, lower);
+      await page.reload();
+      await pane.locator(".chat-attachment-thumb").waitFor();
+      await composer.press("Enter");
+      const original = await gateway.waitForRequest("chat.send", { match: { sessionKey: lower } });
+      expect(original.params).toMatchObject({
+        sessionKey: lower,
+        attachments: [{ fileName: "pixel.png", content: ONE_PIXEL_PNG_B64 }],
       });
     });
   });

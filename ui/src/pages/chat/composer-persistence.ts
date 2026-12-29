@@ -5,11 +5,11 @@ import {
 } from "../../lib/chat/composer-draft-store.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
-import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import {
-  hasUiSessionDefaults,
-  resolveStoredUiConversationIdentity,
-} from "../../lib/sessions/session-key.ts";
+  resolveChatDraftScope,
+  type StoredChatOutboxScope,
+} from "../../lib/chat/outbox-store-scope.ts";
+import { hasUiSessionDefaults } from "../../lib/sessions/session-key.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
 import type {
@@ -298,7 +298,7 @@ export class ChatComposerPersistence {
   #deferPrivateRestore(state: DurableChatComposerPersistenceState) {
     return (
       !state.client?.recoveryScopeReady &&
-      isIncognitoComposerScope(state, resolveStoredUiConversationIdentity(state, state.sessionKey))
+      isIncognitoComposerScope(state, resolveChatDraftScope(state, state.sessionKey))
     );
   }
 
@@ -331,10 +331,7 @@ export class ChatComposerPersistence {
     const stored = loaded.snapshot;
     if (restore && stored) {
       if (
-        !isIncognitoComposerScope(
-          state,
-          resolveStoredUiConversationIdentity(state, state.sessionKey),
-        ) &&
+        !isIncognitoComposerScope(state, resolveChatDraftScope(state, state.sessionKey)) &&
         (!restore.preserveCurrent ||
           (!state.chatMessage && !state.chatGoalDraftMode && !state.chatReplyTarget))
       ) {
@@ -397,7 +394,7 @@ export class ChatComposerPersistence {
   persistChangedState(source: "composer" | "run" = "composer") {
     if (source === "run" && this.#timer !== null && this.#pending) {
       const state = this.#getState();
-      const scope = state && resolveStoredUiConversationIdentity(state, state.sessionKey);
+      const scope = state && resolveChatDraftScope(state, state.sessionKey);
       if (
         state &&
         scope &&
@@ -424,7 +421,7 @@ export class ChatComposerPersistence {
     }
     return (
       (this.#pending ?? (this.#isUnchanged(state) ? this.#lastPersisted : null))?.scope ??
-      resolveStoredUiConversationIdentity(state, state.sessionKey)
+      resolveChatDraftScope(state, state.sessionKey)
     );
   }
 
@@ -678,7 +675,7 @@ export class ChatComposerPersistence {
   }
 
   #resolveDurableScope(state: DurableChatComposerPersistenceState) {
-    const scope = resolveStoredUiConversationIdentity(state, state.sessionKey);
+    const scope = resolveChatDraftScope(state, state.sessionKey);
     if (isIncognitoComposerScope(state, scope)) {
       return null;
     }
@@ -701,7 +698,7 @@ export class ChatComposerPersistence {
       return;
     }
     const unverified = this.#observeUnverifiedOwner(state);
-    const conversation = resolveStoredUiConversationIdentity(state, state.sessionKey);
+    const conversation = resolveChatDraftScope(state, state.sessionKey);
     const incognito = isIncognitoComposerScope(state, conversation);
     if (!state.client?.recoveryScopeReady && (unverified || incognito)) {
       return;

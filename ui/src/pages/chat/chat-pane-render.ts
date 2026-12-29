@@ -13,6 +13,7 @@ import { personActivityRouting } from "../../components/person-activity-link.ts"
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
+import { resolveChatDraftScope } from "../../lib/chat/outbox-store-scope.ts";
 import {
   canCallGatewayMethod,
   canPresentGatewayMethod,
@@ -26,7 +27,6 @@ import {
 import { hasSessionPresenceViewers } from "../../lib/presence-users.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import {
-  resolveStoredUiConversationIdentity,
   resolveUiConfiguredMainKey,
   scopedSessionArtifactKey,
 } from "../../lib/sessions/session-key.ts";
@@ -304,7 +304,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     const nativeConversation = !catalog && !suggestionViewer;
     const dictationSessionKey = state.sessionKey;
     const dictationSessionId = state.currentSessionId || selectedSession?.sessionId;
-    const dictationScope = resolveStoredUiConversationIdentity(state, dictationSessionKey);
+    const dictationScope = resolveChatDraftScope(state, dictationSessionKey);
     const dictationEligible = () =>
       this.state === state &&
       this.active &&

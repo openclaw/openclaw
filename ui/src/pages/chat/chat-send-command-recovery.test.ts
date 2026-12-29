@@ -577,7 +577,7 @@ describe.each(["steer", "redirect"] as const)("handleSendChat /%s recovery", (co
       sessionKey: first,
       chatAttachments: [attachment],
     });
-    const captured = storedChatOutboxScopeKey(captureChatOutboxAdmission(host, first).scope);
+    const captured = storedChatOutboxScopeKey({ sessionKey: first });
     const send = handleSendChat(host);
     onTestFinished(async () => {
       acknowledgement.resolve({ runId: "matrix-command", status: "timeout" });

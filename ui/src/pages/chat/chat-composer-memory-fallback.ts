@@ -4,14 +4,12 @@ import type {
   ChatComposerDraftRetry,
 } from "../../lib/chat/chat-types.ts";
 import {
+  resolveChatDraftScope,
   type StoredChatOutboxScope,
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store-scope.ts";
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
-import {
-  resolveStoredUiConversationIdentity,
-  hasUiSessionDefaults,
-} from "../../lib/sessions/session-key.ts";
+import { hasUiSessionDefaults } from "../../lib/sessions/session-key.ts";
 import { releaseDisplacedChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import type { ChatComposerMemoryFallback, ChatPageHost } from "./chat-state-host.ts";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
@@ -42,9 +40,8 @@ function resolveChatComposerMemoryFallback(
     if (
       source &&
       state.chatComposerFallbackByScope[key]?.awaitingDefaults &&
-      storedChatOutboxScopeKey(
-        resolveStoredUiConversationIdentity(state, source.sessionKey, source.agentId),
-      ) === scopeKey
+      storedChatOutboxScopeKey(resolveChatDraftScope(state, source.sessionKey, source.agentId)) ===
+        scopeKey
     ) {
       fallbackSourceKeys.add(key);
     }

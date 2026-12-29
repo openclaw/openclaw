@@ -9,6 +9,7 @@ import {
 } from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
 import { readChatOutboxRecovery } from "../../lib/chat/outbox-recovery.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import {
   captureChatOutboxAdmission,
   readStoredOutboxStore,
@@ -22,7 +23,7 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import { persistChatComposerState } from "./composer-draft-storage.ts";
+import { loadChatComposerState, persistChatComposerState } from "./composer-draft-storage.ts";
 import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
@@ -261,6 +262,60 @@ it("retries a volatile recorded target using its live owner hint", async () => {
 
 const recoveryFirst = "agent:main:main:thread:$Ab";
 const recoverySecond = "agent:main:main:thread:$ab";
+
+it.each([false, true])(
+  "recovers a folded Matrix draft without moving its outbox (queued: %s)",
+  (queued) => {
+    const host = makeChatHost({
+      requestHandlers: {},
+      sessionKey: recoveryFirst,
+      agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
+    });
+    const target = storageTargetForComposer(host);
+    const item = {
+      id: "prior",
+      text: "Submitted",
+      createdAt: 1,
+      storageScope: outboxStorageScope(host),
+      sessionKey: recoverySecond,
+      routingSessionKey: recoveryFirst,
+      agentId: "main",
+    };
+    const session = { updatedAt: 1, draft: "Unassigned", queue: queued ? [item] : undefined };
+    sessionStorage.setItem(
+      target.key,
+      JSON.stringify({
+        version: 4,
+        gatewayOwner: target.gatewayOwner,
+        sessions: { [`${recoverySecond}\u0000agent:main`]: session },
+        recovery: {},
+      }),
+    );
+    const before = listStoredChatOutboxes(host);
+    expect(before).toHaveLength(queued ? 1 : 0);
+    const entry = readChatOutboxRecovery(host).entries[0];
+    expect(entry?.session.draft).toBe("Unassigned");
+    expect(entry?.session.queue).toBeUndefined();
+    expect(loadChatComposerState(host, recoverySecond).snapshot?.draft).toBeFalsy();
+    const scope = { sessionKey: queued ? "agent:main:review" : recoveryFirst };
+    host.sessionKey = scope.sessionKey;
+    expect(persistChatComposerState(host, scope.sessionKey, { draft: "Occupied" })).toBe(true);
+    const occupied = captureChatOutboxRecoveryDestination(host, scope)!;
+    expect(restoreChatOutboxRecovery(host, entry!, occupied)).toBe("conflict");
+    expect(persistChatComposerState(host, scope.sessionKey, { draft: "" })).toBe(true);
+    const destination = captureChatOutboxRecoveryDestination(host, scope)!;
+    vi.spyOn(sessionStorage, "setItem").mockImplementationOnce(() => {
+      throw new Error("quota");
+    });
+    expect(restoreChatOutboxRecovery(host, entry!, destination)).toBe("storage-failed");
+    expect(readChatOutboxRecovery(host).entries).toEqual([entry]);
+    expect(restoreChatOutboxRecovery(host, entry!, destination)).toBe("restored");
+    expect(loadChatComposerState(host, scope.sessionKey).snapshot?.draft).toBe("Unassigned");
+    expect(loadChatComposerState(host, recoverySecond).snapshot?.draft).toBeFalsy();
+    expect(readChatOutboxRecovery(host).entries).toEqual([]);
+    expect(listStoredChatOutboxes(host)).toEqual(before);
+  },
+);
 
 function seedRecordedRecovery(
   host: ReturnType<typeof makeChatHost>,
