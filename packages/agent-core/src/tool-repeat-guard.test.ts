@@ -282,65 +282,77 @@ describe("agent loop repeat guard", () => {
     });
   });
 
-  it("recovers without replaying a blocked call after a different tool or a poll", async () => {
-    const executed: string[] = [];
-    const { agent, requests } = captureAgent(
-      [makeTool("check", executed), { ...makeTool("wait", executed), repeatable: true }],
-      {},
-      [
-        ...turns(20, (i) => makeCall("check", String(i))),
-        [makeCall("wait", "poll"), makeCall("check", "duplicate")],
-        [makeCall("check", "again")],
-        answer,
-        [makeCall("check", "new-input")],
-        answer,
-      ],
-    );
-    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 2 });
+  it.each(["default", "model-roles"])(
+    "recovers without replaying a blocked call after a different tool or a poll (%s)",
+    async (converter) => {
+      const executed: string[] = [];
+      const { agent, requests } = captureAgent(
+        [makeTool("check", executed), { ...makeTool("wait", executed), repeatable: true }],
+        {
+          convertToLlm:
+            converter === "model-roles"
+              ? (messages) =>
+                  messages.filter(
+                    (row) =>
+                      row.role === "user" || row.role === "assistant" || row.role === "toolResult",
+                  )
+              : undefined,
+        },
+        [
+          ...turns(20, (i) => makeCall("check", String(i))),
+          [makeCall("wait", "poll"), makeCall("check", "duplicate")],
+          [makeCall("check", "again")],
+          answer,
+          [makeCall("check", "new-input")],
+          answer,
+        ],
+      );
+      setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 2 });
 
-    await agent.prompt("start");
+      await agent.prompt("start");
 
-    expect(executed).toEqual([...Array<string>(19).fill("check"), "wait"]);
-    for (const index of [20, 21]) {
-      const prefix = requests[index] ?? [];
-      expect(requests[index + 1]?.slice(0, prefix.length)).toEqual(prefix);
-    }
-    expect(requests[20]?.at(-2)).toMatchObject({
-      role: "toolResult",
-      isError: true,
-      details: { deniedReason: TOOL_REPEAT_LIMIT_CODE },
-      content: [{ text: expect.not.stringContaining("different approach") }],
-    });
-    expect(requests[20]?.at(-1)).toMatchObject(guidance("different approach"));
-    expect(requests[21]?.at(-1)).toMatchObject({
-      toolCallId: "duplicate",
-      details: { deniedReason: TOOL_REPEAT_LIMIT_CODE },
-    });
-    expect(requests[22]?.at(-1)).toMatchObject(guidance("without calling tools"));
-    expect(agent.state.messages.filter((message) => message.role === "user")).toHaveLength(1);
-    expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
+      expect(executed).toEqual([...Array<string>(19).fill("check"), "wait"]);
+      for (const index of [20, 21]) {
+        const prefix = requests[index] ?? [];
+        expect(requests[index + 1]?.slice(0, prefix.length)).toEqual(prefix);
+      }
+      expect(requests[20]?.at(-2)).toMatchObject({
+        role: "toolResult",
+        isError: true,
+        details: { deniedReason: TOOL_REPEAT_LIMIT_CODE },
+        content: [{ text: expect.not.stringContaining("different approach") }],
+      });
+      expect(requests[20]?.at(-1)).toMatchObject(guidance("different approach"));
+      expect(requests[21]?.at(-1)).toMatchObject({
+        toolCallId: "duplicate",
+        details: { deniedReason: TOOL_REPEAT_LIMIT_CODE },
+      });
+      expect(requests[22]?.at(-1)).toMatchObject(guidance("without calling tools"));
+      expect(agent.state.messages.filter((message) => message.role === "user")).toHaveLength(1);
+      expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
 
-    await agent.prompt("Check again");
-    const next = requests[23] ?? [];
-    expect(next.at(-1)).toMatchObject({
-      role: "user",
-      content: [{ type: "text", text: "Check again" }],
-    });
-    expect(next.slice(0, requests[22]?.length)).toEqual(requests[22]);
-    expect(next.filter((row) => row.role === "user" && row.operatorMessage)).toMatchObject([
-      {
-        content: expect.stringMatching(
-          /^Current turn instructions \(apply only to this turn\):\n\n.*different approach/,
-        ),
-      },
-      {
-        content: expect.stringMatching(
-          /^Current turn instructions \(apply only to this turn\):\n\n.*without calling tools/,
-        ),
-      },
-    ]);
-    expect(executed).toEqual([...Array<string>(19).fill("check"), "wait", "check"]);
-  });
+      await agent.prompt("Check again");
+      const next = requests[23] ?? [];
+      expect(next.at(-1)).toMatchObject({
+        role: "user",
+        content: [{ type: "text", text: "Check again" }],
+      });
+      expect(next.slice(0, requests[22]?.length)).toEqual(requests[22]);
+      expect(next.filter((row) => row.role === "user" && row.operatorMessage)).toMatchObject([
+        {
+          content: expect.stringMatching(
+            /^Current turn instructions \(apply only to this turn\):\n\n.*different approach/,
+          ),
+        },
+        {
+          content: expect.stringMatching(
+            /^Current turn instructions \(apply only to this turn\):\n\n.*without calling tools/,
+          ),
+        },
+      ]);
+      expect(executed).toEqual([...Array<string>(19).fill("check"), "wait", "check"]);
+    },
+  );
 
   it("keeps only genuine terminal IDs beside a repeat denial", async () => {
     const terminal = {

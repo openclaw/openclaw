@@ -21,6 +21,7 @@ import type {
 } from "@openclaw/llm-core";
 import { AssistantRepetitionGuard } from "./assistant-repetition-guard.js";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "./errors.js";
+import { convertToLlm } from "./harness/messages.js";
 import { uuidv7 } from "./harness/session/uuid.js";
 import {
   copyInternalToolResultState,
@@ -37,6 +38,7 @@ import { hasTerminalToolOutput, mergeToolExecutionFailure } from "./tool-batch-c
 import type { FinalizedToolCallOutcome } from "./tool-call-outcome.js";
 import { resolveAgentAssistantTurnId } from "./tool-execution-context.js";
 import {
+  isToolRepeatRecoveryGuidance,
   mayBlockNextToolCall,
   mayBlockPendingToolCalls,
   type ToolRepeatVerdict,
@@ -205,6 +207,9 @@ export async function streamAgentResponse(
       : messages;
     return config.convertToLlm(
       transformed.map<AgentMessage>((message) => {
+        if (message.role === "custom" && isToolRepeatRecoveryGuidance(message)) {
+          return convertToLlm([message])[0] ?? message;
+        }
         if (message.role !== "custom" || message.customType !== "openclaw:turn-aborted") {
           return message;
         }

@@ -254,12 +254,28 @@ export function appendToolRepeatNote<T extends AgentToolResult<unknown>>(
   });
 }
 
+export function isToolRepeatRecoveryGuidance(message: CustomMessage): boolean {
+  return (
+    message.customType === SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE &&
+    !message.display &&
+    !message.excludeFromContext &&
+    readArgument(message.details, "toolRepeatRecovery") === true &&
+    readArgument(message.details, "kind") === "runtime-context" &&
+    readArgument(message.details, "turnScoped") === true
+  );
+}
+
 export function createToolRepeatRecoveryGuidance(attempt: number): CustomMessage {
   return {
     role: "custom",
     customType: SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
     display: false,
-    details: { kind: "runtime-context", turnScoped: true, replay: "append" },
+    details: {
+      kind: "runtime-context",
+      turnScoped: true,
+      replay: "append",
+      toolRepeatRecovery: true,
+    },
     content: currentTurnInstructionText(
       attempt === 1
         ? "The repeated call stays blocked. Check what already completed. Use a different approach or answer with what you have."
