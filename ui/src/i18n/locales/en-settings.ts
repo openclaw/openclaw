@@ -993,8 +993,12 @@ const enSettings = {
         "To set up or test access, open Settings → Gateway → Computer Control on the Gateway computer.",
       refresh: "Refresh Computer Control",
       working: "Waiting for the Gateway…",
-      savedNext:
-        "Wait for the Gateway to apply the change. If automatic reload is off, restart the Gateway. Then ask an agent with vision and the computer tool to use this desktop.",
+      savedPending:
+        "Wait for the Gateway to apply the change. If automatic reload is off, restart the Gateway.",
+      savedIdle:
+        "The Gateway checks desktop availability when an agent connects. Ask an agent with vision and the computer tool to use this desktop.",
+      savedNext: "Ask an agent with vision and the computer tool to use this desktop.",
+      checkStatus: "Refresh Computer Control to check the current status.",
       result: {
         saved: "Access saved.",
         cleared: "Local desktop approval cleared. Other desktop settings are unchanged.",

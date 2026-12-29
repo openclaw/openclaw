@@ -73,6 +73,20 @@ export function ComputerControl(props: { onContinue?: () => void }) {
   const message = () => current()?.message;
   const offState = () => current()?.offState;
   const saved = () => current()?.saved;
+  const savedNext = () => {
+    const status = desktop();
+    if (status?.selection === "on" && status.approval === "valid") {
+      if (status.target === "none") {
+        return t("connection.computer.savedPending");
+      }
+      if (status.target === "interactive" && status.availability !== "unavailable") {
+        return status.availability === "unknown"
+          ? t("connection.computer.savedIdle")
+          : t("connection.computer.savedNext");
+      }
+    }
+    return t("connection.computer.checkStatus");
+  };
   const actions = createMemo(
     () =>
       current()?.actions.filter(
@@ -210,7 +224,15 @@ export function ComputerControl(props: { onContinue?: () => void }) {
           </>
         )}
       </Show>
-      <Show when={!running() && !desktop() && message() !== "saved"}>
+      <Show
+        when={
+          !running() &&
+          !desktop() &&
+          message() !== "saved" &&
+          message() !== "off" &&
+          message() !== "cleared"
+        }
+      >
         <div class="state-stack">
           <InlineAlert
             tone="danger"
@@ -234,7 +256,11 @@ export function ComputerControl(props: { onContinue?: () => void }) {
         {(key) => (
           <div class="muted" role="status">
             {t(`connection.computer.result.${key()}`)}
-            <Show when={key() === "saved"}> {t("connection.computer.savedNext")}</Show>
+            <Show when={key() === "saved"}> {savedNext()}</Show>
+            <Show when={key() === "cleared" && !desktop()}>
+              {" "}
+              {t("connection.computer.checkStatus")}
+            </Show>
           </div>
         )}
       </Show>

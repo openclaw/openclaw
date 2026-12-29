@@ -194,6 +194,9 @@ const receiptStates = [
   "off",
   "interrupted",
   "remote-off",
+  "idle",
+  "unavailable",
+  "missing",
 ];
 it.each(receiptStates)(
   "keeps saved access revocable only on the original authorized connection: %s",
@@ -208,6 +211,19 @@ it.each(receiptStates)(
     }
     if (state === "pending") {
       readStatus.mockReturnValueOnce(pending.promise);
+    }
+    if (["idle", "unavailable", "missing"].includes(state)) {
+      readStatus.mockResolvedValueOnce({
+        desktop: {
+          ...desktopStatus.desktop,
+          selection: "on",
+          target: "interactive",
+          approval: state === "missing" ? "missing" : "valid",
+          availability: state === "idle" ? "unknown" : "unavailable",
+          actions: state === "missing" ? ["setup", "off"] : ["test", "off"],
+          lastTest: { outcome: "passed", atMs: 1000 },
+        },
+      });
     }
     if (state === "remote-off") {
       readStatus
@@ -300,6 +316,18 @@ it.each(receiptStates)(
     expect(button(revoke)?.disabled).toBe(false);
     expect(page.textContent).not.toContain("Not set up");
     const off = button(revoke)!;
+    if (["idle", "unavailable", "missing"].includes(state)) {
+      await waitForPage(() => expect(page.textContent).toContain("Passed"));
+      expect(page.textContent).not.toContain("restart the Gateway");
+      expect(page.textContent).not.toContain("On · Available");
+      if (state === "idle") {
+        expect(page.textContent).toContain("when an agent connects");
+        expect(page.textContent).toContain("Ask an agent with vision");
+      } else {
+        expect(page.textContent).not.toContain("Ask an agent with vision");
+        expect(page.textContent).toContain(state === "missing" ? "needs approval" : "Unavailable");
+      }
+    }
     if (state === "remote-off") {
       await waitForPage(() => expect(page.textContent).toContain("Passed"));
       expect(page.textContent).toContain("restart the Gateway");
@@ -546,6 +574,45 @@ it.each([
   },
 );
 
+it("keeps a cleared receipt distinct from an unavailable status and a failed standalone read", async () => {
+  const status = vi
+    .fn()
+    .mockResolvedValueOnce({
+      desktop: { ...desktopStatus.desktop, target: "manual", actions: ["off"] },
+    })
+    .mockRejectedValueOnce(new Error("UNAVAILABLE"))
+    .mockResolvedValueOnce(desktopStatus)
+    .mockRejectedValue(new Error("offline"));
+  const current = source(
+    createTestGatewayClient(async (method: string) => {
+      if (method === "computer.status") {
+        return status();
+      }
+      if (method === "wizard.start") {
+        return { sessionId: "cleanup", done: true, desktopOutcome: "cleared" };
+      }
+      return deviceSystemInfo;
+    }),
+  );
+  publish(current, { hello: desktopHello("operator.admin") });
+  const { page } = await mount(current.gateway);
+  const click = async (label: string) => {
+    await waitForPage(() => expect(findButton(page, label)?.disabled).toBe(false));
+    findButton(page, label)!.click();
+  };
+  await click("Revoke local desktop access");
+  await waitForPage(() => expect(page.textContent).toContain("Local desktop approval cleared."));
+  expect(page.textContent).not.toContain("Check the Gateway connection");
+  expect(page.textContent).toContain("Refresh Computer Control to check the current status.");
+  expect(page.textContent).not.toContain("Gateway desktop control is off.");
+  await click("Refresh Computer Control");
+  await waitForPage(() => expect(findButton(page, "Enable")).toBeDefined());
+  await click("Refresh Computer Control");
+  await waitForPage(() => expect(page.textContent).toContain("Check the Gateway connection"));
+  expect(findButton(page, "Refresh Computer Control")?.disabled).toBe(false);
+  expect(status).toHaveBeenCalledTimes(4);
+});
+
 const offStates = [
   "manual",
   "managed",
@@ -652,6 +719,11 @@ it.each(offStates)(
       await waitForPage(() => expect(page.textContent).toContain(guidance));
       expect(page.textContent).not.toContain(success);
       expect(page.textContent).not.toContain("Off · Available");
+      if (state === "failed" || state === "failed-on") {
+        await waitForPage(() => expect(readStatus).toHaveBeenCalledTimes(2));
+        expect(page.textContent).toContain("Refresh to check access");
+        expect(page.textContent).not.toContain("Check the Gateway connection");
+      }
       if (state === "stale-on") {
         expect(findButton(page, "Test again")).toBeUndefined();
         expect(page.textContent).not.toContain("On · Available");
