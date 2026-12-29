@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import YAML, { type Document, type Scalar, type ScalarTag } from "yaml";
+import { WIKI_PAGE_GROUPS } from "./wiki-page-kinds.js";
 
 const FRONTMATTER_PATTERN = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 const CR_FRONTMATTER_PATTERN =
@@ -13,7 +14,6 @@ export function matchWikiFrontmatter(content: string) {
   if (!/^\uFEFF?---[\r\n]/.test(content)) {
     return null;
   }
-  // Prefer existing YAML semantics, including literal CR in quoted scalars.
   if (match && (!/\r(?!\n)/.test(match[1]!) || YAML.parseDocument(match[1]!).errors.length === 0)) {
     return match;
   }
@@ -26,11 +26,21 @@ export function matchWikiFrontmatter(content: string) {
   if (doc.errors.length || !YAML.isMap(doc.contents)) {
     return match;
   }
-  // Thematic breaks can enclose prose that parses as YAML. Extend CR-only
-  // detection to identifiable wiki pages, leaving untyped notes as Markdown.
   const id = doc.get("id");
-  if (typeof id !== "string" || !id.trim() || !(doc.has("pageType") || doc.has("title"))) {
+  const pageType = doc.get("pageType");
+  if (typeof id !== "string" || !id.trim()) {
     return match;
+  }
+  const separateHeading = /^[ \t]*\n[ \t\n]*#{1,6}[ \t][^\n]*\n/.test(source);
+  if (separateHeading && (typeof pageType !== "string" || !pageType.trim())) {
+    const title = doc.get("title");
+    if (
+      typeof title !== "string" ||
+      !title.trim() ||
+      !WIKI_PAGE_GROUPS.some(({ kind }) => id.startsWith(kind + "."))
+    ) {
+      return match;
+    }
   }
   return [candidate[0], source] as const;
 }

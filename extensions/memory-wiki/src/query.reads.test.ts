@@ -153,17 +153,38 @@ describe("wiki query page reads", () => {
     ]);
   });
 
-  it.each(["# import\rstatus: active", "\r# Report\r\rtitle: Copperleaf\rstatus: ready\r"])(
-    "keeps CR sections without wiki identity in the body (%j)",
-    async (section) => {
-      const { get, targetPath, relativePath } = await createReadVault();
-      const raw = "---\r" + section + "\r---\rBody";
-      await fs.writeFile(targetPath, raw);
-      await expect(get(relativePath)).resolves.toMatchObject({
-        content: raw.replaceAll("\r", "\n"),
-      });
-    },
-  );
+  it.each([
+    "\r# Release handoff\r\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
+    "\r# Notes\r\rid: source.imported\r",
+    "# import\rstatus: active",
+    "\r# Report\r\rtitle: Copperleaf\rstatus: ready\r",
+  ])("keeps CR sections without wiki identity in the body (%j)", async (section) => {
+    const { get, targetPath, relativePath } = await createReadVault();
+    const raw = "---\r" + section + "\r---\rBody";
+    await fs.writeFile(targetPath, raw);
+    await expect(get(relativePath)).resolves.toMatchObject({
+      content: raw.replaceAll("\r", "\n"),
+    });
+  });
+
+  it.each([
+    ["import-42", "id: import-42"],
+    ["source.imported", "id: source.imported"],
+    ["person.alice", "id: person.alice\rpageType: person"],
+  ])("looks up a CR wiki page without a title by ID %s", async (id, header) => {
+    const { get, targetPath } = await createReadVault();
+    await fs.writeFile(targetPath, "---\r" + header + "\r---\rBody");
+    await expect(get(id)).resolves.toMatchObject({ content: "Body" });
+  });
+
+  it("reads a CR wiki header with a custom ID and inferred page type", async () => {
+    const { get, targetPath } = await createReadVault();
+    await fs.writeFile(
+      targetPath,
+      "---\r# Imported report\rid: import-42\rtitle: Report\r\rstatus: active\r---\rBody",
+    );
+    await expect(get("import-42")).resolves.toMatchObject({ title: "Report", content: "Body" });
+  });
 
   it("reads a CR wiki header with a leading YAML comment", async () => {
     const { get, targetPath, relativePath } = await createReadVault();
