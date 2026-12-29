@@ -57,6 +57,7 @@ export async function buildMediaGenerateToolExecutionResult(params: {
   };
   attachments: AgentGeneratedAttachment[];
   mediaUrls: string[];
+  savedMediaPaths: string[];
   sandbox?: AcquireGeneratedMediaSandbox;
   maxBytes: number;
   messages?: Array<string | null>;
@@ -168,6 +169,7 @@ export async function buildMediaGenerateToolExecutionResult(params: {
   return {
     count: identity.count,
     attachments,
+    savedMediaPaths: params.savedMediaPaths,
     contentText,
     wakeResult: contentText,
     details: {

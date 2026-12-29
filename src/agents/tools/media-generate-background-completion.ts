@@ -4,6 +4,7 @@ import { matchesSessionGeneration } from "../../config/sessions/session-delivery
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { prepareSessionTranscriptHydration } from "../../config/sessions/session-transcript-hydration.js";
 import { sessionMatchesExpectedTranscriptTurn } from "../../config/sessions/session-transcript-turn-state.js";
+import { resolveMirroredTranscriptText } from "../../config/sessions/transcript-mirror.js";
 import {
   captureSessionTranscriptStorageEnvironment,
   sameSessionTranscriptStorageEnvironment,
@@ -173,6 +174,7 @@ export async function retainBlockedMediaCompletion(params: {
   terminalResult: RequiredCompletionTerminalResult | undefined;
   attachments?: AgentGeneratedAttachment[];
   mediaUrls?: string[];
+  savedMediaPaths?: string[];
 }): Promise<void> {
   const handle = params.handle;
   const target = handle?.requesterTranscript;
@@ -208,18 +210,24 @@ export async function retainBlockedMediaCompletion(params: {
     assertCurrent,
     text,
   };
+  const { mediaUrls, attachments } =
+    generatedUrls.length > 0
+      ? await selectUnsentGeneratedMedia(target, generatedUrls, params.attachments)
+      : { mediaUrls: generatedUrls, attachments: undefined };
+  if (generatedUrls.length > 0 && mediaUrls.length === 0) {
+    return;
+  }
+  const savedPaths = new Set(params.savedMediaPaths);
+  const savedUrls = mediaUrls.filter((url) => savedPaths.has(url));
   let result;
-  if (generatedUrls.length === 0) {
-    result = await appendAssistantMessageToSessionTranscript(retained);
+  if (savedUrls.length === 0) {
+    result = await appendAssistantMessageToSessionTranscript({ ...retained, mediaUrls });
   } else {
-    const { mediaUrls, attachments } = await selectUnsentGeneratedMedia(
-      target,
-      generatedUrls,
-      params.attachments,
-    );
-    if (mediaUrls.length === 0) {
-      return;
-    }
+    const displayText =
+      resolveMirroredTranscriptText({
+        text,
+        mediaUrls: mediaUrls.filter((url) => !savedPaths.has(url)),
+      }) ?? text;
     const [managedMedia, { hasManagedOutgoingAssistantContent }] = await Promise.all([
       loadManagedMedia(),
       loadAssistantContent(),
@@ -235,8 +243,10 @@ export async function retainBlockedMediaCompletion(params: {
             sessionKey: target.sessionKey,
             agentId: target.agentId,
             items: managedMedia.prepareOutgoingMediaFromReplyPayload({
-              mediaUrls,
-              attachments,
+              mediaUrls: savedUrls,
+              attachments: attachments?.filter(
+                (attachment) => attachment.path && savedPaths.has(attachment.path),
+              ),
               trustedLocalMedia: true,
             }),
             localRoots: [getMediaDir()],
@@ -248,7 +258,7 @@ export async function retainBlockedMediaCompletion(params: {
               }),
             assertCurrent,
           });
-          return [{ type: "text", text }, ...blocks];
+          return [{ type: "text", text: displayText }, ...blocks];
         },
         onMessageCommitted: (committed, acceptCompletion) => {
           keepBlocks = committed.appended;

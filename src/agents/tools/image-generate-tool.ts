@@ -667,6 +667,7 @@ export function createImageGenerateTool(
                     result,
                     attachments,
                     mediaUrls: savedImages.map((media) => media.path),
+                    savedMediaPaths: savedImages.map((media) => media.path),
                     sandbox: context.acquireOutputSandbox,
                     maxBytes,
                     messages: [
