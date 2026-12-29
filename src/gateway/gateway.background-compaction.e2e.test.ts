@@ -1958,6 +1958,7 @@ it.each(["ends in time", "outlasts the cache"])(
     promptCacheKeepWarmState.candidates.get(`main\0${second}`)!.dueAtMs = 0;
     await runPromptCacheKeepWarm(AbortSignal.timeout(120_000));
     await promptCacheKeepWarmState.summaries.get(`main\0${second}`)?.idle;
+    await waitForSessionMaintenance(second);
     expect(requests.includes("summary")).toBe(first === "ends in time");
     expect(Boolean(stored(second)?.idleSummary)).toBe(first === "ends in time");
   },
