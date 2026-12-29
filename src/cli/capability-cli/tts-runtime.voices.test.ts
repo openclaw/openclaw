@@ -7,8 +7,58 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
 import * as providerAuth from "../../plugins/provider-auth-availability.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { withOwnedTtsRequest } from "../../tts/tts-synthesis-support.js";
 import * as ttsRuntime from "../../tts/tts.js";
 import { runTtsConvert, runTtsVoices } from "./tts-runtime.js";
+
+it("preserves cold speech fallbacks when a custom text provider has a configured voice model", async () =>
+  withOpenClawTestState(
+    { env: { OPENAI_API_KEY: undefined, OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined } },
+    async (state) => {
+      const cfg: OpenClawConfig = {
+        models: {
+          providers: {
+            "custom-text": {
+              baseUrl: "https://example.test/v1",
+              api: "openai-completions",
+              auth: "none",
+              models: [
+                {
+                  id: "chat",
+                  name: "Chat",
+                  reasoning: false,
+                  input: ["text"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 4096,
+                  maxTokens: 1024,
+                },
+              ],
+            },
+          },
+        },
+        agents: { defaults: { voiceModel: { primary: "openai/gpt-4o-mini-tts" } } },
+      };
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg, cfg);
+      const providers = await withOwnedTtsRequest(
+        {
+          text: "Keep my fallback",
+          cfg,
+          prefsPath: state.statePath("tts.json"),
+          additionalProviderIds: ["openai", "OPENAI"],
+        },
+        (setup) => {
+          if ("error" in setup) {
+            throw new Error(setup.error);
+          }
+          return setup.providers.map(({ provider }) => provider);
+        },
+      );
+      expect(providers).toContain("microsoft");
+      expect(providers[0]).toBe("openai");
+      expect(providers.filter((provider) => provider === "openai")).toHaveLength(1);
+    },
+  ));
 
 it("uses saved keys for voice listing and fallback speech while preserving explicit keys", async () =>
   withOpenClawTestState(
