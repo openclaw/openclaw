@@ -36,8 +36,6 @@ import tempfile
 import threading
 import time
 
-from quick_chat import QuickChatHandler
-
 
 ENV_CREDENTIAL = "OPENCLAW_SMOKE_REMOTE_CREDENTIAL"
 FIXTURE_PATH = "/fixture/"
@@ -198,7 +196,7 @@ class GatewayFixture(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self):
-        super().__init__(("127.0.0.1", 0), FixtureHandler)
+        super().__init__(("127.0.0.1", 0), fixture_handler())
         self.gateway_url = f"ws://127.0.0.1:{self.server_port}{FIXTURE_PATH}"
         self.clients = set()
         self.lock = threading.Lock()
@@ -272,50 +270,55 @@ class ReconnectLaunch:
                 self.connected.set()
 
 
-class FixtureHandler(QuickChatHandler):
-    def setup(self):
-        super().setup()
-        self.launch = self.server.launch
-        self.accepted = False
+def fixture_handler():
+    from quick_chat import QuickChatHandler
 
-    def do_GET(self):
-        if self.launch is None:
-            self.reply(410)
-        elif self.path == FIXTURE_PATH and self.headers.get("Upgrade", "").lower() == "websocket":
-            super().do_GET()
-        elif self.path == FIXTURE_PATH:
-            self.reply(200, self.launch.page, "text/html; charset=utf-8")
-        elif self.path == "/favicon.ico":
-            self.reply(204)
-        else:
-            self.reply(404)
+    class FixtureHandler(QuickChatHandler):
+        def setup(self):
+            super().setup()
+            self.launch = self.server.launch
+            self.accepted = False
 
-    def do_POST(self):
-        if self.path != "/fixture/verify":
-            self.reply(404)
-            return
-        length = int(self.headers.get("Content-Length", "0"))
-        if not 0 < length <= 8192:
-            self.reply(400)
-            return
-        payload = json.loads(self.rfile.read(length))
-        launch = self.launch
-        if launch is None or payload.get("phase") != launch.phase:
-            self.reply(400)
-            return
-        connected = launch.connected.wait(15) and launch.matched
-        result = None
-        with launch.lock:
-            if launch is self.server.launch:
-                result = verify_reconnect(launch, payload, connected)
-                if launch.result is None or (launch.result["passed"] and not result["passed"]):
-                    launch.result = result
-                result = launch.result
-        if result is None:
-            self.reply(410)
-            return
-        self.reply(200, json.dumps(result).encode(), "application/json")
-        launch.completed.set()
+        def do_GET(self):
+            if self.launch is None:
+                self.reply(410)
+            elif self.path == FIXTURE_PATH and self.headers.get("Upgrade", "").lower() == "websocket":
+                super().do_GET()
+            elif self.path == FIXTURE_PATH:
+                self.reply(200, self.launch.page, "text/html; charset=utf-8")
+            elif self.path == "/favicon.ico":
+                self.reply(204)
+            else:
+                self.reply(404)
+
+        def do_POST(self):
+            if self.path != "/fixture/verify":
+                self.reply(404)
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 8192:
+                self.reply(400)
+                return
+            payload = json.loads(self.rfile.read(length))
+            launch = self.launch
+            if launch is None or payload.get("phase") != launch.phase:
+                self.reply(400)
+                return
+            connected = launch.connected.wait(15) and launch.matched
+            result = None
+            with launch.lock:
+                if launch is self.server.launch:
+                    result = verify_reconnect(launch, payload, connected)
+                    if launch.result is None or (launch.result["passed"] and not result["passed"]):
+                        launch.result = result
+                    result = launch.result
+            if result is None:
+                self.reply(410)
+                return
+            self.reply(200, json.dumps(result).encode(), "application/json")
+            launch.completed.set()
+
+    return FixtureHandler
 
 
 def wait_heading(app, launch, Atspi, GLib):
