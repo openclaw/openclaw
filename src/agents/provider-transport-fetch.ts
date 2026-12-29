@@ -156,9 +156,6 @@ async function normalizeOpenAISdkStreamContentType(params: {
   if (!params.response.ok || !params.response.body) {
     return params.response;
   }
-  if (/\btext\/event-stream\b/i.test(contentType)) {
-    return params.response;
-  }
   const isJson = isProviderJsonContentType(contentType);
   if (isJson || !contentType.trim()) {
     const kind = await classifyOpenAISdkStreamBody(params.response).catch(() => "unknown" as const);

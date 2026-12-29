@@ -472,6 +472,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     runCleanupSettlement: params.runCleanupSettlement,
     joinObservation: params.joinObservation,
     onMemoryFlushModelProgress: params.onMemoryFlushModelProgress,
+    onReplyUsage: params.onReplyUsage,
     permissionChange: input.permissionChange,
     admittedRunContext: params.admittedRunContext,
     startedAtMs: runInput.startedAtMs,
@@ -610,7 +611,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         }
       : {}),
     runtimePlan,
-    observeToolTerminal: createToolTerminalObserver(params.runId),
+    observeToolTerminal: createToolTerminalObserver(
+      params.runId,
+      params.trigger === "cron" ? params.modelWorkState : undefined,
+    ),
     model: applyAuthHeaderOverride(
       applyLocalNoAuthHeaderOverride(
         effectiveModel,

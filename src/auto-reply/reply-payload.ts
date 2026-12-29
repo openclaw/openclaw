@@ -271,6 +271,7 @@ export type ReplyPayloadMetadata = {
   ttsTextFallback?: true;
   assistantTranscriptMediaUrls?: string[];
   replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
+  toolCreatedMediaUrls?: readonly string[];
   imageComparison?: { explicit: ReadonlySet<string>; inspected: ReadonlySet<string> };
   replyMediaSelectionChanged?: true;
   assistantMediaFailures?: ReplyMediaFailure[];

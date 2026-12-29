@@ -77,6 +77,11 @@ export type ApplicationNavigationOptions = Partial<
   Pick<RouteLocation, "pathname" | "search" | "hash">
 >;
 
+export type CanonicalHistoryWrite = {
+  readonly source: Readonly<RouteLocation>;
+  readonly destination: Readonly<RouteLocation>;
+};
+
 export type MountedApplicationShell = {
   readonly element: HTMLElement;
   readonly routeOutlet?: ControlUiReadinessOutlet;
@@ -170,7 +175,12 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
     routeId: TRouteId,
     options?: ApplicationNavigationOptions,
   ) => Promise<void>;
-  readonly replace: (routeId: TRouteId, options?: ApplicationNavigationOptions) => void;
+  readonly canonicalHistoryWrite?: CanonicalHistoryWrite;
+  readonly replace: (
+    routeId: TRouteId,
+    options?: ApplicationNavigationOptions,
+    canonicalSource?: Readonly<RouteLocation>,
+  ) => void;
   readonly revalidate: (routeId?: TRouteId) => Promise<void>;
   readonly preload: (routeId: TRouteId) => Promise<void>;
 };

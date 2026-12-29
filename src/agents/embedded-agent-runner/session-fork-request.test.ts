@@ -258,7 +258,7 @@ it("retains pinned schema bytes when an equivalent rebuilt tool orders its field
   expect(listed!.execute).toBe(tool.execute);
 });
 
-it("replays only the source tool definitions when discovery changes before a cache prewarm", () => {
+it("replays only the source tool definitions when discovery changes before a cache read", () => {
   const computer = {
     ...createStubTool("computer"),
     parameters: createComputerToolSchema(COMPUTER_TOOL_ACTIONS),
@@ -272,9 +272,11 @@ it("replays only the source tool definitions when discovery changes before a cac
   const pin = { prefix: "System", tools: [missing, computer].map(describeSessionToolDefinition) };
   const rebuilt = [extra, updated];
 
-  const prewarm = listSessionForkTools(pin, rebuilt, { cachePrewarm: true });
-  expect(prewarm.map(describeSessionToolDefinition)).toEqual(pin.tools);
-  expect(prewarm.some(isAgentToolExecutionAvailable)).toBe(false);
+  for (const cacheRead of [{ cachePrewarm: true }, { cachedReply: true }] as const) {
+    const listed = listSessionForkTools(pin, rebuilt, cacheRead);
+    expect(listed.map(describeSessionToolDefinition)).toEqual(pin.tools);
+    expect(listed.some(isAgentToolExecutionAvailable)).toBe(false);
+  }
 
   const ordinary = listSessionForkTools(pin, rebuilt);
   expect(ordinary.map(describeSessionToolDefinition)).toEqual(

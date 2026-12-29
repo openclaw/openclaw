@@ -185,6 +185,12 @@ export function cronFailureDetailLines(
         : "Cause: command stopped after producing no output",
     ];
   }
+  if (failureNotificationDetail.kind === "token-budget") {
+    return [
+      `Cause: the run reached its token budget of ${failureNotificationDetail.tokenBudget.toLocaleString("en-US")} tokens.`,
+      "To let it do more, raise the budget in this automation’s Advanced settings.",
+    ];
+  }
   if (failureNotificationDetail.kind === "agent-stall") {
     const { classification } = failureNotificationDetail;
     const guidance = AGENT_STALL_RECOVERY_GUIDANCE[classification] ?? AGENT_STALL_GENERIC_GUIDANCE;
