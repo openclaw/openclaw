@@ -262,7 +262,7 @@ async function uploadDirectoryToRemoteCommand(
             (hasErrnoCode(error, "ERR_STREAM_PREMATURE_CLOSE") &&
               (remote.exitCode !== null || remote.signalCode !== null))
           ) {
-            return error;
+            return toErrorObject(error, "Non-Error rejection");
           }
           fail(error);
           return undefined;
