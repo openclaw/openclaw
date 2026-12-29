@@ -21,8 +21,7 @@ export function hasFinalAnswerAfterToolCalls(
     if (index <= lastCall || block.type !== "text" || !block.text.trim()) {
       return false;
     }
-    const phase = parseOpenAIResponsesTextSignature(block.textSignature)?.phase;
-    return completedToolUse ? phase === "final_answer" : phase !== "commentary";
+    return parseOpenAIResponsesTextSignature(block.textSignature)?.phase !== "commentary";
   });
 }
 

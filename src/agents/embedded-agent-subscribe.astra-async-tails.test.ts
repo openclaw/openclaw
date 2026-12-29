@@ -43,12 +43,12 @@ const lookupCall = {
   status: "completed",
   async: true,
 };
-const finalAnswer = (id: string, text: string) => ({
+const finalAnswer = (id: string, text: string, phase: string | null = "final_answer") => ({
   type: "message" as const,
   id,
   role: "assistant",
   status: "completed",
-  phase: "final_answer",
+  ...(phase ? { phase } : {}),
   content: [{ type: "output_text", text, annotations: [] }],
 });
 const reasoning = {
@@ -148,13 +148,20 @@ const scenario = (name: string, overrides: Partial<Omit<Scenario, "name">> = {})
   ...overrides,
 });
 it.each([
-  scenario("a signed final answer after a synchronous repeat block needs no extra request", {
-    repeatRecovery: true,
-    requests: [
-      Array.from({ length: 19 }, (_, i) => syncLookup(i)),
-      [syncLookup(19), finalAnswer("msg_sync", answer)],
-    ],
-  }),
+  ...["final_answer", null].map((phase) =>
+    scenario(
+      "a synchronous repeat block needs no extra request after an answer (phase=" +
+        (phase ?? "absent") +
+        ")",
+      {
+        repeatRecovery: true,
+        requests: [
+          Array.from({ length: 19 }, (_, i) => syncLookup(i)),
+          [syncLookup(19), finalAnswer("msg_sync", answer, phase)],
+        ],
+      },
+    ),
+  ),
   scenario("a later NO_REPLY keeps the completed answer"),
   scenario("a synchronous final answer still reaches the caller after recovery is spent", {
     repeatRecovery: true,
