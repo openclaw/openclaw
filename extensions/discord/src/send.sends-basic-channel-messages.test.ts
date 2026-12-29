@@ -727,7 +727,10 @@ it.each([50007, 50013])(
       status: 403,
       cause: expect.any(PlatformMessageNotDispatchedError),
     });
-    expect((error as Error).cause).toMatchObject({ retryable: false });
+    expect((error as Error).cause).toMatchObject({
+      retryable: false,
+      message: (error as Error).message,
+    });
   },
 );
 

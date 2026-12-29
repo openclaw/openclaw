@@ -149,16 +149,14 @@ async function buildDiscordSendError(
   }
   const code = err.discordCode;
   if (code === DISCORD_CANNOT_DM) {
-    return new DiscordSendError(
-      `discord dm failed: user blocks dms or privacy settings disallow it (code=${code})`,
-      {
-        status: err.status,
-        discordCode: code,
-        cause: ctx.notDispatched
-          ? new PlatformMessageNotDispatchedError(err.message, { cause: err, retryable: false })
-          : err,
-      },
-    );
+    const message = `discord dm failed: user blocks dms or privacy settings disallow it (code=${code})`;
+    return new DiscordSendError(message, {
+      status: err.status,
+      discordCode: code,
+      cause: ctx.notDispatched
+        ? new PlatformMessageNotDispatchedError(message, { cause: err, retryable: false })
+        : err,
+    });
   }
   if (code !== DISCORD_MISSING_PERMISSIONS) {
     return err;
@@ -186,15 +184,13 @@ async function buildDiscordSendError(
   const missingLabel = missing.length
     ? `discord missing permissions in channel ${ctx.channelId}: ${missing.join(", ")}`
     : `discord missing permissions in channel ${ctx.channelId}; permission check did not identify missing ${probeSummary}`;
-  return new DiscordSendError(
-    `${missingLabel} (${apiDetails}). bot might be blocked by channel/thread overrides, archived thread state, reply target visibility, or app-role position`,
-    {
-      status,
-      cause: ctx.notDispatched
-        ? new PlatformMessageNotDispatchedError(err.message, { cause: err, retryable: false })
-        : err,
-    },
-  );
+  const message = `${missingLabel} (${apiDetails}). bot might be blocked by channel/thread overrides, archived thread state, reply target visibility, or app-role position`;
+  return new DiscordSendError(message, {
+    status,
+    cause: ctx.notDispatched
+      ? new PlatformMessageNotDispatchedError(message, { cause: err, retryable: false })
+      : err,
+  });
 }
 
 async function resolveChannelId(

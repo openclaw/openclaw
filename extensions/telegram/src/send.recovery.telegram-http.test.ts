@@ -742,6 +742,14 @@ describe("Telegram send recovery conformance over HTTP", () => {
     },
   );
 
+  it("keeps actionable Telegram refusal guidance in the durable marker", async () => {
+    rejections.push({ error_code: 403, description: "Forbidden: bot was blocked by the user" });
+    const failure = await sendThrough("public", "fixture").catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      cause: { retryable: false, message: expect.stringContaining("Fix: Add the bot") },
+    });
+  });
+
   it("retires an exact missing-chat refusal before a later send to the same destination", async () => {
     rejections.push({ error_code: 400, description: "Bad Request: chat not found" });
     const failure = await sendThrough("public", "first").catch((error: unknown) => error);

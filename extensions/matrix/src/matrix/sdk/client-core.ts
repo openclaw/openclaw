@@ -184,8 +184,7 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     beforeWireDispatch?: (dispatch: MatrixMessageWireDispatch) => Promise<void>,
   ): Promise<string> {
     const assertCurrent = captureMatrixSendContext(this)?.assertCurrent;
-    const wireTransactionId =
-      transactionId ?? (beforeWireDispatch || assertCurrent ? this.client.makeTxnId() : undefined);
+    const wireTransactionId = transactionId ?? this.client.makeTxnId();
     return await this.sendQueue.enqueue(roomId, () =>
       this.messageWireDispatchGuards.run({
         transactionId: wireTransactionId,
@@ -228,13 +227,23 @@ export abstract class MatrixClientCore extends MatrixClientBase {
               );
             }
           }
-          const sent = await this.withPreparedRoom(roomId, content, () =>
-            this.client.sendMessage(
+          let sendStarted = false;
+          const sent = await this.withPreparedRoom(roomId, content, () => {
+            sendStarted = true;
+            return this.client.sendMessage(
               roomId,
               { ...content } as RoomMessageEventContent,
               wireTransactionId,
-            ),
-          ).catch(rethrowMatrixRoomPreparationError);
+            );
+          }).catch((error: unknown) => {
+            if (
+              !sendStarted ||
+              this.messageWireDispatchGuards.hasSingleWireRefusal(wireTransactionId)
+            ) {
+              rethrowMatrixRoomPreparationError(error);
+            }
+            throw error;
+          });
           return sent.event_id;
         },
       }),

@@ -1,9 +1,10 @@
+import fs from "node:fs/promises";
+import type { ServerResponse } from "node:http";
 import { createServer } from "node:http";
+import path from "node:path";
 import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import {
   createEmptyPluginRegistry,
-  createOutboundTestPlugin,
-  createTestRegistry,
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/channel-test-helpers";
@@ -15,9 +16,25 @@ import {
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withStateDirEnv } from "openclaw/plugin-sdk/test-env";
 import { expect, it, vi } from "vitest";
-import { MatrixClient } from "../extensions/matrix/test-api.js";
+import { matrixPlugin } from "../extensions/matrix/api.js";
+import { registerMatrixFullRuntime } from "../extensions/matrix/index.js";
+import {
+  resolveMatrixAuth,
+  stopSharedClientForAccount,
+} from "../extensions/matrix/src/matrix/client.js";
+import {
+  createMatrixPlannedEvents,
+  persistMatrixDeliveryPlan,
+  resolveMatrixDurableDeliveryIdentity,
+} from "../extensions/matrix/src/matrix/delivery-plan.js";
+import { MatrixClient, setMatrixRuntime } from "../extensions/matrix/test-api.js";
 import { getDeliveryQueueEntryStatus } from "../src/infra/delivery-queue-sqlite.test-support.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "../src/infra/outbound/delivery-queue-media-staging.js";
+import { setQueuedEntryState } from "../src/infra/outbound/delivery-queue.test-helpers.js";
+import { getPluginInstance } from "../src/plugins/plugin-instance-scope.js";
+import { createPluginRegistry } from "../src/plugins/registry.js";
+import { createPluginRuntime } from "../src/plugins/runtime/index.js";
+import { createPluginRecord } from "../src/plugins/status.test-fixtures.js";
 import { listenLoopback, readBody, replyJson } from "./telegram-http.test-support.js";
 
 const closeDatabases = () => {
@@ -25,110 +42,325 @@ const closeDatabases = () => {
   closeOpenClawStateDatabaseForTest();
 };
 
-it("retires a real Matrix send refusal and delivers the next queued entry across database reopen", async () => {
-  let sends = 0;
-  const server = createServer((request, response) =>
-    readBody(request, () => {
-      if (request.url?.includes("/send/")) {
-        sends += 1;
-        replyJson(
-          response,
-          sends === 1
-            ? {
-                errcode: "M_FORBIDDEN",
-                error: "User @bot:example.org not in room !room:example.org",
-              }
-            : { event_id: "$later" },
-          sends === 1 ? 403 : 200,
-        );
-      } else {
-        replyJson(response, { errcode: "M_NOT_FOUND", error: "No encryption state" }, 404);
-      }
-    }),
-  );
-  const transport = await listenLoopback(server);
-  try {
-    await withStateDirEnv("openclaw-matrix-refusal-", async ({ stateDir }) => {
-      const client = new MatrixClient(transport.url, "synthetic-loopback-token", {
-        userId: "@bot:example.org",
-        deviceId: "FIXTURE",
-        ssrfPolicy: { allowPrivateNetwork: true },
-      });
-      let released = false;
-      const plugin = createOutboundTestPlugin({
-        id: "matrix",
-        outbound: {
-          deliveryMode: "direct",
-          sendText: async ({ text }) => {
-            if (!released) {
-              throw new PlatformMessageNotDispatchedError("staged", { cause: undefined });
-            }
-            return {
-              channel: "matrix",
-              messageId: await client.sendMessage("!room:example.org", {
-                msgtype: "m.text",
-                body: text,
-              }),
-            };
-          },
-        },
-      });
-      plugin.config.listAccountIds = () => ["default"];
-      setActivePluginRegistry(createTestRegistry([{ pluginId: "matrix", plugin, source: "test" }]));
-      const cfg = { channels: { matrix: { enabled: true } } };
-      const first = "matrix-loopback-first";
-      const later = "matrix-loopback-later";
-      try {
-        for (const id of [first, later]) {
-          const staged = await sendDurableMessageBatch({
-            cfg,
-            channel: "matrix",
-            to: "!room:example.org",
-            durability: "required",
-            deliveryIntentId: id,
-            completionRetention: { idPrefix: "matrix-loopback-", maxAgeMs: 60000, maxEntries: 10 },
-            payloads: [{ text: "fixture" }],
+it.each(["wire", "wire-ambiguous", "media", "saved", "transient"] as const)(
+  "recovers production Matrix plugin %s with queue ordering and database reopen",
+  async (mode) => {
+    const room = "!room:example.org";
+    const user = "@bot:example.org";
+    const token = "synthetic-production-loopback";
+    let checks = 0;
+    let sends = 0;
+    let uploads = 0;
+    const wirePaths: string[] = [];
+    const wireStatuses: number[] = [];
+    let fault = true;
+    const held = new Set<ServerResponse>();
+    const server = createServer((request, response) =>
+      readBody(request, () => {
+        const url = new URL(request.url ?? "/", "http://localhost");
+        const route = decodeURIComponent(url.pathname);
+        if (route.endsWith("/sync")) {
+          if (url.searchParams.has("since")) {
+            held.add(response);
+            response.on("close", () => held.delete(response));
+            return;
+          }
+          replyJson(response, {
+            next_batch: "fixture-batch",
+            rooms: {
+              join: {
+                [room]: {
+                  timeline: { events: [], limited: false, prev_batch: "fixture" },
+                  state: {
+                    events: [
+                      {
+                        type: "m.room.create",
+                        state_key: "",
+                        sender: user,
+                        content: { room_version: "11" },
+                      },
+                      {
+                        type: "m.room.member",
+                        state_key: user,
+                        sender: user,
+                        content: { membership: "join" },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
           });
-          expect(staged.status).toBe("failed");
-          expect(
-            getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, id, stateDir),
-            JSON.stringify(staged),
-          ).toBe("pending");
+        } else if (route.endsWith("/whoami")) {
+          replyJson(response, { user_id: user, device_id: "FIXTURE" });
+        } else if (route.endsWith("/versions")) {
+          replyJson(response, { versions: ["v1.11"] });
+        } else if (route.endsWith("/filter")) {
+          replyJson(response, { filter_id: "fixture" });
+        } else if (route.includes("/send/")) {
+          sends += 1;
+          response.once("finish", () => wireStatuses.push(response.statusCode));
+          wirePaths.push(route);
+          if (fault && (mode === "wire" || mode === "wire-ambiguous")) {
+            if (mode === "wire-ambiguous" && sends === 1) {
+              response.setHeader("retry-after", "0");
+              replyJson(
+                response,
+                { errcode: "M_UNKNOWN", error: "Transient wire failure", retry_after_ms: 0 },
+                503,
+              );
+            } else {
+              fault = false;
+              replyJson(
+                response,
+                { errcode: "M_FORBIDDEN", error: "Provider membership refusal" },
+                403,
+              );
+            }
+          } else {
+            replyJson(response, { event_id: `$message-${sends}` });
+          }
+        } else if (route.endsWith("/upload")) {
+          uploads += 1;
+          replyJson(response, { content_uri: "mxc://example.org/fixture" });
+        } else if (route.includes("/state/m.room.encryption")) {
+          checks += 1;
+          if (
+            fault &&
+            mode !== "wire" &&
+            mode !== "wire-ambiguous" &&
+            (mode !== "media" || checks >= 2)
+          ) {
+            const status = mode === "transient" ? 503 : 403;
+            if (mode !== "transient") {
+              fault = false;
+            }
+            response.setHeader("retry-after", "0");
+            replyJson(
+              response,
+              { errcode: "M_FORBIDDEN", error: "Provider membership refusal", retry_after_ms: 0 },
+              status,
+            );
+          } else {
+            replyJson(response, { errcode: "M_NOT_FOUND", error: "No encryption state" }, 404);
+          }
+        } else if (route.includes("account_data")) {
+          replyJson(response, { errcode: "M_NOT_FOUND", error: "No account data" }, 404);
+        } else if (route.endsWith("/capabilities")) {
+          replyJson(response, { capabilities: {} });
+        } else {
+          replyJson(response, {});
         }
-        expect(sends).toBe(0);
-        released = true;
+      }),
+    );
+    const transport = await listenLoopback(server);
+    try {
+      await withStateDirEnv("matrix-production-recovery-", async ({ stateDir }) => {
+        const cfg = {
+          channels: {
+            matrix: {
+              enabled: true,
+              homeserver: transport.url,
+              userId: user,
+              accessToken: token,
+              deviceId: "FIXTURE",
+              encryption: false,
+              network: { dangerouslyAllowPrivateNetwork: true },
+              groupPolicy: "allowlist" as const,
+              groups: { [room]: { enabled: true } },
+            },
+          },
+        };
+        const owner = createPluginRegistry({
+          logger: { info() {}, warn() {}, error() {}, debug() {} },
+          runtime: createPluginRuntime(),
+          activateGlobalSideEffects: false,
+        });
+        const record = createPluginRecord({ id: "matrix", origin: "bundled" });
+        owner.registry.plugins.push(record);
+        const api = owner.createApi(record, { config: cfg, registrationMode: "full" });
+        const instance = getPluginInstance(record);
+        if (!instance) {
+          throw new Error("Matrix fixture plugin instance missing");
+        }
+        instance.run(() => {
+          setMatrixRuntime(api.runtime);
+          registerMatrixFullRuntime(api);
+          api.registerChannel({ plugin: { ...matrixPlugin, status: undefined } });
+        });
+        setActivePluginRegistry(owner.registry);
+        const first = "matrix-production-first";
+        const later = "matrix-production-later";
+        const media = path.join(stateDir, "fixture.txt");
+        await fs.writeFile(media, "fixture");
         const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
         const drain = () =>
           drainPendingDeliveries({
             cfg,
             stateDir,
             drainKey: "matrix:default",
-            logLabel: "Matrix loopback recovery",
+            logLabel: "production Matrix recovery",
             log,
             selectEntry: (entry) => ({ match: entry.channel === "matrix", bypassBackoff: true }),
           });
-        await drain();
-        expect(sends, JSON.stringify(log.warn.mock.calls)).toBe(2);
-        expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir)).toBe(
-          "failed",
-        );
-        expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, later, stateDir)).toBe(
-          "completed",
-        );
-        closeDatabases();
-        await drain();
-        expect(sends).toBe(2);
-        expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir)).toBe(
-          "failed",
-        );
-      } finally {
-        client.stop();
-        closeDatabases();
-        resetPluginRuntimeStateForTest();
-        setActivePluginRegistry(createEmptyPluginRegistry());
+        try {
+          for (const id of [first, later]) {
+            const staged = await sendDurableMessageBatch({
+              cfg,
+              channel: "matrix",
+              to: room,
+              accountId: "default",
+              durability: "required",
+              deliveryIntentId: id,
+              completionRetention: {
+                idPrefix: "matrix-production-",
+                maxAgeMs: 600000,
+                maxEntries: 10,
+              },
+              maxRetries: 10,
+              mediaAccess: { localRoots: [stateDir] },
+              payloads: [
+                {
+                  text: "fixture",
+                  ...(id === first && mode === "media" ? { mediaUrl: media } : {}),
+                },
+              ],
+              deps: {
+                matrix: async () => {
+                  throw new PlatformMessageNotDispatchedError("staged before transport", {
+                    cause: undefined,
+                  });
+                },
+              },
+            });
+            expect(staged.status).toBe("failed");
+            expect(
+              getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, id, stateDir),
+              JSON.stringify(staged),
+            ).toBe("pending");
+          }
+          if (mode === "saved" || mode === "transient") {
+            const probe = new MatrixClient(transport.url, token, {
+              userId: user,
+              deviceId: "FIXTURE",
+              ssrfPolicy: { allowPrivateNetwork: true },
+            });
+            const scope = await probe.getTransactionScopeId();
+            probe.stop();
+            const identity = resolveMatrixDurableDeliveryIdentity({
+              queueId: first,
+              partIndex: 0,
+              partCount: 1,
+            });
+            if (!identity) {
+              throw new Error("Matrix fixture identity missing");
+            }
+            const events = createMatrixPlannedEvents({
+              identity,
+              events: [{ receiptKind: "text", content: { msgtype: "m.text", body: "fixture" } }],
+            });
+            const transactionId = events[0]!.transactionId;
+            await instance.run(() =>
+              persistMatrixDeliveryPlan({
+                identity,
+                accountId: "default",
+                roomId: room,
+                transactionScopeId: scope,
+                wireEventType: "m.room.message",
+                events,
+                dispatch: {
+                  roomId: room,
+                  eventType: "m.room.message",
+                  transactionId,
+                  requestPath: `/_matrix/client/v3/rooms/${encodeURIComponent(room)}/send/m.room.message/${transactionId}`,
+                },
+              }),
+            );
+            setQueuedEntryState(stateDir, first, {
+              retryCount: 0,
+              recoveryState: "unknown_after_send",
+              platformSendStartedAt: Date.now() - 60000,
+              availableAt: Date.now() - 1,
+            });
+          }
+          await drain();
+          expect(checks, JSON.stringify(log.warn.mock.calls)).toBeGreaterThan(0);
+          expect(
+            getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir),
+            JSON.stringify(log.warn.mock.calls),
+          ).toBe(mode === "transient" || mode === "wire-ambiguous" ? "pending" : "failed");
+          expect(uploads).toBe(0);
+          expect(sends).toBe(
+            mode === "transient" ? 0 : mode === "wire-ambiguous" ? 3 : mode === "wire" ? 2 : 1,
+          );
+          const afterInitial = {
+            first: getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir),
+            later: getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, later, stateDir),
+            sends,
+          };
+          closeDatabases();
+          using clock = mode === "wire-ambiguous" ? vi.spyOn(Date, "now") : undefined;
+          clock?.mockReturnValue(Date.now() + 60_000);
+          fault = false;
+          await drain();
+          expect(
+            getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir),
+            JSON.stringify({ warnings: log.warn.mock.calls, info: log.info.mock.calls }),
+          ).toBe(mode === "transient" || mode === "wire-ambiguous" ? "completed" : "failed");
+          expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, later, stateDir)).toBe(
+            "completed",
+          );
+          expect(sends).toBe(
+            mode === "wire-ambiguous" ? 4 : mode === "transient" || mode === "wire" ? 2 : 1,
+          );
+          if (mode === "wire-ambiguous") {
+            expect([wirePaths[0], wirePaths[1], wirePaths[3]]).toEqual([
+              wirePaths[0],
+              wirePaths[0],
+              wirePaths[0],
+            ]);
+            expect(wirePaths[2]).not.toBe(wirePaths[0]);
+          }
+          expect(wireStatuses).toHaveLength(sends);
+          console.info(
+            "matrix-recovery-proof " +
+              JSON.stringify({
+                scenario: mode,
+                wireStatuses,
+                roomChecks: checks,
+                uploads,
+                afterInitial,
+                afterReopen: {
+                  first: getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir),
+                  later: getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, later, stateDir),
+                  sends,
+                },
+                originalTransactionReused:
+                  mode === "wire-ambiguous"
+                    ? wirePaths[0] === wirePaths[1] && wirePaths[0] === wirePaths[3]
+                    : null,
+                recoveryClockAdvancedMs: mode === "wire-ambiguous" ? 60000 : 0,
+              }),
+          );
+        } finally {
+          await instance.run(async () => {
+            const auth = await resolveMatrixAuth({ cfg, accountId: "default" });
+            await stopSharedClientForAccount(auth);
+          });
+          await instance.dispose();
+          for (const response of held) {
+            response.destroy();
+          }
+          closeDatabases();
+          resetPluginRuntimeStateForTest();
+          setActivePluginRegistry(createEmptyPluginRegistry());
+        }
+      });
+    } finally {
+      for (const response of held) {
+        response.destroy();
       }
-    });
-  } finally {
-    await transport.close();
-  }
-});
+      await transport.close();
+    }
+  },
+);

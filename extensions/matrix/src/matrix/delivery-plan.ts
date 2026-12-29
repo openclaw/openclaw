@@ -4,8 +4,12 @@ import type {
   ChannelMessageUnknownSendReconciliationResult,
   MessageReceiptPartKind,
 } from "openclaw/plugin-sdk/channel-outbound";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { getMatrixRuntime } from "../runtime.js";
+import { isMatrixForbiddenError } from "./errors.js";
 import { resolveMatrixReplyToEventId, resolveMatrixThreadRootId } from "./relations.js";
 import type { MatrixClient } from "./sdk.js";
 import type { MatrixMessageWireDispatch } from "./sdk/message-wire-dispatch.js";
@@ -417,7 +421,10 @@ export async function reconcileMatrixUnknownSend(
       },
     );
   } catch (error) {
-    const retryable = !(error instanceof MatrixDeliveryPlanInvariantError);
+    const retryable =
+      !(error instanceof MatrixDeliveryPlanInvariantError) &&
+      !isMatrixForbiddenError(error) &&
+      !(error instanceof PlatformMessageNotDispatchedError && !error.retryable);
     let cleanupError: unknown;
     if (!retryable) {
       try {

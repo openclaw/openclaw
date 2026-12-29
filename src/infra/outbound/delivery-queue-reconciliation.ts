@@ -117,7 +117,9 @@ export async function reconcileUnknownQueuedDelivery(params: {
           !collectErrorGraphCandidates(error, (current) =>
             current instanceof Error ? [current.cause] : [],
           ).some(
-            (candidate) => candidate instanceof Error && candidate.message === "chat not found",
+            (candidate) =>
+              candidate instanceof Error &&
+              (candidate.message === "chat not found" || candidate.message === "user not found"),
           )),
     };
   }

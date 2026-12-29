@@ -385,7 +385,15 @@ function wrapTelegramChatNotFoundError(err: unknown, params: { chatId: string; i
         "Fix: Add the bot to the channel/group, or check that it has not been removed/blocked/kicked by the user.",
         `Input was: ${JSON.stringify(params.input)}.`,
       ].join(" "),
-      { cause: err },
+      {
+        cause:
+          err instanceof PlatformMessageNotDispatchedError && !err.retryable
+            ? new PlatformMessageNotDispatchedError(
+                `Telegram send failed: bot is not a member of the chat, was blocked, or was kicked (chat_id=${params.chatId}). Fix: Add the bot to the channel/group, or check that it has not been removed/blocked/kicked by the user.`,
+                { cause: err.cause, retryable: false },
+              )
+            : err,
+      },
     );
   }
 

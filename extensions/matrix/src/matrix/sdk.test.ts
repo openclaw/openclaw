@@ -147,6 +147,7 @@ type MatrixJsClientStub = TypedClientMembers & {
 };
 
 function createMatrixJsClientMethods(client: EventEmitter) {
+  let nextTransaction = 0;
   const classicSyncStop = vi.fn(() => {
     queueMicrotask(() => {
       client.emit("sync", SyncState.Stopped, SyncState.Syncing, undefined);
@@ -154,6 +155,7 @@ function createMatrixJsClientMethods(client: EventEmitter) {
   });
   return {
     classicSyncStop,
+    makeTxnId: vi.fn(() => `fixture_${++nextTransaction}`),
     syncApi: Object.assign(Object.create(SyncApi.prototype) as SyncApi, {
       getSyncState: vi.fn(() => SyncState.Syncing),
       stop: classicSyncStop,
@@ -578,11 +580,7 @@ describe("MatrixClient request hardening", () => {
       }
       const failure = await client.sendMessage(ROOM, secretText).catch((error: unknown) => error);
       if (dispatched) {
-        expect(failure).toMatchObject({
-          code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
-          retryable: false,
-          cause: refusal,
-        });
+        expect(failure).toBe(refusal);
       } else {
         expect(failure).toMatchObject({
           code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",

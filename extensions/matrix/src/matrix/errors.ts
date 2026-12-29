@@ -20,8 +20,14 @@ export function isMatrixNotFoundError(err: unknown): boolean {
   );
 }
 
+export function isMatrixForbiddenError(error: unknown): error is MatrixError {
+  return (
+    error instanceof MatrixError && error.httpStatus === 403 && error.errcode === "M_FORBIDDEN"
+  );
+}
+
 export function rethrowMatrixRoomPreparationError(error: unknown): never {
-  if (error instanceof MatrixError && error.httpStatus === 403 && error.errcode === "M_FORBIDDEN") {
+  if (isMatrixForbiddenError(error)) {
     throw new PlatformMessageNotDispatchedError(error.message, { cause: error, retryable: false });
   }
   throw error;

@@ -246,7 +246,11 @@ export abstract class MatrixClientBase {
       deviceId: opts.deviceId,
       logger: createMatrixJsSdkClientLogger("MatrixClient"),
       localTimeoutMs: this.localTimeoutMs,
-      fetchFn: guardedFetch,
+      fetchFn: async (resource, init) => {
+        const response = await guardedFetch(resource, init);
+        this.messageWireDispatchGuards.recordResponse(resource, init, response.status);
+        return response;
+      },
       scheduler: new MatrixSendScheduler(this, this.messageWireDispatchGuards),
       store: this.syncStore,
       cryptoCallbacks,

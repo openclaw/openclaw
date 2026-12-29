@@ -1090,6 +1090,17 @@ describe("delivery-queue recovery", () => {
       undefined,
     ],
     ["legacy exact refusal", new Error("chat not found"), undefined],
+    ["legacy missing user", new Error("user not found"), undefined],
+    [
+      "wrapped missing user",
+      new Error("lookup failed", { cause: new Error("user not found") }),
+      undefined,
+    ],
+    [
+      "missing user pre-connect",
+      Object.assign(new Error("user not found"), { code: "ECONNREFUSED", syscall: "connect" }),
+      1,
+    ],
     [
       "pre-connect before legacy prose",
       Object.assign(new Error("chat not found"), { code: "ECONNREFUSED", syscall: "connect" }),

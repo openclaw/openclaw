@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { MatrixError } from "matrix-js-sdk/lib/matrix.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getMatrixRuntime } from "../runtime.js";
 import { installMatrixTestRuntime, resetMatrixTestStores } from "../test-runtime.js";
@@ -374,3 +375,23 @@ it.each([false, true])(
     }
   },
 );
+
+it.each([
+  ["room", 403],
+  ["resume", 403],
+  ["room", 503],
+  ["resume", 503],
+] as const)("preserves saved-plan refusal phase %s status %s", async (phase, status) => {
+  await persist();
+  const refusal = new MatrixError(
+    { errcode: "M_FORBIDDEN", error: "Provider wording changed" },
+    status,
+  );
+  if (phase === "room") {
+    client.getMessageWireEventType.mockRejectedValueOnce(refusal);
+  } else {
+    client.sendMessage.mockRejectedValueOnce(refusal);
+  }
+  const result = await reconcileMatrixUnknownSend(reconciliationContext());
+  expect(result).toMatchObject({ status: "unresolved", retryable: status !== 403 });
+});
