@@ -692,6 +692,78 @@ describe("ModelSetupWizardRunner", () => {
     },
   );
 
+  it.each(["running", "timeout", "retained", "scope change"] as const)(
+    "keeps a replacement off the wire until the previous admission is settled (%s)",
+    async (mode) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      onTestFinished(
+        bindUiTimeouts((key) =>
+          key === "ui.model-setup.wizard-start"
+            ? 750
+            : key === "ui.model-setup.wizard-cancel"
+              ? 450
+              : undefined,
+        ),
+      );
+      const wire = new GatewayPendingRequests({ createRequestId: () => "wizard" });
+      const send = vi.fn();
+      const starts: string[] = [];
+      const cancellations: string[] = [];
+      let retrying = false;
+      let missing = false;
+      const client = createTestGatewayClient((name, raw, options) => {
+        const { sessionId } = raw as { sessionId: string };
+        if (name === "mcp.authLogin") {
+          starts.push(sessionId);
+          return starts.length === 1
+            ? wire.request({ send }, name, raw, options)
+            : { sessionId, done: true, status: "done" };
+        }
+        expect(name).toBe("wizard.cancel");
+        cancellations.push(sessionId);
+        if (retrying && !missing) {
+          return mode === "timeout"
+            ? wire.request({ send }, name, raw, options)
+            : { status: "running" };
+        }
+        throw new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: "wizard not found",
+          details: { code: "WIZARD_NOT_FOUND" },
+        });
+      });
+      const runner = createRunner({ getClient: () => client });
+      const original = runner.startMcpLogin("first");
+      await vi.advanceTimersByTimeAsync(mode === "retained" ? 750 : 1_200);
+      await original;
+      expect(runner.state.phase).toBe("error");
+      runner.close();
+      retrying = true;
+      const blocked = runner.startMcpLogin("replacement");
+      await vi.advanceTimersByTimeAsync(450);
+      expect(await blocked).toBeNull();
+      expect(runner.state.phase).toBe("error");
+      expect(starts).toHaveLength(1);
+      expect(new Set(cancellations)).toEqual(new Set(starts));
+      expect(wire.hasPending).toBe(false);
+
+      const before = cancellations.length;
+      if (mode === "scope change") {
+        Object.defineProperty(client, "recoveryScope", { get: () => "replacement-scope" });
+      } else {
+        missing = true;
+      }
+      runner.close();
+      expect(await runner.startMcpLogin("replacement")).toEqual({ startMethod: "mcp.authLogin" });
+      expect(starts).toHaveLength(2);
+      expect(cancellations.slice(before)).toEqual(mode === "scope change" ? [] : [starts[0]]);
+      expect(wire.hasPending).toBe(false);
+    },
+  );
+
   it.each(["queued", "sent"])(
     "retires a %s start without replay after the dialog expires",
     async (phase) => {

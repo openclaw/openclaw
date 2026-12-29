@@ -125,6 +125,13 @@ extension OnboardingAISetupModel {
             self.clock.now < self.deadline
         }
 
+        func verificationMilliseconds(defaults: UserDefaults) -> Int {
+            self.remainingMilliseconds(cappedAt: NativeTimeouts.milliseconds(
+                "macos.onboarding.verify",
+                default: OnboardingAISetupModel.setupDetectionRequestTimeoutMs,
+                defaults: defaults))
+        }
+
         func remainingMilliseconds(cappedAt capMs: Int) -> Int {
             OnboardingAISetupModel.remainingMilliseconds(
                 until: self.deadline,

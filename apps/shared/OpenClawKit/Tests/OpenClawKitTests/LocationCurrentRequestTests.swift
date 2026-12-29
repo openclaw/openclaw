@@ -92,12 +92,15 @@ struct LocationCurrentRequestTests {
 
     @MainActor
     private func resolve(cached: CLLocation, fresh: CLLocation, maxAgeMs: Int) async throws -> CLLocation {
-        try await LocationCurrentRequest.resolve(
-            manager: CachedLocationManager(cachedLocation: cached),
-            desiredAccuracy: .balanced,
-            maxAgeMs: maxAgeMs,
-            timeoutMs: 1000,
-            request: { fresh },
-            withTimeout: { _, operation in try await operation() })
+        let resolve: @MainActor (
+            CLLocationManager, OpenClawLocationAccuracy, Int?, Int?, @escaping @Sendable () async throws -> CLLocation,
+            LocationCurrentRequest.TimeoutRunner) async throws -> CLLocation = LocationCurrentRequest.resolve
+        return try await resolve(
+            CachedLocationManager(cachedLocation: cached),
+            .balanced,
+            maxAgeMs,
+            1000,
+            { fresh },
+            { _, operation in try await operation() })
     }
 }

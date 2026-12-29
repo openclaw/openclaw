@@ -247,6 +247,8 @@ Open **Operation timeouts** under **Settings → Gateway**, **Manual setup** bef
 
 Talk starts history reads for 12s after completion or 25s during recovery. Each read allows 15s. Setting `voiceHistory` or `voiceHistoryRecovery` also caps in-flight reads.
 
+Longer Mermaid phase limits extend the 20s watchdog unless you set `renderMermaid`.
+
 ## Wear OS companion
 
 Wear OS uses the paired phone's connection without storing Gateway credentials. Update both apps to select agents and sessions, read transcripts, type or dictate replies, stop runs, start realtime Talk, control the phone's Gateway connection, receive notifications, and hear optional spoken replies.

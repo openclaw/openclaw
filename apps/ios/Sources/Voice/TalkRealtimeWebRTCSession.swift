@@ -759,8 +759,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
             self.activeToolRuns[callId] = run
             let result = try await waitForChatResult(
                 run: run,
-                stream: completion.events,
-                timeoutMs: NativeTimeouts.milliseconds("ios.talk.toolResult", default: 45000))
+                stream: completion.events)
             if Task.isCancelled || self.stopped {
                 return
             }
@@ -891,12 +890,12 @@ final class TalkRealtimeWebRTCSession: NSObject {
 
     private func waitForChatResult(
         run: ConsultRun,
-        stream: AsyncStream<EventFrame>,
-        timeoutMs: Int) async throws -> String
+        stream: AsyncStream<EventFrame>) async throws -> String
     {
         let runId = run.id
         let target = run.target
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(timeoutMs))
+        let timeoutMs = NativeTimeouts.overrideMilliseconds("ios.talk.toolResult")
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(timeoutMs ?? 45000))
         let observedReply = ObservedConsultReply()
         let outcome = try await withThrowingTaskGroup(of: ConsultWaitOutcome.self) { group in
             group.addTask { [runId, target] in
@@ -960,7 +959,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
             return await Self.replyForEmptyFinal(
                 gateway: self.gateway,
                 runId: runId,
-                deadline: deadline,
+                deadline: timeoutMs == nil ? nil : deadline,
                 observedReply: observedReply)
         }
     }
@@ -1006,7 +1005,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
     static func replyForEmptyFinal(
         gateway: GatewayNodeSession,
         runId: String,
-        deadline: ContinuousClock.Instant,
+        deadline: ContinuousClock.Instant?,
         observedReply: ObservedConsultReply) async -> String
     {
         if let text = await observedReply.text {
@@ -1019,20 +1018,22 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private static func agentWait(
         gateway: GatewayNodeSession,
         runId: String,
-        deadline: ContinuousClock.Instant) async throws -> AgentWaitResponse?
+        deadline: ContinuousClock.Instant?) async throws -> AgentWaitResponse?
     {
         try Task.checkCancellation()
+        let waitMs = self.agentWaitSliceMs
+        let graceMs = NativeTimeouts.milliseconds("ios.talk.toolWaitGrace", default: 15000)
         guard let budget = RealtimeTalkTerminalReply.waitBudget(
-            remaining: ContinuousClock.now.duration(to: deadline),
-            waitMs: agentWaitSliceMs,
-            graceMs: NativeTimeouts.milliseconds("ios.talk.toolWaitGrace", default: 15000))
+            remaining: deadline.map { ContinuousClock.now.duration(to: $0) } ?? .milliseconds(waitMs + graceMs),
+            waitMs: waitMs,
+            graceMs: graceMs)
         else { return nil }
         let request = OpenClawChatGatewayRequests.agentWait(
             runID: runId,
             timeoutMs: budget.waitMs,
             requestGraceMs: budget.graceMs)
         let response = try await gateway.request(request)
-        guard ContinuousClock.now < deadline else { return nil }
+        if let deadline, ContinuousClock.now >= deadline { return nil }
         return try JSONDecoder().decode(AgentWaitResponse.self, from: response)
     }
 

@@ -120,11 +120,13 @@ final class TalkRealtimeConsultCancellationTests: XCTestCase {
     }
 
     func testEmptyFinalSpeaksTheRunReplyFromAgentWait() async throws {
-        let cases: [(String, String)] = [
-            (#"{"disposition":"visible","text":"The violet badger is ready."}"#, "The violet badger is ready."),
-            (#"{"disposition":"empty"}"#, "OpenClaw finished with no text."),
+        let visible = #"{"disposition":"visible","text":"The violet badger is ready."}"#
+        let cases: [(String, String, Duration?)] = [
+            (visible, "The violet badger is ready.", nil),
+            (visible, "The violet badger is ready.", .seconds(2)),
+            (#"{"disposition":"empty"}"#, "OpenClaw finished with no text.", .seconds(2)),
         ]
-        for (terminalReplyJSON, spoken) in cases {
+        for (terminalReplyJSON, spoken, remaining) in cases {
             let requests = ConsultRequestCapture()
             let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
                 let data: Data
@@ -164,7 +166,7 @@ final class TalkRealtimeConsultCancellationTests: XCTestCase {
             let reply = await TalkRealtimeWebRTCSession.replyForEmptyFinal(
                 gateway: gateway,
                 runId: "queued-run",
-                deadline: .now.advanced(by: .seconds(2)),
+                deadline: remaining.map { ContinuousClock.now.advanced(by: $0) },
                 observedReply: TalkRealtimeWebRTCSession.ObservedConsultReply())
             await gateway.disconnect()
 
@@ -174,7 +176,11 @@ final class TalkRealtimeConsultCancellationTests: XCTestCase {
             let params = try XCTUnwrap(JSONSerialization.jsonObject(with: wait) as? [String: Any])["params"]
             XCTAssertEqual((params as? [String: Any])?["runId"] as? String, "queued-run")
             let waitMs = try XCTUnwrap((params as? [String: Any])?["timeoutMs"] as? Int)
-            XCTAssertTrue((1...2000).contains(waitMs))
+            if remaining == nil {
+                XCTAssertEqual(waitMs, 3000)
+            } else {
+                XCTAssertTrue((1...2000).contains(waitMs))
+            }
         }
     }
 

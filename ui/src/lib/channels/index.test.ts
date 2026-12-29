@@ -739,6 +739,48 @@ describe("channels controller DM pairing", () => {
 });
 
 describe("channel refresh sequencing", () => {
+  it.each([undefined, 750, 20_000])(
+    "publishes the probe snapshot after the server uses its full budget (configured=%s)",
+    async (configured) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      onTestFinished(
+        bindUiTimeouts((key) => (key === "ui.channels.probe" ? configured : undefined)),
+      );
+      const wire = new GatewayPendingRequests({
+        createRequestId: () => "probe",
+        requestTimeoutMs: 30_000,
+      });
+      const send = vi.fn();
+      const channels = createStaticChannelCapability((method, params, options) =>
+        wire.request({ send }, method, params, options),
+      );
+      const budget = configured ?? 8_000;
+      const first = channels.refresh(true);
+      const { id, method, params } = JSON.parse(send.mock.calls[0]![0]);
+      expect({ method, params }).toEqual({
+        method: "channels.status",
+        params: { probe: true, timeoutMs: budget },
+      });
+      await vi.advanceTimersByTimeAsync(Math.max(budget, 1000) + 25);
+      const snapshot = createChannelsSnapshot("unhealthy");
+      wire.handleResponse({ type: "res", id, ok: true, payload: snapshot });
+      await first;
+      expect(channels.state.channelsError).toBeNull();
+      expect(channels.state.channelsSnapshot).toEqual(snapshot);
+
+      const stalled = channels.refresh(true);
+      await vi.advanceTimersByTimeAsync((configured === undefined ? 30_000 : budget + 5_000) - 1);
+      expect(wire.hasPending).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      await stalled;
+      expect(wire.hasPending).toBe(false);
+      expect(channels.state.channelsError).toMatch(/timed out/);
+    },
+  );
+
   it.each(["pending", "settling"] as const)(
     "coalesces config changes ahead of a probe while the status read is %s",
     async (probeTiming) => {

@@ -9,6 +9,21 @@ struct ChatMermaidRendererTests {
         background: "#ffffff", foreground: "#111111", muted: "#666666",
         border: "#aaaaaa", accent: "#cc3333", fontFamily: "system-ui", darkMode: false)
 
+    @Test func `native watchdog accommodates longer render phases unless explicitly limited`() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for (settings, expected) in [
+            ([:], 20000),
+            (["mermaid.render": 30000], 35000),
+            (["mermaid.render": 30000, "chat.mermaidWatchdog": 1000], 1000),
+            (["mermaid.frame-load": 17000, "mermaid.image-decode": 8000], 25000),
+        ] {
+            defaults.set(settings, forKey: "timeouts")
+            #expect(ChatMermaidRenderer.RenderTimeouts(defaults: defaults).watchdogMs == expected)
+        }
+    }
+
     @Test func `canceling a coalesced subscriber leaves the other render alive`() async throws {
         let renderer = ChatMermaidRenderer()
         let request = self.request("flowchart LR\nA-->B")

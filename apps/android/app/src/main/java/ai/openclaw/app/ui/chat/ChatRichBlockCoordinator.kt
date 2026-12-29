@@ -13,11 +13,16 @@ internal enum class ChatRichBlockKind(
 ) {
   Math("katex", "renderMath", "ChatMathBridge", OperationTimeout.RenderMath, 4 * 1024 * 1024, 1024 * 1024),
 
-  // The shared Mermaid renderer has a 15 s watchdog; leave time for its result and image decode.
   Mermaid("mermaid", "renderMermaid", "ChatMermaidBridge", OperationTimeout.RenderMermaid, 12 * 1024 * 1024, 4 * 1024 * 1024),
   ;
 
-  val timeoutMillis: Long get() = timeout.millis
+  val timeoutMillis: Long
+    get() {
+      if (this != Mermaid) return timeout.millis
+      timeout.overrideMs?.let { return it }
+      val phases = listOf(OperationTimeout.MermaidFrameLoad, OperationTimeout.MermaidRender, OperationTimeout.MermaidImageDecode)
+      return checkNotNull(timeout.fallbackMs) + phases.sumOf { (it.millis - checkNotNull(it.fallbackMs)).coerceAtLeast(0) }
+    }
 }
 
 internal sealed interface ChatRichBlockRequest {

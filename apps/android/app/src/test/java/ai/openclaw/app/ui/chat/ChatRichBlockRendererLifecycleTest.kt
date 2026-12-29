@@ -1,5 +1,8 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.wear.shared.OperationTimeoutSettings
+import android.content.Context
+import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
@@ -13,10 +16,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(
@@ -32,7 +37,24 @@ class ChatRichBlockRendererLifecycleTest {
 
   @Test
   fun destroyingMermaidHostRetiresDocumentBeforeReentrantRender() {
-    assertHostDestruction(ChatRichBlockKind.Mermaid)
+    val store = RuntimeEnvironment.getApplication().getSharedPreferences("render-timeouts", Context.MODE_PRIVATE)
+    OperationTimeoutSettings.install(store, watch = false)
+    try {
+      fun checkWatchdog(
+        settings: String,
+        expectedMs: Long,
+      ) {
+        assertTrue(OperationTimeoutSettings.save(settings))
+        assertEquals(settings, expectedMs, ChatRichBlockKind.Mermaid.timeoutMillis)
+      }
+      checkWatchdog("{}", 20_000)
+      checkWatchdog("""{"mermaidRender":30000,"renderMermaid":1000}""", 1_000)
+      checkWatchdog("""{"mermaidFrameLoad":17000,"mermaidImageDecode":8000}""", 25_000)
+      checkWatchdog("""{"mermaidRender":30000}""", 35_000)
+      assertHostDestruction(ChatRichBlockKind.Mermaid)
+    } finally {
+      OperationTimeoutSettings.save("{}")
+    }
   }
 
   private fun assertHostDestruction(kind: ChatRichBlockKind) {
@@ -52,6 +74,11 @@ class ChatRichBlockRendererLifecycleTest {
     val shellUrl = "$CHAT_RENDER_ORIGIN/assets/${kind.assetDirectory}/index.html"
     retiredClient.onPageFinished(retired, shellUrl)
     assertTrue(shadowOf(retired).lastEvaluatedJavascript.contains("old"))
+    if (kind == ChatRichBlockKind.Mermaid) {
+      assertTrue(shadowOf(retired).lastEvaluatedJavascript.contains("30000"))
+      shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(25))
+      assertNull(outcome)
+    }
 
     oldActivity.pause().stop().destroy()
     try {

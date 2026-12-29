@@ -1,3 +1,4 @@
+import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   ChannelsPairingApproveParams,
@@ -402,7 +403,9 @@ export function createChannelCapability(gateway: {
           probe,
           timeoutMs: timeoutMs ?? 8_000,
         },
-        ...(timeoutMs === undefined ? ([] as const) : ([{ timeoutMs }] as const)),
+        ...(timeoutMs === undefined
+          ? ([] as const)
+          : ([{ timeoutMs: addTimerTimeoutGraceMs(timeoutMs) }] as const)),
       );
       if (!isCurrent() || channelsInvalidated) {
         return;

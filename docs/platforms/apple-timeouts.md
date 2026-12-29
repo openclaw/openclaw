@@ -32,7 +32,7 @@ timeout overrides, not other preferences.
 
 ## Shared operations
 
-Diagram rendering has a total wait (`chat.mermaidWatchdog`, 20,000 ms) and separate WebView limits: `mermaid.frame-load` and `mermaid.render` (15,000 ms each), and `mermaid.image-decode` (5,000 ms). Set the total high enough for the phases you want to allow.
+Diagram rendering has a total wait (`chat.mermaidWatchdog`, 20,000 ms) and separate WebView limits: `mermaid.frame-load` and `mermaid.render` (15,000 ms each), and `mermaid.image-decode` (5,000 ms). Increasing a phase limit extends the default total by the same amount. An explicit total takes precedence.
 
 All entries below are integer milliseconds. The budgets limit waiting; they do
 not extend a credential, a signed approval, a server's deadline, or a platform
@@ -133,14 +133,14 @@ Platform-specific keys follow. Each value is in milliseconds unless marked other
 | `ios.background.reconnectGrace`, `ios.share.send`                                                                     | 25000                                                                                                                                 |
 | `ios.chat.dictationCapture`, `ios.esp.connect`, `ios.talk.mediaReady`                                                 | 30000                                                                                                                                 |
 | `ios.usage.read`                                                                                                      | 30000 per report/model/plan read; explicit plan refresh window observes any shorter configured read deadline                          |
-| `ios.talk.toolResult`                                                                                                 | 45000                                                                                                                                 |
+| `ios.talk.toolResult`                                                                                                 | 45000 for live events. An override also caps the separate 3000 receipt wait plus 15000 response allowance.                            |
 | `ios.chat.speech`, `ios.chat.transcript`                                                                              | 60000                                                                                                                                 |
 | `ios.talk.voiceSelection`                                                                                             | 70000                                                                                                                                 |
 | `ios.watch.replyObservation`                                                                                          | 75000 per observation. Overrides reserve time for the response and history after the server wait.                                     |
 | `ios.media.upload`, `ios.watch.spokenReply`                                                                           | 90000                                                                                                                                 |
 | `ios.plugins.install`                                                                                                 | 120000                                                                                                                                |
 | `ios.talk.speech`                                                                                                     | 125000                                                                                                                                |
-| `ios.gateway.accessSignIn`                                                                                            | 300000 overall maximum; 10 attempts; 60000 per transfer poll                                                                          |
+| `ios.gateway.accessSignIn`                                                                                            | 300000 or 10 attempts by default. An override sets the total. Each poll uses `ios.gateway.accessRequest` (60000 here).                |
 | `ios.model.signIn`                                                                                                    | 1560000                                                                                                                               |
 | `ios.talk.offerHTTP`                                                                                                  | Foundation request default (normally 60000)                                                                                           |
 | `ios.controlUI.navigation`                                                                                            | WebKit URLRequest default (normally 60000)                                                                                            |
@@ -194,7 +194,7 @@ Cloudflare Access allows 300 seconds for sign-in (`macos.cloudflare.login`), 15 
 | `macos.onboarding.reconcile`                                                                             | 45000                                                                                          |
 | `macos.browser.extensionSetup`, `macos.chat.speech`, `macos.node.threadCatalog`                          | 60000                                                                                          |
 | `macos.browser.import`, `macos.dashboard.documentLoad`, `macos.gateway.startup`                          | 120000                                                                                         |
-| `macos.onboarding.verify`                                                                                | 150000                                                                                         |
+| `macos.onboarding.verify`                                                                                | 150000 normally, 40000 when reconciling after restart, capped by time left for reconciliation. |
 | `macos.gateway.coldStart`, `macos.node.startup`                                                          | 300000                                                                                         |
 | `macos.cli.gatewayConnect`                                                                               | 310000 (caller deadline wins for saved gateway connection)                                     |
 | `macos.wizard.start`                                                                                     | 600000; start RPC only                                                                         |

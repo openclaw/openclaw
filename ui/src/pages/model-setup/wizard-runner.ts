@@ -41,7 +41,16 @@ export type { ModelSetupWizardCompletion, WizardRunnerOptions } from "./wizard-r
 
 export type McpCardOrigin = { agentId: string; sessionKey: string };
 
-const expiredAdmissions = new WeakMap<WizardSession["client"], () => Promise<void>>();
+const expiredAdmissions = new WeakMap<
+  WizardSession["client"],
+  { session: WizardSession; reconcile: () => Promise<boolean> }
+>();
+
+function forgetExpiredAdmission(session: WizardSession): void {
+  if (expiredAdmissions.get(session.client)?.session === session) {
+    expiredAdmissions.delete(session.client);
+  }
+}
 
 function reserveSignInHandoff(deferBrowserTab = false): SignInHandoff | undefined {
   if (hasNativeExternalLink()) {
@@ -235,20 +244,11 @@ export class ModelSetupWizardRunner {
       abortController: new AbortController(),
       startMethod,
       activationTargetId,
-      onTerminalResult: this.options.onStart?.(
-        startMethod,
-        "kind" in params
-          ? params
-          : startMethod === "openclaw.setup.auth.start" && "authChoice" in params
-            ? { ...params, kind: "provider-auth", wizard }
-            : startMethod === "models.authLogin"
-              ? { kind: "provider-login", wizard }
-              : undefined,
-      ),
     };
     this.pendingSignIn = undefined;
     this.session = session;
     this.setState({ phase: "starting", authChoice });
+    let dispatched = false;
     try {
       const agentId =
         "agentId" in params
@@ -264,15 +264,21 @@ export class ModelSetupWizardRunner {
         "ui.model-setup.wizard-cancel",
         MODEL_SETUP_AUTH_START_TIMEOUT_MS,
       );
-      const scope = client.recoveryScope;
-      const sendStart = () =>
-        client.request<WizardStartResult>(
+      const sendStart = () => {
+        dispatched = true;
+        session.onTerminalResult = this.options.onStart?.(
           startMethod,
-          {
-            sessionId: session.sessionId,
-            ...params,
-            ...(agentId ? { agentId } : {}),
-          },
+          "kind" in params
+            ? params
+            : startMethod === "openclaw.setup.auth.start" && "authChoice" in params
+              ? { ...params, kind: "provider-auth", wizard }
+              : startMethod === "models.authLogin"
+                ? { kind: "provider-login", wizard }
+                : undefined,
+        );
+        return client.request<WizardStartResult>(
+          startMethod,
+          { sessionId: session.sessionId, ...params, ...(agentId ? { agentId } : {}) },
           {
             timeoutMs: addTimerTimeoutGraceMs(startMs, cleanupMs),
             signal: session.abortController.signal,
@@ -280,44 +286,8 @@ export class ModelSetupWizardRunner {
             background: true,
           },
         );
-      const previous = expiredAdmissions.get(client);
-      const request = (
-        previous
-          ? previous().then(() => {
-              session.abortController.signal.throwIfAborted();
-              return sendStart();
-            })
-          : sendStart()
-      ).catch((error: unknown): ModelSetupWizardResult => {
-        if (
-          error instanceof GatewayProtocolRequestTimeoutError &&
-          error.requestSent &&
-          !this.isRetired(session)
-        ) {
-          const reconcile = async () => {
-            if (!this.isRetired(session) && client.recoveryScope === scope) {
-              const result = await this.cancelSession(session);
-              if (!result || result.status === "running") {
-                return;
-              }
-            }
-            if (expiredAdmissions.get(client) === reconcile) {
-              expiredAdmissions.delete(client);
-            }
-          };
-          expiredAdmissions.set(client, reconcile);
-          void reconcile();
-        }
-        if (!isSetupAdmissionBusyError(error)) {
-          throw error;
-        }
-        return {
-          done: true,
-          status: "not-admitted",
-          error: formatUiError(error, this.options.requestFailedMessage()),
-        };
-      });
-      const started = await this.awaitWizardStart(session, request, startMs);
+      };
+      const started = await this.awaitWizardStart(session, sendStart, startMs);
       if (started.done) {
         return this.applyResult(session, started, onAdmissionRefusal);
       }
@@ -328,7 +298,7 @@ export class ModelSetupWizardRunner {
       }
       return await this.requestNext(session);
     } catch (error) {
-      this.handleError(error, session);
+      this.handleError(error, session, dispatched);
       return null;
     }
   }
@@ -477,22 +447,87 @@ export class ModelSetupWizardRunner {
 
   private async awaitWizardStart(
     session: WizardSession,
-    request: Promise<ModelSetupWizardResult>,
+    sendStart: () => Promise<WizardStartResult>,
     timeoutMs: number,
   ): Promise<ModelSetupWizardResult> {
+    const {
+      client,
+      abortController: { signal },
+    } = session;
+    const scope = client.recoveryScope;
+    let awaitingReply = false;
     let timedOut = false;
-    const retainedRequest = request.then(async (result) => {
-      if (timedOut) {
-        if (result.done) {
-          this.reportTerminalResult(session, result);
-        } else {
-          await this.cancelSession(session);
+    const remember = () => {
+      if (this.isRetired(session) || client.recoveryScope !== scope) {
+        return false;
+      }
+      expiredAdmissions.set(client, {
+        session,
+        reconcile: async () => {
+          if (this.isRetired(session) || client.recoveryScope !== scope) {
+            forgetExpiredAdmission(session);
+            return true;
+          }
+          // A missing ID before admission finishes does not settle a retained start.
+          return !awaitingReply && this.cancelSession(session, true);
+        },
+      });
+      return true;
+    };
+    const start = async (): Promise<ModelSetupWizardResult> => {
+      const previous = expiredAdmissions.get(client);
+      if (previous) {
+        const settled = await previous.reconcile();
+        signal.throwIfAborted();
+        if (!settled) {
+          return {
+            done: true,
+            status: "not-admitted",
+            error: this.options.gatewayNotRespondingMessage(),
+          };
         }
+      }
+      awaitingReply = true;
+      try {
+        return await sendStart();
+      } catch (error) {
+        if (
+          error instanceof GatewayProtocolRequestTimeoutError &&
+          error.requestSent &&
+          remember()
+        ) {
+          void this.cancelSession(session);
+        } else {
+          forgetExpiredAdmission(session);
+        }
+        if (!isSetupAdmissionBusyError(error)) {
+          throw error;
+        }
+        return {
+          done: true,
+          status: "not-admitted",
+          error: formatUiError(error, this.options.requestFailedMessage()),
+        };
+      } finally {
+        awaitingReply = false;
+      }
+    };
+    const retainedRequest = start().then(async (result) => {
+      if (result.done) {
+        forgetExpiredAdmission(session);
+        if (timedOut) {
+          this.reportTerminalResult(session, result);
+        }
+      } else if (timedOut) {
+        await this.cancelSession(session);
       }
       return result;
     });
     return await raceWithTimeout(retainedRequest, timeoutMs, () => {
       timedOut = true;
+      if (awaitingReply && this.session === session) {
+        remember();
+      }
       throw new Error(this.options.gatewayNotRespondingMessage());
     });
   }
@@ -680,7 +715,7 @@ export class ModelSetupWizardRunner {
     }, 1000);
   }
 
-  private handleError(error: unknown, session: WizardSession): void {
+  private handleError(error: unknown, session: WizardSession, cancel = true): void {
     if (session !== this.session || session.suspended) {
       return;
     }
@@ -691,7 +726,7 @@ export class ModelSetupWizardRunner {
     const sessionExpired = isWizardNotFoundError(error);
     if (sessionExpired) {
       this.options.onSessionMissing?.();
-    } else {
+    } else if (cancel) {
       void this.cancelSession(session);
     }
     const message = sessionExpired
@@ -700,17 +735,28 @@ export class ModelSetupWizardRunner {
     this.setState({ phase: "error", message });
   }
 
-  private async cancelSession(session: WizardSession): Promise<WizardStatusResult | undefined> {
+  private async cancelSession(session: WizardSession, missingIsSettled = false): Promise<boolean> {
     try {
-      return await this.sendCancellation(
+      const result = await this.sendCancellation(
         session,
         session.startMethod === "models.authLogin" ||
           session.startMethod === "mcp.authLogin" ||
           session.startMethod === "openclaw.setup.runtime.start",
       );
-    } catch {
-      return undefined;
+      if (
+        result?.status !== "cancelled" &&
+        result?.status !== "done" &&
+        result?.status !== "error"
+      ) {
+        return false;
+      }
+    } catch (error) {
+      if (!missingIsSettled || !isWizardNotFoundError(error)) {
+        return false;
+      }
     }
+    forgetExpiredAdmission(session);
+    return true;
   }
 
   private async sendCancellation(

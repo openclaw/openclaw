@@ -30,12 +30,29 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
 
     static let shared = ChatMermaidRenderer()
 
+    struct RenderTimeouts {
+        let frameMs: Int
+        let renderMs: Int
+        let decodeMs: Int
+        let watchdogMs: Int
+
+        init(defaults: UserDefaults = .standard) {
+            self.frameMs = NativeTimeouts.milliseconds("mermaid.frame-load", default: 15000, defaults: defaults)
+            self.renderMs = NativeTimeouts.milliseconds("mermaid.render", default: 15000, defaults: defaults)
+            self.decodeMs = NativeTimeouts.milliseconds("mermaid.image-decode", default: 5000, defaults: defaults)
+            let extra = max(0, self.frameMs - 15000) + max(0, self.renderMs - 15000) + max(0, self.decodeMs - 5000)
+            self.watchdogMs = NativeTimeouts.overrideMilliseconds("chat.mermaidWatchdog", defaults: defaults) ??
+                (20000 + extra)
+        }
+    }
+
     private final class Job {
         enum Phase { case loading, rendering, snapshot }
 
         let id = UUID()
         let startedAt = ProcessInfo.processInfo.systemUptime
         let request: ChatMermaidRequest
+        lazy var timeouts = RenderTimeouts()
         var completions: [UUID: Completion]
         var phase = Phase.loading
 
@@ -148,7 +165,7 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
         }
         // Native cancellation can replace WebKit even if synchronous diagram
         // layout prevents the JavaScript watchdog from running.
-        let timeoutMs = NativeTimeouts.milliseconds("chat.mermaidWatchdog", default: 20000)
+        let timeoutMs = job.timeouts.watchdogMs
         self.timeout = Task { [weak self, weak job] in
             do { try await Task.sleep(for: .milliseconds(timeoutMs)) } catch { return }
             guard let self, let job, self.active === job else { return }
@@ -205,9 +222,9 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
         #endif
         var arguments = job.request.arguments(id: job.id)
         arguments["timeouts"] = [
-            "mermaid.frame-load": NativeTimeouts.milliseconds("mermaid.frame-load", default: 15000),
-            "mermaid.render": NativeTimeouts.milliseconds("mermaid.render", default: 15000),
-            "mermaid.image-decode": NativeTimeouts.milliseconds("mermaid.image-decode", default: 5000),
+            "mermaid.frame-load": job.timeouts.frameMs,
+            "mermaid.render": job.timeouts.renderMs,
+            "mermaid.image-decode": job.timeouts.decodeMs,
         ]
         webView.callAsyncJavaScript(
             functionBody,

@@ -287,6 +287,30 @@ struct OpenClawIDOwnerEnrollmentTests {
         #expect(await store.saved == nil)
     }
 
+    @Test func `admission settles both trust writes when persistence outlasts the wait`() async throws {
+        let vectors = try Vectors()
+        let keys = try vectors.keys
+        let discovery = try Discovery(vectors: vectors)
+        try await discovery.publish(seq: 2, listed: true)
+        let deviceStore = TrustStore()
+        let nodeStore = TrustStore(commitDelay: .milliseconds(600))
+        let client = try OpenClawIDOwnerEnrollmentClient(
+            discoveryOrigin: #require(URL(string: "https://discovery.example.test")),
+            deviceStore: deviceStore,
+            nodeStore: nodeStore,
+            http: discovery,
+            now: { (try? vectors.now) ?? 0 })
+        let enrolled = try await client.awaitAdmission(
+            session: Self.session,
+            claw: vectors.claw,
+            rootFingerprint: vectors.text("kit", "root_fp"),
+            keys: keys,
+            timeout: 0.5)
+        #expect(try enrolled.rootFingerprint == vectors.text("kit", "root_fp"))
+        #expect(await nodeStore.saved?.peerKey == keys.node?.peerKey)
+        #expect(await deviceStore.saved?.peerKey == keys.peer.peerKey)
+    }
+
     @Test func `a kit for another claw signs nothing`() async throws {
         let vectors = try Vectors()
         let discovery = try Discovery(vectors: vectors)
@@ -547,6 +571,12 @@ struct OpenClawIDOwnerEnrollmentTests {
     }
 
     private actor TrustStore: OpenClawIDNodeTrustStore {
+        private let commitDelay: Duration
+
+        init(commitDelay: Duration = .zero) {
+            self.commitDelay = commitDelay
+        }
+
         var saved: OpenClawIDNodeTrustTarget?
         var observed: OpenClawIDNodeTrustState?
         func load(hostname _: String) -> OpenClawIDNodeTrustState? {
@@ -564,7 +594,8 @@ struct OpenClawIDOwnerEnrollmentTests {
             }
         }
 
-        func commit(_ target: OpenClawIDNodeTrustTarget) throws {
+        func commit(_ target: OpenClawIDNodeTrustTarget) async throws {
+            if self.commitDelay > .zero { try await Task.sleep(for: self.commitDelay) }
             try OpenClawIDNodeTrust.validateCommit(target.state, replacing: self.observed)
             self.observed = target.state
             self.saved = target

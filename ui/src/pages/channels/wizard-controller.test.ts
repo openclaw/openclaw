@@ -1,9 +1,11 @@
 // @vitest-environment node
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { GatewayPendingRequests } from "../../../../packages/gateway-client/src/pending-request.ts";
 import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { WizardStep } from "../../api/types.ts";
+import { bindUiTimeouts } from "../../lib/ui-timeouts.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   createWizardTestController as createController,
@@ -45,6 +47,7 @@ const scripted = (...steps: Array<[string, unknown]>) => createController(replie
 afterEach(() => vi.useRealTimers());
 
 const boundedStep = { timeoutMs: null, signal: expect.any(AbortSignal), background: true };
+const retainedStart = { ...boundedStep, timeoutMs: 125_000, retainSentResultOnAbort: true };
 
 it("does not treat a colliding owner selection as the channel presentation", async () => {
   const owner = running(
@@ -224,7 +227,7 @@ it.each([
     expect(controller.state).toEqual({ phase: "error", channel: "telegram", message });
     await controller.cancel();
     expect(request.mock.calls).toEqual([
-      ["wizard.start", { flow: "channels", channel: "telegram" }, boundedStep],
+      ["wizard.start", { flow: "channels", channel: "telegram" }, retainedStart],
       [
         "wizard.next",
         { sessionId: "s1", answer: { stepId: "step-token", value: "secret-token" } },
@@ -265,7 +268,7 @@ it.each([
       expect(controller.state).toEqual({ phase: "error", channel: "telegram", message });
     }
     expect(request.mock.calls).toEqual([
-      ["wizard.start", { flow: "channels", channel: "telegram" }, boundedStep],
+      ["wizard.start", { flow: "channels", channel: "telegram" }, retainedStart],
     ]);
   },
 );
@@ -298,7 +301,74 @@ it("cancels a stale in-flight start so the gateway session is not leaked", async
   await start;
   await Promise.resolve();
   expect(controller.state).toEqual({ phase: "idle" });
-  expect(request).toHaveBeenCalledWith("wizard.cancel", { sessionId: "s-stale" });
+  expect(request).toHaveBeenCalledWith("wizard.cancel", { sessionId: "s-stale" }, boundedStep);
+});
+
+it.each([undefined, 750, 180_000])(
+  "retires a stalled channel start after its finite late-reply window (budget=%s)",
+  async (configured) => {
+    vi.useFakeTimers();
+    onTestFinished(
+      bindUiTimeouts((key) => (key === "ui.channels.wizard-step" ? configured : undefined)),
+    );
+    const stepMs = configured ?? 120_000;
+    const wire = new GatewayPendingRequests({ createRequestId: () => "channel-start" });
+    const send = vi.fn();
+    const { controller, request } = createController(async (method, params, options) =>
+      wire.request({ send }, method, params, options),
+    );
+    const starting = controller.start("telegram");
+    await vi.advanceTimersByTimeAsync(stepMs - 1);
+    expect(controller.state.phase).toBe("starting");
+    await vi.advanceTimersByTimeAsync(1);
+    await starting;
+    expect(controller.state).toMatchObject({
+      phase: "error",
+      message: "wizard request timed out: wizard.start",
+    });
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(wire.hasPending).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wire.hasPending).toBe(false);
+    wire.handleResponse({
+      type: "res",
+      id: JSON.parse(send.mock.calls[0]![0]).id,
+      ok: true,
+      payload: running(selectStep, "too-late"),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("cancels a retained channel admission within a bounded cleanup request", async () => {
+  vi.useFakeTimers();
+  onTestFinished(bindUiTimeouts((key) => (key === "ui.channels.wizard-step" ? 750 : undefined)));
+  const wire = new GatewayPendingRequests({ createRequestId: () => "wizard" });
+  const send = vi.fn();
+  const { controller } = createController(async (method, params, options) =>
+    wire.request({ send }, method, params, options),
+  );
+  const starting = controller.start("telegram");
+  await vi.advanceTimersByTimeAsync(751);
+  await starting;
+  wire.handleResponse({
+    type: "res",
+    id: JSON.parse(send.mock.calls[0]![0]).id,
+    ok: true,
+    payload: running(selectStep, "late"),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(send.mock.calls[1]![0])).toMatchObject({
+    method: "wizard.cancel",
+    params: { sessionId: "late" },
+  });
+  await vi.advanceTimersByTimeAsync(749);
+  expect(wire.hasPending).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(wire.hasPending).toBe(false);
+  expect(controller.state.phase).toBe("error");
 });
 
 it("cancels a session created after a local start timeout so retry can proceed", async () => {
@@ -339,7 +409,7 @@ it("cancels a session created after a local start timeout so retry can proceed",
   firstStartResult.resolve(running(selectStep, "s-timeout"));
   await Promise.resolve();
   await Promise.resolve();
-  expect(request).toHaveBeenCalledWith("wizard.cancel", { sessionId: "s-timeout" });
+  expect(request).toHaveBeenCalledWith("wizard.cancel", { sessionId: "s-timeout" }, boundedStep);
   expect(runningSession).toBeNull();
 
   await controller.start("telegram");

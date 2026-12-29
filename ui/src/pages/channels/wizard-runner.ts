@@ -1,4 +1,5 @@
 import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
+import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { raceWithTimeout } from "@openclaw/retry";
 import type { WizardStartResult } from "../../../../packages/gateway-protocol/src/index.ts";
@@ -18,32 +19,32 @@ async function requestWithTimeout<T>(
 ): Promise<T> {
   let timedOut = false;
   const controller = new AbortController();
+  const stepMs = resolveUiTimeoutMs("ui.channels.wizard-step", WIZARD_STEP_TIMEOUT_MS);
   const request = client
-    .request<T>(method, params, { timeoutMs: null, signal: controller.signal, background: true })
+    .request<T>(method, params, {
+      timeoutMs: onLateResult ? addTimerTimeoutGraceMs(stepMs) : null,
+      signal: controller.signal,
+      ...(onLateResult ? { retainSentResultOnAbort: true } : {}),
+      background: true,
+    })
     .then((result) => {
       if (timedOut) {
         onLateResult?.(result);
       }
       return result;
     });
-  return await raceWithTimeout(
-    request,
-    resolveUiTimeoutMs("ui.channels.wizard-step", WIZARD_STEP_TIMEOUT_MS),
-    () => {
-      timedOut = true;
-      if (!onLateResult) {
-        controller.abort();
-      }
-      throw new Error(`wizard request timed out: ${method}`);
-    },
-  );
+  return await raceWithTimeout(request, stepMs, () => {
+    timedOut = true;
+    controller.abort();
+    throw new Error(`wizard request timed out: ${method}`);
+  });
 }
 
 function cancelRunningWizardResult(client: WizardGatewayClient, result: WizardStartResult): void {
   if (!result.sessionId || result.done) {
     return;
   }
-  void client.request("wizard.cancel", { sessionId: result.sessionId }).catch(() => {});
+  void requestWithTimeout(client, "wizard.cancel", { sessionId: result.sessionId }).catch(() => {});
 }
 
 export type ChannelWizardState =

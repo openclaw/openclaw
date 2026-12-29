@@ -12,7 +12,26 @@ public enum LocationCurrentRequest {
         desiredAccuracy: OpenClawLocationAccuracy,
         maxAgeMs: Int?,
         timeoutMs: Int?,
-        defaults: UserDefaults = .standard,
+        request: @escaping @Sendable () async throws -> CLLocation,
+        withTimeout: TimeoutRunner) async throws -> CLLocation
+    {
+        try await self.resolve(
+            manager: manager,
+            desiredAccuracy: desiredAccuracy,
+            maxAgeMs: maxAgeMs,
+            timeoutMs: timeoutMs,
+            defaults: .standard,
+            request: request,
+            withTimeout: withTimeout)
+    }
+
+    @MainActor
+    static func resolve(
+        manager: CLLocationManager,
+        desiredAccuracy: OpenClawLocationAccuracy,
+        maxAgeMs: Int?,
+        timeoutMs: Int?,
+        defaults: UserDefaults,
         request: @escaping @Sendable () async throws -> CLLocation,
         withTimeout: TimeoutRunner) async throws -> CLLocation
     {

@@ -1177,8 +1177,7 @@ extension OnboardingAISetupModel {
                     before: before,
                     after: detection.persistedActivationState)
             else { return false }
-            let verifyTimeoutMs = deadline.remainingMilliseconds(
-                cappedAt: self.detectTimeoutMs)
+            let verifyTimeoutMs = deadline.verificationMilliseconds(defaults: self.defaults)
             guard verifyTimeoutMs > 0 else { return false }
             guard let verifyData = try? await self.gateway.request(
                 method: "openclaw.setup.verify",
