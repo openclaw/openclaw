@@ -75,7 +75,7 @@ function captureToolPreview(
   }
 }
 type TextProjection = { text: string; end: number };
-export type AssistantTextSlice = { end: number; owner: number };
+export type AssistantTextSlice = { end: number; owner: number; available?: number };
 type TextArrival = {
   pendingOutput?: "text" | "tool" | { confirmed?: boolean };
   replayGroup?: object;
@@ -186,7 +186,11 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
     last: first,
     order,
     replayGroup,
-    trackTextAppends: times.trackTextAppends,
+    trackTextAppends:
+      times.trackTextAppends ||
+      arrivals.some(
+        (part) => part.snapshotAt !== undefined && !part.provisional && !part.unverifiedText,
+      ),
     ...(textAppends ? { textAppends, firstTextLength: times.firstTextLength } : {}),
   };
 }
@@ -355,7 +359,7 @@ export function updateAssistantTextPrefix(
     let live: TextAppend | undefined;
     let first: TextAppend | undefined;
     let foundLive = false;
-    for (const [i, { end, owner }] of slices.entries()) {
+    for (const [i, { end, owner, available }] of slices.entries()) {
       const inputIndex = originals.length - 1 - owner;
       const part = originals[inputIndex];
       const start = slices[i - 1]?.end ?? 0;
@@ -378,9 +382,28 @@ export function updateAssistantTextPrefix(
           }
         : undefined;
       let proof = !first || (!foundLive && !part.pendingOutput) ? project?.() : undefined;
+      let arrival = textArrival(part);
+      if (projectPrefix && proof && proof.end <= start && available !== undefined) {
+        const completed = originals[originals.length - 1 - available];
+        if (completed && completed.first >= part.first && !completed.pendingOutput) {
+          const candidate = projectPrefix(completed.end, start, sourceStart);
+          if (candidate.end > start) {
+            proof = candidate;
+            arrival = {
+              ...arrival,
+              first: completed.first,
+              order: completed.order,
+              unverifiedText:
+                completed.buffered || completed.unverifiedText ? true : arrival.unverifiedText,
+              snapshotAt: undefined,
+              provisional: undefined,
+            };
+          }
+        }
+      }
       const unproven = !projectPrefix || (proof !== undefined && proof.end <= start);
-      let arrival = unproven ? unverifiedArrival(times, part.buffered) : textArrival(part);
       if (unproven && typeof event.delta === "string") {
+        arrival = unverifiedArrival(times, part.buffered);
         proof = { text: event.delta, end: event.delta.length };
         if (part.replayGroup && projectPrefix && part.first < times.last) {
           let last = inputIndex;

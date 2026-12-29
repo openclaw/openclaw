@@ -5275,6 +5275,74 @@ it.each(
 );
 
 it.each(
+  [false, true].flatMap((provisional) =>
+    ["absent", "remove answer", "remove header"].map((rewrite) => ({ provisional, rewrite })),
+  ),
+)(
+  "forwarded unobserved replay: $rewrite provisional=$provisional",
+  async ({ provisional, rewrite }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const source = createAssistantMessageEventStream();
+    const replay = createAssistantMessageEventStream();
+    const queue = createAssistantMessageEventStream();
+    const model = makeCompletionsModel();
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(() => queue, {
+      runId: "forwarded",
+      provider: model.provider,
+      model: model.id,
+      api: model.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "forwarded",
+    })(model, { messages: [] });
+    clock.mockReturnValue(start + 20);
+    source.push({ type: "text_delta", contentIndex: 0, delta: "header" });
+    clock.mockReturnValue(start + 40);
+    source.push(
+      { type: "text_delta", contentIndex: 0, delta: "answer" },
+      { snapshotAt: start + 35, ...(provisional ? { provisional: true } : {}) },
+    );
+    const chunk = await source[Symbol.asyncIterator]().next();
+    if (chunk.done || chunk.value.type !== "text_delta") {
+      throw new Error("missing replay");
+    }
+    const copy = { ...chunk.value };
+    copyAssistantEventTimes(chunk.value, copy, true);
+    replay.push(copy);
+    const from =
+      rewrite === "absent" ? /^unused/u : rewrite === "remove header" ? /^header/u : /answer$/u;
+    const inner = await wrapStreamFnTextTransforms({
+      streamFn: () => replay,
+      output: [{ from, to: "" }],
+    })(model, { messages: [] });
+    const result = await inner[Symbol.asyncIterator]().next();
+    if (result.done || result.value.type !== "text_delta") {
+      throw new Error("missing forwarded text");
+    }
+    queue.push(result.value);
+    clock.mockReturnValue(start + 100);
+    const expected =
+      rewrite === "absent" ? "headeranswer" : rewrite === "remove header" ? "answer" : "header";
+    const message = createAssistantOutput(model);
+    message.content = [{ type: "text", text: expected }];
+    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
+    const seen = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        seen.push([event.delta, Boolean(event.buffered)]);
+      }
+    }
+    expect(seen).toEqual([[expected, true]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+    expect(await exportedTiming()).toEqual({
+      first: undefined,
+      bound: !provisional && rewrite !== "remove answer" ? 35 : 40,
+      generation: undefined,
+    });
+  },
+);
+
+it.each(
   [
     {
       name: "remove header",
@@ -5283,6 +5351,22 @@ it.each(
       first: { from: /^H/u, to: "" },
       next: { from: /^answer/u, to: "ready" },
       expected: "ready!",
+    },
+    {
+      name: "duplicate completed capture",
+      head: "<name",
+      body: ">",
+      first: { from: /^<(\w+)>/u, to: "$&$1" },
+      next: { from: "<name>", to: "" },
+      expected: "name!",
+    },
+    {
+      name: "duplicate completed named capture",
+      head: "<name",
+      body: ">",
+      first: { from: /^<(?<word>\w+)>/u, to: "$&$<word>" },
+      next: { from: "<name>", to: "" },
+      expected: "name!",
     },
     {
       name: "copy and select",
@@ -5439,6 +5523,14 @@ it.each(
     };
     const single = await run(false);
     expect(await run(true)).toEqual(single);
+    if (first.to.startsWith("$&$")) {
+      const live = delivery === "live";
+      expect(single).toMatchObject({
+        firstAt: live ? 40 : undefined,
+        bound: live ? undefined : 40,
+        generation: live ? 60 : undefined,
+      });
+    }
   },
 );
 

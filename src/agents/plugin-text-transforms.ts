@@ -51,7 +51,13 @@ function* replacementOffsets(text: string, from: string | RegExp): Generator<Reg
   }
 }
 
-type ProjectCopy = (start: number, end: number, output: number, literalLength?: number) => void;
+type ProjectCopy = (
+  start: number,
+  end: number,
+  output: number,
+  literalLength?: number,
+  matchEnd?: number,
+) => void;
 
 function projectLiteral(
   text: string,
@@ -183,7 +189,13 @@ function replacementWidth(
       if (span[1] > span[0]) {
         if (projectCopy) {
           projectThrough(span[0]);
-          projectCopy(span[0], span[1], output + retained);
+          projectCopy(
+            span[0],
+            span[1],
+            output + retained,
+            undefined,
+            span[0] >= start && span[1] < end ? end : undefined,
+          );
           literalStart = Math.max(start, Math.min(end, span[1]));
         }
         if (span[0] >= start && span[1] <= end) {
@@ -297,16 +309,21 @@ function projectSlices(
   side: 0 | 1,
 ) {
   const slices: AssistantTextSlice[] = [];
-  const append = (owner: number, end: number) => {
+  const append = (source: AssistantTextSlice, end: number, completion?: AssistantTextSlice) => {
+    const { owner } = source;
+    const latest = Math.max(
+      source.available ?? owner,
+      completion?.available ?? completion?.owner ?? owner,
+    );
+    const available = latest > owner ? latest : undefined;
     const previous = slices.at(-1);
-    if (previous?.owner === owner) {
+    if (previous?.owner === owner && previous.available === available) {
       previous.end = end;
     } else {
-      slices.push({ owner, end });
+      slices.push({ owner, end, available });
     }
   };
-  const project: ProjectCopy = (start, end, output, literalLength) => {
-    const position = literalLength && side === 0 && end > start ? end - 1 : start;
+  const sliceAt = (position: number) => {
     let low = 0;
     let high = input.length;
     while (low < high) {
@@ -317,6 +334,10 @@ function projectSlices(
         high = mid;
       }
     }
+    return low;
+  };
+  const project: ProjectCopy = (start, end, output, literalLength, matchEnd) => {
+    let low = sliceAt(literalLength && side === 0 && end > start ? end - 1 : start);
     if (literalLength) {
       if (start === end && low > 0 && input[low - 1]?.end === start && from instanceof RegExp) {
         const atBoundary = new RegExp(from.source, from.sticky ? from.flags : from.flags + "y");
@@ -327,13 +348,14 @@ function projectSlices(
       }
       const source = input[low] ?? input.at(-1);
       if (source) {
-        append(source.owner, output + literalLength);
+        append(source, output + literalLength);
       }
       return;
     }
+    const completion = matchEnd !== undefined ? input[sliceAt(matchEnd - 1)] : undefined;
     for (let index = low; index < input.length; index++) {
       const slice = input[index]!;
-      append(slice.owner, output + Math.min(end, slice.end) - start);
+      append(slice, output + Math.min(end, slice.end) - start, completion);
       if (slice.end >= end) {
         break;
       }
