@@ -724,11 +724,15 @@ echo "canonical wrapper executed";`,
     });
     expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
     expect(result.stdout).not.toContain("openclaw-pr-timing");
+    const phases = Array.from(
+      result.stderr.matchAll(/^openclaw-pr-timing phase=(\S+) seconds=\d+\.\d{3}$/gm),
+      ([, phase]) => phase,
+    );
+    expect(phases).toContain("dependency-cache-metadata-wait");
     expect(
-      Array.from(
-        result.stderr.matchAll(/^openclaw-pr-timing phase=(\S+) seconds=\d+\.\d{3}$/gm),
-        ([, phase]) => phase,
-      ).filter((phase) => phase !== "wrapper-bootstrap"),
+      phases.filter(
+        (phase) => phase !== "wrapper-bootstrap" && phase !== "dependency-cache-metadata-wait",
+      ),
     ).toEqual(["wrapper-export", "wrapper-verify", "dependency-handoff", "operation-lock"]);
     expect(result.stdout).toContain("canonical wrapper executed");
     expect(result.stdout).toContain("anchored paths verified");
