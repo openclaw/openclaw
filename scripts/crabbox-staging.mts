@@ -1202,65 +1202,66 @@ function allocateMirrorSlot(syncRoot: string, key: string) {
   }
 }
 
+function deadMirrorSlot(syncRoot: string, key: string) {
+  const slot = join(syncRoot, "mirrors", key);
+  if (!lstatSync(join(slot, "stage"), { throwIfNoEntry: false })) {
+    return undefined;
+  }
+  const { root, slotIdentity, receipt, disposal } = mirrorSlot(syncRoot, key);
+  return receipt?.mirror &&
+    !disposal &&
+    !receipt.mirror.disposing &&
+    !idleMirror(receipt) &&
+    ownerState(receipt) === "absent" &&
+    !lstatSync(join(root, "recovery.lock"), { throwIfNoEntry: false })
+    ? { slot, slotIdentity, root, receipt, mirror: receipt.mirror }
+    : undefined;
+}
+
 function releaseDeadMirrorSlot(syncRoot: string, key: string) {
-  const mirrors = join(syncRoot, "mirrors");
-  const slot = join(mirrors, key);
-  const slotIdentity = privateMirrorDirectory(slot);
-  const release = mirrorLock(join(slot, "lock"));
+  if (!deadMirrorSlot(syncRoot, key)) {
+    return false;
+  }
+  const release = mirrorLock(join(syncRoot, "mirrors", key, "lock"));
   if (!release) {
     return false;
   }
   let allocation: ReturnType<typeof mirrorLock>;
   try {
-    if (lstatSync(join(slot, "stage"), { throwIfNoEntry: false })) {
-      const { root, receipt, disposal } = mirrorSlot(syncRoot, key);
-      if (
-        !receipt?.mirror ||
-        disposal ||
-        receipt.mirror.disposing ||
-        idleMirror(receipt) ||
-        ownerState(receipt) !== "absent" ||
-        lstatSync(join(root, "recovery.lock"), { throwIfNoEntry: false })
-      ) {
-        return false;
-      }
-      const detached: Receipt = {
-        ...receipt,
-        identityRecordedAtNs: receiptDeadline(receipt)?.toString(),
-        mirror: { ...receipt.mirror, detached: true },
-      };
-      const bytes = JSON.stringify(receiptSchema.parse(detached)) + "\n";
-      if (Buffer.byteLength(bytes) > headerLimit) {
-        return false;
-      }
-      const temporary = "." + receiptName + ".";
-      for (const name of readdirSync(root)) {
-        if (
-          name.startsWith(temporary) &&
-          z.uuid().safeParse(name.slice(temporary.length)).success
-        ) {
-          rmSync(join(root, name));
-        }
-      }
-      if (!writeAtomic(root, receiptName, bytes)) {
-        return false;
-      }
-      release.assertOwned();
-      rmSync(join(slot, "stage"));
-      if (!syncDirectory(slot)) {
-        return false;
-      }
-    } else if (readdirSync(slot).some((name) => name !== "lock")) {
+    const dead = deadMirrorSlot(syncRoot, key);
+    if (!dead) {
       return false;
     }
-    allocation = mirrorLock(join(mirrors, ".allocation.lock"));
+    const { slot, slotIdentity, root, receipt, mirror } = dead;
+    const detached: Receipt = {
+      ...receipt,
+      identityRecordedAtNs: receiptDeadline(receipt)?.toString(),
+      mirror: { ...mirror, detached: true },
+    };
+    const bytes = JSON.stringify(receiptSchema.parse(detached)) + "\n";
+    if (Buffer.byteLength(bytes) > headerLimit) {
+      return false;
+    }
+    const temporary = "." + receiptName + ".";
+    for (const name of readdirSync(root)) {
+      if (name.startsWith(temporary) && z.uuid().safeParse(name.slice(temporary.length)).success) {
+        rmSync(join(root, name));
+      }
+    }
+    if (!writeAtomic(root, receiptName, bytes)) {
+      return false;
+    }
+    allocation = mirrorLock(join(syncRoot, "mirrors", ".allocation.lock"));
     if (!allocation) {
       return false;
     }
+    release.assertOwned();
     assertIdentity(slot, slotIdentity);
+    const released = join(syncRoot, ".released-mirror-slot");
+    rmSync(released, { recursive: true, force: true });
+    renameSync(slot, released);
     release();
-    release.remove();
-    rmdirSync(slot);
+    rmSync(released, { recursive: true, force: true });
     return true;
   } finally {
     release();

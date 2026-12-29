@@ -1375,7 +1375,7 @@ owner.staging.admitted(captureClaimNamespace(source));owner.finish();`);
       expect(existsSync(slot)).toBe(false);
     }));
 
-  it.each(["temporary receipt", "receipt", "stage", "lock"])(
+  it.each(["temporary receipt", "receipt", "slot"])(
     "finishes freeing a slot after a crash at the %s step",
     async (step) =>
       withFixture("empty", async (f) => {
@@ -1391,17 +1391,40 @@ console.log(JSON.stringify(owner.staging.root));`);
             ? `const rename=fs.renameSync;fs.renameSync=(from,to)=>{if(to===${JSON.stringify(join(root, "staging.json"))})process.kill(process.pid,'SIGKILL');rename(from,to);};`
             : step === "receipt"
               ? `const rename=fs.renameSync;fs.renameSync=(from,to)=>{rename(from,to);if(to===${JSON.stringify(join(root, "staging.json"))})process.kill(process.pid,'SIGKILL');};`
-              : `const remove=fs.rmSync;fs.rmSync=(path,...args)=>{remove(path,...args);if(path===${JSON.stringify(join(slot, step))})process.kill(process.pid,'SIGKILL');};`;
+              : `const rename=fs.renameSync;fs.renameSync=(from,to)=>{rename(from,to);if(from===${JSON.stringify(slot)})process.kill(process.pid,'SIGKILL');};`;
         const trim = `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`;
         const interrupted = await f.program(trim, crash);
         expect(interrupted.signal, interrupted.stderr).toBe("SIGKILL");
         const resumed = await f.program(trim);
         expect(resumed.status, resumed.stderr).toBe(0);
         expect(existsSync(slot)).toBe(false);
+        expect(JSON.parse(readFileSync(join(root, "staging.json"), "utf8")).mirror.detached).toBe(
+          true,
+        );
         expect(existsSync(join(root, "payload", "source", "source.txt"))).toBe(true);
         expect(readdirSync(root).filter((name) => name.startsWith("."))).toEqual([]);
       }),
   );
+
+  it("neither locks a healthy slot nor frees one with an interrupted removal", async () =>
+    withFixture("empty", async (f) => {
+      const other = f.createRepository("other-repository");
+      await idleMirrors(f, [f.source, other]);
+      const mirrors = join(f.staging, "mirrors");
+      const [interrupted, healthy] = readdirSync(mirrors).filter(
+        (name) => name !== ".allocation.lock",
+      );
+      rmSync(join(mirrors, interrupted!, "stage"));
+      const result = await f.program(
+        `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`,
+        `const {DatabaseSync}=await import('node:sqlite');const execute=DatabaseSync.prototype.exec;
+DatabaseSync.prototype.exec=function(sql){if(sql.includes('BEGIN EXCLUSIVE'))throw new Error('trim locked a slot');return execute.call(this,sql);};`,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toBe("");
+      expect(readdirSync(join(mirrors, interrupted!))).toEqual(["lock"]);
+      expect(existsSync(join(mirrors, healthy!, "stage"))).toBe(true);
+    }));
 
   it("keeps another warm slot available while a dead slot is being freed", async ({ signal }) =>
     withFixture("empty", async (f) => {
