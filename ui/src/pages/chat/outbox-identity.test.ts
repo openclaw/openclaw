@@ -8,10 +8,12 @@ import {
 } from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
 import { readChatOutboxRecovery as readRecovery } from "../../lib/chat/outbox-recovery.ts";
 import {
+  MAX_STORED_SESSIONS,
   normalizeStoredQueueItem,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes as listOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import { retireStoredComposerDrafts } from "../../lib/chat/outbox-store-retirement.ts";
 import { outboxStorageScope, storedChatDraftScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import {
   captureChatOutboxAdmission as captureAdmission,
@@ -397,56 +399,73 @@ it("distinguishes a Matrix retirement from a queue with a draft revision", () =>
   expect(folded?.get(drained)).toEqual(held);
 });
 
+function otherDrafts(count: number) {
+  return Object.fromEntries(
+    Array.from({ length: count }, (_, i) => [
+      `agent:main:kept-${i}\u0000agent:main`,
+      { draft: `kept ${i}`, draftRevision: i + 1, updatedAt: i + 1 },
+    ]),
+  );
+}
+
+const matrixThreadKey = (id: string) => `agent:main:matrix:direct:@alice:example.org:thread:${id}`;
+const threadStoreKey = (id: string) => `${matrixThreadKey(id.toLowerCase())}\u0000agent:main`;
+const pendingThreadMessage = (id: string, agentId = "main") =>
+  queueItem({
+    id,
+    agentId,
+    sessionKey: matrixThreadKey(id.toLowerCase()),
+    routingSessionKey: matrixThreadKey(id),
+    sendState: "waiting-reconnect",
+    sendRunId: `pending-${id}`,
+    storageScope: outboxStorageScope(state),
+  });
+
 it.each([
   { others: 18, route: "$Ab", result: "restored" },
   { others: 19, route: "$Ab", result: "restored" },
   { others: 18, route: "$Ab", paired: "$Cd", result: "restored" },
   { others: 19, route: "$ab", result: "storage-failed" },
   { others: 19, route: undefined, result: "storage-failed" },
+  { others: 19, route: undefined, restoreTo: "$ab", result: "restored" },
+  { others: 19, route: undefined, restoreTo: "$ab", agentId: "other", result: "storage-failed" },
+  { others: 19, route: "", restoreTo: "$ab", result: "storage-failed" },
   { others: 19, route: "$Ab", agentId: "other", result: "storage-failed" },
   { others: 19, route: "$Ab", paired: "$ab", result: "storage-failed" },
 ])(
   "restores the twentieth Matrix draft alongside its submitted queue %j",
-  ({ others, route, paired, agentId: routeAgent, result }) => {
-    const thread = (id: string) => `agent:main:main:thread:${id}`;
-    const key = (id: string) => `${thread(id.toLowerCase())}\u0000agent:main`;
-    const pending = (id: string, agentId = "main") =>
-      queueItem({
-        id,
-        agentId,
-        sessionKey: thread(id.toLowerCase()),
-        routingSessionKey: thread(id),
-        sendState: "waiting-reconnect",
-        sendRunId: `pending-${id}`,
-        storageScope: outboxStorageScope(state),
-      });
-    const kept = Object.fromEntries(
-      Array.from({ length: others }, (_, i) => [
-        `agent:main:kept-${i}\u0000agent:main`,
-        { draft: `kept ${i}`, draftRevision: i + 1, updatedAt: i + 1 },
-      ]),
-    );
-    const submitted = [route ? pending(route, routeAgent) : queueItem()];
+  ({ others, route, paired, agentId: routeAgent, restoreTo = "$Ab", result }) => {
+    const kept = otherDrafts(others);
+    const submitted = [
+      route
+        ? pendingThreadMessage(route, routeAgent)
+        : { ...pendingThreadMessage("$ab", routeAgent), routingSessionKey: route },
+    ];
     const sessions: Record<string, unknown> = {
       ...kept,
-      [key("$Ab")]: { queue: submitted, draft: "Legacy caption", draftRevision: 21, updatedAt: 21 },
+      [threadStoreKey("$Ab")]: {
+        queue: submitted,
+        draft: "Legacy caption",
+        draftRevision: 21,
+        updatedAt: 21,
+      },
     };
     if (paired) {
-      sessions[storedChatDraftScopeKey({ sessionKey: thread(paired) })] = {
+      sessions[storedChatDraftScopeKey({ sessionKey: matrixThreadKey(paired) })] = {
         draft: "Other",
         updatedAt: 1,
       };
-      if (key(paired) === key("$Ab")) {
-        submitted.push(pending(paired));
+      if (threadStoreKey(paired) === threadStoreKey("$Ab")) {
+        submitted.push(pendingThreadMessage(paired));
       } else {
-        sessions[key(paired)] = { queue: [pending(paired)], updatedAt: 1 };
+        sessions[threadStoreKey(paired)] = { queue: [pendingThreadMessage(paired)], updatedAt: 1 };
       }
     }
     const target = storageTargetForComposer(state);
     seed(4, sessions, target.key, {});
     const before = listOutboxes(state);
     const entry = readRecovery(state).entries[0]!;
-    const destination = thread("$Ab");
+    const destination = matrixThreadKey(restoreTo);
     const scope = { sessionKey: destination, agentId: "main" };
     const captured = captureDestination(state, scope);
     expect(captureDestination(state, scope, { text: "Durable caption" })).toEqual(
@@ -461,12 +480,142 @@ it.each([
       expect(readRecovery(state).entries).toEqual([entry]);
     }
     if (paired) {
-      expect(loadComposer(state, thread(paired)).snapshot?.draft).toBe("Other");
+      expect(loadComposer(state, matrixThreadKey(paired)).snapshot?.draft).toBe("Other");
     }
     expect(readStoredOutboxStore(sessionStorage, target).sessions).toMatchObject(kept);
     expect(listOutboxes(state)).toEqual(before);
   },
 );
+
+it.each([
+  ["$Ab", "$ab"],
+  ["$ab", "$Ab"],
+])("keeps all drafts when a sibling remains queued after settling %s", (id, sibling) => {
+  const target = storageTargetForComposer(state);
+  const kept = otherDrafts(18);
+  const destination = matrixThreadKey(id);
+  const submitted = [pendingThreadMessage(id), pendingThreadMessage(sibling)];
+  const key = threadStoreKey("$ab");
+  seed(
+    4,
+    {
+      ...kept,
+      [key]: { queue: submitted, draft: "Legacy caption", updatedAt: 21 },
+      [threadStoreKey("$Cd")]: { queue: [pendingThreadMessage("$Cd")], updatedAt: 1 },
+    },
+    target.key,
+    {},
+  );
+  const entry = readRecovery(state).entries[0]!;
+  expect(restoreRecovery(state, entry, destinationFor(destination, "main"))).toBe("restored");
+  const before = listOutboxes(state);
+  const [first, second] = before.find((box) => box.sessionKey === matrixThreadKey("$ab"))!.queue;
+  expect(
+    updateQueueItems(state, matrixThreadKey("$ab"), [{ expected: first!, next: null }], "main"),
+  ).toBe("committed");
+  expect(loadComposer(state, destination).snapshot?.draft).toBe("Legacy caption");
+  expect(readStoredOutboxStore(sessionStorage, target).sessions).toMatchObject(kept);
+  expect(persistComposer(state, destination, { draft: "Edited" })).toBe(true);
+  expect(readStoredOutboxStore(sessionStorage, target).sessions).toMatchObject(kept);
+  expect(persistComposer(state, matrixThreadKey("$Cd"), { draft: "Follow up" })).toBe(true);
+  expect(readStoredOutboxStore(sessionStorage, target).sessions).toMatchObject(kept);
+  expect(loadComposer(state, destination).snapshot?.draft).toBe("Edited");
+  expect(loadComposer(state, matrixThreadKey("$Cd")).snapshot?.draft).toBe("Follow up");
+  const remaining = listOutboxes(state).flatMap((box) => box.queue);
+  expect(remaining).toHaveLength(2);
+  expect(remaining).toEqual(expect.arrayContaining([second, pendingThreadMessage("$Cd")]));
+});
+
+it.each([18, 19])("counts a sibling draft separately beside %i other drafts", (count) => {
+  const target = storageTargetForComposer(state);
+  const submitted = [pendingThreadMessage("$ab")];
+  const key = threadStoreKey("$ab");
+  seed(4, { ...otherDrafts(count), [key]: { queue: submitted, updatedAt: 1 } }, target.key, {});
+  if (count === 18) {
+    expect(persistComposer(state, matrixThreadKey("$Ab"), { draft: "First" })).toBe(true);
+    expect(persistComposer(state, "agent:main:next", { draft: "Next" })).toBe(true);
+  }
+  expect(persistComposer(state, matrixThreadKey("$Ab"), { draft: "New" })).toBe(true);
+  expect(Object.keys(readStoredOutboxStore(sessionStorage, target).sessions)).toHaveLength(
+    MAX_STORED_SESSIONS,
+  );
+  expect(loadComposer(state, matrixThreadKey("$Ab")).snapshot?.draft).toBe("New");
+  expect(listOutboxes(state)[0]?.queue).toEqual(submitted);
+});
+
+it.each([
+  ["$ab", "$Ab"],
+  ["$Ab", "$ab"],
+])("retires only older messages addressed to the deleted Matrix thread %s", (id, sibling) => {
+  const target = storageTargetForComposer(state);
+  const key = matrixThreadKey(id);
+  const old = pendingThreadMessage(id);
+  const submitted = [
+    pendingThreadMessage(sibling),
+    old,
+    { ...old, id: "legacy", sendRunId: "legacy", routingSessionKey: undefined },
+    { ...old, id: "foreign", sendRunId: "foreign", routingSessionKey: undefined, agentId: "other" },
+    { ...old, id: "held", sendRunId: "held", routingSessionKey: "" },
+    { ...old, id: "concurrent", sendRunId: "concurrent", createdAt: 2 },
+    { ...old, id: "later", sendRunId: "later", createdAt: 3 },
+  ];
+  seed(
+    4,
+    {
+      [threadStoreKey("$ab")]: { updatedAt: 1, queue: submitted },
+      [storedChatDraftScopeKey({ sessionKey: key })]: { draft: "Newer", updatedAt: 3 },
+    },
+    target.key,
+    {},
+  );
+  const before = listOutboxes(state)[0]!.queue;
+  expect(before.map((item) => item.id)).toEqual(submitted.map((item) => item.id));
+  expect(before.find((item) => item.id === "foreign")?.sendState).toBe("held");
+  const result = retireStoredComposerDrafts(state, [
+    { key, agentId: "main", retireBeforeRevision: 2 },
+  ]);
+  expect(result.storageFailed).toBe(false);
+  expect(loadComposer(state, key).snapshot?.draft).toBe("Newer");
+  expect(listOutboxes(state)[0]?.queue).toEqual(
+    before.filter((item) => item.id !== id && (id !== "$ab" || item.id !== "legacy")),
+  );
+});
+
+it("notifies when deleting the last queued message with full draft history", ({
+  onTestFinished,
+}) => {
+  const target = storageTargetForComposer(state);
+  const key = matrixThreadKey("$Ab");
+  const markers = Object.fromEntries(
+    Array.from({ length: MAX_STORED_SESSIONS }, (_, i) => [
+      `agent:main:other-${i}\u0000agent:main`,
+      { draftRevision: i + 2, updatedAt: i + 2 },
+    ]),
+  );
+  seed(
+    4,
+    {
+      ...markers,
+      [threadStoreKey("$ab")]: {
+        draftRevision: 1,
+        updatedAt: 1,
+        queue: [pendingThreadMessage("$Ab")],
+      },
+      [storedChatDraftScopeKey({ sessionKey: key })]: { draft: "Delete me", updatedAt: 1 },
+    },
+    target.key,
+    {},
+  );
+  const notify = vi.fn();
+  onTestFinished(subscribeOutbox(notify));
+  const result = retireStoredComposerDrafts(state, [
+    { key, agentId: "main", retireBeforeRevision: 2 },
+  ]);
+  expect(result.storageFailed).toBe(false);
+  expect(listOutboxes(state)).toEqual([]);
+  expect(loadComposer(state, key).snapshot?.draft).toBeFalsy();
+  expect(notify).toHaveBeenCalledTimes(1);
+});
 
 it("keeps a deferred Matrix draft when restoring a queue frees a recovery slot", () => {
   const thread = "agent:main:main:thread:$Ab";

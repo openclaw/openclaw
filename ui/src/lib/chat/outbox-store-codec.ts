@@ -100,13 +100,14 @@ export function hasValidQueuedRoutingSessionKey(
   item: ChatQueueItem,
   scope: Pick<ChatQueueItem, "sessionKey" | "agentId"> = item,
 ): boolean {
-  if (item.routingSessionKey === undefined) {
+  const agentId = parseAgentSessionKey(item.routingSessionKey ?? scope.sessionKey)?.agentId;
+  if (item.routingSessionKey === undefined && !agentId) {
     return true;
   }
-  const agentId = parseAgentSessionKey(item.routingSessionKey)?.agentId;
   const scopedAgent = scope.agentId ?? parseAgentSessionKey(scope.sessionKey)?.agentId;
   return (
-    areStoredUiSessionKeysEquivalent(item.routingSessionKey, scope.sessionKey) &&
+    (item.routingSessionKey === undefined ||
+      areStoredUiSessionKeysEquivalent(item.routingSessionKey, scope.sessionKey)) &&
     (!item.agentId ||
       !scopedAgent ||
       normalizeAgentId(item.agentId) === normalizeAgentId(scopedAgent)) &&

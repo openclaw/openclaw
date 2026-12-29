@@ -722,38 +722,69 @@ function retainActiveDrafts(
   drafts: [string, StoredComposerSession][],
   sessions: StoredComposerState["sessions"],
   slots: number,
+  previous?: string | null,
 ) {
   if (drafts.length <= slots) {
     return drafts;
   }
-  const paired = new Set<string>();
-  let remaining = slots;
-  return drafts.filter(([key]) => {
+  const paired = new Map<string, string>();
+  const siblings = new Map<string, string>();
+  for (const [key] of drafts) {
     const scope = key.startsWith(CHAT_DRAFT_PREFIX) && parseStoredChatOutboxScope(key);
-    if (scope) {
-      const outboxKey = storedChatOutboxScopeKey({
-        ...scope,
-        sessionKey: normalizeStoredUiSessionKey(scope.sessionKey),
-      });
-      if (
-        !paired.has(outboxKey) &&
-        sessions[outboxKey]?.queue?.some(
-          (item) =>
-            item.routingSessionKey === scope.sessionKey &&
-            hasValidQueuedRoutingSessionKey(item, scope),
-        )
-      ) {
-        paired.add(outboxKey);
-        return true;
+    if (!scope) {
+      continue;
+    }
+    const stored = { ...scope, sessionKey: normalizeStoredUiSessionKey(scope.sessionKey) };
+    const outboxKey = storedChatOutboxScopeKey(stored);
+    const queue = sessions[outboxKey]?.queue;
+    if (!queue?.length || paired.has(outboxKey)) {
+      continue;
+    }
+    if (
+      queue.some(
+        (item) =>
+          (item.routingSessionKey ?? stored.sessionKey) === scope.sessionKey &&
+          hasValidQueuedRoutingSessionKey(item, stored),
+      )
+    ) {
+      paired.set(outboxKey, key);
+    } else {
+      siblings.set(key, outboxKey);
+    }
+  }
+  if (previous && siblings.size && drafts.length > slots + paired.size) {
+    const prior: StoredComposerState = JSON.parse(previous);
+    const active = Object.values(prior.sessions).filter(
+      (session) => session.queue?.length || hasStoredComposerDraftInput(session),
+    );
+    const coexisted = (outboxKey: string, key: string) =>
+      prior.sessions[outboxKey]?.queue?.length &&
+      hasStoredComposerDraftInput(prior.sessions[key] ?? {});
+    let remainingPairs = active.length - MAX_STORED_SESSIONS;
+    for (const [outboxKey, key] of paired) {
+      if (coexisted(outboxKey, key)) {
+        remainingPairs--;
       }
     }
-    return remaining-- > 0;
-  });
+    for (const [key, outboxKey] of siblings) {
+      if (remainingPairs <= 0) {
+        break;
+      }
+      if (!paired.has(outboxKey) && coexisted(outboxKey, key)) {
+        paired.set(outboxKey, key);
+        remainingPairs--;
+      }
+    }
+  }
+  const shared = new Set(paired.values());
+  let remaining = slots;
+  return drafts.filter(([key]) => shared.has(key) || remaining-- > 0);
 }
 
 export function planRetainedOutboxSessions(
   sessions: StoredComposerState["sessions"],
   requiredSessionKey?: string,
+  previous?: string | null,
 ) {
   const entries = Object.entries(sessions);
   const outboxes = entries.filter(([, session]) => session.queue?.length);
@@ -786,7 +817,12 @@ export function planRetainedOutboxSessions(
   const slots = MAX_STORED_SESSIONS - outboxes.length;
   const retained = [
     ...outboxes.toSorted(byNewest),
-    ...retainActiveDrafts(activeDrafts, sessions, slots),
+    ...retainActiveDrafts(
+      activeDrafts,
+      sessions,
+      slots,
+      requiredSessionKey === undefined ? previous : null,
+    ),
     ...protectedDrafts,
   ];
   if (requiredSessionKey !== undefined) {
@@ -825,7 +861,7 @@ export function writeStoredOutboxStore(
   if (Object.keys(store.recovery).length > MAX_RECOVERY_ROWS) {
     throw new Error("Chat outbox recovery limit reached; legacy source retained");
   }
-  const retained = planRetainedOutboxSessions(store.sessions, options.requiredSessionKey);
+  const retained = planRetainedOutboxSessions(store.sessions, options.requiredSessionKey, previous);
   if (!retained) {
     throw new Error("Required chat outbox destination exceeds retention; source retained");
   }
