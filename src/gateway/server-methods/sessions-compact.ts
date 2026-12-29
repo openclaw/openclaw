@@ -7,7 +7,6 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { PreparedCompactionSession } from "../../agents/embedded-agent-runner/run/compaction-accounting-bridge.js";
 import {
-  resolveSessionWorkStartError,
   isSessionWorkStartInvalidatedError,
   SESSION_LIFECYCLE_CHANGED_ERROR_REASON,
 } from "../../config/sessions.js";
@@ -17,6 +16,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { persistCompactionBoundaryWithSessionEntryAsync } from "../../config/sessions/session-accessor.sqlite-compaction-runtime.js";
 import { applySessionEntryOperation } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { resolveSessionWorkStartBlock } from "../../config/sessions/session-work-start.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
@@ -215,10 +215,16 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
             if (
               !preparedEntry ||
               preparedEntry.sessionId !== sessionId ||
-              preparedEntry.lifecycleRevision !== lifecycleRevision ||
-              resolveSessionWorkStartError(target.canonicalKey, preparedEntry)
+              preparedEntry.lifecycleRevision !== lifecycleRevision
             ) {
               admissionError = sessionChangedError();
+              return;
+            }
+            const blocked = resolveSessionWorkStartBlock(target.canonicalKey, preparedEntry);
+            if (blocked) {
+              admissionError = errorShape(ErrorCodes.INVALID_REQUEST, blocked.message, {
+                details: { reason: blocked.reason },
+              });
               return;
             }
             preparedSession = prepared.preparedSession;
