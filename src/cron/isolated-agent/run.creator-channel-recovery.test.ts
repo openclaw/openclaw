@@ -1,6 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import {
   bindActiveCronCreatorAuthorityResolver,
   createCronCreatorAuthorityCapability,
@@ -9,51 +8,32 @@ import {
 } from "../../agents/cron-creator-authority-context.js";
 import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
-import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
-import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
-import { invalidateGatewayDeviceRevocation } from "../../gateway/device-revocation.js";
 import { decideChannelOwnerPrincipal } from "../../gateway/operator-admission.js";
-import {
-  captureChannelOperatorRunAuthority,
-  prepareGatewayOperatorRunAuthority,
-} from "../../gateway/operator-run-authority.js";
+import { captureChannelOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import { createOperatorRecoveryFixture } from "../../gateway/operator-run-recovery.test-support.js";
 import { callCron } from "../../gateway/server-methods/cron-read.test-support.js";
 import {
-  admission,
   cron as creatorCron,
   createCronFixture,
   inRun,
-  SESSION,
-  SESSION_ID,
   stateDir,
 } from "../../gateway/server-methods/requester-cron-authority.test-support.js";
-import { persistDevicePairingStoreState } from "../../infra/device-pairing-store.js";
 import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
-  withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
-import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createGatewaySchedulerClock } from "../../test-utils/gateway-scheduler-clock.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
-import {
-  readScheduledMemoryParent,
-  readScheduledToolTargets,
-  type ScheduledToolTargets,
-} from "../execution-context-registry.js";
-import type { CronEvent } from "../service.js";
 import { onTimer } from "../service/timer.test-support.js";
 import { cronJobNeedsCreatorReauthorization } from "../tools-allow.js";
 import type { CronJobCreate } from "../types.js";
 import {
   createControlUiDevice,
   installOperatorRunFixture,
-  withCreatorAutomations,
 } from "./run.authority-fixture.test-support.js";
 import { prepareAuthorityConfig, withAuthorityTools } from "./run.authority.test-support.js";
 import { createOperatorContinuationService } from "./run.operator-continuation.test-support.js";
@@ -79,7 +59,7 @@ function requesterActor() {
   } as const;
 }
 
-const accessor = await installOperatorRunFixture(requesterActor);
+await installOperatorRunFixture(requesterActor);
 const DEVICE = createControlUiDevice();
 
 it.each([
@@ -121,7 +101,7 @@ it.each([
     ? "agent:main:telegram:work:direct:123"
     : "agent:main:main:thread:report";
   const owner = { agentId: "main", sessionKey, accountId: "work" };
-  const { snapshot, client, target } = await createOperatorRecoveryFixture({
+  const { client, target } = await createOperatorRecoveryFixture({
     stateDir,
     context,
     config,
