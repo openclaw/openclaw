@@ -70,6 +70,7 @@ export function buildEmbeddedAttemptToolRunContext(
     conversationToolPolicy?: GroupToolPolicyConfig;
     trace?: DiagnosticTraceContext;
     currentInboundAudio?: boolean;
+    verifiedDiscordSourceScope?: EmbeddedRunAttemptParams["verifiedDiscordSourceScope"];
     sessionId?: string;
     sessionKey?: string;
     replyOperation?: { readonly acceptedSteeredInboundAudio: boolean };
@@ -98,6 +99,7 @@ export function buildEmbeddedAttemptToolRunContext(
     messageTo: params.messageTo,
     messageThreadId: params.messageThreadId,
     nativeChannelId: params.chatId,
+    readVerifiedDiscordSource: params.verifiedDiscordSourceScope?.read,
     messageActionTurnCapability: params.messageActionTurnCapability,
     groupId: params.groupId,
     groupChannel: params.groupChannel,

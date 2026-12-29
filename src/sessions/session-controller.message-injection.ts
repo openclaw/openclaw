@@ -25,6 +25,7 @@ import {
   noteReplyOperationSteeredUserInput,
   recordAcceptedSteeredInput,
 } from "./reply-operation-steered-input.js";
+import { noteSteeringHandoff } from "./session-controller.original-reply.js";
 import type { ReplyToolAuthorityRoute } from "./session-controller.backend-contracts.js";
 import {
   replyMessageInjectionTargetOwner,
@@ -177,6 +178,7 @@ export function captureReplyMessageInjectionTarget(
         getAttachedBackendAttachment(operation) === backendAttachment
           ? resolveReplyMessageInjectionRejection({ ...params, operation, childReport })
           : { reason: "no_active_run" },
+      noteSteeringHandoff: () => noteSteeringHandoff(operation),
       recordAccepted: (options) => {
         operation.watchdog.progress("source_arrival");
         operation.markSteeredInputAccepted({ inboundAudio: options?.inboundAudio === true });
@@ -708,6 +710,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     if (resolved.prepareQueueMessage) {
       await resolved.prepareQueueMessage();
     }
+    owner.noteSteeringHandoff?.();
     outcome = resolved.injection
       .queueMessage(preparedText, runtimeQueueOptions)
       .then(async (result): Promise<ReplyMessageInjectionOutcome> => {

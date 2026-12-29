@@ -551,6 +551,7 @@ function preparePluginTools(params: PluginToolOptions) {
       ...(resolveApiKeyForProvider ? { resolveApiKeyForProvider } : {}),
     },
     existingToolNames,
+    readVerifiedDiscordSource: params.options?.readVerifiedDiscordSource,
     assertInvocationCurrent: assertRequestCurrent
       ? () => {
           assertCallerCurrent?.();

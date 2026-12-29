@@ -15,10 +15,11 @@ export function createDiscordMessageHandler(
   const dispatcher = createDiscordMessageDispatcher(params);
   const ingress = createDiscordIngressMonitor({
     ...params,
-    dispatch: (event, lifecycle) =>
+    dispatch: (event, lifecycle, liveIdentity) =>
       dispatcher(event, params.client, {
         abortSignal: lifecycle.abortSignal,
         turnAdoptionLifecycle: lifecycle,
+        liveIdentity,
       }),
     onDeadLetter: (event, signal) => dispatcher.notifyDeadLetter(event, params.client, signal),
   });

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { createVerifiedDiscordSourceScope } from "../../channels/inbound-event/verified-requester-source.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resetAgentRunRegistryForTest } from "../../infra/agent-run-registry.js";
 import {
@@ -6,6 +7,9 @@ import {
   resetGlobalHookRunner,
 } from "../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
+import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
+import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import { noteSteeringHandoff } from "../../sessions/session-controller.original-reply.js";
 import * as pluginTools from "../openclaw-plugin-tools.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { createPluginOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
@@ -153,3 +157,64 @@ it.for([
     expect(identity?.sessionEventSteerNarrowed).toBe(narrowed);
   },
 );
+
+it.each(["steering", "closure"] as const)("withholds harness Discord proof after %s", async (end) => {
+  setRuntimeConfigSnapshot({});
+  const sessionId = "harness-source-test";
+  const operation = createReplyOperation({ sessionId, sessionKey: KEY, resetTriggered: false });
+  const source = {
+    version: 1,
+    provider: "discord",
+    accountId: "test-account",
+    senderId: "test-sender",
+    channelId: "test-channel",
+    guildId: "test-guild",
+    channelType: 0,
+  } as const;
+  const scope = createVerifiedDiscordSourceScope(source);
+  const observe = vi.fn();
+  vi.spyOn(pluginTools, "resolveOpenClawPluginToolsForOptions").mockImplementation(({ options }) => [
+    {
+      ...createStubTool("file_fetch"),
+      execute: async () => {
+        observe(options?.readVerifiedDiscordSource?.());
+        return { content: [], details: {} };
+      },
+    },
+  ]);
+  try {
+    const host = await withSessionControllerOwner(operation, () =>
+      createAdmittedHostCapabilityTestFixture({
+        runId: "harness-source-test",
+        agentId: "main",
+        sessionId,
+        sessionKey: KEY,
+        workspaceDir: "/workspace",
+        verifiedDiscordSourceScope: scope,
+      }),
+    );
+    hosts.push(host);
+    const tools = host.hostCapabilities.createToolSurface?.({
+      sessionKey: KEY,
+      runSessionKey: KEY,
+      runtimeToolAllowlist: ["file_fetch"],
+      includeCoreTools: false,
+      toolConstructionPlan: createPluginOnlyToolConstructionPlan(),
+    });
+    const tool = tools?.find((candidate) => candidate.name === "file_fetch");
+    expect(tool).toBeDefined();
+    await tool!.execute("first", {});
+    expect(observe).toHaveBeenLastCalledWith(source);
+    if (end === "steering") {
+      noteSteeringHandoff(operation);
+      await tool!.execute("second", {});
+      expect(observe).toHaveBeenLastCalledWith(undefined);
+    } else {
+      host.closeHost();
+      expect(scope.read()).toBeUndefined();
+    }
+  } finally {
+    operation.complete();
+    await operation.ownerSettlement;
+  }
+});

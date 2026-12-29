@@ -12,7 +12,7 @@ import type { SessionBindingRecord } from "openclaw/plugin-sdk/conversation-runt
 import type { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { ChannelType, Client, User } from "../internal/discord.js";
 import type { DiscordChannelConfigResolved, DiscordGuildEntryResolved } from "./allow-list.js";
-import type { DiscordIngressLifecycle } from "./ingress.js";
+import type { DiscordIngressLifecycle, DiscordLiveTransportIdentity } from "./ingress.js";
 import type { DiscordLivePolicyReader } from "./live-policy.js";
 import type { DiscordAvatarResolver } from "./message-avatar.js";
 import type { DiscordChannelInfo } from "./message-channel-info.js";
@@ -22,6 +22,7 @@ import type { DiscordMediaInfo } from "./message-media.js";
 import type { DiscordThreadBindingLookup } from "./reply-delivery.js";
 import type { DiscordSenderIdentity } from "./sender-identity.js";
 import type { DiscordThreadChannel } from "./threading.js";
+import type { VerifiedDiscordSource } from "./verified-discord-source.js";
 
 export type { DiscordSenderIdentity } from "./sender-identity.js";
 
@@ -58,6 +59,7 @@ type DiscordMessagePreflightSharedFields = {
 export type DiscordMessagePreflightContext = DiscordMessagePreflightSharedFields & {
   message: DiscordMessageEvent["message"];
   messageChannelId: string;
+  verifiedDiscordSource?: VerifiedDiscordSource;
   author: User;
   sender: DiscordSenderIdentity;
   canonicalMessageId?: string;
@@ -114,6 +116,7 @@ export type DiscordMessagePreflightContext = DiscordMessagePreflightSharedFields
 };
 
 export type DiscordMessagePreflightParams = DiscordMessagePreflightSharedFields & {
+  liveIdentity?: DiscordLiveTransportIdentity;
   dmEnabled: boolean;
   groupDmEnabled: boolean;
   groupDmChannels?: string[];

@@ -109,6 +109,7 @@ type ReplyMessageInjectionOwner = {
     allowPendingUserInputAnswer?: false;
     assertCurrent?: () => void;
   }): ReplyMessageInjectionResolution;
+  noteSteeringHandoff?(): void;
   recordAccepted(options?: { inboundAudio?: boolean }): void;
   recordUserInput(recorder: UserTurnTranscriptRecorder): void;
   acceptUserReply(expectation: "required" | "result-required"): void;

@@ -118,6 +118,15 @@ it.each(["failure", "policy-session", "untrusted-ingress", "fallback"] as const)
   "scopes CLI source authority to trusted turns through %s settlement",
   async (outcome) => {
     const turn = channelTurn();
+    const verifiedDiscordSource = Object.freeze({
+      version: 1 as const,
+      provider: "discord" as const,
+      accountId: "default",
+      senderId: "100000000000000009",
+      channelId: currentChannelId,
+      guildId: "100000000000000001",
+      channelType: 0,
+    });
     const authorityKey = outcome === "policy-session" ? policySessionKey : sessionKey;
     const trusted = outcome !== "untrusted-ingress";
     let embeddedToken: string | undefined;
@@ -127,6 +136,7 @@ it.each(["failure", "policy-session", "untrusted-ingress", "fallback"] as const)
       state.runEmbeddedAgentMock.mockImplementationOnce(
         async (run: RunEmbeddedAgentInternalParams) => {
           embeddedToken = run.messageActionTurnCapability;
+          expect(run.verifiedDiscordSource).toBe(verifiedDiscordSource);
           admission = run.preparedRunAdmission;
           expect(resolveCapability(embeddedToken)).toBeDefined();
           return { payloads: [], meta: {} };
@@ -169,9 +179,19 @@ it.each(["failure", "policy-session", "untrusted-ingress", "fallback"] as const)
     const result = await executeChannelTurn({
       ...turn,
       ...(outcome === "policy-session" ? { runtimePolicySessionKey: policySessionKey } : {}),
+      ...(outcome === "fallback"
+        ? {
+            opts: {
+              ...turn.opts,
+              verifiedDiscordSource,
+              turnAdoptionLifecycle: { admission: "exclusive" as const, onAdopted: vi.fn() },
+            },
+          }
+        : {}),
 
       sessionCtx: {
         ...turn.sessionCtx,
+        NativeChannelId: currentChannelId,
         Provider: outcome === "untrusted-ingress" ? "webchat" : "discord",
       },
     });

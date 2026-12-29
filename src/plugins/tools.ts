@@ -61,6 +61,7 @@ import {
   samePluginToolSource,
 } from "./tool-inspection-state.js";
 import { setPluginToolMeta } from "./tool-metadata.js";
+import { createPluginToolSourceInvocation } from "./tool-source-invocation.js";
 import type { OpenClawPluginToolContext } from "./types.js";
 
 function normalizeDenylist(list?: string[]) {
@@ -193,6 +194,7 @@ function resolvePluginToolLoadState(params: {
 type PluginToolResolutionParams = {
   context: OpenClawPluginToolContext;
   assertInvocationCurrent?: () => void;
+  readVerifiedDiscordSource?: OpenClawPluginToolContext["readVerifiedDiscordSource"];
   bindExecutionCapabilities?: Parameters<
     typeof createPluginToolFactoryContext
   >[0]["bindExecutionCapabilities"];
@@ -603,10 +605,16 @@ function* resolvePluginToolsFromRegistry(
       ) {
         continue;
       }
+      const sourceInvocation = params.readVerifiedDiscordSource
+        ? createPluginToolSourceInvocation(params.readVerifiedDiscordSource)
+        : undefined;
       const factoryContext = createPluginToolFactoryContext({
         entry,
         registry: owner.registry,
-        context: params.context,
+        context: {
+          ...params.context,
+          readVerifiedDiscordSource: sourceInvocation?.read,
+        },
         assertInvocationCurrent: params.assertInvocationCurrent,
         bindExecutionCapabilities: params.bindExecutionCapabilities,
       });
@@ -719,6 +727,7 @@ function* resolvePluginToolsFromRegistry(
                     factoryContext.memoryAudience,
                     factoryContext.runId,
                     manifestPlugin?.toolMetadata?.[name]?.readOnlyActions,
+                    sourceInvocation?.run,
                   ),
                 };
           }

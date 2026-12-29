@@ -53,6 +53,7 @@ export function bindPluginToolCallbacks(
   memoryAudience?: OpenClawPluginToolContext["memoryAudience"],
   runId?: string,
   readActions?: readonly string[],
+  runWithSource?: <T>(execute: () => Promise<T>, signal?: AbortSignal) => Promise<T>,
 ): AnyAgentTool {
   const invokeGuarded = capturePluginToolInvocation(registry, entry.pluginId, () => {
     throw markPluginToolRefusedBeforeEntry(
@@ -102,9 +103,11 @@ export function bindPluginToolCallbacks(
               ? executor(toolCallId, params, executionSignal, onUpdate)
               : tool.execute(toolCallId, params, executionSignal, onUpdate);
           const dispatch = () => (signal ? runWithTrackedCancellation(signal, execute) : execute());
+          const dispatchWithSource = () =>
+            runWithSource ? runWithSource(dispatch, signal) : dispatch();
           return entry.contextVersion === 2 && entry.workspaceAccess === "execute"
-            ? withPluginExecCall(assertInvocationCurrent ?? entry, signal, dispatch)
-            : dispatch();
+            ? withPluginExecCall(assertInvocationCurrent ?? entry, signal, dispatchWithSource)
+            : dispatchWithSource();
         }),
       registry,
     );

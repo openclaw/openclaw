@@ -36,6 +36,7 @@ export type OpenClawPluginToolOptions = Pick<
   | "agentThreadId"
   | "approvalReviewerDeviceIds"
   | "nativeChannelId"
+  | "readVerifiedDiscordSource"
   | "messageActionTurnCapability"
   | "agentDir"
   | "workspaceDir"

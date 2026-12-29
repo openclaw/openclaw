@@ -18,6 +18,8 @@ import type { DiscordMessageEvent } from "./listeners.js";
 
 const DISCORD_INGRESS_PAYLOAD_VERSION = 1;
 const DISCORD_INGRESS_DRAIN_INTERVAL_MS = 1_000;
+const LIVE_IDENTITY_LIMIT = 1_024;
+const LIVE_IDENTITY_MAX_AGE_MS = 60_000;
 
 type DiscordIngressPayload = {
   version: 1;
@@ -31,9 +33,16 @@ export type DiscordIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admi
 
 export type DiscordIngressDispatchResult = ChannelIngressMonitorDeliveryResult;
 
+export type DiscordLiveTransportIdentity = Readonly<{
+  senderId: string;
+  guildId: string;
+  channelId: string;
+}>;
+
 type DiscordIngressDispatch = (
   event: DiscordMessageEvent,
   lifecycle: DiscordIngressLifecycle,
+  liveIdentity?: DiscordLiveTransportIdentity,
 ) => Promise<DiscordIngressDispatchResult | void> | DiscordIngressDispatchResult | void;
 
 type DiscordIngressMonitor = {
@@ -84,6 +93,37 @@ function decodeDiscordIngressPayload(
   };
 }
 
+function readLiveTransportIdentity(
+  raw: GatewayMessageCreateDispatchData,
+): DiscordLiveTransportIdentity | undefined {
+  const senderId = nonEmptyString(raw.author?.id);
+  const guildId = nonEmptyString(raw.guild_id);
+  const channelId = nonEmptyString(raw.channel_id);
+  if (
+    !senderId ||
+    !guildId ||
+    !channelId ||
+    raw.author?.bot ||
+    raw.author?.system ||
+    raw.webhook_id
+  ) {
+    return undefined;
+  }
+  return Object.freeze({ senderId, guildId, channelId });
+}
+
+function matchesLiveTransportIdentity(
+  raw: GatewayMessageCreateDispatchData,
+  expected: DiscordLiveTransportIdentity,
+): boolean {
+  const actual = readLiveTransportIdentity(raw);
+  return (
+    actual?.senderId === expected.senderId &&
+    actual.guildId === expected.guildId &&
+    actual.channelId === expected.channelId
+  );
+}
+
 function isDiscordAuthenticationFailure(error: unknown): boolean {
   let current: unknown = error;
   const seen = new Set<unknown>();
@@ -113,6 +153,15 @@ export function createDiscordIngressMonitor(params: {
     getDiscordRuntime().state.openChannelIngressQueue<DiscordIngressPayload>({
       accountId: params.accountId,
     });
+  // Process-local and per account: persisted payloads never carry live identity.
+  const preparedIdentities = new WeakMap<
+    GatewayMessageCreateDispatchData,
+    DiscordLiveTransportIdentity
+  >();
+  const liveIdentities = new Map<
+    string,
+    { receivedAt: number; identity: DiscordLiveTransportIdentity }
+  >();
   const monitor = createChannelIngressMonitor<
     GatewayMessageCreateDispatchData,
     DiscordIngressBody,
@@ -122,19 +171,42 @@ export function createDiscordIngressMonitor(params: {
     abortSignal: params.abortSignal,
     inspect: inspectDiscordMessage,
     prepareAdmission: async (rawMessage, { receivedAt, signal }) => {
+      const identity = readLiveTransportIdentity(rawMessage);
+      const eventId = rawMessage.id;
       const prepared = await prepareChannelIngressEvent(rawMessage, {
         channelId: "discord",
         accountId: params.accountId,
         signal,
       });
       if (!prepared) {
+        if (identity) {
+          preparedIdentities.set(rawMessage, identity);
+        }
         return undefined;
       }
       const decoded = decodeDiscordIngressPayload(
         { version: DISCORD_INGRESS_PAYLOAD_VERSION, receivedAt, rawMessage: prepared.event },
         rawMessage.id,
       );
-      return { raw: decoded.body.rawMessage, assertCurrent: prepared.assertCurrent };
+      const raw = { ...decoded.body.rawMessage };
+      if (identity && raw.id === eventId && matchesLiveTransportIdentity(raw, identity)) {
+        preparedIdentities.set(raw, identity);
+      }
+      return { raw, assertCurrent: prepared.assertCurrent };
+    },
+    onDurableAdmission: (raw, { facts, receivedAt, isNew }) => {
+      const identity = preparedIdentities.get(raw);
+      preparedIdentities.delete(raw);
+      if (!isNew || !identity) {
+        return;
+      }
+      if (liveIdentities.size >= LIVE_IDENTITY_LIMIT) {
+        const oldest = liveIdentities.keys().next();
+        if (!oldest.done) {
+          liveIdentities.delete(oldest.value);
+        }
+      }
+      liveIdentities.set(facts.eventId, { receivedAt, identity });
     },
     payload: {
       version: DISCORD_INGRESS_PAYLOAD_VERSION,
@@ -149,9 +221,25 @@ export function createDiscordIngressMonitor(params: {
             : "Discord message identity changed after durable admission",
         ),
     },
-    deliver: async (rawMessage, lifecycle) => {
+    // Gateway mapping is intentionally delayed until after the durable claim.
+    deliver: async (rawMessage, lifecycle, claim) => {
+      const admission = liveIdentities.get(claim.id);
+      if (admission?.receivedAt === claim.receivedAt) {
+        liveIdentities.delete(claim.id);
+      }
+      const liveIdentity =
+        admission &&
+        admission.receivedAt === claim.receivedAt &&
+        Date.now() - admission.receivedAt <= LIVE_IDENTITY_MAX_AGE_MS &&
+        claim.attempts === 0 &&
+        claim.accountId === params.accountId &&
+        matchesLiveTransportIdentity(rawMessage, admission.identity)
+          ? admission.identity
+          : undefined;
       const event = createMessageDispatchData(params.client, rawMessage);
-      return await params.dispatch(event, lifecycle);
+      return liveIdentity
+        ? await params.dispatch(event, lifecycle, liveIdentity)
+        : await params.dispatch(event, lifecycle);
     },
     pollIntervalMs: DISCORD_INGRESS_DRAIN_INTERVAL_MS,
     retention: {
@@ -200,6 +288,12 @@ export function createDiscordIngressMonitor(params: {
       await monitor.admit(rawMessage);
     },
     start: monitor.start,
-    stop: monitor.stop,
+    stop: async () => {
+      try {
+        await monitor.stop();
+      } finally {
+        liveIdentities.clear();
+      }
+    },
   };
 }

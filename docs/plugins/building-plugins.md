@@ -334,6 +334,13 @@ before use.
 | `hasAuthForProvider(providerId)`, `resolveApiKeyForProvider(providerId)` | Check or resolve the agent's provider credentials. Pass `{ credentialType: "oauth" }` (or `"api_key"`, `"token"`) to use only stored profiles of that type, with no fallback to environment variables or other types.    |
 | `assertCompleteResult?.(text)`                                           | Throw when the output would exceed the active model's direct output budget.                                                                                                                                              |
 
+For a verified live Discord request, `toolContext.readVerifiedDiscordSource?.()` may return
+the Discord account, sender, native channel, guild, and exact channel type.
+Read it inside the tool's `execute` callback. If it returns `undefined`, do not
+infer proof from the destination, saved session metadata, or tool arguments.
+Do not cache the result across calls. These facts do not grant permission or
+replace the invocation's authorization checks.
+
 Register a version 2 factory with `{ contextVersion: 2, create: (ctx) => tool }` to also
 receive:
 

@@ -50,6 +50,25 @@ const zero = {
   failedAfterSend: 0,
 };
 
+it("forwards verified Discord facts as dispatch options, not message context", async () => {
+  const verifiedDiscordSource = Object.freeze({
+    version: 1 as const,
+    provider: "discord" as const,
+    accountId: "default",
+    senderId: "u1",
+    channelId: "c1",
+    guildId: "g1",
+    channelType: 0,
+  });
+  dispatch.mockImplementationOnce(async (params) => {
+    expect(params?.replyOptions?.verifiedDiscordSource).toBe(verifiedDiscordSource);
+    return h.createNoQueuedDispatchResult();
+  });
+  await runAutomatic({ verifiedDiscordSource });
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(dispatchCtx()).not.toHaveProperty("verifiedDiscordSource");
+});
+
 it.each([
   ["never", 0],
   ["room_event", 0],

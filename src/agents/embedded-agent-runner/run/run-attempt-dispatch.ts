@@ -1,4 +1,8 @@
 import * as sourceTurn from "../../../auto-reply/reply/source-turn-id.js";
+import {
+  bindVerifiedDiscordRequesterSource,
+  createVerifiedDiscordSourceScope,
+} from "../../../channels/inbound-event/verified-requester-source.js";
 import { captureSessionTranscriptTargetBinding } from "../../../config/sessions/transcript-target-binding.js";
 import { attachModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -453,6 +457,19 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
           assertCurrent: preparedSessionTargetScope.assertCurrent,
         }
       : undefined;
+  const verifiedDiscordSource = bindVerifiedDiscordRequesterSource({
+    source: params.verifiedDiscordSource,
+    liveDispatch:
+      !skipPreparedUserTurnMessage && !sessionPromptState.activePrompt.replayCurrentTranscript,
+    trigger: params.trigger,
+    provider: params.messageChannel ?? params.messageProvider,
+    accountId: params.agentAccountId,
+    senderId: params.senderId ?? undefined,
+    nativeChannelId: params.chatId,
+  });
+  const verifiedDiscordSourceScope = verifiedDiscordSource
+    ? createVerifiedDiscordSourceScope(verifiedDiscordSource)
+    : undefined;
   const attemptBase = {
     ...(preserveActiveTurn && { preserveActiveTurn }),
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
@@ -516,6 +533,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
     isCanonicalWorkspace,
     ...projectEmbeddedMessageContext(params),
+    verifiedDiscordSourceScope,
     hasRepliedRef: params.hasRepliedRef,
     sessionFile,
     ...(sessionManager ? { sessionManager } : { sessionTarget: resolvedSessionTarget }),
@@ -817,6 +835,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       return runEmbeddedAttemptWithBackend(attemptParams, nativeSessionRuntime, params.media);
     });
   } finally {
+    verifiedDiscordSourceScope?.close();
     attemptControls.close();
     try {
       if (trajectoryRecorder) {

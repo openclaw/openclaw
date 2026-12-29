@@ -17,7 +17,11 @@ import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { Client } from "../internal/discord.js";
 import { withDiscordRequestAuthority } from "../internal/request-authority.js";
 import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
-import type { DiscordIngressDispatchResult, DiscordIngressLifecycle } from "./ingress.js";
+import type {
+  DiscordIngressDispatchResult,
+  DiscordIngressLifecycle,
+  DiscordLiveTransportIdentity,
+} from "./ingress.js";
 import type { DiscordMessageEvent } from "./listeners.js";
 import { createDiscordLivePolicyReader, type DiscordLivePolicyReader } from "./live-policy.js";
 import { createDiscordAvatarResolver } from "./message-avatar.js";
@@ -33,7 +37,7 @@ import type { DiscordMonitorStatusSink } from "./status.js";
 
 type DiscordMessageHandlerParams = Omit<
   DiscordMessagePreflightParams,
-  "ackReactionScope" | "groupPolicy" | "data" | "client"
+  "ackReactionScope" | "groupPolicy" | "data" | "client" | "liveIdentity"
 > & {
   readPolicy?: DiscordLivePolicyReader;
   setStatus?: DiscordMonitorStatusSink;
@@ -51,7 +55,11 @@ const loadMessageProcessRuntime = createLazyRuntimeModule(
 type DiscordMessageDispatcher = (
   data: DiscordMessageEvent,
   client: Client,
-  options?: { abortSignal?: AbortSignal; turnAdoptionLifecycle?: DiscordIngressLifecycle },
+  options?: {
+    abortSignal?: AbortSignal;
+    turnAdoptionLifecycle?: DiscordIngressLifecycle;
+    liveIdentity?: DiscordLiveTransportIdentity;
+  },
 ) => Promise<DiscordIngressDispatchResult | void>;
 
 type DiscordMessageDispatcherWithLifecycle = DiscordMessageDispatcher & {
@@ -120,7 +128,10 @@ export function createDiscordMessageDispatcher(
   const preflightMessage = async (
     data: DiscordMessageEvent,
     client: Client,
-    options: Pick<DiscordMessagePreflightParams, "abortSignal" | "batch" | "turnAdoptionLifecycle">,
+    options: Pick<
+      DiscordMessagePreflightParams,
+      "abortSignal" | "batch" | "turnAdoptionLifecycle" | "liveIdentity"
+    >,
   ) => {
     const policy = await readPolicy();
     const { preflightDiscordMessage } = await loadMessagePreflightRuntime();
@@ -145,6 +156,7 @@ export function createDiscordMessageDispatcher(
     client: Client;
     abortSignal?: AbortSignal;
     turnAdoptionLifecycle?: DiscordIngressLifecycle;
+    liveIdentity?: DiscordLiveTransportIdentity;
     debounceKey?: string;
     replyEdits?: { window: DiscordHistoryEditWindow; stop: () => void };
     prepared?: Awaited<
@@ -204,6 +216,8 @@ export function createDiscordMessageDispatcher(
                     (entry) => entry.prepared?.source ?? { message: entry.data.message },
                   ),
                   turnAdoptionLifecycle: admissionLifecycle,
+                  // A mixed/recovered batch must not borrow the last message's proof.
+                  liveIdentity: entries.length === 1 ? last.liveIdentity : undefined,
                 }),
               abortSignal,
             );
@@ -309,7 +323,7 @@ export function createDiscordMessageDispatcher(
   const dispatchMessage = async (
     data: DiscordMessageEvent,
     client: Client,
-    options?: { abortSignal?: AbortSignal; turnAdoptionLifecycle?: DiscordIngressLifecycle },
+    options?: Parameters<DiscordMessageDispatcher>[2],
   ): Promise<DiscordIngressDispatchResult> => {
     const abortSignal = options?.abortSignal
       ? AbortSignal.any([options.abortSignal, dispatcherShutdown.signal])
@@ -325,6 +339,7 @@ export function createDiscordMessageDispatcher(
         client,
         abortSignal,
         turnAdoptionLifecycle: options?.turnAdoptionLifecycle,
+        liveIdentity: options?.liveIdentity,
       };
       const channelId =
         data.message &&

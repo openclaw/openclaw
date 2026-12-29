@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
 import { nextEventLoopTurn } from "../../../../test/helpers/promise.js";
+import { createVerifiedDiscordSourceScope } from "../../../channels/inbound-event/verified-requester-source.js";
 import type { Context } from "../../../llm/types.js";
 import {
   claimSessionControllerTask,
@@ -42,6 +43,86 @@ export function registerPreparationSteeringTests() {
     } finally {
       prepared.subscription.unsubscribe();
     }
+  });
+
+  it("withholds verified Discord source facts while steering is pending and after acceptance", async () => {
+    const source = {
+      version: 1,
+      provider: "discord",
+      accountId: "test-account",
+      senderId: "original-sender",
+      channelId: "native-channel",
+      guildId: "test-guild",
+      channelType: 0,
+    } as const;
+    const sourceScope = createVerifiedDiscordSourceScope(source);
+    expect(sourceScope.read()).toBeUndefined();
+    const { session } = await createTestSession();
+    const stream = prepareCatalogExecutor({
+      activeSession: session,
+      attempt: { verifiedDiscordSourceScope: sourceScope },
+    });
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const queue = stream.queueHandle.messageInjectionV2!;
+    let steering: ReturnType<NonNullable<typeof queue.queueMessageAsync>> | undefined;
+    try {
+      expect(sourceScope.read()).toEqual(source);
+      steering = queue.queueMessageAsync!(
+        "A different requester joined",
+        {},
+        {
+          assertCurrent: () => {},
+          compatAssertCurrent: () => {},
+          prepareCurrent: async () => {
+            entered.resolve();
+            await release.promise;
+          },
+        },
+        "source-bound",
+      );
+      await Promise.race([
+        entered.promise,
+        steering.then(() => {
+          throw new Error("Steering settled before the preparation gate opened");
+        }),
+      ]);
+      expect(sourceScope.read()).toBeUndefined();
+      release.resolve();
+      await steering;
+      expect(sourceScope.read()).toBeUndefined();
+    } finally {
+      release.resolve();
+      try {
+        await steering;
+      } finally {
+        stream.subscription.unsubscribe();
+      }
+    }
+  });
+
+  it("withholds verified Discord source facts from a retained reader after stream closure", async () => {
+    const sourceScope = createVerifiedDiscordSourceScope({
+      version: 1,
+      provider: "discord",
+      accountId: "test-account",
+      senderId: "original-sender",
+      channelId: "native-channel",
+      guildId: "test-guild",
+      channelType: 0,
+    });
+    const { session } = await createTestSession();
+    const stream = prepareCatalogExecutor({
+      activeSession: session,
+      attempt: { verifiedDiscordSourceScope: sourceScope },
+    });
+    const read = sourceScope.read;
+    try {
+      expect(read()?.senderId).toBe("original-sender");
+    } finally {
+      stream.subscription.unsubscribe();
+    }
+    expect(read()).toBeUndefined();
   });
 
   it("steers at the next model boundary past a source committed to a separate turn", async () => {

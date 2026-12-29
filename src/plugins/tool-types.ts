@@ -1,6 +1,7 @@
 import type { ConversationRecallContext } from "../agents/conversation-recall.types.js";
 import type { ToolFsPolicy } from "../agents/tool-fs-policy.types.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
+import type { VerifiedDiscordRequesterSource } from "../channels/inbound-event/verified-requester-source.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HookEntry } from "../hooks/types.js";
@@ -82,6 +83,9 @@ type OpenClawPluginToolContextBase = {
   deliveryContext?: DeliveryContext;
   delivery?: OpenClawPluginToolDelivery;
   nativeChannelId?: string;
+  /** Verified source facts, not permission. Read during execute; do not cache the result. */
+  readVerifiedDiscordSource?: () => VerifiedDiscordRequesterSource | undefined;
+  /** Trusted sender id from inbound context (runtime-provided, not tool args). */
   requesterSenderId?: string;
   requesterProfile?: Readonly<{ id: string }>;
   senderIsOwner?: boolean;
