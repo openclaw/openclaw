@@ -540,8 +540,9 @@ export function extractToolOutput(input: ResponsesInputItem[]) {
 export const extractToolOutputValue = (input: ResponsesInputItem[]) =>
   findCurrentToolOutput(input)?.output;
 
-export function hasReceiptError(item: Record<string, unknown>) {
-  return item.is_error === true || item.isError === true || "error" in item;
+export function hasReceiptError(item: unknown) {
+  const record = asOptionalRecord(item);
+  return !!record && (record.is_error === true || record.isError === true || "error" in record);
 }
 
 export function extractToolOutputStructuredError(input: ResponsesInputItem[]) {
@@ -565,9 +566,17 @@ export function extractAllToolOutputText(input: ResponsesInputItem[], findPlan?:
     .filter(isResponsesToolCallOutput)
     .map((item) => {
       const plan = findPlan?.(baseCallId(readToolOutputCallId(item)));
-      return plan?.retired && plan.plannedToolName === "write"
+      if (hasReceiptError(item) || (plan?.retired && plan.plannedToolName === "write")) {
+        return "";
+      }
+      // A failed write can quote success text inside its payload. Do not
+      // re-admit it as prose after rejecting the structured receipt.
+      const text = stringifyFunctionCallOutput(item.output);
+      const output = asOptionalRecord(item.output) ?? parseToolOutputJson(text);
+      return hasReceiptError(output) ||
+        (output?.status === "completed" && hasReceiptError(output.value))
         ? ""
-        : stringifyFunctionCallOutput(item.output);
+        : text;
     })
     .filter(Boolean)
     .join("\n");

@@ -525,14 +525,17 @@ function readEchoedWaits(
     wait?: ResponsesInputItem;
   },
 ) {
-  const calls = new Map<string, ResponsesInputItem>();
-  const polls = new Map<string, MockToolPlan>();
   const first = input.findIndex(
     (item) => item.name === "exec" && item.call_id === chain.root.call_id,
   );
   const output = findCurrentToolOutput(input);
   const end = output ? input.lastIndexOf(output) : -1;
-  let toolOutputCallId: string | undefined;
+  const waits: MockToolPlan[] = [];
+  const seen = new Set([chain.root.call_id]);
+  let parent = chain.root;
+  let pendingId: string | undefined;
+  // The mock issues one wait per pending result. A restart can recover the
+  // serial chain, but a replayed receipt cannot authorize another child.
   for (let i = first + 1; i < end; i++) {
     const item = input[i];
     if (!item) {
@@ -540,50 +543,42 @@ function readEchoedWaits(
     }
     if (isResponsesToolCallOutput(item)) {
       const id = readToolOutputCallId(item);
-      if (matchesMockCall(id, chain.root.call_id, chain.root.id)) {
-        toolOutputCallId = id;
-        continue;
-      }
-      const call = calls.get(baseCallId(id));
-      if (!call) {
-        continue;
-      }
-      const sameWait = isDeepStrictEqual(readWaitArguments(call), chain.args);
-      const wait = readWaitReceipt(item);
-      if (wait && sameWait !== isDeepStrictEqual(wait.target, chain.args)) {
+      const receipt = readWaitReceipt(item);
+      if (matchesMockCall(id, parent.call_id, parent.id)) {
+        pendingId = isDeepStrictEqual(receipt?.pending, chain.args) ? id : undefined;
+      } else if (!seen.has(baseCallId(id)) && isDeepStrictEqual(receipt?.target, chain.args)) {
         return null;
       }
-      if (sameWait) {
-        if (!matchesMockCall(id, call.call_id, call.id)) {
-          return null;
-        }
-        toolOutputCallId = wait?.pending ? id : undefined;
-      }
       continue;
     }
-    if (item.type !== "function_call" || item.name !== "wait" || typeof item.call_id !== "string") {
+    if (
+      item.type !== "function_call" ||
+      item.name !== "wait" ||
+      typeof item.call_id !== "string" ||
+      seen.has(item.call_id) ||
+      !isDeepStrictEqual(readWaitArguments(item), chain.args)
+    ) {
       continue;
     }
-    if (polls.has(item.call_id)) {
-      continue;
+    if (!pendingId) {
+      return null;
     }
-    calls.set(item.call_id, item);
-    if (isDeepStrictEqual(readWaitArguments(item), chain.args)) {
-      if (!toolOutputCallId) {
-        return null;
-      }
-      polls.set(item.call_id, {
-        plannedToolCallId: item.call_id,
-        plannedToolName: "wait",
-        plannedToolArgs: chain.args,
-        toolOutputCallId,
-        ...(typeof item.id === "string" ? { plannedToolItemId: item.id } : {}),
-      });
-    }
+    waits.push({
+      plannedToolCallId: item.call_id,
+      plannedToolName: "wait",
+      plannedToolArgs: chain.args,
+      toolOutputCallId: pendingId,
+      ...(typeof item.id === "string" ? { plannedToolItemId: item.id } : {}),
+    });
+    parent = item;
+    seen.add(item.call_id);
+    pendingId = undefined;
   }
-  const waits = [...polls.values()].slice(-MOCK_OPENAI_DEBUG_REQUEST_LIMIT);
-  const matchedWait = waits.find((poll) => poll.plannedToolCallId === chain.wait?.call_id);
-  return chain.wait && !matchedWait ? null : { matchedWait, waits };
+  const matchedWait = waits.at(-1);
+  if (chain.wait?.call_id !== matchedWait?.plannedToolCallId) {
+    return null;
+  }
+  return { matchedWait, waits: waits.slice(-MOCK_OPENAI_DEBUG_REQUEST_LIMIT) };
 }
 
 export function readScenarioToolCompletion(
@@ -639,6 +634,8 @@ export function readScenarioToolCompletion(
     completedToolName === "write" &&
     (!hasCodeModeControlOutput || codeModeControlJson?.status === "completed") &&
     extractToolOutputStructuredError(input) !== true &&
+    !hasReceiptError(codeModeControlJson) &&
+    !hasReceiptError(toolJson) &&
     !hasToolErrorOutput(toolJson, "") &&
     typeof toolJson?.changed === "boolean";
   const currentCall =

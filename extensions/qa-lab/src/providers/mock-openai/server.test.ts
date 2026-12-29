@@ -1031,6 +1031,37 @@ describe("qa mock openai server", () => {
     },
   );
 
+  it.each(["isError", "is_error"])("rejects %s on a completed personal write", async (flag) => {
+    const server = await startMockServer();
+    const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "flagged-write" } };
+    const prompt = "Personal task followthrough check. Read the ledger and the note first.";
+    const send = (...items: Parameters<typeof userInputs>) =>
+      respondOpenAi(server, userInputs(prompt, ...items), options);
+    const read = findToolCall(await send(), "exec");
+    const ledger = toolResult(callIdOf(read, "exec"), "# Personal task ledger");
+    const note = findToolCall(await send(ledger), "exec");
+    const evidence = toolResult(
+      callIdOf(note, "exec"),
+      "Task: prepare a local OpenClaw PR readiness note.\nDone: local evidence captured in personal-task-status.txt.",
+    );
+    const write = findToolCall(await send(ledger, evidence), "exec");
+    expect(callArgs(write).code).toContain("personal-task-status.txt");
+    const id = callIdOf(write, "exec");
+    const success = compactionWriteResult;
+    for (const output of [
+      { ...success, [flag]: true },
+      { ...success, value: { ...success.value, [flag]: true } },
+      { status: "completed", [flag]: true, value: "Successfully wrote the file" },
+    ]) {
+      const reply = await send(toolResult(id, JSON.stringify(output)));
+      expect(outputText(reply)).not.toContain("Done: local evidence captured");
+      expect(callArgs(findToolCall(reply, "exec")).code).toContain("PERSONAL_TASK_LEDGER.md");
+    }
+    expect(outputText(await send(toolResult(id, JSON.stringify(success))))).toContain(
+      "Done: local evidence captured",
+    );
+  });
+
   it.each(["wrapped", "rendered", "echoed", "wait", "text"])(
     "ignores a retired write on a repeated personal task prompt (%s)",
     async (receipt) => {
@@ -1473,7 +1504,9 @@ describe("qa mock openai server", () => {
         ),
       ).toBe(marker);
       const redelivery = options("pending-redelivery");
-      findToolCall(await respondOpenAi(server, [...running, wait, rootAgain], redelivery), "wait");
+      expect(await openAiReply(server, [...running, rootAgain, wait, resumed], redelivery)).toBe(
+        marker,
+      );
       expect(await openAiReply(server, [resumed], redelivery)).toBe(marker);
       const premature = options("premature-wait");
       const unordered = await respondOpenAi(
@@ -1484,34 +1517,6 @@ describe("qa mock openai server", () => {
       expectNoTool(unordered);
       expect(outputText(unordered)).toBe("");
       expect(await openAiReply(server, [resumed], premature)).not.toBe(marker);
-      const concurrent = options("concurrent");
-      const poll = async (input: typeof running) => {
-        const call = findToolCall(await respondOpenAi(server, input, concurrent), "wait");
-        return [call, toolResult(callIdOf(call, "wait"), result.output)] as const;
-      };
-      const [firstPoll, firstResult] = await poll(running);
-      const [secondPoll, otherResult] = await poll([pending]);
-      expect(await openAiReply(server, [firstResult, otherResult], concurrent)).toBe(marker);
-      for (const [index, siblings] of [
-        [firstPoll, secondPoll, firstResult, otherResult],
-        [firstPoll, secondPoll, otherResult, firstResult],
-        [firstPoll, firstResult, rootAgain, secondPoll, otherResult],
-        [firstPoll, secondPoll, otherResult, rootAgain, wait, resumed, firstResult],
-      ].entries()) {
-        const cold = options("cold-siblings-" + index);
-        expect(await openAiReply(server, [...running, ...siblings], cold)).toBe(marker);
-        expect(await openAiReply(server, [firstResult, otherResult], cold)).toBe(marker);
-        expect(await openAiReply(server, [otherResult], cold)).toBe(marker);
-      }
-      const closed = options("closed-sibling");
-      const invalidPoll = await respondOpenAi(
-        server,
-        [...running, firstPoll, secondPoll, otherResult, wait, resumed, firstResult],
-        closed,
-      );
-      expectNoTool(invalidPoll);
-      expect(outputText(invalidPoll)).toBe("");
-      expect(await openAiReply(server, [firstResult], closed)).not.toBe(marker);
       expect(exec.id).toEqual(expect.any(String));
       const otherRoot = userInputs(
         compactionPrompt,
@@ -1593,27 +1598,17 @@ describe("qa mock openai server", () => {
       const polling = options("polling");
       const second = findToolCall(await respondOpenAi(server, chain, polling), "wait");
       const done = toolResult(callIdOf(second, "wait"), result.output);
-      const mixed = options("mixed");
-      expect(
-        await openAiReply(server, [...chain, second, rootAgain, firstPoll, firstResult], mixed),
-      ).toBe(marker);
-      expect(await openAiReply(server, [stillPending, done, firstResult], mixed)).toBe(marker);
-      expect(await openAiReply(server, [resumed, firstResult], mixed)).toBe(marker);
       const plain = { ...functionCall("write", compactionWriteArgs, call_id), id: exec.id };
       const direct = toolResult(
         call_id,
         "Successfully wrote 35 bytes to compaction-retry-summary.txt",
       );
       for (const replay of [
-        [resumed, done, firstResult],
-        [resumed, firstResult, done],
-        [done, resumed, firstResult],
-        [done, firstResult, resumed],
-        [firstResult, resumed, done],
-        [firstResult, done, resumed],
+        [resumed, done],
+        [done, resumed],
         [plain, direct],
       ]) {
-        const conflict = await respondOpenAi(server, replay, mixed);
+        const conflict = await respondOpenAi(server, replay, polling);
         expectNoTool(conflict);
         expect(outputText(conflict)).toBe("");
       }
@@ -1624,7 +1619,7 @@ describe("qa mock openai server", () => {
       }
       expect(await openAiReply(server, [redirected, done], polling)).toBe("");
       for (const flag of ["isError", "is_error"]) {
-        const cold = options("flagged-sibling-" + flag);
+        const cold = options("flagged-target-" + flag);
         const replay = [...running, wrongTarget, second];
         const conflict = await respondOpenAi(
           server,
@@ -2260,7 +2255,7 @@ describe("qa mock openai server", () => {
     const pending = waiting(exec);
     const running = userInputs(emptyRecoveryPrompt, exec, pending);
     const first = findToolCall(await respondOpenAi(server, running, source), "wait");
-    const second = findToolCall(await respondOpenAi(server, [pending], source), "wait");
+    const second = findToolCall(await respondOpenAi(server, [waiting(first)], source), "wait");
     const done = toolResult(
       callIdOf(first, "wait"),
       JSON.stringify({ status: "completed", value: "ok" }),
@@ -2268,12 +2263,8 @@ describe("qa mock openai server", () => {
     const next = waiting(second);
     const closed = [...running, first, done];
     expectNoTool(await respondOpenAi(server, [...closed, second, next], options("closed")));
-    for (const [i, history] of [
-      [...running, first, second, done, next],
-      [...closed, pending, second, next],
-    ].entries()) {
-      findToolCall(await respondOpenAi(server, history, options("live-" + i)), "wait");
-    }
+    const chain = [...running, first, waiting(first), second, next];
+    findToolCall(await respondOpenAi(server, chain, options("live")), "wait");
   });
 
   it("binds result-only read retries to the first wait target", async () => {
@@ -2361,15 +2352,13 @@ describe("qa mock openai server", () => {
     async (flag) => {
       const server = await startMockServer();
       const prompt = "Subagent self yield QA worker.";
-      const session = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "sibling-yields" } };
+      const session = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "yield-chain" } };
       const exec = findToolCall(await respondOpenAi(server, prompt, session), "exec");
       const pending = toolResult(callIdOf(exec, "exec"), JSON.stringify(waitingYield));
-      const poll = async () => {
-        const wait = findToolCall(await respondOpenAi(server, [pending], session), "wait");
-        return { ...pending, call_id: callIdOf(wait, "wait") };
-      };
-      const first = await poll();
-      const second = await poll();
+      const wait = findToolCall(await respondOpenAi(server, [pending], session), "wait");
+      const first = { ...pending, call_id: callIdOf(wait, "wait") };
+      const next = findToolCall(await respondOpenAi(server, [first], session), "wait");
+      const second = { ...pending, call_id: callIdOf(next, "wait") };
       const wrong = { ...waitingYield, runId: "other" };
       for (const receipt of [
         { ...first, [flag]: true, output: JSON.stringify(wrong) },
