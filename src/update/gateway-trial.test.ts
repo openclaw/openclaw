@@ -580,9 +580,7 @@ it.each(["no history", "pending plugin step", "prior load warning"])(
   async (history) => {
     await useState("openclaw-boot-plugin-consent-");
     const run =
-      history !== "no history"
-        ? await writes.createUpdateRunAsync({ trigger: "cli" })
-        : undefined;
+      history !== "no history" ? await writes.createUpdateRunAsync({ trigger: "cli" }) : undefined;
     if (run) {
       if (history === "prior load warning") {
         await writes.recordUpdateRunStepAsync(run.runId, {
