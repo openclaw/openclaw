@@ -385,6 +385,16 @@ describe("reply directive resolution", () => {
 
   it.each([
     {
+      prefix: "/model anthropic/claude-opus-4-6@anthropic:work -s ",
+      task: "Explain /model zz-no-such-model-99 --runtime",
+      suffix: "",
+      expected: {
+        rawModelDirective: "anthropic/claude-opus-4-6",
+        rawModelProfile: "anthropic:work",
+        modelScope: "session",
+      },
+    },
+    {
       prefix: "/model anthropic/claude-opus-4-6 -s ",
       task: 'Summarize /model "sample /model @google:work name"',
       suffix: "",

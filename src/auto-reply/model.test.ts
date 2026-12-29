@@ -51,6 +51,76 @@ describe("extractModelDirective", () => {
     });
   });
 
+  it.each(["数学!", "math?!", "İ!", "ریاضی‌دان！", "数学!@q4_K_M", "数学!@20260101"])(
+    "binds the entire model before the account and scope for %s",
+    (model) => {
+      for (const aliases of [[], ["数学", "math", "İ", "ریاضی‌دان"]]) {
+        for (const prefix of ["", "mock-openai/"]) {
+          const rawModel = prefix + model;
+          for (const account of ['"mock-openai:work"', "mock-openai:work"]) {
+            const command = "/model " + rawModel + "@" + account;
+            expect(extractModelDirective(command + " -s", { aliases })).toMatchObject({
+              rawModel,
+              rawProfile: "mock-openai:work",
+              scope: "session",
+              cleaned: "",
+            });
+            expect(
+              extractModelDirective(command + " --runtime default -s Explain", { aliases }),
+            ).toMatchObject({
+              rawModel,
+              rawProfile: "mock-openai:work",
+              rawRuntime: "default",
+              scope: "session",
+              cleaned: "Explain",
+            });
+          }
+        }
+      }
+    },
+  );
+
+  it.each(['@"unfinished', '@""', '@"work"x', "@"])(
+    "never starts a shorter alias on a malformed account %s",
+    (suffix) => {
+      const body = "/model lab/数学!" + suffix + " -s";
+      const parsed = extractModelDirective(body, { aliases: ["数学"] });
+      expect(parsed.cleaned).toBe(body);
+      expect(parsed.invalidQuotedProfile || parsed.rawProfile === "").toBe(true);
+    },
+  );
+
+  it.each(["--runtime", "--runtime=", "runtime=", "harness="])(
+    "qualifies an example before considering its incomplete option %s",
+    (option) => {
+      const options = { isKnownInlineModel: (name: string) => name === "known" };
+      const prefix = "/model mock-openai/qa-math@mock-openai:work -s ";
+      const task = "Explain /model zz-no-such-model-99 " + option;
+      expect(extractModelDirective(prefix + task, options)).toMatchObject({
+        rawModel: "mock-openai/qa-math",
+        rawProfile: "mock-openai:work",
+        scope: "session",
+        cleaned: task,
+      });
+      for (const second of [
+        "known ",
+        "default ",
+        "42 ",
+        "lab/id ",
+        "@work ",
+        "unknown -s ",
+        ":unknown ",
+        "",
+      ]) {
+        const body = prefix + "Explain /model " + second + option;
+        expect(extractModelDirective(body, options)).toMatchObject({
+          cleaned: body,
+          rawProfile: "",
+        });
+      }
+    },
+  );
+
   it("distinguishes a model mention in a task from a competing selection", () => {
     const options = { isKnownInlineModel: (name: string) => name === "known" };
     const command = "/model @google:work Explain what /model options are available";
@@ -246,6 +316,21 @@ describe("extractModelDirective", () => {
         expect(extractModelDirective(`/model ${args}`, { aliases: order })).toMatchObject({
           rawModel,
           cleaned,
+        });
+      }
+    },
+  );
+
+  it.each(["local/fast@variant/vision", "openrouter/@preset/vision"])(
+    "keeps task punctuation after the final path segment of %s",
+    (rawModel) => {
+      for (const task of ["，继续", ",next", "！"]) {
+        expect(
+          extractModelDirective("/model " + rawModel + task, { aliases: ["fast"] }),
+        ).toMatchObject({
+          rawModel,
+          rawProfile: undefined,
+          cleaned: task,
         });
       }
     },

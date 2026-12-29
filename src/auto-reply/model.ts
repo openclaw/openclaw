@@ -84,10 +84,7 @@ export function maskQuotedModelCommands(body: string) {
 }
 
 const MODEL_REFERENCE = new RegExp(String.raw`^\s*(${MODEL_REF_PATTERN})`, "u");
-const ALIAS_REFERENCE = new RegExp(
-  String.raw`^\s*(([^\s"\\@\u0000-\u001f]+)(?:@(?:${QUOTED_ATOM_PATTERN}|${PROFILE_CHARS}))?)(?=$|[\s"\\\u0000-\u001f])`,
-  "u",
-);
+const MODEL_WORD = new RegExp(String.raw`^\s*([^\s"\\\u0000-\u001f]+)`, "u");
 const MODEL_OPTIONS = new RegExp(
   String.raw`^\s*(?:${MODEL_RUNTIME_OPTION_PATTERN}(\s+${MODEL_SCOPE_OPTION_PATTERN})?|(${MODEL_SCOPE_OPTION_PATTERN})(?:\s+${MODEL_RUNTIME_OPTION_PATTERN})?)`,
   "i",
@@ -182,19 +179,27 @@ function matchModelReference(rest: string, aliases: string[], index?: ModelAlias
   if (MODEL_OPTION_TOKEN.test(rest)) {
     return null;
   }
-  const configured = aliases.length ? ALIAS_REFERENCE.exec(rest) : null;
-  if (configured?.[1] && configured[2]) {
-    const token = configured[2];
-    const end = aliasEnd(token, aliases, index);
-    if (end === token.length) {
-      return configured;
-    }
-    if (end) {
-      const raw = token.slice(0, end);
-      return [rest.slice(0, configured[0].length - configured[1].length + end), raw] as const;
-    }
+  const word = MODEL_WORD.exec(rest);
+  const token = word?.[1];
+  if (!word || !token || token.startsWith("@")) {
+    return MODEL_REFERENCE.exec(rest);
   }
-  return MODEL_REFERENCE.exec(rest);
+
+  const at = token.lastIndexOf("@");
+  if (at >= 0) {
+    if (at < token.lastIndexOf("/")) {
+      const path = MODEL_REFERENCE.exec(rest);
+      return path?.[1]?.includes("@") ? path : word;
+    }
+    const quoted = token.endsWith("@")
+      ? QUOTED_MODEL_PREFIX_RE.exec(rest.slice(word[0].length))?.[0]
+      : undefined;
+    return quoted ? ([word[0] + quoted, token + quoted] as const) : word;
+  }
+  const end = aliases.length ? aliasEnd(token, aliases, index) : 0;
+  return end
+    ? ([word[0].slice(0, word[0].length - token.length + end), token.slice(0, end)] as const)
+    : MODEL_REFERENCE.exec(rest);
 }
 
 function readModelOptions(tail: string, atArgumentStart: boolean) {
@@ -226,6 +231,24 @@ function readModelArguments(
   end += reference?.[0].length ?? 0;
   const { consumed, ...options } = readModelOptions(body.slice(end), !reference && !match[1]);
   return { end: end + consumed, raw: match[1] ?? reference?.[1], ...options };
+}
+
+function selectionIntent(
+  match: RegExpExecArray,
+  args: ReturnType<typeof readModelArguments>,
+  isKnown?: (raw: string) => boolean,
+) {
+  const ref = args.raw;
+  if (args.rawRuntime || args.scope || /^\/model\s*:/i.test(match[0])) {
+    return true;
+  }
+  if (!ref) {
+    return RUNTIME_OPTION.test(args.unexpectedOption ?? "");
+  }
+  if (/[/@"]/.test(ref) || /^(?:default|\d+)$/i.test(ref)) {
+    return true;
+  }
+  return isKnown?.(ref);
 }
 
 export function scanModelDirective(body: string, aliases: string[] = [], index?: ModelAliasIndex) {
@@ -335,23 +358,12 @@ export function extractModelDirective(
     ? findDirective(body, MODEL_DIRECTIVE_PATTERN, {
         start: modelEnd,
         accept: (candidate) => {
-          const other = readModelArguments(body, candidate, aliases, options?.modelAliasIndex);
-          if (
-            other.rawRuntime ||
-            other.scope ||
-            /^\/model\s*:/i.test(candidate[0]) ||
-            RUNTIME_OPTION.test(other.unexpectedOption ?? "")
-          ) {
-            return true;
-          }
-          const ref = other.raw;
-          if (!ref) {
-            return false;
-          }
           return (
-            /[/@"]/.test(ref) ||
-            /^(?:default|\d+)$/i.test(ref) ||
-            Boolean(options?.isKnownInlineModel?.(ref))
+            selectionIntent(
+              candidate,
+              readModelArguments(body, candidate, aliases, options?.modelAliasIndex),
+              options?.isKnownInlineModel,
+            ) === true
           );
         },
       }) ||
@@ -397,17 +409,10 @@ export function extractModelDirective(
     modelMatch &&
     rawModel &&
     cleaned &&
-    !quotedModel &&
-    !/^\/model\s*:/i.test(modelMatch[0]) &&
-    !rawProfile &&
-    !rawRuntime &&
-    !scope &&
+    scanned.args &&
     !scopeConflict &&
     !RUNTIME_OPTION.test(unexpectedOption ?? "") &&
-    !/[/@]/.test(rawModel) &&
-    !/^\d+$/.test(rawModel) &&
-    options?.isKnownInlineModel &&
-    !options.isKnownInlineModel(rawModel)
+    selectionIntent(modelMatch, scanned.args, options?.isKnownInlineModel) === false
   ) {
     return { cleaned: body, scopeConflict: false, hasDirective: false };
   }
