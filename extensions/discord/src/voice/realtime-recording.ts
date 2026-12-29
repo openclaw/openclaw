@@ -122,6 +122,7 @@ export class DiscordRealtimeRecording {
   private draining = false;
   private readonly registeredWith = new Set<RecordingDrains>();
   private drained: ReturnType<typeof createDeferred<void>> | undefined;
+  private responding?: { input?: DiscordRealtimeRecordingInput; speech?: RetainedSpeech };
   private latestInputs: DiscordRealtimeRecordingInput[] = [];
   private rows: QueuedRow[] = [];
 
@@ -210,10 +211,22 @@ export class DiscordRealtimeRecording {
     return this.latestInputs.find((input) => input.hasAudio)?.replyCapture;
   }
 
+  beginReply(speech?: RetainedSpeech): void {
+    this.responding ??= { input: this.latestInputs.find((input) => input.hasAudio), speech };
+  }
+
+  endReply(): void {
+    this.responding = undefined;
+  }
+
   /** Speaking a saved answer again records it only if the first save failed. */
-  reply(text: string, speech?: RetainedSpeech): void {
+  reply(text: string, activeSpeech?: RetainedSpeech): void {
+    this.beginReply(activeSpeech);
+    const response = this.responding;
+    this.endReply();
+    const speech = response?.speech ?? activeSpeech;
     const moved = speech?.recordable !== undefined;
-    const input = moved ? undefined : this.latestInputs.find((latest) => latest.hasAudio);
+    const input = moved ? undefined : response?.input;
     const capture = moved ? speech.capture : input?.replyCapture;
     if (!capture?.isCurrent()) {
       return;
@@ -317,6 +330,7 @@ export class DiscordRealtimeRecording {
   resetContinuity(): void {
     this.keep((row) => row.ready);
     this.close();
+    this.endReply();
     this.latestInputs = [];
   }
 

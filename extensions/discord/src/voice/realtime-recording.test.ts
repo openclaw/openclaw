@@ -276,3 +276,18 @@ it("lets the room wait for a save until it settles", async () => {
   await stop();
   expect(roomDrains.size).toBe(0);
 });
+it("keeps the answer already in progress when the next input is rejected", async () => {
+  const { saved, capture, session, speak, stop } = meeting();
+  const recording = session();
+  speak(recording);
+  recording.beginReply();
+  const next = new DiscordRealtimeRecordingInput(true);
+  recording.attach(next, { id: "owner", label: "Owner" });
+  next.submit({ capture, recordingEpoch: 1n, startedAt: 2 });
+  recording.reply("First answer.");
+  next.reject();
+  next.seal("audio");
+  next.seal("batch");
+  await stop();
+  expect(saved).toEqual(["First answer."]);
+});

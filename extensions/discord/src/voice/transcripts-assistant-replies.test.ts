@@ -250,6 +250,37 @@ defineDiscordVoiceTests((harness) => {
     await vi.waitFor(() => expect(replies()).toEqual([["Assistant", "Thursday at two."]]));
   });
 
+  it("saves a playing carried final flushed by the provider during leave", async () => {
+    const answer = createDeferred<{ payloads: Array<{ text: string }> }>();
+    agentCommandMock.mockReturnValueOnce(answer.promise);
+    let consult: Promise<unknown> | undefined;
+    const { f, replacement, replies } = await askThenChangeVoice(({ provider }) => {
+      consult = Promise.resolve(
+        provider.onToolCall?.(
+          {
+            itemId: "review-item",
+            callId: "review-call",
+            name: "openclaw_agent_consult",
+            args: { question: "When is the review?" },
+          },
+          lastRealtimeBridge().session,
+        ),
+      );
+    });
+    answer.resolve({ payloads: [{ text: "Thursday at two." }] });
+    await consult;
+    expect(sentUserMessages(lastRealtimeBridge().session)).toEqual([
+      expect.stringContaining("Thursday at two."),
+    ]);
+    expect(replies()).toEqual([]);
+    replacement.audioSink.sendAudio(Buffer.alloc(24000, 16));
+    lastRealtimeBridge().session.close.mockImplementationOnce(async () => {
+      replacement.onTranscript?.("assistant", "Thursday at two.", true);
+    });
+    await f.manager.leave({ guildId: "g1" });
+    await vi.waitFor(() => expect(replies()).toEqual([["Assistant", "Thursday at two."]]));
+  });
+
   it("keeps an answer in its original recording across a voice change", async () => {
     const answer = createDeferred<{ payloads: Array<{ text: string }> }>();
     agentCommandMock.mockReturnValueOnce(answer.promise);

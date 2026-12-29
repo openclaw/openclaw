@@ -253,6 +253,7 @@ export class DiscordRealtimeSpeakerSession {
         isOpen: () => !this.isStopped() && this.outputEnabled,
         sendAudio: (audio, metadata) => {
           if (this.outputEnabled) {
+            this.recording.beginReply(this.playback.activeExactSpeech());
             this.playback.sendOutputAudio(audio, metadata);
           }
         },
@@ -273,6 +274,9 @@ export class DiscordRealtimeSpeakerSession {
         if (this.lifecycle.status === "stopped") {
           return;
         }
+        if (!isFinal && role === "assistant") {
+          this.recording.beginReply(this.playback.activeExactSpeech());
+        }
         if (isFinal && role === "assistant") {
           const duplicate = this.playback.suppressDuplicateControlSpeech(text);
           if (
@@ -283,6 +287,8 @@ export class DiscordRealtimeSpeakerSession {
             text.trim()
           ) {
             this.recording.reply(text.trim(), this.playback.activeExactSpeech());
+          } else {
+            this.recording.endReply();
           }
         }
         if (this.lifecycle.status === "closing") {
@@ -331,6 +337,7 @@ export class DiscordRealtimeSpeakerSession {
           return;
         }
         this.markProviderGenerationObserved();
+        this.recording.endReply();
         this.playback.handleResponseDone(outcome);
         if (outcome.status === "cancelled") {
           logger.info(
@@ -379,6 +386,7 @@ export class DiscordRealtimeSpeakerSession {
     this.drain();
     this.flushSuppressedRealtimeErrors();
     this.consults.close(disposition === "detach");
+    this.recording.beginReply(this.playback.activeExactSpeech());
     this.playback.close(disposition === "detach");
     const finish = () => {
       const dispose = () => {
