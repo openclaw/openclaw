@@ -17,7 +17,7 @@ import {
   CRON_QUEUED_JOB_REMOVED,
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
-import { cronFailureDetailLines } from "../cron/failure-notification-text.js";
+import { cronFailureDetailLines, cronRefusalDetail } from "../cron/failure-notification-text.js";
 import { retryTransientDirectCronDelivery } from "../cron/isolated-agent/delivery-dispatch-policy.js";
 import {
   requiresExternalCronDelivery,
@@ -55,6 +55,7 @@ import {
   stripProviderErrorDetails,
 } from "../shared/provider-run-failure-presentation.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
+import { readOperatorRefusalCause } from "./operator-refusal.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
@@ -728,7 +729,10 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       if (!entry) {
         throw new Error("Automation owner conversation is unavailable");
       }
-      const reason = params.evt.error ?? params.evt.summary ?? "The run was skipped.";
+      const refusal = readOperatorRefusalCause(params.evt.error);
+      const reason = refusal
+        ? cronRefusalDetail(refusal)
+        : `${params.evt.error ?? params.evt.summary ?? "The run was skipped."} Check automation history, resolve the cause, then run it again.`;
       const text = renewal
         ? [
             `Automation "${job.name}" did not start.`,
@@ -736,7 +740,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
               endedOneTime: job.schedule.kind === "at" && job.state.oneShotEnded,
             }),
           ].join("\n")
-        : `Automation "${job.name}" did not start: ${reason} Check automation history, resolve the cause, then run it again.`;
+        : `Automation "${job.name}" did not start: ${reason}`;
       const result = await commitCronConversationResult({
         config: cfg,
         agentId,

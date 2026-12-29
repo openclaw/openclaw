@@ -449,8 +449,8 @@ it.each([
         expect(enqueue).not.toHaveBeenCalled();
         const text = [
           'Automation "Health check" did not start.',
-          "The creator's channel is missing.",
-          'In the creator\'s conversation, ask the agent to save the same tool list from the original account. Set toolsAllowMode to "exact" to exclude default tools.',
+          "OpenClaw doesn't know which chat channel this automation belongs to.",
+          "In the chat where you created it, ask the agent to save this automation's tools again.",
           ...(belowThreshold ? [] : [oneTimeStep]),
         ].join("\n");
         expect(await readProjectedMessages(SESSION)).toMatchObject([

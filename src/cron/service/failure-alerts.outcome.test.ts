@@ -275,7 +275,7 @@ describe("cron failure alert outcome write-back", () => {
     const saved = await fail(legacy, firstRefusedAt + 60_000);
     expect(runtime.send).toHaveBeenCalledTimes(2);
     expect(runtime.send.mock.lastCall?.[0].payload.text).toContain(
-      'Automation "stored-refusal-incident" failed\nCause: automation-account-missing',
+      'Automation "stored-refusal-incident" failed\nIts pinned inference account no longer exists.',
     );
     expect(saved).toMatchObject({
       consecutiveErrors: 3,
@@ -313,8 +313,14 @@ describe("cron failure alert outcome write-back", () => {
     );
     expect(runtime.send).toHaveBeenCalledTimes(2);
     expect(runtime.send.mock.lastCall?.[0].payload.text).toContain(
-      'Automation "stored-refusal-incident" failed\nCause: automation-owner-removed',
+      'Automation "stored-refusal-incident" failed\nThe automation\'s human owner no longer exists.',
     );
+
+    await fail(operatorRefusalText("role-denies", "run this automation"), reminderAt + 120_000);
+    expect(runtime.send).toHaveBeenCalledTimes(3);
+    const roleAlert = runtime.send.mock.lastCall?.[0].payload.text;
+    expect(roleAlert).toContain("choose another owner on the Automations page");
+    expect(roleAlert).not.toContain("role-denies");
   });
 
   it.each([

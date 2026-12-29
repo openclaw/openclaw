@@ -1026,7 +1026,6 @@ describe("CronService failure alerts", () => {
         expect(alert.text).toBe(
           [
             'Automation "Private report" failed',
-            "Cause: creator-read-shared-audience",
             "Other people can read this conversation, and your other sessions may be private to you. Ask again in a Draft session, which only you can read.",
           ].join("\n"),
         );

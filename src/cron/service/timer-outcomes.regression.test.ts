@@ -1096,7 +1096,7 @@ it.each([
     for (const text of texts) {
       expect(text).not.toContain("in a row");
     }
-    const refusalText = texts.find((text) => text?.includes("Cause: automation-account-missing"));
+    const refusalText = texts.find((text) => text?.includes("pinned inference account"));
     expect(refusalText).toContain("Its pinned inference account no longer exists.");
     expect(refusalText).not.toContain("Cause: unknown");
 

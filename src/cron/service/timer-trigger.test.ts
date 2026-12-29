@@ -262,7 +262,7 @@ describe("resolveTransientCronRetryDecision", () => {
         {
           kind: "failure-alert",
           noticeMode: "post-or-queue",
-          payload: { text: expect.stringContaining("Cause: automation-owner-removed") },
+          payload: { text: expect.stringContaining("human owner no longer exists") },
         },
       ]);
     });

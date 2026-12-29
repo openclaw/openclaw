@@ -3,6 +3,7 @@ import { cronStoreKey } from "../cron/store/key.js";
 import { cronStreamScheduleKey } from "../cron/stream-schedule.js";
 import type { CronStoredJob } from "../cron/types.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import type { CronStreamOwnerParams } from "./cron-stream-owner-types.js";
 import { prepareCronStreamSandboxAuthority } from "./cron-stream-sandbox-authority.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -40,7 +41,7 @@ export function createCronStreamSandboxExecutor(params: {
     };
     const context = params.resolveGatewayContext?.();
     if (!context) {
-      throw new Error("Sandbox stream requires its live Gateway context.");
+      throw new GatewayOperatorAccessUnavailableError();
     }
     const authority = await prepareCronStreamSandboxAuthority({
       job,

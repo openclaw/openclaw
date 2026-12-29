@@ -33,7 +33,7 @@ import {
 } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
-import { cronFailureDetailLines } from "../failure-notification-text.js";
+import { cronFailureDetailLines, cronRefusalDetail } from "../failure-notification-text.js";
 import { cronRefusalHashInput } from "../host-refusal.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
@@ -723,7 +723,7 @@ function buildFailureAlertPayload(params: {
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
         : refusal && params.failureNotificationDetail?.kind !== "missing-creator-channel"
-          ? [`Cause: ${refusal}`, operatorRefusalGuidance(refusal)]
+          ? [cronRefusalDetail(refusal)]
           : cronFailureDetailLines(
               keyHint || accountHint || unconfirmedAuth ? "auth_permanent" : errorReason,
               params.failureNotificationDetail,

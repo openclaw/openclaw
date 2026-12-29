@@ -1,5 +1,5 @@
 import type { FailoverReason } from "../agents/failover/signal.js";
-import { CRON_CREATOR_CHANNEL_RECOVERY } from "./scheduled-tool-policy.js";
+import { operatorRefusalGuidance, type OperatorRefusalCause } from "../gateway/operator-refusal.js";
 import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./types.js";
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
@@ -162,7 +162,10 @@ export function cronFailureDetailLines(
     ];
   }
   if (failureNotificationDetail.kind === "missing-creator-channel") {
-    const lines = ["The creator's channel is missing.", CRON_CREATOR_CHANNEL_RECOVERY];
+    const lines = [
+      "OpenClaw doesn't know which chat channel this automation belongs to.",
+      "In the chat where you created it, ask the agent to save this automation's tools again.",
+    ];
     if (options.endedOneTime) {
       lines.push(ONE_TIME_RENEWAL_STEP);
     }
@@ -199,4 +202,18 @@ export function cronFailureDetailLines(
     ];
   }
   return [`Cause: ${label} ${SCRIPT_FAILURE_COPY[failureNotificationDetail.code]}`];
+}
+
+const OWNER_ACCESS_ENDED =
+  "The owner no longer has access. Restore their access or choose another owner on the Automations page.";
+
+const OWNER_REFUSAL_DETAIL: Partial<Record<OperatorRefusalCause, string>> = {
+  "role-denies":
+    "The owner's role no longer allows this automation. Ask a Gateway administrator to change the role, or choose another owner on the Automations page.",
+  "requester-access-ended": OWNER_ACCESS_ENDED,
+  "sign-in-ended": OWNER_ACCESS_ENDED,
+};
+
+export function cronRefusalDetail(cause: OperatorRefusalCause): string {
+  return OWNER_REFUSAL_DETAIL[cause] ?? operatorRefusalGuidance(cause);
 }
