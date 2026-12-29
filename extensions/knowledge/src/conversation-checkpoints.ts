@@ -38,6 +38,11 @@ const namedLastProgressField =
 const skipStatus = /^(?:skipped|unread|failed|not (?:read|learned|processed))$/iu;
 const skipped = /\b(?:skipped|unread|failed|not (?:read|learned|processed))\b/iu;
 
+function isTabSkipStatus(cell: string | undefined) {
+  const status = cell?.trim().replace(/(?:\s*\([^()]+\)|(?:\s*[:—–]|\s+-)\s+\S.*)$/u, "");
+  return skipStatus.test(status ?? "");
+}
+
 function ambiguous(key: string) {
   return new Error(
     "The saved checkpoint for " +
@@ -191,10 +196,9 @@ function tabCursor(line: string, receipts: Receipts) {
     suffixAliases,
     competing: provenAliases.length > 1 || new Set(names).size > 1,
     skip:
-      skipStatus.test(activity?.trim() ?? "") ||
+      isTabSkipStatus(activity) ||
       (!direct && skipped.test(key.replaceAll(owned ?? names[0] ?? "", ""))) ||
-      (!structured &&
-        [receipt, extra, next, ...remarks].some((cell) => skipStatus.test(cell?.trim() ?? ""))),
+      (!structured && [receipt, extra, next, ...remarks].some(isTabSkipStatus)),
     writable,
     entry:
       through === undefined
@@ -382,32 +386,13 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
   if (uncertain && through === undefined && !partial) {
     throw ambiguous(key);
   }
-  const scoped = entries.some(
-    (entry) => entry.through === through && entry.coveredFrom !== undefined,
-  );
-  // A legacy copy of a scoped row can omit its lower bound without widening the saved range.
-  const current = [...entries, ...candidates].filter(
-    (entry) =>
-      entry.through === through &&
-      (!scoped ||
-        entry.exactRow ||
-        entry.coveredFrom !== undefined ||
-        (entry.requestId && entry.requestId === receipts.windowId(key, entry.through))),
-  );
-  const widest = current.reduce(
-    (min, entry) => Math.min(min, entry.coveredFrom ?? -Infinity),
-    Infinity,
-  );
-  const eligible = current.filter((entry) => (entry.coveredFrom ?? -Infinity) === widest);
-  const ordinary = eligible.filter((entry) => !entry.refreshId);
-  const fallback = ordinary.findLast((entry) => entry.requestId) ?? ordinary[0];
+  const current = [...entries, ...candidates].filter((entry) => entry.through === through);
   const keepsBoundary = legacyTabs.some((entry) => entry.through === through);
   return {
     through,
-    entries: eligible,
+    entries: current,
     rows,
     skipTimes,
-    fallback,
     keepsBoundary,
     partial,
     partialRows,
@@ -430,11 +415,9 @@ function resolveCursor(
     ? receipts.windowId(key, through, coveredFrom)
     : undefined;
   const requestId = entries.find((entry) => entry.requestId === expected)?.requestId;
-  // The chosen row may repeat only one field. Fill gaps separately at this cutoff and scope.
   const markers = entries.filter(
     (entry) => !entry.refreshId && (!entry.requestId || entry.requestId === requestId),
   );
-  // An unverified legacy row can still supply a marker when there is no proven owner.
   const metadataFallback =
     fallback && requestId && !fallback.exactRow && !markers.includes(fallback)
       ? undefined
@@ -554,7 +537,8 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     let fallback: Entry | undefined;
     const partialLocations = new Map<Page, Location & { cursor: Partial }>();
     const completedLocations = new Map<Page, Location>();
-    const entries: Entry[] = [];
+    let newest = -Infinity;
+    const latest: { location: Location; entries: Entry[] }[] = [];
     for (const [page, indexed] of index.get(key) ?? []) {
       const positions = indexed
         .filter((position) => !position.alias || !owned.has(key))
@@ -575,27 +559,45 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
       if (page === last) {
         tail = location;
       }
-      const newest = entries[0]?.through ?? -Infinity;
       if (parsed.through < newest) {
         continue;
       }
       if (parsed.through > newest) {
-        target = location;
-        fallback = undefined;
-        entries.length = 0;
+        newest = parsed.through;
+        latest.length = 0;
       }
-      const scope = parsed.entries[0]?.coveredFrom ?? -Infinity;
-      const best = entries.length ? (entries[0]?.coveredFrom ?? -Infinity) : Infinity;
-      if (scope > best) {
+      latest.push({ location, entries: parsed.entries });
+    }
+    const scoped = latest.some(({ entries }) =>
+      entries.some((entry) => entry.coveredFrom !== undefined),
+    );
+    let best = Infinity;
+    const entries: Entry[] = [];
+    for (const { location, entries: candidates } of latest) {
+      const current = candidates.filter(
+        (entry) =>
+          !scoped ||
+          entry.exactRow ||
+          entry.coveredFrom !== undefined ||
+          (entry.requestId && entry.requestId === receipts.windowId(key, newest)),
+      );
+      const scope = current.reduce(
+        (min, entry) => Math.min(min, entry.coveredFrom ?? -Infinity),
+        Infinity,
+      );
+      if (!current.length || scope > best) {
         continue;
       }
       if (scope < best) {
+        best = scope;
         target = location;
         fallback = undefined;
         entries.length = 0;
       }
-      fallback ??= parsed.fallback;
-      entries.push(...parsed.entries);
+      const eligible = current.filter((entry) => (entry.coveredFrom ?? -Infinity) === scope);
+      const ordinary = eligible.filter((entry) => !entry.refreshId);
+      fallback ??= ordinary.findLast((entry) => entry.requestId) ?? ordinary[0];
+      entries.push(...eligible);
     }
     const complete = resolveCursor(key, entries, fallback, receipts);
     let activePartial: Partial | undefined;

@@ -856,13 +856,26 @@ it("uses the cutoff but never returns an unrelated receipt from a decorated row"
   expect(saved.coveredRequestId).toBeUndefined();
 });
 
-it.each([false, true])(
-  "retains date scope unless an equal-cutoff decorated copy proves wider coverage: %s",
-  (proved) => {
+it.each([
+  { proved: false, layout: "same note" },
+  { proved: true, layout: "same note" },
+  { proved: false, layout: "copy in root" },
+  { proved: true, layout: "copy in root" },
+  { proved: false, layout: "copy in Part 2" },
+  { proved: true, layout: "copy in Part 2" },
+])(
+  "retains date scope unless an equal-cutoff decorated copy proves wider coverage ($layout, proved=$proved)",
+  ({ proved, layout }) => {
     const coveredFrom = through - 30 * 86_400_000;
     const saved = [key, iso, through + 20, original, "since:" + coveredFrom].join("\t");
     const copy = [`\`${key}\``, iso, "", proved ? different : ""].join("\t");
-    const notes = new Map([[1, note(1, saved + "\n" + copy)]]);
+    const notes =
+      layout === "same note"
+        ? new Map([[1, note(1, saved + "\n" + copy)]])
+        : new Map([
+            [1, note(1, layout === "copy in root" ? copy : saved)],
+            [2, note(2, layout === "copy in root" ? saved : copy)],
+          ]);
     const checkpoint = conversationCheckpoints(notes, {
       ...receipts,
       windowId: (name, _boundary, lower) =>
@@ -877,6 +890,24 @@ it.each([false, true])(
     });
   },
 );
+
+it.each([
+  "skipped (history unavailable)",
+  "failed: history unavailable",
+  "unread — history unavailable",
+])("does not credit a decorated legacy tab row marked %s", (status) => {
+  const row = [`\`${key}\``, iso, status].join("\t");
+  expect(() => conversationCheckpoints(new Map([[1, note(1, row)]]), receipts)(key)).toThrow(
+    "ambiguous",
+  );
+});
+
+it("keeps a completed decorated tab row with a skip mentioned in a remark", () => {
+  const row = [`\`${key}\``, iso, "(1 tool message skipped)"].join("\t");
+  expect(conversationCheckpoints(new Map([[1, note(1, row)]]), receipts)(key).cursor?.through).toBe(
+    through,
+  );
+});
 
 it("does not use a foreign decorated receipt's marker beside the owning checkpoint", () => {
   const saved = [key, iso, through + 20, original].join("\t");
