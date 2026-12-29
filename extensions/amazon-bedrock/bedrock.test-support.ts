@@ -1,3 +1,4 @@
+import { crc32 } from "node:zlib";
 import { BedrockRuntimeClient, ConverseStreamCommand } from "@aws-sdk/client-bedrock-runtime";
 import type { Context, Model, ToolResultMessage, UserMessage } from "openclaw/plugin-sdk/llm";
 import { expect, vi } from "vitest";
@@ -111,3 +112,31 @@ export const toolDelta = (contentBlockIndex: number, input: string) => ({
 export const textDelta = (text: string) => ({
   contentBlockDelta: { contentBlockIndex: 0, delta: { text } },
 });
+
+export function bedrockEvent(type: string, payload: unknown): Buffer {
+  const headers = Buffer.concat(
+    Object.entries({
+      ":message-type": "event",
+      ":event-type": type,
+      ":content-type": "application/json",
+    }).map(([name, value]) =>
+      Buffer.from([
+        name.length,
+        ...Buffer.from(name),
+        7,
+        value.length >> 8,
+        value.length & 255,
+        ...Buffer.from(value),
+      ]),
+    ),
+  );
+  const body = Buffer.from(JSON.stringify(payload));
+  const frame = Buffer.alloc(16 + headers.length + body.length);
+  frame.writeUInt32BE(frame.length, 0);
+  frame.writeUInt32BE(headers.length, 4);
+  frame.writeUInt32BE(crc32(frame.subarray(0, 8)), 8);
+  headers.copy(frame, 12);
+  body.copy(frame, 12 + headers.length);
+  frame.writeUInt32BE(crc32(frame.subarray(0, -4)), frame.length - 4);
+  return frame;
+}

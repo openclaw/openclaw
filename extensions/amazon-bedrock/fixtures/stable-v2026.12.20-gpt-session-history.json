@@ -1,0 +1,52 @@
+{
+  "source": {
+    "version": "v2026.12.20",
+    "commit": "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd",
+    "note": "assistant message exactly as the latest-stable adapter recorded it"
+  },
+  "savedTurn": {
+    "role": "assistant",
+    "content": [
+      {
+        "type": "thinking",
+        "thinking": "[Reasoning redacted]",
+        "thinkingSignature": "3q2+7w==",
+        "redacted": true
+      },
+      {
+        "type": "text",
+        "text": "Part 1 done, calling shell"
+      },
+      {
+        "type": "toolCall",
+        "id": "call_1",
+        "name": "shell",
+        "arguments": {
+          "cmd": "echo K-45"
+        }
+      }
+    ],
+    "stopReason": "toolUse",
+    "api": "bedrock-converse-stream",
+    "provider": "amazon-bedrock",
+    "model": "us.openai.gpt-6.2-sol",
+    "usage": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "totalTokens": 0,
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0
+      },
+      "contextUsage": {
+        "state": "unavailable"
+      }
+    },
+    "timestamp": 1798124219385
+  }
+}
