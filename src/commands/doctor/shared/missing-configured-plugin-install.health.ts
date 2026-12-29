@@ -1,4 +1,4 @@
-import { formatCliCommand } from "../../../cli/command-format.js";
+import { formatRecoveryCommand } from "../../../cli/command-format.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import type { HealthFinding, HealthRepairEffect } from "../../../flows/health-checks.js";
@@ -204,7 +204,7 @@ export function configuredPluginInstallIssueToHealthFinding(
   issue: ConfiguredPluginInstallHealthIssue,
 ): HealthFinding {
   const detail = CONFIGURED_PLUGIN_INSTALL_ISSUE_DETAILS[issue.kind];
-  const doctorFixCommand = formatCliCommand("openclaw doctor --fix");
+  const doctorFixCommand = formatRecoveryCommand("openclaw doctor --fix");
   const installSpec = "installSpec" in issue ? issue.installSpec : undefined;
   const installTarget =
     "installSource" in issue && issue.installSource === "npm" ? `npm:${installSpec}` : installSpec;
@@ -226,7 +226,7 @@ export function configuredPluginInstallIssueToHealthFinding(
         : "fixHintVerb" in detail
           ? `${detail.fixHintVerb} \`${doctorFixCommand}\` ${detail.fixHintSuffix}`
           : installSpec
-            ? `Run \`${formatCliCommand(`openclaw plugins install ${installTarget} --force`)}\` to reinstall the configured plugin package.`
+            ? `Run \`${formatRecoveryCommand(`openclaw plugins install ${installTarget} --force`)}\` to reinstall the configured plugin package.`
             : `Run \`${doctorFixCommand}\` to repair the configured plugin install. An exact reinstall command is unavailable because the install record has no package spec.`,
   };
 }

@@ -74,28 +74,39 @@ describe("configured plugin install health findings", () => {
           ? { kind: "deferred-package-manager-repair", pluginId, installPath }
           : { kind: "missing-install-record", pluginId, installSpec: npmSpec },
       );
-      expect(configuredPluginInstallIssueToHealthFinding(issue)).toMatchObject({
-        checkId: "core/doctor/configured-plugin-installs",
-        severity: "warning",
-        target: pluginId,
-        ...(deferred
-          ? { path: installPath }
-          : { fixHint: "Run `openclaw doctor --fix` to install @openclaw/plugin-matrix." }),
-      });
-      expect(configuredPluginInstallIssueToRepairEffect(issue)).toEqual({
-        kind: "package",
-        action: deferred
-          ? "would-defer-configured-plugin-install-repair"
-          : "would-install-configured-plugin",
-        target: pluginId,
-        dryRunSafe: deferred,
-      });
-      vi.stubEnv("OPENCLAW_PROFILE", "work");
+      // Isolate formatter assertions from an inherited OPENCLAW_CONTAINER_HINT so
+      // the bare and profiled repair commands match the expected strings.
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
       try {
+        expect(configuredPluginInstallIssueToHealthFinding(issue)).toMatchObject({
+          checkId: "core/doctor/configured-plugin-installs",
+          severity: "warning",
+          target: pluginId,
+          ...(deferred
+            ? { path: installPath }
+            : { fixHint: "Run `openclaw doctor --fix` to install @openclaw/plugin-matrix." }),
+        });
+        expect(configuredPluginInstallIssueToRepairEffect(issue)).toEqual({
+          kind: "package",
+          action: deferred
+            ? "would-defer-configured-plugin-install-repair"
+            : "would-install-configured-plugin",
+          target: pluginId,
+          dryRunSafe: deferred,
+        });
+        vi.stubEnv("OPENCLAW_PROFILE", "work");
         expect(configuredPluginInstallIssueToHealthFinding(issue).fixHint).toBe(
           deferred
             ? "Rerun `openclaw --profile work doctor --fix` after the package update completes."
             : "Run `openclaw --profile work doctor --fix` to install @openclaw/plugin-matrix.",
+        );
+        // formatRecoveryCommand preserves an explicit default profile so a pasted
+        // repair command does not fall back to an exported OPENCLAW_PROFILE.
+        vi.stubEnv("OPENCLAW_PROFILE", "default");
+        expect(configuredPluginInstallIssueToHealthFinding(issue).fixHint).toBe(
+          deferred
+            ? "Rerun `openclaw --profile default doctor --fix` after the package update completes."
+            : "Run `openclaw --profile default doctor --fix` to install @openclaw/plugin-matrix.",
         );
       } finally {
         vi.unstubAllEnvs();
@@ -131,19 +142,28 @@ describe("configured plugin install health findings", () => {
       });
 
       const issue = expectDefined(issues[0], "missing payload issue");
-      expect(configuredPluginInstallIssueToHealthFinding(issue)).toMatchObject({
-        target: "demo",
-        source,
-        fixHint: command
-          ? `Run \`openclaw plugins install ${command} --force\` to reinstall the configured plugin package.`
-          : "Run `openclaw doctor --fix` to repair the configured plugin install. An exact reinstall command is unavailable because the install record has no package spec.",
-      });
-      vi.stubEnv("OPENCLAW_PROFILE", "work");
+      // Isolate formatter assertions from an inherited OPENCLAW_CONTAINER_HINT.
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
       try {
+        expect(configuredPluginInstallIssueToHealthFinding(issue)).toMatchObject({
+          target: "demo",
+          source,
+          fixHint: command
+            ? `Run \`openclaw plugins install ${command} --force\` to reinstall the configured plugin package.`
+            : "Run `openclaw doctor --fix` to repair the configured plugin install. An exact reinstall command is unavailable because the install record has no package spec.",
+        });
+        vi.stubEnv("OPENCLAW_PROFILE", "work");
         expect(configuredPluginInstallIssueToHealthFinding(issue).fixHint).toBe(
           command
             ? `Run \`openclaw --profile work plugins install ${command} --force\` to reinstall the configured plugin package.`
             : "Run `openclaw --profile work doctor --fix` to repair the configured plugin install. An exact reinstall command is unavailable because the install record has no package spec.",
+        );
+        // The reinstall branch keeps the explicit default profile too.
+        vi.stubEnv("OPENCLAW_PROFILE", "default");
+        expect(configuredPluginInstallIssueToHealthFinding(issue).fixHint).toBe(
+          command
+            ? `Run \`openclaw --profile default plugins install ${command} --force\` to reinstall the configured plugin package.`
+            : "Run `openclaw --profile default doctor --fix` to repair the configured plugin install. An exact reinstall command is unavailable because the install record has no package spec.",
         );
       } finally {
         vi.unstubAllEnvs();
