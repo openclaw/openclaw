@@ -133,6 +133,49 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     expect(http.texts()).toEqual([first + second, "Session ids resolved."]);
   });
 
+  it("accepts newer reply text while a visible draft edit is in flight", async () => {
+    const first = "This answer has enough text to show an initial preview.";
+    const second = `${first} Another sentence arrives.`;
+    const final = `${second} The answer is complete.`;
+    const editArrived = createDeferred<void>();
+    const releaseEdit = createDeferred<void>();
+    let previewId: number | undefined;
+    await runTurn(
+      async (options) => {
+        expect(await options.onPartialReply?.({ text: first })).toBe(true);
+        [previewId] = visibleMessages.keys();
+        expect(visibleMarkup.get(previewId!)).toMatchObject({
+          inline_keyboard: [[{ callback_data: "tgstop" }]],
+        });
+        http.holdNextCall = {
+          predicate: (call) => call.method === "editMessageText",
+          arrived: editArrived,
+          release: releaseEdit,
+        };
+        const part = Promise.resolve(options.onPartialReply?.({ text: second }));
+        let latestAccepted = false;
+        let latest: Promise<unknown> | undefined;
+        try {
+          await editArrived.promise;
+          latest = Promise.resolve(options.onPartialReply?.({ text: final })).then((visible) => {
+            latestAccepted = visible === true;
+          });
+          await vi.waitFor(() => expect(latestAccepted).toBe(true));
+        } finally {
+          releaseEdit.resolve();
+          await Promise.allSettled([part, latest]);
+        }
+      },
+      { finalReply: { text: final } },
+    );
+    expect(sends()).toHaveLength(1);
+    expect(http.texts()).toEqual([final]);
+    expect([...visibleMessages.keys()]).toEqual([previewId]);
+    expect(visibleMarkup.get(previewId!) ?? { inline_keyboard: [] }).toEqual({
+      inline_keyboard: [],
+    });
+  });
+
   it("ends Stop on a moved message when the run fails before replacing it", async () => {
     let movedMessageId = 0;
     await dispatchProgressTurn(
