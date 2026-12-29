@@ -388,19 +388,26 @@ it("keeps argument grant precedence and rechecks mutable argv on each call", () 
   expect(matchAllowlist(entries, resolution, argv, "linux")).toBe(fallback);
 });
 
-it("persists empty PowerShell file arguments after dispatch unwrap", async () => {
+it("binds the private receiver and empty PowerShell file argument after dispatch", async () => {
   const f = fixture();
   const wrapper = f.exe("env");
-  f.exe("pwsh");
+  const receiver = f.exe("pwsh");
   const script = f.write("script.ps1", "", true);
-  const analysis = await f.analyze(["env", "pwsh", "/file", script, ""]);
+  const argv = ["env", "pwsh", "/file", script, ""];
+  const analysis = await f.analyze(argv);
   const entries = await f.patterns(analysis, "win32");
-  const child = { pattern: script, argPattern: f.hash([script, ""], "win32") };
-  expect(entries).toEqual([
-    { pattern: wrapper, argPattern: f.hash(["env", "pwsh", "/file", script, ""], "win32") },
-    child,
-  ]);
-  expect(await f.allowed(analysis, [child], "win32", new Set())).toBe(false);
+  const prefix = { pattern: wrapper, argPattern: f.hash(argv, "win32") };
+  const child = { pattern: receiver, argPattern: f.hash(argv.slice(1), "win32") };
+  expect(entries).toEqual([prefix, child]);
+  const scriptGrant = { pattern: script, argPattern: f.hash([script, ""], "win32") };
+  for (const rules of [
+    [child],
+    [scriptGrant],
+    [prefix, scriptGrant],
+    [prefix, { ...child, argPattern: f.hash(argv.slice(1, -1), "win32") }],
+  ]) {
+    expect(await f.allowed(analysis, rules, "win32", new Set())).toBe(false);
+  }
   expect(await f.allowed(analysis, [...entries], "win32", new Set())).toBe(true);
 });
 

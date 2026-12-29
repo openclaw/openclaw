@@ -26,7 +26,7 @@ import {
 } from "../infra/host-env-security.js";
 import {
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
-  resolveMutableFileOperandSnapshot,
+  resolvePreparedFileOperandSnapshot,
   revalidateApprovedMutableFileOperand,
   revalidateSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
@@ -264,7 +264,7 @@ export async function buildSystemRunApprovalPlan(
   const commandPreview =
     command.previewText && command.previewText !== commandText ? command.previewText : null;
   const mutableFileOperand = bindApproval
-    ? await resolveMutableFileOperandSnapshot({
+    ? await resolvePreparedFileOperandSnapshot({
         argv: hardening.argv,
         env: preparedEnv.env,
         cwd: hardening.cwd,

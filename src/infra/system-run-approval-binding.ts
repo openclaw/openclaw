@@ -3,6 +3,7 @@ import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { sha256Hex } from "./crypto-digest.js";
+import { isDispatchWrapperExecutable } from "./dispatch-wrapper-resolution.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
   SystemRunApprovalBinding,
@@ -12,6 +13,7 @@ import { planShellAuthorization, resolveShellScriptPath } from "./exec-authoriza
 import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
   isPosixScriptShell,
+  isTransparentEnv,
   realpathForExec,
   resolveExternalLauncher,
   resolveExternalLaunchers,
@@ -285,17 +287,87 @@ export async function resolveMutableFileOperandSnapshot(params: {
   });
 }
 
+export async function resolvePreparedFileOperandSnapshot(
+  params: Parameters<typeof resolveMutableFileOperandSnapshot>[0],
+): ReturnType<typeof resolveMutableFileOperandSnapshot> {
+  const file = await resolveMutableFileOperandSnapshot(params);
+  if (!file.ok || !isDispatchWrapperExecutable(params.argv[0] ?? "")) {
+    return file;
+  }
+  const resolution = await resolveCommandResolutionFromArgv(
+    params.argv,
+    params.cwd,
+    params.env,
+    process.platform,
+    { literalArgv: true, useCache: false },
+  );
+  if (!resolution?.dispatch || resolution.policyBlocked) {
+    return file;
+  }
+  const first = resolution.dispatch[0];
+  if (
+    resolution.dispatch.length === 1 &&
+    first &&
+    isPosixScriptShell(resolution.execution.rawExecutable) &&
+    (await isTransparentEnv(first))
+  ) {
+    return file;
+  }
+  const launcher = first?.resolvedRealPath;
+  if (!launcher && !file.snapshot) {
+    return file;
+  }
+  const prepared = await prepareSystemRunExecutableIdentityBinding({
+    ...params,
+    segments: [{ raw: "", argv: params.argv, resolution }],
+    shellCommand: false,
+  });
+  if (!prepared.ok) {
+    return prepared;
+  }
+  const { operands } = prepared.binding;
+  if (!launcher || operands.length !== resolution.dispatch.length + 1) {
+    return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
+  const script = file.snapshot;
+  const childIndex = params.argv.length - (resolution.effectiveArgv?.length ?? 0);
+  const positions = operands.map((operand) => ({
+    invocation: operand.executable ? operand.invocationPath : undefined,
+    path: operand.snapshot.path,
+    sha256: operand.snapshot.sha256,
+  }));
+  if (script?.argvIndex === childIndex) {
+    const child = positions.at(-1);
+    if (child?.path !== script.path || (child.sha256 && child.sha256 !== script.sha256)) {
+      return { ok: false, message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE };
+    }
+    child.sha256 = script.sha256;
+  } else if (script) {
+    positions.push({ invocation: undefined, path: script.path, sha256: script.sha256 });
+  }
+  return {
+    ok: true,
+    snapshot: {
+      argvIndex: script?.argvIndex ?? 0,
+      path: script?.path ?? launcher,
+      sha256: sha256Hex(JSON.stringify(positions)),
+    },
+  };
+}
+
 export async function revalidateApprovedMutableFileOperand(params: {
   snapshot: SystemRunApprovalFileOperand;
   env?: NodeJS.ProcessEnv;
   argv: string[];
   cwd: string | undefined;
 }): Promise<boolean> {
-  const current = await resolveMutableFileOperandSnapshot({
+  const current = await resolvePreparedFileOperandSnapshot({
     env: params.env,
     argv: params.argv,
     cwd: params.cwd,
-    shellCommand: null,
+    shellCommand: isDispatchWrapperExecutable(params.argv[0] ?? "")
+      ? extractShellCommandFromArgv(params.argv)
+      : null,
   });
   return (
     current.ok &&
@@ -668,13 +740,18 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
     if (segment.shellBinding === "changed-path") {
       return UNBOUND_LOOKUP;
     }
-    const { launchers } =
-      segment.resolution?.shellLaunch ??
-      (await resolveExternalLaunchers({
-        ...params,
-        argv: segment.sourceArgv ?? segment.argv,
-        wrapperArgv: segment.shellWrapper?.argv,
-      }));
+    const launchers =
+      segment.resolution?.shellLaunch?.launchers ??
+      (!params.shellCommand && !segment.sourceArgv && !segment.shellWrapper
+        ? segment.resolution?.dispatch
+        : undefined) ??
+      (
+        await resolveExternalLaunchers({
+          ...params,
+          argv: segment.sourceArgv ?? segment.argv,
+          wrapperArgv: segment.shellWrapper?.argv,
+        })
+      ).launchers;
     const external = [...launchers];
     const effective = segment.resolution?.blockedWrapper && segment.resolution.effectiveArgv;
     const invocation = effective ? unwrapArgvForMutableOperand(effective) : undefined;

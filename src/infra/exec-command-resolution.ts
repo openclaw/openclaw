@@ -20,7 +20,10 @@ import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
   unwrapKnownShellMultiplexerInvocation,
 } from "./shell-wrapper-resolution.js";
-import { getWindowsProgramFilesRoots } from "./windows-install-roots.js";
+import {
+  getWindowsPowerShellExePath,
+  getWindowsProgramFilesRoots,
+} from "./windows-install-roots.js";
 
 export type ExecutableResolution = {
   kind: "executable";
@@ -136,6 +139,80 @@ export async function isVerifiedShellApplet(execution: ExecutableResolution): Pr
     execution.resolvedRealPath &&
     (await isTrustedSafeBinPath({ resolvedPath: execution.resolvedPath })) &&
     (await isTrustedSafeBinPath({ resolvedPath: execution.resolvedRealPath })),
+  );
+}
+
+export async function isTransparentEnv(launcher: ExecutableResolution) {
+  return (
+    path.basename(launcher.rawExecutable) === "env" &&
+    path.basename(launcher.resolvedRealPath ?? "") === "env" &&
+    (await isTrustedSystemExecutable(launcher.rawExecutable, launcher))
+  );
+}
+
+export async function isTrustedSystemExecutable(
+  token: string,
+  execution: ExecutableResolution | undefined,
+  pinsRealPath = false,
+): Promise<boolean> {
+  if (
+    !execution?.resolvedPath ||
+    !execution.resolvedRealPath ||
+    execution.rawExecutable !== token
+  ) {
+    return false;
+  }
+  const target = execution.resolvedRealPath;
+  if (
+    pinsRealPath &&
+    !isShellApplet(execution) &&
+    execution.resolvedPath !== target &&
+    (await isTrustedSafeBinPath({ resolvedPath: target }))
+  ) {
+    const installed = path.join(path.dirname(target), path.basename(token));
+    if ((await resolveExecutableRealPath(installed)) === target) {
+      return true;
+    }
+  }
+  if (
+    (token.includes("/") && (!path.isAbsolute(token) || path.normalize(token) !== token)) ||
+    !(await isTrustedSafeBinPath({ resolvedPath: execution.resolvedPath }))
+  ) {
+    return false;
+  }
+  return (
+    execution.resolvedRealPath === execution.resolvedPath ||
+    (await isTrustedSafeBinPath({ resolvedPath: execution.resolvedRealPath })) ||
+    (isDispatchWrapperExecutable(token) &&
+      isSystemLauncherTarget(execution.resolvedPath, execution.resolvedRealPath))
+  );
+}
+
+export async function isInstalledPowerShell(execution: ExecutableResolution): Promise<boolean> {
+  const target = execution.resolvedRealPath;
+  const invoked = execution.resolvedPath;
+  if (!target || !invoked) {
+    return false;
+  }
+  if (process.platform === "win32") {
+    return (
+      invoked.toLowerCase() === target.toLowerCase() &&
+      [
+        getWindowsPowerShellExePath(),
+        ...getWindowsProgramFilesRoots().map((root) =>
+          path.join(root, "PowerShell", "7", "pwsh.exe"),
+        ),
+      ].some((file) => file.toLowerCase() === target.toLowerCase())
+    );
+  }
+  return (
+    [
+      "/opt/microsoft/powershell/7/pwsh",
+      "/usr/local/microsoft/powershell/7/pwsh",
+      "/usr/bin/pwsh",
+    ].includes(target) &&
+    (invoked === target || (await isTrustedSafeBinPath({ resolvedPath: invoked }))) &&
+    isSystemLauncherTarget(invoked, target)
   );
 }
 

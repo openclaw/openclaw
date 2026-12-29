@@ -1530,6 +1530,99 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32").each(["absolute", "alias"])(
+    "binds a reviewed private launcher with an %s path to an installed child",
+    async (pathKind) => {
+      const cwd = fixtureDir("reviewed-launcher-");
+      const launcher = executable(cwd, "nice");
+      const child = "/usr/bin/printf";
+      const alias = path.join(cwd, "report");
+      fs.symlinkSync(child, alias);
+      const command = [launcher, pathKind === "alias" ? alias : child, "ok"];
+      const prepared = await prepareCwd(command, cwd);
+      requireApprovalPlan(prepared);
+      const approval = { preparedPlan: prepared.plan, approvalDecision: "allow-once" } as const;
+      expect(runArgv((await runLocal(approval)).runCommand)).toEqual(command);
+      fs.appendFileSync(launcher, "changed");
+      const result = await runLocal(approval);
+      expect(result.runCommand).not.toHaveBeenCalled();
+      expectError(result.sendInvokeResult, "operand changed before execution");
+    },
+  );
+
+  it.each(["pending", "commit"] as const)(
+    "checks each executable and the file in a reviewed chain when changed at %s",
+    async (when) => {
+      const cwd = fixtureDir("reviewed-chain-");
+      const outer = executable(cwd, "nice");
+      const inner = executable(cwd, "env");
+      const receiver = executable(cwd, "pwsh");
+      const script = path.join(cwd, "job.ps1");
+      fs.writeFileSync(script, "exit 19");
+      const command = [outer, "-n", "7", inner, "--", receiver, "/file", script, ""];
+      const prepared = await prepareCwd(command, cwd);
+      requireApprovalPlan(prepared);
+      expect(prepared.plan.mutableFileOperand).toMatchObject({ argvIndex: 7, path: script });
+      const approval = { preparedPlan: prepared.plan, approvalDecision: "allow-once" } as const;
+      const stable = await runLocal(approval);
+      expectOk(stable.sendInvokeResult);
+      expect(runArgv(stable.runCommand)).toEqual(command);
+      for (const file of [outer, inner, receiver, script]) {
+        const original = fs.readFileSync(file);
+        if (when === "pending") {
+          fs.appendFileSync(file, "\n");
+        }
+        const result = await runLocal({
+          ...approval,
+          commitExecAuthorization: async (params) => {
+            const assertCurrent = await commitExecAuthorizationLocked(params);
+            if (when === "commit") {
+              fs.appendFileSync(file, "\n");
+            }
+            return assertCurrent;
+          },
+        });
+        expect(result.runCommand, file).not.toHaveBeenCalled();
+        expectError(result.sendInvokeResult, "operand changed before execution");
+        fs.writeFileSync(file, original);
+      }
+    },
+  );
+
+  it("checks a private PowerShell receiver on fresh dispatch through authorization commit", async () => {
+    const cwd = fixtureDir("dispatch-receiver-");
+    const wrapper = executable(cwd, "nice");
+    const receiver = executable(cwd, "pwsh");
+    const script = path.join(cwd, "job.ps1");
+    fs.writeFileSync(script, "exit 19");
+    const command = [wrapper, "-n", "7", receiver, "-NoProfile", "-File", script, ""];
+    const invoke = (commitExecAuthorization?: typeof commitExecAuthorizationLocked) =>
+      runLocal({ security: "allowlist", ask: "off", command, cwd, commitExecAuthorization });
+    const allowlist: execApprovals.ExecAllowlistEntry[] = [
+      { pattern: wrapper },
+      { pattern: script },
+    ];
+    const save = () =>
+      approvalsStore.saveExecApprovals(policy("allowlist", "off", "deny", { main: { allowlist } }));
+    save();
+    expect((await invoke()).runCommand).not.toHaveBeenCalled();
+    allowlist.push({
+      pattern: receiver,
+      argPattern: commandResolution.buildCwdBoundHashedArgPattern(command.slice(3), cwd),
+    });
+    save();
+    expect(runArgv((await invoke()).runCommand)).toEqual(command);
+    for (const file of [wrapper, receiver]) {
+      const changed = await invoke(async (params) => {
+        const assertCurrent = await commitExecAuthorizationLocked(params);
+        fs.appendFileSync(file, "changed");
+        return assertCurrent;
+      });
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "operand changed before execution");
+    }
+  });
+
   it("revalidates approved script operands after authorization commit", async () => {
     const tmp = fixtureDir("openclaw-approval-script-post-commit-drift-");
     const fixture = createMutableScriptOperandFixture(tmp);
