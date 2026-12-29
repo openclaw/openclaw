@@ -642,15 +642,13 @@ export function bootstrapApplication(
     revalidate: (routeId) => router.revalidate(context, routeId),
     preload: (routeId) => router.preloadLocation(locationForRoute(routeId, basePath), context),
   };
-  let pendingNativeAbandoned = false;
   if (pendingNativeControlAuth) {
     const pending = pendingNativeControlAuth;
     const timeout = pending.deferBrowserStart
       ? setTimeout(() => {
-          if (pendingNativeAbandoned || startupLifecycle.signal.aborted) {
+          if (startupLifecycle.signal.aborted) {
             return;
           }
-          pendingNativeAbandoned = true;
           gateway.failDeferredConnection?.();
         }, DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS)
       : null;
@@ -660,7 +658,10 @@ export function bootstrapApplication(
       }
     });
     void pending.admitted.then((admittedGatewayUrl) => {
-      if (startupLifecycle.signal.aborted || pendingNativeAbandoned || !connectionClientOptions) {
+      if (startupLifecycle.signal.aborted || !connectionClientOptions) {
+        return;
+      }
+      if (pending.deferBrowserStart && gateway.isConnectionDeferred?.() === false) {
         return;
       }
       if (timeout !== null) {
@@ -677,7 +678,9 @@ export function bootstrapApplication(
         password: "",
       });
       if (
-        gatewayCredentialScope(admittedGatewayUrl) !== gatewayCredentialScope(previousGatewayUrl)
+        firstRunDefaultLanding &&
+        gatewayCredentialScope(admittedGatewayUrl) !== gatewayCredentialScope(previousGatewayUrl) &&
+        (!routerStarted || sameRouteLocation(history.location(), initialRoutingLocation))
       ) {
         openPreferredApplicationSession(
           context,

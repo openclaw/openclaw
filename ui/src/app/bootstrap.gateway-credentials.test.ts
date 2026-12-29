@@ -657,10 +657,10 @@ describe("pending Gateway credentials", () => {
     window.history.replaceState(
       {},
       "",
-      `/chat/main/saved#nativeControlAuth=${encodeURIComponent(pageGatewayUrl)}`,
+      `/chat#nativeControlAuth=${encodeURIComponent(pageGatewayUrl)}`,
     );
     runtime = bootstrapApplication();
-    const navigate = vi.spyOn(runtime.context, "navigate").mockImplementation(() => {});
+    const navigate = vi.spyOn(runtime.router, "navigate").mockResolvedValue(undefined);
     const channel = new MessageChannel();
     try {
       window.dispatchEvent(
@@ -675,7 +675,7 @@ describe("pending Gateway credentials", () => {
       );
       await vi.waitFor(() => expect(navigate).toHaveBeenCalled());
       expect(runtime.context.gateway.snapshot.sessionKey).toBe("agent:main:admitted");
-      expect(navigate.mock.calls[0]?.[1]?.pathname).toContain("admitted");
+      expect(navigate.mock.calls[0]?.[3]?.pathname).toContain("admitted");
     } finally {
       channel.port1.close();
       channel.port2.close();
@@ -749,6 +749,10 @@ describe("pending Gateway credentials", () => {
       "",
       `/settings/appearance#nativeControlAuth=${encodeURIComponent("wss://gateway.example")}`,
     );
+    const seen: GatewayBrowserClientOptions[] = [];
+    captureGatewayClients((_client, options) => {
+      seen.push(options);
+    });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       runtime = bootstrapApplication();
@@ -763,8 +767,27 @@ describe("pending Gateway credentials", () => {
         nativeAdmissionPending: false,
       });
       expect(runtime.context.gateway.isConnectionDeferred?.()).toBe(true);
-      runtime.context.gateway.releaseDeferredConnection?.();
-      expect(runtime.context.gateway.isConnectionDeferred?.()).toBe(false);
+      const channel = new MessageChannel();
+      try {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: JSON.stringify({
+              type: "openclaw.native-control-auth",
+              gatewayUrl: "wss://gateway.example",
+            }),
+            origin: "",
+            ports: [channel.port2 as unknown as MessagePort],
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(seen).toHaveLength(1);
+        expect(seen[0]?.nativeConnectAuth).toBeTypeOf("function");
+        expect(seen[0]?.url).toBe("wss://gateway.example");
+        expect(runtime.context.gateway.isConnectionDeferred?.()).toBe(false);
+      } finally {
+        channel.port1.close();
+        channel.port2.close();
+      }
     } finally {
       vi.useRealTimers();
       runtime?.stop();

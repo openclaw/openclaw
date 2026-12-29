@@ -1273,7 +1273,7 @@ const startupEnglish = {
       browserSignIn: "Browser sign-in",
       focusPending: "Waiting for the OpenClaw app to finish connecting this view.",
       focusTimeout:
-        "The OpenClaw app didn’t finish connecting this view. Go back and reopen it from the OpenClaw app, or choose Browser sign-in.",
+        "The OpenClaw app didn’t finish connecting this view. Go back and reopen it from the OpenClaw app.",
       dialogPending:
         "The OpenClaw app is still connecting this dashboard. Confirm is paused until the app finishes, or choose Cancel and reopen from the app.",
       dialogTimeout:

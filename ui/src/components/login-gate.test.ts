@@ -167,6 +167,9 @@ describe("login gate failure recovery", () => {
     const connect = element.querySelector<HTMLButtonElement>(".login-gate__connect")!;
     expect(connect.textContent?.trim()).toBe("Browser sign-in");
     expect(element.querySelector(".login-gate__browser-pair-start")).toBeNull();
+    const credential = element.querySelector<HTMLInputElement>("#login-gate-credential")!;
+    credential.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(element.props.onConnect).not.toHaveBeenCalled();
     connect.click();
     expect(element.props.onConnect).toHaveBeenCalledOnce();
   });

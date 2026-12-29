@@ -171,8 +171,11 @@ function LoginForm(
     props.cancelRefresh();
     props.model.onConnect();
   };
+  const suppressEnterSubmit = () =>
+    props.feedback?.kind === "native-admission-timeout" ||
+    props.feedback?.kind === "native-admission-pending";
   const submitOnEnter = (event: KeyboardEvent) => {
-    if (isComposingKeyboardEvent(event)) {
+    if (suppressEnterSubmit() || isComposingKeyboardEvent(event)) {
       return;
     }
     if (event.key === "Enter") {

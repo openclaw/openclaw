@@ -536,18 +536,6 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
               <Show when={nativeAdmissionRecoveryText()}>
                 {(message) => <span>{message()}</span>}
               </Show>
-              <Show when={snapshot().lastErrorCode === NATIVE_ADMISSION_TIMEOUT_CODE}>
-                <button
-                  type="button"
-                  class="btn primary"
-                  onClick={() => {
-                    releaseDeferredForBrowserSignIn();
-                    context.gateway.connect();
-                  }}
-                >
-                  {t("connection.nativeAdmission.browserSignIn")}
-                </button>
-              </Show>
               <Escape label={t("common.back")} />
             </div>
           </div>
