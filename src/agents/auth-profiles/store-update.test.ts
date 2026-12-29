@@ -268,6 +268,56 @@ it.each(["shared", "agent"] as const)(
   },
 );
 
+it.each([
+  { change: "renewal", accountId: "shared-account", oauthRenewal: "settled" },
+  { change: "account switch", accountId: "other-account", oauthRenewal: undefined },
+] as const)(
+  "announces a shared $change without a new login for agents with their own",
+  async ({ accountId, oauthRenewal }) => {
+    await withState(async (state) => {
+      const profileId = "fixture:default";
+      const oauth = (account: string, access: string) => ({
+        version: 1,
+        profiles: {
+          [profileId]: {
+            type: "oauth" as const,
+            provider: "fixture",
+            accountId: account,
+            access,
+            refresh: `${access}-refresh`,
+            expires: Date.now() + 3_600_000,
+          },
+        },
+      });
+      const agentDir = state.agentDir("own-login");
+      const own = oauth("own-account", "own");
+      seedInherited(oauth("shared-account", "shared"), own, agentDir);
+      const events: Array<{ agentDir?: string; oauthRenewal?: string }> = [];
+      const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
+        events.push({ agentDir: event.agentDir, oauthRenewal: event.oauthRenewal });
+      });
+      try {
+        await updateStore({
+          sharedStoreWrite: true,
+          saveOptions,
+          updater(current) {
+            Object.assign(current.profiles, oauth(accountId, "renewed").profiles);
+            return true;
+          },
+        });
+      } finally {
+        unregister();
+      }
+      expect(snapshot(agentDir)?.profiles).toEqual(own.profiles);
+      expect(events.filter((event) => !event.agentDir)).toContainEqual({
+        agentDir: undefined,
+        oauthRenewal,
+      });
+      expect(events.some((event) => event.agentDir === agentDir)).toBe(oauthRenewal === undefined);
+    });
+  },
+);
+
 it("keeps shared credentials denied after worker death without a native outcome", async () => {
   await withState(async (state) => {
     save(makeStore({ selected: "synthetic-before" }));

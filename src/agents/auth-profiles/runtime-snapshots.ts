@@ -492,8 +492,10 @@ function setRuntimeAuthProfileStoreSnapshotAtKey(
   agentDir: string | undefined,
   owner: RuntimeAuthSharedOwner,
   legacyCandidates?: RuntimeAuthProfileLegacyCandidates,
+  detached?: OwnedRuntimeSnapshot,
 ): void {
-  const previous = runtimeAuthStoreSnapshots.get(key);
+  const current = runtimeAuthStoreSnapshots.get(key);
+  const previous = current ?? detached;
   const credentialsChanged = authProfilesChanged(previous?.store, store);
   const sharedOwnerRebound = previous && runtimeAuthSharedOwnerRebound(previous.owner, owner);
   if (credentialsChanged || sharedOwnerRebound) {
@@ -506,7 +508,7 @@ function setRuntimeAuthProfileStoreSnapshotAtKey(
   }
   const changedMetadata = recordMetadataRevision(key, previous, { store, owner, legacyCandidates });
   const snapshotChanged =
-    changedMetadata !== "unchanged" || !isDeepStrictEqual(previousStore, store);
+    !current || changedMetadata !== "unchanged" || !isDeepStrictEqual(previousStore, store);
   if (snapshotChanged) {
     runtimeAuthStoreSnapshotsRevision += 1;
     runtimeAuthStoreSnapshotRevisions.set(key, runtimeAuthStoreSnapshotsRevision);
@@ -575,6 +577,7 @@ export function setRuntimeAuthProfileStoreSnapshotAtDatabasePath(
   agentDir: string | undefined,
   owner: AuthProfileStoreOwner | PreparedAuthProfileStoreOwner,
   legacyCandidates?: RuntimeAuthProfileLegacyCandidates,
+  detached?: OwnedRuntimeSnapshot,
 ): void {
   const existing = runtimeAuthStoreSnapshots.get(databasePath);
   const candidates =
@@ -597,6 +600,7 @@ export function setRuntimeAuthProfileStoreSnapshotAtDatabasePath(
       location: owner.location,
     },
     cloneRuntimeAuthProfileLegacyCandidates(candidates),
+    detached,
   );
 }
 

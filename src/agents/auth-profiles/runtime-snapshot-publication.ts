@@ -21,9 +21,10 @@ export function publishPreparedRuntimeAuthProfileStoreSnapshot(
   options: {
     predecessor?: AuthProfileStore;
     candidates?: OwnedRuntimeAuthProfileStoreSnapshotEntry["legacyCandidates"];
+    detached?: OwnedRuntimeAuthProfileStoreSnapshotEntry;
   } = {},
 ): void {
-  const { predecessor, candidates } = options;
+  const { predecessor, candidates, detached } = options;
   let rebuilt = refreshed;
   if (runtimeAuthProfileSnapshotSharesOwner(existing.owner, owner)) {
     const currentMaterialized = preserveResolvedSecretBackedCredentials({
@@ -47,6 +48,7 @@ export function publishPreparedRuntimeAuthProfileStoreSnapshot(
     agentDir,
     owner,
     candidates,
+    detached,
   );
 }
 
