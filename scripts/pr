@@ -1377,8 +1377,8 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   const canonical = realpathSync(canonicalPath);
   destination = resolve(destination);
   const gitBinary = process.env.OPENCLAW_PR_GIT;
-  const git = (root, args, timeout = 300_000) => execFileSync(gitBinary, ["-C", root, ...args], {
-    encoding: "utf8", timeout, maxBuffer: 32 * 1024 * 1024,
+  const git = (root, args, timeout = 300_000, killSignal) => execFileSync(gitBinary, ["-C", root, ...args], {
+    encoding: "utf8", timeout, killSignal, maxBuffer: 32 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   }).trimEnd();
   let configured = false;
@@ -1411,10 +1411,11 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
     const childDeadline = automatic ? process.hrtime.bigint() + BigInt(budget - Math.min(1_000, Math.floor(budget / 4))) * 1_000_000n : undefined;
     const result = spawnSync(process.execPath, [owner, join(installed, "node_modules"), target, ...(automatic ? [publishedToolingOption, String(childDeadline)] : [])], {
       encoding: "utf8", stdio: ["ignore", "inherit", "pipe"],
-      ...(automatic ? { timeout: budget } : {}),
+      ...(automatic ? { timeout: budget, killSignal: "SIGKILL" } : {}),
     });
     if (result.stderr) process.stderr.write(result.stderr);
     if (result.error) throw result.error;
+    if (automatic && result.signal) throw new Error(`Dependency materialization failed in ${target}.`);
     // Historical anchors returned 1 instead of 78 for the same refusal.
     const drift = result.status === 78 || (!automatic && result.status === 1 &&
       /^Installed scripts\/pr dependency '[^\r\n]+' has version [^\r\n]+; the trust anchor requires [^\r\n]+\.$/m.test(result.stderr));
@@ -1497,13 +1498,15 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
       publishedToolingOption === "--published-tooling") {
     automaticDeadline = process.hrtime.bigint() + 30_000_000_000n;
     const capability = spawnSync(gitBinary, ["--no-lazy-fetch", "--version"], {
-      encoding: "utf8", timeout: Math.max(1, Math.min(10_000, remaining())), stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8", timeout: Math.max(1, Math.min(10_000, remaining())), killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"],
     });
-    const compatible = capability.status === 0 && !capability.error && !capability.signal &&
+    if (capability.error) throw capability.error;
+    if (capability.signal) throw new Error("Tooling Git capability check was terminated.");
+    const compatible = capability.status === 0 &&
       readFileSync(owner).equals(readFileSync(bootstrapMaterializer));
     // Older frozen sources may omit a lock; discovery must not replace their private path.
     const lockEntry = compatible && remaining() > 0
-      ? git(canonical, ["--no-lazy-fetch", "ls-tree", "-z", revision, "--", "pnpm-lock.yaml"], Math.max(1, remaining())) : "";
+      ? git(canonical, ["--no-lazy-fetch", "ls-tree", "-z", revision, "--", "pnpm-lock.yaml"], Math.max(1, remaining()), "SIGKILL") : "";
     if (/^(100644|100755) blob [a-f0-9]{40}\tpnpm-lock\.yaml\0$/.test(lockEntry)) {
       const workspaces = verifiedManifests.flatMap((source) => {
         const manifest = JSON.parse(source);
@@ -1512,7 +1515,7 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
           .map(([name]) => name)].filter((name) => typeof name === "string");
       });
       const sourceLock = execFileSync(gitBinary, ["--no-lazy-fetch", "-C", canonical, "show", `${revision}:pnpm-lock.yaml`], {
-        timeout: Math.max(1, remaining()), maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+        timeout: Math.max(1, remaining()), killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
       });
       const assertFresh = () => {
         if (lstatSync(destination, { throwIfNoEntry: false })) throw new Error("Dependency destination changed during discovery.");
@@ -1520,7 +1523,7 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
       assertFresh();
       const published = findPublishedTooling({ canonical, sourceLock, workspaces, deadline: automaticDeadline, git: (cwd, args) =>
         spawnSync(gitBinary, ["-C", cwd, ...args], {
-          encoding: "utf8", timeout: Math.max(1, Math.min(10_000, remaining())), maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+          encoding: "utf8", timeout: Math.max(1, Math.min(10_000, remaining())), killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
         }), matches: (candidate) => {
           assertFresh();
           if (preflight(candidate)) throw new Error("Published tooling acquired a private dependency donor.");

@@ -277,6 +277,9 @@ cp.spawnSync = (command, args, options) => {
   if (command === 'git' || command === '/usr/bin/git') {
     if (args[0] === '--no-lazy-fetch' && args[1] === '--version') {
       assert.equal(args.length, 2);
+      assert.equal(options.killSignal, 'SIGKILL');
+      if (process.env.PR_TEST_CAPABILITY_FAILURE === 'signal') return {status:129, signal:'SIGTERM', stderr:''};
+      if (process.env.PR_TEST_CAPABILITY_FAILURE) return {status:129, error:Object.assign(new Error('fixture capability launch failed'), {code:process.env.PR_TEST_CAPABILITY_FAILURE}), stderr:''};
       if (process.env.PR_TEST_NEAR_BUDGET) {
         const near = process.hrtime.bigint() + 29_500_000_000n;
         process.hrtime.bigint = () => near;
@@ -284,6 +287,10 @@ cp.spawnSync = (command, args, options) => {
       return {status:process.env.PR_TEST_OLD_GIT ? 129 : 0, stdout:'git version 2.56.0\\n', stderr:''};
     }
     assert.ok(!process.env.PR_TEST_OLD_GIT || !args.includes('--no-lazy-fetch'), 'unsupported guarded discovery');
+    if (process.env.PR_TEST_ROSTER_TIMEOUT && args[2] === 'worktree' && args[3] === 'list') {
+      assert.equal(options.killSignal, 'SIGKILL');
+      return {status:null, error:Object.assign(new Error('fixture roster timeout'), {code:'ETIMEDOUT'}), signal:'SIGKILL', stdout:'', stderr:''};
+    }
     if (${JSON.stringify(refuseRemoval)} && args[2] === 'worktree' && args[3] === 'remove') {
       return {status:1, stdout:'', stderr:'fixture removal refused'};
     }
@@ -300,7 +307,16 @@ cp.spawnSync = (command, args, options) => {
       const childRemaining = BigInt(args[4]) - process.hrtime.bigint();
       assert.ok(childRemaining > 0n && childRemaining < BigInt(options.timeout) * 1_000_000n);
       assert.ok(options.timeout <= 10_000);
+      assert.equal(options.killSignal, 'SIGKILL');
       fs.appendFileSync(${JSON.stringify(join(root, "automatic-attempts"))}, modules + '\\n');
+      if (process.env.PR_TEST_DONOR_REFUSAL === 'signal') return {status:78, signal:'SIGTERM', stderr:''};
+      if (['timeout', 'partial-timeout'].includes(process.env.PR_TEST_DONOR_REFUSAL)) {
+        if (process.env.PR_TEST_DONOR_REFUSAL === 'partial-timeout') {
+          fs.mkdirSync(target);
+          fs.writeFileSync(join(target, 'sentinel'), 'partial projection');
+        }
+        return {status:78, error:Object.assign(new Error('fixture materializer timeout'), {code:'ETIMEDOUT'}), signal:'SIGKILL', stderr:''};
+      }
       if (process.env.PR_TEST_DONOR_REFUSAL === 'budget') {
         process.hrtime.bigint = () => BigInt(args[4]) + 31_000_000_000n;
         return {status:78, stderr:''};
@@ -326,7 +342,16 @@ cp.spawnSync = (command, args, options) => {
   return spawn(command, args, options);
 };
 cp.execFileSync = (command, args, options) => {
-  if (command === 'git' || command === '/usr/bin/git') return git(args[0] === '--no-lazy-fetch' ? args.slice(1) : args);
+  if (command === 'git' || command === '/usr/bin/git') {
+    if (args.includes('--no-lazy-fetch') && (args.includes('pnpm-lock.yaml') || args.some(arg => arg.endsWith(':pnpm-lock.yaml')))) {
+      assert.equal(options.killSignal, 'SIGKILL');
+      assert.ok(options.timeout > 0 && options.timeout <= 30_000);
+      if (process.env.PR_TEST_LOCK_ENTRY === (args.includes('show') ? 'read-timeout' : 'metadata-timeout')) {
+        throw Object.assign(new Error('fixture lock timeout'), {code:'ETIMEDOUT', signal:'SIGKILL'});
+      }
+    }
+    return git(args[0] === '--no-lazy-fetch' ? args.slice(1) : args);
+  }
   assert.equal(command, 'bash');
   assert.equal(args[0], '-p');
   assert.equal(args[1], ${JSON.stringify(exporter)});
@@ -576,7 +601,7 @@ test(
   "published wrapper lookup preserves older Git, selected helpers and unavailable rosters",
   { skip: process.platform === "win32" },
   (t) => {
-    for (const older of ["git", "helper", "roster", "budget"]) {
+    for (const older of ["git", "helper", "roster", "roster-timeout", "budget"]) {
       const { f, published, anchor } = publishedWrapperFixture(t);
       if (older === "git") {
         f.env.PR_TEST_OLD_GIT = "1";
@@ -586,6 +611,8 @@ test(
         f.env.PR_TEST_SELECTED_MATERIALIZER = selected;
       } else if (older === "roster") {
         f.env.PR_TEST_ROSTER_ERROR = "1";
+      } else if (older === "roster-timeout") {
+        f.env.PR_TEST_ROSTER_TIMEOUT = "1";
       } else {
         f.env.PR_TEST_NEAR_BUDGET = "1";
       }
@@ -606,10 +633,45 @@ test(
 );
 
 test(
+  "published wrapper capability launch failures stop before installation",
+  { skip: process.platform === "win32" },
+  (t) => {
+    for (const failure of ["ENOENT", "ETIMEDOUT", "signal"]) {
+      const { f, anchor } = publishedWrapperFixture(t);
+      f.env.PR_TEST_CAPABILITY_FAILURE = failure;
+      const fd = openSync(anchor, "r");
+      try {
+        const result = f.runFrozen(anchor, fd, [], lifetime);
+        assert.equal(result.status, 1);
+        assert.match(
+          result.stderr,
+          /fixture capability launch failed|capability check was terminated/,
+        );
+        for (const name of ["automatic-attempts", "exported", "installed"]) {
+          assert.equal(existsSync(join(f.root, name)), false);
+        }
+        assert.equal(existsSync(join(anchor, "node_modules")), false);
+      } finally {
+        closeSync(fd);
+      }
+    }
+  },
+);
+
+test(
   "published wrapper tries later slots only after write-free dependency drift",
   { skip: process.platform === "win32" },
   (t) => {
-    for (const refusal of ["drift", "hard", "historical", "destination", "budget"]) {
+    for (const refusal of [
+      "drift",
+      "hard",
+      "historical",
+      "destination",
+      "budget",
+      "signal",
+      "timeout",
+      "partial-timeout",
+    ]) {
       const { f, published, anchor } = publishedWrapperFixture(t);
       const next = published + "-1";
       fs.cpSync(published, next, { recursive: true });
@@ -640,7 +702,13 @@ test(
           assert.match(result.stderr, /Using frozen scripts\/pr dependency installation/);
         } else {
           assert.equal(result.status, 1);
-          assert.match(result.stderr, /Dependency (?:materialization failed|destination changed)/);
+          assert.match(
+            result.stderr,
+            /Dependency (?:materialization failed|destination changed)|fixture materializer timeout/,
+          );
+          if (refusal === "partial-timeout") {
+            assert.deepEqual(readdirSync(join(anchor, "node_modules")), ["sentinel"]);
+          }
         }
         assert.deepEqual(
           readFileSync(join(f.root, "automatic-attempts"), "utf8").trim().split("\n"),
@@ -661,10 +729,19 @@ test(
   "published wrapper lookup skips absent or nonregular source locks without hiding Git failures",
   { skip: process.platform === "win32" },
   (t) => {
-    for (const entry of ["missing", "symlink", "tree", "git-error", "missing-object"]) {
+    for (const entry of [
+      "missing",
+      "symlink",
+      "tree",
+      "git-error",
+      "missing-object",
+      "metadata-timeout",
+      "read-timeout",
+    ]) {
       const { f, published, anchor } = publishedWrapperFixture(t);
       f.env.PR_TEST_LOCK_ENTRY = entry;
-      const failedGit = entry === "git-error" || entry === "missing-object";
+      const failedGit =
+        entry === "git-error" || entry === "missing-object" || entry.endsWith("-timeout");
       const before = identity(published);
       const fd = openSync(anchor, "r");
       try {
@@ -672,7 +749,9 @@ test(
         assert.equal(result.status, 1);
         assert.match(
           result.stderr,
-          failedGit ? /fixture lock (?:metadata failed|object missing)/ : /Insufficient disk space/,
+          failedGit
+            ? /fixture lock (?:metadata failed|object missing|timeout)/
+            : /Insufficient disk space/,
         );
         assert.doesNotMatch(result.stderr, /ineligible lock/);
         assert.equal(existsSync(join(f.root, "exported")), false);
@@ -1104,6 +1183,27 @@ test(
     for (const name of pins) {
       assert.equal(realpathSync(join(good.destination, name)), targets.get(name));
     }
+    for (const name of pins) {
+      const path = join(targets.get(name), "package.json");
+      const bytes = readFileSync(path);
+      writeFileSync(path, JSON.stringify({ ...JSON.parse(bytes), name: "different-package" }));
+      try {
+        const wrongPin = run();
+        assert.equal(wrongPin.result.status, 78, wrongPin.result.stderr);
+        assert.equal(existsSync(wrongPin.destination), false);
+        succeeded(run(false).result);
+      } finally {
+        writeFileSync(path, bytes);
+      }
+    }
+    const nestedManifest = join(targets.get("@fixture/shared"), "package.json");
+    const nestedBytes = readFileSync(nestedManifest);
+    writeFileSync(
+      nestedManifest,
+      JSON.stringify({ ...JSON.parse(nestedBytes), name: "aliased-package" }),
+    );
+    succeeded(run().result);
+    writeFileSync(nestedManifest, nestedBytes);
     const ordinary = join(tsx, "lib/direct-leaf.js");
     writeFileSync(ordinary, "throw new Error('fixture must not execute');\n");
     const ordinaryBytes = readFileSync(ordinary);
@@ -1421,23 +1521,105 @@ syncBuiltinESMExports();
     assert.equal(wrongName.result.status, 78, wrongName.result.stderr);
     assert.equal(existsSync(wrongName.destination), false);
     writeFileSync(join(workspace, "package.json"), '{"name":"@fixture/workspace"}');
-    // Global search paths are neither inspected nor accepted as local dependencies.
+    // Outside lookup checks may stat exact candidates, never inspect their contents.
     f.env.NODE_PATH = external;
-    const noGlobal = run(
-      true,
+    const outsideRoots = [join(f.root, "node_modules"), external];
+    const outsideGuard =
       "data:text/javascript," +
-        encodeURIComponent(`
+      encodeURIComponent(`
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import { Module, syncBuiltinESMExports } from 'node:module';
+const roots = ${JSON.stringify(outsideRoots)};
+const outside = path => roots.some(root => String(path) === root || String(path).startsWith(root + '/'));
+const names = ['tsx', '@fixture/shared', 'zod', 'node:fs', 'absent-peer', 'absent-optional', 'outside-fixture'];
+const allowed = new Set(roots.flatMap(root => names.flatMap(name => ['', '.js', '.json', '.node'].map(ext => root + '/' + name + ext))));
 const lstat = fs.lstatSync;
 fs.lstatSync = (path, ...args) => {
-  if (String(path).startsWith(${JSON.stringify(external + "/")})) throw new Error('global lookup inspected');
+  if (outside(path)) assert.ok(allowed.has(String(path)), 'non-exact outside metadata lookup');
   return lstat(path, ...args);
 };
+for (const key of ['openSync', 'readFileSync', 'opendirSync', 'readdirSync', 'readlinkSync', 'statSync']) {
+  const original = fs[key];
+  fs[key] = (path, ...args) => {
+    assert.ok(!outside(path), 'outside contents inspected with ' + key);
+    return original(path, ...args);
+  };
+}
+const realpath = fs.realpathSync;
+fs.realpathSync = Object.assign((path, ...args) => {
+  assert.ok(!outside(path), 'outside path resolved');
+  return realpath(path, ...args);
+}, {native:(path, ...args) => {
+  assert.ok(!outside(path), 'outside path natively resolved');
+  return realpath.native(path, ...args);
+}});
+const find = Module._findPath;
+Module._findPath = (name, paths, ...args) => {
+  assert.ok(paths.every(path => !outside(path)), 'outside package resolution attempted');
+  return find(name, paths, ...args);
+};
 syncBuiltinESMExports();
-`),
+`);
+    succeeded(run(true, outsideGuard).result);
+    const outsideLocal = join(store, "outside-local/node_modules/outside-fixture");
+    mkdirSync(outsideLocal, { recursive: true });
+    const outsideManifest = join(outsideLocal, "package.json");
+    writeFileSync(outsideManifest, '{"name":"outside-fixture"}');
+    writeFileSync(
+      join(outsideLocal, "feature.js"),
+      "throw new Error('fixture must not execute');\n",
     );
-    succeeded(noGlobal.result);
+    symlinkSync(outsideLocal, join(tsxModules, "outside-fixture"), "dir");
+    writeFileSync(
+      manifest,
+      JSON.stringify({
+        ...packageData,
+        dependencies: { ...packageData.dependencies, "outside-fixture": "*" },
+      }),
+    );
+    succeeded(run(true, outsideGuard).result);
+    for (const lookup of outsideRoots) {
+      mkdirSync(lookup, { recursive: true });
+      for (const extension of ["", ".js", ".json", ".node"]) {
+        const collision = join(lookup, "outside-fixture" + extension);
+        if (extension) {
+          writeFileSync(collision, "throw new Error('outside fixture must not execute');\n");
+        } else {
+          mkdirSync(collision);
+          writeFileSync(
+            join(collision, "feature.js"),
+            "throw new Error('outside fixture must not execute');\n",
+          );
+        }
+        const rejected = run(true, outsideGuard);
+        assert.equal(rejected.result.status, 78, rejected.result.stderr);
+        assert.equal(existsSync(rejected.destination), false);
+        // A local bare entry still permits directory subpath fallback, but not a
+        // later bare extension file. A non-null exports boundary stops both.
+        writeFileSync(
+          join(outsideLocal, "index.js"),
+          "throw new Error('fixture must not execute');\n",
+        );
+        const handled = run(true, outsideGuard);
+        if (extension) {
+          succeeded(handled.result);
+        } else {
+          assert.equal(handled.result.status, 78, handled.result.stderr);
+          assert.equal(existsSync(handled.destination), false);
+        }
+        writeFileSync(
+          outsideManifest,
+          '{"name":"outside-fixture","exports":{"./feature":"./feature.js"}}',
+        );
+        succeeded(run(true, outsideGuard).result);
+        writeFileSync(outsideManifest, '{"name":"outside-fixture"}');
+        rmSync(join(outsideLocal, "index.js"));
+        rmSync(collision, { recursive: true });
+      }
+    }
+    rmSync(join(tsxModules, "outside-fixture"));
+    writeFileSync(manifest, JSON.stringify(packageData));
     delete f.env.NODE_PATH;
     const privateTarget = join(f.root, ".cache/openclaw/pr-dependencies/legacy");
     mkdirSync(privateTarget, { recursive: true });
@@ -1504,6 +1686,112 @@ syncBuiltinESMExports();
     assert.equal(realpathSync(join(legacy.destination, "tsx")), external);
     succeeded(f.run(process.execPath, [owner, modules, good.destination]));
     assert.equal(realpathSync(join(good.destination, "tsx")), tsx);
+  },
+);
+
+test(
+  "selected materializer verifies root and Markdown pin identities",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const f = fixture(t);
+    const modules = join(f.root, "published/node_modules");
+    const rootPins = [
+      "tsx",
+      "zod",
+      "minimatch",
+      "yaml",
+      "@openclaw/fs-safe",
+      "@openclaw/proc-safe",
+      "@openclaw/proxyline",
+      "acorn",
+      "chalk",
+      "commander",
+      "croner",
+      "dotenv",
+      "entities",
+      "execa",
+      "hosted-git-info",
+      "import-meta-resolve",
+      "ipaddr.js",
+      "jiti",
+      "json5",
+      "kysely",
+      "p-map",
+      "partial-json",
+      "semver",
+      "string-width",
+      "tsdown",
+      "tslog",
+      "typebox",
+      "typescript",
+      "undici",
+      "ws",
+    ];
+    const markdownPins = [
+      "mdast-util-from-markdown",
+      "mdast-util-gfm-table",
+      "micromark",
+      "micromark-extension-gfm-table",
+    ];
+    const markdownModules = join(f.root, "published/packages/markdown-core/node_modules");
+    const targets = new Map();
+    for (const name of [...rootPins, ...markdownPins]) {
+      const target = join(modules, ".pnpm", name.replace("/", "+"), "node_modules", name);
+      mkdirSync(target, { recursive: true });
+      writeFileSync(join(target, "package.json"), JSON.stringify({ name, version: "1.0.0" }));
+      const link = join(markdownPins.includes(name) ? markdownModules : modules, name);
+      mkdirSync(resolve(link, ".."), { recursive: true });
+      symlinkSync(target, link, "dir");
+      targets.set(name, target);
+    }
+    let sequence = 0;
+    for (const wrong of [undefined, "tsx", "mdast-util-from-markdown"]) {
+      const anchor = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.names-${sequence++}`);
+      mkdirSync(join(anchor, "packages/markdown-core"), { recursive: true });
+      for (const [path, names] of [
+        ["package.json", rootPins],
+        ["packages/markdown-core/package.json", markdownPins],
+      ]) {
+        writeFileSync(
+          join(anchor, path),
+          JSON.stringify({
+            dependencies: Object.fromEntries(names.map((name) => [name, "1.0.0"])),
+          }),
+        );
+      }
+      const destination = join(anchor, "node_modules");
+      if (wrong) {
+        writeFileSync(
+          join(targets.get(wrong), "package.json"),
+          '{"name":"different-package","version":"1.0.0"}',
+        );
+      }
+      try {
+        const result = f.run(process.execPath, [
+          owner,
+          modules,
+          destination,
+          "--published-tooling",
+        ]);
+        if (wrong) {
+          assert.equal(result.status, 78, result.stderr);
+          assert.equal(existsSync(destination), false);
+          succeeded(f.run(process.execPath, [owner, modules, destination]));
+        } else {
+          succeeded(result);
+        }
+        for (const name of targets.keys()) {
+          assert.equal(realpathSync(join(destination, name)), targets.get(name));
+        }
+      } finally {
+        if (wrong) {
+          writeFileSync(
+            join(targets.get(wrong), "package.json"),
+            JSON.stringify({ name: wrong, version: "1.0.0" }),
+          );
+        }
+      }
+    }
   },
 );
 

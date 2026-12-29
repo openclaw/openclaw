@@ -155,10 +155,14 @@ selected materializer matching the authenticated bootstrap helper. It checks the
 bounded selected package closure, including transitive and executable links,
 inside the published store before writing pins. If package versions drift, the wrapper
 can try another qualified sibling. A lifetime error or a changed destination stops
-the operation. All automatic candidate attempts share a 30-second budget, with a
+the operation. Selected pins must also match their package names. Without a local
+exports boundary, exact same-name ancestor or global candidates prevent automatic
+reuse. These outside checks inspect metadata only and never read or execute packages.
+All automatic candidate attempts share a 30-second budget, with a
 10-second limit per package check. An unavailable worktree roster skips optional
 discovery and retains the private installation path. A failed canonical anchor
-read still stops the operation.
+read or capability launch stops the operation. Expired automatic Git and package
+checks kill their direct child, while package checks retain an earlier cooperative deadline.
 
 The wrapper still selects and verifies code against the existing trust anchor.
 Installed package versions must exactly match the anchor manifest. On mismatch,

@@ -475,7 +475,7 @@ export function projectDependencyInputs(rows, audit, readBlob) {
 async function materializeDependencies() {
   const { assertDependencyTarget } = await import("./cache-lifetime.mjs");
   const automatic = process.argv[4] === publishedToolingOption;
-  const { _findPath: resolveInLookup } = Module;
+  const { _findPath: resolveInLookup, _extensions: lookupExtensions } = Module;
   const started = performance.now();
   const deadline = automatic && process.argv[5] ? BigInt(process.argv[5]) : undefined;
   const withinBudget = () =>
@@ -720,9 +720,19 @@ async function materializeDependencies() {
           let present = false;
           let handled = false;
           // Declared dependencies must resolve in this checked package closure.
-          // Never read NODE_PATH/global trees or admit a hoisted workspace as code.
-          for (const lookup of lookups.filter((path) => path.startsWith(candidate + sep))) {
+          // Outside lookups get exact negative metadata checks, never content reads.
+          for (const lookup of lookups) {
             const path = join(lookup, name);
+            if (!lookup.startsWith(candidate + sep)) {
+              for (const extension of handled ? [""] : ["", ...Object.keys(lookupExtensions)]) {
+                bounded(() => {
+                  if (lstatSync(path + extension, { throwIfNoEntry: false })) {
+                    throw new Error("Published dependency has an unchecked outside fallback");
+                  }
+                });
+              }
+              continue;
+            }
             if (!bounded(() => lstatSync(path, { throwIfNoEntry: false }))) {
               continue;
             }
@@ -943,9 +953,11 @@ async function materializeDependencies() {
       const expectedVersion =
         dependencyManifest?.dependencies?.[dependency] ??
         dependencyManifest?.devDependencies?.[dependency];
-      const installedVersion = JSON.parse(
-        readFileSync(join(target, "package.json"), "utf8"),
-      ).version;
+      const installed = JSON.parse(readFileSync(join(target, "package.json"), "utf8"));
+      if (automatic && installed.name !== dependency) {
+        throw new Error("Published dependency name does not match its selected pin");
+      }
+      const installedVersion = installed.version;
       if (manifest && (!expectedVersion || installedVersion !== expectedVersion)) {
         console.error(
           `Installed scripts/pr dependency '${dependency}' has version ${installedVersion}; the trust anchor requires ${expectedVersion}.`,
