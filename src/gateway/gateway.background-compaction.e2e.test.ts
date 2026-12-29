@@ -1408,6 +1408,22 @@ it("recovers a rejected message with the summary that is ready", async () => {
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
+it("writes a new summary when the ready one keeps less than the current settings", async () => {
+  await start();
+  const key = "agent:main:manual-retention";
+  await fillWithSummary(key);
+  await fs.writeFile(
+    path.join(resolveAgentDir({}, "main"), "settings.json"),
+    JSON.stringify({ compaction: { keepRecentTokens: ABOVE_EARLY_MARK / 2 } }),
+  );
+  expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
+  expect(requests).toEqual(["summary"]);
+  await send(key, "Asked afterwards", 5_000);
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(answers.at(-1)).toContain("Second question");
+  expect(answers.at(-1)).not.toContain("First question");
+}, 180_000);
+
 it("writes a new summary for a request with instructions", async () => {
   await start();
   const key = "agent:main:manual-focus";

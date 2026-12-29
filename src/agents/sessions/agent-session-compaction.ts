@@ -24,6 +24,7 @@ import {
 import { checkpointSummaryRequest } from "../embedded-agent-runner/provider-prompt-state.js";
 import { readModelServingContextWindow } from "../model-serving-context.js";
 import {
+  canStartKeptHistory,
   matchesIdleCompactionHistory,
   resolveIdleCompactionAppend,
   resolveIdleCompactionSource,
@@ -470,6 +471,20 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
     const { requestBudget, pendingEntryIndex, requestTokenLimit, preparation, projectReplacement } =
       prepared;
+    if (options.mode === "manual" && options.precomputed) {
+      const { firstKeptEntryId: savedId } = options.precomputed.result;
+      const savedCut = pathEntries.findIndex((entry) => entry.id === savedId);
+      const currentCut = pathEntries.findIndex(
+        (entry) => entry.id === preparation.firstKeptEntryId,
+      );
+      if (
+        pathEntries.slice(Math.max(0, currentCut), Math.max(0, savedCut)).some(canStartKeptHistory)
+      ) {
+        throw new Error(
+          "The prepared summary keeps less recent history than the current settings.",
+        );
+      }
+    }
     const windowBudget =
       preparation.summaryTokenBudget === undefined ? this.modelWindowRequestBudget() : undefined;
     if (windowBudget) {
