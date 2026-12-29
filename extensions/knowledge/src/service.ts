@@ -420,11 +420,58 @@ export function createKnowledgeService(
           });
         }
         const listed = context.tool.toolBindings?.knowledge_plan_conversations;
-        const sources =
+        const submitted =
           typeof listed === "function"
             ? input.sources.filter((row) => listed(row.sessionKey, row.updatedAt) === true)
             : input.sources;
-        return call("planConversations")({ sources }, context);
+        const carryover = context.tool.toolBindings?.knowledge_conversation_carryover;
+        const rawCarryover: unknown = typeof carryover === "function" ? carryover() : undefined;
+        const seen = new Set(submitted.map((row) => row.sessionKey));
+        const extra: { sessionKey: string; updatedAt: number }[] = [];
+        if (Array.isArray(rawCarryover)) {
+          for (const row of rawCarryover) {
+            if (
+              typeof row === "object" &&
+              row !== null &&
+              "sessionKey" in row &&
+              "updatedAt" in row &&
+              typeof row.sessionKey === "string" &&
+              row.sessionKey.length > 0 &&
+              row.sessionKey.length <= 512 &&
+              /^\S+$/.test(row.sessionKey) &&
+              typeof row.updatedAt === "number" &&
+              Number.isSafeInteger(row.updatedAt) &&
+              row.updatedAt >= 0 &&
+              !seen.has(row.sessionKey)
+            ) {
+              seen.add(row.sessionKey);
+              extra.push({ sessionKey: row.sessionKey, updatedAt: row.updatedAt });
+            }
+          }
+        }
+        const remainingSlots = Math.max(0, 200 - submitted.length);
+        const cappedExtra =
+          remainingSlots > 0 && extra.length > 0
+            ? extra
+                .toSorted(
+                  (a, b) => b.updatedAt - a.updatedAt || a.sessionKey.localeCompare(b.sessionKey),
+                )
+                .slice(0, remainingSlots)
+            : [];
+        const sources = cappedExtra.length ? [...submitted, ...cappedExtra] : submitted;
+        const requiredAfterBinding =
+          context.tool.toolBindings?.knowledge_conversation_required_after;
+        const requiredAfter: unknown =
+          typeof requiredAfterBinding === "function" ? requiredAfterBinding() : undefined;
+        return call("planConversations")(
+          {
+            sources,
+            ...(typeof requiredAfter === "number" && Number.isSafeInteger(requiredAfter)
+              ? { requiredAfter }
+              : {}),
+          },
+          context,
+        );
       },
       finish_conversation: async (input, context) => {
         if (context.source !== "tool") {
@@ -432,7 +479,9 @@ export function createKnowledgeService(
         }
         const window = context.tool.toolBindings?.knowledge_finish_conversation;
         const observed: unknown =
-          typeof window === "function" ? window(input.sessionKey, input.through) : undefined;
+          typeof window === "function"
+            ? window(input.sessionKey, input.through, input.partial === true)
+            : undefined;
         const observedObject =
           observed !== null && typeof observed === "object" ? observed : undefined;
         const listedAt =
@@ -449,18 +498,33 @@ export function createKnowledgeService(
           typeof observedObject.truncatedCount === "number"
             ? observedObject.truncatedCount
             : undefined;
+        const partialBefore =
+          observedObject &&
+          "partialBefore" in observedObject &&
+          typeof observedObject.partialBefore === "number"
+            ? observedObject.partialBefore
+            : undefined;
+        const coveredFrom =
+          observedObject &&
+          "coveredFrom" in observedObject &&
+          typeof observedObject.coveredFrom === "number"
+            ? observedObject.coveredFrom
+            : undefined;
         return {
           ...(await agentChange("finishConversation")(
             {
               input,
               ...(listedAt !== undefined ? { listedAt } : {}),
               ...(truncatedCount !== undefined ? { truncatedCount } : {}),
+              ...(partialBefore !== undefined ? { partialBefore } : {}),
+              ...(coveredFrom !== undefined ? { coveredFrom } : {}),
               recoverOnly: observed === "covered",
             },
             context,
           )),
           sessionKey: input.sessionKey,
           through: input.through,
+          ...(partialBefore !== undefined ? { partialBefore } : {}),
         };
       },
       memory_import_progress: async (input, context) => {

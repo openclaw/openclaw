@@ -1248,7 +1248,9 @@ async function processCandidate(
   }
   // The cache would expire before a queued summary starts.
   early?.cancel();
-  using preparation = summarize ? state.held.prepare(key, target, source.storePath) : undefined;
+  using preparation = summarize
+    ? state.held.prepare(key, target, source.storePath, source)
+    : undefined;
   using writing = summarize ? trackIdleSummary(key) : undefined;
   const fork = await prepareWarmFork(cfg, candidate, entry, source, series.route, signal);
   const heldNow = state.held.get(key, target);
@@ -1358,6 +1360,7 @@ async function processCandidate(
     const { personalProfile, ...summary } = outcome.summary;
     const idle: PromptCacheIdleCompaction = {
       source,
+      ...preparation.prefix,
       route: model,
       ...summary,
       notesDue: true,
@@ -1383,6 +1386,7 @@ async function processCandidate(
         limits: TRANSCRIPT_LIMITS,
       });
       const latest = state.candidates.get(key);
+      Object.assign(idle, preparation.prefix);
       if (
         !signal.aborted &&
         latest &&
@@ -1522,7 +1526,7 @@ async function writeEarlySummary(
     }
   }
   onAttempt(source.entryId, false);
-  using preparation = state.held.prepare(key, target, source.storePath);
+  using preparation = state.held.prepare(key, target, source.storePath, source);
   const fork = await prepareWarmFork(cfg, candidate, entry, source, series.route, signal);
   if (!fork) {
     return false;
@@ -1568,9 +1572,15 @@ async function writeEarlySummary(
   if (!current) {
     return false;
   }
+  const manager = await SessionManager.openModelContextAsync(current.target, {
+    signal,
+    limits: TRANSCRIPT_LIMITS,
+  });
+  const branch = manager.getBranch();
   const { personalProfile: _personalProfile, ...summary } = outcome.summary;
   const idle: PromptCacheIdleCompaction = {
     source,
+    ...preparation.prefix,
     route: model,
     ...summary,
     notesDue: true,
@@ -1580,11 +1590,6 @@ async function writeEarlySummary(
       storePath: candidate.storePath,
     },
   };
-  const manager = await SessionManager.openModelContextAsync(current.target, {
-    signal,
-    limits: TRANSCRIPT_LIMITS,
-  });
-  const branch = manager.getBranch();
   if (!matchesIdleCompactionHistory(idle, source, manager, branch, true)) {
     return false;
   }

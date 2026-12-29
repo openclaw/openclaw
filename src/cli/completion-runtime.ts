@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -399,6 +400,47 @@ export function resolveCompletionProfilePath(
   );
 }
 
+function isBashSyntaxValid(script: string): Promise<boolean | undefined> {
+  if (process.platform === "win32") {
+    return Promise.resolve(undefined);
+  }
+  return new Promise((resolve) => {
+    const child = execFile("bash", ["-n"], { timeout: 10_000 }, (error) => {
+      if (!error) {
+        resolve(true);
+        return;
+      }
+      resolve(typeof error.code === "number" && !error.killed ? false : undefined);
+    });
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(script);
+  });
+}
+
+async function removeHooksKeepingBashSyntax(
+  original: string,
+  hookCount: number,
+  render: (retired: ReadonlySet<number>) => string,
+  retireWhenUnverified: boolean,
+): Promise<string> {
+  const removed = render(new Set());
+  if (hookCount === 0 || removed === original || (await isBashSyntaxValid(removed)) !== false) {
+    return removed;
+  }
+  const originalValid = await isBashSyntaxValid(original);
+  if (originalValid === undefined || (!originalValid && !retireWhenUnverified)) {
+    return removed;
+  }
+  const retired = new Set(Array.from({ length: hookCount }, (_, index) => index));
+  for (let index = 0; index < hookCount; index += 1) {
+    retired.delete(index);
+    if ((await isBashSyntaxValid(render(retired))) !== true) {
+      retired.add(index);
+    }
+  }
+  return render(retired);
+}
+
 export async function removeCompletionRegistrations(
   opts: {
     stateDirs: readonly string[];
@@ -455,10 +497,26 @@ export async function removeCompletionRegistrations(
         .join("|");
       const start = utf16 ? "^" : "(?:^|(?<=^\\xEF\\xBB\\xBF))";
       const registration = new RegExp(
-        `${start}(?:[\\t ]*# OpenClaw Completion[\\t ]*\\r?\\n)?[\\t ]*(?:${pattern})[\\t ]*(?:\\r?\\n|$)`,
+        `${start}(?:[\\t ]*# OpenClaw Completion[\\t ]*\\r?\\n)?([\\t ]*)(?:${pattern})[\\t ]*(\\r?\\n|$)`,
         "gm",
       );
-      const next = content.replace(registration, "");
+      const matches = [...content.matchAll(registration)];
+      const render = (retired: ReadonlySet<number>) => {
+        let rendered = "";
+        let offset = 0;
+        matches.forEach((match, index) => {
+          rendered += content.slice(offset, match.index);
+          if (retired.has(index)) {
+            rendered += `${match[1]}true${match[2]}`;
+          }
+          offset = match.index + match[0].length;
+        });
+        return rendered + content.slice(offset);
+      };
+      const next =
+        shell === "bash" || shell === "zsh"
+          ? await removeHooksKeepingBashSyntax(content, matches.length, render, false)
+          : render(new Set());
       if (next === content) {
         continue;
       }
@@ -653,9 +711,11 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
     }
 
     const lines = content.split("\n");
-    const filtered: string[] = [];
+    const filtered: Array<string | { retiredIndent: string }> = [];
     let hadExisting = false;
     let portableCoversCurrent = false;
+    const removeHook = (line: string) =>
+      filtered.push({ retiredIndent: /^[\t ]*/u.exec(line)?.[0] ?? "" });
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i] ?? "";
@@ -670,12 +730,14 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
           isCompletionProfileLine(following, binName, cachePath) ||
           isPreviousCompletionSourceLine(following, cachePath, shell)
         ) {
+          removeHook(following);
           i += 1;
         }
         continue;
       }
       if (isCompletionProfileLine(line, binName, cachePath)) {
         hadExisting = true;
+        removeHook(line);
         continue;
       }
       if (isPortableCompletionSourceLine(line, shell, cachePath, homeDir)) {
@@ -685,14 +747,28 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
       filtered.push(line);
     }
 
-    let next: string;
-    if (portableCoversCurrent) {
-      next = filtered.join("\n");
-    } else {
-      const trimmed = filtered.join("\n").replace(/(?<!\n)\n+$/u, "");
+    const hookIndexes = filtered.flatMap((line, index) =>
+      typeof line === "string" ? [] : [index],
+    );
+    const render = (retired: ReadonlySet<number>) => {
+      const kept = filtered.flatMap((line, index) =>
+        typeof line === "string"
+          ? [line]
+          : retired.has(hookIndexes.indexOf(index))
+            ? [`${line.retiredIndent}true`]
+            : [],
+      );
+      if (portableCoversCurrent) {
+        return kept.join("\n");
+      }
+      const trimmed = kept.join("\n").replace(/(?<!\n)\n+$/u, "");
       const block = `# OpenClaw Completion\n${formatCompletionSourceLine(shell, cachePath)}`;
-      next = trimmed ? `${trimmed}\n\n${block}\n` : `${block}\n`;
-    }
+      return trimmed ? `${trimmed}\n\n${block}\n` : `${block}\n`;
+    };
+    const next =
+      shell === "bash"
+        ? await removeHooksKeepingBashSyntax(content, hookIndexes.length, render, true)
+        : render(new Set());
     const writeEncoding =
       shell === "powershell" &&
       process.platform === "win32" &&
