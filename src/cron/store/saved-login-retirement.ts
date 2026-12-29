@@ -58,28 +58,7 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
     text(job.ownerProfileId) ??
     humanProfileId(job.createdActor) ??
     snapshots.map((snapshot) => text(snapshot.profileId)).find(Boolean);
-  const sender =
-    !ownerProfileId &&
-    payload?.kind === "command" &&
-    job.trigger === undefined &&
-    isRecord(streamOperatorSource) &&
-    streamOperatorSource.kind === "channel-owner" &&
-    isRecord(streamOperatorSource.sender)
-      ? streamOperatorSource.sender
-      : undefined;
-  const recorded = isRecord(job.toolsAllowProvenance) ? job.toolsAllowProvenance : undefined;
-  const provenance =
-    sender && !recorded?.channelRequester
-      ? {
-          ...(recorded ?? { version: 1, source: "authenticated-requester" }),
-          channelRequester: {
-            version: 1,
-            channel: sender.channelId,
-            accountId: sender.accountId,
-            senderId: sender.senderId,
-          },
-        }
-      : recorded;
+  const provenance = isRecord(job.toolsAllowProvenance) ? job.toolsAllowProvenance : undefined;
   const origin = isRecord(provenance?.callerOrigin) ? provenance.callerOrigin : undefined;
   const dashboardOrigin =
     provenance !== undefined &&
@@ -103,7 +82,6 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
       ...(ownerTransferPending && !useTransferredOwnerAccount
         ? { ownerTransferPending: true }
         : {}),
-      ...(provenance ? { toolsAllowProvenance: provenance } : {}),
       ...(dashboardOrigin
         ? { toolsAllowProvenance: { ...provenance, callerOrigin: { kind: "control-ui" } } }
         : {}),
