@@ -294,6 +294,7 @@ export function* loadOpenClawPluginsSteps(
       pluginSdkResolution: options.pluginSdkResolution,
       expectedSourceDigests: options.expectedSourceDigests,
       bundledCodeReloadPluginIds: options.bundledCodeReloadPluginIds,
+      stagedArtifacts: options.stagedArtifacts,
       ...overrides?.moduleLoader,
     });
     const borrowedSubagent = context.borrowedGatewayRuntime

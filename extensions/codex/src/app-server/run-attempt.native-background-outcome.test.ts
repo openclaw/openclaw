@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { initializeGlobalHookRunner, registerInternalHook } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -8,6 +9,7 @@ import {
   isCodexAppServerLiveThreadProtected,
   retainCodexAppServerLiveThread,
 } from "./client-runtime.js";
+import { createDynamicToolCall } from "./dynamic-tools.test-support.js";
 import { ownCodexInferenceClient } from "./inference-routing.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
 import { itemNotification } from "./protocol.test-helpers.js";
@@ -19,6 +21,8 @@ import {
 } from "./run-attempt-continuity.test-support.js";
 import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
+  bindProductionHarnessHostCapabilitiesForTest,
+  setCodexTestModelSupportsTools,
   createParams,
   createStartedThreadHarness,
   createTestParams,
@@ -197,11 +201,17 @@ describe("Codex app-server skill catalog delivery", () => {
   });
 });
 
-it("delivers fresh prompt-hook parent context on the same protected thread", async () => {
+it("refreshes prompt-hook context and retains the audio reader on the same protected thread", async () => {
   const agentDir = path.join(tempDir, "wire-agent");
   const codexHome = resolveCodexAppServerHomeDir(agentDir);
   const rolloutPath = path.join(codexHome, "sessions", "hook-parent.jsonl");
   let nativeTools: unknown;
+  const wav = Buffer.from(
+    "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+    "hex",
+  );
+  const file = path.join(tempDir, "clip.wav");
+  await fs.writeFile(file, wav);
   const contexts = ["Synthetic first-turn recall", "Synthetic second-turn recall"];
   let context = contexts[0];
   let systemPrompt: string | undefined;
@@ -217,7 +227,6 @@ it("delivers fresh prompt-hook parent context on the same protected thread", asy
       },
     ]),
   );
-  const source = new AbortController();
   const received: string[] = [];
   const command = runningCommand("background-listener", "synthetic-callback-listener", "12345");
   const harness = createStartedThreadHarness(
@@ -258,14 +267,26 @@ it("delivers fresh prompt-hook parent context on the same protected thread", asy
         prompt: "<available_skills><skill><name>synthetic-skill</name></skill></available_skills>",
         skills: [],
       };
-      params.hostCapabilities = {
-        ...params.hostCapabilities,
-        retainSourceAuthority: retainSourceAuthority(source.signal),
-      };
+
+      setCodexTestModelSupportsTools(params, true);
+      await bindProductionHarnessHostCapabilitiesForTest(params, undefined, true);
       const run = runCodexAppServerAttempt(params);
       await run.waitForTurnAccepted();
       if (index === 0) {
         await harness.notify(itemNotification("item/started", command));
+      } else {
+        expect(
+          await harness.handleServerRequest({
+            id: "read",
+            method: "item/tool/call",
+            params: createDynamicToolCall("read", { path: file }),
+          }),
+        ).toEqual({
+          success: true,
+          contentItems: [
+            { type: "inputAudio", audioUrl: `data:audio/wav;base64,${wav.toString("base64")}` },
+          ],
+        });
       }
       await harness.notify(answerCompleted("Ready."));
       await run;
@@ -298,7 +319,6 @@ it("delivers fresh prompt-hook parent context on the same protected thread", asy
     expect(JSON.stringify(harness.requests)).not.toMatch(/Synthetic (first|second)-turn recall/);
     expect(harness.requests.filter(({ method }) => method === "turn/start")).toHaveLength(2);
   } finally {
-    source.abort(new Error("fixture cleanup"));
     harness.close();
   }
 });

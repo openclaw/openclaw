@@ -157,6 +157,112 @@ console.log("headless-read-ok");`,
     expect(result.stdout).toContain("headless-read-ok");
   });
 
+  const wav = Buffer.from(
+    "524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000",
+    "hex",
+  );
+  const frame = Buffer.alloc(417);
+  frame.writeUInt32BE(0xfffb9000);
+  const tag = Buffer.alloc(10 + 1024 * 1024);
+  tag.set([73, 68, 51, 4, 0, 0, 0, 64, 0, 0]);
+  it.each([
+    ["audio/wav", wav],
+    ["audio/mpeg", Buffer.concat([tag, frame, frame])],
+  ] as const)("hands a complete %s clip only to an enabled reader", async (mimeType, data) => {
+    const block = { type: "text", text: "Audio attached" } as const;
+    const onReadAudio = vi.fn<NonNullable<ReadToolOptions["onReadAudio"]>>(() => block);
+    const { tempDir, tool } = await fileFixture("clip.bin", data, { onReadAudio });
+    const args = { path: "clip.bin" };
+    expect(textContent(await executeRead(createReadToolDefinition(tempDir), args))).toContain(
+      "Audio omitted",
+    );
+    const result = await executeRead(tool, args);
+    expect(result.content).toEqual([block]);
+    expect(result.details).toEqual({ kind: "text", content: block.text });
+    expect(onReadAudio).toHaveBeenCalledTimes(1);
+    const [clip] = onReadAudio.mock.calls[0] ?? [];
+    expect(clip?.mimeType).toBe(mimeType);
+    expect(clip?.data.equals(data)).toBe(true);
+    expect(clip?.data.buffer.byteLength).toBeLessThanOrEqual(data.length + 1);
+  });
+
+  it("reports the resolved audio filename without replacing the recording marker", async () => {
+    const block = { type: "text", text: "Audio attached" } as const;
+    const { tool } = await fileFixture("d\u2019accord.wav", wav, { onReadAudio: () => block });
+    const result = await executeRead(tool, { path: "d'accord.wav" });
+    expect(result.content[0]).toEqual({
+      type: "text",
+      text: "[Resolved filename: d'accord.wav -> d\u2019accord.wav.]",
+    });
+    expect(result.content[1]).toBe(block);
+  });
+
+  it("omits oversized, unsupported and incomplete audio without decoding it", async () => {
+    const onReadAudio = vi.fn(() => ({ type: "text", text: "unexpected" }) as const);
+    const { filePath, tool } = await fileFixture("clip", wav, { onReadAudio });
+    await fs.truncate(filePath, 16 * 1024 * 1024 + 1);
+    expect(textContent(await executeRead(tool, { path: "clip" }))).toContain("16 MiB");
+    const streaming = Buffer.from(wav);
+    streaming.writeUInt32LE(0xffffffff, 4);
+    streaming.writeUInt32LE(0xffffffff, 40);
+    for (const bytes of [
+      Buffer.from(
+        "524946463000000057415645666d74201000000001000100401f0000803e0000020010006661637404000000010000006461746100000000",
+        "hex",
+      ),
+      Buffer.from(
+        "524946463200000057415645666d74201000000001000100401f0000803e00000200100066616374040000000100000064617461010000000000",
+        "hex",
+      ),
+      Buffer.from(
+        "524946462600000057415645666d74201000000001000200401f0000007d00000100100064617461020000000000",
+        "hex",
+      ),
+      Buffer.from(
+        "524946462a00000057415645666d74201000000001000200401f0000007d0000040010006461746106000000000000000000",
+        "hex",
+      ),
+      Buffer.from("Creative Voice File\x1a\x1a\x00"),
+      Buffer.from("Extended Module: track\x00"),
+      streaming,
+      Buffer.from("524946460e0000005741564564617461020000000000", "hex"),
+      Buffer.from("caff\x00\x01\x00\x00desc"),
+      Buffer.from("49443304000000", "hex"),
+      wav.subarray(0, 44),
+      frame.subarray(0, 4),
+      frame.subarray(0, -1),
+    ]) {
+      await fs.writeFile(filePath, bytes);
+      expect(textContent(await executeRead(tool, { path: "clip" }))).toMatch(/^Audio omitted/);
+    }
+    expect(onReadAudio).not.toHaveBeenCalled();
+  });
+
+  it("streams text when the attachment prefix ends inside a UTF-8 character", async () => {
+    const { tool } = await fileFixture(
+      "split.txt",
+      Buffer.from("ID3 tags\n".padEnd(1024 * 1024 - 1, "x") + "é"),
+    );
+    expect(textContent(await executeRead(tool, { path: "split.txt", limit: 1 }))).toContain(
+      "ID3 tags",
+    );
+  });
+
+  it.each([
+    "ID3 tags",
+    "ID3 tags\fnext page",
+    "caffeine",
+    "caffeine \x1b[31mred\x1b[0m",
+    "fLaC files",
+    "FORM data",
+    "FORM data\fnext page",
+    "\ufeffFORM data",
+    "MAC address",
+    "RIFF abcWAVE is a file format.",
+  ])("reads %s prose as text", async (text) => {
+    await expectReadText(memoryRead(text), { path: "clip.mp3" }, text.replace(/^\uFEFF/u, ""));
+  });
+
   it("reads managed inbound media refs as image files", async () => {
     const stateDir = tempDirs.make("openclaw-read-media-");
     const mediaId = `read-tool-${Date.now()}-${Math.random().toString(36).slice(2)}.png`;
@@ -305,26 +411,32 @@ console.log("headless-read-ok");`,
     await expectReadText(tool, { path: "bom.txt" }, "File contains no readable text (3 bytes).");
   });
 
-  it.each(["PDF", "OOXML"])("does not decode %s bytes from a renamed .bin file", async (kind) => {
-    const zip = kind === "OOXML" ? new JSZip() : undefined;
-    if (zip) {
-      zip.file("padding.bin", Buffer.alloc(100 * 1024));
-      zip.file(
-        "[Content_Types].xml",
-        '<Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+  it.each(["PDF", "PDF with BOM", "OOXML"])(
+    "does not decode %s bytes from a renamed .bin file",
+    async (kind) => {
+      const zip = kind === "OOXML" ? new JSZip() : undefined;
+      if (zip) {
+        zip.file("padding.bin", Buffer.alloc(100 * 1024));
+        zip.file(
+          "[Content_Types].xml",
+          '<Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+        );
+        zip.file("word/document.xml", "<xml/>");
+      }
+      const bytes = zip
+        ? await zip.generateAsync({ type: "nodebuffer", compression: "STORE" })
+        : Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF", "ascii");
+      const { tool } = await fileFixture(
+        "document.bin",
+        kind === "PDF with BOM" ? Buffer.concat([Buffer.from("\uFEFF"), bytes]) : bytes,
       );
-      zip.file("word/document.xml", "<xml/>");
-    }
-    const bytes = zip
-      ? await zip.generateAsync({ type: "nodebuffer", compression: "STORE" })
-      : Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF", "ascii");
-    const { tool } = await fileFixture("document.bin", bytes);
-    const result = await executeRead(tool, { path: "document.bin" });
-    expect(textContent(result)).toMatch(
-      /^Read did not return file contents because it detected a binary document \[.+\]\. Use an available document parser or converter, or convert the file to text, Markdown, or CSV, then read the converted file\.$/,
-    );
-    expect(result.details.kind).toBe("text");
-  });
+      const result = await executeRead(tool, { path: "document.bin" });
+      expect(textContent(result)).toMatch(
+        /^Read did not return file contents because it detected a binary document \[.+\]\. Use an available document parser or converter, or convert the file to text, Markdown, or CSV, then read the converted file\.$/,
+      );
+      expect(result.details.kind).toBe("text");
+    },
+  );
 
   it("counts filename-resolution notes inside the complete 50 KiB read ceiling", async () => {
     const { tool } = await fileFixture(

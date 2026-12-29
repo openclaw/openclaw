@@ -10,6 +10,8 @@ import java.util.UUID
 internal enum class ChatComposerAttachmentNotice {
   Attachment,
   Image,
+  UnsupportedType,
+  UnreadableMetadata,
 }
 
 internal enum class ChatComposerSendStartResult {
@@ -56,8 +58,8 @@ internal class ChatComposerStateStore(
   val attachments = attachmentStore.attachments
 
   private val attachmentNoticesState =
-    MutableStateFlow<Map<ChatComposerOwner, ChatComposerAttachmentNotice>>(emptyMap())
-  val attachmentNotices: StateFlow<Map<ChatComposerOwner, ChatComposerAttachmentNotice>> =
+    MutableStateFlow<Map<ChatComposerOwner, Set<ChatComposerAttachmentNotice>>>(emptyMap())
+  val attachmentNotices: StateFlow<Map<ChatComposerOwner, Set<ChatComposerAttachmentNotice>>> =
     attachmentNoticesState.asStateFlow()
 
   private val recoveredSends = textDrafts.pendingAdmissions()
@@ -197,10 +199,13 @@ internal class ChatComposerStateStore(
   fun addAttachments(
     owner: ChatComposerOwner,
     candidates: List<PendingAttachment>,
+    omittedBeforeAdmission: Int = 0,
+    unsupportedCount: Int = 0,
+    unreadableMetadataCount: Int = 0,
   ): Int =
     synchronized(lock) {
       attachmentStore.add(owner, candidates).also { omitted ->
-        recordAttachmentOmissionLocked(owner, omitted, ChatComposerAttachmentNotice.Attachment)
+        recordImportOmissionsLocked(owner, omittedBeforeAdmission + omitted, unsupportedCount, unreadableMetadataCount)
       }
     }
 
@@ -231,7 +236,7 @@ internal class ChatComposerStateStore(
         } else {
           ChatComposerAttachmentNotice.Attachment
         }
-      recordAttachmentOmissionLocked(owner, omitted, notice)
+      recordAttachmentOmissionLocked(owner, omitted, setOf(notice))
     }
   }
 
@@ -267,14 +272,12 @@ internal class ChatComposerStateStore(
     importId: Long,
     candidates: List<PendingAttachment>,
     failedCount: Int,
+    unsupportedCount: Int = 0,
+    unreadableMetadataCount: Int = 0,
   ) {
     synchronized(lock) {
       attachmentStore.completeImport(importId, candidates)?.let { (owner, omitted) ->
-        recordAttachmentOmissionLocked(
-          owner,
-          omitted + failedCount.coerceAtLeast(0),
-          ChatComposerAttachmentNotice.Attachment,
-        )
+        recordImportOmissionsLocked(owner, omitted + failedCount, unsupportedCount, unreadableMetadataCount)
       }
     }
   }
@@ -286,7 +289,23 @@ internal class ChatComposerStateStore(
   fun reportAttachmentOmission(
     owner: ChatComposerOwner,
     omitted: Int,
-  ) = synchronized(lock) { recordAttachmentOmissionLocked(owner, omitted, ChatComposerAttachmentNotice.Attachment) }
+  ) = synchronized(lock) { recordAttachmentOmissionLocked(owner, omitted, setOf(ChatComposerAttachmentNotice.Attachment)) }
+
+  private fun recordImportOmissionsLocked(
+    owner: ChatComposerOwner,
+    omitted: Int,
+    unsupportedCount: Int,
+    unreadableMetadataCount: Int,
+  ) {
+    if (omitted <= 0) return
+    val reasons =
+      buildSet {
+        if (unsupportedCount > 0) add(ChatComposerAttachmentNotice.UnsupportedType)
+        if (unreadableMetadataCount > 0) add(ChatComposerAttachmentNotice.UnreadableMetadata)
+        if (omitted > unsupportedCount + unreadableMetadataCount) add(ChatComposerAttachmentNotice.Attachment)
+      }
+    recordAttachmentOmissionLocked(owner, omitted, reasons)
+  }
 
   /** Migrates every state surface and returns aliases owned by external queues. */
   fun resolveAliases(
@@ -318,20 +337,14 @@ internal class ChatComposerStateStore(
       }
 
       val currentNotices = attachmentNoticesState.value
-      val sourceNotices = sources.mapNotNull(currentNotices::get)
       var nextNotices = currentNotices - sources
-      val nextNotice =
-        when {
-          attachmentMigration.omittedCount > 0 ||
-            currentNotices[to] == ChatComposerAttachmentNotice.Attachment ||
-            ChatComposerAttachmentNotice.Attachment in sourceNotices -> ChatComposerAttachmentNotice.Attachment
-
-          currentNotices[to] == ChatComposerAttachmentNotice.Image ||
-            ChatComposerAttachmentNotice.Image in sourceNotices -> ChatComposerAttachmentNotice.Image
-
-          else -> null
+      val reasons =
+        buildSet {
+          sources.forEach { addAll(currentNotices[it].orEmpty()) }
+          addAll(currentNotices[to].orEmpty())
+          if (attachmentMigration.omittedCount > 0) add(ChatComposerAttachmentNotice.Attachment)
         }
-      if (nextNotice != null) nextNotices += (to to nextNotice)
+      if (reasons.isNotEmpty()) nextNotices += (to to reasons)
       attachmentNoticesState.value = nextNotices
       sources
     }
@@ -402,11 +415,10 @@ internal class ChatComposerStateStore(
   private fun recordAttachmentOmissionLocked(
     owner: ChatComposerOwner,
     omitted: Int,
-    notice: ChatComposerAttachmentNotice,
+    reasons: Set<ChatComposerAttachmentNotice>,
   ) {
     if (omitted <= 0) return
-    val current = attachmentNoticesState.value[owner]
-    val resolved = if (current == ChatComposerAttachmentNotice.Attachment) current else notice
+    val resolved = attachmentNoticesState.value[owner].orEmpty() + reasons
     attachmentNoticesState.value = attachmentNoticesState.value + (owner to resolved)
   }
 

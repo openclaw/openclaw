@@ -20,8 +20,8 @@ openclaw sandbox list --browser  # browser containers only
 openclaw sandbox list --json
 ```
 
-Shows each sandbox with its status, backend, config match, age, idle time, and session or agent. If Docker is not
-available, status is unknown (`running` and `imageMatch` are `null` in JSON).
+Shows each sandbox with its status, backend, age, idle time, and session or agent. For Docker and Podman,
+`imageMatch` checks only the image. If Docker is unavailable, `running` and `imageMatch` are `null` in JSON.
 
 ### `openclaw sandbox recreate`
 
@@ -52,6 +52,36 @@ next run copies your local workspace again.
 The selected sandbox's backend must be reachable. If `sandbox list` fails because a Podman connection changed,
 restore the original connection, or use `recreate --session` with the exact key. Do not guess a key or fall back
 to `--all`.
+
+#### Recreate while the Gateway runs
+
+Admins can remove Docker sandboxes without stopping the Gateway. Call `sandbox.recreate` with exactly one of
+`sessionKey`, `agent`, or `all`.
+
+`--port` makes sure the call reaches the Gateway on this computer. Without it, the call goes to the Gateway your CLI
+is set up for, which can be a remote one.
+
+```bash
+openclaw gateway call sandbox.recreate --port 18789 --admin --timeout 180000 --params '{"sessionKey":"agent:main:main"}'
+```
+
+`sessionKey` is the chat's key or the full key from `openclaw sandbox list`. The chat's key covers its sandboxes in
+every workspace. An empty list means no sandbox was found under this key and nothing was removed. For chats that use
+skills from the skill library, use the full key. For a sandbox shared by all chats of one agent, use
+`agent`, `all`, or the full key. For one shared by all agents, use `all` or the full key, `shared`.
+
+The result lists each sandbox as `removed`, `in-use`, or `failed`. Background commands still running in a removed
+sandbox are stopped.
+
+- `in-use`: a turn or a stream automation is using the sandbox. Wait for the turn to finish, or disable the automation,
+  then try again. A chat cannot recreate its own sandbox.
+- `failed`: the removal is not confirmed, and the sandbox may already be gone. Read `error`, fix the cause, and call it
+  again with the `sessionKey` from this entry. That removes every idle Docker sandbox stored under this key. Until it
+  succeeds, new messages for that sandbox may be refused.
+
+If you use Docker over TCP or SSH, remove old sandboxes before switching to another Docker.
+
+For browser containers and other backends, stop the Gateway and use `openclaw sandbox recreate`.
 
 ### `openclaw sandbox recover`
 
@@ -92,14 +122,25 @@ not create.
 
 `--session` also accepts short names such as `main` and channel names such as `telegram:slash:123`.
 
+For a Docker or Podman sandbox, `sandbox.configuredMemory` in JSON shows the flags OpenClaw would pass
+when creating a container. `memory` sets the RAM limit. A positive `memorySwap` sets the combined RAM and
+swap limit. Values are strings. `unset` (`null` in JSON) means OpenClaw omits that flag. The engine or host
+may still impose a limit.
+
+Check [sandbox settings](/gateway/config-agents/sandbox) for per-agent overrides. Shared sandboxes ignore
+per-agent Docker settings. To check a running container on Linux with cgroup v2, read `memory.max` and
+`memory.swap.max` in its cgroup. The latter counts swap alone.
+
 ## Why recreate is needed
 
-A config change does not affect existing sandboxes. An agent that you use often can keep an old one
-indefinitely.
+Changing memory settings leaves a running container's limits in place. On the next use, OpenClaw can
+keep a recently used container or replace an idle one. Save work stored only inside the container before
+changing settings. Restoring the previous settings cannot recover a replaced container.
 
 <a id="common-triggers" />
 
-Run `openclaw sandbox recreate --all` after you change:
+Use [sandbox recreate](#openclaw-sandbox-recreate) for the affected session or agent if it still uses old settings
+after a change to any of the following keys.
 
 - the image: `agents.defaults.sandbox.docker.image`
 - any other key under `agents.defaults.sandbox.*`, including `ssh.*` and `setupCommand`

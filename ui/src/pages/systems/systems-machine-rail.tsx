@@ -1,4 +1,4 @@
-import { For, Show, action, createMemo, createOptimistic, createSignal } from "solid-js";
+import { For, Show, action, createMemo, createOptimistic, createSignal, onSettled } from "solid-js";
 import { hostDesktopSetupCopy } from "../../components/desktop/host-desktop-setup.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { copyToClipboard } from "../../lib/clipboard.ts";
@@ -116,8 +116,30 @@ export function ConnectionCard(props: {
       ? props.controller.context.gateway.snapshot.hello?.server?.version?.trim()
       : systemFacts(props.row).version;
   const connectedAt = () => node()?.connectedAtMs ?? node()?.lastConnectedAtMs;
-  const [copied, setCopied] = createSignal(false);
-  const resetCopied = createTimeout(() => setCopied(false), 1500);
+  const [result, setResult] = createSignal<{ id: string; ok: boolean }>();
+  const copied = () => (result()?.id === props.row.environment.id ? result()?.ok : undefined);
+  const resetCopied = createTimeout(() => setResult(undefined), 1500);
+  let attempt = 0;
+  onSettled(() => () => {
+    attempt++;
+  });
+  const copy = async () => {
+    const id = props.row.environment.id;
+    const request = ++attempt;
+    const current = () => request === attempt && props.row.environment.id === id;
+    resetCopied.cancel();
+    setResult(undefined);
+    let failed = false;
+    const ok = await copyToClipboard(id.slice(id.indexOf(":") + 1), current, () => {
+      failed = true;
+    });
+    if ((ok || failed) && current()) {
+      setResult({ id, ok });
+      if (ok) {
+        resetCopied.schedule();
+      }
+    }
+  };
   return (
     <section class="systems-panel" aria-label={t("systems.connection")}>
       <header>
@@ -165,18 +187,14 @@ export function ConnectionCard(props: {
               type="button"
               class="systems-copy systems-focus"
               title={props.row.environment.id}
-              onClick={() =>
-                void copyToClipboard(
-                  props.row.environment.id.slice(props.row.environment.id.indexOf(":") + 1),
-                ).then((ok) => {
-                  setCopied(ok);
-                  resetCopied.schedule();
-                })
-              }
+              onClick={() => void copy()}
             >
               {shortIdentifier(props.row.environment.id)}
               <Icon name={copied() ? "check" : "copy"} />
             </button>
+            <Show when={copied() === false}>
+              <div role="status">{t("common.copyFailed")}</div>
+            </Show>
           </dd>
         </Show>
       </dl>

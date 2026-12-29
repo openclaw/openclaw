@@ -14,7 +14,7 @@ inputs:
     required: false
     default: shared
   gradle-java-version:
-    description: Java version for Gradle; checks pass 21 to use the runner's preinstalled JDK.
+    description: Use 21 for the runner's Temurin 21 or the default pinned release JDK.
     required: false
     default: "21.0.12+101.0.LTS"
   install-screenshot-emulators:
@@ -73,20 +73,11 @@ runs:
         df -h /
 
     - name: Setup Java
-      uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
-      with:
-        distribution: temurin
-        # Keep sdkmanager on the stable JDK path for Linux CI runners.
-        java-version: 17
-
-    - name: Setup Gradle Java
       id: gradle-java
-      uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
-      with:
-        distribution: temurin
-        # Pin Gradle's runtime without changing later SDK tool invocations.
-        java-version: ${{ inputs.gradle-java-version }}
-        set-default: false
+      shell: bash
+      env:
+        GRADLE_JAVA_VERSION: ${{ inputs.gradle-java-version }}
+      run: bash "$GITHUB_ACTION_PATH/setup-java.sh"
 
     - name: Setup Gradle
       if: (inputs.gradle-cache-mode || inputs.cache-mode) != 'off'

@@ -1,6 +1,7 @@
 import { createSignal, onSettled } from "solid-js";
 import type { ModelAuthStatusResult, ModelCatalogEntry } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import type { OpenClawModalDialog } from "../../components/modal-dialog.tsx";
 import { createWizardLogin } from "../../components/wizard-login-controller.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
@@ -66,6 +67,7 @@ export function createModelProviderLogin(options: {
   let methodChoices: HTMLDivElement | undefined;
   let apiKeyChoice: HTMLButtonElement | undefined;
   let focusPicker: "search" | "method" | null = null;
+  let returnFocusTarget: HTMLElement | undefined;
   let generation = 0;
   let mutationActive = false;
   let presentationReady: (() => void) | undefined;
@@ -85,7 +87,9 @@ export function createModelProviderLogin(options: {
     requestFailedMessage: () => t("modelProviders.requestFailed"),
     sessionExpiredMessage: () => t("modelProviders.login.sessionExpired"),
     recovery: {
-      onRetry: () => signIn.restart(),
+      get onRetry() {
+        return signIn.restart;
+      },
       onOpenSettings: () => {
         reset();
         options.getScope().context.navigate("connection");
@@ -114,6 +118,7 @@ export function createModelProviderLogin(options: {
         signIn.authProviderId,
         signIn.mode === "activate",
         verifiedModelRef,
+        signIn.free,
       ),
   });
   const view = projectSource(null, {
@@ -212,7 +217,17 @@ export function createModelProviderLogin(options: {
 
   async function open(
     providers?: string[],
-    { pluginId, select, signInAs }: { pluginId?: string; select?: string; signInAs?: string } = {},
+    {
+      pluginId,
+      select,
+      signInAs,
+      returnTarget,
+    }: {
+      pluginId?: string;
+      select?: string;
+      signInAs?: string;
+      returnTarget?: HTMLElement;
+    } = {},
   ): Promise<void> {
     if (!options.canStart() || busy()) {
       return;
@@ -222,6 +237,7 @@ export function createModelProviderLogin(options: {
     if (!client || !scope.agentId) {
       return;
     }
+    returnFocusTarget = returnTarget;
     const allowSetup = signInAs === undefined && !pluginId && !selection().modelRef;
     const currentGeneration = ++generation;
     const request = {
@@ -303,6 +319,7 @@ export function createModelProviderLogin(options: {
     inventoryRequest = undefined;
     currentPicker = null;
     focusPicker = null;
+    returnFocusTarget = undefined;
     searchInput = undefined;
     methodChoices = undefined;
     apiKeyChoice = undefined;
@@ -317,6 +334,12 @@ export function createModelProviderLogin(options: {
     wizard.reset();
     signIn.forget();
     notify();
+  }
+
+  function setDialog(element: OpenClawModalDialog): void {
+    if (returnFocusTarget) {
+      element.setReturnFocusTarget(returnFocusTarget);
+    }
   }
 
   function focusPickerTarget() {
@@ -485,11 +508,15 @@ export function createModelProviderLogin(options: {
       modelRef,
       signIn.authProviderId,
       completion.modelActivation?.modelName,
+      signIn.free,
     );
     notify();
   }
 
-  async function complete(completion: ModelSetupWizardCompletion): Promise<void> {
+  async function complete(
+    completion: ModelSetupWizardCompletion,
+    refreshing: Promise<string | null>,
+  ): Promise<void> {
     const { context, agentId } = options.getScope();
     const client = context.gateway.snapshot.client;
     const currentGeneration = generation;
@@ -527,16 +554,13 @@ export function createModelProviderLogin(options: {
           .join("\n") || undefined,
     };
     notify();
-    try {
-      await options.refresh(providerId);
-    } catch (error) {
-      if (currentGeneration === generation) {
-        refreshWarning = formatUiError(error, t("modelProviders.requestFailed"));
-        notify();
-      }
-    }
+    const error = await refreshing;
     if (currentGeneration !== generation || context.gateway.snapshot.client !== client) {
       return;
+    }
+    if (error) {
+      refreshWarning = error;
+      notify();
     }
     if (client && agentId && providerId) {
       completionCatalog.bind(context.gateway, { agentId });
@@ -599,17 +623,19 @@ export function createModelProviderLogin(options: {
               throw new Error(t("modelProviders.requestFailed"));
             }
             const completion = await task();
-            if (completion) {
-              invalidateModelAuthStatusRequests(mutationClient);
-              if (
-                currentGeneration === generation &&
-                options.getScope().context.gateway.snapshot.client === mutationClient &&
-                completion.isCurrent?.() !== false
-              ) {
-                showVerifiedStarter(completion);
-              }
+            if (!completion) {
+              return null;
             }
-            return completion;
+            invalidateModelAuthStatusRequests(mutationClient);
+            if (!isCurrent() || completion.isCurrent?.() === false) {
+              return null;
+            }
+            showVerifiedStarter(completion);
+            const refreshing = options.refresh(signIn.authProviderId).then(
+              () => null,
+              (error: unknown) => formatUiError(error, t("modelProviders.requestFailed")),
+            );
+            return { completion, refreshing };
           },
           {
             canDispatch: () =>
@@ -627,8 +653,8 @@ export function createModelProviderLogin(options: {
           return;
         }
         refreshWarning = mutation.refresh.ok ? null : mutation.refresh.error;
-        if (mutation.value && mutation.value.isCurrent?.() !== false) {
-          await complete(mutation.value);
+        if (mutation.value && mutation.value.completion.isCurrent?.() !== false) {
+          await complete(mutation.value.completion, mutation.value.refreshing);
         }
       } catch (error) {
         if (currentGeneration === generation) {
@@ -683,6 +709,7 @@ export function createModelProviderLogin(options: {
       });
       return {
         ...current,
+        onDialogRef: setDialog,
         admissionPending: mutationActive && current.state.phase === "idle",
       };
     },
@@ -696,6 +723,10 @@ export function createModelProviderLogin(options: {
     synchronize: signIn.synchronize,
     recoveryView,
     pickerView,
+    setDialog,
+    setReturnFocusTarget(target: HTMLElement) {
+      returnFocusTarget = target;
+    },
     setSearchInput(element: HTMLInputElement) {
       searchInput = element;
     },
@@ -707,6 +738,7 @@ export function createModelProviderLogin(options: {
     },
     open,
     enter,
+    startChoice,
     invalidateInventory,
     reset: () => (signIn.active ? signIn.synchronize() : reset()),
   };

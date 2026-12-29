@@ -33,6 +33,10 @@ it("reports without mutation and fixes abandoned scratch at recorded archive loc
       expect.stringContaining(stale.directory),
       "Backup scratch",
     );
+    expect(mocks.note).toHaveBeenCalledWith(
+      expect.stringContaining("`openclaw doctor --fix`"),
+      "Backup scratch",
+    );
     mocks.note.mockClear();
     const reclaimed = path.join(root, "openclaw-backup-retired-Gone01");
     await fs.mkdir(reclaimed);
@@ -64,4 +68,21 @@ it("reports without mutation and fixes abandoned scratch at recorded archive loc
   mocks.note.mockClear();
   await noteBackupScratchHealth({}, true);
   expect(mocks.note).not.toHaveBeenCalled();
+});
+
+it("keeps the selected profile in the repair hint", async () => {
+  const root = dirs.make("doctor-backup-scratch-profile-");
+  await fs.mkdir(path.join(root, "archive-parent"));
+  vi.spyOn(os, "tmpdir").mockReturnValue(root);
+  mocks.directories.mockResolvedValue([path.join(root, "archive-parent")]);
+  const scratch = await createBackupScratchDirectory(root);
+  try {
+    await noteBackupScratchHealth({ OPENCLAW_PROFILE: "work" }, false);
+    expect(mocks.note).toHaveBeenCalledWith(
+      expect.stringContaining("`openclaw --profile work doctor --fix`"),
+      "Backup scratch",
+    );
+  } finally {
+    await finishBackupScratch(scratch);
+  }
 });

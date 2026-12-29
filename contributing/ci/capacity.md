@@ -581,10 +581,14 @@ retain the admitted job ceiling instead of creating a different group policy.
 
 Direct CI invocations with multiple literal test-file targets use this bounded
 admission when their process groups and cache leaves are scheduler-owned and
-output ownership is explicit. Use a console reporter such as `--reporter=dot`
-with `--coverage.enabled=false`, or the existing multi-invocation JSON report
-owner. Unresolved config outputs and GitHub summary reporters stay serial;
-explicit parallel overrides retain their caller-owned output policy.
+their output goes to the console only. Outside GitHub Actions that is the
+default. In GitHub Actions, or when an E2E or package-contract plan is selected,
+request it with a console reporter such as `--reporter=dot` and
+`--coverage.enabled=false`, or use the existing multi-invocation JSON report
+owner. Runs with `--api` or `--inspect` stay serial by default because plans
+would share the port; do not add those output flags to them. Coverage, file and custom reporters stay serial, and so do GitHub summary
+reporters; explicit parallel overrides retain their caller-owned output policy.
+Outside GitHub Actions the 24 GiB floor also counts a container memory limit.
 Selected specs and file membership remain unchanged. Explicit local parallel
 settings and full-suite continuation retain their existing behavior. Focused CI
 shards stop admission after failure even when inner processes overlap, unless

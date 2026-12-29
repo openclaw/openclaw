@@ -519,6 +519,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       toolMessages: catalog ? emptyTranscriptItems : state.chatToolMessages,
       guardianNotices: catalog ? emptyTranscriptItems : state.guardianNotices,
       contextHandoff: catalog ? null : state.chatContextHandoff,
+      continuation: catalog ? null : state.chatRunContinuation,
       streamSegments: catalog ? emptyTranscriptItems : state.chatStreamSegments,
       get stream() {
         return catalog ? null : state.chatStream;
@@ -530,6 +531,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       sendShortcut: state.settings.chatSendShortcut,
       followUpMode: steersPastQuestion ? "steer" : state.chatFollowUpMode,
       steersPastQuestion,
+      ownsRouteComposer: () => this.ownsRouteComposer,
       draft: state.chatMessage,
       draftSource: this.chatState.composerDraft,
       composerPredictions: {
@@ -703,7 +705,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onQueueRemove: state.removeQueuedMessage,
       onDiscardQueuedMessage: (id) => state.removeQueuedMessage(id, "discard"),
       pausedQueueIds: new Set(parkedChatQueueRows(state)),
-      onQueueResume: providerPaused ? undefined : () => resumeChatQueue(state),
+      onQueueResume: () => resumeChatQueue(state),
+      providerPaused,
       onQueueClear: () => clearChatQueue(state),
       onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),
       onQueueSteer:

@@ -99,31 +99,69 @@ describe("Telegram registered action authority and input contracts", () => {
     }));
 
   it.each([
-    { name: "a chosen voice file as a document", spokenText: undefined, fallback: "sendDocument" },
-    { name: "text it read aloud as text", spokenText: "Spoken answer", fallback: "sendMessage" },
-  ])("sends $name when voice messages are refused", async ({ spokenText, fallback }) => {
-    const media = path.join(fixture.mediaDir, "note.ogg");
-    await fs.writeFile(media, "OggS\0\x02voice-note");
-    rejections.push("Bad Request: VOICE_MESSAGES_FORBIDDEN");
-    const previousRegistry = getActivePluginRegistry();
-    setActivePluginRegistry(
-      createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
-    );
-    try {
-      await invoke(
-        "send",
-        { to: "123", message: "Spoken answer", media, asVoice: true, spokenText },
-        { mediaAccess: { localRoots: [fixture.mediaDir] } },
-      );
-      expect(requests.map(({ method }) => method)).toEqual(["sendVoice", fallback]);
-    } finally {
-      if (previousRegistry) {
-        setActivePluginRegistry(previousRegistry);
-      } else {
-        resetPluginRuntimeStateForTest();
+    {
+      name: "a chosen voice file as a document",
+      spokenText: undefined,
+      fallback: ["sendDocument"],
+      delivered: 1,
+    },
+    {
+      name: "only the caption, without counting a file,",
+      spokenText: undefined,
+      refuseDocument: true,
+      fallback: ["sendDocument", "sendMessage"],
+      delivered: 0,
+    },
+    {
+      name: "the caption and the other file, counting one,",
+      spokenText: undefined,
+      refuseDocument: true,
+      otherFile: true,
+      fallback: ["sendDocument", "sendMessage", "sendPhoto"],
+      delivered: 1,
+    },
+    {
+      name: "text it read aloud as text",
+      spokenText: "Spoken answer",
+      fallback: ["sendMessage"],
+      delivered: 0,
+    },
+  ])(
+    "sends $name when voice messages are refused",
+    async ({ spokenText, refuseDocument, otherFile, fallback, delivered }) => {
+      const media = path.join(fixture.mediaDir, "note.ogg");
+      await fs.writeFile(media, "OggS\0\x02voice-note");
+      rejections.push("Bad Request: VOICE_MESSAGES_FORBIDDEN");
+      if (refuseDocument) {
+        rejections.push("Bad Request: DOCUMENT_INVALID");
       }
-    }
-  });
+      const previousRegistry = getActivePluginRegistry();
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+      );
+      try {
+        const result = await invoke(
+          "send",
+          {
+            to: "123",
+            message: "Spoken answer",
+            mediaUrls: otherFile ? [media, fixture.photoPath] : [media],
+            asVoice: true,
+            spokenText,
+          },
+          { mediaAccess: { localRoots: [fixture.mediaDir] } },
+        );
+        expect(requests.map(({ method }) => method)).toEqual(["sendVoice", ...fallback]);
+        expect(result.details).toMatchObject({ ok: true, mediaDelivered: delivered });
+      } finally {
+        if (previousRegistry) {
+          setActivePluginRegistry(previousRegistry);
+        } else {
+          resetPluginRuntimeStateForTest();
+        }
+      }
+    },
+  );
 
   it("keeps spoken text away from hooks", async () => {
     const media = path.join(fixture.mediaDir, "note.ogg");

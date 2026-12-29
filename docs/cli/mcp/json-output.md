@@ -2,7 +2,7 @@
 summary: "JSON output of `openclaw mcp status`, `doctor`, and `probe`"
 title: "JSON output shapes"
 read_when:
-  - Scripting or building a dashboard on `openclaw mcp --json` output
+  - Scripting or building a dashboard on `openclaw mcp status --json` output
   - Checking which fields `status`, `doctor`, or `probe` report
 ---
 

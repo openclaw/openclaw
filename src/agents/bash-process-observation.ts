@@ -144,7 +144,7 @@ export function readBackgroundProcesses(
       truncated: session.truncated || session.totalOutputChars > output.length,
       canStop:
         isBackgroundExecCancellable(session) &&
-        !session.cancellationRequested &&
+        (!session.cancellationRequested || session.cleanupUncertain === true) &&
         canStop(session.scopeKey!),
       ...(session.exitCode !== undefined ? { exitCode: session.exitCode } : {}),
       ...(session.exitSignal !== undefined ? { exitSignal: session.exitSignal } : {}),

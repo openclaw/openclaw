@@ -66,11 +66,11 @@ existing 90-minute job deadline is unchanged. Local `pnpm test:e2e` still runs
 its suite commands sequentially; each UI command uses the same project policy.
 
 This removes seven builds per invocation and raises peak test concurrency from
-six to eight. Release checks route the full Gateway build and four Gateway test
-shards to the existing `blacksmith-32vcpu-ubuntu-2404` profile through
-`gateway_repo_e2e_use_github_hosted_runners: false`. This uses five Blacksmith
-registrations per campaign, with at most four Gateway test runners at once;
-UI, plugin, and other live-suite routing stays unchanged. Other callers default
+six to eight. Release checks set `gateway_repo_e2e_use_github_hosted_runners`
+to `false` so the selected backend supplies the full Gateway build and its
+four test shards. On Boat, Node uses `boat-large` and advisory Bun uses
+`boat-xlarge`. The Blacksmith route uses `blacksmith-8vcpu-ubuntu-2404`.
+At most four Gateway test runners are active at once. Other callers default
 the Gateway option to true and retain their overall hosted-runner choice.
 A standalone Blacksmith invocation can register eleven runners: two producers
 and nine test jobs. Producer artifact identities

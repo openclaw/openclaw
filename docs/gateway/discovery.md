@@ -9,7 +9,7 @@ title: "Discovery and transports"
 
 The macOS app and iOS and Android nodes need the address of your Gateway. They can find it on the local network, or you can enter it.
 
-By default, the Gateway listens only on `127.0.0.1:18789`. To accept connections from other devices, set `gateway.bind`, or use Tailscale or SSH.
+On regular hosts, the Gateway listens only on `127.0.0.1:18789` by default. In containers, it listens on all interfaces by default and requires auth. To accept connections from other devices on a regular host, set `gateway.bind`, or use Tailscale or SSH.
 
 <a id="terms" />
 

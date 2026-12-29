@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import type { ChatAppContextAttachment } from "../../../../packages/gateway-protocol/src/chat-app-context.js";
 import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
 import type {
@@ -23,6 +24,7 @@ import {
   isInitialChatHistoryUnavailable,
   reviewedChatRetryMatches,
 } from "./chat-history-state.ts";
+import { projectedPrompts, submittedChatLeaves } from "./chat-history-stream.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provider-review.ts";
 import { normalizeChatSendAck, type ChatSendAck } from "./chat-send-ack.ts";
@@ -51,6 +53,7 @@ export async function requestChatSend(
   params: {
     message: string;
     detachedCommand?: true;
+    resentOnReconnect?: true;
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
@@ -105,11 +108,14 @@ export async function requestChatSend(
   const hasAudio = attachments?.some((attachment) =>
     attachment.mimeType.toLowerCase().startsWith("audio/"),
   );
-  const request = chatOutboxOwner(state).admissions.beginRequest(
+  const owner = chatOutboxOwner(state);
+  const request = owner.admissions.beginRequest(
     state,
     { sessionKey, agentId: selectedAgentId },
     params.runId,
   );
+  const head = canReuseCurrentSessionId && state.chatQueue[0];
+  let sent = head && head.sendRunId === params.runId && head.sessionId === sessionId && head;
   let expectedLeafEntryId = params.expectedLeafEntryId;
   let payload: unknown;
   const client = state.client!;
@@ -172,6 +178,9 @@ export async function requestChatSend(
         : notify && !params.detachedCommand && !params.intent
           ? () => notify(client, params.runId)
           : undefined;
+    if (sent) {
+      submittedChatLeaves.set(sent, (leaf) => Boolean(leaf) && leaf === expectedLeafEntryId);
+    }
     payload = await client.request(
       "chat.send",
       {
@@ -204,11 +213,23 @@ export async function requestChatSend(
         timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
         signal: request.signal,
         ...(onSent ? { onSent } : {}),
-        ...(params.detachedCommand ? { detachedCommand: true } : {}),
+        ...(params.detachedCommand
+          ? { detachedCommand: true }
+          : params.resentOnReconnect
+            ? { resentOnReconnect: true }
+            : {}),
         retainSentResultOnAbort: true,
       },
     );
+  } catch (err) {
+    sent = err instanceof GatewayProtocolRequestTimeoutError && err.requestSent && sent;
+    throw err;
   } finally {
+    const hit = sent && projectedPrompts.get(sent);
+    if (hit && !["error", "timeout"].includes(normalizeChatSendAck(payload, params.runId).status)) {
+      owner.savedInputs.set(hit.item.id, hit);
+    }
+    expectedLeafEntryId = undefined;
     request.release();
   }
   if (controlUiReconnectResume) {

@@ -102,6 +102,17 @@ type HistoryLimitChannelConfig = {
   accounts?: Record<string, HistoryLimitChannelConfig | undefined>;
 };
 
+function historyLimitKeyParts(sessionKey: string): string[] {
+  const parts = sessionKey.split(":");
+  return parts.length >= 3 && parts[0] === "agent" ? parts.slice(2) : parts;
+}
+
+export function isHistoryLimitSessionKey(sessionKey: string): boolean {
+  return historyLimitKeyParts(sessionKey)
+    .slice(1, 3)
+    .some((part) => normalizeChatType(part) !== undefined);
+}
+
 export function getHistoryLimitFromSessionKey(
   sessionKey: string | undefined,
   config: OpenClawConfig | undefined,
@@ -111,9 +122,7 @@ export function getHistoryLimitFromSessionKey(
     return undefined;
   }
 
-  const parts = sessionKey.split(":");
-  const providerParts = parts.length >= 3 && parts[0] === "agent" ? parts.slice(2) : parts;
-
+  const providerParts = historyLimitKeyParts(sessionKey);
   const provider = normalizeProviderId(providerParts[0] ?? "");
   if (!provider) {
     return undefined;

@@ -18,6 +18,7 @@ import {
   resolvePluginInstanceOwner,
   type PluginInstanceOwner,
 } from "./plugin-instance-scope.js";
+import { pluginHandsOverTurns } from "./plugin-turn-handover-eligibility.js";
 import type {
   PluginChannelRegistration,
   PluginRecord,
@@ -415,15 +416,40 @@ export function isPluginRecordActive(registry: PluginRegistry, record: PluginRec
   );
 }
 
+const isPluginRecordAdmitting = (r: PluginRecord) =>
+  !r.enabled ||
+  r.status !== "loaded" ||
+  (!pluginInstanceState.records.get(r)?.revoked && getPluginInstance(r)?.acceptingCalls !== false);
+
 export function isPluginRegistryRecordSetAdmitting(registryView: PluginRegistry): boolean {
-  const registry = getPluginRegistryResourceOwner(registryView);
-  return registry.plugins.every(
-    (record) =>
-      !record.enabled ||
-      record.status !== "loaded" ||
-      (!pluginInstanceState.records.get(record)?.revoked &&
-        getPluginInstance(record)?.acceptingCalls !== false),
-  );
+  return getPluginRegistryResourceOwner(registryView).plugins.every(isPluginRecordAdmitting);
+}
+
+export function resolveReplacedBorrowedRegistry(registryView: PluginRegistry) {
+  const owner = getPluginRegistryResourceOwner(registryView);
+  // Hook getters run on every dispatch. Only a borrowing registry can outlive its lender.
+  const borrowed = borrowedRecords.get(owner);
+  if (!borrowed) {
+    return null;
+  }
+  const published = getPluginRegistryGatewayOwner(registryView)?.current();
+  if (!published || getPluginRegistryResourceOwner(published) === owner) {
+    return null;
+  }
+  const isReady = (next: PluginRecord) =>
+    next.enabled && next.status === "loaded" && isPluginRecordAdmitting(next);
+  let replaced: Set<string> | undefined;
+  for (const record of owner.plugins) {
+    if (!borrowed.has(record) || !pluginHandsOverTurns(record) || isPluginRecordAdmitting(record)) {
+      continue;
+    }
+    if (
+      published.plugins.some((next) => next.id === record.id && next !== record && isReady(next))
+    ) {
+      (replaced ??= new Set()).add(record.id);
+    }
+  }
+  return replaced ? { published, replaced } : null;
 }
 
 export function revokePluginRecord(registry: PluginRegistry, record: PluginRecord): void {

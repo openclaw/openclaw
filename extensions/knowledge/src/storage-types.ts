@@ -1,5 +1,5 @@
 import type { SourceIdentity } from "./ingestion-contract.js";
-import type { LoadedRecord, Scope } from "./model.js";
+import { scopeKey, type LoadedRecord, type Scope } from "./model.js";
 import { CorrectInput, WithdrawInput, type Receipt } from "./mutation-contract.js";
 import type { FileChange } from "./publication-files.js";
 import type { PlannedItem } from "./remember.js";
@@ -12,8 +12,7 @@ export const canonical = (x: unknown): string =>
       ? Object.fromEntries(Object.entries(v).toSorted(([a], [b]) => a.localeCompare(b)))
       : v,
   );
-export const scopeKey = (scope: Scope) =>
-  scope.visibility === "conversation" ? `conversations/${scope.sessionId}` : "private";
+export { scopeKey };
 export const partitionBinding = (vaultId: string, scope: Scope) => `${vaultId}:${scopeKey(scope)}`;
 export const blocked = () =>
   new Error(
@@ -43,7 +42,12 @@ export type Plan = {
   records?: LoadedRecord[];
   rememberPlan?: PlannedItem[];
   source?: SourceIdentity;
-  conversationWindow?: { sessionKey: string; through: number };
+  conversationWindow?: {
+    sessionKey: string;
+    through: number;
+    partialBefore?: number;
+    coveredFrom?: number;
+  };
   restored?: string[];
 };
 export type Prepared = {

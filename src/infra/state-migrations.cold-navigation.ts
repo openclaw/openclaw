@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import { performance } from "node:perf_hooks";
 import { storeReadsNeedCopies } from "../commands/doctor-live-store-pending.js";
-import { backupDoctorPostgresMigration } from "../commands/doctor-postgres-migration.js";
+import {
+  backupDoctorPostgresMigration,
+  createDoctorPostgresLiveSchemaReader,
+} from "../commands/doctor-postgres-migration.js";
 import { backfillSessionColdNavigationInTransaction } from "../config/sessions/session-cold-storage-navigation.js";
 import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
 import { agentEngineInput, openAgentEngineStore } from "../state/openclaw-agent-db-engine.js";
@@ -117,6 +120,7 @@ export async function migrateSessionColdNavigation(
           warnings,
           configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets ?? [],
         }).targets;
+      const readLiveSchemas = createDoctorPostgresLiveSchemaReader(env);
       for (const target of targets) {
         try {
           assertCurrent();
@@ -176,10 +180,16 @@ export async function migrateSessionColdNavigation(
               if (!backedUp) {
                 const postgres = agentEngineInput();
                 if (postgres) {
-                  const backup = await backupDoctorPostgresMigration(target.path, postgres, {
-                    assertAdmission: assertCurrent,
-                  });
+                  const backup = await backupDoctorPostgresMigration(
+                    target.path,
+                    postgres,
+                    { assertAdmission: assertCurrent },
+                    env,
+                    "capture",
+                    readLiveSchemas,
+                  );
                   changes.push(...backup.changes);
+                  warnings.push(...backup.cleanupWarnings);
                 } else {
                   changes.push(
                     `Saved pre-repair SQLite backup: ${await backupDoctorSqliteRepair(target.path, "cold-navigation")}`,

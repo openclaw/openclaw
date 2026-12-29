@@ -42,30 +42,6 @@ const directiveModel: ModelDefinitionConfig = makeConfiguredModel({
   maxTokens: 8192,
 });
 const directiveCatalog = [{ provider: "anthropic", ...directiveModel }];
-const directiveMetadata = createPluginMetadataSnapshotFixture();
-const preparedDirectiveCatalog: ModelCatalogSnapshot = {
-  entries: directiveCatalog,
-  routeVariants: directiveCatalog,
-};
-prepareModelCatalogThinkingPolicies({
-  catalog: preparedDirectiveCatalog,
-  metadataSnapshot: directiveMetadata,
-  pluginRegistry: {
-    ...createEmptyPluginRegistry(),
-    providers: [
-      {
-        pluginId: "anthropic",
-        source: "test",
-        provider: {
-          id: "anthropic",
-          label: "Anthropic",
-          auth: [],
-          resolveThinkingProfile: () => undefined,
-        },
-      },
-    ],
-  },
-});
 
 // mock-isolation: Observe parsed directive overrides without applying live session changes.
 vi.mock("./get-reply-directives-apply.js", () => ({
@@ -140,6 +116,30 @@ async function resolveModelDirective(params: {
       providers: {
         anthropic: { baseUrl: "https://directive.invalid", models: [directiveModel] },
       },
+    },
+  });
+  const directiveMetadata = createPluginMetadataSnapshotFixture();
+  const preparedDirectiveCatalog: ModelCatalogSnapshot = {
+    entries: directiveCatalog,
+    routeVariants: directiveCatalog,
+  };
+  prepareModelCatalogThinkingPolicies({
+    catalog: preparedDirectiveCatalog,
+    metadataSnapshot: directiveMetadata,
+    pluginRegistry: {
+      ...createEmptyPluginRegistry(),
+      providers: [
+        {
+          pluginId: "anthropic",
+          source: "test",
+          provider: {
+            id: "anthropic",
+            label: "Anthropic",
+            auth: [],
+            resolveThinkingProfile: () => undefined,
+          },
+        },
+      ],
     },
   });
   using ambientPolicy = vi

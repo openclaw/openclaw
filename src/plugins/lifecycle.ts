@@ -6,6 +6,7 @@ import {
   resolveBundledPluginDevReloadMode,
 } from "./bundled-plugin-dev-reload.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
+import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import { getPluginRuntimeEntrySource } from "./plugin-runtime-artifact-binding.js";
 import type { PluginRegistry } from "./registry-types.js";
 import { getActivePluginRegistryVersion } from "./runtime.js";
@@ -134,6 +135,7 @@ export type PluginLifecycleRuntimeApply = (params: {
   drainSignal?: AbortSignal;
   expectedSourceDigests?: Readonly<Record<string, string>>;
   reloadGroups?: readonly (readonly string[])[];
+  metadata?: PluginMetadataSnapshot;
   assertInvokerOwned?: () => void;
 }) => Promise<PluginRuntimeApplication>;
 

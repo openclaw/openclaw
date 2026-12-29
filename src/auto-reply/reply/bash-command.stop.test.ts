@@ -290,13 +290,18 @@ describe("handleBashChatCommand", () => {
       ...params,
       agentId: "target",
       sessionKey: "global",
+      sessionEntry: { sessionId: "current", updatedAt: 1 },
       runtimePolicySessionKey: "agent:main:telegram:direct:policy-session",
     });
 
     expect(result.text).toContain("Exit: code 0");
     expect(result.text).toContain("pid 7 keeps running\n\ndone");
     expect(createExecToolMock).toHaveBeenCalledWith(
-      expect.objectContaining({ agentId: "target", sessionKey: "global" }),
+      expect.objectContaining({
+        agentId: "target",
+        sessionKey: "global",
+        spillOwner: { agentId: "target", sessionId: "current" },
+      }),
     );
   });
 

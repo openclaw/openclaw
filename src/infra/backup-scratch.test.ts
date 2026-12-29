@@ -70,6 +70,32 @@ it("inspects a scratch creator awaiting lifetime admission without reclaiming it
   await expect(fs.readdir(root)).resolves.toEqual([]);
 });
 
+it("completes scratch creation during concurrent repair", async () => {
+  const root = await fs.realpath(dirs.make("backup-scratch-concurrent-repair-"));
+  const { entered, resume } = pauseCreation(root);
+  const creating = createScratch(root);
+  void creating.catch(() => {});
+  try {
+    const originalDirectory = await entered.promise;
+    const report = await inspect(root, () => {});
+    expect(report.warnings).toEqual([]);
+    expect(report.reclaimed).toEqual([originalDirectory]);
+    resume.resolve();
+    const scratch = await creating;
+    expect(scratch.directory).not.toBe(originalDirectory);
+    const payload = path.join(scratch.directory, "config-0");
+    await fs.writeFile(payload, "synthetic config");
+    await expectContents(payload, "synthetic config");
+  } finally {
+    resume.resolve();
+    const scratch = await creating.catch(() => undefined);
+    if (scratch) {
+      await finishScratch(scratch, () => {});
+    }
+  }
+  await expect(fs.readdir(root)).resolves.toEqual([]);
+});
+
 it("reclaims scratch when the platform cannot rename onto an existing directory", async () => {
   const root = await fs.realpath(dirs.make("backup-scratch-windows-"));
   const scratch = await createScratch(root);
@@ -315,6 +341,39 @@ it("preserves retired scratch for maintenance and admits only fresh scratch", as
   } finally {
     await finishScratch(fresh);
   }
+});
+
+it("tells the operator to retry when cleanup removes both allocations", async () => {
+  const root = dirs.make("backup-scratch-lost-twice-");
+  const create = privateDirs.createPrivateSqliteTempDirectory;
+  const allocate = vi
+    .spyOn(privateDirs, "createPrivateSqliteTempDirectory")
+    .mockImplementation(async (...args) => {
+      const directory = await create(...args);
+      await fs.rmdir(directory);
+      return directory;
+    });
+  await expect(createScratch(root)).rejects.toMatchObject({
+    message: expect.stringContaining("Wait for it to finish, then try again."),
+    cause: { code: "not-found" },
+  });
+  expect(allocate).toHaveBeenCalledTimes(2);
+});
+
+it("surfaces an unrelated failure when its own cleanup finds the retired directory gone", async () => {
+  const root = await fs.realpath(dirs.make("backup-scratch-unrelated-"));
+  const failure = new Error("synthetic token failure");
+  const acquire = vi.spyOn(tokens, "acquireSqliteStagingToken").mockImplementation(() => {
+    throw failure;
+  });
+  const rmdir = fs.rmdir;
+  vi.spyOn(fs, "rmdir").mockImplementation(async (...args) => {
+    await rmdir(...args);
+    return rmdir(...args);
+  });
+  await expect(createScratch(root)).rejects.toBe(failure);
+  expect(acquire).toHaveBeenCalledOnce();
+  await expect(fs.readdir(root)).resolves.toEqual([]);
 });
 
 it("preserves unknown contents, legacy scratch, rollback directories and symbolic links", async () => {

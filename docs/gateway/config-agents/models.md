@@ -100,6 +100,21 @@ These tasks send content to the utility model's provider: up to the first 1,000 
 - During setup, a `utilityModel` alone can run the setup assistant, but you still need a main model to chat.
 - If setup says the primary model was never set explicitly, run `openclaw doctor --fix` or choose one.
 
+If a slow utility model needs more time, set `activityRecapTimeoutSeconds: 60` next to `utilityModel`. The limit includes model preparation and streaming. A longer limit can delay queued recaps but does not change chat or other utility timeouts.
+
+| Key                                               | Type             | Default   | Effect                                                                                                     |
+| ------------------------------------------------- | ---------------- | --------- | ---------------------------------------------------------------------------------------------------------- |
+| `timeouts.session-title`                          | Positive integer | `15000`   | Milliseconds per Gateway title attempt when unset; one shared deadline when configured.                    |
+| `timeouts.conversation-label`                     | Positive integer | `15000`   | Milliseconds per channel label attempt, such as Telegram DM topic naming. An explicit caller timeout wins. |
+| `agents.defaults.activityRecapTimeoutSeconds`     | Positive integer | `20`      | Seconds per Activity recap attempt.                                                                        |
+| `agents.entries.<id>.activityRecapTimeoutSeconds` | Positive integer | Inherited | Override for one agent.                                                                                    |
+
+By default, a failed title request can retry after the opening reply finishes. Setting `timeouts.session-title` gives setup, model attempts and any wait for the opening reply one shared deadline. If a chat starts with only a link and the reply arrives too late, the Dashboard keeps the opening excerpt instead of generating a title.
+
+Worktree creation waits up to 30 seconds by default, or the configured `session-title` budget plus 5 seconds, up to the platform timer limit. If that wait ends first, the session can still receive its title later. Waiting for a busy project checkout has a [separate limit](/gateway/configuration-reference#operation-timeouts).
+
+Opening a discussion and naming an unnamed automation have [independent waits](/gateway/configuration-reference#operation-timeouts) of 10 and 5 seconds by default. Raising either does not extend the visible browser’s 60-second first-reply limit.
+
 ### Defaults for each run
 
 | Key                  | Default                        | Values and effect                                                                                                                             |
@@ -160,9 +175,23 @@ Without `--merge`, a change that would remove entries is refused unless you pass
 | `repetitionGuard`                  | `"standard"` (default) or `"aggressive"`, which stops loops earlier but can cut off intended repetition. Built-in agent loop only. See [repetition stops](/gateway/local-models#output-budgets-and-repetition-stops). |
 | `repetitionRecovery`               | `"stop"` (default) or `"continue-once"`, which makes one more request if the model starts repeating after its tools finish. Set it on a model entry only. It can cost another call.                                   |
 | `provider`                         | OpenRouter routing. Set a default at `models.providers.openrouter.params.provider`. See [OpenRouter](/providers/openrouter#advanced-configuration).                                                                   |
-| `extra_body` (or `extraBody`)      | JSON merged into `openai-completions` requests, for example a [safety identifier](/providers/openai/advanced#native-vs-openai-compatible-routes). It wins over generated keys.                                        |
+| `extra_body` (or `extraBody`)      | JSON merged into `openai-completions` requests, for example a [safety identifier](/providers/openai/advanced#native-vs-openai-compatible-routes). It overrides generated keys subject to provider limits.             |
 | `chat_template_kwargs`             | Chat template arguments for vLLM and compatible servers.                                                                                                                                                              |
 | `preserveThinking`                 | Z.AI only. Keeps earlier reasoning. See [Z.AI](/providers/zai#advanced-configuration).                                                                                                                                |
+
+For direct requests to the [Xiaomi MiMo](/providers/xiaomi#reasoning-models)
+V2.5 and V2.6 text models in the catalog, the resolved model capabilities
+can limit a saved `extra_body.reasoning_effort` of `"max"` on both native and
+custom URLs.
+
+- When the declared list excludes `max`, OpenClaw keeps `high` if the
+  list permits it and the request already selected it. Otherwise it omits
+  the field.
+- With an empty list or `compat.supportsReasoningEffort: false`, OpenClaw
+  omits the field.
+
+OpenClaw keeps the saved `max`. It applies again when the resolved model
+permits it or declares no effort restriction.
 
 Google does not receive `presencePenalty` or `frequencyPenalty`.
 

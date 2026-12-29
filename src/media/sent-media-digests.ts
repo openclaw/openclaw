@@ -5,7 +5,10 @@ import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { sha256File, sha256Hex } from "../infra/crypto-digest.js";
 
 export const sentMediaDigestsKey = Symbol.for("openclaw.messageDelivery.sentMediaDigests");
-type SentMediaDigests = { [sentMediaDigestsKey]?: ReadonlyMap<string, string> };
+type SentMediaDigests = {
+  [sentMediaDigestsKey]?: ReadonlyMap<string, string>;
+  allMediaDelivered?: boolean;
+};
 export const sentMediaDigestScope = new AsyncLocalStorage<Map<string, string>>();
 
 export function recordSentMediaDigest(filePath: string, data: Buffer): void {
@@ -18,7 +21,9 @@ export function recordSentMediaDigest(filePath: string, data: Buffer): void {
 
 export function copySentMediaDigests(owner?: object & SentMediaDigests): SentMediaDigests {
   const digests = owner?.[sentMediaDigestsKey];
-  return digests ? { [sentMediaDigestsKey]: digests } : {};
+  return digests
+    ? { [sentMediaDigestsKey]: digests, allMediaDelivered: owner.allMediaDelivered }
+    : {};
 }
 
 export async function findRewrittenSentMedia(owner: object & SentMediaDigests): Promise<string[]> {

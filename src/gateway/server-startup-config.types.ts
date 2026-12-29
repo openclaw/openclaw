@@ -2,6 +2,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PreparedSecretsRuntimeSnapshot } from "../secrets/runtime-state.js";
 
 export type RuntimeSecretsActivationParams = {
+  assertCurrent?: () => void;
   reason: "startup" | "reload" | "restart-check";
   activate: boolean;
   publishFailureAsDegraded?: boolean;

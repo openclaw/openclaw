@@ -36,6 +36,7 @@ export async function runHostPreparedIsolatedCompletion(
       auth: params.authorization.auth,
       cfg: params.config,
       agentId: params.agentId,
+      purpose: params.purpose,
       context: {
         systemPrompt: params.systemPrompt,
         messages: [{ role: "user", content: params.prompt, timestamp: Date.now() }],
