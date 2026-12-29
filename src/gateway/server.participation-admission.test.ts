@@ -7,7 +7,6 @@ import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import * as spawnRuntime from "../agents/subagents/spawn/subagent-spawn.runtime.js";
-import type { SessionEventOutcome } from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { loadCronJobsStore } from "../cron/store.js";
@@ -438,17 +437,7 @@ it("readmits pending native child and scheduled work under current invitation bo
         ).not.toMatchObject({ status: "ok" });
         expect(childCalls).toBe(0);
         const afterParent = providerRequests.length;
-        const repair = createDeferred<SessionEventOutcome>();
-        const enqueue = sessionEvents.enqueueSessionEventForHost;
-        using _ = vi
-          .spyOn(sessionEvents, "enqueueSessionEventForHost")
-          .mockImplementation((...args) => {
-            const receipt = enqueue(...args);
-            if (args[1].source === "cron_failure_repair") {
-              repair.resolve(receipt.settled);
-            }
-            return receipt;
-          });
+        using enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
         await sender.request(
           "cron.update",
           {
@@ -475,19 +464,6 @@ it("readmits pending native child and scheduled work under current invitation bo
           status: "error",
           error: expect.stringMatching(/invit/i),
         });
-        let repairOutcome: SessionEventOutcome | undefined;
-        void repair.promise.then((outcome) => {
-          repairOutcome = outcome;
-        });
-        await vi.waitFor(
-          () =>
-            expect(repairOutcome).toMatchObject({
-              status: "failed",
-              executionStarted: false,
-              error: `Error: Session "${parent.key}" was not found.`,
-            }),
-          { timeout: 10_000 },
-        );
         await vi.waitFor(
           async () => {
             const { messages } = await sender.request<{ messages: unknown[] }>(
@@ -504,6 +480,9 @@ it("readmits pending native child and scheduled work under current invitation bo
             );
           },
           { timeout: 10_000 },
+        );
+        expect(enqueue.mock.calls.map(([, options]) => options.source)).not.toContain(
+          "cron_failure_repair",
         );
         expect(providerRequests.length).toBe(afterParent);
         await expect(fs.access(outside)).rejects.toThrow();

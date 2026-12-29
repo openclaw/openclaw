@@ -1017,6 +1017,7 @@ function maybeEmitFailureAlert(
     job: CronJob;
     alertConfig: ResolvedFailureAlert | null;
     status: "error" | "skipped";
+    executionStarted?: boolean;
     error?: string;
     errorReason?: FailoverReason;
     terminalAuthRecovery?: CronAuthRecovery;
@@ -1153,6 +1154,7 @@ function maybeEmitFailureAlert(
   const repair =
     ownerConversation &&
     !needsOwnerAction &&
+    !(params.executionStarted === false && readOperatorRefusalCause(params.error)) &&
     (terminal || params.job.state.lastFailureAlertAtMs === undefined);
   const incident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
@@ -1279,6 +1281,7 @@ export function finalizeCronFailureNotifications(
     alertConfig: ResolvedFailureAlert | null;
     result: {
       status: "ok" | "error" | "skipped";
+      executionStarted?: boolean;
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
@@ -1342,6 +1345,7 @@ export function finalizeCronFailureNotifications(
       job: params.job,
       alertConfig: params.alertConfig,
       status: params.result.status,
+      executionStarted: params.result.executionStarted,
       error: params.result.error,
       errorReason: params.job.state.lastErrorReason,
       terminalAuthRecovery: params.result.terminalAuthRecovery,

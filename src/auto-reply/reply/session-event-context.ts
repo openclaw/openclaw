@@ -1,3 +1,4 @@
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -396,13 +397,14 @@ export function buildSessionEventContext(params: {
       },
     });
   } else if (scheduled?.grant?.owner) {
-    if (scheduled.principal?.kind === "profile") {
-      bindRequesterProfile(ctx, {
-        id: scheduled.principal.profileId,
-        displayName: null,
-        isCurrent: () => true,
-      });
-    }
+    bindRequesterProfile(ctx, {
+      id:
+        scheduled.principal?.kind === "profile"
+          ? scheduled.principal.profileId
+          : GATEWAY_OWNER_PROFILE_ID,
+      displayName: null,
+      isCurrent: () => true,
+    });
     bindCommandOwnerAuthority(ctx, {
       channelPrincipal: requesterPrincipal,
       isCurrent: () => {

@@ -716,7 +716,12 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         (params.evt.error === CRON_QUEUED_JOB_REMOVED ||
           params.evt.error === CRON_QUEUED_JOB_RESCHEDULED)
       )) ||
-      (params.evt.status === "error" && params.runNotStarted))
+      (params.evt.status === "error" &&
+        params.runNotStarted &&
+        !(
+          (params.job.state.consecutiveErrors ?? 0) > 1 &&
+          readOperatorRefusalCause(params.evt.error)
+        )))
   ) {
     const job = params.job;
     const resolveCronAgent = params.resolveCronAgent;

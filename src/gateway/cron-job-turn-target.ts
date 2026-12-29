@@ -46,6 +46,11 @@ export async function captureCronJobTurnTarget(params: {
   if (requester.kind === "unknown") {
     return await capture();
   }
+  if (job.guestLimit) {
+    return await capture({
+      scheduledGuest: { ceiling: job.guestLimit, scopeLimit: job.scopeLimit },
+    });
+  }
   return await capture({
     scheduledRequester: requester,
     ...(params.purpose === "notice" ? {} : { scheduledFollowup: checksCronOwnerAtStart(job) }),
