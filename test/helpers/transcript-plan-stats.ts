@@ -1,7 +1,11 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { createTranscriptEventInserter } from "../../src/config/sessions/transcript-payload.js";
 
-export function seedTranscriptPlanStatsFixture(db: DatabaseSync, count = 20_000) {
+export function seedTranscriptPlanStatsFixture(
+  db: DatabaseSync,
+  count = 20_000,
+  options: { coveredCustom?: boolean } = {},
+) {
   const events: Record<string, unknown>[] = [];
   db.exec("BEGIN");
   for (const sessionId of ["long", "dense"]) {
@@ -19,6 +23,7 @@ export function seedTranscriptPlanStatsFixture(db: DatabaseSync, count = 20_000)
     const active = db.prepare(
       "INSERT INTO session_transcript_active_events(session_id,active_position,event_seq,message_position,context_eligible) VALUES (?,?,?,?,1)",
     );
+    const coveredCustom = sessionId === "long" && options.coveredCustom;
     let messages = 0;
     for (let seq = 0; seq < count; seq++) {
       const type =
@@ -30,7 +35,9 @@ export function seedTranscriptPlanStatsFixture(db: DatabaseSync, count = 20_000)
               ? "reset"
               : seq === count - 50 || (sessionId === "dense" && seq % 2 === 0)
                 ? "compaction"
-                : "message";
+                : coveredCustom && seq % 4 === 0 && seq < count - 20
+                  ? "custom"
+                  : "message";
       const event = {
         timestamp: "2026-11-14T00:00:00.000Z",
         ...(type === "custom_message"
@@ -41,6 +48,7 @@ export function seedTranscriptPlanStatsFixture(db: DatabaseSync, count = 20_000)
               details: { kind: "prompt-update" },
             }
           : {}),
+        ...(type === "custom" ? { customType: "synthetic.unrelated", data: {} } : {}),
         type,
         id: `event-${seq}`,
         parentId: seq ? `event-${seq - 1}` : null,
@@ -69,7 +77,13 @@ export function seedTranscriptPlanStatsFixture(db: DatabaseSync, count = 20_000)
         event.parentId,
         seq === count - 2 ? "committed" : null,
       );
-      active.run(sessionId, seq, seq, type === "message" ? messages++ : null);
+      if (!coveredCustom) {
+        active.run(sessionId, seq, seq, type === "message" ? messages++ : null);
+      }
+    }
+    // Leave the custom history unindexed so the production reconciler builds its active facts.
+    if (coveredCustom) {
+      continue;
     }
     db.prepare("INSERT INTO session_transcript_index_state VALUES (?,?,?,0,?,?,1)").run(
       sessionId,

@@ -15,6 +15,7 @@ const { values } = parseArgs({
     request: { type: "string", default: "recent" },
     iterations: { type: "string", default: "2000" },
     "baseline-dir": { type: "string" },
+    "covered-custom": { type: "boolean" },
   },
 });
 const iterations = parseStrictIntegerOption({
@@ -24,9 +25,21 @@ const iterations = parseStrictIntegerOption({
   label: "iterations",
 });
 assert(["plans", "timing", "allocation"].includes(values.mode));
+if (values["covered-custom"]) {
+  assert(
+    values.request === "active-context" && values.mode !== "plans",
+    "--covered-custom requires an active-context timing or allocation pass",
+  );
+}
 const sourceHash = createHash("sha256");
 const baseline = values["baseline-dir"] && path.resolve(values["baseline-dir"]);
-for (const owner of ["projection-read", "history-interval", "suffix-read", "active-context"]) {
+for (const owner of [
+  "projection-read",
+  "history-interval",
+  "suffix-read",
+  "active-context",
+  "active-context-read",
+]) {
   const file = `src/config/sessions/session-accessor.sqlite-${owner}.ts`;
   const saved = baseline && path.join(baseline, file);
   sourceHash.update(file).update(readFileSync(saved && existsSync(saved) ? saved : file));
@@ -87,7 +100,18 @@ try {
   const database = openOpenClawAgentDatabase({ agentId: scope.agentId, env });
   const db = requireNativeSqliteDatabase(database.db);
   const count = 20_000;
-  const events = seedTranscriptPlanStatsFixture(db, count);
+  const events = seedTranscriptPlanStatsFixture(db, count, {
+    coveredCustom: values["covered-custom"],
+  });
+  if (values["covered-custom"]) {
+    const { reconcileSessionTranscriptIndexInTransaction } =
+      await import("../../src/config/sessions/session-transcript-index.js");
+    const rebuilt = runOpenClawAgentWriteTransaction(
+      (write) => reconcileSessionTranscriptIndexInTransaction(write.db, scope.sessionId),
+      { agentId: scope.agentId, env },
+    );
+    assert(rebuilt, "Expected indexed custom events with active facts");
+  }
   const snapshot = readCurrentProjectionSnapshot(database, scope, (value) => value);
   assert(snapshot.kind === "value");
   const projection = snapshot.value;
@@ -262,6 +286,7 @@ try {
     console.log(
       JSON.stringify({
         request: values.request,
+        ...(values["covered-custom"] ? { coveredCustom: true } : {}),
         mode: values.mode,
         sourceHash: sourceHash.digest("hex"),
         responseDigest: createHash("sha256")

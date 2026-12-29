@@ -394,19 +394,19 @@ export function createSessionTranscriptActiveContextReader(
       return emptySnapshot(true);
     }
     const activeMetadata = selectActiveTranscriptMetadataRows(projection.database);
-    const checkpointNavigation =
+    const factNavigation =
       /* kysely-allow-raw: fixed stored-facts navigation column joined by the metadata query. */ sql.ref<string>(
         "facts.dependency_navigation_json",
       );
-    const checkpointField = (path: string) =>
-      jsonPathValue(projection.database.db, checkpointNavigation, sql.lit(path));
+    const factField = (path: string) =>
+      jsonPathValue(projection.database.db, factNavigation, sql.lit(path));
     const promptCheckpoint = /* kysely-allow-raw: stored dependency navigation classifies checkpoints without payload reads. */ sql<
       string | null
-    >`CASE WHEN ${isPostgresSqlConnection(projection.database.db) ? jsonNativeFieldsValid(projection.database.db, checkpointNavigation) : sql.lit(1)}
-      THEN CASE WHEN ${checkpointField("$.customType")} = 'openclaw.system-prompt'
-        AND ${checkpointField("$.data.restart")}
+    >`CASE WHEN ${isPostgresSqlConnection(projection.database.db) ? jsonNativeFieldsValid(projection.database.db, factNavigation) : sql.lit(1)}
+      THEN CASE WHEN ${factField("$.customType")} = 'openclaw.system-prompt'
+        AND ${factField("$.data.restart")}
           <> ${jsonPathValue(projection.database.db, sql.lit('{"value":true}'), sql.lit("$.value"))}
-      THEN ${checkpointNavigation} END END`;
+      THEN ${factNavigation} END END`;
     const boundarySeq = boundary?.seq;
     const metadata = iterateSqliteQuerySync(
       projection.database.db,
@@ -515,6 +515,26 @@ export function createSessionTranscriptActiveContextReader(
                       : eb("active.event_seq", "not in", indexed),
                   ]);
                 })
+                // Skip empty facts and unrelated custom entries before SQLite materializes them.
+                // Missing facts still need the guarded payload projection above.
+                .$if(!postgres, (query) =>
+                  query.where((eb) =>
+                    eb.or([
+                      eb("facts.seq", "is", null),
+                      eb.and([
+                        eb("facts.dependency_navigation_json", "!=", "{}"),
+                        eb.or([
+                          eb(factField("$.type"), "!=", "custom"),
+                          eb(
+                            factField("$.customType"),
+                            "=",
+                            BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+                          ),
+                        ]),
+                      ]),
+                    ]),
+                  ),
+                )
                 .$if(fence !== undefined, (query) =>
                   query.where("active.event_seq", "<", fence!.beforeRawSeq),
                 ),
