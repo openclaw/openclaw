@@ -94,6 +94,14 @@ function exactRepeatKey(call: AgentToolCall): string {
   return `${call.name}\0${stableStringify(call.arguments ?? {})}`;
 }
 
+export function mayBlockNextToolCall(state: ToolRepeatState | undefined): boolean {
+  return (
+    state !== undefined &&
+    (Boolean(state.recovery?.blocked.size) ||
+      Math.max(state.count, state.exactCount) + 1 >= TOOL_REPEAT_STOP_AT)
+  );
+}
+
 export function mayBlockPendingToolCalls(
   config: Pick<AgentLoopConfig, "toolRepeatState" | "beforeToolCall" | "resolveDeferredTool">,
   tools: AgentContext["tools"],

@@ -77,6 +77,7 @@ function responsesStream(
   request: Request,
   beforeText?: Promise<void>,
   finishFirstCallAfterText?: Promise<void>,
+  beforeFirstCall?: Promise<void>,
 ) {
   const items: readonly WireItem[] =
     typeof request === "string"
@@ -93,6 +94,9 @@ function responsesStream(
       }
       if (item.type === "message" && beforeText) {
         await beforeText;
+      }
+      if (item.type === "function_call" && beforeFirstCall) {
+        await beforeFirstCall;
       }
       yield {
         type: "response.output_item.added",
@@ -304,6 +308,8 @@ const deliveryCases = [
   { path: "unfinished-fresh", attempts: 1, stop: false },
   { path: "narration", attempts: 1, stop: false },
   { path: "narration", attempts: 1, stop: true },
+  { path: "leading", attempts: 1, stop: false },
+  { path: "leading", attempts: 1, stop: true },
   { path: "continuation", attempts: 1, stop: false },
   { path: "continuation", attempts: 1, stop: true },
 ] as const;
@@ -319,8 +325,10 @@ it.each(
   async ({ blockReplyBreak, mode, asyncCall, deferred, path, attempts, stop }) => {
     const ordinary = path === "ordinary";
     const unfinished = path === "unfinished" || path === "unfinished-fresh";
+    const leading = path === "leading";
     const continuing = path === "continuation";
-    const denied = continuing || path === "denied" || path === "unfinished" || path === "narration";
+    const denied =
+      leading || continuing || path === "denied" || path === "unfinished" || path === "narration";
     const reads: string[] = [];
     const sent: string[] = [];
     const previews: string[] = [];
@@ -418,6 +426,7 @@ it.each(
         return responsesStream(
           "resp_answer",
           [
+            ...(leading ? [finalAnswer("msg_lead", "I’ll check again", null)] : []),
             call,
             ...(ordinary ? [finalAnswer("msg_progress", "Checking.", "commentary")] : []),
             ...(path === "narration"
@@ -430,6 +439,7 @@ it.each(
           ],
           asyncCall && !denied && !unfinished ? started.promise : undefined,
           unfinished ? textEnded.promise : undefined,
+          leading ? textEnded.promise : undefined,
         );
       },
     });
@@ -486,6 +496,51 @@ it.each(
       expect(early).toEqual(blockReplyBreak === "text_end" ? [answer] : []);
     }
     expect(sent).toEqual(stop ? [] : [answer]);
+  },
+);
+
+it.each([18, 19])(
+  "releases a text-only answer exactly once after %i identical reads",
+  async (prior) => {
+    const sent: string[] = [];
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: "text-only-" + prior,
+      blockReplyBreak: "text_end",
+      onBlockReply: async (payload) => {
+        if (payload.text) {
+          sent.push(payload.text);
+        }
+      },
+    });
+    onTestFinished(() => subscription.unsubscribe());
+    const reads: string[] = [];
+    const { agent, requests } = captureAgent(
+      [{ ...makeTool("read", reads), parameters: Type.Object({ path: Type.String() }) }],
+      {
+        initialState: { model },
+        streamFn: () =>
+          requests.length === 1
+            ? responsesStream(
+                "resp_prior",
+                Array.from({ length: prior }, (_, i) => syncLookup(i)),
+              )
+            : responsesStream("resp_text", answer),
+      },
+    );
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    let atTextEnd: string[] = [];
+    agent.subscribe(async (event) => {
+      emit(event);
+      await subscription.waitForPendingEvents();
+      if (event.type === "message_update" && event.assistantMessageEvent.type === "text_end") {
+        atTextEnd = [...sent];
+      }
+    });
+    await agent.prompt("Check the counter.");
+    expect(requests).toHaveLength(2);
+    expect(reads).toHaveLength(prior);
+    expect(atTextEnd).toEqual(prior === 18 ? [answer] : []);
+    expect(sent).toEqual([answer]);
   },
 );
 

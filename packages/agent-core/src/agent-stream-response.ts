@@ -30,7 +30,11 @@ import { createStreamSteering } from "./stream-steering.js";
 import { hasTerminalToolOutput, mergeToolExecutionFailure } from "./tool-batch-completion.js";
 import type { FinalizedToolCallOutcome } from "./tool-call-outcome.js";
 import { resolveAgentAssistantTurnId } from "./tool-execution-context.js";
-import { mayBlockPendingToolCalls, type ToolRepeatVerdict } from "./tool-repeat-guard.js";
+import {
+  mayBlockNextToolCall,
+  mayBlockPendingToolCalls,
+  type ToolRepeatVerdict,
+} from "./tool-repeat-guard.js";
 import { createFailureMessage } from "./turn-interruption.js";
 import { withToolResultContentSource } from "./turn-taint.js";
 import type {
@@ -288,7 +292,8 @@ export async function streamAgentResponse(
     Boolean(config.toolRepeatRecoveryAttempts) && config.toolRepeatGuard !== false;
   let classifiedContentCount = 0;
   let responseHasDenial = false;
-  let pendingHold: boolean | undefined;
+  let pendingHold: boolean | undefined =
+    recoveryEnabled && mayBlockNextToolCall(config.toolRepeatState) ? true : undefined;
   let unfinishedCalls: Set<number> | undefined;
   const shouldHoldForSettlement = (
     content: AssistantMessage["content"],
