@@ -531,8 +531,8 @@ portableIt.skipIf(process.platform === "win32").for([
 
 const guardedBash = (body: string, after = "") =>
   `if command -v openclaw >/dev/null 2>&1; then\n${body}\nfi\nexport AFTER_GUARD=kept\n${after}`;
-const cachedBashHook = (cachePath: string, indent = ""): string =>
-  `${indent}# OpenClaw Completion\n${indent}[ -f '${cachePath}' ] && source '${cachePath}'`;
+const cachedBashHook = (cachePath: string): string =>
+  `# OpenClaw Completion\n[ -f '${cachePath}' ] && source '${cachePath}'`;
 const loadBashProfile = (profilePath: string) =>
   spawnSync(
     "bash",
@@ -544,21 +544,23 @@ const loadBashProfile = (profilePath: string) =>
   );
 
 it.skipIf(process.platform === "win32").for([
-  ["a guarded dynamic hook", "  source <(openclaw completion --shell bash)", false],
+  ["an indented hook", "  source <(openclaw completion --shell bash)", "  true", false],
+  ["a flush-left hook", "source <(openclaw completion --shell bash)", "true", false],
   [
-    "a marked guarded dynamic hook",
+    "a marked hook",
     "  # OpenClaw Completion\n  source <(openclaw completion --shell bash)",
+    "  true",
     false,
   ],
   [
-    "a guarded hook from a previous state directory",
-    cachedBashHook("/old/state/completions/openclaw.bash", "  "),
-    false,
+    "a hook beside a top-level hook",
+    '  eval "$(openclaw completion)"\n  alias oc=openclaw',
+    "  alias oc=openclaw",
+    true,
   ],
-  ["a guarded hook beside a top-level hook", '  eval "$(openclaw completion)"', true],
 ] as const)(
-  "keeps Bash blocks valid when upgrading %s",
-  async ([, body, topLevel], { homeDir }) => {
+  "keeps a guarded Bash block valid when upgrading %s",
+  async ([, body, upgradedBody, topLevel], { homeDir }) => {
     const profilePath = path.join(homeDir, ".bashrc");
     const cachePath = await writeCompletionCache("bash", "complete -W 'doctor' openclaw\n");
     const topLevelHook = `\n${cachedBashHook(cachePath)}\n`;
@@ -566,9 +568,7 @@ it.skipIf(process.platform === "win32").for([
 
     await installCompletion("bash", true, "openclaw");
 
-    const upgraded = topLevel
-      ? guardedBash("  true", topLevelHook)
-      : guardedBash(cachedBashHook(cachePath, "  "));
+    const upgraded = guardedBash(upgradedBody, topLevelHook);
     await expect(readProfile(profilePath)).resolves.toBe(upgraded);
     await expect(usesSlowDynamicCompletion("bash", "openclaw")).resolves.toBe(false);
     expect(loadBashProfile(profilePath)).toMatchObject({
@@ -581,11 +581,14 @@ it.skipIf(process.platform === "win32").for([
 );
 
 it.skipIf(process.platform === "win32")(
-  "retires guarded Bash hooks in a profile shared with Zsh during state removal",
+  "retires a guarded Bash hook in a profile shared with Zsh during state removal",
   async ({ homeDir, stateDir }) => {
     const profilePath = path.join(homeDir, ".bashrc");
     const cachePath = await writeCompletionCache("bash", "complete -W 'doctor' openclaw\n");
-    await writeText(profilePath, guardedBash(`  source "${cachePath}"`));
+    await writeText(
+      profilePath,
+      guardedBash(`source "${cachePath}"`, `\n${cachedBashHook(cachePath)}\n`),
+    );
     await fs.symlink(profilePath, path.join(homeDir, ".zshrc"));
 
     await expect(removeSelectedCompletion(stateDir)).resolves.toEqual([
@@ -593,7 +596,7 @@ it.skipIf(process.platform === "win32")(
     ]);
     await fs.rm(cachePath);
 
-    await expect(readProfile(profilePath)).resolves.toBe(guardedBash("  true"));
+    await expect(readProfile(profilePath)).resolves.toBe(guardedBash("true", "\n"));
     expect(loadBashProfile(profilePath)).toMatchObject({ stderr: "", stdout: "kept\n" });
   },
 );
