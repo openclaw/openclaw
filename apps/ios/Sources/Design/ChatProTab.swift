@@ -1365,6 +1365,20 @@ struct ChatProTab: View {
         return String(format: String(localized: "Message %@"), self.agentDisplayName)
     }
 
+    static func linkedHomeStatus(appModel: NodeAppModel, chat: OpenClawChatViewModel) -> OpenClawChatStatus? {
+        guard appModel.canReturnToMain(from: chat) else { return nil }
+        return OpenClawChatStatus(
+            id: "agent-roster",
+            priority: OpenClawChatStatusPriority.composerReplacement,
+            text: String(localized: "You can’t send to this agent here"),
+            tone: .info,
+            action: .init(title: String(localized: "Main chat")) { [weak appModel, weak chat] in
+                guard let appModel, let chat, appModel.canReturnToMain(from: chat) else { return }
+                appModel.openChat(sessionKey: nil)
+            },
+            scope: .app)
+    }
+
     private func agentRosterStatus(needsDraftAgent: Bool) -> OpenClawChatStatus? {
         guard self.gatewayConnected else { return nil }
         if needsDraftAgent, !self.appModel.displayAgents.isEmpty {
@@ -1377,6 +1391,9 @@ struct ChatProTab: View {
                     self.showsDraftAgents = true
                 },
                 scope: .app)
+        }
+        if let viewModel, let status = Self.linkedHomeStatus(appModel: self.appModel, chat: viewModel) {
+            return status
         }
         if self.appModel.isVerifyingChatRoster {
             return OpenClawChatStatus(

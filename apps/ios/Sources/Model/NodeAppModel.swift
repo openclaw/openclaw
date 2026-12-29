@@ -4075,6 +4075,17 @@ extension NodeAppModel {
             agentID.map { key == "agent:\($0):main" || key == "agent:\($0):\(base)" } == true
     }
 
+    func canReturnToMain(from chat: OpenClawChatViewModel) -> Bool {
+        let owner = self.chatPresentation
+        guard self.operatorConnected, self.hasCurrentAgentRoster, self.agentRosterState == .ready,
+              owner.viewModel === chat, owner.isCurrent(appModel: self), !chat.isQuestionAuthorityRetired,
+              !chat.isNewChatDraft, chat.sessionKey == self.chatSessionKey,
+              let agent = OpenClawChatSessionKey.agentID(from: chat.sessionKey),
+              self.isChatHome(chat.sessionKey, agentID: agent),
+              let agents = self.confirmedAgentIDs, !agents.isEmpty else { return false }
+        return !agents.contains(agent)
+    }
+
     func needsDraftAgent(in chat: OpenClawChatViewModel) -> Bool {
         let owner = self.chatPresentation
         guard chat.isNewChatDraft, owner.viewModel === chat,

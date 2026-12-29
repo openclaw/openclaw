@@ -468,6 +468,33 @@ struct ChatSessionRoutingRestoreTests {
         #expect(!app.allowsChatSubmission(in: linked))
         #expect(!linked.isDraftSubmissionAllowed)
         #expect(!linked.canSendSeparateAttachment)
+        let status = try #require(ChatProTab.linkedHomeStatus(appModel: app, chat: linked))
+        #expect(status.text == String(localized: "You can’t send to this agent here"))
+        let action = try #require(status.action)
+        #expect(action.title == String(localized: "Main chat"))
+        #expect(app.chatSessionKey == "agent:alpha:main")
+        app.gatewayAgents = [AgentSummary(id: "alpha"), AgentSummary(id: "bravo")]
+        #expect(ChatProTab.linkedHomeStatus(appModel: app, chat: linked) == nil)
+        let request = app.openChatRequestID
+        await action.perform()
+        #expect(app.openChatRequestID == request)
+        app.gatewayAgents = []
+        #expect(!app.canReturnToMain(from: linked))
+        app.gatewayAgents = [AgentSummary(id: "bravo"), AgentSummary(id: "charlie")]
+        await action.perform()
+        owner.sync(appModel: app)
+        let recovered = try #require(owner.viewModel)
+        #expect(recovered.sessionKey == "agent:bravo:main")
+        #expect(app.selectedAgentId == nil)
+        #expect(app.allowsChatSubmission(in: recovered))
+        #expect(!app.canReturnToMain(from: recovered))
+        app.openChat(sessionKey: "agent:alpha:invited")
+        owner.sync(appModel: app)
+        let invited = try #require(owner.viewModel)
+        #expect(app.allowsChatSubmission(in: invited))
+        #expect(!app.canReturnToMain(from: invited))
+        await action.perform()
+        #expect(app.chatSessionKey == "agent:alpha:invited")
     }
 
     @Test(arguments: [false, true])
