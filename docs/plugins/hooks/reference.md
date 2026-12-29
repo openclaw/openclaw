@@ -93,6 +93,7 @@ The standard runner applies these defaults **per handler**:
 | `before_agent_run`, `before_tool_call`, `before_install`                                                       | 15 seconds                          | Block the run, tool call, or install                             |
 | `before_model_request`                                                                                         | 10 seconds                          | Fail the model request; the original payload is not sent         |
 | `before_channel_ingress`                                                                                       | 15 seconds                          | Refuse durable intake without logging policy exception contents  |
+| `channel_ingress_failed`                                                                                       | 15 seconds                          | Log and continue                                                 |
 | `before_agent_finalize`, `before_prompt_build`, `message_sending`, `reply_payload_sending`, `resolve_exec_env` | 15 seconds                          | Log and skip the failed handler; retain other successful results |
 | `agent_end`, `before_compaction`, `after_compaction`, `skill_changed`                                          | 30 seconds                          | Log and continue                                                 |
 | `channel_pairing_requested`                                                                                    | 2 seconds                           | Log and continue                                                 |
@@ -179,7 +180,7 @@ they reach the provider; see
 | Hook                        | Kind          | Purpose                                                                      |
 | --------------------------- | ------------- | ---------------------------------------------------------------------------- |
 | `before_channel_ingress`    | Modify / gate | Transform a raw channel event before durable storage; failures refuse intake |
-| `channel_ingress_failed`    | Observe       | Content-free original identity after a committed pre-adoption failure        |
+| `channel_ingress_failed`    | Observe       | Original event and account identity after a committed pre-adoption failure   |
 | `inbound_claim`             | Claim         | Claim an inbound message for the plugin that owns its conversation binding   |
 | `channel_pairing_requested` | Observe       | Observe newly created DM pairing requests                                    |
 | `message_received`          | Observe       | Observe inbound content, sender, thread, and metadata                        |

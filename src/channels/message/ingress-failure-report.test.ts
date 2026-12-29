@@ -1,13 +1,39 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "../../plugins/hook-runner-global.js";
-import { createHookRunnerWithRegistry } from "../../plugins/hooks.test-fixtures.js";
+import type { PluginHookHandlerMap } from "../../plugins/hook-types.js";
+import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
+import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-helpers.js";
+import { createPluginRecord } from "../../plugins/status.test-helpers.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { createChannelIngressDrain } from "./ingress-drain.js";
+import { createTestIngressQueue, withTempState } from "./ingress-drain.test-helpers.js";
 import { createIngressFailureReporter } from "./ingress-failure-report.js";
 import type { ChannelIngressQueueClaim } from "./ingress-queue.types.js";
 
-afterEach(resetGlobalHookRunner);
+afterEach(() => {
+  vi.useRealTimers();
+  resetGlobalHookRunner();
+  closeOpenClawStateDatabaseForTest();
+});
+
+function registerObserver(handler: PluginHookHandlerMap["channel_ingress_failed"]) {
+  const builder = createTestPluginRegistry();
+  const record = createPluginRecord({ id: "ingress-observer", origin: "global" });
+  builder.registry.plugins.push(record);
+  const api = builder.createApi(record, { config: {} });
+  api.on("channel_ingress_failed", handler);
+  initializeGlobalHookRunner(builder.registry);
+  const instance = expectDefined(getPluginInstance(record), "registered observer");
+  onTestFinished(async () => {
+    await instance.dispose();
+  });
+  return instance;
+}
 
 function claim(): ChannelIngressQueueClaim<unknown> {
   return {
@@ -30,15 +56,9 @@ function claim(): ChannelIngressQueueClaim<unknown> {
 
 it("delivers original ingress identity to an actual plugin hook without a fabricated run", async () => {
   const observed: unknown[] = [];
-  const { registry } = createHookRunnerWithRegistry([
-    {
-      hookName: "channel_ingress_failed",
-      handler: (event, context) => {
-        observed.push({ event, context });
-      },
-    },
-  ]);
-  initializeGlobalHookRunner(registry);
+  registerObserver((event, context) => {
+    observed.push({ event, context });
+  });
   const notify = vi.fn();
   await createIngressFailureReporter(
     notify,
@@ -61,18 +81,94 @@ it("delivers original ingress identity to an actual plugin hook without a fabric
   expect(notify).toHaveBeenCalledOnce();
 });
 
-it("does not turn a failed observer into an event replay or suppress the existing notice", async () => {
-  const notify = vi.fn();
-  const failing = vi.fn().mockRejectedValue(new Error("observer unavailable"));
-  const { registry } = createHookRunnerWithRegistry([
-    { hookName: "channel_ingress_failed", handler: failing },
-  ]);
-  initializeGlobalHookRunner(registry);
-  await createIngressFailureReporter(
-    notify,
-    vi.fn(),
-    String,
-  )(claim(), { reason: "handler-error", message: "failed", attempt: 8 });
-  expect(failing).toHaveBeenCalledOnce();
-  expect(notify).toHaveBeenCalledOnce();
+it("reports only committed failures and preserves the notice when the observer rejects", async () => {
+  await withTempState(async (stateDir) => {
+    const queue = createTestIngressQueue(stateDir);
+    const notices: string[] = [];
+    const observed: string[] = [];
+    registerObserver(async ({ eventId }) => {
+      observed.push(eventId);
+      throw new Error("observer unavailable");
+    });
+    const drain = createChannelIngressDrain({
+      queue,
+      retryPolicy: { maxAttempts: 1, deadLetterMinAgeMs: 0 },
+      dispatchClaimedEvent: async (event, lifecycle) => {
+        if (event.id === "dropped") {
+          await lifecycle.onDropped?.("queue-cap-new");
+          return;
+        }
+        if (event.id === "lost") {
+          await queue.release(event);
+        }
+        throw new Error("delivery failed");
+      },
+      onDeadLetter: ({ id }) => {
+        notices.push(id);
+      },
+    });
+    try {
+      for (const id of ["committed", "dropped", "lost"]) {
+        await queue.enqueue(id, { text: "test" });
+        expect(await drain.drainOnce()).toEqual({ started: 1 });
+        await drain.waitForIdle();
+      }
+      expect(await queue.listPending()).toMatchObject([{ id: "lost" }]);
+      expect(observed).toEqual(["committed"]);
+      expect(notices).toEqual(["committed"]);
+    } finally {
+      drain.dispose();
+    }
+  });
+});
+
+it("notifies the transport immediately even if an observer times out or has closed", async () => {
+  vi.useFakeTimers();
+  await withTempState(async (stateDir) => {
+    const queue = createTestIngressQueue(stateDir);
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const observed: string[] = [];
+    const notices: string[] = [];
+    const observer = registerObserver(async ({ eventId }) => {
+      observed.push(eventId);
+      entered.resolve();
+      await release.promise;
+    });
+    const drain = createChannelIngressDrain({
+      queue,
+      retryPolicy: { maxAttempts: 1, deadLetterMinAgeMs: 0 },
+      dispatchClaimedEvent: async () => {
+        throw new Error("delivery failed");
+      },
+      onDeadLetter: ({ id }) => {
+        notices.push(id);
+      },
+    });
+    try {
+      await queue.enqueue("slow", { text: "test" });
+      await drain.drainOnce();
+      await entered.promise;
+      expect(await queue.listFailed?.()).toMatchObject([{ id: "slow" }]);
+      expect(notices).toEqual(["slow"]);
+      const settled = vi.fn();
+      const idle = drain.waitForIdle().then(settled);
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await idle;
+      release.resolve();
+      await observer.dispose();
+
+      await queue.enqueue("closed", { text: "test" });
+      await drain.drainOnce();
+      await drain.waitForIdle();
+      expect(observed).toEqual(["slow"]);
+      expect(notices).toEqual(["slow", "closed"]);
+    } finally {
+      release.resolve();
+      await drain.waitForIdle();
+      drain.dispose();
+    }
+  });
 });

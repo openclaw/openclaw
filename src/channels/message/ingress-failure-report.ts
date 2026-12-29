@@ -14,6 +14,24 @@ export function createIngressFailureReporter<TPayload, TMetadata>(
   log: (message: string) => void,
   formatError: (error: unknown) => string,
 ) {
+  async function observe(claim: ChannelIngressQueueClaim<TPayload, TMetadata>, attempts: number) {
+    try {
+      const { id: eventId, queueName, receivedAt, channelId, accountId } = claim;
+      const { getGlobalHookRunner } = await import("../../plugins/hook-runner-global.js");
+      const runner = getGlobalHookRunner();
+      if (runner?.hasHooks("channel_ingress_failed")) {
+        await runner.runChannelIngressFailed(
+          { eventId, queueName, receivedAt, attempts },
+          { channelId, accountId },
+        );
+      }
+    } catch {
+      log(
+        "channel ingress failure observation unavailable; retained dead letter remains authoritative",
+      );
+    }
+  }
+
   return async (
     claim: ChannelIngressQueueClaim<TPayload, TMetadata>,
     failure: IngressNonRetryableFailure & { attempt: number },
@@ -28,27 +46,9 @@ export function createIngressFailureReporter<TPayload, TMetadata>(
     log(
       `spooled update ${displayId} on lane ${claim.laneKey ?? displayId} failed after ${failure.attempt} attempts (${failure.reason}): ${failure.message}; dead-lettered`,
     );
-    try {
-      const { getGlobalHookRunner } = await import("../../plugins/hook-runner-global.js");
-      const runner = getGlobalHookRunner();
-      if (runner?.hasHooks("channel_ingress_failed")) {
-        await runner.runChannelIngressFailed(
-          {
-            eventId: claim.id,
-            queueName: claim.queueName,
-            receivedAt: claim.receivedAt,
-            attempts: failure.attempt,
-          },
-          { channelId: claim.channelId, accountId: claim.accountId },
-        );
-      }
-    } catch {
-      log(
-        "channel ingress failure observation unavailable; retained dead letter remains authoritative",
-      );
-    }
+    const observation = observe(claim, failure.attempt);
     if (!onDeadLetter) {
-      return;
+      return observation;
     }
     const controller = new AbortController();
     try {
@@ -65,5 +65,6 @@ export function createIngressFailureReporter<TPayload, TMetadata>(
     } catch (error) {
       log(`spooled update ${displayId} dead-letter notice failed: ${formatError(error)}`);
     }
+    return observation;
   };
 }

@@ -487,6 +487,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/channels/message/ingress-drain-supersede.test.ts",
   "src/channels/message/ingress-drain.test.ts",
   "src/channels/message/ingress-drain.watchdog.test.ts",
+  "src/channels/message/ingress-failure-report.test.ts",
   "src/channels/message/ingress-monitor.admission.test.ts",
   "src/channels/message/ingress-monitor.idle-admission.test.ts",
   "src/channels/message/ingress-monitor.restart-drain.test.ts",
