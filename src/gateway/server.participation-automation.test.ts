@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { loadCronJobsStore } from "../cron/store.js";
 import type { CronJob } from "../cron/types.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
@@ -154,6 +155,126 @@ it.each(["isolated", "current"] as const)(
   },
   120_000,
 );
+
+it("runs a guest's script within the invitation and switches it off when that ends", async () => {
+  const signal = AbortSignal.timeout(110_000);
+  const invitedScopes = [
+    "operator.sessions.read" as const,
+    "operator.cron" as const,
+    "operator.write" as const,
+  ];
+  await withInvitedGuestGateway(
+    signal,
+    async ({ state, sender, invited, carol, providerReplies }) => {
+      const parent = await sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main", label: "Garden", visibility: "shared" },
+        { signal },
+      );
+      const target = { agentId: "main", sessionKey: parent.key };
+      const member = { ...target, identityId: carol.id };
+      await sender.request("session.members.add", { ...member, access: "send" }, { signal });
+      await fs.writeFile(path.join(state.workspaceDir, "garden.txt"), "TWO_ROSES");
+      const refused = createDeferred<string>();
+      const saved = createDeferred<string>();
+      const add = (response: ServerResponse, toolsAllow: string[]) =>
+        writeToolCall(response, "automations", {
+          action: "add",
+          job: {
+            name: "Garden script",
+            schedule: { kind: "every", everyMs: 3_600_000 },
+            sessionTarget: "isolated",
+            payload: {
+              kind: "script",
+              script: `
+const seen = JSON.stringify(await read({ path: "garden.txt" }));
+if (!seen.includes("TWO_ROSES")) throw new Error("could not read: " + seen);
+return {};
+`,
+              toolsAllow,
+            },
+            delivery: { mode: "none" },
+          },
+        });
+      let step = 0;
+      let sequence = 0;
+      providerReplies.reply = (body, response) => {
+        const { input } = JSON.parse(body) as {
+          input: Array<{ type?: string; output?: unknown }>;
+        };
+        const last = input.at(-1);
+        const answered = last?.type === "function_call_output";
+        if (answered && ++step === 1) {
+          add(response, ["read", "write"]);
+          return;
+        }
+        if (answered && step === 2) {
+          refused.resolve(JSON.stringify(last.output));
+          add(response, ["read"]);
+          return;
+        }
+        if (answered) {
+          saved.resolve(JSON.stringify(last.output));
+        } else if (body.includes("SCHEDULE_THE_SCRIPT")) {
+          writeToolCall(response, "automations", { action: "plan", names: ["Garden script"] });
+          return;
+        }
+        const messageId = `guest-script-${++sequence}`;
+        writeOpenAiResponsesText(response, {
+          text: "Done.",
+          messageId,
+          responseId: `${messageId}-response`,
+        });
+      };
+      await invited.request(
+        "chat.send",
+        { ...target, message: "SCHEDULE_THE_SCRIPT", idempotencyKey: "schedule-script" },
+        { signal },
+      );
+      expect(await withinTest(refused.promise, signal)).toMatch(/write.*cannot be carried/u);
+      const receipt = await withinTest(saved.promise, signal);
+      const id = /[0-9a-f]{8}-[0-9a-f-]{27}/u.exec(receipt)?.[0];
+      expect(id, receipt).toBeDefined();
+      const stored = (await loadCronJobsStore()).jobs.find((job) => job.id === id);
+      expect(stored).toMatchObject({
+        ownerProfileId: carol.id,
+        payload: { kind: "script" },
+        guestLimit: { profileId: carol.id, sessionKey: parent.key },
+      });
+      expect(stored?.scopeLimit?.toSorted()).toEqual(invitedScopes.toSorted());
+
+      const read = () => sender.request<CronJob>("cron.get", { id }, { signal });
+      await sender.request("cron.run", { id, mode: "force" }, { signal });
+      await expect
+        .poll(
+          async () => {
+            const { lastRunStatus, lastError } = (await read()).state;
+            return lastRunStatus && { lastRunStatus, lastError };
+          },
+          { timeout: 60_000 },
+        )
+        .toEqual({ lastRunStatus: "ok", lastError: undefined });
+
+      await sender.request("session.members.remove", member, { signal });
+      await sender.request("cron.run", { id, mode: "force" }, { signal });
+      await expect.poll(async () => (await read()).enabled, { timeout: 30_000 }).toBe(false);
+      expect((await read()).state).toMatchObject({
+        lastRunStatus: "error",
+        lastError: expect.stringMatching(/invit/i),
+      });
+    },
+    {
+      maxInvitedAccess: "send",
+      invitedScopes,
+      invitedTools: ["automations", "read"],
+      tools: {
+        allow: ["automations", "read", "write"],
+        toolSearch: false,
+        codeMode: { enabled: false },
+      },
+    },
+  );
+}, 120_000);
 
 it("lets a guest change their own automation through the agent", async () => {
   const signal = AbortSignal.timeout(110_000);
