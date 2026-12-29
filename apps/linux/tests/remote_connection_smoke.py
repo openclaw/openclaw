@@ -112,6 +112,15 @@ class SmokeFailure(RuntimeError):
     """Only credential-free, fixed diagnostic messages belong in this error."""
 
 
+def harness_sha256():
+    """Hash the driver and imported fixture sources in a stable, path-independent order."""
+    digest = hashlib.sha256()
+    for name in (__name__, "quick_chat", "inline_browser", "gateway_switch", "window_chrome"):
+        source = Path(sys.modules[name].__file__)
+        digest.update(hashlib.sha256(source.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def saved_config(source, credential, gateway_url):
     provider = {"source": source}
     if source == "file":
@@ -400,7 +409,7 @@ def drive(binary, source, credential, label, artifacts):
     report = {
         "label": label, "source": source, "credential": credential,
         "binary_sha256": binary_hash,
-        "harness_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "harness_sha256": harness_sha256(),
         "boundary": "native-connect-and-dashboard",
         "real_gateway_websocket": False,
         "passed": False,
@@ -427,6 +436,7 @@ def drive(binary, source, credential, label, artifacts):
                 [str(binary)], env=env, stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
+            captured = None
             try:
                 deadline = time.monotonic() + 30
                 while not launch.completed.wait(0.1):
@@ -444,17 +454,22 @@ def drive(binary, source, credential, label, artifacts):
                         break
                 screenshot = f"{stem}-{phase}-{'passed' if result['passed'] else 'failed'}.png"
                 shutil.copyfile(image, artifacts / screenshot)
-                report["phases"].append({**result, "screenshot": screenshot})
+                captured = {**result, "screenshot": screenshot}
                 print(json.dumps(result), flush=True)
+            except (OSError, subprocess.SubprocessError, ValueError) as error:
+                raise SmokeFailure("Native screenshot capture failed") from error
             finally:
+                observation = captured or launch.result
+                if observation is not None:
+                    report["phases"].append(observation)
                 stop_app(app)
             # Also catch a write during native shutdown, before rotating.
             final = launch.config_checks()
             if final is None:
                 raise SmokeFailure("Cannot read saved config after native shutdown")
-            report["phases"][-1]["config_after_shutdown"] = final
+            captured["config_after_shutdown"] = final
             if result is not launch.result:
-                report["phases"][-1]["after_capture"] = launch.result
+                captured["after_capture"] = launch.result
                 raise SmokeFailure(launch.result["code"])
             if not result["passed"]:
                 raise SmokeFailure(result["code"])
