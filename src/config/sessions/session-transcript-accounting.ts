@@ -5,7 +5,10 @@ import {
   selectActiveTranscriptEventRows,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
-import { readVisibleTranscriptStats } from "./session-accessor.sqlite-reset-window.js";
+import {
+  countActiveCompactionsSinceReset,
+  readVisibleTranscriptStats,
+} from "./session-accessor.sqlite-reset-window.js";
 import {
   readSessionTranscriptAccountingTail,
   selectSessionTranscriptAccountingTail,
@@ -127,6 +130,9 @@ export function readSessionTranscriptAccountingFromProjection(
       if (!projection.contextStats && !projection.readColdPayload) {
         onStats?.({ sessionId: projection.resolved.sessionId, version: projection.version, stats });
       }
+    }
+    if (params.includeCompactionCount) {
+      snapshot.compactionCount = countActiveCompactionsSinceReset(projection);
     }
     if (params.includeUsage || params.includeTurnTaint) {
       Object.assign(snapshot, readAccountingTail(projection, params));

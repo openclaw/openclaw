@@ -39,10 +39,12 @@ export async function recordMemoryFlushSuccess(
 export async function recordMemoryFlushFailure(
   error: unknown,
   run: MemoryFlushRunParams,
+  compactionCount: number,
   initialSessionEntry?: SessionEntry,
 ): Promise<MemoryFlushResult> {
   let sessionEntry = initialSessionEntry;
   let outcome: MemoryFlushOutcome = "failed";
+  const failureLimit = run.recoveryContextTokenBudget === undefined ? MAX_FLUSH_FAILURES : 1;
   if (
     run.replyOperation?.abortSignal?.aborted ||
     run.abortSignal?.aborted ||
@@ -65,8 +67,8 @@ export async function recordMemoryFlushFailure(
               : 0) + 1;
           return {
             memoryFlush:
-              failureCount >= MAX_FLUSH_FAILURES
-                ? { kind: "succeeded", compactionCount: currentEntry.compactionCount ?? 0 }
+              failureCount >= failureLimit
+                ? { kind: "succeeded", compactionCount }
                 : {
                     kind: "failed",
                     ...(currentEntry.memoryFlush?.compactionCount !== undefined
@@ -87,9 +89,9 @@ export async function recordMemoryFlushFailure(
         failureCount = 0;
       }
       logVerbose(
-        `memory flush failed (attempt ${failureCount}/${MAX_FLUSH_FAILURES}): ${truncatedError}`,
+        `memory flush failed (attempt ${failureCount}/${failureLimit}): ${truncatedError}`,
       );
-      if (updatedEntry && failureCount >= MAX_FLUSH_FAILURES) {
+      if (updatedEntry && failureCount >= failureLimit) {
         outcome = "exhausted";
         logVerbose(
           `memory flush exhausted: skipping flush for this compaction cycle after ${failureCount} consecutive failures`,

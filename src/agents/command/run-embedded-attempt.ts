@@ -267,14 +267,9 @@ async function runCommandAttempts(
     abortSignal: params.opts.abortSignal,
   });
   const logicalTurnOpts = { ...params.opts, abortSignal: deferredLifecycle.signal };
-  let boundaryMemoryFlushAttempted = false;
   const beforeRecoveryCompaction: AgentAttemptParams["beforeRecoveryCompaction"] = async (
     recovery,
   ) => {
-    if (boundaryMemoryFlushAttempted) {
-      return "skipped: already attempted this turn";
-    }
-    boundaryMemoryFlushAttempted = true;
     assertTrajectoryCurrent();
     const [{ createCommandMaintenanceFollowup, readCommandMemoryCheckpointSessionEntry }, memory] =
       await Promise.all([import("./maintenance.js"), loadAgentRunnerMemoryRuntime()]);

@@ -543,6 +543,85 @@ describe("runMemoryFlushIfNeeded", () => {
     expect(loadMainSessionEntry(storePath).memoryFlush).toBeUndefined();
   });
 
+  it.each([
+    {
+      label: "flushes when the history holds a summary the saved count missed",
+      saved: 1,
+      history: ["compaction", "compaction"],
+      flushedAt: 1,
+      expected: { outcome: "completed", flushedAt: 2 },
+    },
+    {
+      label: "uses the saved count when the engine writes no summaries",
+      saved: 3,
+      history: [],
+      flushedAt: 2,
+      expected: { outcome: "completed", flushedAt: 3 },
+    },
+    {
+      label: "does not flush twice when the saved count is above the summaries",
+      saved: 5,
+      history: ["compaction", "compaction"],
+      flushedAt: 5,
+      expected: { outcome: "skipped", flushedAt: 5 },
+    },
+    {
+      label: "ignores summaries from before a reset",
+      saved: 1,
+      history: ["compaction", "compaction", "reset", "compaction"],
+      flushedAt: 1,
+      expected: { outcome: "skipped", flushedAt: 1 },
+    },
+  ] as const)("$label", async ({ saved, history, flushedAt, expected }) => {
+    const scope = sessionScope("agent:main:main");
+    const { sessionKey, storePath } = scope;
+    const sessionEntry = createFlushSessionEntry({
+      compactionCount: saved,
+      memoryFlush: { kind: "succeeded", compactionCount: flushedAt },
+    });
+    await writeTestSessionStore(storePath, sessionKey, sessionEntry);
+    const transcript = SessionManager.open(scope, rootDir);
+    for (const [index, kind] of history.entries()) {
+      const kept = transcript.appendMessage(makeUserMessage(`Message ${index}`, index + 1));
+      if (kind === "reset") {
+        transcript.appendResetBoundary("new");
+      } else {
+        transcript.appendCompaction(`Summary ${index}`, kept, 120);
+      }
+    }
+    const result = await runDefaultMemoryFlush(sessionEntry, {
+      followupRun: createTestFollowupRun({
+        workspaceDir: rootDir,
+        sessionId: "session",
+        sessionKey,
+      }),
+      recoveryContextTokenBudget: 8_192,
+      sessionKey,
+      storePath,
+    });
+    expect(result.outcome).toBe(expected.outcome);
+    expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(expected.outcome === "completed" ? 1 : 0);
+    expect(loadSessionEntry({ sessionKey, storePath })?.memoryFlush).toEqual({
+      kind: "succeeded",
+      compactionCount: expected.flushedAt,
+    });
+  });
+
+  it("does not retry a failed checkpoint before the next compaction", async () => {
+    const storePath = path.join(rootDir, "sessions.json");
+    const sessionEntry = createFlushSessionEntry();
+    await writeTestSessionStore(storePath, "main", sessionEntry);
+    const overrides = { storePath, recoveryContextTokenBudget: 8_192 };
+    runWithModelFallbackMock.mockRejectedValueOnce(new Error("model unavailable"));
+    await runDefaultMemoryFlush(sessionEntry, overrides);
+    const again = await runDefaultMemoryFlush(loadMainSessionEntry(storePath), overrides);
+    expect(again.outcome).toBe("skipped");
+    expect(runWithModelFallbackMock).toHaveBeenCalledOnce();
+    const nextCycle = { ...loadMainSessionEntry(storePath), compactionCount: 2 };
+    await writeTestSessionStore(storePath, "main", nextCycle);
+    expect((await runDefaultMemoryFlush(nextCycle, overrides)).outcome).toBe("completed");
+  });
+
   it.each(["initial plan resolution", "target validation"])(
     "records a failed %s attempt, cleans up, and retries",
     async (stage) => {

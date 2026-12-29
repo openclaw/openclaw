@@ -65,8 +65,8 @@ function runAccounting(alreadyFlushed: boolean) {
 }
 
 it.each([
-  { state: "unavailable accounting", alreadyFlushed: false, reads: 1 },
-  { state: "already flushed", alreadyFlushed: true, reads: 0 },
+  { state: "unavailable accounting", alreadyFlushed: false, reads: 2 },
+  { state: "already flushed", alreadyFlushed: true, reads: 1 },
 ])("skips memory flush with $state without retrying history", async ({ alreadyFlushed, reads }) => {
   accounting.mockRejectedValue(new Error("accounting worker unavailable"));
   const result = await runAccounting(alreadyFlushed);

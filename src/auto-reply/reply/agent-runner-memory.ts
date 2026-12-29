@@ -56,7 +56,6 @@ import {
 } from "./memory-flush-plan.js";
 import {
   estimatePromptTokensForMemoryFlush,
-  hasAlreadyFlushedForCurrentCompaction,
   resolveCompactionThreshold,
   resolveProjectedPromptTokens,
   shouldRunPreflightCompaction,
@@ -106,7 +105,9 @@ export async function runMemoryFlushIfNeeded(
 
   const flushRunId = crypto.randomUUID();
   let flushRunRegistered = false;
-  const recordFailure = (error: unknown) => recordMemoryFlushFailure(error, params, entry);
+  let compactionCount = entry?.compactionCount ?? 0;
+  const recordFailure = (error: unknown) =>
+    recordMemoryFlushFailure(error, params, compactionCount, entry);
   const contextWindowTokens = Math.min(
     resolveFollowupContextTokens(runtimeParams, runtimeId),
     params.recoveryContextTokenBudget ?? Number.POSITIVE_INFINITY,
@@ -125,7 +126,21 @@ export async function runMemoryFlushIfNeeded(
     return { sessionEntry: entry, outcome: "skipped" };
   }
 
-  if (!entry || hasAlreadyFlushedForCurrentCompaction(entry)) {
+  const transcriptSource = {
+    agentId: params.followupRun.run.agentId,
+    sessionId: params.followupRun.run.sessionId,
+    sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
+    storePath: params.storePath,
+    abortSignal,
+  };
+  const { compactionCount: savedCompactions = 0 } = await readSessionLogSnapshot({
+    ...transcriptSource,
+    includeByteSize: false,
+    includeCompactionCount: true,
+    includeUsage: false,
+  });
+  compactionCount = Math.max(compactionCount, savedCompactions);
+  if (!entry || entry.memoryFlush?.compactionCount === compactionCount) {
     assertMemoryFlushCurrent();
     return { sessionEntry: entry, outcome: "skipped" };
   }
@@ -151,14 +166,10 @@ export async function runMemoryFlushIfNeeded(
 
   const forceFlushTranscriptBytes = memoryFlushPlan.forceFlushTranscriptBytes;
   const sessionLogSnapshot = await readSessionLogSnapshot({
-    agentId: params.followupRun.run.agentId,
-    sessionId: params.followupRun.run.sessionId,
-    sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
-    storePath: params.storePath,
+    ...transcriptSource,
     includeByteSize: asPositiveFiniteNumber(forceFlushTranscriptBytes) !== undefined,
     includeTurnTaint: true,
     includeUsage: shouldReadTranscript,
-    abortSignal,
   });
   assertMemoryFlushCurrent();
   const transcriptByteSize = sessionLogSnapshot.byteSize;
@@ -221,6 +232,7 @@ export async function runMemoryFlushIfNeeded(
       ...params,
       sessionEntry: entry,
       flushRunId,
+      compactionCount,
       resolution: memoryFlushResolution,
       sandboxToolPolicy,
       abortSignal,
@@ -254,7 +266,6 @@ export async function runMemoryFlushIfNeeded(
     sessionFile: memorySession.sessionFile,
     abortSignal: stallGuard?.signal ?? abortSignal,
   });
-  const flushedCompactionCount = entry?.compactionCount ?? 0;
   let visibleErrorPayloads: ReplyPayload[] = [];
   const parentRunId = params.opts?.runId;
   if (parentRunId) {
@@ -426,7 +437,7 @@ export async function runMemoryFlushIfNeeded(
       ? { sessionEntry: entry, outcome: "completed" }
       : await recordMemoryFlushSuccess(
           params,
-          params.compactionPending ? undefined : flushedCompactionCount,
+          params.compactionPending ? undefined : compactionCount,
           entry,
         );
   } catch (error) {

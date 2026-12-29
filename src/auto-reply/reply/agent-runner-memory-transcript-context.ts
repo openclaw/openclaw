@@ -75,6 +75,7 @@ export async function readSessionLogSnapshot(params: {
   sessionKey?: string;
   storePath?: string;
   includeByteSize: boolean;
+  includeCompactionCount?: boolean;
   includeTurnTaint?: boolean;
   includeUsage: boolean;
   abortSignal?: AbortSignal;
@@ -95,6 +96,7 @@ export async function readSessionLogSnapshot(params: {
       scope,
       {
         includeByteSize: params.includeByteSize,
+        includeCompactionCount: params.includeCompactionCount,
         includeTurnTaint: params.includeTurnTaint,
         includeUsage: params.includeUsage,
       },

@@ -270,6 +270,17 @@ export function readLatestActiveResetBoundary(
   return readLatestActiveBoundaryMetadataByType(projection, "reset", beforeRawSeq);
 }
 
+export function countActiveCompactionsSinceReset(projection: CurrentTranscriptProjection): number {
+  return executeSqliteQueryTakeFirstSync(
+    projection.database.db,
+    selectActiveTranscriptIdentityRows(projection.database)
+      .select((eb) => eb.fn.countAll<number>().as("count"))
+      .where("identity.session_id", "=", projection.resolved.sessionId)
+      .where("identity.event_type", "=", "compaction")
+      .where("identity.seq", ">", readLatestActiveResetBoundary(projection)?.seq ?? -1),
+  )!.count;
+}
+
 export function readLatestActiveBoundaryMetadata(
   projection: CurrentTranscriptProjection,
   scope: BoundaryWindowScope,

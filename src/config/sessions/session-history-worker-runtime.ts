@@ -334,7 +334,7 @@ export async function readSessionHistoryPageInWorker(
         accountingTarget,
         capturedRequest.params.options,
       );
-      if (accounting) {
+      if (accounting && !capturedRequest.params.options.includeCompactionCount) {
         return accounting;
       }
     }

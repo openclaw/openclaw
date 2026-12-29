@@ -135,10 +135,6 @@ export async function runEmbeddedFallbackCandidate(
       const embeddedRunParams: SourceReplyRunParams = {
         ...runBaseParams,
         beforeRecoveryCompaction: async (recovery) => {
-          if (turn.recoveryMemoryFlushAttempted) {
-            return "skipped: already attempted this turn";
-          }
-          turn.recoveryMemoryFlushAttempted = true;
           const entry =
             turn.sessionKey && turn.storePath
               ? await readSessionEntryInWorker({
