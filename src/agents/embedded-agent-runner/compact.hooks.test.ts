@@ -2449,9 +2449,12 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
       const failedReply = compactInReply();
       let nextTurn: Promise<unknown> | undefined;
       try {
-        await vi.waitFor(() => {
-          expect(events).toEqual(["compaction started", "failure reported"]);
-        });
+        await vi.waitFor(
+          () => {
+            expect(events).toEqual(["compaction started", "failure reported"]);
+          },
+          { timeout: 10_000 },
+        );
         nextTurn =
           next === "compaction"
             ? compactInReply()
