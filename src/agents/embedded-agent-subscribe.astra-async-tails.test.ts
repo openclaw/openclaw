@@ -272,6 +272,62 @@ it.each(
   },
 );
 
+it.each([0, 1] as const)(
+  "keeps ordinary tool commentary and answer previews live before message_end (attempts=%s)",
+  async (recoveryAttempts) => {
+    const previews: string[] = [];
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: "ordinary-stream-" + recoveryAttempts,
+      blockReplyBreak: "text_end",
+      onAgentEvent: ({ stream, data }) => {
+        if (
+          stream === "item" &&
+          data.kind === "preamble" &&
+          typeof data.progressText === "string"
+        ) {
+          previews.push(data.progressText);
+        }
+      },
+      onPartialReply: async (payload) => {
+        if (payload.text) {
+          previews.push(payload.text);
+        }
+      },
+    });
+    onTestFinished(() => subscription.unsubscribe());
+    const { agent } = captureAgent(
+      [
+        {
+          ...makeTool("read"),
+          parameters: Type.Object({ path: Type.String() }),
+          execute: async () => ({ content: [], details: {}, terminate: true }),
+        },
+      ],
+      {
+        initialState: { model },
+        streamFn: () =>
+          responsesStream("resp_single", [
+            syncLookup(1),
+            finalAnswer("msg_progress", "Checking.", "commentary"),
+            finalAnswer("msg_done", answer),
+          ]),
+      },
+    );
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts });
+    let early: string[] = [];
+    agent.subscribe(async (event) => {
+      if (event.type === "message_end" && event.message.role === "assistant") {
+        early = [...previews];
+      }
+      emit(event);
+      await subscription.waitForPendingEvents();
+    });
+    await agent.prompt("Check the counter.");
+    expect(early).toContain("Checking.");
+    expect(early).toContain(answer);
+  },
+);
+
 it.each([true, false])(
   "holds text_end block delivery until the repeat denial settles (stop=%s)",
   async (stop) => {
