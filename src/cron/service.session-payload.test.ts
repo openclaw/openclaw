@@ -84,6 +84,47 @@ const schedule = (kind: "at" | "every" | "cron", at: number): CronJobCreate["sch
       ? { kind, everyMs: 60_000 }
       : { kind, expr: "* * * * *", tz: "UTC", staggerMs: 0 };
 
+it("holds a manual script run until the new owner accepts it", async () => {
+  const profiles = await createOpenClawTestState({
+    scenario: "minimal",
+    prepareProfileCatalog: true,
+  });
+  cleanups.push(() => profiles.cleanup());
+  const alice = ensureProfileForEmail("alice@example.test");
+  const bob = ensureProfileForEmail("bob@example.test");
+  const runScriptJob = vi.fn(async () => ({ status: "ok" as const, executionStarted: true }));
+  const { cron } = await service({ runScriptJob });
+  await cron.start();
+  const job = await cron.add(
+    jobInput({
+      enabled: false,
+      sessionTarget: "isolated",
+      payload: { kind: "script", script: "return {}" },
+    }),
+    { createdActor: { type: "human", source: "profile", id: alice.id } },
+  );
+  await cron.update(job.id, { ownerProfileId: bob.id });
+  const press = async () => {
+    const result = await cron.enqueueRun(job.id, "force");
+    if (!("runId" in result)) {
+      throw new Error("The manual run was not queued");
+    }
+    await cron.waitForManualRun(result.runId, 10_000);
+  };
+  await press();
+  expect(cron.getJob(job.id)?.state.lastError).toContain("waiting for its new owner");
+  expect(runScriptJob).not.toHaveBeenCalled();
+  await cron.run(job.id, "force");
+  expect(runScriptJob).toHaveBeenCalledOnce();
+  await cron.update(
+    job.id,
+    { enabled: true, ownerProfileId: bob.id },
+    { saver: { profileId: bob.id } },
+  );
+  await press();
+  expect(runScriptJob).toHaveBeenCalledTimes(2);
+});
+
 describe("ordinary session agent turns", () => {
   it.each(["isolated", "main", "session:agent:main:project:inbox"] as const)(
     "pauses a transfer on %s until the new owner accepts it, including a transfer back",
