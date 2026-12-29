@@ -229,8 +229,7 @@ function sameChatItem(previous: RenderChatItem, next: RenderChatItem): boolean {
         JSON.stringify(previous.replyToSender) === JSON.stringify(next.replyToSender) &&
         sameReplySource(previous.replyToMessage, next.replyToMessage) &&
         previous.replyPreviousMessageId === next.replyPreviousMessageId &&
-        previous.runId === next.runId &&
-        previous.boundaryId === next.boundaryId
+        previous.runId === next.runId
       );
     case "reading-indicator":
       return (
@@ -239,8 +238,7 @@ function sameChatItem(previous: RenderChatItem, next: RenderChatItem): boolean {
         previous.waitingOn === next.waitingOn &&
         previous.request?.askedAt === next.request?.askedAt &&
         previous.request?.runIds.join("\n") === next.request?.runIds.join("\n") &&
-        previous.runId === next.runId &&
-        previous.boundaryId === next.boundaryId
+        previous.runId === next.runId
       );
     case "question":
       return previous.kind === "question" && sameFields(previous, next, CHAT_ITEM_FIELDS.question);

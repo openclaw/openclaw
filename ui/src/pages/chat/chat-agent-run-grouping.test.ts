@@ -40,17 +40,15 @@ function userBoundary(sendId = "send-1"): MessageGroup {
 
 function streamRun(
   runId: string,
-  boundaryId: string,
   partKey: string,
   startedAt = 1,
   text?: string,
 ): StreamRunRenderItem {
-  const common = { key: partKey, startedAt, runId, boundaryId };
+  const common = { key: partKey, startedAt, runId };
   return {
     kind: "stream-run",
     key: `stream-run:${partKey}`,
     runId,
-    boundaryId,
     parts: [
       text === undefined
         ? { kind: "reading-indicator", ...common }
@@ -124,7 +122,7 @@ describe("coalesceAgentRunFrames", () => {
 
   it("keeps one lifecycle-stable frame key while preserving semantic part keys", () => {
     const runId = "run-1";
-    const stream = streamRun(runId, "send:send-1", "stream:run-1", 1, "Working on it.");
+    const stream = streamRun(runId, "stream:run-1", 1, "Working on it.");
     const tool = group("tool", "tool:run-1", runId);
     const activity: ActivityRunRenderItem = {
       kind: "activity-run",
@@ -153,7 +151,7 @@ describe("coalesceAgentRunFrames", () => {
 
   it("keeps the live send frame identity when a hidden boundary materializes in history", () => {
     const runId = "run-heartbeat-handoff";
-    const stream = streamRun(runId, `send:${runId}`, "reading:heartbeat-handoff");
+    const stream = streamRun(runId, "reading:heartbeat-handoff");
     const live = requireFrame(coalesceAgentRunFrames([userBoundary(runId), stream])[1]);
     const persistedBoundary = group("assistant", "persisted-after-heartbeat", runId, {
       api: "cli",
@@ -199,15 +197,8 @@ describe("coalesceAgentRunFrames", () => {
 
   it("remounts a large live stream after steer without destabilizing ordinary frames", () => {
     const runId = "run-steered";
-    const boundaryId = "send:steer-run";
-    const working = streamRun(runId, boundaryId, "working");
-    const streamed = streamRun(
-      runId,
-      boundaryId,
-      "working:after:steer-run",
-      2,
-      "Large terminal response",
-    );
+    const working = streamRun(runId, "working");
+    const streamed = streamRun(runId, "working:after:steer-run", 2, "Large terminal response");
 
     expect(
       requireFrame(coalesceAgentRunFrames([userBoundary("steer-run"), working])[1]).key,
@@ -245,7 +236,7 @@ describe("coalesceAgentRunFrames", () => {
     { name: "metadata-less peer", boundary: group("user", "peer", undefined) },
   ])("gives a restored run segment a unique key after a $name boundary", ({ boundary }) => {
     const runId = "run-1";
-    const restoredStream = streamRun(runId, "send:send-1", "reading:restored", 3);
+    const restoredStream = streamRun(runId, "reading:restored", 3);
     const items = coalesceAgentRunFrames([
       userBoundary(),
       group("assistant", "before", runId),
@@ -379,7 +370,7 @@ describe("coalesceAgentRunFrames", () => {
     const withOlderHistory = coalesceAgentRunFrames([...older, ...run]);
     const streaming = coalesceAgentRunFrames([
       ...older,
-      streamRun("run-2", "send:run-2", "stream:first-note", 1, "first-note"),
+      streamRun("run-2", "stream:first-note", 1, "first-note"),
     ]);
 
     expect(paused).toHaveLength(1);
@@ -392,7 +383,7 @@ describe("coalesceAgentRunFrames", () => {
   it("keeps a steered run in one frame after the steer while its next reply streams", () => {
     const before = [userBoundary("run-1"), toolGroup("before-steer"), userBoundary("steer")];
     const saved = group("assistant", "after-steer", "run-1");
-    const stream = streamRun("run-1", "send:run-1", "stream:next");
+    const stream = streamRun("run-1", "stream:next");
     const streaming = coalesceAgentRunFrames([...before, stream]);
     const both = coalesceAgentRunFrames([...before, saved, stream]);
     const settled = coalesceAgentRunFrames([...before, saved]);

@@ -300,28 +300,25 @@ export function coalesceAgentRunFrames(
       }
       boundaryId = nextBoundaryId;
     }
-    const candidateBoundaryId = item.kind === "stream-run" ? item.boundaryId : undefined;
     const candidateRunId = itemRunId(item);
     if (
       resuming &&
       !candidateRunId &&
-      ((item.kind === "stream-run" && !candidateBoundaryId) ||
-        (item.kind === "group" && item.role === "assistant"))
+      (item.kind === "stream-run" || (item.kind === "group" && item.role === "assistant"))
     ) {
       addPart(item);
       continue;
     }
     if (resuming && candidateRunId && candidateRunId !== runId) {
-      boundaryId = candidateBoundaryId;
+      boundaryId = undefined;
       runId = candidateRunId;
       resuming = false;
     }
     if (runId && candidateRunId && runId !== candidateRunId) {
       flush();
-      boundaryId = candidateBoundaryId;
+      boundaryId = undefined;
       segmentId = undefined;
     }
-    boundaryId ??= candidateBoundaryId;
     if (!candidateRunId) {
       flush();
       result.push(item);
