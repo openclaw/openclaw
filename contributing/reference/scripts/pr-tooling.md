@@ -1020,9 +1020,15 @@ never raises resource limits. Insufficient capacity refuses before unlinking.
 Recursive removal also enforces the qualified depth. This is a capacity snapshot,
 not a reservation against later descriptor use or directory changes.
 
-The private `operator-retired-<SHA256>` stage is derived from the canonical plan
-fields, independently of the reviewed JSON's whitespace and property order. If
-detach is interrupted before the SQLite deletion commits, an ordinary hold or
+The private `operator-retired-<base64url-SHA256>` stage is derived from the canonical
+plan fields, independently of the reviewed JSON's whitespace and property order.
+Its 60-byte ASCII name preserves the full digest and stays shorter than the
+64-byte installation key, so staging does not lengthen verified descendant paths.
+The reviewed-file and CLI plan seal stays hexadecimal. Stages from another naming
+scheme are not adopted. Retain their plan and stage for reconciliation with the
+creating revision.
+
+If detach is interrupted before the SQLite deletion commits, an ordinary hold or
 collection restores only the identical settled installation with no holds or
 transitions. Collection preserves that restored key for the rest of that sweep
 without changing the four-newest ranking. Restoration alone preserves the exact

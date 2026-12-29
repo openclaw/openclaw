@@ -1877,7 +1877,8 @@ function retirementPlan(context, key, identity, lastUsed) {
 
 function retirementStage(context, plan) {
   const canonical = retirementPlan(context, plan.key, plan.installation, plan.lastUsed);
-  const seal = createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+  // Keep staged paths shorter than the 64-byte installation key.
+  const seal = createHash("sha256").update(JSON.stringify(canonical)).digest("base64url");
   return join(context.cache, `operator-retired-${seal}`);
 }
 

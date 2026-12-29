@@ -15,7 +15,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -274,8 +274,17 @@ for (const operation of [() => planDependencyCacheRetirement(${JSON.stringify(ke
     const sha = createHash("sha256").update(plan.stdout).digest("hex");
     const canonical = createHash("sha256")
       .update(JSON.stringify(JSON.parse(plan.stdout)))
-      .digest("hex");
+      .digest("base64url");
     const staged = join(f.cache, `operator-retired-${canonical}`);
+    expect(Buffer.from(canonical, "base64url")).toEqual(
+      createHash("sha256")
+        .update(JSON.stringify(JSON.parse(plan.stdout)))
+        .digest(),
+    );
+    expect(Buffer.byteLength(basename(staged))).toBe(60);
+    const descendant = "/" + "x".repeat(1018 - Buffer.byteLength(entry) - 1);
+    expect(Buffer.byteLength(entry + descendant)).toBe(1018);
+    expect(Buffer.byteLength(staged + descendant)).toBe(1014);
     renameSync(entry, staged);
     const db = new DatabaseSync(join(f.cache, "lifetime.sqlite"));
     try {
@@ -309,7 +318,7 @@ function sealedRetirement(f: ReturnType<typeof fixture>, key = "a".repeat(64)) {
   const result = operatorRetirement(f, "--dry-run", "--key", key);
   expect(result.status, result.stderr).toBe(0);
   const plan = JSON.parse(result.stdout);
-  const canonical = createHash("sha256").update(JSON.stringify(plan)).digest("hex");
+  const canonical = createHash("sha256").update(JSON.stringify(plan)).digest("base64url");
   const bytes = JSON.stringify(Object.fromEntries(Object.entries(plan).reverse()), null, 2);
   const path = join(f.home, "retirement.json");
   writeFileSync(path, bytes);
@@ -324,6 +333,25 @@ function sealedRetirement(f: ReturnType<typeof fixture>, key = "a".repeat(64)) {
 }
 
 describePosix("interrupted operator retirement", () => {
+  it("preserves an occupied stage including case aliases on insensitive volumes", () => {
+    const f = fixture();
+    const entry = createSettledPrCacheEntry(f.cache, "a".repeat(64));
+    const sealed = sealedRetirement(f);
+    const occupied = join(f.cache, basename(sealed.staged).toUpperCase());
+    mkdirSync(occupied, { mode: 0o700 });
+    if (!existsSync(sealed.staged)) {
+      mkdirSync(sealed.staged, { mode: 0o700 });
+    } else {
+      expect(lstatSync(occupied).ino).toBe(lstatSync(sealed.staged).ino);
+    }
+    const result = operatorRetirement(f, ...sealed.args);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/Unsafe PR lifetime directory|preimage changed/);
+    expect(existsSync(entry)).toBe(true);
+    expect(existsSync(occupied)).toBe(true);
+    expect(existsSync(sealed.staged)).toBe(true);
+  });
+
   it.each(["direct", "combined"])(
     "restores before %s hold and invalidates the old plan",
     (route) => {
