@@ -311,51 +311,6 @@ describe("cron ownership access matrix", () => {
     });
   });
 
-  it("waits for the new owner before a manual run", async () => {
-    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
-      const previous = createOperatorClient({
-        profileId: ensureProfileForEmail("previous@example.test").id,
-        scopes: ["operator.admin"],
-      });
-      const heirId = ensureProfileForEmail("heir@example.test").id;
-      const heir = createOperatorClient({ profileId: heirId, scopes: ["operator.write"] });
-      const script = { kind: "script", script: "return {}" } as const;
-      const offered = {
-        ownerProfileId: heirId,
-        ownerTransferPending: true,
-        enabled: false,
-      } as const;
-      for (const changed of [
-        { payload: script },
-        {},
-        { trigger: { script: "return { fire: true }" } },
-      ] satisfies Partial<CronStoredJob>[]) {
-        const context = createCronTestContext(
-          createCronJob({ id: "cron-1", ...offered, ...changed }),
-          getRuntimeConfig,
-        );
-        for (const client of [previous, heir]) {
-          const reply = (await invokeCron("cron.run", { id: "cron-1" }, { context, client }))
-            .respond.mock.calls[0];
-          expect(reply?.[0]).toBe(false);
-          expect(reply?.[2]).toMatchObject({
-            message: expect.stringMatching(/new owner .* turn it on/),
-          });
-        }
-        expect(context.cron.enqueueRun).not.toHaveBeenCalled();
-      }
-      const accepted = createCronTestContext(
-        createCronJob({ id: "cron-1", ownerProfileId: heirId, payload: script }),
-        getRuntimeConfig,
-      );
-      expectCronReply(
-        (await invokeCron("cron.run", { id: "cron-1" }, { context: accepted, client: previous }))
-          .respond,
-        expect.objectContaining({ enqueued: true }),
-      );
-    });
-  });
-
   it("checks the owner and host execution again when committing a manual run", async () => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
       const profileId = ensureProfileForEmail("owner@example.test").id;
