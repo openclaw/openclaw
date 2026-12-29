@@ -10,6 +10,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.view.HapticFeedbackConstants
@@ -340,7 +341,8 @@ internal fun OpenClawWearApp(
           viewModel.cancelPendingRealtimeTalkStart()
         }
         if (event == Lifecycle.Event.ON_STOP) {
-          speaker.stop()
+          // A dark display stops the activity too; only leaving the app ends read-aloud.
+          if (view.context.getSystemService(PowerManager::class.java).isInteractive) speaker.stop()
           viewModel.suspendRealtimeTalk()
         }
       }

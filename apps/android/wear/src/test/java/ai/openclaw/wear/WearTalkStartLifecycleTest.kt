@@ -5,7 +5,9 @@ import android.Manifest
 import android.content.Intent
 import android.media.AudioRecord
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.CoroutineScope
@@ -27,6 +29,8 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowTextToSpeech
 import java.time.Duration
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
@@ -70,6 +74,31 @@ class WearTalkStartLifecycleTest {
 
   @Test
   fun returningBeforeLateStartResultDoesNotRestoreRevokedIntent() = checkLateStartResult(returnBeforeResult = true)
+
+  @Test
+  fun readAloudOutlivesTheDisplayButNotLeavingTheApp() =
+    withActivity { controller, _ ->
+      val speechLooper = ShadowLooper.getAllLoopers().last { it.thread.name == "WearReplySpeaker" }
+      shadowOf(speechLooper).idle()
+      val engine = ShadowTextToSpeech.getLastTextToSpeechInstance()
+      val display = shadowOf(controller.get().getSystemService(PowerManager::class.java))
+      engine.speak("Controlled reply", TextToSpeech.QUEUE_FLUSH, null, "reply")
+
+      display.turnScreenOn(false)
+      controller.pause().stop()
+      shadowOf(speechLooper).idle()
+      assertFalse("Turning the display off must not end read-aloud", shadowOf(engine).isStopped)
+
+      display.turnScreenOn(true)
+      controller
+        .restart()
+        .start()
+        .resume()
+        .pause()
+        .stop()
+      shadowOf(speechLooper).idle()
+      assertTrue("Leaving the app must end read-aloud", shadowOf(engine).isStopped)
+    }
 
   private fun checkLateStartResult(returnBeforeResult: Boolean) =
     withActivity { controller, vm ->
