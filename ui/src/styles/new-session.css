@@ -1878,7 +1878,7 @@ span.new-session-page__select {
 
 @container chat-composer (min-width: 561px) {
   .new-session-page .chat-controls__model-settings .chat-controls__effort-trigger {
-    min-width: 6em;
+    min-width: 7.5em;
     justify-content: space-between;
   }
 }
