@@ -1160,6 +1160,12 @@ it.each(
           if (!added.length && first === "content_part.added" && second === first) {
             histories.push("interleaved");
           }
+          if (!added.length) {
+            histories.push("repeated");
+            if (first !== "content_part.added" && second !== "content_part.added") {
+              histories.push("omitted", "null");
+            }
+          }
           return histories.map((history) => ({ boundary, added, first, second, history }));
         }),
       ),
@@ -1174,11 +1180,14 @@ it.each(
     const block = (text: string) => ({ type: "output_text", text, annotations: [] });
     const interleaved = history === "interleaved";
     const liveText = "A answer, B answer";
+    const repeated = history === "repeated";
     const item = {
       id: "text",
       type: "message",
       role: "assistant",
-      content: [...(interleaved ? [block(liveText)] : []), block("answer"), ...added.map(block)],
+      content: repeated
+        ? [block("Status: ready / ready."), block("footer")]
+        : [...(interleaved ? [block(liveText)] : []), block("answer"), ...added.map(block)],
     };
     const thought = {
       id: "reason",
@@ -1187,10 +1196,24 @@ it.each(
     };
     async function* wire() {
       clock.mockReturnValue(start + 20);
-      yield { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } };
+      const initial = { id: item.id, type: item.type, role: item.role };
+      yield {
+        type: "response.output_item.added",
+        output_index: 0,
+        item:
+          history === "omitted" ? initial : { ...initial, content: history === "null" ? null : [] },
+      };
       const order = history === "reversed" ? [1, 0] : [0, 1];
       for (const [arrival, index] of order.entries()) {
-        const text = index === 1 ? "answer" : history === "empty" || interleaved ? "" : "discard";
+        const text = repeated
+          ? index === 0
+            ? "ready"
+            : "footer"
+          : index === 1
+            ? "answer"
+            : history === "empty" || interleaved
+              ? ""
+              : "discard";
         clock.mockReturnValue(start + 20 + arrival * 20);
         const frame = index === 0 ? first : second;
         yield {
@@ -1255,11 +1278,16 @@ it.each(
       expect(textDeltas).toContain(liveText);
     }
     expect((await stream.result()).content).toMatchObject([
-      { type: "text", text: (interleaved ? liveText : "") + "answer" + added.join("") },
+      {
+        type: "text",
+        text: repeated
+          ? "Status: ready / ready.footer"
+          : (interleaved ? liveText : "") + "answer" + added.join(""),
+      },
       { type: "thinking", thinking: "live" },
     ]);
     expect(await exportedTiming()).toEqual({
-      bound: history === "reversed" ? 20 : 40,
+      bound: history === "reversed" || repeated ? 20 : 40,
       first: undefined,
       generation: undefined,
     });

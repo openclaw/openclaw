@@ -595,6 +595,7 @@ function alignTextSnapshots(
   entries: Snapshot[],
   parts: SnapshotPart[],
   itemId: string | null | undefined,
+  visibleOffsets: readonly number[] | undefined,
 ) {
   const settled = new Map(original);
   const revisions = new Map<
@@ -625,7 +626,7 @@ function alignTextSnapshots(
     slots.set(part.index, ordered.length);
     ordered.push(part);
   }
-  const terminal = alignTextParts(ordered, parts);
+  let terminal: ReturnType<typeof alignTextParts> | undefined;
   return (seed: SnapshotPart, fragment: string, inside: number) => {
     let source = seed.revision ? seed : original.get(seed.index);
     const slot = slots.get(seed.index);
@@ -649,6 +650,15 @@ function alignTextSnapshots(
       source = revision.next;
       at = next;
     }
+    const visible = visibleOffsets?.[seed.index];
+    const indexed = parts[seed.index];
+    if (visible !== undefined && indexed?.refusal === seed.refusal) {
+      const start = indexed.text.indexOf(fragment);
+      if (start >= 0) {
+        return visible + start;
+      }
+    }
+    terminal ??= alignTextParts(ordered, parts);
     return terminal(slot, fragment, at);
   };
 }
@@ -1039,22 +1049,21 @@ export function createResponsesOutputTracker(
         : content.map(sourcePart);
       let trimmed: Map<SnapshotPart, TrimmedSeed> | undefined;
       const project = reasoning ? undefined : options?.projectSnapshotText;
+      const rawParts = "content" in item && Array.isArray(item.content) ? item.content : [];
       const original =
         !reasoning &&
-        "content" in item &&
-        Array.isArray(item.content) &&
-        (project || item.content.length > 1 || entries.some(({ part }) => part && part.index > 0))
-          ? sourceParts(item.content, history)
+        (project || rawParts.length > 1 || entries.some(({ part }) => part && part.index > 0))
+          ? sourceParts(rawParts, history)
           : undefined;
-      const alignment = original
-        ? alignTextSnapshots(original, entries, parts, completed.id)
-        : undefined;
       let offset = 0;
       const offsets = parts.map((part) => {
         const start = offset;
         offset += part.text.length;
         return start;
       });
+      const alignment = original
+        ? alignTextSnapshots(original, entries, parts, completed.id, project ? undefined : offsets)
+        : undefined;
       for (const candidate of entries) {
         const seed = candidate.part;
         if (!sameMessage || !seed || !sameIdentity(seed.itemId, completed.id)) {
