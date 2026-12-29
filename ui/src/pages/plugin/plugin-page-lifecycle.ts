@@ -577,6 +577,7 @@ export class PluginPageOwner {
     const externalAuthTargetKey = this.externalAuthTargetKey;
     const sameClient =
       this.gatewaySource === gateway && this.gatewayClient === client && !accessLost;
+    const reconnected = sameClient && connected && !this.gatewayConnected;
     this.retireActions();
     this.gatewaySource = gateway;
     this.gatewayClient = client;
@@ -593,6 +594,10 @@ export class PluginPageOwner {
       return;
     }
     this.bundledViewHost = {};
+    if (reconnected) {
+      this.pluginFrameGeneration = {};
+      this.notify();
+    }
     if (externalAuthTargetKey) {
       this.resetExternalTabAuthForGatewayChange(externalAuthTargetKey, connected);
     }

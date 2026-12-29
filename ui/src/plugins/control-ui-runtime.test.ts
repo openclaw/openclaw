@@ -20,6 +20,11 @@ vi.mock("./control-ui-distribution.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./control-ui-distribution.ts")>()),
   controlUiPluginDistributions: packaged,
 }));
+const reconnectReply = vi.hoisted(() => ({ current: undefined as Promise<boolean> | undefined }));
+vi.mock("../app/connection-bootstrap.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../app/connection-bootstrap.ts")>()),
+  pendingReconnectReply: () => reconnectReply.current,
+}));
 
 const catalogMethods = ["plugins.controlUi.list", "plugins.controlUi.report"];
 const localGateway = () => location.origin.replace(/^http/u, "ws");
@@ -1149,6 +1154,44 @@ it("rebuilds a plugin that does not follow connection changes once the connectio
   await vi.waitFor(() => expect(aborts).toHaveLength(2));
   await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
   expect(runtime.registrations("navigation")[0]?.signal).not.toBe(page?.signal);
+  expect(aborts[1]?.signal.aborted).toBe(false);
+});
+
+it("rebuilds a plugin without a listener when a catalog change arrives before the reconnect reply", async () => {
+  const request = vi.fn(async (method: string) =>
+    method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
+  );
+  const context = connectedContext(clientFor(request));
+  const onConnection = notifyGatewayListeners(context);
+  let onEvent: Parameters<ApplicationContext["gateway"]["subscribeEvents"]>[0] = () => {};
+  context.gateway.subscribeEvents = (listener) => {
+    onEvent = listener;
+    return () => {};
+  };
+  const aborts: AbortController[] = [];
+  initializeWith((host, owner) => {
+    aborts.push(owner.abort);
+    host.ui.registerNavigation(navigation());
+  });
+  const runtime = runtimeFor(context);
+  runtime.start();
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  const reply = createDeferred<boolean>();
+  reconnectReply.current = reply.promise;
+  onTestFinished(() => {
+    reconnectReply.current = undefined;
+  });
+  const { snapshot } = context.gateway;
+  Object.assign(snapshot, { phase: "reconnecting" });
+  onConnection(snapshot);
+  Object.assign(snapshot, { phase: "connected" });
+  onConnection(snapshot);
+  expect(aborts[0]?.signal.aborted).toBe(false);
+  onEvent(createGatewayEvent("plugins.controlUi.changed", {}));
+  await vi.waitFor(() => expect(aborts).toHaveLength(2));
+  expect(aborts[0]?.signal.aborted).toBe(true);
+  reply.resolve(true);
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
   expect(aborts[1]?.signal.aborted).toBe(false);
 });
 

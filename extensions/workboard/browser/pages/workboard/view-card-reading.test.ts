@@ -58,6 +58,51 @@ it("saves a tab changed while offline when the connection returns, then clears i
   body.remove();
 });
 
+it("saves the last tab chosen offline, including a return to the saved one", () => {
+  let connected = true;
+  const saved = new Map<string, string>();
+  const getStorage = (): ControlUiHost["recoveryStorage"] =>
+    connected
+      ? {
+          version: 1,
+          assertCurrent: () => {},
+          getItem: (key) => saved.get(key) ?? null,
+          setItem: (key, value) => {
+            saved.set(key, value);
+          },
+          removeItem: (key) => {
+            saved.delete(key);
+          },
+        }
+      : null;
+  const body = document.createElement("div");
+  document.body.append(body);
+  Object.defineProperty(body, "clientHeight", { value: 400 });
+  const workboard = {};
+  const reading = cardReadingPosition(
+    getStorage,
+    "card-1",
+    { detailTab: "overview" } as WorkboardUiState,
+    workboard,
+  );
+  const savedTab = () => JSON.parse(saved.get("card-reading-position") ?? "{}").tab;
+  reading.update(body, undefined, "overview", "todo");
+  connected = false;
+  reading.update(body, undefined, "activity", "todo");
+  reading.update(body, undefined, "overview", "todo");
+  connected = true;
+  settleWorkboardBookmark(workboard, getStorage());
+  expect(savedTab()).toBe("overview");
+
+  connected = false;
+  reading.update(body, undefined, "activity", "todo");
+  connected = true;
+  settleWorkboardBookmark(workboard, getStorage());
+  reading.update(body, undefined, "overview", "todo");
+  expect(savedTab()).toBe("overview");
+  body.remove();
+});
+
 it("clears a reading position dismissed while offline before the next card opens", () => {
   let connected = true;
   const saved = new Map<string, string>();

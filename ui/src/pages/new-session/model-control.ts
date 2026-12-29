@@ -14,6 +14,7 @@ import type { DurableDraftModelSelection } from "../../lib/chat/composer-draft-s
 import { buildQualifiedChatModelValue } from "../../lib/chat/model-ref.ts";
 import {
   hasUnrestrictedModelCatalogSnapshot,
+  invalidateModelCatalogCache,
   type ModelCatalogReadScope,
 } from "../../lib/model-catalog-cache.ts";
 import { ModelCatalogReader } from "../../lib/model-catalog-reader.ts";
@@ -290,6 +291,13 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   invalidate(resetSelection = false) {
+    if (
+      !resetSelection &&
+      this.metadataClient &&
+      (this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length)
+    ) {
+      invalidateModelCatalogCache(this.metadataClient, this.metadataScope);
+    }
     this.clearDraftAccount();
     this.clearMetadataSubscription();
     this.catalogTargets.clear();

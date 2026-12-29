@@ -232,6 +232,15 @@ it("keeps a reconnecting frame, ignores it until its access is confirmed, then r
   expect(navigate).toHaveBeenCalledOnce();
 });
 
+it("reloads a frame that needs no grant when the connection returns", async () => {
+  const { frame, getFrame, notify, snapshot } = await mount({ requiresGatewayAuth: false });
+  for (const phase of ["reconnecting", "connected"] as const) {
+    snapshot.phase = phase;
+    notify();
+  }
+  await waitForSolid(() => expect(getFrame() !== null && getFrame() !== frame).toBe(true));
+});
+
 it.each(["client", "descriptor"] as const)("retires %s frames", async (change) => {
   const fixture = await mount();
   const staleWindow = fixture.frame.contentWindow;

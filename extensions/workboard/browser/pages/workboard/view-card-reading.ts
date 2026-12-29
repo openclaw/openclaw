@@ -4,23 +4,34 @@ import type { WorkboardUiState } from "../../lib/workboard/types.ts";
 
 type ReadingTab = WorkboardUiState["detailTab"];
 const slot = "card-reading-position";
-const pendingBookmarks = new WeakMap<object, string | null>();
+type Bookmark = { saved: string | null | undefined; pending: string | null | undefined };
+const bookmarks = new WeakMap<object, Bookmark>();
+
+function bookmarkOf(owner: object): Bookmark {
+  let bookmark = bookmarks.get(owner);
+  if (!bookmark) {
+    bookmark = { saved: undefined, pending: undefined };
+    bookmarks.set(owner, bookmark);
+  }
+  return bookmark;
+}
 
 export function settleWorkboardBookmark(
   owner: object,
   storage: ControlUiHost["recoveryStorage"],
 ): void {
-  const pending = pendingBookmarks.get(owner);
-  if (!storage || pending === undefined) {
+  const bookmark = bookmarks.get(owner);
+  if (!storage || !bookmark || bookmark.pending === undefined) {
     return;
   }
   try {
-    if (pending === null) {
+    if (bookmark.pending === null) {
       storage.removeItem(slot);
     } else {
-      storage.setItem(slot, pending);
+      storage.setItem(slot, bookmark.pending);
     }
-    pendingBookmarks.delete(owner);
+    bookmark.saved = bookmark.pending;
+    bookmark.pending = undefined;
   } catch {}
 }
 export function cardReadingPosition(
@@ -29,13 +40,16 @@ export function cardReadingPosition(
   state: WorkboardUiState,
   owner: object,
 ) {
+  const bookmark = bookmarkOf(owner);
   let storage: ControlUiHost["recoveryStorage"];
   let saved: Record<string, unknown> | undefined;
-  let previous: string | null = null;
   try {
     storage = getStorage?.();
     settleWorkboardBookmark(owner, storage);
-    previous = storage?.getItem(slot) ?? null;
+    const previous = storage ? storage.getItem(slot) : null;
+    if (storage) {
+      bookmark.saved = previous;
+    }
     const value: unknown = previous && JSON.parse(previous);
     if (isRecord(value) && value.scope === scope) {
       saved = value;
@@ -96,18 +110,19 @@ export function cardReadingPosition(
         column: column?.scrollTop,
         left: board?.scrollLeft,
       });
-      if (writeFailed || next === previous) {
+      const current = bookmark.pending === undefined ? bookmark.saved : bookmark.pending;
+      if (writeFailed || next === current) {
         return;
       }
       const target = currentStorage();
       if (!target) {
-        pendingBookmarks.set(owner, next);
+        bookmark.pending = next;
         return;
       }
       try {
         target.setItem(slot, next);
-        previous = next;
-        pendingBookmarks.delete(owner);
+        bookmark.saved = next;
+        bookmark.pending = undefined;
       } catch {
         writeFailed = true;
       }
@@ -115,12 +130,13 @@ export function cardReadingPosition(
     clear() {
       const target = currentStorage();
       if (!target) {
-        pendingBookmarks.set(owner, null);
+        bookmark.pending = null;
       }
       try {
         if (target) {
           target.removeItem(slot);
-          pendingBookmarks.delete(owner);
+          bookmark.saved = null;
+          bookmark.pending = undefined;
         }
       } catch {}
       storage = undefined;

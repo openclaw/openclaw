@@ -90,6 +90,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private disposed = false;
   private readonly settingsLifetimes = new Set<AbortController>();
   private firstConnection = true;
+  private retireUnsubscribed = false;
   private diagnostics: PluginControlUiDiagnostic[] = [];
   private grantTimer: ReturnType<typeof setInterval> | null = null;
   private ungranted: PluginControlUiModule[] = [];
@@ -315,16 +316,15 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   }
 
   private reloadAfterReconnect(client: GatewayBrowserClient): void {
+    this.retireUnsubscribed = true;
     const reply = pendingReconnectReply(client);
     if (!reply) {
-      this.retireUnsubscribedOwners();
       void this.loadCatalog(false);
       return;
     }
     const generation = this.refreshGeneration;
     void reply.then((resume) => {
       if (resume && this.refreshGeneration === generation && !this.disposed) {
-        this.retireUnsubscribedOwners();
         void this.refresh();
       }
     });
@@ -350,6 +350,10 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     const client = this.client;
     if (!client || this.disposed) {
       return;
+    }
+    if (this.retireUnsubscribed) {
+      this.retireUnsubscribed = false;
+      this.retireUnsubscribedOwners();
     }
     const context = this.getContext();
     const generation = ++this.refreshGeneration;
