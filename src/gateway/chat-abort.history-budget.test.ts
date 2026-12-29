@@ -157,7 +157,7 @@ it.each(["", " The tool returned amber."])(
       snapshot,
       messages: full,
       maxBytes: jsonUtf8Bytes(full) + jsonUtf8Bytes(minimum),
-      onPreambleBudgetMiss(bytes, proof) {
+      onBudgetMiss(bytes, proof) {
         expect(bytes).toBe(jsonUtf8Bytes({ ...minimum, textFromMessage: 1 }));
         source = proof;
       },
