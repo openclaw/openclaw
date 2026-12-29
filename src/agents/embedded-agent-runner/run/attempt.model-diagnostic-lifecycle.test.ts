@@ -2146,9 +2146,11 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
-  it.each([false, true])(
-    "avoids timing-only reads during byte accounting (enabled=%s)",
-    async (enabled) => {
+  it.each(
+    [false, true].flatMap((enabled) => [false, true].map((withEnd) => ({ enabled, withEnd }))),
+  )(
+    "avoids timing-only reads during byte accounting: enabled=$enabled withEnd=$withEnd",
+    async ({ enabled, withEnd }) => {
       resetDiagnosticEventsForTest();
       setDiagnosticsEnabledForProcess(enabled);
       const { ended } = hooks();
@@ -2181,8 +2183,13 @@ describe("model diagnostic lifecycle", () => {
       const source = createAssistantMessageEventStream();
       source.push(text.value);
       source.push({ type: "thinking_delta", contentIndex: 0, delta: "c", partial });
+      const end = { type: "thinking_end" as const, contentIndex: 0, content: "c" };
+      if (withEnd) {
+        source.push({ ...end, partial });
+      }
       source.push(terminal);
       source.end(reply);
+      const terminalScans = vi.spyOn(reply.content, "some");
       reads.mockClear();
       inspect.mockClear();
       const stream = await wrap(() => source, { onOutputDelta, onReplyUsage })(responsesModel(), {
@@ -2195,18 +2202,24 @@ describe("model diagnostic lifecycle", () => {
         }
       }
       expect(deltas).toEqual(["ab", "c"]);
+      const scansBeforeResult = terminalScans.mock.calls.length;
+      terminalScans.mockRestore();
       expect(await stream.result()).toBe(reply);
       await waitForDiagnosticEventsDrained();
       expect(ended).toHaveBeenCalledOnce();
       expect(ended.mock.calls[0]?.[0]).toMatchObject({
-        responseStreamBytes: 3 + Buffer.byteLength(JSON.stringify(terminal)),
+        responseStreamBytes:
+          3 +
+          Buffer.byteLength(JSON.stringify(terminal)) +
+          (withEnd ? Buffer.byteLength(JSON.stringify(end)) : 0),
       });
       expect(onOutputDelta.mock.calls).toEqual([["text_delta"], ["thinking_delta"]]);
       expect(onReplyUsage.mock.calls).toEqual([[reply.usage]]);
       expect({
+        scansBeforeResult,
         appendWalks: reads.mock.calls.length,
         redactionReads: inspect.mock.calls.length,
-      }).toEqual({ appendWalks: 0, redactionReads: 0 });
+      }).toEqual({ scansBeforeResult: 0, appendWalks: 0, redactionReads: 0 });
     },
   );
 

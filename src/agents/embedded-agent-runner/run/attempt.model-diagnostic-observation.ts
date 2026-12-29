@@ -330,6 +330,7 @@ function observeOutputMessageContent(
   state: ModelCallObservationState,
   chunk: unknown,
   elapsed: number,
+  observeTiming: boolean,
   deferredTools?: ReadonlySet<number>,
 ): void {
   if (!isRecord(chunk)) {
@@ -339,6 +340,7 @@ function observeOutputMessageContent(
   try {
     const type = chunk.type;
     if (
+      observeTiming &&
       (type === "text_end" || (type === "thinking_end" && !isRedactedThinkingEvent(chunk))) &&
       typeof chunk.content === "string" &&
       chunk.content.trim().length > 0
@@ -356,7 +358,7 @@ function observeOutputMessageContent(
   }
   if (message !== undefined) {
     observeModelCallTerminalMessage(state, message);
-    if (!state.firstOutput && modelCallResultOutput(message, deferredTools)) {
+    if (observeTiming && !state.firstOutput && modelCallResultOutput(message, deferredTools)) {
       state.terminalBoundMs = elapsed;
     }
     if (state.contentCapture?.outputMessages) {
@@ -535,7 +537,7 @@ function observeModelResponse(
         });
       }
     } else {
-      observeOutputMessageContent(state, value, elapsed, deferredTools);
+      observeOutputMessageContent(state, value, elapsed, observeTiming, deferredTools);
     }
   } else {
     observeModelCallTerminalMessage(state, value);
