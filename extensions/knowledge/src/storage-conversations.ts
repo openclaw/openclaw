@@ -103,6 +103,7 @@ type ConversationCursor = {
   through: number;
   listedAt?: number;
   requestId?: string;
+  truncatedCount?: number;
   rows: number[];
 };
 const checkpointStamp =
@@ -126,10 +127,12 @@ function checkpointCursor(
     if (!line.includes(key)) {
       continue;
     }
-    const [column, stamp, activity, receiptId] = line.split("\t");
+    const [column, stamp, activity, receiptId, extra] = line.split("\t");
     const tabTime = Date.parse(stamp ?? "");
     let entry: ConversationCursor;
     if (column === key && Number.isFinite(tabTime)) {
+      const truncatedMatch = /^truncated=(\d+)$/u.exec(extra ?? "");
+      const parsedTruncated = truncatedMatch ? Number(truncatedMatch[1]) : undefined;
       entry = {
         through: tabTime,
         rows: [index],
@@ -137,6 +140,11 @@ function checkpointCursor(
           ? { listedAt: Number(activity) }
           : {}),
         ...(receiptId && Check(requestIdSchema, receiptId) ? { requestId: receiptId } : {}),
+        ...(parsedTruncated !== undefined &&
+        Number.isSafeInteger(parsedTruncated) &&
+        parsedTruncated > 0
+          ? { truncatedCount: parsedTruncated }
+          : {}),
       };
     } else {
       const tokens = checkpointTokens(line);
@@ -412,11 +420,13 @@ export class StorageConversations extends StorageIngestion {
     if (cursor && cursor.through > input.through) {
       throw new Error("The checkpoint already covers a newer source window.");
     }
+    const effectiveTruncatedCount =
+      truncatedCount ?? (cursor?.through === input.through ? cursor.truncatedCount : undefined);
     const truncatedNote =
-      typeof truncatedCount === "number" &&
-      Number.isSafeInteger(truncatedCount) &&
-      truncatedCount > 0
-        ? `truncated=${truncatedCount}`
+      typeof effectiveTruncatedCount === "number" &&
+      Number.isSafeInteger(effectiveTruncatedCount) &&
+      effectiveTruncatedCount > 0
+        ? `truncated=${effectiveTruncatedCount}`
         : undefined;
     const row = [
       input.sessionKey,

@@ -914,4 +914,25 @@ it("records truncation metadata in conversation checkpoints while marking the so
     pending: [],
     covered: [{ sessionKey, updatedAt, through, requestId: saved.requestId }],
   });
+
+  const refreshedAt = updatedAt + 60;
+  f.owner.tool.toolBindings = {
+    knowledge_finish_conversation: () => refreshedAt,
+  };
+  const refreshed = await f.service.finish_conversation(
+    { sessionKey, through, lessons: [] },
+    f.owner,
+  );
+  expect(refreshed.alreadyPublished).toBe(true);
+  expect(refreshed.checkpointReceipt?.state).toBe("published");
+  expect((await f.record(checkpointId)).record?.body).toContain("truncated=1");
+  expect(
+    await f.service.plan_conversations(
+      { sources: [{ sessionKey, updatedAt: refreshedAt }] },
+      f.owner,
+    ),
+  ).toEqual({
+    pending: [],
+    covered: [{ sessionKey, updatedAt: refreshedAt, through, requestId: saved.requestId }],
+  });
 });

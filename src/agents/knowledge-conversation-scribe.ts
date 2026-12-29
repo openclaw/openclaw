@@ -39,6 +39,7 @@ export class ConversationScribeWork {
   private published = 0;
   private learned = 0;
   private refreshed = 0;
+  private truncated = 0;
   private planned = false;
   private remaining?: number;
   private snapshot?: {
@@ -380,6 +381,9 @@ export class ConversationScribeWork {
         this.published++;
         if (!data.alreadyPublished) {
           this.learned++;
+          if (window.truncatedCount) {
+            this.truncated += window.truncatedCount;
+          }
         } else if (asOptionalRecord(data.checkpointReceipt)?.state === "published") {
           this.refreshed++;
         }
@@ -602,7 +606,8 @@ export class ConversationScribeWork {
         : `, ${remaining} remaining`;
     const scope = this.visibility ? ` (visibility: ${this.visibility})` : "";
     const refresh = this.refreshed ? `, ${this.refreshed} refreshed` : "";
-    const report = `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${refresh}${scope}`;
+    const truncated = this.truncated ? `, ${this.truncated} truncated` : "";
+    const report = `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${refresh}${truncated}${scope}`;
     const progress = learningProgress.getStore();
     if (progress) {
       Object.assign(progress, {

@@ -648,5 +648,24 @@ it.each([0, 4])(
     });
 
     expect(work.publicationWindow(key, 3000)).toEqual({ listedAt: 3050, truncatedCount: 1 });
+    expect(work.check()).toContain("knowledge_finish_conversation");
+    work.observe(
+      "knowledge_finish_conversation",
+      {
+        details: {
+          state: "published",
+          sessionKey: key,
+          through: 3000,
+          items: [{ key: "checkpoint" }],
+        },
+      },
+      false,
+    );
+    expect(work.check()).toBeUndefined();
+    if (batch > 0) {
+      expect(work.formatReport("Scribe status: on — 1 learned, 0 remaining")).toBe(
+        "Scribe status: on — 1 learned, 0 skipped, 0 incomplete, 0 remaining, 1 truncated",
+      );
+    }
   },
 );

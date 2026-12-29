@@ -110,10 +110,15 @@ owner's time zone).
    learn from that message again. Go directly to step 5. The cursor alone
    is not enough: an empty history is still a skip.
    Make required corrections and subject-page updates only after the entire new
-   window is readable. Never advance past a gap or unresolved write.
+   window is readable (aside from single-message offsets already retried at
+   `limit: 1`, `maxChars: 64000`). Never advance past an unretried gap or
+   unresolved write.
 4. **Publish the window.** Call `knowledge_finish_conversation` with the exact
    listed `sessionKey`, `through` (the last processed message timestamp in
-   milliseconds, not the session activity time), and `lessons`. Each lesson
+   milliseconds, not the session activity time), and `lessons`. A complete walk
+   that advanced past an exhausted `limit: 1`, `maxChars: 64000` offset still
+   calls `knowledge_finish_conversation` so readable messages publish and the
+   checkpoint records the truncation count. Each lesson
    has its exact supporting `excerpt`, claim `kind` and `text`; include its
    subject and dates when known. No new lessons after reading means an empty
    array. Never call it for an unread or missing source. A source whose complete
