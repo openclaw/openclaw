@@ -459,7 +459,15 @@ describe("resolveDeliveryTarget", () => {
 
     const result = await resolveTarget({ channel: "telegram", to: "current" });
 
-    expect(result).toMatchObject({ ok: true, to: "-1002458651455", threadId: undefined });
+    expect(result).toMatchObject({
+      ok: true,
+      to: "-1002458651455",
+      threadId: undefined,
+      lookedUp: true,
+    });
+    expect(await resolveTarget({ channel: "telegram", to: "123456" })).not.toHaveProperty(
+      "lookedUp",
+    );
   });
 
   it("ignores stale previous-route parse failures for explicit cron targets", async () => {

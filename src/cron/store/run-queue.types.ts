@@ -62,6 +62,7 @@ export type CronRunQueueOperations = {
       schedulingPaused?: boolean;
       preparingAgentIds?: string[];
       busyConversationJobIds?: string[];
+      deliveringReceiptIds?: string[];
       hostProcessId?: string;
       pluginCommandHosts?: PluginCommandScheduleHost[];
     };

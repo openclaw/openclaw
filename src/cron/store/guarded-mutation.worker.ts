@@ -8,6 +8,7 @@ import {
   operatorStandingGrantPublication,
 } from "../../gateway/operator-approval-store.publication.js";
 import { consumeOperatorApprovalAllowOnceInDatabase } from "../../gateway/operator-approval-store.transitions.worker.js";
+import { discardUnsentCronDeliveriesInDatabase } from "../../infra/delivery-queue-sqlite.kernel.js";
 import { snapshotFromExecApprovalsDatabase } from "../../infra/exec-approvals-sqlite.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
@@ -33,8 +34,9 @@ import {
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../execution-error-constants.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
-import { isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
+import { isJobEnabled, isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
+import { waitsForCronDestinationReply } from "../session-target.js";
 import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import { createCronCreatorChannelGuard, planCronJobMutation } from "./job-mutations.js";
@@ -427,6 +429,22 @@ export function mutateCronJobsInWorker(
             hooks,
           );
           reconcileChangedCronRuns(db, input, changes, previous.jobs, store, receiptSchema);
+          // Edits that cancel a live run also cancel the unsent report a restart left queued.
+          for (const id of changes.changedIds) {
+            const before = changes.previousById.get(id);
+            const after = changes.nextById.get(id);
+            if (
+              before &&
+              waitsForCronDestinationReply(before) &&
+              (!after ||
+                (isJobEnabled(before) && !isJobEnabled(after)) ||
+                before.ownerProfileId !== after.ownerProfileId)
+            ) {
+              const run = { database: db, storePath: input.storeKey, jobId: id };
+              const live = findActiveCronRunReceiptInDatabase(run)?.receiptId;
+              discardUnsentCronDeliveriesInDatabase(database, input.storeKey, id, live);
+            }
+          }
           if (input.jobMutation.kind === "suspend-openclaw-id") {
             const grants = operatorStandingGrantPublication.capture(db, () => {
               for (const id of changes.changedIds) {

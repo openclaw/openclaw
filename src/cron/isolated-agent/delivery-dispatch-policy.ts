@@ -1,4 +1,6 @@
+import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { pendingRepliesTo } from "../../auto-reply/reply/active-reply-destinations.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { TtsAutoMode } from "../../config/types.tts.js";
@@ -21,6 +23,7 @@ import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
 import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../run-id.js";
 import { hasScheduledNextRunAtMs } from "../service/jobs-scheduling.js";
+import { waitsForCronDestinationReply } from "../session-target.js";
 import type {
   DispatchCronDeliveryParams,
   SuccessfulCronDeliveryTarget,
@@ -377,4 +380,42 @@ export async function retryTransientDirectCronDelivery<T>(params: {
       assertActive();
     },
   });
+}
+
+export async function waitForCronDeliveryConversation(
+  params: Pick<
+    DispatchCronDeliveryParams,
+    "job" | "resolvedDelivery" | "abortSignal" | "onLaneWait"
+  > &
+    Partial<Pick<DispatchCronDeliveryParams, "deliveryAttemptFence" | "undeliveredRunStatus">>,
+): Promise<"idle" | "waited" | "timed-out" | "interrupted"> {
+  if (
+    !params.resolvedDelivery.ok ||
+    params.undeliveredRunStatus === "error" ||
+    !waitsForCronDestinationReply(params.job, params.resolvedDelivery)
+  ) {
+    return "idle";
+  }
+  const pending = pendingRepliesTo(params.resolvedDelivery);
+  // The run must send and settle before the job's next one, or that run is skipped.
+  const nextRunInMs = params.deliveryAttemptFence?.nextRunInMs?.() ?? Infinity;
+  const timeoutMs = Math.min(5 * 60_000, nextRunInMs - 10_000);
+  if (!pending.length || timeoutMs <= 0) {
+    return "idle";
+  }
+  params.onLaneWait?.({ waiting: true, stage: "delivery-conversation" });
+  try {
+    return await raceWithTimeout(
+      Promise.all(pending).then(() => "waited" as const),
+      timeoutMs,
+      () => "timed-out" as const,
+      {
+        signal: params.abortSignal,
+        onAbort: () => "interrupted" as const,
+        ref: false,
+      },
+    );
+  } finally {
+    params.onLaneWait?.({ waiting: false, stage: "delivery-conversation" });
+  }
 }

@@ -277,6 +277,8 @@ export type InternalDeliverOutboundPayloadsParams = Omit<
   deliveryQueueOwner?: QueuedDeliveryOwner;
   onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void;
   cronRunReceipt?: CronRunDeliveryReceipt;
+  /** Holds a queued send. Resolves true only when the signal cut an actual wait short. */
+  beforeQueuedSend?: (signal?: AbortSignal) => Promise<boolean>;
   sessionGeneration?: ChatRef;
   conversationDeliveryTarget?: ConversationDeliveryTarget;
   deliveryQueueStateContext?: DeliveryQueueStateContext;

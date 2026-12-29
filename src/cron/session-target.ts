@@ -1,3 +1,5 @@
+import type { CronJob } from "./types.js";
+
 const INVALID_CRON_SESSION_TARGET_ID_ERROR = "invalid cron sessionTarget session id";
 
 export function isInvalidCronSessionTargetIdError(error: unknown): boolean {
@@ -32,6 +34,21 @@ export function resolveCronContinuationSessionKey(job: {
 
 export function isDetachedCronSessionTarget(sessionTarget?: string | null): boolean {
   return sessionTarget === "isolated" || sessionTarget === "current";
+}
+
+export function waitsForCronDestinationReply(
+  job: Pick<CronJob, "sessionTarget" | "schedule" | "payload" | "trigger" | "pacing">,
+  destination?: { lookedUp?: true },
+): boolean {
+  return (
+    !destination?.lookedUp &&
+    job.payload.kind === "agentTurn" &&
+    (job.schedule.kind === "every" || job.schedule.kind === "cron") &&
+    // These schedule the next run from the end of this one, so a wait would shift it.
+    !job.trigger &&
+    !job.pacing &&
+    isDetachedCronSessionTarget(job.sessionTarget)
+  );
 }
 
 export function isCronOperatorSourceParent(
