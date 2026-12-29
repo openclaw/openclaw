@@ -26,6 +26,7 @@ import type { automationResetAttention } from "../lib/cron/reset-recovery.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
+import { createIdleImport } from "../lib/idle-import.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
 import {
   loadModelAuthStatus,
@@ -48,6 +49,7 @@ import {
 } from "./sidebar-attention-dismissals.ts";
 import {
   buildSidebarInboxEntries,
+  groupSidebarInboxEntries,
   type SidebarAttentionItem,
   type SidebarInboxEntry,
 } from "./sidebar-attention-entries.ts";
@@ -59,6 +61,7 @@ import {
   retainedDismissals,
 } from "./sidebar-attention-update.ts";
 import { SidebarGatewayHealth } from "./sidebar-gateway-health.ts";
+import type * as SeenModule from "./sidebar-inbox-seen.ts";
 
 registerSidebarAttentionEnglish();
 
@@ -116,6 +119,8 @@ function isSidebarCronJob(job: unknown): job is SidebarCronJob {
 
 export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly mentions: MentionsCapability;
+  #seen: SeenModule.SidebarInboxSeen | null = null;
+  readonly #seenLoad: ReturnType<typeof createIdleImport<typeof SeenModule>>;
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
   readonly #automationOffers = new Map<string, { name: string; review: CronJobReview }>();
@@ -211,6 +216,17 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         }
       })
       .catch(() => {});
+    this.#seenLoad = createIdleImport(
+      () => import("./sidebar-inbox-seen.ts"),
+      (seen) => {
+        this.#seen = new seen.SidebarInboxSeen(
+          sources.gateway,
+          onChange,
+          sources.connectionBootstrap,
+        );
+      },
+    );
+    void this.#seenLoad.load().catch(() => undefined);
     this.#requestAutomationRecovery();
     this.#synchronizeGateway();
   }
@@ -240,6 +256,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   }
 
   get entries(): readonly SidebarInboxEntry[] {
+    return groupSidebarInboxEntries(this.#visibleEntries());
+  }
+
+  #visibleEntries(): SidebarInboxEntry[] {
     return this.#buildEntries().filter(
       (entry) =>
         !entry.dismissal ||
@@ -248,6 +268,14 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
             entry.dismissal.kind === "outbox" && this.#reviewedOutbox.has(entry.dismissal.signature)
           )),
     );
+  }
+
+  get seen(): ReadonlySet<string> | null | undefined {
+    return this.#seen?.record;
+  }
+
+  markSeen(): void {
+    this.#seen?.markSeen(this.#visibleEntries());
   }
 
   get reefReviews() {
@@ -399,15 +427,23 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       }
     }
     for (const review of state.reefReviews ?? []) {
+      const inbound = review.direction === "inbound";
       items.push({
         ...approval,
         kind: "reefReview",
         icon: "messageSquare",
         signature: review.id,
-        label: t(
-          review.direction === "inbound" ? "attention.reefInbound" : "attention.reefOutbound",
-          { peer: review.peer },
-        ),
+        label: t(inbound ? "attention.reefInbound" : "attention.reefOutbound", {
+          peer: review.peer,
+        }),
+        group: {
+          key: JSON.stringify([review.direction, review.peer]),
+          label: (count) =>
+            t(inbound ? "attention.reefInboundGroup" : "attention.reefOutboundGroup", {
+              count: String(count),
+              peer: review.peer,
+            }),
+        },
         action: {
           kind: "navigate",
           routeId: "channels",
@@ -446,6 +482,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
           },
           requiresAction: true,
           severity: item.held ? ("warning" as const) : ("error" as const),
+          group: {
+            key: JSON.stringify([item.agentId, item.sessionKey, item.held, item.command]),
+          },
         }),
       ) ?? [];
     const overlay = this.sources.overlays.snapshot;
@@ -968,5 +1007,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       stop();
     }
     this.mentions.dispose();
+    this.#seenLoad.dispose();
+    this.#seen?.dispose();
   }
 }

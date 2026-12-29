@@ -34,7 +34,7 @@ const qaLabFiles = [
   "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
 ] as const;
 const serialGatewayFiles =
-  `automation-session-queue browser-dictation-recovery browser-pair-code browser-talk-end-detach chat-fork-seq chat-github-tool-surface chat-provider-failure-cause chat-send-leaf-ancestor chat-session-file-names chat-steer-deferred-custody chat-stop-external-run chat-steer-send-now chat-video-original chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter hidden-home-landing labs-graduation plugin-inline-view session-management.new-nested theme-startup template-upload`
+  `automation-session-queue browser-dictation-recovery browser-pair-code browser-talk-end-detach chat-fork-seq chat-github-tool-surface chat-provider-failure-cause chat-send-leaf-ancestor chat-session-file-names chat-steer-deferred-custody chat-stop-external-run chat-steer-send-now chat-video-original chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter hidden-home-landing labs-graduation new-session-personal-recents plugin-inline-view session-management.new-nested theme-startup template-upload`
     .split(/\s+/u)
     .concat(
       "chat-attachment-reconnect",
@@ -212,7 +212,8 @@ function probeOwnership(
       fs.writeFileSync(outDir + "/bundle.html", "fixture");
       return lease(outDir, true);
     }
-    export async function startBuiltControlUiE2eServer(outDir) {
+    export async function startBuiltControlUiE2eServer(outDir, _bootstrap, _port, assetEncoding) {
+      if (assetEncoding !== "identity") throw new Error("expected uncompressed browser fixture assets");
       if (!fs.existsSync(${JSON.stringify(admissionsFile)})) throw new Error("preview preceded admission");
       if (outDir !== ${JSON.stringify(canonicalRoot)} || fs.readFileSync(outDir + "/bundle.html", "utf8") !== "canonical fixture") {
         throw new Error("preview did not borrow admitted artifacts");

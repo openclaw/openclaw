@@ -104,12 +104,27 @@ describe.skipIf(!connection)("PostgreSQL shared-state opening", () => {
       expect(JSON.stringify(reply)).not.toContain(exported.traceId);
       expect(await read()).toEqual(reply);
       await waitForDiagnosticEventsDrained();
-      expect(batches).toHaveLength(1);
-      expect(batches[0]?.traceparent).toBe(formatDiagnosticTraceparent(exported));
-      expect(batches[0]?.statements).toContainEqual(
-        expect.objectContaining({ operation: "SELECT", store: "state", outcome: "ok" }),
+      const timing = {
+        store: "state",
+        namespace,
+        outcome: "ok",
+        startedAt: expect.any(Number),
+        durationMs: expect.any(Number),
+      };
+      expect(batches).toEqual([
+        {
+          traceparent: formatDiagnosticTraceparent(exported),
+          dropped: 0,
+          statements: [
+            { ...timing, operation: "BEGIN" },
+            { ...timing, operation: "SELECT", collection: "config_machine_state" },
+            { ...timing, operation: "COMMIT" },
+          ],
+        },
+      ]);
+      expect(JSON.stringify(batches)).not.toMatch(
+        /private-trigger|voicewake|state_key|value_json/i,
       );
-      expect(JSON.stringify(batches)).not.toMatch(/private-trigger|config_machine_state|voicewake/);
       await closeOpenClawStateDatabaseAsync();
       const missing = new URL(connection!);
       missing.pathname = "/state_trace_missing";

@@ -166,7 +166,12 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
       expect(writes[0]?.postgres).toBeUndefined();
       if (agentEngine === "postgres") {
         for (const { postgres } of writes.slice(1)) {
-          expect(postgres?.statements.length).toBeGreaterThan(0);
+          expect(postgres?.statements).toContainEqual(
+            expect.objectContaining({
+              store: "agent",
+              namespace: expect.stringMatching(/_agent_[0-9a-f]{16}$/),
+            }),
+          );
         }
       } else {
         expect(writes.every(({ postgres }) => !postgres)).toBe(true);

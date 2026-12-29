@@ -25,6 +25,7 @@ import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { completeSessionDelivery } from "../infra/session-delivery-queue-storage.js";
 import { enqueueUnclaimedSessionDeliveryFixture as enqueueSessionDelivery } from "../infra/session-delivery-queue.test-helpers.js";
 import { readImageProbeFromHeader, resizeToJpeg } from "../media/image-ops.js";
+import * as localMedia from "../media/local-media-access.js";
 import {
   disposeStoreRemoteFixtures,
   withStoreRemoteFixture,
@@ -747,6 +748,182 @@ describe("createManagedOutgoingImageBlocks", () => {
     expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
     const originalsDir = path.join(stateDir, "media", MANAGED_OUTGOING_ORIGINALS_SUBDIR);
     await expectPathMissing(originalsDir);
+  });
+
+  it.each([
+    ["cached.patch", Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]), false],
+    ["tail.patch", Buffer.concat([Buffer.from("+".repeat(17_000)), Buffer.from([0xff])]), false],
+    ["split.patch", Buffer.from(`${"a".repeat(16_383)}\u00e9\n`), true],
+    ["fix.patch", Buffer.from("diff --git a/a.ts b/a.ts\n-old\n+new\n"), true],
+  ] as const)(
+    "publishes %s with a text/x-diff hint only for complete UTF-8 text",
+    async (name, body, ok) => {
+      const dir = path.join(stateDir, "workspace");
+      await writeSource(path.join(dir, name), body);
+      const blocks = await createManagedOutgoingImageBlocksActual({
+        sessionKey: "agent:main:main",
+        items: [{ url: path.join(dir, name), mimeType: "text/x-diff", trustedLocal: true }],
+        stateDir,
+        localRoots: [dir],
+        continueOnPrepareError: true,
+      });
+
+      expect(blocks).toMatchObject([
+        ok
+          ? { type: "attachment", attachment: { kind: "document", mimeType: "text/x-diff" } }
+          : { type: "attachment_error", attachment: { code: "unsupported-format" } },
+      ]);
+      expect(await listManagedImageRecordEntries({ stateDir })).toHaveLength(ok ? 1 : 0);
+    },
+  );
+
+  it.each([
+    [
+      "fix.diff",
+      "review.patch",
+      "diff --git a/a.ts b/a.ts\n-old\n+new\n",
+      "review.patch",
+      "text/x-diff",
+    ],
+    ["doc.pdf", "doc.patch", "%PDF-1.4\n% test\n", "doc.pdf", undefined],
+  ] as const)(
+    "names %s sent as %s by its confirmed type",
+    async (source, filename, body, title, mimeType) => {
+      const dir = path.join(stateDir, "workspace");
+      await writeSource(path.join(dir, source), Buffer.from(body));
+      await createManagedOutgoingImageBlocksActual({
+        sessionKey: "agent:main:main",
+        items: [{ url: path.join(dir, source), filename, mimeType, trustedLocal: true }],
+        stateDir,
+        localRoots: [dir],
+      });
+
+      const entries = await listManagedImageRecordEntries({ stateDir });
+      expect(entries.map((entry) => entry.record.original.filename)).toEqual([title]);
+    },
+  );
+
+  it.each([
+    ["fix.patch", Buffer.from("diff --git a/a.ts b/a.ts\n-old\n+new\n"), true],
+    ["blob.patch", Buffer.from([0x9f, 0x10, 0x80, 0xfe]), false],
+  ] as const)("confirms %s without a MIME hint from its saved bytes", async (name, body, ok) => {
+    const dir = path.join(stateDir, "media", "outbound");
+    await writeSource(path.join(dir, name), body);
+    const blocks = await createManagedOutgoingImageBlocksActual({
+      sessionKey: "agent:main:main",
+      items: [{ url: path.join(dir, name), trustedLocal: true }],
+      stateDir,
+      localRoots: [dir],
+      continueOnPrepareError: true,
+    });
+
+    expect(blocks).toMatchObject([
+      ok
+        ? { type: "attachment", attachment: { kind: "document", mimeType: "text/x-diff" } }
+        : { type: "attachment_error", attachment: { code: "unsupported-format" } },
+    ]);
+  });
+
+  it.each(["abort", "revoke"] as const)(
+    "stops the patch read and publishes nothing on %s during preparation",
+    async (mode) => {
+      const dir = path.join(stateDir, "workspace");
+      await writeSource(path.join(dir, "fix.patch"), Buffer.from("diff --git a/a.ts b/a.ts\n"));
+      const controller = new AbortController();
+      const revocation = new Error("requester access revoked");
+      let revoked = false;
+      const read = localMedia.readLocalMediaFile;
+      let snapshotRead: ReturnType<typeof read> | undefined;
+      using reader = vi.spyOn(localMedia, "readLocalMediaFile");
+      if (mode === "abort") {
+        controller.abort();
+      } else {
+        const originalsSuffix = path.join(path.sep, MANAGED_OUTGOING_ORIGINALS_SUBDIR);
+        reader.mockImplementation(async (...args) => {
+          const [filePath] = args;
+          if (!path.dirname(filePath).endsWith(originalsSuffix)) {
+            return read(...args);
+          }
+          expect((await fs.stat(filePath)).isFile()).toBe(true);
+          expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
+          revoked = true;
+          snapshotRead = read(...args);
+          return snapshotRead;
+        });
+      }
+      const assertCurrent = () => {
+        if (revoked) {
+          throw revocation;
+        }
+      };
+
+      const publication = createManagedOutgoingImageBlocksActual({
+        sessionKey: "agent:main:main",
+        items: [{ url: path.join(dir, "fix.patch"), mimeType: "text/x-diff", trustedLocal: true }],
+        stateDir,
+        localRoots: [dir],
+        assertCurrent,
+        abortSignal: controller.signal,
+      });
+      if (mode === "revoke") {
+        await expect(publication).rejects.toBe(revocation);
+        await expect(snapshotRead).rejects.toBe(revocation);
+      } else {
+        await expect(publication).rejects.toThrow();
+      }
+      expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
+    },
+  );
+
+  it("refuses binary bytes sent with an explicit .patch filename", async () => {
+    const dir = path.join(stateDir, "workspace");
+    await writeSource(path.join(dir, "blob.patch"), Buffer.from([0x9f, 0x10, 0x80, 0xfe]));
+    const blocks = await createManagedOutgoingImageBlocksActual({
+      sessionKey: "agent:main:main",
+      items: [
+        {
+          url: path.join(dir, "blob.patch"),
+          filename: "review.patch",
+          mimeType: "text/x-diff",
+          trustedLocal: true,
+        },
+      ],
+      stateDir,
+      localRoots: [dir],
+      continueOnPrepareError: true,
+    });
+
+    expect(blocks).toMatchObject([
+      { type: "attachment_error", attachment: { code: "unsupported-format" } },
+    ]);
+  });
+
+  it("refuses a remote text/x-diff header on non-text bytes", async () => {
+    const upstream = http.createServer((_req, res) => {
+      res.statusCode = 200;
+      res.setHeader("content-type", "text/x-diff");
+      res.end(Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]));
+    });
+    const origin = await listenLoopback(upstream);
+    try {
+      await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+        const sourceUrl = `${origin}/fix.patch`;
+        const blocks = await withStoreRemoteFixture({ url: sourceUrl }, () =>
+          createManagedOutgoingImageBlocksActual({
+            sessionKey: "agent:main:main",
+            items: [{ url: sourceUrl, trustedLocal: false }],
+            stateDir,
+            continueOnPrepareError: true,
+          }),
+        );
+        expect(blocks).toMatchObject([
+          { type: "attachment_error", attachment: { code: "unsupported-format" } },
+        ]);
+        expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
+      });
+    } finally {
+      await closeHttpServer(upstream);
+    }
   });
 
   it("does not serve legacy SVG records over GET", async () => {

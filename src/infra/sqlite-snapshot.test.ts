@@ -926,6 +926,9 @@ describe("createVerifiedSqliteSnapshot", () => {
         database.prepare("INSERT INTO records VALUES (?)").run("new");
       },
       validate: (database, label) => {
+        if (label === targetPath) {
+          expect(database.prepare("PRAGMA cache_size").get()?.cache_size).toBe(-16384);
+        }
         validatedValues.set(label, database.prepare("SELECT value FROM records").get()?.value);
       },
     });

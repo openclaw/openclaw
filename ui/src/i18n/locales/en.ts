@@ -1453,6 +1453,7 @@ const startupEnglish = {
     recovery: {
       retrying: "Retrying",
       retryingIn: "Retrying in {seconds}s",
+      offline: "Waiting for network",
       tryingFallback: "Trying fallback model",
       failedTitle: "Couldn’t finish this reply",
       credentialsRejected: "{provider} didn’t accept the saved credentials",
@@ -1513,6 +1514,7 @@ const startupEnglish = {
       creatingWorktree: "Creating worktree",
       runningSetup: "Running setup",
       provisioningEnvironment: "Provisioning environment",
+      waitingForDevice: "Waiting for the device to reconnect",
       startingFromSnapshot: "Starting from snapshot",
       allocating: "Allocating cloud device",
       booting: "Booting cloud device",

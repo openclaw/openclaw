@@ -638,6 +638,185 @@ describe("historical page recovery context", () => {
     );
   });
 
+  it.each([
+    ["started", "sent-run", {}],
+    ["joined", "busy-run", { __openclaw: { steerTargetRunId: "busy-run" } }],
+  ])(
+    "marks an unanswered session message whose %s run ends on a newer page",
+    async (_name, runId, meta) => {
+      const sent = {
+        role: "user",
+        content: "The disk is free again.",
+        idempotencyKey: "sent-run:user",
+        provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+        ...meta,
+      };
+      await withTranscript(
+        [
+          ["user", user],
+          ["sent", sent],
+          ["end", { ...answer, content: "NO_REPLY", __openclaw: { runId } }],
+        ],
+        async ({ read }) => {
+          expect((await read({ offset: 1 })).messages).toMatchObject([
+            { __openclaw: { id: "sent", silentTurnInput: {} } },
+          ]);
+        },
+      );
+    },
+  );
+
+  it("does not mark a joined session message that later text answers", async () => {
+    const run = { __openclaw: { runId: "busy-run" } };
+    await withTranscript(
+      [
+        ["user", user],
+        ["reply", { ...answer, ...run, provider: "openclaw", model: "delivery-mirror" }],
+        [
+          "sent",
+          {
+            role: "user",
+            content: "Which job is stuck?",
+            idempotencyKey: "sent-run:user",
+            provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+            __openclaw: { steerTargetRunId: "busy-run" },
+          },
+        ],
+        ["call", { ...answer, ...run, stopReason: "toolUse", content: "Checking the jobs." }],
+        ["end", { ...answer, ...run, content: "NO_REPLY" }],
+      ],
+      async ({ read }) => {
+        const inputOf = (page: Awaited<ReturnType<typeof read>>) =>
+          page.messages.find((message) => readChatHistoryMessageId(message) === "sent");
+        const alone = await read({ offset: 2 });
+        expect(alone.messages.map(readChatHistoryMessageId)).toEqual(["sent"]);
+        for (const page of [alone, await read({ max: 5 })]) {
+          expect(inputOf(page)).toBeDefined();
+          expect(inputOf(page)).not.toHaveProperty("__openclaw.silentTurnInput");
+        }
+      },
+    );
+  });
+
+  it.each([
+    ["delivered a reply", { provider: "openclaw", model: "delivery-mirror" }],
+    ["only worked", { stopReason: "toolUse", content: "Checking the jobs." }],
+  ])(
+    "marks an unanswered joined session message whose run %s before it",
+    async (_name, earlier) => {
+      const run = { __openclaw: { runId: "busy-run" } };
+      await withTranscript(
+        [
+          ["user", user],
+          ["earlier", { ...answer, ...run, ...earlier }],
+          ["result", { ...toolResult("read", "read", "Clean"), ...run }],
+          [
+            "sent",
+            {
+              role: "user",
+              content: "Which job is stuck?",
+              idempotencyKey: "sent-run:user",
+              provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+              __openclaw: { steerTargetRunId: "busy-run" },
+            },
+          ],
+          ["end", { ...answer, ...run, content: "NO_REPLY" }],
+        ],
+        async ({ read }) => {
+          const { messages } = await read();
+          expect(messages.map(readChatHistoryMessageId)).toEqual(["sent"]);
+          expect(messages[0]).toHaveProperty("__openclaw.silentTurnInput");
+          // The page ends at the message, so the end of its run is on a newer page.
+          const older = await read({ offset: 1, max: 3 });
+          expect(older.messages.at(-1)).toHaveProperty("__openclaw.silentTurnInput");
+        },
+      );
+    },
+  );
+
+  it("keeps work visible when the session message it follows is on an older page", async () => {
+    const run = { __openclaw: { runId: "sent-run" } };
+    await withTranscript(
+      [
+        ["user", user],
+        [
+          "sent",
+          {
+            role: "user",
+            content: "Which job is stuck?",
+            idempotencyKey: "sent-run:user",
+            provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+          },
+        ],
+        [
+          "call",
+          {
+            ...answer,
+            ...run,
+            stopReason: "toolUse",
+            content: [
+              { type: "text", text: "Checking the jobs." },
+              { type: "toolCall", id: "read", name: "read", arguments: {} },
+            ],
+          },
+        ],
+        ["result", { ...toolResult("read", "read", "Clean"), ...run }],
+        ["end", { ...answer, ...run, content: "NO_REPLY" }],
+      ],
+      async ({ read }) => {
+        for (const [offset, id] of [
+          [1, "result"],
+          [2, "call"],
+        ] as const) {
+          const { messages } = await read({ offset });
+          expect(messages.map(readChatHistoryMessageId)).toEqual([id]);
+          expect(messages[0]).not.toHaveProperty("__openclaw.silentTurnActivity", true);
+        }
+        // Text follows the message on a newer page, so it needs no notice.
+        const sent = await read({ offset: 3 });
+        expect(sent.messages.map(readChatHistoryMessageId)).toEqual(["sent"]);
+        expect(sent.messages[0]).not.toHaveProperty("__openclaw.silentTurnInput");
+      },
+    );
+  });
+
+  it("hides the result of a tool that started before a session message on an older page", async () => {
+    const run = { __openclaw: { runId: "busy-run" } };
+    const call = {
+      ...answer,
+      ...run,
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "read", name: "read", arguments: {} }],
+    };
+    await withTranscript(
+      [
+        ["user", user],
+        ["call", call],
+        [
+          "sent",
+          {
+            role: "user",
+            content: "Which job is stuck?",
+            idempotencyKey: "sent-run:user",
+            provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+            __openclaw: { steerTargetRunId: "busy-run" },
+          },
+        ],
+        ["result", { ...toolResult("read", "read", "Clean"), ...run }],
+        ["end", { ...answer, ...run, content: "NO_REPLY" }],
+      ],
+      async ({ read }) => {
+        const result = await read({ offset: 1 });
+        expect(result.messages).toMatchObject([
+          { __openclaw: { id: "result", silentTurnActivity: true } },
+        ]);
+        const sent = await read({ offset: 2 });
+        expect(sent.messages).toMatchObject([{ __openclaw: { id: "sent", silentTurnInput: {} } }]);
+        expect(sent.messages[0]).not.toHaveProperty("__openclaw.silentTurnInput.tools");
+      },
+    );
+  });
+
   it("recovers a failed page across a hidden runtime continuation without rewriting history", async () => {
     await withTranscript(
       [

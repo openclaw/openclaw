@@ -287,6 +287,7 @@ export type WorkerPlacementMoveDestination = Pick<
 
 export type WorkerPlacementReclaimRequest = WorkerSessionPlacementIdentity & {
   recoverToGateway?: SessionsReclaimParams["recoverToGateway"];
+  discardUnsaved?: SessionsReclaimParams["discardUnsaved"];
 };
 
 export type WorkerPlacementMoveRequest = WorkerSessionPlacementIdentity & {
@@ -335,5 +336,6 @@ export type WorkerPlacementDispatchContract = {
     onCleanupError?: (error: unknown) => void,
     authorize?: () => void,
   ): Promise<WorkerEnvironmentServiceRecord>;
+  cancelEnvironmentSetup?(environmentId: string): void;
   reconcileActive?(environmentId?: string): Promise<void>;
 };
