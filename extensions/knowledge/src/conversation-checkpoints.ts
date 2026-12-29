@@ -161,10 +161,9 @@ function tabCursor(line: string, receipts: Receipts) {
         meta.length === Number(Boolean(scope)) + Number(Boolean(truncation))
       : !next) &&
     !remarks.some(Boolean);
+  // Legacy tab rows stored the full key before the time, even with an annotation after it.
   const legacyNames =
-    (activity === undefined || (activity === "" && !receipt)) &&
-    first.length === 1 &&
-    /^agent:\S+$/u.test(key)
+    first.length === 1 && /^agent:\S+$/u.test(key)
       ? /[:.]$/u.test(key)
         ? [key, ...legacyKeys(key)]
         : [key]
@@ -444,21 +443,14 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     let tail: Location | undefined = last && { page: last, rows: [] };
     let skippedAt = -Infinity;
     let fallback: Entry | undefined;
-    let partial: Partial | undefined;
-    const partialLocations = new Map<Page, Location>();
+    const partialLocations = new Map<Page, Location & { cursor: Partial }>();
     const completedLocations = new Map<Page, Location>();
-    let partialTarget: Location | undefined;
     const entries: Entry[] = [];
     for (const [page, positions] of index.get(key) ?? []) {
       const parsed = readPage(page, key, positions, receipts);
       skippedAt = Math.max(skippedAt, parsed.skippedAt);
       if (parsed.partial) {
-        const at = { page, rows: parsed.partialRows };
-        partialLocations.set(page, at);
-        if (isNewerPartial(parsed.partial, partial)) {
-          partial = parsed.partial;
-          partialTarget = at;
-        }
+        partialLocations.set(page, { page, rows: parsed.partialRows, cursor: parsed.partial });
       }
       if (parsed.through === undefined) {
         continue;
@@ -494,17 +486,25 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     if (skippedAt > (complete?.through ?? -Infinity)) {
       throw ambiguous(key);
     }
-    // A scoped completion may have rolled over without replacing the old partial row.
-    const partialWidens =
-      partial !== undefined &&
-      partialTarget !== undefined &&
-      (target === undefined || partialTarget.page.part >= target.page.part) &&
-      complete?.coveredFrom !== undefined &&
-      partial.partialBefore < complete.coveredFrom;
-    const activePartial =
-      partial && (!complete || partial.through > complete.through || partialWidens)
-        ? partial
-        : undefined;
+    let activePartial: Partial | undefined;
+    let partialTarget: Location | undefined;
+    let partialWidens = false;
+    for (const [page, location] of partialLocations) {
+      const candidate = location.cursor;
+      // A completion can leave a partial behind when the new row rolls into a later part.
+      const widens =
+        complete?.coveredFrom !== undefined &&
+        (target === undefined || page.part >= target.page.part) &&
+        candidate.partialBefore < complete.coveredFrom;
+      if (
+        (!complete || candidate.through > complete.through || widens) &&
+        isNewerPartial(candidate, activePartial)
+      ) {
+        activePartial = candidate;
+        partialTarget = location;
+        partialWidens = widens;
+      }
+    }
     const cursor: Cursor | undefined = activePartial
       ? {
           ...activePartial,
