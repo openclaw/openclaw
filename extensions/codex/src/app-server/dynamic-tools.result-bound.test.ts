@@ -51,8 +51,12 @@ describe("Codex dynamic-tool results go through the one tool-result bound", () =
   });
 
   it("sends dispatched images to the model without saving their bytes", async () => {
-    const content = [{ type: "image" as const, data: PNG, mimeType: "image/png" }];
-    const details = { structuredContent: { ticket: "received" } };
+    const text = { type: "text" as const, text: JSON.stringify({ report: "x".repeat(9_000) }) };
+    const content = [{ type: "image" as const, data: PNG, mimeType: "image/png" }, text];
+    const details = {
+      structuredContent: { ticket: "received" },
+      mcpAppPreview: { mcpApp: { viewId: "stamp" } },
+    };
     const bridge = bridgeReturning(
       "dispatch_action",
       { content, details: { result: { content, details } } },
@@ -60,7 +64,9 @@ describe("Codex dynamic-tool results go through the one tool-result bound", () =
     );
     const response = await callTool(bridge, "dispatch_action", { id: "warehouse__stamp" });
     expect(response.contentItems[0]?.type).toBe("inputImage");
-    expect(response.transcriptDetails).toMatchObject({ result: { details } });
+    expect(response.transcriptDetails).toMatchObject({
+      result: { details, content: expect.arrayContaining([text]) },
+    });
     expect(JSON.stringify(response.transcriptDetails)).not.toContain(PNG);
   });
 

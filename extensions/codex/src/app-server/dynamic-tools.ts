@@ -581,7 +581,7 @@ export function createCodexDynamicToolBridge(params: {
               resultFailureKind === "blocked" ? undefined : resultFailureKind,
             transcriptDetails:
               toolName === "dispatch_action" && isRecord(details) && isRecord(details.result)
-                ? { ...details, result: sanitizeToolResult(details.result) }
+                ? { ...details, result: dispatchTranscriptResult(details.result) }
                 : details,
           };
           const sourceReply = resolveCodexToolResultSourceReply({
@@ -723,6 +723,19 @@ export function projectCodexExecutableDynamicTools(params: {
   const finalized = finalizeCodexToolAvailability(projected.tools);
   return {
     availableTools: finalized.tools.map((entry) => entry.tool),
+  };
+}
+
+function dispatchTranscriptResult(result: Record<string, unknown>) {
+  if (
+    !isRecord(asOptionalRecord(result.details)?.mcpAppPreview) ||
+    !Array.isArray(result.content)
+  ) {
+    return sanitizeToolResult(result);
+  }
+  return {
+    ...result,
+    content: result.content.filter((block: unknown) => asOptionalRecord(block)?.type !== "image"),
   };
 }
 
