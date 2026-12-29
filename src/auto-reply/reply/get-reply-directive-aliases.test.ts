@@ -361,6 +361,7 @@ describe("reply directive resolution", () => {
     'Explain /model "sample /status name" runtime=',
     'Explain /model "sample /help name" --runtime',
     'Explain /model "sample /queue collect" --runtime',
+    'Explain /model "sample `word` /verbose on name" --runtime',
     'Explain /model "sample /think low /verbose on" --runtime',
     'Explain /model fable@"sample /verbose on name" --runtime',
     "Explain /model zz-no-such-model-99 --runtime",
@@ -379,6 +380,41 @@ describe("reply directive resolution", () => {
     expect(sessionCtx.Body).toBe(task);
     expect(sessionEntry).toEqual(createSessionEntry());
   });
+
+  it.each([
+    {
+      prefix: "/model anthropic/claude-opus-4-6 -s ",
+      task: 'Summarize /model "sample /model @google:work name"',
+      suffix: "",
+      expected: { rawModelDirective: "anthropic/claude-opus-4-6", modelScope: "session" },
+    },
+    {
+      prefix: "/think high ",
+      task: 'Explain ` /model "sample ` then',
+      suffix: " /verbose on",
+      expected: { thinkLevel: "high", verboseLevel: "on", hasModelDirective: false },
+    },
+    {
+      prefix: "/think high/model anthropic/claude-opus-4-6 -s ",
+      task: 'Explain ` /model "sample /word `',
+      suffix: "",
+      expected: {
+        thinkLevel: "high",
+        rawModelDirective: "anthropic/claude-opus-4-6",
+        modelScope: "session",
+      },
+    },
+  ])(
+    "projects only the task when commands precede $task",
+    async ({ prefix, task, suffix, expected }) => {
+      const { result, sessionCtx } = await resolveModelDirective({ body: prefix + task + suffix });
+      expect(continued(result)).toMatchObject({
+        cleanedBody: task,
+        directives: { cleaned: task, ...expected },
+      });
+      expect(sessionCtx.Body).toBe(task);
+    },
+  );
 
   it.each(["/defaults please", "see https://example.test/default now"])(
     "does not treat %s as the /default shortcut",

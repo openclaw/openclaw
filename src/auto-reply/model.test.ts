@@ -67,6 +67,53 @@ describe("extractModelDirective", () => {
     });
   });
 
+  it.each(['"/model @google:work"', '"a /model @google:work name"'])(
+    "does not count account text inside %s as another selection",
+    (arg) => {
+      const task = `Summarize /model ${arg}`;
+      const line = `/model openai/gpt-5.4 -s ${task}`;
+      expect(extractModelDirective(line)).toMatchObject({
+        rawModel: "openai/gpt-5.4",
+        cleaned: task,
+        scope: "session",
+      });
+      expect(extractModelDirective(line + " /model @google:real")).toMatchObject({
+        rawProfile: "",
+        cleaned: line + " /model @google:real",
+      });
+    },
+  );
+
+  it.each([
+    'sample@"a /model @google:work name"',
+    '"a /model @google:work"@"b /model @google:key"',
+  ])("rejects a second real account selection even when the ID contains commands: %s", (arg) => {
+    const line = `/model openai/gpt-5.4 -s Summarize /model ${arg}`;
+    expect(extractModelDirective(line)).toMatchObject({ rawProfile: "", cleaned: line });
+  });
+
+  it.each([
+    'Explain ` /model "sample /word `',
+    'Explain ` /model "sample /verbose off `',
+    'Explain\n```text\n/model "sample /word\n```\nthen',
+  ])("keeps model command projection aligned across %s", (task) => {
+    const message = `/think high/model openai/gpt-5.4 -s ${task} /verbose on`;
+    let projected = message;
+    const result = parseInlineSessionDirectives(message, {
+      onRemove: (from, to) => {
+        projected = projected.slice(0, from) + projected.slice(to);
+      },
+    });
+    expect(result).toMatchObject({
+      thinkLevel: "high",
+      rawModelDirective: "openai/gpt-5.4",
+      modelScope: "session",
+      verboseLevel: "on",
+      cleaned: task,
+    });
+    expect(projected).toBe(task);
+  });
+
   it("keeps indented examples after removing a sibling directive", () => {
     const example = "    /model @google:work\n\nExplain the example.";
     const parsed = parseInlineSessionDirectives(`/think high\n\n${example}`);

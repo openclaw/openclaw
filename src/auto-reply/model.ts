@@ -26,21 +26,35 @@ const MODEL_SCOPE_OPTION_PATTERN = String.raw`(?:--session|-s|--agent|-a|--globa
 const MODEL_OPTION_PATTERN = String.raw`(?:(?:${MODEL_SCOPE_OPTION_PATTERN}|--runtime)(?=$|\s)|runtime=|harness=)`;
 const MODEL_RUNTIME_OPTION_PATTERN = String.raw`(?:--runtime(?=\s)|runtime=|harness=)\s*((?!${MODEL_OPTION_PATTERN})${MODEL_RUNTIME_VALUE_PATTERN})(?=$|\s|${TASK_PUNCTUATION})`;
 const MODEL_DIRECTIVE_PATTERN = /(?<!\S)\/model(?=$|\s|:)(?:\s*:)?/gi;
-// Scan quoted examples even when a bad escape makes them invalid JSON.
-// Keep source offsets intact for the later status and shortcut passes.
 const EXAMPLE_ATOM = String.raw`"(?:[^"\\\r\n]|\\.)*"?`;
 const QUOTED_MODEL_EXAMPLE = new RegExp(
   String.raw`(${MODEL_DIRECTIVE_PATTERN.source}\s*(?:[^\s"\\@]*@)?)(${EXAMPLE_ATOM}(?:@${EXAMPLE_ATOM})?)`,
   "gi",
 );
-export function maskQuotedModelCommands(body: string) {
-  if (!body.includes('"')) {
-    return body;
-  }
-  return body.replace(
+function maskModelArguments(text: string) {
+  return text.replace(
     QUOTED_MODEL_EXAMPLE,
     (_match, prefix: string, quoted: string) => prefix + quoted.replaceAll("/", " "),
   );
+}
+
+export function maskQuotedModelCommands(body: string) {
+  if (!body.includes('"') || !/\/model(?=$|\s|:)/i.test(body)) {
+    return body;
+  }
+  const regions = findCodeRegions(body);
+  const first = body.search(/\S/u);
+  let offset = 0;
+  let result = "";
+  for (const { start, end } of regions) {
+    if (start <= first && first < end && body[first] === "/") {
+      continue;
+    }
+    result += body.slice(offset, start);
+    result += body.slice(start, end).replaceAll("/", " ");
+    offset = end;
+  }
+  return maskModelArguments(result + body.slice(offset));
 }
 
 const MODEL_REFERENCE = new RegExp(String.raw`^\s*(${MODEL_REF_PATTERN})`, "u");
@@ -99,7 +113,7 @@ function findDirective(
 ) {
   let code: ReturnType<typeof findCodeRegions> | undefined;
   const commandStart = text.search(/\S/u);
-  for (const match of text.matchAll(pattern)) {
+  for (const match of maskQuotedModelCommands(text).matchAll(pattern)) {
     if (match.index < (options?.start ?? 0) || (options?.accept && !options.accept(match))) {
       continue;
     }
