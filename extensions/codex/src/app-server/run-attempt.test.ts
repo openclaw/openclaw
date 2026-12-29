@@ -3158,14 +3158,8 @@ describe("runCodexAppServerAttempt", () => {
           });
           throw new CodexAppServerRpcError(
             {
-              message: "cannot steer a compact turn",
-              data: {
-                message: "cannot steer a compact turn",
-                codexErrorInfo: {
-                  activeTurnNotSteerable: { turnKind: "compact" },
-                },
-                additionalDetails: null,
-              },
+              code: -32603,
+              message: "failed to submit turn input: ActiveTurnNotSteerable { turn_kind: Compact }",
             },
             "turn/start",
           );
