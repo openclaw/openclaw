@@ -27,6 +27,22 @@ function rootControlsLauncherPath(launcher) {
   }
 }
 
+function trustedLauncher(launcher) {
+  if (!launcher || process.geteuid?.() !== 0) {
+    return launcher;
+  }
+  try {
+    const canonical = realpathSync(launcher);
+    if (
+      rootControlsLauncherPath(launcher) &&
+      (canonical === launcher || rootControlsLauncherPath(canonical))
+    ) {
+      return canonical;
+    }
+  } catch {}
+  return null;
+}
+
 function readLauncher(root) {
   for (const marker of [
     path.join(root, ".openclaw-launcher"),
@@ -68,7 +84,8 @@ export async function forwardToReleaseLauncher(rootUrl) {
     return false;
   }
   const root = fileURLToPath(rootUrl);
-  let launcher = readLauncher(root);
+  const marker = readLauncher(root);
+  let launcher;
   if (
     path.basename(path.dirname(root)) === "node_modules" &&
     process.argv.some((arg) => arg === "--profile" || arg.startsWith("--profile="))
@@ -76,27 +93,17 @@ export async function forwardToReleaseLauncher(rootUrl) {
     const { resolveProfileLauncher } = await import(
       new URL("dist/cli/profile-launcher.js", rootUrl).href
     );
-    launcher = await resolveProfileLauncher(root, launcher);
+    const candidate = await resolveProfileLauncher(root, marker).catch(() => null);
+    launcher = trustedLauncher(candidate);
+  }
+  launcher ??= trustedLauncher(marker);
+  if (!launcher && marker) {
+    console.error(
+      `OpenClaw: Not forwarding to release launcher ${marker}: root requires root-owned files and parent directories that are not group/other writable. Continuing with this installed package. Run as the service account with its existing state selectors, or have the deployment owner fix launcher ownership and permissions.`,
+    );
   }
   if (!launcher || root.startsWith(path.join(path.dirname(launcher), "releases") + path.sep)) {
     return false;
-  }
-  if (process.geteuid?.() === 0) {
-    try {
-      const canonical = realpathSync(launcher);
-      if (
-        !rootControlsLauncherPath(launcher) ||
-        (canonical !== launcher && !rootControlsLauncherPath(canonical))
-      ) {
-        console.error(
-          `OpenClaw: Not forwarding to release launcher ${launcher}: root requires root-owned files and parent directories that are not group/other writable. Continuing with this installed package. Run as the service account with its existing state selectors, or have the deployment owner fix launcher ownership and permissions.`,
-        );
-        return false;
-      }
-      launcher = canonical;
-    } catch {
-      return false;
-    }
   }
   process.env[FORWARDED_ENV] = "1";
   // The launcher reads process.argv; argv[1] names it so its own classification applies.

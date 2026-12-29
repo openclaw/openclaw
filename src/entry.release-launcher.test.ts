@@ -55,8 +55,9 @@ it("runs CLI commands before activation and follows the selected release afterwa
 
   const selected = path.join(prefix, "releases", "selected", "openclaw");
   fs.mkdirSync(path.join(selected, "dist"), { recursive: true });
+  const entry = path.join(selected, "dist", "entry.js");
   fs.writeFileSync(
-    path.join(selected, "dist", "entry.js"),
+    entry,
     'console.log("selected release", ...process.argv.slice(2)); process.exitCode = 17;',
   );
   fs.unlinkSync(slot);
@@ -72,6 +73,10 @@ it("runs CLI commands before activation and follows the selected release afterwa
   expect(work.stdout.trim(), work.stderr).toBe("selected release --profile work --version");
   const restart = await run(["--profile", "work", "gateway", "restart", "--help"]);
   expect(restart.code, restart.stderr).toBe(0);
+  fs.renameSync(entry, entry + ".bak");
+  const missing = await run(["--profile", "work", "--version"]);
+  expect(missing.stdout, missing.stderr).toContain(`OpenClaw ${version}`);
+  fs.renameSync(entry + ".bak", entry);
   fs.appendFileSync(launcher, "// local edit");
   const edited = await run(["--profile=work", "--version"]);
   expect(edited.stdout, edited.stderr).toContain(`OpenClaw ${version}`);

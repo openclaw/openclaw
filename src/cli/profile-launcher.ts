@@ -1,8 +1,12 @@
-import { existsSync, lstatSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import path from "node:path";
 import { normalizePathForComparison } from "../config/paths.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
-import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
+import {
+  GIT_RELEASE_LAUNCHER,
+  gitReleaseSlot,
+  resolveGitReleasePrefix,
+} from "../infra/git-release-paths.js";
 import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import { rewriteUpdateFlagArgv } from "./argv.js";
 import { normalizeProfileName } from "./profile-name.js";
@@ -11,11 +15,11 @@ import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 export async function resolveProfileLauncher(root: string, marker: string | null) {
   const parsed = parseCliProfileArgs(process.argv);
   if (!parsed.ok) {
-    return marker;
+    return null;
   }
   const profile = normalizeProfileName(parsed.profile);
   if (!profile) {
-    return marker;
+    return null;
   }
   const argv = rewriteUpdateFlagArgv(parsed.argv);
   const [command, action] = resolveCliArgvInvocation(argv).commandPath;
@@ -24,14 +28,15 @@ export async function resolveProfileLauncher(root: string, marker: string | null
     ((command === "gateway" || command === "daemon") &&
       ["run", "status", "install", "start", "restart"].includes(action ?? "run"))
   ) {
-    return marker;
+    return null;
   }
   const env = { ...process.env };
   applyCliProfileEnv({ env, profile });
   const prefix = resolveGitReleasePrefix(env);
   const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
-  if (marker === launcher || !existsSync(launcher)) {
-    return marker;
+  const entry = path.join(gitReleaseSlot(prefix), "dist", "entry.js");
+  if (marker === launcher || !statSync(entry, { throwIfNoEntry: false })?.isFile()) {
+    return null;
   }
   const cli = resolveExecutablePath("openclaw");
   if (
@@ -40,7 +45,7 @@ export async function resolveProfileLauncher(root: string, marker: string | null
       ? normalizePathForComparison(path.dirname(cli)) !== path.dirname(path.dirname(root))
       : normalizePathForComparison(cli) !== path.join(root, "openclaw.mjs"))
   ) {
-    return marker;
+    return null;
   }
   if (
     prefix !== resolveGitReleasePrefix({ ...env, OPENCLAW_STATE_DIR: undefined }) ||
@@ -49,9 +54,9 @@ export async function resolveProfileLauncher(root: string, marker: string | null
   ) {
     const { usesProfileLauncher } = await import("../update/attach-launcher.js");
     if (!(await usesProfileLauncher(launcher, env))) {
-      return marker;
+      return null;
     }
   }
   const { isManagedReleaseLauncher } = await import("../update/launcher.js");
-  return (await isManagedReleaseLauncher(launcher, env)) ? launcher : marker;
+  return (await isManagedReleaseLauncher(launcher, env)) ? launcher : null;
 }
