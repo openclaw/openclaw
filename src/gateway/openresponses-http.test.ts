@@ -197,6 +197,14 @@ const WEATHER_TOOL = [
   { type: "function", name: "get_weather", description: "Get weather" },
 ] as const;
 
+const UNMAPPED_PROVIDER_FAILURE = {
+  name: "an unmapped provider failure",
+  createError: () => new Error("provider failed"),
+  tools: [],
+  expectedCode: "api_error",
+  expectedMessage: "internal error",
+} as const;
+
 const STREAM_FAILURE_CASES = [
   {
     name: "a saved tool name conflict",
@@ -225,13 +233,7 @@ const STREAM_FAILURE_CASES = [
     expectedCode: "decimal_above_max_value",
     expectedMessage: "Invalid top_p",
   },
-  {
-    name: "an unmapped provider failure",
-    createError: () => new Error("provider failed"),
-    tools: [],
-    expectedCode: "api_error",
-    expectedMessage: "internal error",
-  },
+  UNMAPPED_PROVIDER_FAILURE,
 ] as const;
 
 function inputMessage(content: unknown[]) {
@@ -872,18 +874,19 @@ describe("OpenResponses HTTP API (e2e)", () => {
 
   it.each([
     ...STREAM_FAILURE_CASES.map((failure) => ({
-      ...failure,
+      failure,
       emitErrorLifecycle: true,
       label: `${failure.name} after an error lifecycle`,
     })),
     {
-      ...STREAM_FAILURE_CASES[2],
+      failure: UNMAPPED_PROVIDER_FAILURE,
       emitErrorLifecycle: false,
       label: "an unmapped provider failure without an error lifecycle",
     },
   ])(
     "closes the response stream for $label without reporting completion",
-    async ({ createError, emitErrorLifecycle, expectedCode, expectedMessage, tools }) => {
+    async ({ failure, emitErrorLifecycle }) => {
+      const { createError, expectedCode, expectedMessage, tools } = failure;
       const idleRootCount = getActiveGatewayRootWorkCount();
       agentCommandMock.mockClear();
       agentCommandMock.mockImplementationOnce((async (opts: unknown) => {
