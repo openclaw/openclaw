@@ -14,6 +14,7 @@ import {
   isAgentToolExecutionAvailable,
   isAgentToolRunPolicyDenied,
 } from "./agent-tool-availability.js";
+import { getAgentToolNodeInvocation } from "./agent-tool-metadata.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import {
   isToolWrappedWithBeforeToolCallHook,
@@ -244,6 +245,14 @@ function toCatalogEntry(tool: CatalogTool, sourceOverride?: CatalogSource): Tool
 
 function shouldCatalogTool(tool: AnyAgentTool): boolean {
   return !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name) && tool.catalogMode !== "direct-only";
+}
+
+export function usesPluginListingSlot(tool: AnyAgentTool) {
+  const meta = getPluginToolMeta(tool);
+  return (
+    meta !== undefined &&
+    (meta.alwaysLoadedRank !== undefined || (!meta.mcp && !getAgentToolNodeInvocation(tool)))
+  );
 }
 
 export function isDirectVisibleCatalogTool(
@@ -730,8 +739,7 @@ export function applyToolCatalogCompaction(
       (params.selectPluginTools !== undefined &&
         ((getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined &&
           catalogRef.directClientToolNames?.has(tool.name) === true) ||
-          ((getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined ||
-            (source === "openclaw" && getPluginToolMeta(tool) !== undefined)) &&
+          (usesPluginListingSlot(tool) &&
             catalogRef.hasSessionToolListing === true &&
             !catalogRef.sessionPinnedToolNames?.has(tool.name)))) ||
       selected({ source, name: tool.name })

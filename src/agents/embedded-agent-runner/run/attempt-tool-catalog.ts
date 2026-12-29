@@ -32,6 +32,7 @@ import {
 } from "../../tool-schema-quarantine.js";
 import {
   selectDirectMcpToolNames,
+  usesPluginListingSlot,
   setToolSearchPinnedMcpAliases,
 } from "../../tool-search-catalog.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
@@ -591,14 +592,9 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         }
         catalogRef.sessionPinnedToolNames = next;
         if (!catalogChanged && additive && next && catalogRef.hasSessionToolListing) {
-          catalogChanged = current.effectiveTools.some((t) => {
-            const meta = getPluginToolMeta(t);
-            return (
-              !next.has(t.name) &&
-              meta !== undefined &&
-              (!meta.mcp || meta.alwaysLoadedRank !== undefined)
-            );
-          });
+          catalogChanged = current.effectiveTools.some(
+            (t) => !next.has(t.name) && usesPluginListingSlot(t),
+          );
         }
         if (!catalogChanged && next && additive && !previous && !catalogRef.hasSessionToolListing) {
           catalogChanged = entries.some((entry) => next.has(entry.name) && !entry.directVisible);

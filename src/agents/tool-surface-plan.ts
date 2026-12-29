@@ -69,6 +69,7 @@ export function selectAlwaysLoadedPluginToolNames(
   publishedNames?: ReadonlyMap<string, readonly string[]>,
   project?: (selected: readonly string[]) => ReadonlyMap<string, readonly string[]>,
 ): string[] {
+  let variableNames = false;
   const requests = new Map<
     string,
     { queue: { name: string; bytes: number; rank: number }[]; used: number; bytes: number }
@@ -79,7 +80,9 @@ export function selectAlwaysLoadedPluginToolNames(
       continue;
     }
     const { name, description, parameters } = tool;
-    const bytes = (publishedNames?.get(name) ?? [name]).reduce(
+    const namesForTool = publishedNames?.get(name) ?? [name];
+    variableNames ||= namesForTool.some((alias) => alias !== name);
+    const bytes = namesForTool.reduce(
       (total, published) =>
         total + Buffer.byteLength(JSON.stringify({ name: published, description, parameters })),
       0,
@@ -98,9 +101,6 @@ export function selectAlwaysLoadedPluginToolNames(
     }
   }
   const loaded: string[] = [];
-  const variableNames =
-    publishedNames &&
-    Array.from(publishedNames).some(([name, names]) => names.some((alias) => alias !== name));
   let adjustment = 0;
   const charge = (request: { name: string; bytes: number }, available: number) => {
     let next = 0;
