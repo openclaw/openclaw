@@ -450,7 +450,7 @@ describe("ci workflow guards", () => {
       "cache-hit": "${{ steps.extension-package-boundary-cache.outputs.cache-hit }}",
     });
     const sdkSave = requiredWorkflowStep(hostedCoreJob.steps, "Save hosted SDK boundary cache");
-    const extensionJob = readCiWorkflow().jobs["check-lint-hosted-extension-shard"];
+    const extensionJob = workflow.jobs["check-lint-hosted-extension-shard"];
     expect(extensionJob.steps.find((step: WorkflowStep) => step.name === sdkSave.name)).toEqual(
       sdkSave,
     );
@@ -852,19 +852,21 @@ describe("ci workflow guards", () => {
       { expected: main, options: { ...primary, eventName: "push" as const } },
     ];
 
+    const { jobs } = readCiWorkflow();
+    const writer = requiredWorkflowStep(
+      jobs["check-additional-shard"].steps,
+      "Save compiled extension package boundary artifacts",
+    );
+    const sdkWriter = requiredWorkflowStep(
+      jobs["check-lint-hosted-extension-shard"].steps,
+      "Save hosted SDK boundary cache",
+    );
+
     for (const testCase of cases) {
       const ref = "refs/heads/main";
       const result = runCandidateTrustClassification({ ...testCase.options, ref });
       expect(result.status, result.output).toBe(0);
       expect(result.outputs).toMatchObject(testCase.expected);
-      const writer = requiredWorkflowStep(
-        readCiWorkflow().jobs["check-additional-shard"].steps,
-        "Save compiled extension package boundary artifacts",
-      );
-      const sdkWriter = requiredWorkflowStep(
-        readCiWorkflow().jobs["check-lint-hosted-extension-shard"].steps,
-        "Save hosted SDK boundary cache",
-      );
       const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
         ...planningContext(testCase.options.eventName),
         releaseGate: "releaseGate" in testCase.options && testCase.options.releaseGate,
@@ -1668,12 +1670,13 @@ describe("ci workflow guards", () => {
       "checks-node-runtime-proof",
       "checks-node-runtime-proof",
     ]);
+    const { jobs } = readCiWorkflow();
+    const job = jobs["checks-node-core-test-nondist-shard"];
+    const run = requiredWorkflowStep(job.steps, "Run Node test shard");
     for (const row of rows) {
       expect(row).toMatchObject({ targets, timeout_minutes: 20, test_runtime_policy: policy });
       expect(row.requires_bun).toBe(row.test_runtime === "bun");
-      const job = readCiWorkflow().jobs["checks-node-core-test-nondist-shard"];
       expect(job.strategy["fail-fast"]).toBe(false);
-      const run = requiredWorkflowStep(job.steps, "Run Node test shard");
       expect(
         evaluateWorkflowExpression(run.env.OPENCLAW_CI_TEST_RUNTIME, {
           matrix: row,
@@ -1682,7 +1685,7 @@ describe("ci workflow guards", () => {
       ).toBe(row.test_runtime);
     }
     expect(readJsonOutput(manifest.outputs, "ui_test_matrix").include).toHaveLength(3);
-    const gate = readCiWorkflow().jobs["ci-gate"];
+    const gate = jobs["ci-gate"];
     expect(gate.needs).toContain("checks-node-core-test-nondist-shard");
     expect(gate.needs).toContain("checks-ui");
   });
@@ -1744,7 +1747,8 @@ describe("ci workflow guards", () => {
       expect(rows[0]).toMatchObject({ test_runtime_policy: policy });
       expect(rows[0].requires_bun === undefined ? false : rows[0].requires_bun).toBe(bun);
       expect(manifest.outputs.ui_test_runtime_policy).toBe(uiPolicy);
-      const job = readCiWorkflow().jobs["checks-node-core-test-nondist-shard"];
+      const { jobs } = readCiWorkflow();
+      const job = jobs["checks-node-core-test-nondist-shard"];
       const context = {
         ...planningContext(eventName),
         matrix: rows[0],
@@ -1758,7 +1762,7 @@ describe("ci workflow guards", () => {
       expect(evaluateWorkflowExpression(run.env.OPENCLAW_CI_TEST_RUNTIME_POLICY, context)).toBe(
         policy,
       );
-      const ui = readCiWorkflow().jobs["checks-ui"];
+      const ui = jobs["checks-ui"];
       const uiContext = {
         ...context,
         preflightOutputs: manifest.outputs,
