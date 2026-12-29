@@ -542,6 +542,7 @@ class ChatController internal constructor(
     val readerKey: String? = owner?.runId,
     val notes: Map<String, StreamingNote> = emptyMap(),
     val sealedPrefix: String = "",
+    val interruptedTranscriptId: String? = null,
     val cli: Boolean = false,
     val visibleNotes: List<StreamingNote> = emptyList(),
   )
@@ -637,7 +638,6 @@ class ChatController internal constructor(
 
   private var nextNoteOrder = 0L
   private val cliStreams = linkedMapOf<ChatRunOwner, StreamingAssistant>()
-  private var interruptedStreams = emptyMap<Pair<String, ChatRunOwner>, StreamingAssistant>()
   private val streamingAssistantState = MutableStateFlow<StreamingAssistant?>(null)
   internal val streamingAssistant: StateFlow<StreamingAssistant?> = streamingAssistantState.asStateFlow()
   private val refreshingRepliesState = MutableStateFlow<List<ReplyRefresh>>(emptyList())
@@ -1120,7 +1120,6 @@ class ChatController internal constructor(
       clearSessionWindowWake()
       // A reconnect can reach a restarted Gateway with another clock; the next roster page samples it again.
       gatewayClockSample = null
-      interruptCliStreams()
       historyLoadGeneration.incrementAndGet()
       clearHistoryWindow()
       _messages.value = _messages.value.map { it.retiringPrivateCommandDisplay() }
@@ -1143,7 +1142,7 @@ class ChatController internal constructor(
       clearOptimisticMessages = false,
       preserveDisconnectedOwnership = true,
     )
-    clearLiveRunUi()
+    clearLiveRunUi(keepSealedText = true)
     _historyLoading.value = false
     _sessionId.value = null
     // Failed connect attempts pass through onGatewayScopeChanging, which empties the published
@@ -1239,7 +1238,6 @@ class ChatController internal constructor(
     disableSwarmProgress()
     synchronized(gatewayScopeApplyLock) {
       if (retireRunState) {
-        interruptedStreams = emptyMap()
         refreshingRepliesState.value = emptyList()
         restoreRunStateOnReconnect = false
         clearPendingRuns()
@@ -3285,7 +3283,6 @@ class ChatController internal constructor(
         val changed = _sessionKey.value != key || _sessionOwnerAgentId.value != owner
         if (changed) {
           chatSelectionGeneration.update { it + 1 }
-          interruptedStreams = emptyMap()
           refreshingRepliesState.value = emptyList()
         }
         val previousAgent = resolveAgentIdForSessionKey(_sessionKey.value)
@@ -3373,6 +3370,39 @@ class ChatController internal constructor(
     historyPagingMutable.value = ChatHistoryPaging()
   }
 
+  private fun HistoryWindow.mergedMessages(): List<ChatMessage> = if (liveMessages.isEmpty()) history.messages else mergeHistoryMessages(history.messages, liveMessages)
+
+  private fun HistoryWindow.withMessageIds(rows: List<ChatMessage>): HistoryWindow {
+    if (liveMessages.isEmpty()) return copy(history = history.copy(messages = rows))
+    return copy(
+      history = history.copy(messages = reconcileMessageIds(rows, history.messages)),
+      liveMessages = reconcileMessageIds(rows, liveMessages),
+    )
+  }
+
+  private fun publishHistoryWindow(
+    window: HistoryWindow,
+    notes: List<StreamingNote> = visibleNotes(),
+  ): List<ChatMessage> {
+    val history = window.history
+    val updatePaging = historyWindow?.history !== history
+    val incoming = window.mergedMessages()
+    val saved = if (notes.isEmpty()) incoming else withStreamingNotes(incoming, notes, includePending = false)
+    historyWindow = if (saved == incoming) window else window.withMessageIds(saved)
+    if (updatePaging) {
+      historyPagingMutable.value = ChatHistoryPaging(history.olderCursor != null, history.newerCursor != null, loading = window.paging, olderComplete = history.olderComplete)
+    }
+    val messages = mergeOptimisticMessages(saved, localDisplayMessages())
+    _messages.value = messages
+    if (refreshingRepliesState.value.isNotEmpty()) {
+      val owner = currentChatComposerRoutingOwner()
+      refreshingRepliesState.update { replies ->
+        replies.filterNot { reply -> reply.run.owner == owner && reply.notes.isNotEmpty() && reply.notes.all { note -> saved.any { it.id == note.message.id } } }
+      }
+    }
+    return messages
+  }
+
   /** Page reads never reconcile branch/run/outbox state from an older slice. */
   internal fun loadHistoryPage(older: Boolean) {
     val window =
@@ -3414,7 +3444,7 @@ class ChatController internal constructor(
                   enqueue()
                 }
               }
-            val page = parseHistory(response, owner.sessionKey, window.history.messages, directional = true)
+            val page = parseHistory(response, owner.sessionKey, window.mergedMessages(), directional = true)
             if (page.sessionId != window.history.sessionId) throw InvalidHistoryCursor()
             val nextCursor = if (older) page.olderCursor else page.newerCursor
             if (nextCursor != null && nextCursor in seen) error("History returned a repeated page boundary. Refresh chat to retry.")
@@ -3434,9 +3464,7 @@ class ChatController internal constructor(
                     // An older page's reverse cursor describes the page, not our tail.
                     deltaCursor = if (older) current.history.deltaCursor else page.deltaCursor ?: current.history.deltaCursor,
                   )
-                historyWindow = current.copy(history = merged)
-                _messages.value = mergeOptimisticMessages(mergeHistoryMessages(messages, current.liveMessages), localDisplayMessages())
-                historyPagingMutable.value = ChatHistoryPaging(merged.olderCursor != null, merged.newerCursor != null, loading = true, olderComplete = merged.olderComplete)
+                publishHistoryWindow(current.copy(history = merged))
                 enqueueTranscriptCacheWrite(owner.gatewayScope, checkNotNull(owner.agentId), owner.sessionKey, messages, null)
                 true
               }
@@ -4197,7 +4225,7 @@ class ChatController internal constructor(
         if (isSwarmEnabled()) refreshSwarmSessions()
         invalidateIncompleteRunTelemetry()
         publishRunPresentation()
-        clearLiveRunUi(keepSealedNotes = true)
+        clearLiveRunUi(keepSealedText = true)
         refreshQuestions()
         refreshProgressCard()
         refreshHistoryForRecovery()
@@ -5095,20 +5123,11 @@ class ChatController internal constructor(
                 val paging = historyWindow?.takeIf { it.owner == windowOwner }?.paging == true
                 if (reconcileRunState) recoverInterruptedStreams(history)
 
-                fun hasActiveNotes(id: String) = id in history.sessionInfo?.activeRunIds.orEmpty() && cliStreams[liveRunOwner(id)]?.notes?.isNotEmpty() == true
+                fun hasActivePrefix(id: String) = id in history.sessionInfo?.activeRunIds.orEmpty() && !cliStreams[liveRunOwner(id)]?.sealedPrefix.isNullOrEmpty()
                 if (history.sessionId != null && refreshingRepliesState.value.isNotEmpty()) {
                   refreshingRepliesState.update { replies -> replies.filter { it.transcriptId == null || it.transcriptId == history.sessionId } }
                 }
-                val finishing = refreshingRepliesState.value.filter { it.run.owner == currentChatComposerRoutingOwner() }
-                val saved = withStreamingNotes(history.messages, visibleNotes(), includePending = false)
-                historyWindow =
-                  HistoryWindow(
-                    windowOwner,
-                    if (saved === history.messages) history else history.copy(messages = saved),
-                    window?.mutex ?: Mutex(),
-                    paging = paging,
-                  )
-                historyPagingMutable.value = ChatHistoryPaging(history.olderCursor != null, history.newerCursor != null, loading = paging, olderComplete = history.olderComplete)
+                val notes = visibleNotes()
                 _defaultModelRef.value = history.defaultModelRef
                 if (mutationReconciliationState == null && branchSnapshot != null && historyBranchState != previousState) {
                   historyBranchState?.let { publishedHistoryBranch = PublishedHistoryBranch(branchSnapshot, generation, it) }
@@ -5141,7 +5160,7 @@ class ChatController internal constructor(
                 if (reconcileRunState && snapshotRunId != null) {
                   reconciliationRunIds
                     .filterTo(mutableSetOf()) {
-                      it != snapshotRunId && !hasActiveNotes(it) &&
+                      it != snapshotRunId && !hasActivePrefix(it) &&
                         it !in history.pendingInputIds &&
                         !optimisticMessagesByRunId.containsKey(it) &&
                         !unresolvedRepliesByRunId.containsKey(it)
@@ -5155,15 +5174,8 @@ class ChatController internal constructor(
                     .filter { it.entryId !in confirmedIds }
                     .takeIf { history.isDelta }
                     .orEmpty()
-                historyWindow = historyWindow?.copy(liveMessages = pendingLive)
-                val nextMessages = mergeOptimisticMessages(incoming = mergeHistoryMessages(saved, pendingLive), optimistic = localDisplayMessages())
                 _messagesFromCache.value = false
-                _messages.value = nextMessages
-                if (finishing.isNotEmpty()) {
-                  refreshingRepliesState.update { replies ->
-                    replies.filterNot { reply -> reply in finishing && reply.notes.isNotEmpty() && reply.notes.all { note -> nextMessages.any { it.id == note.message.id } } }
-                  }
-                }
+                val nextMessages = publishHistoryWindow(HistoryWindow(windowOwner, history, window?.mutex ?: Mutex(), liveMessages = pendingLive, paging = paging), notes)
                 val previousAnchor = _transcriptAnchor.value?.takeIf { it.sessionKey == sessionKey }
                 val completionSettled =
                   markCompletedTranscript &&
@@ -5193,7 +5205,7 @@ class ChatController internal constructor(
                   // Queued pending inputs and unknown-outcome sends stay owned until started, settled, or expired.
                   reconciliationRunIds
                     .filterNot { runId ->
-                      hasActiveNotes(runId) || runId in history.pendingInputIds ||
+                      hasActivePrefix(runId) || runId in history.pendingInputIds ||
                         (unknownOutcomeRunIds.contains(runId) && unresolvedRepliesByRunId.containsKey(runId))
                     }.forEach { clearPendingRun(it, publishRunState = false) }
                 }
@@ -7405,7 +7417,6 @@ class ChatController internal constructor(
     }
     if (eventKey == _sessionKey.value && (reason == "reset" || phase == "reset")) {
       synchronized(gatewayScopeApplyLock) {
-        interruptedStreams = emptyMap()
         refreshingRepliesState.value = emptyList()
         cliStreams.clear()
         publishStream(streamingAssistantState.value?.takeUnless { it.cli })
@@ -7427,10 +7438,7 @@ class ChatController internal constructor(
             val window = historyWindow?.takeIf { it.owner == owner && owner == currentHistoryOwner() && it.history.deltaCursor != null }
             if (window != null) {
               val live = runCatching { reduceSessionMessage(window.liveMessages, payload, eventKey) }.getOrNull()
-              if (live != null) {
-                historyWindow = window.copy(liveMessages = live)
-                _messages.value = mergeOptimisticMessages(mergeHistoryMessages(window.history.messages, live), localDisplayMessages())
-              }
+              if (live != null) publishHistoryWindow(window.copy(liveMessages = live))
             }
           }
         }
@@ -7808,9 +7816,7 @@ class ChatController internal constructor(
   ) {
     synchronized(gatewayScopeApplyLock) {
       val owner = liveRunOwner(runId)
-      val previous =
-        cliStreams[owner] ?: interruptedStreams.entries.firstOrNull { it.key.second == owner }?.value
-          ?: streamingAssistantState.value?.takeIf { it.owner == owner }
+      val previous = cliStreams[owner] ?: streamingAssistantState.value?.takeIf { it.owner == owner }
       val runtime = currentSelectedSession()?.agentRuntimeId ?: historyWindow?.history?.defaultRuntimeId
       val provider = runtime ?: (_selectedModelRef.value ?: _defaultModelRef.value)?.substringBefore('/')
       val cli = previous?.cli == true || ((cumulative || history != null) && provider.equals("claude-cli", ignoreCase = true))
@@ -7841,6 +7847,7 @@ class ChatController internal constructor(
           readerKey = previous?.readerKey ?: owner?.let { localRunKey(it.runId) },
           notes = previous?.notes.orEmpty(),
           sealedPrefix = prefix,
+          interruptedTranscriptId = previous?.interruptedTranscriptId,
         )
       if (cli && owner != null) cliStreams[owner] = stream
       publishStream(stream)
@@ -7878,9 +7885,10 @@ class ChatController internal constructor(
     hasAssistantMessage: Boolean = false,
   ): ReplyRefresh? {
     val run = liveRunOwner(runId) ?: return null
-    val notes = cliStreams[run]?.notes?.values.orEmpty()
+    val stream = cliStreams[run]
+    val notes = stream?.notes?.values.orEmpty()
     if (notes.isEmpty() && !hasAssistantMessage) return null
-    return ReplyRefresh(run, localRunKey(runId), notes.toList(), _sessionId.value)
+    return ReplyRefresh(run, localRunKey(runId), notes.toList(), stream?.interruptedTranscriptId ?: _sessionId.value)
   }
 
   private fun finishPendingRun(runId: String) {
@@ -7891,52 +7899,42 @@ class ChatController internal constructor(
   }
 
   private fun recoverInterruptedStreams(history: ChatHistory) {
-    if (interruptedStreams.isEmpty()) return
+    val interrupted = cliStreams.filterValues { it.interruptedTranscriptId != null }
+    if (interrupted.isEmpty()) return
     val active = history.sessionInfo?.activeRunIds.orEmpty() + listOfNotNull(history.inFlightRun?.runId)
     val owner = currentChatComposerRoutingOwner()
-    for ((key, prior) in interruptedStreams) {
-      val (transcript, run) = key
-      if (transcript != history.sessionId || run.owner != owner) {
+    for ((run, stream) in interrupted) {
+      if (stream.interruptedTranscriptId != history.sessionId || run.owner != owner) {
         cliStreams.remove(run)
-        continue
-      }
-      if (run.runId in active && !hasTerminalRunTelemetry(run.runId)) {
-        cliStreams.putIfAbsent(run, prior)
-      } else if (refreshingRepliesState.value.none { it.run == run }) {
-        val completed = cliStreams.remove(run) ?: prior
-        holdReply(ReplyRefresh(run, localRunKey(run.runId), completed.notes.values.toList(), transcript))
+      } else if (run.runId in active && !hasTerminalRunTelemetry(run.runId)) {
+        cliStreams[run] = stream.copy(interruptedTranscriptId = null)
+      } else {
+        replyRefresh(run.runId)?.let { holdReply(it) }
+        cliStreams.remove(run)
       }
     }
     val foreground = streamingAssistantState.value
-    val resuming = interruptedStreams.keys.any { it.second == foreground?.owner }
-    interruptedStreams = emptyMap()
-    publishStream(if (resuming) cliStreams[foreground?.owner] else foreground)
-  }
-
-  private fun interruptCliStreams() {
-    if (cliStreams.isEmpty()) return
-    cliStreams.values.removeAll { it.notes.isEmpty() }
-    cliStreams.replaceAll { _, stream -> stream.copy(text = "") }
-    val transcript = _sessionId.value ?: return
-    val retained = interruptedStreams.filterKeys { it.first == transcript }
-    interruptedStreams = retained + cliStreams.mapKeys { transcript to it.key }
+    publishStream(if (foreground?.owner in interrupted) cliStreams[foreground?.owner] else foreground)
   }
 
   private fun clearLiveRunUi(
     runId: String? = null,
     owner: ChatComposerOwner? = currentChatComposerRoutingOwner(),
-    keepSealedNotes: Boolean = false,
+    keepSealedText: Boolean = false,
   ) {
     synchronized(gatewayScopeApplyLock) {
       val retiringOwner = if (runId != null && owner != null) ChatRunOwner(owner, runId) else null
       if (runId != null && retiringOwner == null) return
       if (retiringOwner != null) {
         cliStreams.remove(retiringOwner)
-        val transcript = _sessionId.value
-        if (transcript != null && interruptedStreams.isNotEmpty()) interruptedStreams -= transcript to retiringOwner
         turnToolCallsById.keys.removeAll { it.first == retiringOwner }
       } else {
-        if (keepSealedNotes) interruptCliStreams() else cliStreams.clear()
+        if (keepSealedText) {
+          cliStreams.values.removeAll { it.sealedPrefix.isEmpty() }
+          cliStreams.replaceAll { _, stream -> stream.copy(text = "", interruptedTranscriptId = stream.interruptedTranscriptId ?: _sessionId.value) }
+        } else {
+          cliStreams.clear()
+        }
         turnToolCallsById.clear()
       }
       publishStream(streamingAssistantState.value?.takeUnless { runId == null || it.owner == retiringOwner })

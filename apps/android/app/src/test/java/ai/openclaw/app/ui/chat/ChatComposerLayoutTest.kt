@@ -1031,10 +1031,13 @@ class ChatComposerLayoutTest {
   fun finishedReplyKeepsThePlaceYouRead() = checkFinishedReply()
 
   @Test
-  fun toolStartKeepsOneCopyAtThePausedReadingPosition() = checkFinishedReply(toolStart = true)
+  fun toolStartKeepsOneCopyAtThePausedReadingPosition() = checkFinishedReply(afterTool = ToolRecovery.Gap)
 
   @Test
-  fun toolStartKeepsThePausedPassageWhileAnotherRunStreams() = checkFinishedReply(toolStart = true, send = LocalSend.StreamBeforeFinish)
+  fun toolStartKeepsThePausedPassageWhileAnotherRunStreams() = checkFinishedReply(afterTool = ToolRecovery.SessionEnd, send = LocalSend.StreamBeforeFinish)
+
+  @Test
+  fun toolStartKeepsThePausedPassageWhileReconnecting() = checkFinishedReply(afterTool = ToolRecovery.Reconnect)
 
   @Test
   fun savedPreviewKeepsYourPlaceWhenAnotherParagraphStartsWithTheSameLetter() = checkFinishedReply(truncated = true)
@@ -1077,8 +1080,10 @@ class ChatComposerLayoutTest {
 
   private enum class LocalSend { Acknowledge, FinishOther, StreamBeforeFinish, StreamAfterFinish, JumpBeforeFinish, JumpAfterFinish, NoFinish }
 
+  private enum class ToolRecovery { Gap, Reconnect, SessionEnd }
+
   private fun checkFinishedReply(
-    toolStart: Boolean = false,
+    afterTool: ToolRecovery? = null,
     truncated: Boolean = false,
     singleParagraph: Boolean = false,
     repeated: Boolean = false,
@@ -1145,11 +1150,11 @@ class ChatComposerLayoutTest {
           val messages =
             buildJsonArray {
               history.getValue("messages").jsonArray.forEach { add(it) }
-              add(message(run, if (toolStart) reply else preview))
+              add(message(run, if (afterTool != null) reply else preview))
               if (newerReply.isNotEmpty()) add(message("later-run", newerReply.joinToString("\n\n")))
             }
           JsonObject(history - "inFlightRun" + ("messages" to messages))
-        } else if (toolStart) {
+        } else if (afterTool != null) {
           JsonObject(history + ("defaults" to Json.parseToJsonElement("""{"modelProvider":"anthropic","model":"test","agentRuntime":{"id":"claude-cli"}}""")))
         } else {
           history
@@ -1174,7 +1179,7 @@ class ChatComposerLayoutTest {
         }
       }
       composeRule.runOnIdle {
-        if (toolStart) {
+        if (afterTool != null) {
           controller.handleGatewayEvent("agent", """{"runId":"$run","stream":"assistant","data":{"itemId":"cli-assistant:$run","text":${JsonPrimitive(reply)}}}""")
         } else {
           controller.handleGatewayEvent("chat", chatDeltaPayload(session, liveId, 1, reply, reply))
@@ -1205,7 +1210,7 @@ class ChatComposerLayoutTest {
       assertTrue("The selected sentence must be visible", reading.top >= viewport.top && reading.bottom <= viewport.bottom)
       assertReaderHeaderControl("Jump to latest")
       try {
-        if (toolStart) {
+        if (afterTool != null) {
           if (overlap) streamOtherReply()
           composeRule.runOnIdle {
             controller.handleGatewayEvent("agent", """{"runId":"$run","stream":"tool","data":{"name":"edit","toolCallId":"edit-1","phase":"start"}}""")
@@ -1225,16 +1230,28 @@ class ChatComposerLayoutTest {
           checkNotePosition()
           composeRule.runOnIdle {
             finished.set(true)
-            if (overlap) {
-              controller.handleGatewayEvent(
-                "sessions.changed",
-                """{"runId":"$run","phase":"end","session":{"key":"$session","agentId":"main","hasActiveRun":true,"activeRunIds":["$secondRun"]}}""",
-              )
-            } else {
-              controller.handleGatewayEvent("seqGap", null)
+            when (afterTool) {
+              ToolRecovery.Gap -> {
+                controller.handleGatewayEvent("seqGap", null)
+              }
+
+              ToolRecovery.Reconnect -> {
+                controller.onDisconnected("offline")
+              }
+
+              ToolRecovery.SessionEnd -> {
+                controller.handleGatewayEvent(
+                  "sessions.changed",
+                  """{"runId":"$run","phase":"end","session":{"key":"$session","agentId":"main","hasActiveRun":true,"activeRunIds":["$secondRun"]}}""",
+                )
+              }
             }
           }
           checkNotePosition()
+          if (afterTool == ToolRecovery.Reconnect) {
+            composeRule.runOnIdle { controller.onGatewayConnected() }
+            checkNotePosition()
+          }
           releaseHistory.complete(Unit)
           composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { model.chatMessages.value.any { it.id == note.id } } }
           checkNotePosition()
