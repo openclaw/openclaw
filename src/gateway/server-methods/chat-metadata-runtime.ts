@@ -572,6 +572,7 @@ export function createGatewayChatMetadataRuntime(params: {
       );
       const readAccountSelection = await withCurrentReadAuthority(authority, () =>
         prepareChatAccountSelection({
+          cfg: params.getConfig(),
           authStore: agent.authStore,
           sessionEntry,
           requesterProfileId: draft?.owner ?? readParams.requesterProfileId,

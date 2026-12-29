@@ -45,6 +45,7 @@ import { createSessionCapabilityFixture } from "./chat-session-capability.test-s
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
+import "./components/chat-session-workspace-content.runtime.ts";
 import {
   openSessionWorkspaceFile,
   prepareSessionWorkspace,

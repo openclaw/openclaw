@@ -173,8 +173,9 @@ plugin state changes a contribution's appearance.
 
 **View lifetime.** Mount into an `HTMLElement` with `context.host`, `props`,
 `signal`, `presented`, and `mountDefault`. Optionally return `update`, `focus`, or
-`dispose`. Subscribe with `context.host.subscribe(...)`. Pause hidden views.
-Check `signal` after awaits: removal aborts it and retires host handles.
+`dispose`. Subscribe with `context.host.subscribe(...)` to keep views through
+reconnects. Pause hidden views. Check `signal` after awaits: removal aborts it
+and retires host handles.
 
 **Files.** `host.ui.registerFilePreviewRenderer?.({id,extensions,mount})` previews
 workspace files (16 MiB maximum) by extension (`["stl"]`). Return a disposer from
@@ -190,25 +191,20 @@ Changing `messageId` also aborts the previous message action.
 or `"info"`, and `"action"` for user actions or `"background"` for unsolicited
 notices. Pass `signal` to dismiss on recovery.
 
-**Panels.** An optional `icon` takes a fixed host icon name such as
-`bookOpenText`, `barChart`, `activity`, or `terminal`; unknown names, URLs, raw SVG,
-and emoji fall back to `plug`. A
-[manifest SVG](/plugins/manifest/surfaces#controlui-reference) takes precedence.
+**Panels.** Use a built-in `icon` (such as `activity`) or the `plug` fallback.
+A [manifest SVG](/plugins/manifest/surfaces#controlui-reference) takes precedence.
 
 ```typescript
-host.ui.registerPanel({
-  id: "activity",
-  label: "Activity",
-  icon: "activity",
-  mount(container) {
-    // Mount the plugin's panel content.
-  },
-});
+host.ui.registerPanel({ id: "activity", label: "Activity", icon: "activity", mount });
 ```
 
-`host.ui.openPanel("editor", { sessionKey, agentId })` opens your registered panel
-beside that session (default: selected session). For document links, use
-`host.navigation.pageHref(...)` with a registered page that calls `openPanel`.
+`host.ui.openPanel("activity", { sessionKey, agentId })` defaults to the selected session.
+Link documents via `host.navigation.pageHref(...)` and a page calling `openPanel`.
+
+For `key = "pluginId/panelId"`, set `page` to
+`"panel:" + JSON.stringify([key, detail]).length + ":" + key` (62 ASCII characters maximum).
+Only that panel receives `openReference({sessionKey, detail})`. Check access. Only synchronous
+`true` replaces expansion. Pending messages always expand.
 
 **Navigation.**
 

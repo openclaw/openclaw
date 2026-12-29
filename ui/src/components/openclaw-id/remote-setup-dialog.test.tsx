@@ -18,6 +18,7 @@ import { createSolidApplicationContextProvider } from "../../test-helpers/solid-
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import * as confirm from "../confirm-dialog.ts";
+import "../modal-dialog.tsx";
 import * as deviceSignIn from "./device-sign-in-dialog.tsx";
 import { OpenClawIdNotifications } from "./notifications.tsx";
 import { remoteSetupAction } from "./remote-setup-banner.tsx";

@@ -58,6 +58,15 @@ export function isTerminalAssistantError(
   );
 }
 
+export function isDroppedProviderConnection(
+  message: AssistantHistoryMessage | null | undefined,
+): boolean {
+  return Boolean(
+    message?.diagnostics?.some((diagnostic) => diagnostic.type === "provider_transport_failure") &&
+    isRetryableAssistantError(message),
+  );
+}
+
 export function isRetryableAssistantError(message: AssistantHistoryMessage): boolean {
   if (
     message.stopReason !== "error" ||

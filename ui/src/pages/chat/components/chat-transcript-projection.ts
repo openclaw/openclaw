@@ -135,6 +135,7 @@ export function projectChatTranscript(
     projectAutomations,
     guardianNotices: props.guardianNotices,
     liveContextHandoff: props.contextHandoff,
+    liveContinuation: props.continuation,
     fallbackRunError: props.fallbackRunError,
     streamSegments: props.streamSegments,
     get stream() {
@@ -385,10 +386,13 @@ export function projectChatTranscript(
     questionPrompts,
     ...messageDisclosures,
   } satisfies StreamGroupOptions;
-  const hideAttachedContext = [
-    props.sessionKey,
-    (props.transcriptMetadata ?? props.selectedSession)?.forkSource?.sessionKey,
-  ].some((key) => key !== undefined && isChatHomeSession(key, props.mainKey));
+  const forkKey = (props.transcriptMetadata ?? props.selectedSession)?.forkSource?.sessionKey;
+  const contextVisibility =
+    props.sessionKey !== undefined && isChatHomeSession(props.sessionKey, props.mainKey)
+      ? "references"
+      : forkKey !== undefined && isChatHomeSession(forkKey, props.mainKey)
+        ? "hidden"
+        : undefined;
   const renderGroupOptions = (item: MessageGroup) => {
     const toggle = (id: string, expanded?: boolean) => toggleToolCardExpanded(id, expanded, item);
     const continuation = continuations.get(item.key);
@@ -423,7 +427,7 @@ export function projectChatTranscript(
       agents: props.agents,
       senderAgentAvatars: props.senderAgentAvatars,
       mainKey: props.mainKey,
-      hideAttachedContext,
+      contextVisibility,
       basePath: props.basePath,
       userId: props.userId ?? null,
       userName: props.userName ?? null,
@@ -513,7 +517,7 @@ export function projectChatTranscript(
     props.agents,
     props.senderAgentAvatars,
     props.mainKey,
-    hideAttachedContext,
+    contextVisibility,
     props.userId,
     props.userName,
     showOwnSenderName,
