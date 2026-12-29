@@ -2198,9 +2198,13 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       if (plan.plannedToolCallId) {
         task.issued.add(recorded);
       }
-      if (plan.plannedToolName === "sessions_yield") {
+      // A retained result can trigger a new exec without its original call.
+      // Its next receipt belongs to the issued plan, even without echoed history.
+      if (plan.plannedToolName === "sessions_yield" || plan.plannedWireToolName === "exec") {
         task.started = true;
         task.promptDigest ??= promptDigest;
+      }
+      if (plan.plannedToolName === "sessions_yield") {
         if (task.yields.length === MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {
           task.yields.shift();
         }

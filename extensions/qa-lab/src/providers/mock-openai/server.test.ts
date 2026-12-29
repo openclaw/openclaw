@@ -2376,6 +2376,26 @@ describe("qa mock openai server", () => {
     expect(findToolCall(await send(current), "wait")).toEqual(second);
   });
 
+  it("retains the new read after a cold ledger result without its call", async () => {
+    const server = await startMockServer();
+    const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "cold-note" } };
+    const send = (...input: Parameters<typeof userInputs>) =>
+      respondOpenAi(server, userInputs(...input), options);
+    const prompt = "Personal task followthrough check. Read the ledger and the note first.";
+    const retained = toolResult("old-ledger", "# Personal task ledger");
+    const note = findToolCall(await send(prompt, retained), "exec");
+    expect(callArgs(note).code).toContain("FOLLOWTHROUGH_NOTE.md");
+    const pending = (runId: string) =>
+      toolResult(callIdOf(note, "exec"), JSON.stringify({ status: "waiting", runId }));
+    const first = findToolCall(await send(pending("note")), "wait");
+    expect(findToolCall(await send(pending("note")), "wait")).toEqual(first);
+    expectNoTool(await send(pending("other")));
+
+    const replacement = findToolCall(await send(prompt), "exec");
+    expect(callArgs(replacement).code).toContain("PERSONAL_TASK_LEDGER.md");
+    expectNoTool(await send(pending("note")));
+  });
+
   it("binds result-only read retries to the first wait target", async () => {
     const server = await startMockServer();
     const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "read-retry" } };
