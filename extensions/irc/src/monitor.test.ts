@@ -16,7 +16,9 @@ import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { listIrcAccountIds, resolveIrcAccount } from "./accounts.js";
 import { ircPlugin } from "./channel.js";
+import { buildIrcConnectOptions } from "./connect-options.js";
 import { onIrcTestLine, startIrcTestServer } from "./irc-server.test-support.js";
 import { monitorIrcProvider } from "./monitor.js";
 import { getIrcRuntime, setIrcRuntime } from "./runtime.js";
@@ -245,17 +247,31 @@ function installPairingMonitorRuntime(
 describe("IRC automatic reply outcomes", () => {
   it("applies DM isolation and agent bindings without reconnecting", async ({ signal }) => {
     onTestFinished(clearRuntimeConfigSnapshot);
+    onTestFinished(() => vi.unstubAllEnvs());
+    for (const name of [
+      "IRC_HOST",
+      "IRC_NICK",
+      "IRC_PASSWORD",
+      "IRC_NICKSERV_PASSWORD",
+      "IRC_NICKSERV_REGISTER_EMAIL",
+    ]) {
+      vi.stubEnv(name, undefined);
+    }
     const core = installMonitorRuntime();
     const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
     await withIngressQueue(async (queue, resources) => {
       const server = await resources.server(startMonitorServer());
       const config: CoreConfig = {
-        ...monitorConfig(server.port, "bot", openInboundConfig),
+        ...monitorConfig(server.port, "bot", {
+          ...openInboundConfig,
+          nickserv: { enabled: false, service: "ReceivingServ" },
+          accounts: { Default: {} },
+        }),
         agents: { ownership: "explicit", entries: { main: {}, helper: {} } },
         bindings: [{ agentId: "main", match: { channel: "irc" } }],
       };
       setRuntimeConfigSnapshot(config, config);
-      await resources.monitor({ config });
+      await resources.monitor({ config, accountId: "default" });
       const send = async (sender: string) => {
         const completed = observeIngressCompletion(queue);
         server.sendInbound("bot", false, sender);
@@ -281,6 +297,83 @@ describe("IRC automatic reply outcomes", () => {
         "agent:main:irc:direct:bob",
         "agent:helper:irc:direct:bob",
       ]);
+      const replacement: CoreConfig = {
+        ...rebound,
+        channels: {
+          irc: {
+            ...rebound.channels?.irc,
+            host: "replacement.example.test",
+            port: 6697,
+            tls: true,
+            nick: "replacement",
+            username: "replacement-user",
+            realname: "Replacement",
+            password: "replacement-password",
+            passwordFile: "/fixture/replacement-password",
+            nickserv: {
+              enabled: true,
+              service: "ReplacementServ",
+              password: "replacement-nickserv",
+              passwordFile: "/fixture/replacement-nickserv",
+              register: true,
+              registerEmail: "bot@example.test",
+            },
+            defaultAccount: "other",
+            groups: { "#current": { requireMention: true } },
+            accounts: { Default: {}, other: { host: "other.example.test" } },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(replacement, replacement);
+      await send("bob");
+      const eventCfg = dispatch.mock.calls.at(-1)![0].cfg as CoreConfig;
+      expect(eventCfg.session).toBe(replacement.session);
+      expect(eventCfg.bindings).toBe(replacement.bindings);
+      expect(eventCfg.channels?.irc?.defaultAccount).toBe("other");
+      expect(Object.keys(eventCfg.channels?.irc?.accounts ?? {}).sort()).toEqual([
+        "Default",
+        "other",
+      ]);
+      expect(eventCfg.channels?.irc?.accounts?.other).toBe(
+        replacement.channels?.irc?.accounts?.other,
+      );
+      expect(listIrcAccountIds(eventCfg)).toEqual(listIrcAccountIds(replacement));
+      const receiving = resolveIrcAccount({ cfg: eventCfg, accountId: "default" });
+      expect(receiving.config.groups).toEqual({ "#current": { requireMention: true } });
+      expect(receiving.config.passwordFile).toBeUndefined();
+      expect(buildIrcConnectOptions(receiving)).toEqual({
+        host: "127.0.0.1",
+        port: server.port,
+        tls: false,
+        nick: "bot",
+        username: "bot",
+        realname: "OpenClaw",
+        password: "",
+        nickserv: {
+          enabled: false,
+          service: "ReceivingServ",
+          password: undefined,
+          passwordFile: undefined,
+          register: undefined,
+          registerEmail: undefined,
+        },
+      });
+      const dispatchCount = dispatch.mock.calls.length;
+      for (const accounts of [
+        { Default: { enabled: false }, other: {} },
+        {},
+        { other: {} },
+      ] as const) {
+        const unavailable: CoreConfig = {
+          ...replacement,
+          channels: {
+            irc: { ...replacement.channels?.irc, host: undefined, nick: undefined, accounts },
+          },
+        };
+        setRuntimeConfigSnapshot(unavailable, unavailable);
+        await send("bob");
+        expect(dispatch).toHaveBeenCalledTimes(dispatchCount);
+      }
       expect(server.connectionCount).toBe(1);
     });
   });

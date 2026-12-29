@@ -22,6 +22,7 @@ import {
   normalizeTrimmedStringList,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveMattermostEventConfig } from "./accounts.js";
 import { MattermostPostSchema } from "./client.js";
 import { createMattermostGroupHistory } from "./group-history.js";
 import { normalizeMattermostAllowEntry } from "./ingress-identity.js";
@@ -30,7 +31,6 @@ import {
   resolveMattermostMonitorInboundAccess,
   shouldRetainMattermostSenderHistory,
 } from "./monitor-auth.js";
-import { bindMattermostSendToAccount } from "./monitor-context.js";
 import { buildMattermostEventPlan } from "./monitor-event-plan.js";
 import {
   matchesMattermostBotMention,
@@ -61,11 +61,6 @@ export function createMattermostPostHandler(
   groupHistory = createMattermostGroupHistory(),
 ) {
   const readConfig = monitor.readConfig ?? createRuntimeConfigReader(monitor.cfg);
-  const sendMessage = bindMattermostSendToAccount(
-    monitor.cfg,
-    monitor.client,
-    sendMessageMattermost,
-  );
   const { account, botUserId, botUsername, core, groupPolicy, pairing, resources } = monitor;
   const groups = resolveChannelGroups(monitor.cfg, "mattermost", account.accountId);
   const groupsConfigPath = resolveChannelGroupsConfigPath({
@@ -89,7 +84,10 @@ export function createMattermostPostHandler(
     turnAdoptionLifecycle?: MattermostIngressLifecycle,
     messageIds?: string[],
   ) => {
-    const cfg = readConfig();
+    const cfg = resolveMattermostEventConfig(readConfig(), account, monitor.client);
+    if (!cfg) {
+      return;
+    }
     const channelId = post.channel_id ?? payload.data?.channel_id ?? payload.broadcast?.channel_id;
     if (!channelId) {
       monitor.logVerboseMessage("mattermost: drop post (missing channel id)");
@@ -233,7 +231,7 @@ export function createMattermostPostHandler(
           );
           if (created) {
             try {
-              await sendMessage(
+              await sendMessageMattermost(
                 `channel:${channelId}`,
                 core.channel.pairing.buildPairingReply({
                   channel: "mattermost",

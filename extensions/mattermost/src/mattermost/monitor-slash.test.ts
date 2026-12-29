@@ -32,7 +32,10 @@ vi.mock("./slash-commands.js", () => ({
 vi.mock("./slash-state.js", () => ({ activateSlashCommands }));
 
 let runtime = { log: vi.fn(), error: vi.fn() };
-const client = {} as never;
+const client = {
+  baseUrl: "https://receiving.example.test",
+  token: "receiving-token",
+} as never;
 
 function registerMonitor(
   cfg: Parameters<typeof registerMattermostMonitorSlashCommands>[0]["cfg"] = {},
@@ -93,6 +96,10 @@ it("registers deduped default and native skill commands across teams", async () 
     ),
   ).toEqual(["ping", "oc_skill", "oc_ping"]);
   const activation = activateSlashCommands.mock.calls[0]![0];
+  expect(activation?.account).toMatchObject({
+    baseUrl: "https://receiving.example.test",
+    botToken: "receiving-token",
+  });
   expect(activation?.registeredCommands).toStrictEqual([
     { token: "token-1", trigger: "ping" },
     { token: "token-2", trigger: "oc_skill" },

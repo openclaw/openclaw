@@ -1,7 +1,9 @@
+import { sendJson } from "openclaw/plugin-sdk/http-response-runtime";
 import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { parseMattermostQuestionContext } from "../normalize.js";
+import { resolveMattermostEventConfig } from "./accounts.js";
 import {
   createMattermostInteractionHandler,
   type MattermostInteractionResponse,
@@ -174,7 +176,14 @@ export function registerMattermostInteractions(params: {
     path: params.interactionPath,
     fallbackPath: "/mattermost/interactions/default",
     auth: "plugin",
-    handler: (req, res) => createHandler(readConfig())(req, res),
+    handler: (req, res) => {
+      const cfg = resolveMattermostEventConfig(readConfig(), account, client);
+      if (!cfg) {
+        sendJson(res, 403, { error: "Mattermost account is unavailable." });
+        return;
+      }
+      return createHandler(cfg)(req, res);
+    },
     pluginId: "mattermost",
     source: "mattermost-interactions",
     accountId: account.accountId,

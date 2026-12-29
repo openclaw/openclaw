@@ -1,8 +1,5 @@
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
-import {
-  bindMattermostSendToAccount,
-  resolveMattermostInteractionReplyRootId,
-} from "./monitor-context.js";
+import { resolveMattermostInteractionReplyRootId } from "./monitor-context.js";
 import type { MattermostEventPlan } from "./monitor-event-plan.js";
 import type { MattermostMonitorContext } from "./monitor-types.js";
 import { deliverMattermostReplyPayload } from "./reply-delivery.js";
@@ -18,8 +15,7 @@ export async function dispatchMattermostInteractionReply(
     kind: "button-click" | "model picker";
   },
 ) {
-  const { account, client, core, runtime } = monitor;
-  const sendMessage = bindMattermostSendToAccount(monitor.cfg, client, sendMessageMattermost);
+  const { account, core, runtime } = monitor;
   const { cfg, channelId, kind, route, thread, to } = eventPlan;
   const { replyOptions, replyPipeline, tableMode, textLimit } = eventPlan.createReplyPlan();
   const isModelPicker = params.kind === "model picker";
@@ -54,7 +50,7 @@ export async function dispatchMattermostInteractionReply(
           }),
           textLimit,
           tableMode: isModelPicker ? "off" : tableMode,
-          sendMessage,
+          sendMessage: sendMessageMattermost,
         });
         if (!isModelPicker && result.visibleReplySent) {
           runtime.log?.(`delivered button-click reply to ${to}`);

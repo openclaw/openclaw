@@ -3,6 +3,7 @@ import {
   hasConfiguredAccountValue,
 } from "openclaw/plugin-sdk/account-helpers";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-id";
+import { resolveAccountKey } from "openclaw/plugin-sdk/account-resolution";
 import {
   resolveChannelStreamingBlockEnabled,
   resolveChannelPreviewStreamMode,
@@ -19,7 +20,11 @@ import type {
   MattermostChatTypeKey,
   MattermostReplyToMode,
 } from "../types.js";
-import { createMattermostClient, normalizeMattermostBaseUrl } from "./client.js";
+import {
+  createMattermostClient,
+  normalizeMattermostBaseUrl,
+  type MattermostClient,
+} from "./client.js";
 import type { OpenClawConfig } from "./runtime-api.js";
 
 type MattermostTokenSource = "env" | "config" | "none";
@@ -132,6 +137,47 @@ export function resolveMattermostAccount(params: {
   accountId?: string | null;
 }): ResolvedMattermostAccount {
   return resolveMattermostAccountWithMode({ ...params, mode: "strict" });
+}
+
+export function resolveMattermostEventConfig(
+  cfg: OpenClawConfig,
+  account: ResolvedMattermostAccount,
+  client: MattermostClient,
+): OpenClawConfig | undefined {
+  const channel = cfg.channels?.mattermost;
+  const accountKey = resolveAccountKey(channel?.accounts, account.accountId, undefined, undefined, {
+    channelId: "mattermost",
+  });
+  const current = inspectMattermostAccount({ cfg, accountId: account.accountId });
+  if (
+    !channel ||
+    !current.enabled ||
+    (accountKey === undefined && (account.accountId !== DEFAULT_ACCOUNT_ID || !current.configured))
+  ) {
+    return undefined;
+  }
+  return {
+    ...cfg,
+    channels: {
+      ...cfg.channels,
+      mattermost: {
+        ...channel,
+        accounts: {
+          ...channel.accounts,
+          [accountKey ?? account.accountId]: {
+            ...current.config,
+            baseUrl: client.baseUrl,
+            botToken: client.token,
+            network: {
+              ...current.config.network,
+              dangerouslyAllowPrivateNetwork:
+                account.config.network?.dangerouslyAllowPrivateNetwork === true,
+            },
+          },
+        },
+      },
+    },
+  };
 }
 
 export function createMattermostAccountClient(

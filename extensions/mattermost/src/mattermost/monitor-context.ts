@@ -4,19 +4,8 @@ import { countOutboundMedia } from "openclaw/plugin-sdk/reply-payload";
 import { resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ResolvedMattermostAccount } from "./accounts.js";
-import type { MattermostClient } from "./client.js";
 import type { MattermostReplyDeliveryOutcome } from "./reply-delivery.js";
-import type { ChatType, OpenClawConfig, ReplyPayload } from "./runtime-api.js";
-import type { sendMessageMattermost } from "./send.js";
-
-export function bindMattermostSendToAccount(
-  cfg: OpenClawConfig,
-  client: MattermostClient,
-  send: typeof sendMessageMattermost,
-): typeof sendMessageMattermost {
-  return (to, text, options) =>
-    send(to, text, { ...options, cfg, baseUrl: client.baseUrl, botToken: client.token });
-}
+import type { ChatType, ReplyPayload } from "./runtime-api.js";
 
 export function shouldUpdateMattermostDraftToolProgress(
   account: Pick<ResolvedMattermostAccount, "config" | "streamingMode">,

@@ -122,7 +122,7 @@ function createHandler(
 ) {
   return createSlashCommandHttpHandler({
     account: { ...accountFixture, accountId },
-    cfg: {},
+    cfg: { channels: { mattermost: { accounts: { [accountId]: {} } } } },
     runtime: {} as RuntimeEnv,
     registeredCommands,
     log,

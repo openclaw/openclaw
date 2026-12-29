@@ -214,7 +214,10 @@ class Boundary {
     activateSlashCommands({
       account: this.account,
       registeredCommands: [this.command, this.commandB],
-      api: { cfg: {}, runtime: { log() {}, error() {}, exit() {} } },
+      api: {
+        cfg: { channels: { mattermost: { accounts: { default: {} } } } },
+        runtime: { log() {}, error() {}, exit() {} },
+      },
     });
   }
 
